@@ -91,3 +91,24 @@ test("gap G11: in a narrow chat column the header truncates instead of running i
   check(open);
   expect(open.titleCut).toBe(true);
 });
+
+test("the header names the thread's host project by its title, never its id (gap G21; v1 ChatHeader.tsx:133)", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?fake=1NEM-1");
+  const id = "fa62fcf4-8c9b-07ac-9cdb-cb9711788d5e";
+  await page.evaluate((projectId) => {
+    const fake = (window as unknown as { __goat2Fake: { cardSubs: Set<string>; projectSubs: Set<string>; world: { projects?: unknown[]; threads: Record<string, { card: Record<string, unknown> }> }; emit: (f: unknown) => void } }).__goat2Fake;
+    const at = "2026-11-29T00:00:00Z";
+    const projects = [{ id: projectId, title: "direction-board", workspaceRoot: "/Users/you/direction", defaultModelSelection: null, scripts: [], createdAt: at, updatedAt: at, deletedAt: null }];
+    fake.world.projects = projects;
+    for (const subId of fake.projectSubs) fake.emit({ type: "projects", subId, projects });
+    const t = fake.world.threads["t-copy"]!;
+    t.card = { ...t.card, projectId, cardSeq: (t.card.cardSeq as number) + 100 };
+    for (const subId of fake.cardSubs) fake.emit({ type: "card_changed", subId, card: t.card });
+  }, id);
+  await page.getByTestId("sidebar-settled-shelf-toggle").click();
+  await page.locator('[data-sidebar-row="goat2-local:t-copy"][data-testid=sidebar-row-card]').click();
+  const crumb = page.locator("[data-thread-header-project]");
+  await expect(crumb).toHaveAttribute("title", "direction-board");
+  await expect(page.locator("[data-thread-header]")).not.toContainText(id);
+});

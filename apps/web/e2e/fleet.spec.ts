@@ -208,4 +208,18 @@ test("Pair a device (R-D phones): QR, the phone's code, accept, decline, remove"
   const removed = await sent("remove_phones");
   expect(removed).toHaveLength(1);
   expect((removed[0]!.phoneIds as string[])).toHaveLength(1);
+  // The two QRs above were scanned, so neither was cancelled (that would end the phone's pairing as expired).
+  expect(await sent("cancel_phone_invite")).toEqual([]);
+  // Cancel takes the QR back on the host (cancel_phone_invite, R-D b50a725e173).
+  await devices.getByRole("button", { name: "Pair a device" }).click();
+  await devices.locator("[data-phone-invite]").getByRole("button", { name: "Cancel" }).click();
+  await expect(devices.locator("[data-phone-invite]")).toHaveCount(0);
+  await expect.poll(async () => (await sent("cancel_phone_invite")).length).toBe(1);
+  // Leaving the page with a QR on screen cancels it too.
+  await devices.getByRole("button", { name: "Pair a device" }).click();
+  await expect(devices.locator("[data-phone-invite]")).toBeVisible();
+  await page.getByTitle("Fleet").click();
+  await expect.poll(async () => (await sent("cancel_phone_invite")).length).toBe(2);
+  const cancelled = (await sent("cancel_phone_invite")).map((f) => f.inviteId);
+  expect(new Set(cancelled).size).toBe(2);
 });

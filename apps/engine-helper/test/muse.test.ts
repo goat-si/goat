@@ -172,7 +172,7 @@ test("native tool, file, reasoning, web and subagent rows map to contract types"
   const project = (kind: string, fields: Record<string, unknown> = {}) => projectMuseItem({ itemId: kind, kind, status: "completed", revision: 1, ...fields }, "turn", `turn:${kind}`, "2026-01-01T00:00:00Z", "muse");
   const command = project("toolCall", { tool: "shell", args: JSON.stringify({ command: "ls" }) });
   assert.equal(command?.type, "command_execution");
-  if (command?.type === "command_execution") { assert.equal(command.input, "ls"); assert.equal(command.outputOmitted, true); }
+  if (command?.type === "command_execution") { assert.equal(command.input, "ls"); assert.equal("outputOmitted" in command, false); }
   const file = project("toolCall", { tool: "edit", args: JSON.stringify({ path: "a.txt" }) });
   assert.equal(file?.type, "file_change");
   if (file?.type === "file_change") assert.equal(file.patchOmitted, true);

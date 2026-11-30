@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "./paper/parts.tsx";
 import { useClient, useHostContext, useHostSelector, useThread, useThreadView } from "./host/HostProvider.tsx";
+import { useHostProjects } from "./host/useHostProjects.ts";
 import { useComposerDock } from "./requests/useDock.tsx";
 import { botRows, workerThreads, type BotRowData } from "./host/store.ts";
 import type { ThreadCard, TurnItem } from "./host/wire.ts";
@@ -29,7 +30,9 @@ import { PlannedSettingsPage } from "./settings/PlannedSettingsPage.tsx";
 import { AppearanceSettingsMain, SETTINGS_APPEARANCE_PATH } from "./settings/AppearanceSettingsPage.tsx";
 import { NotificationsSettingsMain, SETTINGS_NOTIFICATIONS_PATH } from "./settings/NotificationsPage.tsx";
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
-import { closeThreadRightPanelTab, GeneralSettingsScreen, Goat2BrowserHost, installProviderPort, isConfirmDialogActive, RailAccountMenu, setV1Location, setV1Navigator, SkillsMcpSettingsScreen, toggleThreadDiffPanel, toggleThreadRightPanel, useV1InboxSummary, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1InboxScreen, V1ThreadTimeline } from "@v1/surfaces";
+import { closeThreadRightPanelTab, GeneralSettingsScreen, Goat2BrowserHost, installProviderPort, isConfirmDialogActive, onOpenCommandPalette, openCommandPalette, RailAccountMenu, setV1Location, setV1Navigator, SkillsMcpSettingsScreen, toggleThreadDiffPanel, toggleThreadRightPanel, useV1InboxSummary, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1InboxScreen, V1ThreadTimeline } from "@v1/surfaces";
+import { CommandPalette } from "./palette/CommandPalette.tsx";
+import { resolveHostThreadSearcher } from "./palette/search.ts";
 import { ContextUsageRing } from "./threads/ContextUsageRing.tsx";
 import { deriveStatusBanners, StatusBanners } from "./threads/StatusBanners.tsx";
 import { useProviderUsage } from "./agents/useProviderUsage.ts";
@@ -101,9 +104,12 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const inbox = useV1InboxSummary();
   // Cards and bots only: streamed text in an open thread does not re-render the workspace.
   const hostState = useHostSelector((s) => s.state, (a, b) => a.cards === b.cards && a.bots === b.bots);
+  const connection = useHostSelector((s) => s.connection, Object.is);
   const demo = useHostSelector((s) => s.demo, Object.is);
   const client = useClient();
-  const { desktop, build } = useHostContext();
+  const { desktop, build, now } = useHostContext();
+  const { projects } = useHostProjects();
+  const hostSearcher = useMemo(() => resolveHostThreadSearcher(client), [client]);
   // The model picker's "Open Providers" and "+" (providers/navigation.ts).
   useEffect(() => {
     setProvidersOpener((target) => setUi({ mode: "settings", settingsPath: SETTINGS_PROVIDERS_PATH,
@@ -145,6 +151,28 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const needsCount = rows.filter((r) => railCount(r) > 0).length;
   const [railSearch, setRailSearch] = useState(false);
   const [newBot, setNewBot] = useState(scene === "2PU-1");
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteInitialQuery, setPaletteInitialQuery] = useState("");
+  const addProjectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const openPalette = useCallback((initialQuery = "") => {
+    setPaletteInitialQuery(initialQuery);
+    setPaletteOpen(true);
+  }, []);
+  const closePalette = useCallback(() => setPaletteOpen(false), []);
+  useEffect(() => {
+    return () => {
+      if (addProjectTimerRef.current !== null) clearTimeout(addProjectTimerRef.current);
+    };
+  }, []);
+  useEffect(
+    () =>
+      onOpenCommandPalette((detail) => {
+        // Leave P5-U's AddProjectPalette (`open: "add-project"`) untouched.
+        if (detail.open !== undefined) return;
+        openPalette(detail.query ?? "");
+      }),
+    [openPalette],
+  );
 
   const toggleSidebar = useCallback(() => setUi((s) => ({ sidebarOpen: !s.sidebarOpen })), [setUi]);
   const shortcutStateRef = useRef({ ui, rows, main, bot, cards: hostState.cards });
@@ -167,6 +195,12 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       const action = resolveDailyShortcut(e, ctx);
       if (!action) return;
       switch (action.type) {
+        case "open_command_palette":
+          if (isConfirmDialogActive()) return;
+          e.preventDefault();
+          setPaletteInitialQuery("");
+          setPaletteOpen((open) => !open);
+          return;
         case "toggle_sidebar":
           e.preventDefault();
           toggleSidebar();
@@ -294,86 +328,135 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         <P.RailRoutines button={plannedProps("routines")} />
         <P.RailMachines button={btn("Fleet", () => setUi({ mode: "fleet" }), { "data-active": ui.mode === "fleet", title: "Fleet", ...(ui.mode === "fleet" ? { "aria-current": "page" as const } : {}) })} />
       </>}
-      bottom={<><P.RailSearch button={plannedProps("search")} /><RailAccountMenu sections={LIVE_SETTINGS_SECTIONS} active={ui.mode === "settings"}
+      bottom={<><P.RailSearch button={btn("Search & commands (⌘K)", () => openPalette(), { title: "Search & commands (⌘K)", "data-command-palette-trigger": "" })} /><RailAccountMenu sections={LIVE_SETTINGS_SECTIONS} active={ui.mode === "settings"}
         build={build ? `${build.commit.slice(0, 7)}${build.dirty ? "+" : ""} · ${build.branch}` : demo ? "Demo" : null}
         onOpen={(path) => setUi({ mode: "settings", settingsPath: path, settingsSearch: {} })} /></>}
     />
   );
 
-  const sidebar = ui.sidebarOpen ? <BotSidebar rows={rows} ui={ui} setUi={setUi} onNewBot={() => setNewBot(true)} /> : null;
+  const sidebar = ui.sidebarOpen ? <BotSidebar rows={rows} ui={ui} setUi={setUi} onNewBot={() => setNewBot(true)} onOpenPalette={() => openPalette()} /> : null;
   const mainArea = bot
     ? <P.Main chat={<BotChat key={bot.botId} bot={bot} onOpenTask={(id) => setUi({ panelThreadId: id, panelOpen: true })} />} panel={!ui.panelOpen ? null : ui.panelThreadId ? <WorkerPanel threadId={ui.panelThreadId} onBack={() => setUi({ panelThreadId: null })} onOpen={() => setUi((s) => ({ mode: "threads", threadId: s.panelThreadId, panelThreadId: null }))} /> : <Overview bot={bot} scene={scene} onOpenTask={(id) => setUi({ panelThreadId: id })} onEdit={() => setUi({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: bot.botId } })} />} />
     : <P.Main chat={<Disconnected />} panel={null} />;
+
+  const triggerAddProject = useCallback(() => {
+    if (addProjectTimerRef.current !== null) clearTimeout(addProjectTimerRef.current);
+    if (shortcutStateRef.current.ui.mode !== "threads") {
+      setUi({ mode: "threads" });
+    }
+    addProjectTimerRef.current = setTimeout(() => {
+      addProjectTimerRef.current = null;
+      openCommandPalette({ open: "add-project" });
+    }, 0);
+  }, [setUi]);
+
+  const commandPalette = (
+    <CommandPalette
+      open={paletteOpen}
+      initialQuery={paletteInitialQuery}
+      onClose={closePalette}
+      cards={hostState.cards}
+      projects={projects}
+      connected={connection === "open"}
+      hostSearcher={hostSearcher}
+      now={now}
+      onOpenThread={(threadId) => setUi({ mode: "threads", threadId })}
+      onOpenBot={(botId) => setUi({ mode: "bots", botId, panelThreadId: null })}
+      onSelectProject={(project) =>
+        setUi({ mode: "settings", settingsPath: SETTINGS_PROJECTS_PATH, settingsSearch: { projectId: project.id } })
+      }
+      onNewThread={() => setUi({ mode: "threads", threadId: null })}
+      onToggleSidebar={toggleSidebar}
+      onToggleRightPanel={() => {
+        if (shortcutStateRef.current.ui.mode === "threads") {
+          toggleThreadRightPanel(shortcutStateRef.current.ui.threadId);
+        } else {
+          setUi((s) => ({ panelOpen: !s.panelOpen }));
+        }
+      }}
+      onToggleDiff={() => {
+        const cur = shortcutStateRef.current.ui;
+        if (cur.mode === "threads") {
+          toggleThreadDiffPanel(cur.threadId);
+        } else {
+          setUi({ mode: "threads" });
+          if (cur.threadId) toggleThreadDiffPanel(cur.threadId);
+        }
+      }}
+      onAddProject={triggerAddProject}
+      onOpenInbox={() => setUi({ mode: "inbox" })}
+      onOpenAgents={() => setUi({ mode: "fleet" })}
+      onOpenBots={() => setUi({ mode: "bots", botId: main?.botId ?? "main", panelThreadId: null })}
+      onOpenProviders={() => setUi({ mode: "settings", settingsPath: SETTINGS_PROVIDERS_PATH, settingsSearch: {} })}
+      onOpenSettings={(path) => setUi({ mode: "settings", settingsPath: path, settingsSearch: {} })}
+    />
+  );
+
+  let screen: ReactNode;
   if (ui.mode === "threads") {
-    return (
-      <div data-desktop={desktop ? "" : undefined} style={{ height: "100%" }}>
-        <ThreadMode ui={ui} setUi={setUi} rail={rail} lights={desktop ? null : <P.ThreadTrafficLights />} stamp={stamp} toggleSidebar={toggleSidebar} />
-      </div>
+    screen = <ThreadMode ui={ui} setUi={setUi} rail={rail} lights={desktop ? null : <P.ThreadTrafficLights />} stamp={stamp} toggleSidebar={toggleSidebar} />;
+  } else if (ui.mode === "fleet") {
+    screen = (
+      <FleetMode ui={ui} setUi={setUi} rail={rail}
+        top={<P.TopBar>{topLeft}<P.TopRight><span style={{ color: "var(--goat2-ink, #0D0D0D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 14, fontWeight: 600 }}>Fleet</span><span /></P.TopRight></P.TopBar>} />
     );
-  }
-  if (ui.mode === "fleet") {
-    return (
-      <div data-desktop={desktop ? "" : undefined} style={{ height: "100%" }}>
-        <FleetMode ui={ui} setUi={setUi} rail={rail}
-          top={<P.TopBar>{topLeft}<P.TopRight><span style={{ color: "var(--goat2-ink, #0D0D0D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 14, fontWeight: 600 }}>Fleet</span><span /></P.TopRight></P.TopBar>} />
-      </div>
-    );
-  }
-  if (ui.mode === "inbox") {
+  } else if (ui.mode === "inbox") {
     const inboxTop = main ? <P.TopTitle face={<Face bot={main} size={20} live />} name="Inbox" button={{}} /> : <span />;
-    return (
-      <div data-desktop={desktop ? "" : undefined} style={{ height: "100%" }}>
-        <P.Frame top={<P.TopBar>{topLeft}<P.TopRight>{inboxTop}<span /></P.TopRight></P.TopBar>} rail={rail} sidebar={null}
-          main={<V1Boundary data-inbox-main="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, height: "100%" }}>
-            {/* An item opens where it is answered (structure/71, 70): a bot's own thread in bot home, any other in thread mode. */}
-            <V1InboxScreen onOpenThread={(threadId) => {
-              const bot = rows.find((r) => r.threadId === threadId);
-              setUi(bot ? { mode: "bots", botId: bot.botId, panelThreadId: null } : { mode: "threads", threadId });
-            }} />
-          </V1Boundary>} />
-      </div>
+    screen = (
+      <P.Frame top={<P.TopBar>{topLeft}<P.TopRight>{inboxTop}<span /></P.TopRight></P.TopBar>} rail={rail} sidebar={null}
+        main={<V1Boundary data-inbox-main="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, height: "100%" }}>
+          {/* An item opens where it is answered (structure/71, 70): a bot's own thread in bot home, any other in thread mode. */}
+          <V1InboxScreen onOpenThread={(threadId) => {
+            const bot = rows.find((r) => r.threadId === threadId);
+            setUi(bot ? { mode: "bots", botId: bot.botId, panelThreadId: null } : { mode: "threads", threadId });
+          }} />
+        </V1Boundary>} />
     );
-  }
-  if (ui.mode === "settings") {
+  } else if (ui.mode === "settings") {
     const top = <P.TopBar>{topLeft}{topRight}</P.TopBar>;
     const settingsNav = <SettingsNav path={ui.settingsPath ?? SETTINGS_PROVIDERS_PATH} onOpen={(path) => setUi({ settingsPath: path, settingsSearch: {} })} />;
-    return (
-      <div data-desktop={desktop ? "" : undefined} style={{ height: "100%" }}>
-        {ui.settingsPath === SETTINGS_GOAT_BOT_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<BotSettingsPage bot={settingsBot} />} />
-          : ui.settingsPath === SETTINGS_GENERAL_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={
-              <V1Boundary data-settings-page="general" style={{ backgroundColor: "var(--background)", display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0, overflow: "auto", paddingBlock: 28 }}>
-                <GeneralSettingsScreen />
-              </V1Boundary>} />
-          : ui.settingsPath === SETTINGS_APPEARANCE_PATH
-            ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<AppearanceSettingsMain />} />
-          : ui.settingsPath === SETTINGS_INTEGRATIONS_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={
-              <V1Boundary data-settings-page="integrations" style={{ backgroundColor: "var(--background)", display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0, overflow: "auto", paddingBlock: 28 }}>
-                <SkillsMcpSettingsScreen />
-              </V1Boundary>} />
-          : ui.settingsPath === SETTINGS_NOTIFICATIONS_PATH
-            ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<NotificationsSettingsMain />} />
-          : ui.settingsPath === SETTINGS_MACHINES_PATH
-            ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null}
-                main={<MachinesSettingsMain machineId={ui.settingsSearch?.machine ?? null} onSelect={(machine) => setUi({ settingsSearch: { machine } })} />} />
-          : ui.settingsPath === SETTINGS_ARCHIVED_PATH
-            ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<ArchivedThreadsMain />} />
-          : ui.settingsPath === SETTINGS_PROJECTS_PATH
-            ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null}
-                main={<ProjectsSettingsMain projectId={ui.settingsSearch?.projectId ?? null} onSelect={(projectId) => setUi({ settingsSearch: { projectId } })} />} />
-          : (ui.settingsPath ?? SETTINGS_PROVIDERS_PATH) === SETTINGS_PROVIDERS_PATH
-            ? <ProvidersMode ui={ui} setUi={setUi} top={top} rail={rail} nav={settingsNav} />
-            : <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<PlannedSettingsPage label={settingsSection(ui.settingsPath!)?.label ?? "Settings"} />} />}
-      </div>
+    screen = (
+      ui.settingsPath === SETTINGS_GOAT_BOT_PATH
+        ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<BotSettingsPage bot={settingsBot} />} />
+        : ui.settingsPath === SETTINGS_GENERAL_PATH
+        ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={
+            <V1Boundary data-settings-page="general" style={{ backgroundColor: "var(--background)", display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0, overflow: "auto", paddingBlock: 28 }}>
+              <GeneralSettingsScreen />
+            </V1Boundary>} />
+        : ui.settingsPath === SETTINGS_APPEARANCE_PATH
+          ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<AppearanceSettingsMain />} />
+        : ui.settingsPath === SETTINGS_INTEGRATIONS_PATH
+        ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={
+            <V1Boundary data-settings-page="integrations" style={{ backgroundColor: "var(--background)", display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0, overflow: "auto", paddingBlock: 28 }}>
+              <SkillsMcpSettingsScreen />
+            </V1Boundary>} />
+        : ui.settingsPath === SETTINGS_NOTIFICATIONS_PATH
+          ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<NotificationsSettingsMain />} />
+        : ui.settingsPath === SETTINGS_MACHINES_PATH
+          ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null}
+              main={<MachinesSettingsMain machineId={ui.settingsSearch?.machine ?? null} onSelect={(machine) => setUi({ settingsSearch: { machine } })} />} />
+        : ui.settingsPath === SETTINGS_ARCHIVED_PATH
+          ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<ArchivedThreadsMain />} />
+        : ui.settingsPath === SETTINGS_PROJECTS_PATH
+          ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null}
+              main={<ProjectsSettingsMain projectId={ui.settingsSearch?.projectId ?? null} onSelect={(projectId) => setUi({ settingsSearch: { projectId } })} />} />
+        : (ui.settingsPath ?? SETTINGS_PROVIDERS_PATH) === SETTINGS_PROVIDERS_PATH
+          ? <ProvidersMode ui={ui} setUi={setUi} top={top} rail={rail} nav={settingsNav} />
+          : <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<PlannedSettingsPage label={settingsSection(ui.settingsPath!)?.label ?? "Settings"} />} />
+    );
+  } else {
+    screen = (
+      <>
+        <P.Frame top={<P.TopBar>{topLeft}{topRight}</P.TopBar>} rail={rail} sidebar={sidebar} main={mainArea} />
+        {newBot && <NewBotDialog onClose={() => setNewBot(false)} onCreated={(botId) => { setNewBot(false); setUi({ mode: "bots", botId, panelThreadId: null }); }}
+          initial={scene === "2PU-1" ? { name: "Reviewer", purpose: "Reviews every PR before merge and asks me when unsure.", face: { shape: "squircle", color: "goat", goat: true } } : undefined} />}
+      </>
     );
   }
   return (
     <div data-desktop={desktop ? "" : undefined} style={{ height: "100%" }}>
-      <P.Frame top={<P.TopBar>{topLeft}{topRight}</P.TopBar>} rail={rail} sidebar={sidebar} main={mainArea} />
-      {newBot && <NewBotDialog onClose={() => setNewBot(false)} onCreated={(botId) => { setNewBot(false); setUi({ mode: "bots", botId, panelThreadId: null }); }}
-        initial={scene === "2PU-1" ? { name: "Reviewer", purpose: "Reviews every PR before merge and asks me when unsure.", face: { shape: "squircle", color: "goat", goat: true } } : undefined} />}
+      {screen}
+      {commandPalette}
     </div>
   );
 }
@@ -389,7 +472,7 @@ function Disconnected() {
 
 // ---------------------------------------------------------------- sidebar
 
-function BotSidebar({ rows, ui, setUi, onNewBot }: { rows: BotRowData[]; ui: ReturnType<typeof useUi>[0]; setUi: ReturnType<typeof useUi>[1]; onNewBot: () => void }) {
+function BotSidebar({ rows, ui, setUi, onNewBot, onOpenPalette }: { rows: BotRowData[]; ui: ReturnType<typeof useUi>[0]; setUi: ReturnType<typeof useUi>[1]; onNewBot: () => void; onOpenPalette: () => void }) {
   const pinned = ui.pinned.map((id) => rows.find((r) => r.botId === id)).filter((r): r is BotRowData => !!r);
   const rest = sortBots(rows.filter((r) => !ui.pinned.includes(r.botId)));
   const needs = rest.filter((r) => r.state === "needs-you");
@@ -439,7 +522,7 @@ function BotSidebar({ rows, ui, setUi, onNewBot }: { rows: BotRowData[]; ui: Ret
   const showTiles = pinned.length > 0 || dragging !== null;
   return (
     <P.Sidebar>
-      <P.SidebarSearch search={plannedProps("search")} compose={btn("New bot", onNewBot, { title: "New bot" })} />
+      <P.SidebarSearch search={btn("Search & commands (⌘K)", onOpenPalette, { title: "Search & commands (⌘K)", "data-command-palette-trigger": "" })} compose={btn("New bot", onNewBot, { title: "New bot" })} />
       <NowStrip items={now3} providers={providerEntries} onOpen={openNow} />
       {showTiles && (pinned.length > 0 ? (
         <P.PinnedGrid root={{ ...dropOnTiles(), "data-pinned-grid": "" }}>

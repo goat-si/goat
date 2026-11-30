@@ -302,11 +302,11 @@ pub trait WsHost: Send + Sync + 'static {
     ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::HostSettings>> {
         None
     }
-    /// The open decision items (`subscribe_inbox`, structure/71 I-1), current list and every
-    /// change; None = this host serves no inbox.
+    /// The open decision items (`subscribe_inbox`, structure/71 I-1), current list (or why it
+    /// could not be read) and every change; None = this host serves no inbox.
     fn watch_inbox(
         &self,
-    ) -> Option<tokio::sync::watch::Receiver<crate::core::inbox_feed::InboxItems>> {
+    ) -> Option<tokio::sync::watch::Receiver<crate::core::inbox_feed::InboxState>> {
         None
     }
     /// The bot attention feed (`subscribe_attention`, structure/71 I-2): wakes with the newest
@@ -345,6 +345,10 @@ pub trait WsHost: Send + Sync + 'static {
     }
     /// This machine's paired phones (R-D): the subscribe_phones feed. None = this host serves no phones.
     fn phones(&self) -> Option<Arc<crate::phones::Phones>> {
+        None
+    }
+    /// The desktop tab relay screen cells use (P3-S); None = this host takes no relay.
+    fn screen_relay(&self) -> Option<Arc<crate::screen::relay::TabRelay>> {
         None
     }
     /// This host's test-only overflow trigger (the mesh test switch, debug builds only); None everywhere else.

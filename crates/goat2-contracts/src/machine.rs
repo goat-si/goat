@@ -268,13 +268,13 @@ fn clean(value: &str) -> Option<&str> {
         Some(v)
     }
 }
-fn read_text<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+pub(crate) fn read_text<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     let s = String::deserialize(d).map_err(|_| serde::de::Error::custom("invalid text"))?;
     clean(&s)
         .map(str::to_owned)
         .ok_or_else(|| serde::de::Error::custom("invalid text"))
 }
-fn write_text<S: Serializer>(s: &str, ser: S) -> Result<S::Ok, S::Error> {
+pub(crate) fn write_text<S: Serializer>(s: &str, ser: S) -> Result<S::Ok, S::Error> {
     let s = clean(s).ok_or_else(|| serde::ser::Error::custom("invalid text"))?;
     ser.serialize_str(s)
 }
@@ -841,6 +841,11 @@ pub struct HostJsonFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub token: Option<String>,
+    /// The desktop tab relay credential (P3-S, [crate::screen_relay]): Electron main reads it to
+    /// send desktop_screen_attach. Secret, like token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub screen_relay_credential: Option<String>,
     #[serde(default)]
     #[ts(optional, as = "Option<String>")]
     pub instance: String,
@@ -881,6 +886,8 @@ impl<'de> Deserialize<'de> for HostJsonFile {
             generation: u64,
             #[serde(default, skip_serializing_if = "Option::is_none")]
             token: Option<String>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            screen_relay_credential: Option<String>,
             #[serde(default)]
             instance: String,
             #[serde(default = "default_owner")]
@@ -908,6 +915,7 @@ impl<'de> Deserialize<'de> for HostJsonFile {
             port: r.port,
             generation: r.generation,
             token: r.token,
+            screen_relay_credential: r.screen_relay_credential,
             instance: r.instance,
             owner: r.owner,
             version: r.version,

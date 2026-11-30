@@ -4,7 +4,7 @@
 // with Remove and Revoke all others (one remove_phones frame). Live only while host_status.phones says the host serves
 // phones; otherwise the board's controls stay as drawn, Planned (owner rule: split features ship behind a switch).
 // The QR text carries the invite secret: it lives in this component's state only, never in UI state or logs.
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { PhoneInvite, PhoneRow } from "@goat2/contracts-rs";
 import { confirmDialog, V1QRCodeSvg } from "@v1/surfaces";
 import { useClient } from "../host/HostProvider.tsx";
@@ -93,6 +93,18 @@ export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
   const scanned = invite !== null && (feed.pairings.some((p) => p.inviteId === invite.inviteId) || feed.ended.some((e) => e.inviteId === invite.inviteId));
   const left = invite === null ? null : remaining(invite.expiresAt, now);
   useEffect(() => { if (invite !== null && (scanned || left === null)) setInvite(null); }, [invite, scanned, left]);
+  // A QR still on screen and not yet scanned is cancelled on the host (cancel_phone_invite, R-D b50a725e173) when the
+  // person presses Cancel or leaves the page, so it stops pairing at once (v1 AuthorizedClientsSettings revoked a pending
+  // link). A scanned one is never cancelled: that would end the phone's waiting pairing as expired.
+  const openInvite = useRef<string | null>(null);
+  openInvite.current = invite !== null && !scanned && left !== null ? invite.inviteId : null;
+  const cancelInvite = useCallback(() => {
+    const inviteId = openInvite.current;
+    openInvite.current = null;
+    // Fire and forget: the QR is gone either way; a host without phones answers not_available.
+    if (inviteId !== null) void client.command({ type: "cancel_phone_invite", inviteId });
+  }, [client]);
+  useEffect(() => cancelInvite, [cancelInvite]);
   // How a pairing this view showed ended (accepted needs no line: the phone joins the list); older endings stay quiet.
   const shown = useRef(new Set<string>());
   for (const pairing of feed.pairings) shown.current.add(pairing.pairingId);
@@ -151,7 +163,7 @@ export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
               <div style={t(12, 16, MUTED)}>The phone then shows a six-digit code; accept it here if it matches.</div>
               <div role="timer" style={t(12, 16, FAINT)}>{`Expires in ${left}`}</div>
             </div>
-            <button type="button" onClick={() => setInvite(null)} style={{ ...BUTTON, ...t(13, 16, MUTED) }}>Cancel</button>
+            <button type="button" onClick={() => { cancelInvite(); setInvite(null); }} style={{ ...BUTTON, ...t(13, 16, MUTED) }}>Cancel</button>
           </div>
         ) : null}
         {feed.pairings.map((pairing) => (

@@ -13,6 +13,7 @@ import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 import { RemoteEnvironmentAuthorization } from "../authorization/service.ts";
 import * as RpcHttp from "../rpc/http.ts";
+import { makeHostDouble } from "../goat2/testing/hostDouble.ts";
 
 import * as ClientCapabilities from "../platform/capabilities.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
@@ -167,6 +168,19 @@ describe("GOAT 2 Pen route", () => {
       const driver = yield* driverWith(() => Effect.die("v1 resolver must not run"));
       const error = yield* driver.connect({ target, profile: Option.none(), enabled: true }, () => Effect.void).pipe(Effect.scoped, Effect.flip);
       expect(error).toMatchObject({ _tag: "ConnectionBlockedError", reason: "unsupported", detail: "Pen connections are unavailable on this client." });
+    }),
+  );
+
+  it.effect("connects the GOAT 2 phone wire without sending v1 RPC frames", () =>
+    Effect.gen(function* () {
+      const target = new Goat2PenConnectionTarget({ environmentId: EnvironmentId.make("machine"), label: "Machine", connectionId: "pen", nodeId: "node", noisePub: "key", relays: [], phoneKeyRef: "ref" });
+      const host = makeHostDouble();
+      const driver = yield* driverWith(() => Effect.die("v1 resolver must not run")).pipe(Effect.provide(Layer.succeed(ClientCapabilities.Goat2PenSocket, { open: () => host.socket })));
+      yield* Effect.scoped(Effect.gen(function* () {
+        const lease = yield* driver.connect({ target, profile: Option.none(), enabled: true }, () => Effect.void);
+        expect((yield* lease.session.initialConfig).environment.environmentId).toBe("machine");
+        expect(host.sent).toEqual([]);
+      }));
     }),
   );
 

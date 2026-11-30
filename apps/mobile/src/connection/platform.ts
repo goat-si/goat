@@ -1,3 +1,5 @@
+import { Goat2MachineIdentity } from "@goat/client-runtime/goat2/machine-identity";
+import { mobileGoat2MachineIdentity } from "./goat2Session";
 import { makeMobileCloudSession } from "./cloud-session";
 import { ClientCapabilities, PlatformConnectionSource } from "@goat/client-runtime/platform";
 import { PenSocket } from "./penSocket";
@@ -157,6 +159,7 @@ const layerCapabilities = Layer.effectContext(
       ClientCapabilities.CloudSession,
       makeMobileCloudSession(() => appAtomRegistry.get(managedRelaySessionAtom)),
     ).pipe(
+      Context.add(Goat2MachineIdentity, mobileGoat2MachineIdentity),
       Context.add(ClientCapabilities.Goat2PenSocket, {
         open: (target) => new PenSocket({
           nodeId: target.nodeId,

@@ -31,8 +31,10 @@ impl CallBudget {
 
 #[derive(Default)]
 pub(super) struct Bindings {
-    turn: String,
+    pub(super) turn: String,
     refs: std::collections::HashMap<String, StoredRef>,
+    /// Tab targetRefs minted this turn ([super::tabs]).
+    pub(super) tabs: std::collections::HashMap<String, super::tabs::StoredTab>,
 }
 
 /// A host-minted app targetRef. The host is the only validator: a cell ref is accepted when
@@ -318,6 +320,7 @@ impl ScreenChild {
             request,
             "",
             None,
+            None,
             Default::default(),
             Default::default(),
             Default::default(),
@@ -325,11 +328,13 @@ impl ScreenChild {
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn run_with_engine(
         &mut self,
         request: CellRequest<'_>,
         thread: &str,
         engine: Option<std::sync::Arc<dyn super::app_port::AppEngine>>,
+        tab_port: Option<std::sync::Arc<dyn super::relay::TabPort>>,
         bindings: std::sync::Arc<std::sync::Mutex<Bindings>>,
         landed: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<u64>>>,
         images: std::sync::Arc<std::sync::Mutex<Vec<super::app_port::AppImage>>>,
@@ -379,6 +384,7 @@ impl ScreenChild {
             if table.turn != turn_id {
                 table.turn = turn_id.into();
                 table.refs.clear();
+                table.tabs.clear();
             }
         }
         let work = async {
@@ -402,6 +408,49 @@ impl ScreenChild {
                         last_call_id = id;
                         if !call_budget.admit() {
                             self.send(&json!({"t":"reply","cellId":cell_id,"callId":frame["callId"],"error":{"code":"call_limit","message":"The screen cell call limit was reached.","effectStarted":false}})).await?;
+                            continue;
+                        }
+                        // Tab calls go through the desktop relay; any other method on a tab
+                        // target is not connected yet (never the app engine's).
+                        let method_name = frame["method"].as_str().unwrap_or_default();
+                        let tab_target = super::tabs::is_tab_target(&frame);
+                        if let Some(method) = super::tabs::TabMethod::route(method_name, tab_target)
+                        {
+                            let call_id = frame["callId"].as_u64().ok_or(ChildError::Protocol)?;
+                            // Only a call that can change the tab can have landed; a read that is
+                            // stopped mid-wait is never counted.
+                            if method.effecting() {
+                                landed.lock().unwrap().insert(call_id);
+                            }
+                            let ctx = super::tabs::TabCallCtx {
+                                thread,
+                                run_id,
+                                turn_id,
+                                deadline,
+                                return_bytes: app_limits.return_bytes as usize,
+                            };
+                            let (body, may_have_landed) = super::tabs::call(
+                                tab_port.as_deref(),
+                                &ctx,
+                                method,
+                                &frame,
+                                &bindings,
+                            )
+                            .await;
+                            if !may_have_landed {
+                                landed.lock().unwrap().remove(&call_id);
+                            }
+                            let mut reply =
+                                json!({"t":"reply", "cellId":cell_id, "callId":frame["callId"]});
+                            reply
+                                .as_object_mut()
+                                .unwrap()
+                                .extend(body.as_object().cloned().unwrap_or_default());
+                            self.send(&reply).await?;
+                            continue;
+                        }
+                        if tab_target {
+                            self.send(&json!({"t":"reply","cellId":cell_id,"callId":frame["callId"],"error":{"code":"unsupported","message":"This tab method is not connected yet; nothing was sent.","nextStep":"Use goto, back, forward, observe, logs or close on a tab for now.","effectStarted":false}})).await?;
                             continue;
                         }
                         let app = frame["method"]
@@ -673,6 +722,7 @@ mod tests {
                 },
                 "thread",
                 Some(app.clone()),
+                None,
                 Default::default(),
                 landed.clone(),
                 Default::default(),
@@ -863,6 +913,7 @@ read reply
                 },
                 "thread",
                 Some(app.clone()),
+                None,
                 Default::default(),
                 Default::default(),
                 Default::default(),
@@ -979,6 +1030,7 @@ read reply
                 },
                 "thread",
                 Some(app.clone()),
+                None,
                 Default::default(),
                 landed.clone(),
                 Default::default(),
@@ -1071,6 +1123,7 @@ read reply
                 },
                 "thread",
                 Some(app.clone()),
+                None,
                 Default::default(),
                 landed.clone(),
                 held.clone(),

@@ -1223,6 +1223,9 @@ importers:
       '@goat/source-control-definitions':
         specifier: workspace:*
         version: link:../source-control-definitions
+      '@goat2/contracts-rs':
+        specifier: workspace:*
+        version: link:../../contracts-rs
       '@pierre/diffs':
         specifier: 1.7.0-beta.3
         version: 1.7.0-beta.3(patch_hash=ded1bdb3ac54fb1dec251ade35692dab35b24b96090dd0892fca9eeba1bbb41e)(@shikijs/themes@4.6.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)

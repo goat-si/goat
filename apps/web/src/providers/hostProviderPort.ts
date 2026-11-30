@@ -3,7 +3,7 @@
 // v1 methods GOAT 2 does not serve in Part 2 are refused with a plain sentence instead of pretending to work.
 import type { HostClient, ProviderFeedState } from "../host/client.ts";
 import type { ClientFrame } from "@goat2/contracts-rs";
-import type { ProviderPortMethod, ProviderPortShape, ProviderPortStream } from "@v1/surfaces";
+import type { ProviderPortMethod, ProviderPortShape, ProviderPortStream } from "../v1/seam/goat2/surfaces.types.ts";
 import type { ProviderAuthState, ProviderCommandBody, ProviderCommandValue, ProviderInstallState, ServerProviderEntry } from "./wire.ts";
 
 export type HostProviderMethod = ProviderPortMethod | "goat2.deleteProviderInstance";

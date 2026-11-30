@@ -42,6 +42,7 @@ import { resolveExternalWebLinkHref } from "./externalLinkContextMenu";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import { CopyRegion, ShellCommandLine, ToolCallCard } from "./ToolCallCard";
 import { useInitialOutputReady, type TurnItemSource } from "./timelineRowContext";
+import { OutputLoadError } from "./OutputLoadError";
 
 interface V2ItemInspectorProps {
   readonly onInitialOutputReady?: (() => void) | undefined;
@@ -254,7 +255,7 @@ function ToolOutput(props: ToolOutputState & { readonly hideImages?: boolean }) 
   ) : props.pending ? (
     <div className="text-muted-foreground italic">Loading output…</div>
   ) : props.error ? (
-    <div className="text-destructive">Couldn&apos;t load output: {props.error}</div>
+    <OutputLoadError error={props.error} />
   ) : props.empty && props.images.length === 0 && links === null ? (
     <div className="text-muted-foreground italic">No output.</div>
   ) : null;

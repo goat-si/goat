@@ -451,6 +451,20 @@ impl EngineFactory for HelperFactory {
         })
     }
 
+    /// `muse resume <uuid>` for Muse (crate::terminal). Cursor and OpenCode refuse: their CLIs'
+    /// resume of a session the SDK created could not be checked.
+    fn terminal_resume(
+        &self,
+        target: &ProviderTarget,
+        session: &EngineRef,
+        engine: &goat2_contracts::EngineConfig,
+    ) -> Result<goat2_engine_api::TerminalLaunch, EngineError> {
+        match self.engine {
+            HelperEngine::Muse => crate::terminal::muse_launch(target, session, engine),
+            _ => Err(EngineError::Unsupported("terminal_resume".into())),
+        }
+    }
+
     fn capabilities(&self) -> ProviderCapabilities {
         if let Some(probed) = self
             .probed_capabilities

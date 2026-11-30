@@ -654,6 +654,7 @@ impl Drop for Ticket {
 
 pub struct Supervisor {
     app_engine: Option<Arc<dyn super::app_port::AppEngine>>,
+    tab_port: Option<Arc<dyn super::relay::TabPort>>,
     threads: Mutex<HashMap<String, Arc<Thread>>>,
     slots: Arc<Semaphore>,
     live_slots: Arc<Semaphore>,
@@ -674,9 +675,15 @@ impl Supervisor {
         supervisor.app_engine = app_engine;
         supervisor
     }
+    /// The desktop tab relay screen cells reach tabs through.
+    pub fn with_tab_port(mut self, tab_port: Option<Arc<dyn super::relay::TabPort>>) -> Self {
+        self.tab_port = tab_port;
+        self
+    }
     pub fn with_idle(path: PathBuf, idle: Duration) -> Self {
         Self {
             app_engine: None,
+            tab_port: None,
             threads: Mutex::new(HashMap::new()),
             slots: Arc::new(Semaphore::new(CAPACITY)),
             live_slots: Arc::new(Semaphore::new(CAPACITY)),
@@ -839,7 +846,7 @@ impl Supervisor {
         let reset = request.reset;
         let result = tokio::select! { biased;
             _ = ticket.cancel.changed() => { child.kill().await; return Err(SupervisorError::Stopped); },
-            result = child.child().run_with_engine(request, &ticket.thread_id, self.app_engine.clone(), ticket.thread.bindings.clone(), ticket.landed.clone(), ticket.images.clone()) => result,
+            result = child.child().run_with_engine(request, &ticket.thread_id, self.app_engine.clone(), self.tab_port.clone(), ticket.thread.bindings.clone(), ticket.landed.clone(), ticket.images.clone()) => result,
         };
         let frame = result?;
         let expired = matches!(frame["status"].as_str(), Some("deadline" | "stopped"));

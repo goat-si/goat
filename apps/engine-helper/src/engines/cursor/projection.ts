@@ -1,6 +1,6 @@
 import type { InteractionUpdate, ToolCall } from "@cursor/sdk";
 import type { EngineHost } from "../../engine.ts";
-import { assistantMessage, item, reasoning } from "../../items.ts";
+import { assistantMessage, item, outputTail, reasoning } from "../../items.ts";
 import type { HelperItem } from "../../protocol.ts";
 import { CursorTransportFailure } from "./transportFailure.ts";
 
@@ -90,7 +90,7 @@ export class CursorProjection {
         if (id && this.#pending.get(id)?.type === "shell" && (update.event.case === "stdout" || update.event.case === "stderr") && typeof value === "object" && value !== null && "data" in value && typeof value.data === "string") {
           this.host.emit({ type: "content_delta", turnId: this.turnId, itemId: `${this.sessionId}:${this.turnId}:tool:${id}`, streamKind: "command_output", text: value.data });
           const output = (this.#shellOutput.get(id) ?? "") + value.data;
-          this.#shellOutput.set(id, output.length > 512 * 1024 ? output.slice(-256 * 1024) : output);
+          this.#shellOutput.set(id, output.length > 512 * 1024 ? outputTail(output) : output);
         }
         break;
       }
@@ -120,7 +120,7 @@ export class CursorProjection {
     switch (call.type) {
       case "shell": {
         const value = call.result?.status === "success" ? call.result.value : undefined;
-        const output = (value ? [value.stdout, value.stderr].filter(part => typeof part === "string" && part.length > 0).join("\n") : "") || (this.#shellOutput.get(callId) ?? "").slice(-256 * 1024);
+        const output = outputTail((value ? [value.stdout, value.stderr].filter(part => typeof part === "string" && part.length > 0).join("\n") : "") || (this.#shellOutput.get(callId) ?? ""));
         this.#shellOutput.delete(callId);
         result = item(base, "command_execution", { input: call.args.command, ...(output ? { output } : {}), ...(typeof value?.exitCode === "number" ? { exitCode: value.exitCode } : {}) }); break;
       }

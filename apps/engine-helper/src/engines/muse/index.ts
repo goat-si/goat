@@ -4,7 +4,7 @@ import type { EngineHost, EngineModule, EngineSession } from "../../engine.ts";
 import { errorItem, item } from "../../items.ts";
 import { failureCategory, safeFailure } from "../../failures.ts";
 import { HelperError, type EngineEvent, type EngineInput, type InitializeParams, type RequestAnswer, type TurnSettings, type TurnStartResult, type SteerResult, type ProbeParams, type ProbeResult } from "../../protocol.ts";
-import { createSafeHost } from "../../redact.ts";
+import { createSafeHost, type SafeEngineHost } from "../../redact.ts";
 import { clampPercent, isRecord } from "../../usageLimitsCommon.ts";
 import type { ProviderUsageSnapshot, ThreadTokenUsageSnapshot } from "@goat2/contracts-rs";
 import { createMuseHost, museEnvironment } from "./sdk.ts";
@@ -195,11 +195,15 @@ class MuseSession implements EngineSession {
   private readonly deltaKinds = new Map<string, "assistant_text" | "reasoning_text" | "command_output">();
   private readonly native: Host;
   private readonly params: InitializeParams;
-  private readonly host: EngineHost;
+  private readonly host: SafeEngineHost;
   constructor(native: Host, params: InitializeParams, host: EngineHost, id: string) {
     this.native = native;
     this.params = params;
-    this.host = createSafeHost(host, { params, preserveEnvelope: preserveMuseEnvelope });
+    this.host = createSafeHost(host, {
+      params,
+      deltaHoldback: "prefix",
+      preserveEnvelope: preserveMuseEnvelope,
+    });
     this.engineRef = id;
     this.first = params.resume === null;
     this.model = params.modelSelection.model;
@@ -216,6 +220,7 @@ class MuseSession implements EngineSession {
   private delta(turn: Active, id: string, text: string, final = false, kind: "assistant_text" | "reasoning_text" | "command_output" = "assistant_text") {
     const key = `${turn.id}:${id}`;
     if (final) {
+      this.host.flushItem(key);
       this.deltaKinds.delete(key);
       return;
     }

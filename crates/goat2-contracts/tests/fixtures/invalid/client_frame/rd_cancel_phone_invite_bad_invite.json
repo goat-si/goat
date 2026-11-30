@@ -1,0 +1,6 @@
+{
+  "type": "cancel_phone_invite",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "inviteId": "not an invite"
+}

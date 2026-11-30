@@ -66,16 +66,19 @@ fn main() {
         libc::setpgid(0, 0);
     }
     user_initiated_qos();
-    // Tracing is off by default (warnings and errors only); GOAT2_LOG turns more on.
-    tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        // host.log and the service log are files: colour only on a terminal.
-        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
-        .with_env_filter(
+    // Tracing is off by default (warnings and errors only); GOAT2_LOG turns more on, except the
+    // WebSocket transport's payload lines (goat2_host::logging).
+    {
+        use tracing_subscriber::util::SubscriberInitExt;
+        goat2_host::logging::subscriber(
             tracing_subscriber::EnvFilter::try_from_env("GOAT2_LOG")
                 .unwrap_or_else(|_| "warn".into()),
+            std::io::stderr,
+            // host.log and the service log are files: colour only on a terminal.
+            std::io::IsTerminal::is_terminal(&std::io::stderr()),
         )
         .init();
+    }
     let exit_on_stdin_close = cfg.exit_on_stdin_close;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

@@ -9,14 +9,15 @@ import { V1Boundary as Boundary } from "../V1Boundary.tsx";
 import { V1Fixture as Fixture } from "../fixture/V1Fixture.tsx";
 import { setGoat2Location, setGoat2Navigator } from "../npm/tanstack-react-router";
 import { installProviderPort as installPort, type ProviderPort } from "./providerPort";
-import { ProvidersSettingsScreen as ProvidersScreen } from "./ProvidersSettingsScreen";
 import { AppearanceSettingsScreen as AppearanceScreen } from "./AppearanceSettingsScreen";
+import { setTheme as setThemeFn, useTheme as useThemeFn } from "../hooks/useTheme";
 import { initializeAppearance as initializeAppearanceFn } from "../hooks/useAppearancePrefs";
+import {
+  onOpenCommandPalette as onOpenCommandPaletteBus,
+  openCommandPalette as openCommandPaletteBus,
+} from "../../commandPaletteBus";
 import { GeneralSettingsScreen as GeneralScreen } from "./GeneralSettingsScreen";
 import { SkillsMcpSettingsScreen as SkillsMcpScreen } from "./SkillsMcpSettingsScreen";
-import { SettingsNavFrame } from "./SettingsNavFrame";
-import { Goat2ModelPicker } from "./Goat2ModelPicker";
-import { BotModelSettings as BotModel } from "./BotModelSettings";
 import { V1ThreadTimeline as ThreadTimeline } from "./timeline/V1ThreadTimeline.tsx";
 export { openThreadFindForId } from "./timeline/openThreadFind.ts";
 import { V1ThreadProjectScripts as ThreadProjectScripts, V1ThreadTerminal as ThreadTerminal, useThreadTerminalDrawer as useTerminalDrawer } from "./V1ThreadTerminal.tsx";
@@ -128,14 +129,20 @@ export const V1QRCodeSvg: typeof Api.V1QRCodeSvg = QRCodeSvg;
 // The host's entries are validated where they enter v1 (toServerProvider decodes with v1's ServerProvider schema),
 // so the boundary accepts the plain GOAT 2 shape.
 export const installProviderPort: typeof Api.installProviderPort = (port) => installPort(port as ProviderPort | null);
-export const ProvidersSettingsScreen: typeof Api.ProvidersSettingsScreen = ProvidersScreen;
 export const AppearanceSettingsScreen: typeof Api.AppearanceSettingsScreen = AppearanceScreen;
+export const useTheme: typeof Api.useTheme = useThemeFn;
+export const setTheme: typeof Api.setTheme = setThemeFn;
+export const openCommandPalette: typeof Api.openCommandPalette = (detail) => openCommandPaletteBus(detail);
+export const onOpenCommandPalette: typeof Api.onOpenCommandPalette = (listener) =>
+  onOpenCommandPaletteBus((detail) => {
+    listener({
+      ...(detail.open !== undefined ? { open: detail.open } : {}),
+      ...(detail.query !== undefined ? { query: detail.query } : {}),
+    });
+  });
 export const initializeAppearance: typeof Api.initializeAppearance = initializeAppearanceFn;
 export const GeneralSettingsScreen: typeof Api.GeneralSettingsScreen = GeneralScreen;
 export const SkillsMcpSettingsScreen: typeof Api.SkillsMcpSettingsScreen = SkillsMcpScreen;
-export const SettingsSidebarNav: typeof Api.SettingsSidebarNav = SettingsNavFrame;
-export const ModelPicker: typeof Api.ModelPicker = Goat2ModelPicker;
-export const BotModelSettings: typeof Api.BotModelSettings = BotModel;
 export const V1ThreadTimeline: typeof Api.V1ThreadTimeline = ThreadTimeline;
 export const V1ThreadTerminal: typeof Api.V1ThreadTerminal = ThreadTerminal;
 export const V1ThreadProjectScripts: typeof Api.V1ThreadProjectScripts = ThreadProjectScripts;
@@ -162,8 +169,3 @@ export const setV1Navigator: typeof Api.setV1Navigator = (navigate) =>
       typeof options.search === "function" ? options.search(current.search) : options.search ?? (options.to ? {} : current.search);
     navigate({ pathname: options.to ?? current.pathname, hash: options.hash ?? "", search });
   });
-
-// Typecheck reach (tsconfig.v1.json): lifted provider screens GOAT 2 mounts through the wrappers above or next.
-export { ProviderModelPicker } from "../../components/chat/ProviderModelPicker";
-export { AddProviderInstanceDialog } from "../../components/settings/AddProviderInstanceDialog";
-export { providerClients } from "../../components/settings/providerDriverMeta";

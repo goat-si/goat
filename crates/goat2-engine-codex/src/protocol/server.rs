@@ -308,6 +308,9 @@ pub enum ThreadItem {
         exit_code: Option<i32>,
         #[serde(default)]
         status: Option<String>,
+        /// What the command printed (pinned CommandExecutionThreadItem.aggregatedOutput).
+        #[serde(default)]
+        aggregated_output: Option<String>,
     },
     FileChange {
         id: String,

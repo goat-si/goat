@@ -94,12 +94,25 @@ async fn host_with_terminal_dir(
     generation: u64,
     terminal_dir: &Path,
 ) -> (Host, FakeEngine) {
+    host_with(root, socket, driver, generation, terminal_dir, None).await
+}
+
+/// [host_with_terminal_dir] whose engine's terminal resume is `tui` when given, else the
+/// driver's real factory (Codex, Claude, Muse) or none.
+async fn host_with(
+    root: &Path,
+    socket: &Path,
+    driver: &EngineDriver,
+    generation: u64,
+    terminal_dir: &Path,
+    tui: Option<Arc<dyn EngineFactory>>,
+) -> (Host, FakeEngine) {
     let fake = FakeEngine::new(FakeScript {
         auto_finish: false,
         ..Default::default()
     });
     fake.set_driver(driver.clone());
-    let tui: Option<Arc<dyn EngineFactory>> = match driver {
+    let tui: Option<Arc<dyn EngineFactory>> = tui.or_else(|| match driver {
         EngineDriver::Codex => {
             use goat2_engine_codex::engine::{CodexEngineFactory, CodexEngineOptions};
             Some(Arc::new(CodexEngineFactory::new(CodexEngineOptions {
@@ -117,8 +130,13 @@ async fn host_with_terminal_dir(
                 .push(("GOAT2_HOST_TOKEN".into(), UI_TOKEN.into()));
             Some(Arc::new(factory))
         }
+        EngineDriver::Muse => goat2_engine_sdk::HelperFactory::new(
+            EngineDriver::Muse,
+            goat2_engine_sdk::HelperLaunch::new("node", "/opt/test/engine-helper.js"),
+        )
+        .map(|factory| Arc::new(factory) as Arc<dyn EngineFactory>),
         _ => None,
-    };
+    });
     let factory: Arc<dyn EngineFactory> = Arc::new(TestFactory {
         engine: fake.clone(),
         tui,
@@ -485,6 +503,80 @@ async fn claude_tui_hands_off_a_private_instance_and_releases_it_on_exit() {
     .await;
 }
 
+/// An engine outside Codex and Claude hands off when its factory has a terminal resume: the
+/// host asks the factory and does not keep its own list of engines (Muse, `muse resume <id>`).
+#[tokio::test]
+async fn an_sdk_engine_with_a_terminal_resume_hands_off_through_its_factory() {
+    let data = tempfile::tempdir().unwrap();
+    let root = data.path();
+    let core = FakeCore::start(vec![]).await;
+    let driver = EngineDriver::Muse;
+    let (host, fake) = host(root, &core.socket, &driver, 1).await;
+    let bin = "/opt/test/muse";
+    let id = create(
+        &host,
+        &driver,
+        json!({"binaryPath":bin, "launchArgs":"--base-url https://m.test"}),
+    )
+    .await;
+    let (mut events, _) = host.watch_thread(&id);
+    send(&host, &id, "followup", "first").await.unwrap();
+    line(&mut events, |event| {
+        matches!(event, LogEvent::RunAccepted(_))
+    })
+    .await;
+    assert!(fake.finish_turn(&id, "done"));
+    line(&mut events, |event| {
+        matches!(event, LogEvent::RunFinished(_))
+    })
+    .await;
+    let native = host.store().card(&id).unwrap().engine_ref.unwrap().id;
+    let opened = open_tui(&host, &id, "open", 90)
+        .await
+        .unwrap()
+        .terminal
+        .unwrap();
+    assert_eq!(opened.argv, [bin, "resume", &native]);
+    let runs = core.tui_runs();
+    assert_eq!(runs.len(), 1);
+    let relayed: Vec<String> = runs[0]
+        .args
+        .iter()
+        .map(|arg| arg.to_str().unwrap().to_owned())
+        .collect();
+    // The thread runs with full access, as the helper's `muse serve` would.
+    assert_eq!(
+        relayed,
+        [
+            "--base-url",
+            "https://m.test",
+            "--trust-workspace",
+            "--disable-sandbox",
+            "--permission-profile",
+            ":unrestricted",
+            "resume",
+            &native
+        ]
+    );
+    assert_eq!(
+        runs[0].env.get(OsStr::new("TUI_PROVIDER_KEY")).unwrap(),
+        PROVIDER_SECRET
+    );
+    assert_eq!(
+        runs[0].env.get(OsStr::new("MUSE_NO_AUTO_UPDATE")).unwrap(),
+        "1"
+    );
+    for name in ["GOAT2_HOST_TOKEN", "GOAT_THREAD_ID"] {
+        assert!(!runs[0].env.contains_key(OsStr::new(name)), "{name}");
+    }
+    assert!(
+        fake.calls()
+            .iter()
+            .any(|call| matches!(call, FakeCall::Shutdown { thread_id } if thread_id == &id))
+    );
+    host.shutdown().await;
+}
+
 #[tokio::test]
 async fn handoff_refuses_unsupported_engines_and_inputs_waiting_in_collect() {
     let data = tempfile::tempdir().unwrap();
@@ -524,6 +616,78 @@ async fn handoff_refuses_unsupported_engines_and_inputs_waiting_in_collect() {
             .iter()
             .any(|call| matches!(call, FakeCall::Shutdown { .. }))
     );
+    host.shutdown().await;
+}
+
+/// A side chat is its own engine session: a parent held by the terminal UI does not block it,
+/// and a side chat held by the terminal UI refuses its own runs without blocking the parent.
+#[tokio::test]
+async fn pi_opens_its_terminal_ui_only_on_full_access_and_says_why_otherwise() {
+    let data = tempfile::tempdir().unwrap();
+    let root = data.path();
+    let core = FakeCore::start(vec![]).await;
+    let driver = EngineDriver::Pi;
+    let pi: Arc<dyn EngineFactory> =
+        Arc::new(goat2_engine_sdk::PiFactory::for_driver(EngineDriver::Pi).unwrap());
+    let (host, fake) = host_with(root, &core.socket, &driver, 1, root, Some(pi)).await;
+    let bin = "/opt/test/pi";
+    create(&host, &driver, json!({"binaryPath":bin})).await;
+    let mut threads = Vec::new();
+    for mode in ["approval-required", "full-access"] {
+        let id = command(
+            &host,
+            json!({"type":"start_thread", "kind":"user", "title":"pi tui", "runtimeMode":mode,
+                "modelSelection":{"instanceId":INSTANCE, "model":"test-model"}}),
+            &format!("thread-{mode}"),
+        )
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+        let (mut events, _) = host.watch_thread(&id);
+        send(&host, &id, "followup", &format!("first-{mode}"))
+            .await
+            .unwrap();
+        line(&mut events, |event| {
+            matches!(event, LogEvent::RunAccepted(_))
+        })
+        .await;
+        assert!(fake.finish_turn(&id, "done"));
+        line(&mut events, |event| {
+            matches!(event, LogEvent::RunFinished(_))
+        })
+        .await;
+        threads.push(id);
+    }
+    let refused = open_tui(&host, &threads[0], "supervised", 90)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.reason, "not_allowed");
+    assert_eq!(
+        refused.message,
+        "Pi's terminal UI cannot enforce this thread's approvals; switch the thread to full \
+         access to open it in the terminal."
+    );
+    assert!(core.tui_runs().is_empty());
+    assert!(
+        !fake.calls().iter().any(
+            |call| matches!(call, FakeCall::Shutdown { thread_id } if thread_id == &threads[0])
+        )
+    );
+    let native = host
+        .store()
+        .card(&threads[1])
+        .unwrap()
+        .engine_ref
+        .unwrap()
+        .id;
+    let opened = open_tui(&host, &threads[1], "full", 90)
+        .await
+        .unwrap()
+        .terminal
+        .unwrap();
+    assert_eq!(opened.argv, [bin, "--session", &native]);
+    assert_eq!(core.tui_runs().len(), 1);
     host.shutdown().await;
 }
 

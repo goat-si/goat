@@ -6,7 +6,6 @@ export const PLANNED = {
   multiplexer: { state: "planned", what: "Open threads side by side in panes" },
   "library-memory": { state: "undecided", what: "Browse and edit what bots remember" },
   machines: { state: "planned", what: "Pick and wake the machines your bots run on" },
-  search: { state: "planned", what: "Search across bots and threads" },
   "settings-accounts": { state: "planned", what: "Accounts, providers and sign-in" },
   "settings-section": { state: "planned", what: "This part of Settings" },
   "terminal-lens": { state: "planned", what: "See a thread as its terminal" },

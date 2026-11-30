@@ -93,6 +93,13 @@
       "minimum": 0,
       "type": "integer"
     },
+    "screenRelayCredential": {
+      "description": "The desktop tab relay credential (P3-S, [crate::screen_relay]): Electron main reads it to\nsend desktop_screen_attach. Secret, like token.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "startedAtMs": {
       "default": 0,
       "format": "uint64",

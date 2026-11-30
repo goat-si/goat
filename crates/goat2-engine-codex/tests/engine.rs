@@ -3160,3 +3160,51 @@ async fn stopping_a_turn_stops_its_subagents_and_their_late_turns() {
     );
     finish(h).await;
 }
+
+/// Owner data rule 2026-12-01: a finished command or tool carries its output while the session
+/// lives (the host keeps it in the thread's blobs), after the live output rule: the session's
+/// GOAT MCP token never shows in it.
+#[tokio::test]
+async fn a_finished_command_and_tool_carry_their_output_without_the_session_token() {
+    let t = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&t);
+    let turn = recorded_turn(&t);
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("turn/started"));
+    let token = "test-token-0123456789abcdef";
+    for item in [
+        json!({"type": "commandExecution", "id": "cmd", "command": "env", "status": "completed", "exitCode": 0,
+            "aggregatedOutput": format!("GOAT_TOKEN={token}\nok\n")}),
+        json!({"type": "mcpToolCall", "id": "mcp", "server": "s", "tool": "t", "status": "completed", "arguments": {},
+            "result": {"content": [{"type": "text", "text": format!("said {token}")}]}}),
+    ] {
+        entries.push(emit(json!({"method": "item/completed", "params": {"threadId": thread, "turnId": turn, "completedAtMs": 1_795_953_001_000_i64, "item": item}})));
+    }
+    entries.push(turn_completed(&thread, &turn, "completed"));
+    let t = synthetic("tool-output-kept", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    accepted(
+        h.session
+            .start_turn(
+                input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+                &settings(RuntimeMode::ApprovalRequired),
+            )
+            .await,
+    );
+    let events = until(&mut h, is_finished).await;
+    let items: Vec<Value> = events
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::ItemCompleted { item, .. } => Some(serde_json::to_value(item).unwrap()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(items.len(), 2, "{events:#?}");
+    assert_eq!(items[0]["output"], "GOAT_TOKEN=[redacted]\nok\n");
+    assert!(items[0].get("outputOmitted").is_none());
+    assert_eq!(
+        items[1]["output"],
+        json!([{"type": "text", "text": "said [redacted]"}])
+    );
+    assert!(items[1].get("outputOmitted").is_none());
+    finish(h).await;
+}

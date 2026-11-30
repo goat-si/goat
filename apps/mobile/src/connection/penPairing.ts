@@ -21,6 +21,11 @@ const REFUSED_INVITE = "the machine refused this invite: it was used, expired or
 const KNOWN_REFUSALS: ReadonlySet<string> = new Set(["mismatch", "declined", "expired", "full"]);
 const REFUSED_PAIRING = "the machine refused this pairing";
 
+/** A pairing, recovery or identity completion is already running on this storage; retry after it ends. */
+export class PenPairingBusyError extends Error {
+  constructor() { super("Pen pairing already in progress"); this.name = "PenPairingBusyError"; }
+}
+
 // The goat2 host answers 400 unless the name is 1-64 characters, trimmed, with no control or line/paragraph separator
 // characters, and the lowercased platform matches ^[a-z0-9][a-z0-9._-]{0,31}$ (R-D, goat2_mesh_pairing).
 const PLATFORM = /^[a-z0-9][a-z0-9._-]{0,31}$/;
@@ -246,7 +251,7 @@ export function createPenPairing(options: PenPairingOptions) {
       try { return await pairingKeys.ids(); } catch { throw new Error("could not load Pen pairings"); }
     },
     async pair(input: string | Uint8Array): Promise<PairingView> {
-      if (pairingBusy.has(options.storage)) throw new Error("Pen pairing already in progress");
+      if (pairingBusy.has(options.storage)) throw new PenPairingBusyError();
       pairingBusy.add(options.storage);
       try {
         const qr = decodeMobilePenPairQr(input, { nowSeconds: Math.floor(options.clock.now() / 1000), compiledRelays: await (options.relays ?? loadPenRelays)() });
@@ -266,7 +271,7 @@ export function createPenPairing(options: PenPairingOptions) {
     },
     async resume(nodeId: string): Promise<PairingView | undefined> {
       if (!validNodeId(nodeId)) throw new Error("invalid Pen node id");
-      if (pairingBusy.has(options.storage)) throw new Error("Pen pairing already in progress");
+      if (pairingBusy.has(options.storage)) throw new PenPairingBusyError();
       pairingBusy.add(options.storage);
       try {
         identity = undefined;
@@ -278,7 +283,7 @@ export function createPenPairing(options: PenPairingOptions) {
     },
     async completeMachineIdentity(nodeId: string, value: { environmentId: string; label: string }) {
       if (!validNodeId(nodeId)) throw new Error("invalid Pen node id");
-      if (pairingBusy.has(options.storage)) throw new Error("Pen pairing already in progress");
+      if (pairingBusy.has(options.storage)) throw new PenPairingBusyError();
       pairingBusy.add(options.storage);
       try { return await machines.completeMachineIdentity(nodeId, value); }
       catch { throw new Error("could not complete Pen machine identity"); }

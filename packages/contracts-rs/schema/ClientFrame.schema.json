@@ -1043,7 +1043,7 @@
       "type": "string"
     },
     "ScreenRelayCredential": {
-      "description": "The relay credential the host minted and wrote only to host.json (base64url of 32\nrandom bytes). Secret: Debug prints a redaction; never log or persist it.",
+      "description": "The relay credential the host minted and wrote only to host.json (base64url of 32 random\nbytes, no padding). Secret: Debug prints a redaction; never log or persist it. It has no Hash\nand no ordering, and its equality (needed by the frame's derived PartialEq) compares in\nconstant time; the host checks it with [ScreenRelayCredential::verify].",
       "maxLength": 43,
       "minLength": 43,
       "pattern": "^[A-Za-z0-9_-]{43}$",
@@ -1471,6 +1471,67 @@
           "required": [
             "type",
             "reference"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SnoozePresetDayKnown": {
+      "enum": [
+        "today",
+        "tomorrow",
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
+        "sunday"
+      ],
+      "type": "string"
+    },
+    "SnoozePresetInput": {
+      "description": "A preset as `update_settings` takes it: like [SnoozePreset] with a known day only.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "after",
+              "type": "string"
+            },
+            "minutes": {
+              "format": "uint32",
+              "maximum": 43200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "minutes"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "day": {
+              "$ref": "#/$defs/SnoozePresetDayKnown"
+            },
+            "kind": {
+              "const": "at",
+              "type": "string"
+            },
+            "time": {
+              "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "day",
+            "time"
           ],
           "type": "object"
         }
@@ -2496,6 +2557,10 @@
           "$ref": "#/$defs/AgentToolListing",
           "description": "Sets [crate::HostSettings::agent_tool_listing]. Absent leaves it as it is; null is invalid."
         },
+        "autoResumeLimitedThreads": {
+          "description": "Sets [crate::HostSettings::auto_resume_limited_threads]. Absent leaves it; null is invalid.",
+          "type": "boolean"
+        },
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
@@ -2537,6 +2602,18 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "snoozeLimitedThreads": {
+          "description": "Sets [crate::HostSettings::snooze_limited_threads]. Absent leaves it; null is invalid.",
+          "type": "boolean"
+        },
+        "snoozePresets": {
+          "description": "Replaces [crate::HostSettings::snooze_presets] (C5-32; at most\n[crate::limits::MAX_SNOOZE_PRESETS], known days only; `[]` empties the menu as in v1).\nAbsent leaves it; null is invalid.",
+          "items": {
+            "$ref": "#/$defs/SnoozePresetInput"
+          },
+          "maxItems": 8,
+          "type": "array"
         },
         "textGenerationModelSelection": {
           "$ref": "#/$defs/ModelSelection",
@@ -3844,6 +3921,49 @@
       "type": "object"
     },
     {
+      "description": "Restart a terminal this GOAT owns (v1 `terminal.restart`): its program ends and starts again in\nthe same folder with the same arguments at `cols`x`rows`, with empty history. herdr-core never\nreuses a terminal id, so the restarted terminal has a new `terminalId`; views of the old one get\n`terminal_exited` `killed`. Answer: `command_result` with `terminal`. Deduped by\n`clientRequestId` like `terminal_open`. A session's terminal hand-off is refused.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cols": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "rows": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "terminalId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "terminal_restart",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "terminalId",
+        "cols",
+        "rows"
+      ],
+      "type": "object"
+    },
+    {
       "additionalProperties": false,
       "description": "List a folder's Git branches and remote-tracking refs (v1 `vcs.listRefs`; the fields after\nthe ids are v1 `VcsListRefsInput`, git.ts:146-157 @ 916b5ccc1b2). Answer: `command_result`\nwith `listRefs`. A folder outside any Git repository, or one that does not exist, answers\n`isRepo: false` with no refs. A read: every frame is answered afresh, never replayed.",
       "properties": {
@@ -5132,7 +5252,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "\"Pair a device\" (R-D; R-E's Settings > Machines): a new Pen service invite for this machine, answered by\ncommand_result with value.phoneInvite {inviteId, qr, expiresAt}. It replaces this machine's live invite (one\nat a time; the old QR stops pairing). Code `resource_exhausted`, reason `phones_full` when MAX_PHONES (8)\nphones are listed. The QR text carries the invite secret: local UI socket only (refused on a Pen-delivered\nstream, not an MCP entry), never logged and never echoed. `not_available` (passing) on a host that serves no\nphones. Authority: the person at this machine's local UI (never a Pen-delivered stream or an MCP caller); the host\nlogs it as the local UI's, without the QR. Deduplicated by clientRequestId without keeping the secret for a\nreplay: a resend with the same clientRequestId is refused with code `conflict`, reason\n`invite_already_created` (fixed text, never the QR) and makes no second invite, so the QR already shown stays\nvalid until it expires or a later call replaces it; a client that lost the answer sends a new clientRequestId\nto get a fresh invite (lane C P1). That refusal holds only while the host's dedupe entry for the key lives\n(the cache is bounded and in memory): once it is gone (evicted, or the host restarted) a same-key resend makes\na fresh invite that replaces the earlier one, so the earlier QR stops pairing. The QR is never replayed. A\nclient uses a new clientRequestId for every \"Pair a device\".",
+      "description": "\"Pair a device\" (R-D; R-E's Settings > Machines): a new Pen service invite for this machine, answered by\ncommand_result with value.phoneInvite {inviteId, qr, expiresAt}. It replaces this machine's live invite (one\nat a time; the old QR stops pairing). Code `resource_exhausted`, reason `phones_full` when MAX_PHONES (8)\nphones are listed. The QR text carries the invite secret: local UI socket only (refused on a Pen-delivered\nstream, not an MCP entry), never logged and never echoed. `not_available` (passing) on a host that serves no\nphones. Authority: the person at this machine's local UI (never a Pen-delivered stream or an MCP caller); the host\nlogs it as the local UI's, without the QR. Deduplicated by clientRequestId without keeping the secret for a\nreplay: a resend with the same clientRequestId is refused with code `conflict`, reason\n`invite_already_created` (fixed text, never the QR) and makes no second invite, so the QR already shown stays\nvalid until it expires or a later call replaces it; a client that lost the answer sends a new clientRequestId\nto get a fresh invite (lane C P1). That refusal holds only while the host's dedupe entry for the key lives\n(the cache is bounded and in memory): once it is gone (evicted, or the host restarted) a same-key resend makes\na fresh invite that replaces the earlier one, so the earlier QR stops pairing. The QR is never replayed. A\nclient uses a new clientRequestId for every \"Pair a device\". `invite_already_created` means an invite was made,\nor is being made, by the first request with that key: when that first request then fails, its own refusal\nreplaces the reservation and a resend runs again.",
       "properties": {
         "clientRequestId": {
           "maxLength": 256,
@@ -5193,7 +5313,38 @@
     },
     {
       "additionalProperties": false,
-      "description": "Remove phones from this machine (R-D; R-E's row \"Remove\" and \"Revoke all others\" send one frame): each listed\nphone's key leaves the Pen client list in one change and its open streams close at once. A lost phone's revoke\nis this command, and it never fails toward keeping access: the phones are dropped and their streams closed even\nwhen the list cannot be saved, and the save failure is reported after (code `internal`, reason\n`phones_not_saved`). When the Pen node does not take the smaller list (unreachable or refused), the phones are\nstill dropped here and refused by this host's phone router, the host keeps sending the list until the node takes\nit, and the command answers code `unavailable`, reason `phones_not_revoked_at_node`, retryable, passing (a\nresend runs again and reports the node's state then). Ids not listed are ignored (removing is idempotent).\nLocal UI socket only. Success: command_result with an empty value; deduplicated by clientRequestId.",
+      "description": "Revoke this machine's live invite (R-D slice 4; R-E's Cancel, and leaving the pairing dialog): the QR stops\npairing at once (Pen service.invite.cancel) and every pairing still waiting on it ends with phone_pairing_ended,\noutcome `expired`. An inviteId that is not the live invite (expired, replaced or cancelled already) changes\nnothing and succeeds (cancelling is idempotent); a phone already listed stays listed (remove_phones removes it).\nLocal UI socket only. `not_available` (passing) on a host that serves no phones. Success: command_result with an\nempty value; deduplicated by clientRequestId.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "inviteId": {
+          "pattern": "^[A-Za-z0-9_-]{16}$",
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "cancel_phone_invite",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "inviteId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Remove phones from this machine (R-D; R-E's row \"Remove\" and \"Revoke all others\" send one frame): each listed\nphone's key leaves the Pen client list in one change and its open streams close at once. A lost phone's revoke\nis this command, and it never fails toward keeping access: the phones are dropped and their streams closed even\nwhen the list cannot be saved, and the save failure is reported after (code `internal`, reason\n`phones_not_saved`). When the Pen node does not take the smaller list (unreachable or refused), the phones are\nstill dropped here and refused by this host's phone router, the host keeps sending the list until the node takes\nit, and the command answers code `unavailable`, reason `phones_not_revoked_at_node`, retryable, passing (a\nresend runs again and reports the node's state then). When the node does not take the list and the save fails\ntoo, the answer is `phones_not_revoked_at_node` (access before the file; the next list change saves the whole\nlist). Ids not listed are ignored (removing is idempotent).\nLocal UI socket only. Success: command_result with an empty value; deduplicated by clientRequestId.",
       "properties": {
         "clientRequestId": {
           "maxLength": 256,

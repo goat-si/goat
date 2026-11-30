@@ -486,6 +486,8 @@ pub(crate) struct Inner {
     pub preparations: Mutex<HashMap<ThreadId, tokio::task::JoinHandle<()>>>,
     pub tokens: Mutex<HashMap<String, McpGrant>>,
     pub screen: crate::screen::supervisor::Supervisor,
+    /// The desktop tab relay (P3-S slice 2a): its credential goes only to host.json.
+    pub screen_relay: Arc<crate::screen::relay::TabRelay>,
     pub approval_values: Arc<crate::secrets::approval_values::ApprovalValues>,
     pub waiters: Mutex<HashMap<ThreadId, Vec<Waiter>>>,
     /// Children started with `mode: wait` by a run, kept until the run ends: Stop or interrupt
@@ -712,6 +714,7 @@ impl Host {
         let forge = opts.forge.clone();
         #[cfg(not(test))]
         let forge = None;
+        let screen_relay = Arc::new(crate::screen::relay::TabRelay::new());
         let mcp_servers = crate::mcp_servers::McpServerStore::open(&opts.data_dir)
             .map(Arc::new)
             .map_err(|e| {
@@ -789,7 +792,11 @@ impl Host {
                         path
                     },
                     app_engine,
-                ),
+                )
+                .with_tab_port(Some(
+                    screen_relay.clone() as Arc<dyn crate::screen::relay::TabPort>
+                )),
+                screen_relay,
                 approval_values: Arc::new(
                     crate::secrets::approval_values::ApprovalValues::default(),
                 ),
@@ -2337,6 +2344,12 @@ impl Host {
             };
             if let Err(reason) = &machine {
                 tracing::warn!(%reason, "fleet feed off");
+            }
+            if let Ok(machine) = &machine {
+                named
+                    .inner
+                    .screen_relay
+                    .set_environment(machine.node_id.clone());
             }
             let _ = named.inner.machine.set(machine);
             named.inner.sched.touch();

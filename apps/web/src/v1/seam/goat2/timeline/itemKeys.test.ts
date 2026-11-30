@@ -70,3 +70,18 @@ describe("get_turn_item names the row's run", () => {
     expect(sent.map((f) => (f as { runId?: string }).runId)).toEqual(["r1", "r2", "r3"]);
   });
 });
+
+// Owner P1 2026-12-01: a finished row whose output the log omitted shows the output this client kept, without a host read.
+describe("command output kept by the client", () => {
+  const C = "cmd-1";
+  const at = "2026-12-01T00:00:00Z";
+  const ev2 = (l: LogLine): HostFrame => ({ type: "thread_event", subId: "s1", threadId: "t", line: l });
+  const state2 = (...frames: HostFrame[]) => frames.reduce((s, f) => apply(s, f).state, { ...emptyState(), threads: { t: emptyThread("t", "s1") } } as HostState);
+  it("serves the kept text for the finished row (no fetch); another run's row still asks the host", () => {
+    const s = state2(ev2(line(1, "t", { type: "run.started", runId: "r1", inputIds: [], generation: 1, engineRef: null })),
+      { type: "text_append", subId: "s1", threadId: "t", itemId: C, offset: 0, text: "kept\n", streamKind: "command_output" },
+      ev2(line(2, "t", { type: "item.completed", runId: "r1", engineLocator: null, item: { ...item("t", "r1", C, at, { type: "command_execution", input: "ls", exitCode: 0, output: null }), outputOmitted: true } })));
+    expect(commandOutputSource(s, "t", C)).toMatchObject({ kind: "text", text: "kept\n", running: false });
+    expect(commandOutputSource(s, "t", qualifiedItemId(C, "r9"))).toEqual({ kind: "fetch" });
+  });
+});

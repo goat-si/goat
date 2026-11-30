@@ -9,7 +9,7 @@ const refusing = (reason: string, message: string) =>
 describe("fetchTurnItemDetail", () => {
   it("maps refusals to the person's sentence and never shows the host's message", async () => {
     const cases: Array<[string, string]> = [
-      ["not_available", "Output isn't available any more."],
+      ["not_available", "This run's output wasn't kept."],
       ["request_not_found", "Output is no longer available."],
       ["not_connected", "Not connected to this Mac's GOAT."],
       ["no_answer", "Not connected to this Mac's GOAT."],

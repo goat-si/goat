@@ -1,0 +1,8 @@
+{
+  "clientRequestId": "example",
+  "cols": 120,
+  "reqId": "example",
+  "rows": 30,
+  "terminalId": "t7",
+  "type": "terminal_restart"
+}

@@ -20,12 +20,11 @@ use goat2_contracts::limits::CHILD_SUMMARY_MAX_BYTES;
 use goat2_contracts::text::clamp_bytes;
 use goat2_contracts::{
     AssistantMessagePhase, ChatAttachment, ChildReported, ChildResultStatus, ContentStreamKind,
-    DeliveredAs, DeliveryOutcome, EngineDriver, EngineTurnRef, FollowUpMode, InputAccepted,
-    InputChanged, InputDelivered, InputId, InputKind, InputMode, InputSource, InputSteering,
-    ItemCompleted, ItemId, LogEvent, MergeBackSource, MessageId, PlanId, QueuedInput, RequestId,
-    RequestKind, RequestOpened, RequestOutcome, RequestResolved, RunAccepted, RunFinished, RunId,
-    RunOutcome, RunStarted, ThreadCard, ThreadCursor, ThreadId, TurnItem, TurnItemBody,
-    TurnItemStatus,
+    DeliveredAs, DeliveryOutcome, EngineTurnRef, FollowUpMode, InputAccepted, InputChanged,
+    InputDelivered, InputId, InputKind, InputMode, InputSource, InputSteering, ItemCompleted,
+    ItemId, LogEvent, MergeBackSource, MessageId, PlanId, QueuedInput, RequestId, RequestKind,
+    RequestOpened, RequestOutcome, RequestResolved, RunAccepted, RunFinished, RunId, RunOutcome,
+    RunStarted, ThreadCard, ThreadCursor, ThreadId, TurnItem, TurnItemBody, TurnItemStatus,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -1526,19 +1525,14 @@ impl Actor {
         })?;
         // Until stop_session below nothing was sent or written, so the not_available refusals
         // up to there are passing (P3-T). terminal_resume may lay out the instance's home and
-        // read launch-argument files first: repeating that is harmless.
+        // read launch-argument files first: repeating that is harmless. Whether an engine has a
+        // terminal UI is its factory's answer (Unsupported), not a list kept here.
         let unsupported = || {
             Refusal::passing(
                 Reason::NotAvailable,
                 "This engine has no terminal UI to resume",
             )
         };
-        if !matches!(
-            native.driver,
-            EngineDriver::Codex | EngineDriver::ClaudeAgent
-        ) {
-            return Err(unsupported());
-        }
         if native.id.is_empty() || native.id.starts_with('-') || native.id.contains('\0') {
             return Err(Refusal::passing(
                 Reason::NotAvailable,
@@ -1573,6 +1567,10 @@ impl Actor {
                 })?
                 .map_err(|err| match err {
                     EngineError::Unsupported(_) => unsupported(),
+                    // The engine's fixed text for the person (Pi off full access).
+                    EngineError::NotAllowed(message) => {
+                        Refusal::passing(Reason::NotAllowed, message)
+                    }
                     _ => Refusal::passing(
                         Reason::NotAvailable,
                         "Could not prepare the provider instance's terminal UI.",

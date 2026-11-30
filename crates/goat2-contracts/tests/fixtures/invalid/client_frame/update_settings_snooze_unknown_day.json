@@ -1,0 +1,12 @@
+{
+  "type": "update_settings",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "snoozePresets": [
+    {
+      "kind": "at",
+      "day": "someday",
+      "time": "09:00"
+    }
+  ]
+}

@@ -156,6 +156,16 @@ export class FakeHost implements Transport {
     enableAgentThemeWrites: false,
     disabledBuiltInSkills: [],
     mcpServers: {},
+    // v1 DEFAULT_SNOOZE_PRESETS and the usage-limit snooze switches (C5-32).
+    snoozePresets: [
+      { kind: "after", minutes: 60 },
+      { kind: "after", minutes: 180 },
+      { kind: "at", day: "today", time: "18:00" },
+      { kind: "at", day: "tomorrow", time: "09:00" },
+      { kind: "at", day: "monday", time: "09:00" },
+    ],
+    snoozeLimitedThreads: false,
+    autoResumeLimitedThreads: false,
   };
   /** In-memory secret store for FakeHost external MCP servers (never emitted on settings frames). */
   private mcpSecrets = new Map<string, string>();
@@ -218,7 +228,7 @@ export class FakeHost implements Transport {
     for (const subId of this.phoneSubs) this.emit({ type: "phone_pairing", subId, pairingId, ...pairing });
   }
   private emitPhones() { for (const subId of this.phoneSubs) this.emit({ type: "phones", subId, phones: [...this.phoneList].sort((a, b) => a.id.localeCompare(b.id)) }); }
-  private endPairing(pairingId: string, outcome: "accepted" | "declined") {
+  private endPairing(pairingId: string, outcome: "accepted" | "declined" | "expired") {
     this.phonePairings.delete(pairingId);
     for (const subId of this.phoneSubs) this.emit({ type: "phone_pairing_ended", subId, pairingId, outcome });
   }
@@ -644,6 +654,13 @@ export class FakeHost implements Transport {
           if (frame.accept) this.emitPhones();
           return this.ok();
         }
+      case "cancel_phone_invite":
+        if (!this.phonesServed) return this.fail("not_available", "Phones are not available in this demo.");
+        if (this.phoneInvite?.inviteId === frame.inviteId) {
+          this.phoneInvite = null;
+          for (const [pairingId, pairing] of this.phonePairings) if (pairing.inviteId === frame.inviteId) this.endPairing(pairingId, "expired");
+        }
+        return this.ok();
       case "remove_phones":
         if (!this.phonesServed) return this.fail("not_available", "Phones are not available in this demo.");
         this.phoneList = this.phoneList.filter((p) => !frame.phoneIds.includes(p.id));
@@ -669,8 +686,19 @@ export class FakeHost implements Transport {
         return this.terminals.close(frame.terminalId) ? this.ok({ accepted: true })
           : this.unavailable("terminal_not_found", "not_found", "No such terminal.");
       case "terminal_clear":
+        // goat2-host clear: accepted for a terminal it owns, live or ended; one it removed (closed or restarted) or never
+        // had is herdr-core's not_found, answered invalid_request.
         return this.terminals.clear(frame.terminalId) ? this.ok({ accepted: true })
-          : this.unavailable("terminal_not_found", "not_found", "No such terminal.");
+          : this.fail("invalid_request", `no terminal ${frame.terminalId}`);
+      case "terminal_restart": {
+        if (!frame.cols || !frame.rows) return this.fail("invalid_request", "cols and rows must be at least 1");
+        if ([...this.tuiTerminals.values()].includes(frame.terminalId)) {
+          return this.fail("not_allowed", `terminal ${frame.terminalId} is a session's terminal hand-off; close it and open the session again`);
+        }
+        const terminal = this.terminals.restart(frame.terminalId, frame.cols, frame.rows);
+        return terminal ? this.ok({ threadId: terminal.threadId, terminal })
+          : this.fail("invalid_request", `no terminal ${frame.terminalId}`);
+      }
       case "list_refs": {
         const { reqId: _reqId, clientRequestId: _clientRequestId, type: _type, ...input } = frame;
         if (!frame.cwd.startsWith("/")) return this.fail("invalid_request", "cwd must be an absolute path");
@@ -1026,6 +1054,9 @@ export class FakeHost implements Transport {
         if (frame.agentToolListing !== undefined) this.settings = { ...this.settings, agentToolListing: frame.agentToolListing };
         if (frame.enableAgentThemeWrites !== undefined) this.settings = { ...this.settings, enableAgentThemeWrites: frame.enableAgentThemeWrites };
         if (frame.disabledBuiltInSkills !== undefined) this.settings = { ...this.settings, disabledBuiltInSkills: [...frame.disabledBuiltInSkills] };
+        if (frame.snoozePresets !== undefined) this.settings = { ...this.settings, snoozePresets: [...frame.snoozePresets] };
+        if (frame.snoozeLimitedThreads !== undefined) this.settings = { ...this.settings, snoozeLimitedThreads: frame.snoozeLimitedThreads };
+        if (frame.autoResumeLimitedThreads !== undefined) this.settings = { ...this.settings, autoResumeLimitedThreads: frame.autoResumeLimitedThreads };
         for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings, externalMcpInjectionEnabled: false });
         return this.ok({});
       }

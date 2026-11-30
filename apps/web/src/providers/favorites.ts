@@ -20,4 +20,8 @@ export function toggleFavorite(key: string) {
 export function useFavorites(): string[] {
   return useSyncExternalStore((l) => { listeners.add(l); return () => { listeners.delete(l); }; }, read, read);
 }
+export function __resetFavoritesCacheForTests(): void {
+  cache = null;
+  for (const l of listeners) l();
+}
 

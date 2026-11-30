@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use goat2_contracts::{ClientFrame, CommandValue, HostFrame, limits};
@@ -12,21 +13,44 @@ use tokio::task::JoinHandle;
 use super::{Change, FilesService};
 use crate::api::{Reason, WsHost, command_error};
 
-pub(crate) type Tx = mpsc::UnboundedSender<Value>;
+pub(crate) type Tx = mpsc::UnboundedSender<crate::ws::Tagged>;
 
 /// Changes inside this window reach the client as one `workspace_changed` (GOAT 2 value: a
 /// checkout or build touches many folders at once).
 const COALESCE: Duration = Duration::from_millis(100);
 
+/// A running workspace subscription's queue of folder sets.
+type Updates = mpsc::UnboundedSender<(String, Vec<String>)>;
+
 /// Per-connection workspace subscriptions: `subId` -> the running subscription's update queue.
 #[derive(Default)]
 pub(crate) struct Conn {
-    subs: HashMap<String, mpsc::UnboundedSender<(String, Vec<String>)>>,
+    subs: HashMap<String, (Updates, Arc<AtomicBool>)>,
+}
+
+/// A workspace subscription's sender: every frame carries the subscription ([crate::ws::Sub]),
+/// and nothing is sent once it was replaced or unsubscribed.
+struct SubTx {
+    tx: Tx,
+    live: Arc<AtomicBool>,
+}
+
+impl SubTx {
+    fn send(&self, frame: HostFrame) {
+        if !self.live.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Ok(value) = serde_json::to_value(frame) {
+            let _ = self.tx.send((value, Some(self.live.clone())));
+        }
+    }
 }
 
 impl Conn {
     pub(crate) fn has_live_subscription(&self, id: &str) -> bool {
-        self.subs.get(id).is_some_and(|sender| !sender.is_closed())
+        self.subs
+            .get(id)
+            .is_some_and(|sender| !sender.0.is_closed())
     }
 
     pub(crate) fn forget_subscription(&mut self, id: &str) {
@@ -36,7 +60,7 @@ impl Conn {
 
 fn send(tx: &Tx, frame: HostFrame) {
     if let Ok(value) = serde_json::to_value(frame) {
-        let _ = tx.send(value);
+        let _ = tx.send((value, None));
     }
 }
 
@@ -46,7 +70,7 @@ pub(crate) fn handle(
     host: &Arc<dyn WsHost>,
     tx: &Tx,
     conn: &mut Conn,
-    spawn_sub: &mut dyn FnMut(String, JoinHandle<()>),
+    spawn_sub: &mut dyn FnMut(String, JoinHandle<()>, Option<Arc<AtomicBool>>),
 ) -> Option<ClientFrame> {
     // A file read or asset URL reserves its clientRequestId with its arguments (lane C, as
     // handoff_take_over) before it runs: the same key with other arguments, or another command's,
@@ -330,8 +354,16 @@ pub(crate) fn handle(
                 return None;
             }
             let update = (cwd, directories);
-            let update = match conn.subs.get(&sub_id) {
-                Some(running) => match running.send(update) {
+            // The running subscription takes the new folder set, unless the subId now names
+            // another subscription (its flag was cleared when that one replaced it). A new set does
+            // not end the subscription: its queued frames stay live, since the task confirms only
+            // folders new to the set and the client is still owed the earlier confirmations.
+            let update = match conn
+                .subs
+                .get(&sub_id)
+                .filter(|(_, live)| live.load(Ordering::SeqCst))
+            {
+                Some((running, _)) => match running.send(update) {
                     Ok(()) => return None,
                     Err(mpsc::error::SendError(update)) => update,
                 },
@@ -339,9 +371,14 @@ pub(crate) fn handle(
             };
             let (updates_tx, updates_rx) = mpsc::unbounded_channel();
             let _ = updates_tx.send(update);
-            conn.subs.insert(sub_id.clone(), updates_tx);
-            let handle = tokio::spawn(run(host.files(), sub_id.clone(), updates_rx, tx.clone()));
-            spawn_sub(sub_id, handle);
+            let live = Arc::new(AtomicBool::new(true));
+            conn.subs.insert(sub_id.clone(), (updates_tx, live.clone()));
+            let out = SubTx {
+                tx: tx.clone(),
+                live: live.clone(),
+            };
+            let handle = tokio::spawn(run(host.files(), sub_id.clone(), updates_rx, out));
+            spawn_sub(sub_id, handle, Some(live));
             None
         }
         ClientFrame::Unsubscribe { sub_id } => {
@@ -357,7 +394,7 @@ async fn run(
     service: Arc<FilesService>,
     sub_id: String,
     mut updates: mpsc::UnboundedReceiver<(String, Vec<String>)>,
-    tx: Tx,
+    tx: SubTx,
 ) {
     let (sub, mut changes) = service.hub.subscribe();
     let mut sub = Some(sub);
@@ -398,12 +435,12 @@ async fn run(
                 root_via_link = via_link.unwrap_or(root_via_link);
                 if !added.is_empty() || failures_changed {
                     // Still-unwatched folders stay named, so the tab keeps its warning until all are back.
-                    send(&tx, HostFrame::WorkspaceWatching { sub_id: sub_id.clone(), directories: added, failed: (!pending.is_empty()).then(|| pending.clone()) });
+                    tx.send(HostFrame::WorkspaceWatching { sub_id: sub_id.clone(), directories: added, failed: (!pending.is_empty()).then(|| pending.clone()) });
                 }
             }
             _ = async { match resync.as_mut() { Some(t) => { t.tick().await; } None => std::future::pending::<()>().await } } => {
                 if watching_any {
-                    send(&tx, HostFrame::WorkspaceChanged { sub_id: sub_id.clone(), directories: Vec::new(), overflow: Some(true) });
+                    tx.send(HostFrame::WorkspaceChanged { sub_id: sub_id.clone(), directories: Vec::new(), overflow: Some(true) });
                 }
             }
             update = updates.recv() => {
@@ -454,7 +491,7 @@ async fn run(
                 }).unwrap_or_default();
                 pending.sort();
                 sub = Some(owned);
-                send(&tx, HostFrame::WorkspaceWatching {
+                tx.send(HostFrame::WorkspaceWatching {
                     sub_id: sub_id.clone(),
                     directories: added,
                     failed: (!failed.is_empty()).then_some(failed),
@@ -483,7 +520,7 @@ async fn run(
                     pending.sort();
                     pending.dedup();
                     if pending != before {
-                        send(&tx, HostFrame::WorkspaceWatching { sub_id: sub_id.clone(), directories: Vec::new(), failed: Some(pending.clone()) });
+                        tx.send(HostFrame::WorkspaceWatching { sub_id: sub_id.clone(), directories: Vec::new(), failed: Some(pending.clone()) });
                     }
                     if dirs.is_empty() && !overflow {
                         continue;
@@ -494,7 +531,7 @@ async fn run(
                         // A folder reported missing is named again: watched once more, so clear it.
                         || pending.iter().any(|p| dirs.contains(stored_name(&aliases, p)))
                 });
-                send(&tx, HostFrame::WorkspaceChanged {
+                tx.send(HostFrame::WorkspaceChanged {
                     sub_id: sub_id.clone(),
                     directories: if overflow {
                         Vec::new()
@@ -523,7 +560,7 @@ async fn run(
                     watching_any = !owned.is_empty();
                     sub = Some(owned);
                     if !added.is_empty() || failures_changed {
-                        send(&tx, HostFrame::WorkspaceWatching { sub_id: sub_id.clone(), directories: added, failed: (!pending.is_empty()).then(|| pending.clone()) });
+                        tx.send(HostFrame::WorkspaceWatching { sub_id: sub_id.clone(), directories: added, failed: (!pending.is_empty()).then(|| pending.clone()) });
                     }
                 }
             }

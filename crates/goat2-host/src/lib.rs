@@ -18,6 +18,7 @@ pub mod files;
 pub mod forge;
 pub mod html_render;
 pub mod lifecycle;
+pub mod logging;
 pub mod mcp;
 pub mod mcp_servers;
 pub mod pen_links;

@@ -1340,6 +1340,19 @@ impl EngineFactory for PiFactory {
             },
         })
     }
+    /// `pi --session <file>` for Pi on full access only (crate::terminal); OmO's interactive CLI
+    /// is not checked.
+    fn terminal_resume(
+        &self,
+        target: &ProviderTarget,
+        session: &EngineRef,
+        engine: &goat2_contracts::EngineConfig,
+    ) -> Result<goat2_engine_api::TerminalLaunch, EngineError> {
+        if self.profile != PiProfile::Pi {
+            return Err(EngineError::Unsupported("terminal_resume".into()));
+        }
+        crate::terminal::pi_launch(&self.binary, target, session, engine)
+    }
     fn capabilities(&self) -> ProviderCapabilities {
         crate::capabilities::for_driver(&self.profile.driver()).expect("Pi capabilities")
     }

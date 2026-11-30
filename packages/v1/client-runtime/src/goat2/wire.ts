@@ -1,0 +1,158 @@
+import { Cause, Data, Effect, Queue, Stream } from "effect";
+import type * as Socket from "effect/socket/Socket";
+import { HOST_FRAME_MAX_BYTES } from "@goat2/contracts-rs";
+import { decodePhoneHello } from "./frames.ts";
+import { utf8ByteLength } from "./utf8.ts";
+import type { ClientFrame, HostFrame, PhoneHello, CommandBody, ReadBody, SubscribeBody } from "./frames.ts";
+
+export const PHONE_WIRE_PROTOCOL_VERSION = 1;
+// WS_MAX_CLIENT_MESSAGE_BYTES in crates/goat2-contracts/src/limits.rs is not generated in TS.
+const CLIENT_FRAME_MAX_BYTES = 8 * 1024 * 1024;
+export class Goat2WireClosedError extends Data.TaggedError("Goat2WireClosedError")<{ code: number; reason: string }> {}
+export class Goat2WireError extends Data.TaggedError("Goat2WireError")<{ message: string; kind?: "protocol" | "unsupported_version" }> {}
+export class Goat2CommandError extends Data.TaggedError("Goat2CommandError")<{ code: string; reason: string; message: string }> {}
+export class Goat2ResultUnknownError extends Data.TaggedError("Goat2ResultUnknownError")<{ code: number; reason: string }> {}
+export class Goat2SubscriptionError extends Data.TaggedError("Goat2SubscriptionError")<{ code: string; message: string }> {}
+export class Goat2ReadError extends Data.TaggedError("Goat2ReadError")<{ code: string; message: string }> {}
+
+// Recognized host variants; unknown types are counted but never dispatched.
+const HOST_TYPES: ReadonlySet<string> = new Set(["agent_cursor", "attention", "bot_changed", "bot_removed", "card_changed", "card_removed", "cards_caught_up", "cards_reset", "command_result", "error", "fleet", "host_status", "inbox", "item_started", "mesh_hello", "page", "phone_pairing", "phone_pairing_ended", "phones", "ping", "projects", "providers", "screen_tab_request", "settings", "terminal_exited", "terminal_output", "text_append", "thread_caught_up", "thread_event", "thread_reset", "thread_usage", "vcs_diff", "vcs_patch", "workspace_changed", "workspace_watching"] satisfies HostFrame["type"][]);
+type Failure = Goat2WireError | Goat2WireClosedError;
+type Request = { receive: (frame: HostFrame) => void; close: (error: Goat2WireClosedError) => void };
+type Subscriber = { receive: (frame: HostFrame) => void; close: (error: Goat2WireClosedError) => void };
+// Hermes has no global crypto; the mobile session passes expo-crypto's randomUUID as newId.
+const uuid = () => {
+  if (typeof globalThis.crypto?.randomUUID === "function") return globalThis.crypto.randomUUID();
+  const b = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6]! & 15) | 64; b[8] = (b[8]! & 63) | 128;
+  const s = Array.from(b, x => x.toString(16).padStart(2, "0")).join("");
+  return `${s.slice(0,8)}-${s.slice(8,12)}-${s.slice(12,16)}-${s.slice(16,20)}-${s.slice(20)}`;
+};
+
+/** Scoped phone frame session. Correlation follows apps/web/src/host/client.ts; no reconnect or retries. */
+// The host emits a ping every 30 seconds (goat2-contracts/src/limits.rs PING_INTERVAL_SECS).
+export const HOST_SILENCE_TIMEOUT_MS = 90_000;
+export const exceedsHostFrameLimit = (data: string) => data.length > HOST_FRAME_MAX_BYTES || utf8ByteLength(data, HOST_FRAME_MAX_BYTES) > HOST_FRAME_MAX_BYTES;
+export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly newId?: () => string; readonly silenceTimeoutMs?: number } = {}) => Effect.acquireRelease(Effect.sync(() => {
+  const newId = options.newId ?? uuid;
+  const requests = new Map<string, Request>();
+  const subscriptions = new Map<string, Subscriber>();
+  const helloWaiters = new Set<(value: PhoneHello | Failure) => void>();
+  const closeWaiters = new Set<(value: Goat2WireClosedError) => void>();
+  let greeting: PhoneHello | undefined;
+  let closedError: Goat2WireClosedError | undefined;
+  let firstError: Goat2WireError | undefined;
+  let count = 0;
+  let lastInbound = 0;
+  const silenceTimeoutMs = options.silenceTimeoutMs ?? HOST_SILENCE_TIMEOUT_MS;
+  let timer: ReturnType<typeof setTimeout>;
+  const armWatchdog = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      finish(new Goat2WireClosedError({ code: 4000, reason: "host stopped responding" }));
+      socket.close(4000, "host stopped responding");
+    }, silenceTimeoutMs);
+  };
+  const finish = (error: Goat2WireClosedError) => {
+    if (closedError) return;
+    clearTimeout(timer);
+    closedError = error;
+    for (const cb of helloWaiters) cb(firstError ?? error);
+    for (const cb of closeWaiters) cb(error);
+    for (const p of requests.values()) p.close(error);
+    for (const s of subscriptions.values()) s.close(error);
+    requests.clear(); subscriptions.clear(); helloWaiters.clear(); closeWaiters.clear();
+  };
+  const fail = (message: string, kind: "protocol" | "unsupported_version" = "protocol") => {
+    firstError = new Goat2WireError({ message, kind });
+    finish(new Goat2WireClosedError({ code: 4002, reason: message }));
+    socket.close(4002, message.slice(0, 120));
+  };
+  const sendNow = (frame: ClientFrame): Failure | undefined => {
+    if (closedError) return closedError;
+    let data: string;
+    try { data = JSON.stringify(frame); } catch { return new Goat2WireError({ message: "Cannot serialize frame" }); }
+    if (utf8ByteLength(data, CLIENT_FRAME_MAX_BYTES) > CLIENT_FRAME_MAX_BYTES) return new Goat2WireError({ message: "Outbound frame exceeds 8 MiB" });
+    if (socket.readyState !== 1) return new Goat2WireError({ message: "Socket is not open" });
+    try { socket.send(data); } catch { return new Goat2WireError({ message: "Socket send failed" }); }
+  };
+  const onMessage = (event: Socket.WebSocketEvent) => {
+    if (closedError) return;
+    lastInbound = Date.now();
+    armWatchdog();
+    if (typeof event.data !== "string") return fail("Expected text frame");
+    if (exceedsHostFrameLimit(event.data)) return fail("Inbound frame exceeds 8 MiB");
+    let raw: unknown;
+    try { raw = JSON.parse(event.data); } catch { return fail("Invalid JSON frame"); }
+    if (!raw || typeof raw !== "object" || Array.isArray(raw) || typeof (raw as { type?: unknown }).type !== "string") return fail("Invalid frame object");
+    count++;
+    const obj = raw as Record<string, unknown>;
+    if (!greeting) {
+      greeting = decodePhoneHello(raw);
+      if (!greeting) return fail("Expected phone_hello as first frame");
+      if (greeting.hello.minProtocolVersion > PHONE_WIRE_PROTOCOL_VERSION) return fail("Unsupported host protocol version", "unsupported_version");
+      for (const cb of helloWaiters) cb(greeting);
+      helloWaiters.clear(); return;
+    }
+    if (obj.type === "phone_hello") return fail("Duplicate phone_hello");
+    if (!HOST_TYPES.has(obj.type as string)) return;
+    const frame = raw as HostFrame;
+    if (frame.type === "ping") { const error = sendNow({ type: "pong", at: frame.at }); if (error) fail("Could not send pong"); return; }
+    if ("reqId" in frame && typeof frame.reqId === "string") requests.get(frame.reqId)?.receive(frame);
+    if ("subId" in frame && typeof frame.subId === "string") subscriptions.get(frame.subId)?.receive(frame);
+  };
+  const onClose = (event: Socket.WebSocketEvent) => finish(new Goat2WireClosedError({ code: event.code ?? 1006, reason: event.reason ?? "" }));
+  const onError = () => finish(new Goat2WireClosedError({ code: 1006, reason: "Socket error" }));
+  socket.addEventListener("message", onMessage); socket.addEventListener("close", onClose); socket.addEventListener("error", onError);
+  armWatchdog();
+  if (socket.readyState >= 2) finish(new Goat2WireClosedError({ code: 1006, reason: "Socket already closed" }));
+  const hello = Effect.callback<PhoneHello, Failure>(resume => {
+    if (firstError) resume(Effect.fail(firstError)); else if (greeting) resume(Effect.succeed(greeting)); else if (closedError) resume(Effect.fail(closedError));
+    else { const cb = (v: PhoneHello | Failure) => resume(v instanceof Goat2WireError || v instanceof Goat2WireClosedError ? Effect.fail(v) : Effect.succeed(v)); helloWaiters.add(cb); return Effect.sync(() => { helloWaiters.delete(cb); }); }
+  });
+  const closed = Effect.callback<never, Goat2WireClosedError>(resume => {
+    if (closedError) resume(Effect.fail(closedError)); else { const cb = (v: Goat2WireClosedError) => resume(Effect.fail(v)); closeWaiters.add(cb); return Effect.sync(() => { closeWaiters.delete(cb); }); }
+  });
+  const send = (frame: ClientFrame) => Effect.flatMap(hello, () => Effect.suspend(() => { const e = sendNow(frame); return e ? Effect.fail(e) : Effect.void; }));
+  // Never automatically resend a command whose result is unknown; it may already have taken effect.
+  const command = (body: CommandBody, options?: { clientRequestId?: string }) => Effect.flatMap(hello, () => Effect.callback<Extract<HostFrame, { type: "command_result" }>["value"], Failure | Goat2CommandError | Goat2ResultUnknownError>(resume => {
+    const reqId = newId();
+    requests.set(reqId, { receive: frame => {
+      if (frame.type !== "command_result" && frame.type !== "error") return;
+      requests.delete(reqId);
+      if (frame.type === "error") return resume(Effect.fail(new Goat2CommandError({ code: frame.code, reason: frame.code, message: frame.message })));
+      if (frame.ok) resume(Effect.succeed(frame.value));
+      else if (frame.error) resume(Effect.fail(new Goat2CommandError(frame.error)));
+      else resume(Effect.fail(new Goat2WireError({ message: "Command failure has no error" })));
+    }, close: e => resume(Effect.fail(new Goat2ResultUnknownError({ code: e.code, reason: e.reason }))) });
+    const error = sendNow({ ...body, reqId, clientRequestId: options?.clientRequestId ?? newId() } as ClientFrame);
+    if (error) { requests.delete(reqId); resume(Effect.fail(error)); }
+    return Effect.sync(() => { requests.delete(reqId); });
+  }));
+  const read = (body: ReadBody) => Effect.flatMap(hello, () => Effect.callback<HostFrame, Failure | Goat2ReadError>(resume => {
+    const reqId = newId();
+    requests.set(reqId, { receive: frame => {
+      if (frame.type === "error") { requests.delete(reqId); resume(Effect.fail(new Goat2ReadError({ code: frame.code, message: frame.message }))); }
+      else if (frame.type === (body.type === "read_page" ? "page" : body.type)) { requests.delete(reqId); resume(Effect.succeed(frame)); }
+    }, close: e => resume(Effect.fail(e)) });
+    const error = sendNow({ ...body, reqId } as ClientFrame);
+    if (error) { requests.delete(reqId); resume(Effect.fail(error)); }
+    return Effect.sync(() => { requests.delete(reqId); });
+  }));
+  const subscribe = (body: SubscribeBody) => Stream.callback<HostFrame, Failure | Goat2SubscriptionError>(queue => Effect.gen(function*() {
+    yield* hello;
+    const subId = newId();
+    yield* Effect.acquireRelease(Effect.sync(() => {
+      subscriptions.set(subId, { receive: frame => {
+        if (frame.type === "error") { subscriptions.delete(subId); Queue.failCauseUnsafe(queue, Cause.fail(new Goat2SubscriptionError({ code: frame.code, message: frame.message }))); }
+        else Queue.offerUnsafe(queue, frame);
+      }, close: e => { Queue.failCauseUnsafe(queue, Cause.fail(e)); } });
+    }), () => Effect.sync(() => { subscriptions.delete(subId); if (!closedError) sendNow({ type: "unsubscribe", subId }); }));
+    const e = sendNow({ ...body, subId } as ClientFrame);
+    if (e) return yield* Effect.fail(e);
+  }), { bufferSize: Infinity });
+  return { hello, closed, command, read, subscribe, send, get inboundFrames() { return count; }, get responsive() { return !closedError && lastInbound > 0 && Date.now() - lastInbound < silenceTimeoutMs; }, dispose: () => {
+    finish(new Goat2WireClosedError({ code: 1000, reason: "Scope closed" }));
+    socket.removeEventListener("message", onMessage); socket.removeEventListener("close", onClose); socket.removeEventListener("error", onError); socket.close(1000);
+  } };
+}), wire => Effect.sync(wire.dispose));

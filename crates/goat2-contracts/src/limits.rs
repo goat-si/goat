@@ -132,6 +132,13 @@ pub const COMMAND_OUTPUT_BEHIND_UTF16: usize = 16 * 1024;
 /// that holds a single item whose JSON alone is larger (the host never cuts an item; see
 /// `HostFrame::Inbox`), so a client must not refuse a bigger part. Not checked by serde.
 pub const INBOX_PART_MAX_BYTES: usize = 1024 * 1024;
+/// Most thread ids an `inbox` frame's `unreadable` names (C5-31); its `total` counts the rest.
+pub const INBOX_UNREADABLE_IDS_MAX: usize = 64;
+/// Most presets in [crate::HostSettings::snooze_presets] (v1 `MAX_SNOOZE_PRESETS`, snoozePresets.ts:5).
+pub const MAX_SNOOZE_PRESETS: usize = 8;
+/// Longest `after` snooze preset, in minutes: 30 days (v1 `MAX_SNOOZE_PRESET_MINUTES`,
+/// snoozePresets.ts:4).
+pub const MAX_SNOOZE_PRESET_MINUTES: u32 = 30 * 24 * 60;
 /// Longest `InboxPart.snapshotId`, in characters (ASCII only).
 pub const INBOX_SNAPSHOT_ID_MAX_CHARS: usize = 64;
 /// Maximum UTF-16 units in a client frame request or subscription id.

@@ -143,6 +143,16 @@ export class FakeTerminals {
     return true;
   }
 
+  /** goat2-host restart (v1 terminal.restart): the old terminal is closed (its views get `killed`) and the same program
+   * starts again in the same folder at the new grid, under a new id. Undefined for an unknown or removed terminal. */
+  restart(terminalId: string, cols: number, rows: number): TerminalSummary | undefined {
+    const old = this.terminals.get(terminalId);
+    if (!old || this.removed.has(terminalId)) return undefined;
+    this.close(terminalId);
+    const { threadId, cwd, argv, title } = old.summary;
+    return this.open({ threadId, cols, rows, shell: argv }, cwd, { title, banner: "GOAT demo terminal\r\n$ " });
+  }
+
   /** Tests can pause the core after an attach ends and choose the result of its recovery. */
   end(terminalId: string, reason: EndReason) {
     const terminal = this.terminals.get(terminalId);

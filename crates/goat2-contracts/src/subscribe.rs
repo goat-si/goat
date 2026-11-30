@@ -761,6 +761,35 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         goat_bot_alerts: Option<crate::attention::GoatBotAlertsKnown>,
+        /// Replaces [crate::HostSettings::snooze_presets] (C5-32; at most
+        /// [crate::limits::MAX_SNOOZE_PRESETS], known days only; `[]` empties the menu as in v1).
+        /// Absent leaves it; null is invalid.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::snooze::list::deserialize_input"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "Vec<crate::SnoozePresetInput>", length(max = 8))]
+        snooze_presets: Option<Vec<crate::SnoozePresetInput>>,
+        /// Sets [crate::HostSettings::snooze_limited_threads]. Absent leaves it; null is invalid.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        snooze_limited_threads: Option<bool>,
+        /// Sets [crate::HostSettings::auto_resume_limited_threads]. Absent leaves it; null is invalid.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        auto_resume_limited_threads: Option<bool>,
         /// Sets [crate::HostSettings::new_worktrees_start_from_origin]. Absent leaves it as it is;
         /// null is invalid.
         #[serde(
@@ -1328,6 +1357,22 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         terminal_id: String,
+    },
+    /// Restart a terminal this GOAT owns (v1 `terminal.restart`): its program ends and starts again in
+    /// the same folder with the same arguments at `cols`x`rows`, with empty history. herdr-core never
+    /// reuses a terminal id, so the restarted terminal has a new `terminalId`; views of the old one get
+    /// `terminal_exited` `killed`. Answer: `command_result` with `terminal`. Deduped by
+    /// `clientRequestId` like `terminal_open`. A session's terminal hand-off is refused.
+    TerminalRestart {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        terminal_id: String,
+        cols: u16,
+        rows: u16,
     },
     /// List a folder's Git branches and remote-tracking refs (v1 `vcs.listRefs`; the fields after
     /// the ids are v1 `VcsListRefsInput`, git.ts:146-157 @ 916b5ccc1b2). Answer: `command_result`
@@ -2133,7 +2178,9 @@ pub enum ClientFrame {
     /// to get a fresh invite (lane C P1). That refusal holds only while the host's dedupe entry for the key lives
     /// (the cache is bounded and in memory): once it is gone (evicted, or the host restarted) a same-key resend makes
     /// a fresh invite that replaces the earlier one, so the earlier QR stops pairing. The QR is never replayed. A
-    /// client uses a new clientRequestId for every "Pair a device".
+    /// client uses a new clientRequestId for every "Pair a device". `invite_already_created` means an invite was made,
+    /// or is being made, by the first request with that key: when that first request then fails, its own refusal
+    /// replaces the reservation and a resend runs again.
     #[serde(deserialize_with = "closed_create_phone_invite")]
     #[schemars(extend("additionalProperties" = false))]
     CreatePhoneInvite {
@@ -2165,6 +2212,25 @@ pub enum ClientFrame {
         pairing_id: String,
         accept: bool,
     },
+    /// Revoke this machine's live invite (R-D slice 4; R-E's Cancel, and leaving the pairing dialog): the QR stops
+    /// pairing at once (Pen service.invite.cancel) and every pairing still waiting on it ends with phone_pairing_ended,
+    /// outcome `expired`. An inviteId that is not the live invite (expired, replaced or cancelled already) changes
+    /// nothing and succeeds (cancelling is idempotent); a phone already listed stays listed (remove_phones removes it).
+    /// Local UI socket only. `not_available` (passing) on a host that serves no phones. Success: command_result with an
+    /// empty value; deduplicated by clientRequestId.
+    #[serde(deserialize_with = "closed_cancel_phone_invite")]
+    #[schemars(extend("additionalProperties" = false))]
+    CancelPhoneInvite {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[serde(serialize_with = "crate::phone::write_invite_id")]
+        #[schemars(regex(pattern = r"^[A-Za-z0-9_-]{16}$"))]
+        invite_id: String,
+    },
     /// Remove phones from this machine (R-D; R-E's row "Remove" and "Revoke all others" send one frame): each listed
     /// phone's key leaves the Pen client list in one change and its open streams close at once. A lost phone's revoke
     /// is this command, and it never fails toward keeping access: the phones are dropped and their streams closed even
@@ -2172,7 +2238,9 @@ pub enum ClientFrame {
     /// `phones_not_saved`). When the Pen node does not take the smaller list (unreachable or refused), the phones are
     /// still dropped here and refused by this host's phone router, the host keeps sending the list until the node takes
     /// it, and the command answers code `unavailable`, reason `phones_not_revoked_at_node`, retryable, passing (a
-    /// resend runs again and reports the node's state then). Ids not listed are ignored (removing is idempotent).
+    /// resend runs again and reports the node's state then). When the node does not take the list and the save fails
+    /// too, the answer is `phones_not_revoked_at_node` (access before the file; the next list change saves the whole
+    /// list). Ids not listed are ignored (removing is idempotent).
     /// Local UI socket only. Success: command_result with an empty value; deduplicated by clientRequestId.
     #[serde(deserialize_with = "closed_remove_phones")]
     #[schemars(extend("additionalProperties" = false))]
@@ -2595,6 +2663,9 @@ impl ClientFrame {
             | Self::AnswerPhonePairing {
                 client_request_id, ..
             }
+            | Self::CancelPhoneInvite {
+                client_request_id, ..
+            }
             | Self::RemovePhones {
                 client_request_id, ..
             }
@@ -2662,6 +2733,9 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::TerminalClear {
+                client_request_id, ..
+            }
+            | Self::TerminalRestart {
                 client_request_id, ..
             }
             | Self::ListRefs {
@@ -3176,6 +3250,21 @@ pub enum HostFrame {
         #[ts(optional)]
         #[schemars(with = "InboxPart")]
         part: Option<InboxPart>,
+        /// Threads whose items this list leaves out because they could not be read (C5-31). Carried
+        /// by a whole list or by the `last` part of a split snapshot; on a whole list or a completed
+        /// snapshot, absence means the host reported no unreadable thread. A non-last part carrying it
+        /// is a host error (C5-20's procedure: drop the snapshot, subscribe again with a new `subId`).
+        /// The client shows that `total` threads couldn't be read. Until lane E's host slice fills it,
+        /// goat2-host never sends it and its inbox may still leave out a damaged thread silently, so
+        /// absence proves a complete list only from that slice on. Absent-only; null is invalid.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "InboxUnreadable")]
+        unreadable: Option<InboxUnreadable>,
     },
     /// New bot attention events in `sequence` order (answer for `subscribe_attention`). With
     /// `gap` (C5-22, lane E): no event numbered `gap.from` to `gap.to` (inclusive) will arrive.
@@ -3318,6 +3407,46 @@ pub enum HostFrame {
     MeshHello {
         hello: crate::MeshHello,
         machine: crate::MachineRef,
+    },
+    /// The first frame of every PHONE stream (R-D slice 4; M-A, M-B): sent exactly once by the phone router (GET /ws over
+    /// the Pen 2 service stream goat2, dialled by a phone this machine lists) before any other frame. Never sent on the
+    /// UI socket or a peer stream; a UI client that ever sees one ignores it. `hello` is the host's range of the phone
+    /// wire (protocolVersion / minProtocolVersion, from 1) and its capabilities (an open set: an unknown flag is
+    /// ignored, a missing one means not supported); a phone whose range does not overlap closes and asks for an update.
+    /// `environmentId` and `label` are this machine's device id and name, the same values as the pairing answer's
+    /// (one host function makes both): the phone compares environmentId with the one it saved when it paired and
+    /// closes on a mismatch, and a phone whose pairing answer was lost (its stream ended after the person accepted)
+    /// learns them here on its first connection as a listed client. `phoneId` is the phone's own listed id (the
+    /// pairing answer's deviceId). A second phone_hello, or any frame before it, is a protocol error: the phone closes
+    /// and dials again. Unknown fields are ignored on read (phone and host version apart).
+    PhoneHello {
+        hello: crate::MeshHello,
+        #[serde(
+            deserialize_with = "crate::machine::read_id",
+            serialize_with = "crate::machine::write_id"
+        )]
+        #[schemars(
+            length(min = 1, max = 256),
+            regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+        )]
+        environment_id: String,
+        #[serde(
+            deserialize_with = "crate::machine::read_text",
+            serialize_with = "crate::machine::write_text"
+        )]
+        #[schemars(
+            length(min = 1, max = 256),
+            regex(
+                pattern = r"^[^\x00-\x1f\x7f-\x9f\u2028\u2029]*[^\s\x00-\x1f\x7f-\x9f\u2028\u2029][^\x00-\x1f\x7f-\x9f\u2028\u2029]*$"
+            )
+        )]
+        label: String,
+        #[serde(
+            deserialize_with = "crate::phone::read_phone_id",
+            serialize_with = "crate::phone::write_phone_id"
+        )]
+        #[schemars(regex(pattern = r"^[a-z2-7]{26}$"))]
+        phone_id: String,
     },
     /// Drop everything held for this thread; replay from the latest checkpoint follows.
     ThreadReset {
@@ -3951,6 +4080,10 @@ closed_frame!(closed_answer_phone_pairing, (String, String, String, bool), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     #[serde(deserialize_with = "crate::phone::read_phone_id")] pairing_id: String, accept: bool
 }, |r: Raw| (r.req_id, r.client_request_id, r.pairing_id, r.accept));
+closed_frame!(closed_cancel_phone_invite, (String, String, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    #[serde(deserialize_with = "crate::phone::read_invite_id")] invite_id: String
+}, |r: Raw| (r.req_id, r.client_request_id, r.invite_id));
 closed_frame!(closed_remove_phones, (String, String, Vec<String>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     #[serde(deserialize_with = "crate::phone::read_phone_ids")] phone_ids: Vec<String>
@@ -4482,3 +4615,65 @@ known_field!(known_thread_kind, ThreadKind, ThreadKindKnown);
 known_field!(known_request_outcome, RequestOutcome, RequestOutcomeKnown);
 known_optional_field!(known_runtime_mode, RuntimeMode, RuntimeModeKnown);
 known_optional_field!(known_followup_mode, FollowUpMode, FollowUpModeKnown);
+/// Threads whose items an `inbox` list leaves out because they could not be read (C5-31, lane E):
+/// a damaged thread (corrupt or replaced log, a line from a newer build, poisoned), which the store
+/// keeps damaged until a restart. `threadIds` names up to [crate::limits::INBOX_UNREADABLE_IDS_MAX]
+/// of them, sorted and unique; `total` counts all of them (at least `threadIds.len`, more when the
+/// list is capped). Checked on read and on write. Only I/O or index failures fail the whole read
+/// (`store_error`, C5-30).
+#[derive(Debug, Clone, PartialEq, Eq, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InboxUnreadable {
+    #[schemars(length(min = 1, max = 64), extend("uniqueItems" = true))]
+    pub thread_ids: Vec<ThreadId>,
+    #[schemars(range(min = 1))]
+    pub total: u32,
+}
+
+impl InboxUnreadable {
+    fn valid(&self) -> bool {
+        let n = self.thread_ids.len();
+        (1..=crate::limits::INBOX_UNREADABLE_IDS_MAX).contains(&n)
+            && self.thread_ids.windows(2).all(|w| w[0] < w[1])
+            && self.total as usize >= n
+    }
+}
+
+impl Serialize for InboxUnreadable {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Out<'a> {
+            thread_ids: &'a [ThreadId],
+            total: u32,
+        }
+        if !self.valid() {
+            return Err(serde::ser::Error::custom("invalid inbox unreadable list"));
+        }
+        Out {
+            thread_ids: &self.thread_ids,
+            total: self.total,
+        }
+        .serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for InboxUnreadable {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Raw {
+            thread_ids: Vec<ThreadId>,
+            total: u32,
+        }
+        let r = Raw::deserialize(d)?;
+        let out = Self {
+            thread_ids: r.thread_ids,
+            total: r.total,
+        };
+        if !out.valid() {
+            return Err(serde::de::Error::custom("invalid inbox unreadable list"));
+        }
+        Ok(out)
+    }
+}

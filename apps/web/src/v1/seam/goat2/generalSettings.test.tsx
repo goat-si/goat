@@ -9,7 +9,12 @@ import { HostClient } from "../../../host/client.ts";
 import { demoWorld } from "../../../host/demoWorld.ts";
 import { FakeHost } from "../../../host/fakeHost.ts";
 import { HostProvider } from "../../../host/HostProvider.tsx";
+import { demoProviderEntries } from "../../../host/fakeProviders.ts";
 import { memoryStorage } from "../../../host/outbox.ts";
+import { ProvidersProvider } from "../../../providers/context.tsx";
+import { __resetFavoritesCacheForTests, favoriteKey } from "../../../providers/favorites.ts";
+import type { HostProviderPort } from "../../../providers/hostProviderPort.ts";
+import { ModelChip } from "../../../providers/ModelChip.tsx";
 import type { ConnectionState, Transport } from "../../../host/transport.ts";
 import type { ClientFrame, CommandResult, HostFrame } from "../../../host/wire.ts";
 import { toastManager } from "../../components/ui/toast";
@@ -50,6 +55,7 @@ let disposeClientSettings: Disposable | null = null;
 
 beforeEach(() => {
   localStorage.clear();
+  __resetFavoritesCacheForTests();
   __resetSnoozeSettingsCacheForTests();
   disposeClientSettings = __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS });
   setGoat2Location({ pathname: "/settings/general", hash: "", search: {}, state: {} });
@@ -84,6 +90,7 @@ afterEach(() => {
   disposeClientSettings?.[Symbol.dispose]();
   disposeClientSettings = null;
   localStorage.clear();
+  __resetFavoritesCacheForTests();
   __resetSnoozeSettingsCacheForTests();
   document.body.innerHTML = "";
 });
@@ -225,6 +232,26 @@ describe("generalSettingsHost pure helpers and wire integration", () => {
       modelSelectionsEqual(
         { instanceId: "claudeAgent", model: "claude-haiku-4-5" },
         { instanceId: "claudeAgent", model: "claude-haiku-4-5", options: null },
+      ),
+    ).toBe(true);
+    expect(
+      modelSelectionsEqual(
+        {
+          instanceId: "codex",
+          model: "gpt-6-luna",
+          options: [
+            { id: "a", value: "1" },
+            { id: "b", value: "2" },
+          ],
+        },
+        {
+          instanceId: "codex",
+          model: "gpt-6-luna",
+          options: [
+            { id: "b", value: "2" },
+            { id: "a", value: "1" },
+          ],
+        },
       ),
     ).toBe(true);
     expect(
@@ -1000,6 +1027,177 @@ describe("GeneralSettingsScreen component integration", () => {
     ]);
 
     outsideButton.remove();
+    client.close();
+  }, 15_000);
+
+  it("P1-2: Text generation model picker uses unified ModelChip and shares goat2.favoriteModels with composer ModelChip", async () => {
+    const entries = demoProviderEntries("2026-11-30T09:00:00.000Z");
+    const codex = entries.find((e) => e.instanceId === "codex")!;
+    const pickedModel = codex.probe.models.find((m) => m.slug !== DEFAULT_HOST_SETTINGS.textGenerationModelSelection.model)!;
+    const providerPort: HostProviderPort = {
+      subscribe: (listener) => {
+        listener(entries);
+        return () => {};
+      },
+      onRefused: () => () => {},
+      watchState: () => () => {},
+      call: async () => undefined,
+      watch: () => () => {},
+      dispose: () => {},
+    };
+
+    const { fake, client } = await createConnectedHost();
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        createElement(
+          HostProvider,
+          { value: { client, now: () => new Date("2026-11-30T09:00:00.000Z"), desktop: true, build: null } },
+          createElement(
+            ProvidersProvider,
+            { port: providerPort },
+            createElement(
+              V1I18n,
+              null,
+              createElement(
+                RegistryContext.Provider,
+                { value: appAtomRegistry },
+                createElement(
+                  "div",
+                  null,
+                  createElement(
+                    "div",
+                    { "data-testid": "settings-host" },
+                    createElement(GeneralSettingsScreen),
+                  ),
+                  createElement(
+                    "div",
+                    { "data-testid": "composer-host" },
+                    createElement(ModelChip, {
+                      selection: { instanceId: codex.instanceId, model: codex.probe.models[0]!.slug },
+                      label: "Composer",
+                      onChange: () => {},
+                    }),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    });
+    cleanup = () => {
+      act(() => root.unmount());
+      container.remove();
+    };
+    await flushMacrotasks();
+
+    const settingsHost = container.querySelector<HTMLElement>('[data-testid="settings-host"]')!;
+    const composerHost = container.querySelector<HTMLElement>('[data-testid="composer-host"]')!;
+
+    // 1. Open Settings > General text generation model picker (unified ModelChip)
+    const settingsTrigger = settingsHost.querySelector<HTMLButtonElement>(
+      `button[aria-label="Text generation model: ${DEFAULT_HOST_SETTINGS.textGenerationModelSelection.model}"]`,
+    );
+    expect(settingsTrigger).not.toBeNull();
+    expect(settingsTrigger?.disabled).toBe(false);
+    await act(async () => {
+      settingsTrigger!.click();
+    });
+
+    const settingsPanel = settingsHost.querySelector<HTMLElement>('[data-model-panel]');
+    expect(settingsPanel).not.toBeNull();
+
+    // 2. Star a model inside Settings > General and verify goat2.favoriteModels is updated
+    const starBtn = settingsPanel!.querySelector<HTMLButtonElement>(
+      `button[aria-label="Add ${pickedModel.name} to favorites"]`,
+    );
+    expect(starBtn).not.toBeNull();
+    await act(async () => {
+      starBtn!.click();
+    });
+
+    const expectedFavKey = favoriteKey(codex.instanceId, pickedModel.slug);
+    expect(JSON.parse(localStorage.getItem("goat2.favoriteModels") ?? "[]")).toContain(expectedFavKey);
+
+    // 3. Pick that model in Settings > General -> sends update_settings with textGenerationModelSelection
+    const modelRowBtn = [...settingsPanel!.querySelectorAll<HTMLButtonElement>("button[data-model-row]")].find(
+      (btn) => btn.textContent?.trim() === pickedModel.name,
+    );
+    expect(modelRowBtn).not.toBeNull();
+    await act(async () => {
+      modelRowBtn!.click();
+    });
+    await flushMacrotasks();
+
+    const modelFrames = fake.received.filter(
+      (f): f is Extract<typeof f, { type: "update_settings" }> =>
+        f.type === "update_settings" && f.textGenerationModelSelection !== undefined,
+    );
+    expect(modelFrames.at(-1)?.textGenerationModelSelection).toMatchObject({
+      instanceId: codex.instanceId,
+      model: pickedModel.slug,
+    });
+
+    // 4. Open composer ModelChip and verify the exact same starred model appears in its Favorites section
+    const composerTrigger = composerHost.querySelector<HTMLButtonElement>(
+      `button[aria-label="Composer model: ${codex.probe.models[0]!.slug}"]`,
+    );
+    expect(composerTrigger).not.toBeNull();
+    await act(async () => {
+      composerTrigger!.click();
+    });
+
+    const composerFavorites = composerHost.querySelector<HTMLElement>('[data-model-section="favorites"]');
+    expect(composerFavorites).not.toBeNull();
+    expect(composerFavorites!.textContent).toContain(pickedModel.name);
+
+    client.close();
+  }, 15_000);
+
+  it("P1-2: GeneralSettingsScreen accepts optional renderModelPicker slot override", async () => {
+    const { client } = await createConnectedHost();
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        createElement(
+          HostProvider,
+          { value: { client, now: () => new Date("2026-11-30T09:00:00.000Z"), desktop: true, build: null } },
+          createElement(
+            V1I18n,
+            null,
+            createElement(
+              RegistryContext.Provider,
+              { value: appAtomRegistry },
+              createElement(GeneralSettingsScreen, {
+                renderModelPicker: ({ selection, disabled }) =>
+                  createElement(
+                    "button",
+                    { type: "button", "data-custom-picker": "", disabled },
+                    `${selection.instanceId}/${selection.model}`,
+                  ),
+              }),
+            ),
+          ),
+        ),
+      );
+    });
+    cleanup = () => {
+      act(() => root.unmount());
+      container.remove();
+    };
+    await flushMacrotasks();
+
+    const customBtn = container.querySelector<HTMLButtonElement>("button[data-custom-picker]");
+    expect(customBtn).not.toBeNull();
+    expect(customBtn?.textContent).toBe(
+      `${DEFAULT_HOST_SETTINGS.textGenerationModelSelection.instanceId}/${DEFAULT_HOST_SETTINGS.textGenerationModelSelection.model}`,
+    );
+    expect(customBtn?.disabled).toBe(false);
     client.close();
   }, 15_000);
 });

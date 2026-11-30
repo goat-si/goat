@@ -1,0 +1,119 @@
+import { describe, it, expect } from "@effect/vitest";
+import { Effect, Fiber, Stream } from "effect";
+import { makeHostDouble } from "./testing/hostDouble.ts";
+import { makeGoat2Wire, Goat2WireError, Goat2ResultUnknownError, Goat2CommandError, Goat2ReadError, Goat2SubscriptionError } from "./wire.ts";
+
+const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect);
+const scoped = <A, E>(f: (host: ReturnType<typeof makeHostDouble>, wire: Effect.Success<ReturnType<typeof makeGoat2Wire>>) => Effect.Effect<A, E>, host = makeHostDouble()) => Effect.scoped(Effect.gen(function*() { const wire = yield* makeGoat2Wire(host.socket); return yield* f(host, wire); }));
+const body = { type: "rename_thread", threadId: "t", title: "A" } as const;
+
+describe("phone wire", () => {
+  it("closes an open but silent host", async () => {
+    const host = makeHostDouble();
+    const result = await run(Effect.scoped(Effect.gen(function*() {
+      const wire = yield* makeGoat2Wire(host.socket, { silenceTimeoutMs: 30 } as never);
+      yield* wire.hello;
+      return yield* Effect.race(Effect.flip(wire.closed), Effect.sleep("120 millis").pipe(Effect.as(null)));
+    })));
+    expect(result).toMatchObject({ code: 4000, reason: "host stopped responding" });
+  });
+  it("extends the silence deadline on every inbound frame", async () => {
+    const host = makeHostDouble();
+    const result = await run(Effect.scoped(Effect.gen(function*() {
+      const wire = yield* makeGoat2Wire(host.socket, { silenceTimeoutMs: 100 });
+      yield* wire.hello;
+      for (let i = 0; i < 3; i++) {
+        yield* Effect.sleep("40 millis");
+        host.push({ type: "ping", at: "now" });
+        expect(wire.responsive).toBe(true);
+      }
+      return host.socket.readyState;
+    })));
+    expect(result).toBe(1);
+    expect(host.sent.filter(frame => frame.type === "pong")).toHaveLength(3);
+  });
+  it("accepts hello and rejects a bad first frame or unsupported version", async () => {
+    expect((await run(scoped((_h, w) => w.hello))).phoneId).toBe("abcdefghijklmnopqrstuvwxyz");
+    for (const hello of [{ type: "ping", at: "now" }, { type: "phone_hello", environmentId: "e", label: "l", phoneId: "abcdefghijklmnopqrstuvwxyz", hello: { protocolVersion: 2, minProtocolVersion: 2, capabilities: [], hostVersion: "v" } }]) {
+      const e = await run(scoped((_h, w) => Effect.flip(w.hello), makeHostDouble({ hello })));
+      expect(e).toBeInstanceOf(Goat2WireError);
+    }
+  });
+  it("rejects duplicate hello", async () => {
+    const e = await run(scoped((h, w) => Effect.gen(function*() { const hello = yield* w.hello; h.push(hello); return yield* Effect.flip(w.closed); })));
+    expect(e.reason).toContain("Duplicate");
+  });
+  it("correlates commands and replays deduplication using new reqIds", async () => {
+    const result = await run(scoped((h, w) => Effect.gen(function*() {
+      yield* w.command(body, { clientRequestId: "id" });
+      yield* w.command(body, { clientRequestId: "id" });
+      const conflict = yield* Effect.flip(w.command({ ...body, title: "B" }, { clientRequestId: "id" }));
+      return { sent: h.sent, conflict };
+    })));
+    expect(result.conflict).toBeInstanceOf(Goat2CommandError);
+    if (!(result.conflict instanceof Goat2CommandError)) throw result.conflict;
+    expect(result.conflict.reason).toBe("idempotency_conflict");
+    expect((result.sent[0] as any).reqId).not.toBe((result.sent[1] as any).reqId);
+  });
+  it("reports a command error and unknown outcome on close", async () => {
+    const rejected = makeHostDouble({ command: () => ({ type: "command_result", ok: false, error: { code: "conflict", reason: "no", message: "No", retryable: false } }) });
+    expect(await run(scoped((_h, w) => Effect.flip(w.command(body)), rejected))).toBeInstanceOf(Goat2CommandError);
+    const host = makeHostDouble({ command: () => undefined });
+    const result = await run(scoped((h, w) => Effect.gen(function*() { yield* w.hello; const fiber = yield* Effect.forkChild(Effect.flip(w.command(body))); yield* Effect.yieldNow; h.drop(); return yield* Fiber.join(fiber); }), host));
+    expect(result).toBeInstanceOf(Goat2ResultUnknownError);
+  });
+  it("reads pages and reports request errors", async () => {
+    const page = await run(scoped((_h, w) => w.read({ type: "read_page", threadId: "t", before: 3, limit: 2 })));
+    expect(page.type).toBe("page");
+    const host = makeHostDouble({ read: () => ({ type: "error", code: "no", message: "bad" }) });
+    expect(await run(scoped((_h, w) => Effect.flip(w.read({ type: "read_page", threadId: "t", before: 3, limit: 2 })), host))).toBeInstanceOf(Goat2ReadError);
+  });
+  it("demultiplexes subscriptions, unsubscribes, and isolates errors", async () => {
+    const result = await run(scoped((h, w) => Effect.gen(function*() {
+      yield* w.hello;
+      const first = yield* Effect.forkChild(Stream.runCollect(w.subscribe({ type: "subscribe_cards", after: null }).pipe(Stream.take(1))));
+      const second = yield* Effect.forkChild(Effect.flip(Stream.runCollect(w.subscribe({ type: "subscribe_thread", threadId: "t", after: null }))));
+      yield* Effect.yieldNow;
+      const a = h.sent.find(x => x.type === "subscribe_cards")!;
+      const b = h.sent.find(x => x.type === "subscribe_thread")!;
+      if (!("subId" in a) || !("subId" in b)) throw new Error("subscriptions missing");
+      h.push({ type: "error", subId: b.subId, code: "bad", message: "bad" });
+      h.push({ type: "cards_reset", subId: a.subId, reason: "test", epoch: "e" });
+      const value = yield* Fiber.join(first); const error = yield* Fiber.join(second);
+      return { value, error, sent: h.sent, a: a.subId, b: b.subId };
+    })));
+    expect(Array.from(result.value)).toHaveLength(1);
+    expect(result.error).toBeInstanceOf(Goat2SubscriptionError);
+    expect(result.sent.filter(x => x.type === "unsubscribe").map(x => x.subId)).toEqual(expect.arrayContaining([result.a, result.b]));
+  });
+  it("delivers scripted subscription frames and fails active streams on close", async () => {
+    const host = makeHostDouble({ subscriptions: { subscribe_cards: [{ type: "card_removed", threadId: "t", cardSeq: 1 }] } });
+    const outcome = await run(scoped((h, w) => Effect.gen(function*() {
+      yield* w.hello;
+      const one = yield* Stream.runCollect(w.subscribe({ type: "subscribe_cards", after: null }).pipe(Stream.take(1)));
+      const active = yield* Effect.forkChild(Effect.flip(Stream.runCollect(w.subscribe({ type: "subscribe_thread", threadId: "t", after: null }))));
+      yield* Effect.yieldNow;
+      h.drop(4001, "gone");
+      return { one, error: yield* Fiber.join(active) };
+    }), host));
+    expect(Array.from(outcome.one)[0]?.type).toBe("card_removed");
+    expect(outcome.error).toMatchObject({ code: 4001, reason: "gone" });
+  });
+  it("closes the socket at scope exit", async () => {
+    const host = makeHostDouble();
+    await run(scoped((_h, w) => w.hello, host));
+    expect(host.socket.readyState).toBe(3);
+  });
+  it("answers ping, ignores unknown frames and counts inbound", async () => {
+    const result = await run(scoped((h, w) => Effect.gen(function*() { yield* w.hello; h.push({ type: "future" }); h.push({ type: "ping", at: "now" }); return { count: w.inboundFrames, sent: h.sent }; })));
+    expect(result.count).toBe(3); expect(result.sent).toContainEqual({ type: "pong", at: "now" });
+  });
+  it("rejects oversized and malformed input and oversized output", async () => {
+    for (const input of ["not json", "[]", "x".repeat(8 * 1024 * 1024 + 1)]) {
+      const e = await run(scoped((h, w) => Effect.gen(function*() { yield* w.hello; h.raw(input); return yield* Effect.flip(w.closed); })));
+      expect(e.reason).toMatch(/JSON|object|exceeds/);
+    }
+    const e = await run(scoped((_h, w) => Effect.flip(w.send({ type: "terminal_input", terminalId: "x", data: "x".repeat(8 * 1024 * 1024) }))));
+    expect(e).toBeInstanceOf(Goat2WireError);
+  });
+});

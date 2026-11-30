@@ -354,6 +354,56 @@ test("createSafeHost flushes pending delta tails on exited and on fail", () => {
   assert.deepEqual(h2.failures, ["fatal [redacted]"]);
 });
 
+test("createSafeHost prefix holdback streams non-matching deltas intact and flushes prefix tails on flushItem", () => {
+  // Reproduces the clean-env helper_muse failure where bearerToken="fake" (keep=3) split "think" into "th"+"ink".
+  const h = makeHarness();
+  const safe = createSafeHost(h.host, {
+    params: { mcp: { url: "http://127.0.0.1:9/mcp", bearerToken: "fake" } },
+    env: {},
+    deltaHoldback: "prefix",
+  });
+  safe.emit({ type: "content_delta", turnId: "t1", itemId: "t1:r1", streamKind: "reasoning_text", text: "think" });
+  assert.deepEqual(h.events, [
+    { type: "content_delta", turnId: "t1", itemId: "t1:r1", streamKind: "reasoning_text", text: "think" },
+  ]);
+
+  // A genuine prefix of a secret is still held back across chunks and redacted when completed.
+  safe.emit({ type: "content_delta", turnId: "t1", itemId: "t1:r2", streamKind: "reasoning_text", text: "tok fa" });
+  assert.deepEqual(h.events[1], {
+    type: "content_delta",
+    turnId: "t1",
+    itemId: "t1:r2",
+    streamKind: "reasoning_text",
+    text: "tok ",
+  });
+  safe.emit({ type: "content_delta", turnId: "t1", itemId: "t1:r2", streamKind: "reasoning_text", text: "ke!" });
+  assert.deepEqual(h.events[2], {
+    type: "content_delta",
+    turnId: "t1",
+    itemId: "t1:r2",
+    streamKind: "reasoning_text",
+    text: "[redacted]!",
+  });
+
+  // If a reasoning item ends on a benign prefix ("fa"), flushItem flushes it immediately before turn_finished.
+  safe.emit({ type: "content_delta", turnId: "t1", itemId: "t1:r3", streamKind: "reasoning_text", text: "end fa" });
+  assert.deepEqual(h.events[3], {
+    type: "content_delta",
+    turnId: "t1",
+    itemId: "t1:r3",
+    streamKind: "reasoning_text",
+    text: "end ",
+  });
+  safe.flushItem("t1:r3");
+  assert.deepEqual(h.events[4], {
+    type: "content_delta",
+    turnId: "t1",
+    itemId: "t1:r3",
+    streamKind: "reasoning_text",
+    text: "fa",
+  });
+});
+
 test("Muse redacts host.log, host.fail, externalMcpServers secrets, and Bearer tokens end-to-end", async () => {
   museFixture.reset();
   const previousSdk = process.env.GOAT2_ENGINE_HELPER_SDK_MUSE;

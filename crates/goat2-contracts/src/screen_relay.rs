@@ -152,13 +152,56 @@ relay_text!(
     length(min = 1, max = 256)
 );
 
-relay_text!(
-    /// The relay credential the host minted and wrote only to host.json (base64url of 32
-    /// random bytes). Secret: Debug prints a redaction; never log or persist it.
-    ScreenRelayCredential,
-    |t| t.len() == 43 && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
-    length(min = 43, max = 43), regex(pattern = r"^[A-Za-z0-9_-]{43}$")
+fn is_credential(text: &str) -> bool {
+    text.len() == 43
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// The relay credential the host minted and wrote only to host.json (base64url of 32 random
+/// bytes, no padding). Secret: Debug prints a redaction; never log or persist it. It has no Hash
+/// and no ordering, and its equality (needed by the frame's derived PartialEq) compares in
+/// constant time; the host checks it with [ScreenRelayCredential::verify].
+#[derive(Clone, Serialize, TS, JsonSchema)]
+#[serde(transparent)]
+#[ts(type = "string")]
+pub struct ScreenRelayCredential(
+    #[schemars(length(min = 43, max = 43), regex(pattern = r"^[A-Za-z0-9_-]{43}$"))] String,
 );
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+impl ScreenRelayCredential {
+    pub fn new(text: impl Into<String>) -> Option<Self> {
+        let text = text.into();
+        is_credential(&text).then_some(Self(text))
+    }
+    /// Whether this credential is the expected one, compared in constant time.
+    pub fn verify(&self, expected: &str) -> bool {
+        constant_time_eq(self.0.as_bytes(), expected.as_bytes())
+    }
+    /// The secret text, for the one place that writes it (host.json) or sends it (the attach).
+    pub fn expose_secret(&self) -> &str {
+        &self.0
+    }
+}
+
+impl PartialEq for ScreenRelayCredential {
+    fn eq(&self, other: &Self) -> bool {
+        constant_time_eq(self.0.as_bytes(), other.0.as_bytes())
+    }
+}
+impl Eq for ScreenRelayCredential {}
+
+impl<'de> Deserialize<'de> for ScreenRelayCredential {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(d).map_err(|_| serde::de::Error::custom(FAIL))?;
+        Self::new(text).ok_or_else(|| serde::de::Error::custom(FAIL))
+    }
+}
 
 impl std::fmt::Debug for ScreenRelayCredential {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

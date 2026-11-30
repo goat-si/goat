@@ -9,6 +9,7 @@ import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentQuery } from "../../state/query";
 import { CopyRegion } from "./ToolCallCard";
 import { useInitialOutputReady, type TurnItemSource } from "./timelineRowContext";
+import { OutputLoadError } from "./OutputLoadError";
 
 const FOLLOW_SLACK_PX = 8;
 
@@ -49,7 +50,7 @@ export function CommandOutputPanel(props: {
   });
 
   if (text.length === 0) {
-    if (error) return <div className="text-destructive">Couldn&apos;t load output: {error}</div>;
+    if (error) return <OutputLoadError error={error} />;
     if (data === null) return <div className="text-muted-foreground italic">Loading output…</div>;
     return data.running ? null : <div className="text-muted-foreground italic">No output.</div>;
   }

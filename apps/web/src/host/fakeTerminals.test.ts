@@ -63,6 +63,8 @@ it("clear resets every view and any older cursor to empty under a new epoch", ()
   subscribe("stale", before.cursor);
   drain();
   expect(frames.at(-1)).toMatchObject({ subId: "stale", data: "", reset: true, cursor: reset.cursor });
+  fake.end(terminalId, "exited");
+  expect(fake.clear(terminalId)).toBe(true);
   expect(fake.clear("t404")).toBe(false);
 });
 
@@ -212,6 +214,35 @@ it("resumes on byte boundaries and resets a cursor from another attach", () => {
   drain();
   expect(output().find((frame) => frame.subId === "middle")).toMatchObject({ data: "終!", gap: true, cursor: { epoch, position: position + 6 } });
   expect(output().find((frame) => frame.subId === "stale")).toMatchObject({ data: "GOAT demo terminal\r\n$ ", reset: true, cursor: { epoch, position } });
+});
+
+it("restart answers the same program under a new id, ends the old view with killed and dedupes a repeat", async () => {
+  const fake = new FakeHost(demoWorld(), { connect: "never" });
+  const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+  fake.reconnect();
+  const old = (await client.command(open, "open-1")).value!.terminal!;
+  const ended = new Promise<string>((resolve) => {
+    const stop = client.watchTerminal(old.terminalId, grid, (frame) => {
+      if (frame.type === "terminal_exited") { stop(); resolve(frame.reason); }
+    });
+  });
+  const restart = { type: "terminal_restart" as const, terminalId: old.terminalId, cols: 100, rows: 30 };
+  const first = await client.command(restart, "restart-1");
+  const terminal = first.value!.terminal!;
+  expect(terminal).toEqual({ ...old, terminalId: terminal.terminalId, cols: 100, rows: 30 });
+  expect(terminal.terminalId).not.toBe(old.terminalId);
+  expect(await ended).toBe("killed");
+  expect((await client.command(restart, "restart-1")).value).toEqual({ ...first.value, deduped: true });
+  expect((await client.command({ ...restart, cols: 0 }, "restart-2")).error?.reason).toBe("invalid_request");
+  expect((await client.command({ type: "terminal_list", threadId: open.threadId }, "list")).value?.terminals)
+    .toEqual([terminal]);
+  // As goat2-host: clear is accepted for an owned terminal and invalid_request for the removed one.
+  expect((await client.command({ type: "terminal_clear", terminalId: terminal.terminalId }, "clear-1")).value)
+    .toEqual({ accepted: true });
+  expect((await client.command({ type: "terminal_clear", terminalId: old.terminalId }, "clear-2")).error?.reason)
+    .toBe("invalid_request");
+  expect((await client.command({ ...restart, cols: 80 }, "restart-3")).error?.reason).toBe("invalid_request");
+  client.close();
 });
 
 it("dedupes only terminal open, and lets repeated list and close see the current terminal records", async () => {

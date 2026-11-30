@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use goat2_contracts::{ClientFrame, InputMode, ItemId, ThreadId};
 use goat2_host::api::{Caller, McpHost, SurfaceResult, WsHost};
 use goat2_host::bot::decisions;
-use goat2_host::core::inbox_feed::InboxItems;
+use goat2_host::core::inbox_feed::{InboxItems, InboxState};
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::EngineEvent;
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript, assistant_item};
@@ -57,6 +57,12 @@ async fn setup_with(change: impl FnOnce(&mut HostOptions)) -> T {
 
 /// The same data folder in a new host (a restart).
 async fn reopen(t: T) -> T {
+    reopen_with(t, |_| {}).await
+}
+
+/// [reopen], with `before_start` run on the data folder after the store opened and before the
+/// host starts (and computes its first inbox).
+async fn reopen_with(t: T, before_start: impl FnOnce(&std::path::Path)) -> T {
     let T { host, fake, _dir } = t;
     host.shutdown().await;
     drop(host);
@@ -76,6 +82,7 @@ async fn reopen(t: T) -> T {
     )
     .unwrap();
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    before_start(_dir.path());
     host.start(&settled).await.unwrap();
     T { host, fake, _dir }
 }
@@ -233,16 +240,16 @@ fn open_request(
 }
 
 /// The next list the feed publishes.
-async fn next(rx: &mut watch::Receiver<InboxItems>) -> InboxItems {
+async fn next(rx: &mut watch::Receiver<InboxState>) -> InboxItems {
     tokio::time::timeout(Duration::from_secs(5), rx.changed())
         .await
         .expect("no inbox published")
         .unwrap();
-    rx.borrow_and_update().clone()
+    rx.borrow_and_update().as_ref().unwrap().clone()
 }
 
 /// Lists published since the last read (0 or 1: a watch keeps the newest), marked read.
-fn lists_since(rx: &mut watch::Receiver<InboxItems>) -> usize {
+fn lists_since(rx: &mut watch::Receiver<InboxState>) -> usize {
     let changed = rx.has_changed().unwrap();
     rx.borrow_and_update();
     usize::from(changed)
@@ -264,7 +271,7 @@ async fn settled_recomputes(t: &T) -> u64 {
 }
 
 /// No list beyond the ones already read once the feed has settled.
-async fn no_more_lists(t: &T, rx: &mut watch::Receiver<InboxItems>) -> usize {
+async fn no_more_lists(t: &T, rx: &mut watch::Receiver<InboxState>) -> usize {
     settled_recomputes(t).await;
     lists_since(rx)
 }
@@ -357,6 +364,8 @@ async fn resend_holds_and_usage_limits_on_quiet_threads_are_in_the_feed() {
     let rx = host.watch_inbox().unwrap();
     let mut listed: Vec<(String, Option<RequestKind>)> = rx
         .borrow()
+        .as_ref()
+        .unwrap()
         .iter()
         .map(|i| {
             (
@@ -376,6 +385,8 @@ async fn resend_holds_and_usage_limits_on_quiet_threads_are_in_the_feed() {
     );
     let handoff = rx
         .borrow()
+        .as_ref()
+        .unwrap()
         .iter()
         .find(|i| i.kind == Some(RequestKind::Handoff))
         .map(|i| (i.title.clone(), i.counted))
@@ -396,7 +407,13 @@ async fn the_first_list_is_there_when_the_host_starts() {
     t.host.request_ask(&me, decision_args("Still open?")).await;
     let t = reopen(t).await;
     let rx = t.host.watch_inbox().unwrap();
-    let titles: Vec<String> = rx.borrow().iter().map(|i| i.title.clone()).collect();
+    let titles: Vec<String> = rx
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(|i| i.title.clone())
+        .collect();
     assert_eq!(titles, ["Still open?"]);
 }
 
@@ -407,7 +424,7 @@ async fn the_feed_publishes_the_inbox_and_one_list_per_change() {
     let t = setup().await;
     let mut rx = t.host.watch_inbox().expect("the host serves the inbox");
     assert_eq!(
-        **rx.borrow_and_update(),
+        **rx.borrow_and_update().as_ref().unwrap(),
         decisions::inbox(&t.host).unwrap().items
     );
     let id = bot(&t);
@@ -443,7 +460,9 @@ async fn the_feed_publishes_the_inbox_and_one_list_per_change() {
             .and_then(|i| i.routed_to)
     };
     let start = Instant::now();
-    while routed(&rx.borrow_and_update()) != Some(goat2_contracts::DecisionRoute::Parent) {
+    while routed(rx.borrow_and_update().as_ref().unwrap())
+        != Some(goat2_contracts::DecisionRoute::Parent)
+    {
         assert!(
             start.elapsed() < Duration::from_secs(5),
             "never routed to the bot"
@@ -454,6 +473,8 @@ async fn the_feed_publishes_the_inbox_and_one_list_per_change() {
     rx.borrow_and_update();
     let item_id = rx
         .borrow()
+        .as_ref()
+        .unwrap()
         .iter()
         .find(|i| i.title == "Ship today?")
         .unwrap()
@@ -553,7 +574,7 @@ async fn a_cancelled_parent_wake_routes_the_item_to_the_person() {
     t.host.request_ask(&wme, decision_args("Ship today?")).await;
     let routed = |items: &InboxItems| items.first().and_then(|i| i.routed_to);
     eventually("routed to the bot", || {
-        routed(&rx.borrow()) == Some(goat2_contracts::DecisionRoute::Parent)
+        routed(rx.borrow().as_ref().unwrap()) == Some(goat2_contracts::DecisionRoute::Parent)
     })
     .await;
     let wake = t
@@ -611,9 +632,12 @@ async fn a_usage_limit_closing_under_a_later_ask_leaves_the_list() {
             item: None,
         },
     ));
-    eventually("the limit is listed", || rx.borrow().len() == 1).await;
+    eventually("the limit is listed", || {
+        rx.borrow().as_ref().unwrap().len() == 1
+    })
+    .await;
     t.host.request_ask(&me, decision_args("Mine?")).await;
-    eventually("both listed", || rx.borrow().len() == 2).await;
+    eventually("both listed", || rx.borrow().as_ref().unwrap().len() == 2).await;
     settled_recomputes(&t).await;
     rx.borrow_and_update();
     let card_before = t.host.store().card(&id).unwrap();
@@ -666,7 +690,7 @@ async fn a_request_item_completed_after_its_request_updates_the_list() {
             item: None,
         },
     ));
-    eventually("listed", || rx.borrow().len() == 1).await;
+    eventually("listed", || rx.borrow().as_ref().unwrap().len() == 1).await;
     settled_recomputes(&t).await;
     let questions = |items: &InboxItems| {
         items[0]
@@ -675,7 +699,7 @@ async fn a_request_item_completed_after_its_request_updates_the_list() {
             .map(|p| p.questions.len())
             .unwrap_or_default()
     };
-    assert_eq!(questions(&rx.borrow_and_update()), 0);
+    assert_eq!(questions(rx.borrow_and_update().as_ref().unwrap()), 0);
     let request_id = t.host.store().fold(&id).unwrap().open_requests[0]
         .request_id
         .clone();
@@ -794,6 +818,8 @@ async fn inbox_items_are_clamped_on_the_wire_and_answered_against_the_stored_req
     let item = loop {
         if let Some(item) = rx
             .borrow_and_update()
+            .as_ref()
+            .unwrap()
             .iter()
             .find(|i| i.title == "Which one?")
         {
@@ -856,7 +882,7 @@ async fn a_burst_of_changes_is_coalesced() {
     eventually("running", || running(&t, &id)).await;
     let me = caller(&t, &id).await;
     t.host.request_ask(&me, decision_args("Mine?")).await;
-    eventually("listed", || rx.borrow().len() == 1).await;
+    eventually("listed", || rx.borrow().as_ref().unwrap().len() == 1).await;
     let before = settled_recomputes(&t).await;
     rx.borrow_and_update();
     let rename = |n: usize| {
@@ -905,7 +931,10 @@ async fn a_burst_of_changes_is_coalesced() {
         rx.has_changed().unwrap(),
         "the renamed title was not published"
     );
-    let title = rx.borrow_and_update()[0].from.thread_title.clone();
+    let title = rx.borrow_and_update().as_ref().unwrap()[0]
+        .from
+        .thread_title
+        .clone();
     assert_eq!(title.as_deref(), Some("Title 19"));
 }
 
@@ -1089,6 +1118,8 @@ async fn an_expired_ask_leaves_the_feed_when_the_timer_closes_it() {
     let start = Instant::now();
     while !rx
         .borrow_and_update()
+        .as_ref()
+        .unwrap()
         .iter()
         .any(|i| i.title == "Before noon?")
     {
@@ -1101,7 +1132,7 @@ async fn an_expired_ask_leaves_the_feed_when_the_timer_closes_it() {
     let items = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             rx.changed().await.unwrap();
-            let items = rx.borrow_and_update().clone();
+            let items = rx.borrow_and_update().as_ref().unwrap().clone();
             if !items.iter().any(|i| i.title == "Before noon?") {
                 return items;
             }
@@ -1151,7 +1182,7 @@ async fn an_expired_ask_is_left_out_of_the_next_list_before_the_timer_closes_it(
     let items = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             rx.changed().await.unwrap();
-            let items = rx.borrow_and_update().clone();
+            let items = rx.borrow_and_update().as_ref().unwrap().clone();
             if items.iter().any(|i| i.title == "After lunch?") {
                 return items;
             }
@@ -1170,4 +1201,262 @@ async fn an_expired_ask_is_left_out_of_the_next_list_before_the_timer_closes_it(
         .iter()
         .any(|r| r.summary == "Before noon?");
     assert!(still_open, "the stalled timer has not closed it");
+}
+
+/// A question card's ask: listing it reads the thread's log (its questions are in the card).
+fn question_args(summary: &str) -> goat2_host::api::RequestAskArgs {
+    goat2_host::api::RequestAskArgs {
+        kind: goat2_host::api::AskKind::Question,
+        summary: summary.into(),
+        detail: None,
+        options: Vec::new(),
+        recommended: None,
+        questions: vec![goat2_contracts::UserInputQuestion {
+            id: "branch".into(),
+            header: "Branch".into(),
+            question: "Which branch?".into(),
+            options: ["main", "dev"]
+                .iter()
+                .map(|l| goat2_contracts::UserInputOption {
+                    label: (*l).into(),
+                    description: String::new(),
+                    value: None,
+                    preview: None,
+                })
+                .collect(),
+            multi_select: None,
+            allow_custom_answer: None,
+            initial_answer: None,
+            required: None,
+        }],
+        expires_at: None,
+        client_request_id: None,
+    }
+}
+
+/// The log file of thread `id` under the data folder.
+fn log_of(dir: &std::path::Path, id: &ThreadId) -> std::path::PathBuf {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else {
+                out.push(path);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(dir, &mut files);
+    files
+        .into_iter()
+        .find(|p| p.ends_with("goat.jsonl") && p.to_string_lossy().contains(id.as_str()))
+        .expect("the thread's log")
+}
+
+/// Makes a file unreadable (mode 000) and back.
+fn readable(path: &std::path::Path, yes: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if yes { 0o644 } else { 0o000 };
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// Until the feed has read and failed more than `count` times.
+async fn failed_past(t: &T, count: u64) -> u64 {
+    let start = Instant::now();
+    loop {
+        let failed = t.host.inbox_feed().failed_reads();
+        if failed > count {
+            return failed;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "the feed did not read again"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// C5-30 / v1 DecisionFeed.ts:120-136: a first inbox read that fails (a log the host cannot
+/// read at start) is published as the failure, never as an empty inbox; the feed reads again on
+/// its own (no change needed) and publishes the list once the log is readable.
+#[tokio::test]
+async fn a_failed_first_read_is_a_failure_not_an_empty_inbox_and_heals() {
+    let t = setup().await;
+    let id = bot(&t);
+    say(&t, &id, "e-1", "ask me").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    assert!(matches!(
+        t.host
+            .request_ask(&me, question_args("Which branch?"))
+            .await,
+        SurfaceResult::NeedsHuman { .. }
+    ));
+    let rx = t.host.watch_inbox().unwrap();
+    eventually("listed", || {
+        rx.borrow()
+            .as_ref()
+            .is_ok_and(|items| items.iter().any(|i| i.title == "Which branch?"))
+    })
+    .await;
+    let log = log_of(t._dir.path(), &id);
+    let t = reopen_with(t, |_| readable(&log, false)).await;
+    let mut rx = t.host.watch_inbox().unwrap();
+    let first = rx.borrow_and_update().clone();
+    assert!(first.is_err(), "the first read failed: {first:?}");
+    let failed = t.host.inbox_feed().failed_reads();
+    assert!(failed >= 1);
+    // It reads again by itself and keeps failing quietly (the same failure is not published again).
+    failed_past(&t, failed).await;
+    assert!(
+        !rx.has_changed().unwrap(),
+        "the same failure published again"
+    );
+    readable(&log, true);
+    let healed = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            rx.changed().await.unwrap();
+            let state = rx.borrow_and_update().clone();
+            if let Ok(items) = state {
+                return items;
+            }
+        }
+    })
+    .await
+    .expect("the feed never read the inbox again");
+    assert!(
+        healed.iter().any(|i| i.title == "Which branch?"),
+        "{healed:?}"
+    );
+    assert_eq!(*healed, decisions::inbox(&t.host).unwrap().items);
+}
+
+/// A later read that fails replaces the list with the failure once; the feed retries (0.5 s,
+/// 1 s, ...) without publishing it again, and the next list it reads goes out.
+#[tokio::test]
+async fn a_failed_later_read_publishes_the_failure_once_then_the_next_list() {
+    let t = setup().await;
+    let mut rx = t.host.watch_inbox().unwrap();
+    let id = bot(&t);
+    say(&t, &id, "e-1", "ask me").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    assert!(matches!(
+        t.host
+            .request_ask(&me, question_args("Which branch?"))
+            .await,
+        SurfaceResult::NeedsHuman { .. }
+    ));
+    eventually("listed", || {
+        rx.borrow()
+            .as_ref()
+            .is_ok_and(|items| items.iter().any(|i| i.title == "Which branch?"))
+    })
+    .await;
+    settled_recomputes(&t).await;
+    rx.borrow_and_update();
+    let log = log_of(t._dir.path(), &id);
+    readable(&log, false);
+    let failed = t.host.inbox_feed().failed_reads();
+
+    // A change elsewhere recomputes the list, and the read fails.
+    let limited = ThreadId::new("usage-limited");
+    t.host
+        .store()
+        .create(&limited, quiet_thread("usage-limited"))
+        .unwrap();
+    let limit = open_request(goat2_contracts::RequestKind::UsageLimit, "limit-1", None);
+    t.host.store().append(&limited, vec![limit]).unwrap();
+    tokio::time::timeout(Duration::from_secs(30), rx.changed())
+        .await
+        .expect("the failure was not published")
+        .unwrap();
+    assert!(rx.borrow_and_update().is_err());
+    // Two more reads fail on their own; nothing more is published.
+    let failed = failed_past(&t, failed).await;
+    failed_past(&t, failed).await;
+    assert!(
+        !rx.has_changed().unwrap(),
+        "the same failure published again"
+    );
+
+    readable(&log, true);
+    let items = tokio::time::timeout(Duration::from_secs(30), async {
+        rx.changed().await.unwrap();
+        rx.borrow_and_update().clone()
+    })
+    .await
+    .expect("the feed never read the inbox again")
+    .expect("the next read is a list");
+    let mut titles: Vec<&str> = items.iter().map(|i| i.title.as_str()).collect();
+    titles.sort_unstable();
+    assert_eq!(titles, ["Which branch?", "limit-1?"]);
+}
+
+/// C5-31 through the real host: two threads whose logs were replaced outside the store (the store
+/// holds them damaged until a restart) are named in the next list, sorted, with their total;
+/// their items are left out and the list is still published.
+#[tokio::test]
+async fn damaged_threads_are_named_in_the_published_list() {
+    let t = setup().await;
+    let mut rx = t.host.watch_inbox().unwrap();
+    let id = bot(&t);
+    say(&t, &id, "u-1", "go").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let worker = start_worker(&t, &me, "Do it").await;
+    eventually("worker running", || running(&t, &worker)).await;
+    let wme = caller(&t, &worker).await;
+    assert!(matches!(
+        t.host.request_ask(&me, question_args("Bot's?")).await,
+        SurfaceResult::NeedsHuman { .. }
+    ));
+    assert!(matches!(
+        t.host.request_ask(&wme, question_args("Worker's?")).await,
+        SurfaceResult::NeedsHuman { .. }
+    ));
+    eventually("both listed", || {
+        rx.borrow().as_ref().is_ok_and(|list| list.len() == 2)
+    })
+    .await;
+    for thread in [&id, &worker] {
+        std::fs::write(log_of(t._dir.path(), thread), b"").unwrap();
+    }
+    // A change elsewhere recomputes the list.
+    let limited = ThreadId::new("usage-limited");
+    t.host
+        .store()
+        .create(&limited, quiet_thread("usage-limited"))
+        .unwrap();
+    let limit = open_request(goat2_contracts::RequestKind::UsageLimit, "limit-1", None);
+    t.host.store().append(&limited, vec![limit]).unwrap();
+    let list = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            rx.changed().await.unwrap();
+            let state = rx.borrow_and_update().clone();
+            if let Ok(list) = state
+                && list.unreadable.is_some()
+            {
+                return list;
+            }
+        }
+    })
+    .await
+    .expect("the damaged threads were never named");
+    let mut ids = vec![id.clone(), worker.clone()];
+    ids.sort();
+    assert_eq!(
+        list.unreadable,
+        Some(goat2_contracts::InboxUnreadable {
+            thread_ids: ids,
+            total: 2
+        })
+    );
+    let titles: Vec<&str> = list.iter().map(|i| i.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        ["limit-1?"],
+        "the damaged threads' items are left out"
+    );
 }

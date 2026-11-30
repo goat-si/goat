@@ -12,7 +12,8 @@ import * as Scope from "effect/Scope";
 import * as Redacted from "effect/Redacted";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
-import * as Socket from "effect/socket/Socket";
+import { makeGoat2RpcSession } from "../goat2/session.ts";
+import { Goat2MachineIdentity } from "../goat2/machineIdentity.ts";
 
 import type { ConnectionCatalogEntry, ConnectionRoute } from "./catalog.ts";
 import type {
@@ -242,6 +243,7 @@ export const makeWithOptions = (options: RpcSession.RpcSessionOptions = {}) => E
   const remote = yield* Effect.serviceOption(RemoteAuthorization.RemoteEnvironmentAuthorization);
   const primaryAuth = yield* ClientCapabilities.PrimaryEnvironmentAuth;
   const penSocket = yield* Effect.serviceOption(ClientCapabilities.Goat2PenSocket);
+  const penIdentity = yield* Effect.serviceOption(Goat2MachineIdentity);
 
   // The descriptor is public, so this sends no credential to whatever
   // answers at a saved LAN address on a different network.
@@ -334,7 +336,13 @@ export const makeWithOptions = (options: RpcSession.RpcSessionOptions = {}) => E
                 onNone: () => Effect.fail(new ConnectionBlockedError({ reason: "unsupported", detail: "Pen connections are unavailable on this client." })),
                 onSome: (gateway) => {
                   const target = route.target as import("./model.ts").Goat2PenConnectionTarget;
-                  return RpcSession.make(options).pipe(Effect.provideService(Socket.WebSocketConstructor, () => gateway.open(target)));
+                  const connect = (connection: PreparedConnection, recordIdentity = true) => {
+                    const session = makeGoat2RpcSession(connection, gateway.open(target), { recordIdentity });
+                    return Option.isSome(penIdentity) ? session.pipe(Effect.provideService(Goat2MachineIdentity, penIdentity.value)) : session;
+                  };
+                  return Effect.succeed({ connect, openProbe: (connection: PreparedConnection) => connect(connection, false).pipe(
+                    Effect.match({ onFailure: (error) => ({ probe: Effect.fail(error), drainIo: Effect.void }), onSuccess: (session) => ({ probe: session.probe, drainIo: Effect.void }) }),
+                  ) });
                 },
               })
             : sessions;
@@ -347,7 +355,7 @@ export const makeWithOptions = (options: RpcSession.RpcSessionOptions = {}) => E
           }).pipe(
             Effect.catchTags({
               ConnectionTransientError: (failure) =>
-                classifySocketFailure(prepared, failure, {
+                route.target._tag === "Goat2PenConnectionTarget" ? Effect.fail(failure) : classifySocketFailure(prepared, failure, {
                   sessionEnded: primaryAuth.sessionEnded,
                   checkHost,
                   timeoutMs: ROUTE_CHECK_TIMEOUT_MS,

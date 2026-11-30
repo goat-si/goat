@@ -945,6 +945,12 @@ export class HostClient {
     return this.command({ type: "terminal_clear", terminalId });
   }
 
+  /** terminal_restart (v1 terminal.restart): the host ends the program and starts it again in the same folder at this
+   * grid. The answer's `terminal` has a new id (the core never reuses one); views of the old id end with `killed`. */
+  terminalRestart(terminalId: string, grid: TerminalGrid) {
+    return this.command({ type: "terminal_restart", terminalId, ...grid });
+  }
+
   watchTerminal(terminalId: string, grid: TerminalGrid, receive: TerminalWatch["receive"]): () => void {
     const watch: TerminalWatch = { terminalId, grid, receive, subId: null };
     this.terminalWatches.add(watch);

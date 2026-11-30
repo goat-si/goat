@@ -90,7 +90,45 @@ export function startPullRequestSubscription(state: HostState, threadId: string,
  * COMMAND_OUTPUT_TAIL_UTF16 units, as the host does); omitted when text is the whole stream. rev: how many times the
  * host replaced this output (text_append replace, or an older host's offset-0 snapshot); a reader that holds a view of
  * the text builds it again when rev changes, since a replacement may change text it already showed. Omitted when 0. */
-export interface ToolOutput { kind: ToolOutputKind; text: string; base?: number; rev?: number }
+export interface ToolOutput {
+  kind: ToolOutputKind;
+  text: string;
+  base?: number;
+  rev?: number;
+  /** Its item (or run) ended and the log holds no copy of this output: kept for the row as its only copy, under the run
+   * it belongs to (owner P1 2026-12-01: keep live output until a persisted blob exists). */
+  finishedRunId?: string;
+}
+
+/** Finished outputs kept per thread (the newest; each is at most a command tail). */
+const FINISHED_OUTPUTS_KEPT = 64;
+
+/** Marks one item's live output (or every live output of the thread) finished under runId, keeping it as the row's copy
+ * while the log has none; the oldest finished ones past FINISHED_OUTPUTS_KEPT go. */
+export function finishToolOutput(state: HostState, threadId: string, runId: string, itemId?: string): HostState {
+  const outputs = state.toolOutput[threadId];
+  if (!outputs) return state;
+  const ids = (itemId === undefined ? Object.keys(outputs) : [itemId]).filter((id) => outputs[id] !== undefined && outputs[id]!.finishedRunId === undefined);
+  if (ids.length === 0) return state;
+  const items: Record<string, ToolOutput> = { ...outputs };
+  for (const id of ids) items[id] = { ...items[id]!, finishedRunId: runId };
+  const finished = Object.keys(items).filter((id) => items[id]!.finishedRunId !== undefined);
+  for (const id of finished.slice(0, Math.max(0, finished.length - FINISHED_OUTPUTS_KEPT))) delete items[id];
+  return { ...state, toolOutput: { ...state.toolOutput, [threadId]: items } };
+}
+
+/** Whether a finished item's line holds its output: inline, or in a blob (data rule 2026-12-01, ItemCompleted.blob). */
+function outputPersisted(line: { readonly item: TurnItem; readonly blob?: unknown }): boolean {
+  return typeof (line.item as { output?: unknown }).output === "string" || (line.blob !== undefined && line.blob !== null);
+}
+
+function newestRunId(lines: ThreadView["lines"]): string | null {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const l = lines[i]!;
+    if (l.type === "run.started") return l.runId;
+  }
+  return null;
+}
 
 /** The units of a command's live output kept: the host's tail (contracts limits.ts, E2 48c281a2850; v1
  * TERMINAL_OUTPUT_TAIL_CHARS, packages/shared/src/terminalOutput.ts:42 @916b5ccc1b2). */
@@ -251,7 +289,8 @@ export function clearEndedThreadTransient(state: HostState, threadId: string, ca
       threads: { ...next.threads, [threadId]: { ...view, running: Object.fromEntries(Object.entries(view.running).filter(([, item]) => reopenedNative(item, view.lines))), streaming: {}, streamKinds: {} } },
     };
   }
-  return dropToolOutput(next, threadId);
+  // The ended run's outputs stay as their rows' copies until the log holds them (owner P1 2026-12-01).
+  return finishToolOutput(next, threadId, (view && newestRunId(view.lines)) ?? "");
 }
 
 /** The state without one thread's tool output (or one item of it); the same object when there is none. */
@@ -381,8 +420,13 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
         }
         return next;
       });
-      if (line.type === "item.completed") return none(completesNewestRun(updated.threads[frame.threadId]?.lines ?? [], line.runId) ? dropToolOutput(updated, frame.threadId, line.item.id) : updated);
-      if (line.type === "run.finished" && !lateFinish) return none(dropToolOutput(updated, frame.threadId));
+      // A finished item's live output goes once its line holds the output (inline or a blob); otherwise it stays as the
+      // row's only copy (owner P1 2026-12-01: the host kept no copy of omitted tool output).
+      if (line.type === "item.completed") {
+        if (!completesNewestRun(updated.threads[frame.threadId]?.lines ?? [], line.runId)) return none(updated);
+        return none(outputPersisted(line) ? dropToolOutput(updated, frame.threadId, line.item.id) : finishToolOutput(updated, frame.threadId, line.runId, line.item.id));
+      }
+      if (line.type === "run.finished" && !lateFinish) return none(finishToolOutput(updated, frame.threadId, line.runId));
       return none(updated);
     }
     case "thread_caught_up": {
@@ -412,7 +456,12 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     case "text_append": {
       const t = state.threads[frame.threadId];
       if (!t || t.subId !== frame.subId) return none(state);
-      const output = state.toolOutput[frame.threadId]?.[frame.itemId];
+      let output = state.toolOutput[frame.threadId]?.[frame.itemId];
+      if (output?.finishedRunId !== undefined) {
+        // A finished output is never written again; a stream for its id is a later run's (an engine reused the id).
+        if (newestRunId(t.lines) === output.finishedRunId || completedInNewestRun(t.lines, frame.itemId)) return none(state);
+        output = undefined;
+      }
       if (output !== undefined || isToolOutputKind(frame.streamKind)) {
         // An item the log finished never gets a live entry again: no snapshot, replace (any offset) or append (lane E's G12
         // review P1 on 8a5139c: a bounded command-tail replace after item.completed won over the logged output).

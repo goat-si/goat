@@ -1,0 +1,35 @@
+{
+  "root": "host_frame",
+  "input": {
+    "environmentId": "machine-a",
+    "hello": {
+      "capabilities": [
+        "from_a_newer_host"
+      ],
+      "hostVersion": "0.0.0+b17d84ee58d5",
+      "minProtocolVersion": 1,
+      "protocolVersion": 2,
+      "future": true
+    },
+    "label": "Machine A",
+    "phoneId": "cccccccccccccccccccccccccc",
+    "type": "phone_hello",
+    "futureFrame": {
+      "x": 1
+    }
+  },
+  "output": {
+    "environmentId": "machine-a",
+    "hello": {
+      "capabilities": [
+        "from_a_newer_host"
+      ],
+      "hostVersion": "0.0.0+b17d84ee58d5",
+      "minProtocolVersion": 1,
+      "protocolVersion": 2
+    },
+    "label": "Machine A",
+    "phoneId": "cccccccccccccccccccccccccc",
+    "type": "phone_hello"
+  }
+}

@@ -11,7 +11,10 @@ test("a lost html.render row says its output is not available", async ({ page })
   await expect(timeline).toContainText("The sidebar flickers");
   await timeline.getByRole("button", { name: /rendered 1 HTML page/ }).click();
   await timeline.getByRole("button", { name: /Rendered an HTML page/ }).click();
-  await expect(timeline).toContainText("Couldn't load output: Output isn't available any more.");
+  // Output an older run never kept is a calm muted line, not v1's red failure (owner P1 2026-12-01, seam OutputLoadError).
+  await expect(timeline.locator("[data-output-not-kept]")).toHaveText("This run's output wasn't kept.");
+  await expect(timeline.locator("[data-output-not-kept]")).toHaveClass(/text-muted-foreground/);
+  await expect(timeline).not.toContainText("Couldn't load output");
   await expect(timeline).not.toContainText("Loading output");
   await expect(timeline.locator("iframe")).toHaveCount(0);
   await page.screenshot({ path: "e2e/.results/htmllost.png" });

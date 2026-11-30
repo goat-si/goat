@@ -51,6 +51,44 @@ fn command_execution() {
     assert!(v.get("output").is_none());
 }
 #[test]
+fn a_finished_command_carries_its_output_bounded_to_its_end() {
+    // Owner data rule 2026-12-01: the finished item carries the output; the host keeps it in
+    // the thread's blobs (no re-read from Codex needed once the session is gone).
+    let v = project(
+        json!({"type":"commandExecution","id":"c","command":"ls","status":"completed","exitCode":0,"aggregatedOutput":"a\nb\n"}),
+    );
+    assert_eq!(v["output"], "a\nb\n");
+    assert!(v.get("outputOmitted").is_none());
+    // Longer than the bound: its end is kept, after a marker, never cut inside a character
+    // (the cut is made after redaction, on the way out: crate::output::scrub_tool_call).
+    let long = format!("{}{}END", "é".repeat(200_000), "x".repeat(10));
+    let kept = goat2_engine_codex::items::kept_text(&long);
+    let kept = kept.as_str();
+    assert!(
+        kept.starts_with("[earlier output not kept]\n"),
+        "{}",
+        &kept[..40]
+    );
+    assert!(kept.ends_with("xxxxxxxxxxEND"));
+    assert!(kept.len() <= goat2_engine_codex::items::OUTPUT_KEEP_BYTES);
+    assert!(kept.len() > goat2_engine_codex::items::OUTPUT_KEEP_BYTES - 4);
+}
+#[test]
+fn a_tool_output_too_large_to_keep_whole_is_left_to_codex() {
+    let small = project(
+        json!({"type":"mcpToolCall","id":"m","server":"s","tool":"t","arguments":{},"status":"completed",
+        "result":{"content":[{"type":"text","text":"done"}]}}),
+    );
+    assert_eq!(small["output"], json!([{"type": "text", "text": "done"}]));
+    assert!(small.get("outputOmitted").is_none());
+    let big = project(
+        json!({"type":"mcpToolCall","id":"m","server":"s","tool":"t","arguments":{},"status":"completed",
+        "result":{"content":[{"type":"text","text":"z".repeat(300_000)}]}}),
+    );
+    assert!(big.get("output").is_none());
+    assert_eq!(big["outputOmitted"], true);
+}
+#[test]
 fn command_execution_keeps_a_bounded_one_line_summary() {
     // A long script with a secret further down: only the first line, cut to 200 characters,
     // is stored; the rest stays in Codex's record (name/summary/locator rule).
@@ -253,13 +291,12 @@ fn goat_call_keeps_its_target_and_the_page_it_rendered() {
     // The target the client labels the row by and finds the page through; never the args.
     assert_eq!(v["input"], json!({"path": "html.render"}));
     assert_eq!(v["outputMeta"], json!({"htmlRender": page}));
-    assert_eq!(v["outputOmitted"], true);
-    assert!(v.get("output").is_none());
+    // The tool's result is the output (kept in blobs by the host); the args never are.
+    assert!(v.get("outputOmitted").is_none());
+    assert!(v["output"].to_string().contains("Rendered"));
     let text = v.to_string();
     assert!(
-        !text.contains("secret-value")
-            && !text.contains("private page body")
-            && !text.contains("Rendered"),
+        !text.contains("secret-value") && !text.contains("private page body"),
         "{text}"
     );
 }
@@ -358,9 +395,9 @@ fn only_a_goat_call_to_goat_keeps_its_target_and_only_a_valid_one() {
 }
 
 #[test]
-fn every_mcp_and_dynamic_tool_keeps_compact_metadata_only() {
-    // Any server's result keeps its ids (v1 compacts every tool's output); a failure keeps only
-    // the flag, never the message.
+fn every_mcp_and_dynamic_tool_keeps_compact_metadata_beside_its_output() {
+    // Any server's result keeps its ids (v1 compacts every tool's output); a failure's metadata
+    // keeps only the flag, its message is in the output (which the host keeps in blobs).
     let ok = project(
         json!({"type": "mcpToolCall", "id": "m", "server": "s", "tool": "t", "status": "completed", "arguments": {},
         "result": {"content": [{"type": "text", "text": "private"}], "structuredContent": {"threadId": "thr-1", "body": "private"}}}),
@@ -372,7 +409,8 @@ fn every_mcp_and_dynamic_tool_keeps_compact_metadata_only() {
     );
     assert_eq!(failed["status"], "failed");
     assert_eq!(failed["outputMeta"], json!({"isError": true}));
-    assert!(!failed.to_string().contains("private failure"));
+    assert!(!failed["outputMeta"].to_string().contains("private failure"));
+    assert_eq!(failed["output"], json!({"error": "private failure"}));
     // Plain text output has no metadata.
     let plain = project(
         json!({"type": "mcpToolCall", "id": "m", "server": "s", "tool": "t", "status": "completed", "arguments": {},

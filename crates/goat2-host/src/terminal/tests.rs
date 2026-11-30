@@ -403,6 +403,114 @@ async fn clear_drops_the_buffer_under_a_new_epoch_and_sends_nothing_to_the_progr
     ));
 }
 
+/// v1 terminal.restart (Manager.ts:2794-2884): the same folder, arguments and labels at the new grid with
+/// empty history, under a new address (core ids are never reused); views of the old one get `killed`; a
+/// repeat is deduped; others' terminals, a hand-off and a missing folder are refused before anything ends.
+#[tokio::test]
+async fn restart_runs_the_terminal_again_under_a_new_address() {
+    let tui = json!({"goat2.data": DATA, "goat2.thread": "thr_1", "goat2.role": "tui"});
+    let core = FakeCore::start(vec![
+        record("t1", json!({}), "live"),
+        record("t2", tui, "live"),
+    ])
+    .await;
+    let terminals = TerminalService::new(config(&core));
+    let cwd = std::env::temp_dir().display().to_string();
+    let argv = vec!["/bin/bash".to_string(), "-l".into()];
+    let info = terminals
+        .open("thr_1", &cwd, argv.clone(), 80, 24)
+        .await
+        .unwrap();
+    let mut old = terminals
+        .subscribe(&info.address, None, 1 << 20, 80, 24)
+        .await
+        .unwrap();
+    shown_until(&mut old, "PAINT").await;
+    let (new, deduped) = terminals
+        .restart_once("k1", &info.address, 120, 30, |thread| {
+            [("GOAT_PROJECT_ROOT".to_string(), format!("/p/{thread}"))].into()
+        })
+        .await
+        .unwrap();
+    assert!(!deduped);
+    assert_eq!(
+        core.run_envs().last(),
+        Some(&json!({"GOAT_PROJECT_ROOT": "/p/thr_1"}))
+    );
+    assert_ne!(new.address, info.address);
+    assert_eq!(
+        (&*new.thread_id, &*new.cwd, &new.argv),
+        ("thr_1", &*cwd, &argv)
+    );
+    assert_eq!((new.cols, new.rows, new.live), (120, 30, true));
+    assert_eq!(until_exited(&mut old.events).await["reason"], "killed");
+    let repeat = terminals
+        .restart_once("k1", &info.address, 120, 30, |_| unreachable!())
+        .await;
+    assert_eq!(repeat, Ok((new.clone(), true)));
+    let listed = terminals.list("thr_1").await.unwrap();
+    assert!(listed.iter().any(|t| t.address == new.address));
+    assert!(!listed.iter().any(|t| t.address == info.address));
+    let fresh = terminals
+        .subscribe(&new.address, None, 1 << 20, 120, 30)
+        .await
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&fresh.read.read.data).contains(&info.address));
+
+    assert_eq!(
+        terminals.restart("t1", 80, 24, |_| unreachable!()).await,
+        Err(TerminalError::NotOwned("t1".into()))
+    );
+    assert_eq!(
+        terminals.restart("t2", 80, 24, |_| unreachable!()).await,
+        Err(TerminalError::NotRestartable("t2".into()))
+    );
+    let gone = terminals
+        .open("thr_1", "/nonexistent/goat2", vec![], 80, 24)
+        .await
+        .unwrap();
+    assert!(matches!(
+        terminals
+            .restart(&gone.address, 80, 24, |_| unreachable!())
+            .await,
+        Err(TerminalError::Cwd(_))
+    ));
+    assert!(terminals.record(&gone.address).await.unwrap().live);
+    let ended: Vec<String> = core
+        .log()
+        .into_iter()
+        .filter(|l| l.starts_with("kill "))
+        .collect();
+    assert_eq!(ended, vec![format!("kill {}", info.address)]);
+
+    // A rerun that fails after the old terminal was closed says so (a retry cannot help), and a
+    // repeat of the request gets the same answer without trying again.
+    core.fail_runs();
+    let failed = terminals
+        .restart_once("k2", &new.address, 80, 24, |_| Default::default())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&failed, TerminalError::RestartFailed(a, _) if *a == new.address),
+        "{failed:?}"
+    );
+    assert!(
+        failed.to_string().contains("was closed")
+            && failed.to_string().contains("open a new terminal"),
+        "{failed}"
+    );
+    assert_eq!(
+        terminals
+            .restart_once("k2", &new.address, 80, 24, |_| unreachable!())
+            .await,
+        Err(failed)
+    );
+    let refused = core.log().iter().filter(|l| *l == "run refused").count();
+    assert_eq!(refused, 1);
+    let listed = terminals.list("thr_1").await.unwrap();
+    assert!(!listed.iter().any(|t| t.address == new.address));
+}
+
 #[tokio::test]
 async fn dropping_the_service_closes_the_core_connection() {
     let core = FakeCore::start(vec![]).await;
