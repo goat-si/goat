@@ -1,0 +1,66 @@
+{
+  "v": 1,
+  "name": "remote_worker_lost_launch_answer",
+  "summary": "A lost remote launch answer is recovered without starting a second thread",
+  "spec": [
+    "docs/parity/remote-worker.md#harness-gaps-and-proposed-scenarios"
+  ],
+  "v1Refs": [
+    "apps/server/src/channels/ChannelRemoteWorkers.test.ts:1638",
+    "apps/server/src/channels/testing/RemoteMachine.ts:52"
+  ],
+  "streams": {},
+  "threads": {
+    "worker": {"kind": "user"}
+  },
+  "steps": [
+    {"do": "remote_worker_start", "id": "start", "thread": "worker", "lostAnswer": true}
+  ],
+  "expect": {
+    "complete": true,
+    "exhaustive": [
+      "ledger.event",
+      "remote.binding",
+      "remote.launched",
+      "steer.applied"
+    ],
+    "threads": {
+      "worker": [
+        {"kind": "remote.launched", "thread": "worker", "machine": "mac-studio", "id": "v1"},
+        {"kind": "remote.binding", "thread": "worker", "threads": 1, "matched": true, "id": "v2"},
+        {"kind": "ledger.event", "thread": "worker", "event": "task.created", "id": "v3"},
+        {"kind": "ledger.event", "thread": "worker", "event": "task.dispatch.claimed", "id": "v4"},
+        {"kind": "ledger.event", "thread": "worker", "event": "task.brief.frozen", "id": "v5"},
+        {"kind": "ledger.event", "thread": "worker", "event": "task.worker.bound", "id": "v6"}
+      ]
+    },
+    "happensBefore": []
+  },
+  "targets": {
+    "v1": {
+      "status": "supported",
+      "expect": {
+        "complete": true,
+        "exhaustive": [
+          "ledger.event",
+          "remote.binding",
+          "remote.launched",
+          "steer.applied"
+        ],
+        "threads": {
+          "worker": [
+            {"kind": "remote.launched", "thread": "worker", "machine": "mac-studio", "id": "v1"},
+            {"kind": "remote.binding", "thread": "worker", "threads": 1, "matched": true, "id": "v2"},
+            {"kind": "ledger.event", "thread": "worker", "event": "task.created", "id": "v3"},
+            {"kind": "ledger.event", "thread": "worker", "event": "task.dispatch.claimed", "id": "v4"},
+            {"kind": "ledger.event", "thread": "worker", "event": "task.brief.frozen", "id": "v5"},
+            {"kind": "ledger.event", "thread": "worker", "event": "task.worker.bound", "id": "v6"}
+          ]
+        },
+        "happensBefore": []
+      },
+      "decision": "Observed through the v1 channel layers and RemoteMachine test transport at 916b5ccc1b2."
+    },
+    "goat2": {"status": "pending", "reason": "MCP thread.start rejects machine (crates/goat2-host/src/api.rs ThreadStartArgs), and MCP stopCascade is not_available. R-D/R-E remote thread.start wiring is the unblocker."}
+  }
+}

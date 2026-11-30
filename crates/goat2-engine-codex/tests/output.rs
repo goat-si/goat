@@ -260,42 +260,39 @@ fn keys_the_live_rule_makes_alike_keep_both_values() {
     assert_eq!(values, [1, 2, 3, 4]);
 }
 
-/// A finished command's output is redacted whole and only then cut to its end (cc-03 review of
-/// 39a6663): wherever the cut falls, no part of the token is left behind.
+/// A finished command's output is redacted whole and then kept whole or omitted, never cut (lane
+/// E): no part of a token can be left at a cut, and a replacement that makes the text longer than
+/// the bound omits it.
 #[test]
-fn a_finished_commands_kept_output_never_keeps_part_of_a_token_across_the_cut() {
+fn a_finished_commands_output_is_redacted_whole_and_never_cut() {
     use goat2_contracts::{TurnItem, TurnItemBody};
     use goat2_engine_codex::items::OUTPUT_KEEP_BYTES;
-    for into_token in [1, 10, TOKEN.len() - 1] {
-        // The kept end (before redaction) would start `into_token` bytes into the token.
-        let text = format!(
-            "{}{TOKEN}{}",
-            "a".repeat(5_000),
-            "z".repeat(OUTPUT_KEEP_BYTES - (TOKEN.len() - into_token))
-        );
-        let mut item: TurnItem = serde_json::from_value(serde_json::json!({
+    let item = |text: String| -> TurnItem {
+        serde_json::from_value(serde_json::json!({
             "id": "c", "threadId": "t", "runId": null, "providerThreadId": null, "providerTurnId": null,
             "nativeItemRef": null, "parentItemId": null, "ordinal": 0, "status": "completed",
             "title": null, "startedAt": null, "completedAt": null, "updatedAt": "2026-12-01T00:00:00.000Z",
             "type": "command_execution", "input": "env", "output": text, "exitCode": 0}))
-        .unwrap();
-        goat2_engine_codex::output::scrub_tool_call(&mut item, &redaction());
-        let TurnItemBody::CommandExecution {
-            output: Some(kept), ..
-        } = &item.body
-        else {
-            panic!("{item:?}")
-        };
-        assert!(kept.len() <= OUTPUT_KEEP_BYTES);
-        for cut in 4..TOKEN.len() {
-            assert!(
-                !kept.contains(&TOKEN[cut..]),
-                "a token part is left at {into_token}"
-            );
-            assert!(
-                !kept.contains(&TOKEN[..cut]),
-                "a token part is left at {into_token}"
-            );
-        }
-    }
+        .unwrap()
+    };
+    let output = |item: &TurnItem| match &item.body {
+        TurnItemBody::CommandExecution {
+            output,
+            output_omitted,
+            ..
+        } => (output.clone(), *output_omitted),
+        other => panic!("{other:?}"),
+    };
+    // Within the bound: whole, the token replaced.
+    let mut small = item(format!("{}{TOKEN}{}", "a".repeat(5_000), "z".repeat(5_000)));
+    goat2_engine_codex::output::scrub_tool_call(&mut small, &redaction());
+    let (kept, omitted) = output(&small);
+    let kept = kept.expect("kept");
+    assert_eq!(omitted, None);
+    assert_eq!(kept.len(), 10_000 + REDACTED_CREDENTIAL.len());
+    assert!(!kept.contains(&TOKEN[..8]) && !kept.contains(&TOKEN[TOKEN.len() - 8..]));
+    // Past the bound: omitted, never cut.
+    let mut big = item(format!("{TOKEN}{}", "z".repeat(OUTPUT_KEEP_BYTES)));
+    goat2_engine_codex::output::scrub_tool_call(&mut big, &redaction());
+    assert_eq!(output(&big), (None, Some(true)));
 }

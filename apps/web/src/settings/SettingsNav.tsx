@@ -1,14 +1,14 @@
 // The Settings sidebar (board 2O2I-3 rule: Settings configures, the rail operates; boards 1PBB-2 and siblings in the
 // Settings frame): search, then the sections in the boards' groups. Icons are v1's Solar glyphs
 // (components/settings/SettingsSidebarNav.tsx SETTINGS_SECTION_ICONS, lifted under src/v1). Providers, Bots,
-// Notifications and General (tool-call visibility) are live; the other sections open a Planned page until GOAT 2 builds them.
+// Notifications, General (tool-call visibility) and About are live; the other sections open a Planned page until GOAT 2 builds them.
 import { useEffect, useRef, useState, type ComponentType } from "react";
 import {
   ArchiveIcon, BellIcon, BlocksIcon, BotIcon, BrainIcon, CodeIcon, InfoIcon, KeyboardIcon, MessageCircleIcon, PaletteIcon,
   ServerIcon, Settings2Icon, SnapShotIcon, FolderIcon,
 } from "../v1/components/solar/index.tsx";
 import { FAINT, INK, text } from "../providers/ui.tsx";
-import { SETTINGS_APPEARANCE_PATH, SETTINGS_ARCHIVED_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_INTEGRATIONS_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_PROJECTS_PATH } from "./SettingsMode.tsx";
+import { SETTINGS_ABOUT_PATH, SETTINGS_APPEARANCE_PATH, SETTINGS_ARCHIVED_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_INTEGRATIONS_PATH, SETTINGS_KEYBINDINGS_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_PROJECTS_PATH } from "./SettingsMode.tsx";
 
 export interface SettingsSection { path: string; label: string; icon: ComponentType<{ size?: number }>; live: boolean }
 export const SETTINGS_GROUPS: ReadonlyArray<{ label: string; sections: ReadonlyArray<SettingsSection> }> = [
@@ -16,7 +16,7 @@ export const SETTINGS_GROUPS: ReadonlyArray<{ label: string; sections: ReadonlyA
     { path: SETTINGS_GENERAL_PATH, label: "General", icon: Settings2Icon, live: true },
     { path: SETTINGS_APPEARANCE_PATH, label: "Appearance", icon: PaletteIcon, live: true },
     { path: "/settings/notifications", label: "Notifications", icon: BellIcon, live: true },
-    { path: "/settings/keybindings", label: "Shortcuts", icon: KeyboardIcon, live: false },
+    { path: SETTINGS_KEYBINDINGS_PATH, label: "Shortcuts", icon: KeyboardIcon, live: true },
   ] },
   { label: "Agents", sections: [
     { path: SETTINGS_PROVIDERS_PATH, label: "Providers", icon: BotIcon, live: true },
@@ -32,7 +32,7 @@ export const SETTINGS_GROUPS: ReadonlyArray<{ label: string; sections: ReadonlyA
   ] },
   { label: "Advanced", sections: [
     { path: "/settings/developer", label: "Developer", icon: CodeIcon, live: false },
-    { path: "/settings/about", label: "About", icon: InfoIcon, live: false },
+    { path: SETTINGS_ABOUT_PATH, label: "About", icon: InfoIcon, live: true },
   ] },
 ];
 export const settingsSection = (path: string) => SETTINGS_GROUPS.flatMap((g) => g.sections).find((s) => s.path === path) ?? null;

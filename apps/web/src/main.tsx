@@ -4,7 +4,7 @@ import "./app.css";
 // v1 CSS scoped to [data-v1] (postcss.config.js); loaded with the app so the bot-home baselines prove it leaks nothing.
 import "./v1/index.css";
 import "./v1/seam/v1-entry.css";
-import { initializeAppearance } from "@v1/surfaces";
+import { initializeAppearance, V1I18n } from "@v1/surfaces";
 import { App } from "./App.tsx";
 import { HostProvider, createHostFromLocation } from "./host/HostProvider.tsx";
 import { UiStore } from "./ui-state/uiState.ts";
@@ -26,7 +26,7 @@ if (new URLSearchParams(location.search).has("v1fixture")) {
   createRoot(rootEl).render(
     <StrictMode>
       <HostProvider value={host}>
-        <App ui={ui} scene={scene} />
+        <V1I18n><App ui={ui} scene={scene} /></V1I18n>
       </HostProvider>
     </StrictMode>,
   );

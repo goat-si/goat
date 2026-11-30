@@ -77,6 +77,9 @@
       "@goat/client-runtime/hub-devices": [
         "./src/v1/packages/client-runtime/src/hubDevices.ts"
       ],
+      "@goat/client-runtime/locales": [
+        "./src/v1/packages/client-runtime/src/locales.ts"
+      ],
       "@goat/client-runtime/markdown-images": [
         "./src/v1/packages/client-runtime/src/markdownImages.ts"
       ],
@@ -553,6 +556,9 @@
       ],
       "@goat/shared/themePalettes": [
         "./src/v1/packages/shared/src/themePalettes.ts"
+      ],
+      "@goat/shared/thirdPartyLicenses": [
+        "./src/v1/packages/shared/src/thirdPartyLicenses.ts"
       ],
       "@goat/shared/threadFindText": [
         "./src/v1/packages/shared/src/threadFindText.ts"

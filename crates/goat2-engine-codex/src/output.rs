@@ -234,14 +234,20 @@ pub fn scrub_tool_call(item: &mut goat2_contracts::TurnItem, redaction: &OutputR
             scrub_output_meta(output_meta, redaction);
         }
         goat2_contracts::TurnItemBody::CommandExecution {
-            output: Some(output),
+            output,
+            output_omitted,
             ..
         } => {
-            // Redacted whole, then cut (crate::items::kept_text): never cut through a secret.
-            let mut value = serde_json::Value::String(std::mem::take(output));
-            redaction.value_in_place(&mut value);
-            if let serde_json::Value::String(text) = value {
-                *output = crate::items::kept_text(&text);
+            // Redacted whole, then kept whole or omitted (crate::items::kept_text), never cut.
+            if let Some(text) = output.take() {
+                let mut value = serde_json::Value::String(text);
+                redaction.value_in_place(&mut value);
+                if let serde_json::Value::String(text) = value {
+                    *output = crate::items::kept_text(&text);
+                }
+                if output.is_none() {
+                    *output_omitted = Some(true);
+                }
             }
         }
         _ => {}

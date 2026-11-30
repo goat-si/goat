@@ -173,11 +173,12 @@ async fn restores_the_full_body_from_a_blob() {
     assert_eq!(f.get("blob").await.unwrap().turn_item, Some(expected));
 }
 
+/// A line written before tool output was kept (no blob) can only be re-read from a live session.
 #[tokio::test]
 async fn omitted_output_without_a_session_is_not_available() {
     let f = Fixture::new().await;
     let body: TurnItemBody = serde_json::from_value(serde_json::json!({
-        "type": "command_execution", "input": "echo detail", "output": "full output"
+        "type": "command_execution", "input": "echo detail", "outputOmitted": true
     }))
     .unwrap();
     f.append(
@@ -192,6 +193,77 @@ async fn omitted_output_without_a_session_is_not_available() {
         LogEvent::ItemCompleted(item) if matches!(&item.item.body,
             TurnItemBody::CommandExecution { output: None, output_omitted: Some(true), .. }))));
     assert_eq!(f.get("omitted").await.unwrap_err().reason, "not_available");
+}
+
+/// Owner 2026-12-01: the kept output comes from the item's blob, also while a session runs that
+/// could answer otherwise: the engine is not asked.
+#[tokio::test]
+async fn kept_output_is_read_from_its_blob_and_not_from_the_engine() {
+    let f = Fixture::new().await;
+    let locator = |id: &str| EngineItemLocator {
+        turn_id: "turn-1".into(),
+        item_id: id.into(),
+    };
+    let command: TurnItemBody = serde_json::from_value(serde_json::json!({
+        "type": "command_execution", "input": "echo detail", "output": "kept output"
+    }))
+    .unwrap();
+    f.append(f.item("kept", command), Some(locator("native-kept")));
+    let big = "\"q\" ".repeat(100_000);
+    let dynamic: TurnItemBody = serde_json::from_value(serde_json::json!({
+        "type": "dynamic_tool", "toolName": "t", "input": {"a": 1}, "output": {"text": big}
+    }))
+    .unwrap();
+    f.append(f.item("dyn", dynamic), Some(locator("native-dyn")));
+    // Without a session (the fake cannot re-read items anyway).
+    let got = f.get("kept").await.unwrap().turn_item.unwrap();
+    assert!(matches!(&got.body,
+        TurnItemBody::CommandExecution { output: Some(o), output_omitted: None, .. } if o == "kept output"));
+    let got = f.get("dyn").await.unwrap().turn_item.unwrap();
+    let TurnItemBody::DynamicTool {
+        output: Some(serde_json::Value::String(cut)),
+        output_omitted: None,
+        input,
+        ..
+    } = &got.body
+    else {
+        panic!("{:?}", got.body)
+    };
+    // Cut as its JSON text, the start kept, within the detail budget.
+    assert!(cut.starts_with("{\"text\":\"\\\"q\\\" "), "{}", &cut[..20]);
+    assert!(cut.ends_with(goat2_contracts::limits::TOOL_OUTPUT_TRUNCATED_MARKER));
+    assert!(cut.len() <= 256 * 1024);
+    assert!(!input.is_null());
+    // With a live session whose engine would answer otherwise, the blob still wins.
+    f.host
+        .command(ClientFrame::SendInput {
+            req_id: "go".into(),
+            client_request_id: "go".into(),
+            thread_id: f.thread.clone(),
+            text: "go".into(),
+            mode: goat2_contracts::InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+    f.fake.set_read_item(
+        "turn-1",
+        "native-kept",
+        f.item(
+            "kept",
+            serde_json::from_value(serde_json::json!({
+                "type": "command_execution", "input": "engine", "output": "engine output"
+            }))
+            .unwrap(),
+        ),
+    );
+    for n in 0..20 {
+        let got = f.get_keyed("kept", &format!("live{n}")).await.unwrap();
+        assert!(matches!(&got.turn_item.unwrap().body,
+            TurnItemBody::CommandExecution { output: Some(o), .. } if o == "kept output"));
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
 }
 
 #[tokio::test]
@@ -246,8 +318,9 @@ async fn blob_text_is_bounded() {
     assert!(text.ends_with("output truncated for transport"));
 }
 
-/// With a live session, only the omitted output comes from the engine; the item's identity,
-/// status and title stay the log's. An engine that lost the item answers not_available.
+/// An old line (no blob) with a live session: only the omitted output comes from the engine; the
+/// item's identity, status and title stay the log's. An engine that lost the item answers
+/// not_available.
 #[tokio::test]
 async fn omitted_output_is_read_from_the_live_session() {
     let f = Fixture::new().await;
@@ -265,7 +338,7 @@ async fn omitted_output_is_read_from_the_live_session() {
         .await
         .unwrap();
     let logged: TurnItemBody = serde_json::from_value(serde_json::json!({
-        "type": "command_execution", "input": "echo detail", "output": "full output"
+        "type": "command_execution", "input": "echo detail", "outputOmitted": true
     }))
     .unwrap();
     f.append(

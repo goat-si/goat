@@ -434,6 +434,14 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
           onOpenThread={open}
           onPin={(threadId, orderKey) => command(orderKey !== null ? { type: "pin_thread", threadId, orderKey } : { type: "pin_thread", threadId }, "Could not pin")}
           onUnpin={(threadId) => command({ type: "unpin_thread", threadId }, "Could not unpin")}
+          onReorderPinned={(threadId, orderKey) => {
+            setSidebarError(null);
+            // v1's toast title for a refused pinned reorder (Sidebar.tsx:1935).
+            return client.command({ type: "reorder_pinned_thread", threadId, orderKey }).then((r) => {
+              if (!r.ok) setSidebarError("Failed to reorder pinned threads: " + (r.error?.message ?? "the host did not take this."));
+              return r.ok;
+            });
+          }}
           onRename={(threadId, title) => command({ type: "rename_thread", threadId, title }, "Could not rename")}
           onSettle={(threadId) => command({ type: "settle_thread", threadId }, "Could not settle")}
           onUnsettle={(threadId) => command({ type: "unsettle_thread", threadId }, "Could not un-settle")}
@@ -922,7 +930,11 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
         {(error || editing) && <div role={error ? "alert" : undefined} style={{ maxWidth: 672, margin: "0 auto 6px", padding: "0 48px", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
           {error ?? <>Editing a queued message · <span {...(btn("Cancel editing", () => { setEditing(null); setEditingBlocks(""); setEditingDraft(""); }) as object)} style={{ textDecoration: "underline" }}>Cancel</span></>}
         </div>}
-        <V1ThreadComposer banner={<>{banner}{card && <AgentRunningChip projection={agents} onReveal={() => { setExpandedThread(card.id); agentSectionRef.current?.scrollIntoView({ block: "nearest" }); }} />}</>} drawer={dock.drawer}
+        <V1ThreadComposer
+          variant="thread"
+          prompt={editing !== null ? editingDraft : draft}
+          forceExpanded={editing !== null || composer.largePastes.length > 0 || reviewComments.length > 0}
+          banner={<>{banner}{card && <AgentRunningChip projection={agents} onReveal={() => { setExpandedThread(card.id); agentSectionRef.current?.scrollIntoView({ block: "nearest" }); }} />}</>} drawer={dock.drawer}
           triggerMenu={<V1ComposerTriggerMenu open={triggers.open} triggerKind={triggers.trigger?.kind ?? null} items={triggers.items} highlightedIndex={triggers.highlightedIndex} isLoading={triggers.isLoading} emptyMessage={triggers.emptyMessage} onHighlightIndex={triggers.setHighlightedIndex} onSelect={triggers.selectItem} onDismiss={triggers.dismiss} />}
           stashBadge={!editing && dock.active !== "question" && composer.stashEntries.length > 0 ? <V1ComposerStashBadge count={composer.stashEntries.length} menuOpen={composer.stashMenuOpen} onToggleMenu={() => composer.setStashMenuOpen((open) => !open)} /> : null}
           stashMenu={!editing && dock.active !== "question" && composer.stashMenuOpen ? <V1ComposerStashMenu entries={composer.stashEntries} shortcutLabel={composer.stashShortcutLabel} onRestore={composer.restoreStashEntry} onDelete={composer.deleteStashEntry} onClose={() => composer.setStashMenuOpen(false)} /> : null}

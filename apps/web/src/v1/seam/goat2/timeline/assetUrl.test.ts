@@ -13,11 +13,11 @@ import {
   resolveSafeWorkspaceRelativePath,
   sanitizeMediaUrl,
 } from "./assetUrl.ts";
-import { clearAssetUrlCache, getAssetUrlCacheSize } from "../../assets/assetUrls.ts";
+import { clearAssetUrlCache, getAssetUrlCacheSize, useAssetUrls, withLocalMinimumLife } from "../../assets/assetUrls.ts";
 import { ChatMarkdownAssetImage, ChatMarkdownDirectMedia } from "../../components/chat/ChatMarkdownMedia.tsx";
 import { ExpandedImageDialog } from "../../components/chat/ExpandedImageDialog.tsx";
 import { buildExpandedImagePreview, type ExpandedImagePreview } from "../../components/chat/ExpandedImagePreview.tsx";
-import { TimelineWorkspaceContext } from "./threadContext.ts";
+import { TimelineThreadContext, TimelineWorkspaceContext } from "./threadContext.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -384,5 +384,32 @@ describe("ChatMarkdownDirectMedia & ExpandedImageDialog", () => {
       window.removeEventListener("keydown", bubbleEscape);
       revokeSpy.mockRestore();
     }
+  });
+});
+
+describe("asset URL minted already stale by this clock", () => {
+  it("shows it and mints once instead of looping", async () => {
+    const listeners = new Set<() => void>();
+    const snapshot: HostSnapshot = { state: emptyState(), connection: "open", everConnected: true, disconnectCount: 0, fromCache: false, outbox: [], demo: null };
+    // The demo host (fixed clock) and a host whose clock runs behind both answer with an expiresAt in this clock's past.
+    const command = vi.fn(() => Promise.resolve({ ok: true, value: { assetUrl: { relativeUrl: "/api/assets/old", expiresAt: Date.now() - 3_600_000 } } }));
+    const fakeClient = { command, getSnapshot: () => snapshot, subscribe: (cb: () => void) => { listeners.add(cb); return () => listeners.delete(cb); } } as unknown as HostClient;
+    const resources = [{ _tag: "attachment" as const, attachmentId: "img-1" }];
+    function Probe() {
+      const [url] = useAssetUrls(EnvironmentId.make("goat2-local"), resources);
+      return createElement("span", null, url ?? "none");
+    }
+    const host = render(createElement(HostProvider, { value: { client: fakeClient, now: () => new Date(), desktop: false, build: null } }, createElement(TimelineThreadContext.Provider, { value: "t-1" }, createElement(Probe))));
+    for (let i = 0; i < 20; i += 1) {
+      await act(async () => { await Promise.resolve(); });
+    }
+    expect(host.textContent).toContain("/api/assets/old");
+    expect(command).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves a fresh URL's expiry alone", () => {
+    const now = 1_000_000;
+    expect(withLocalMinimumLife({ url: "u", expiresAt: now + 300_000 }, now).expiresAt).toBe(now + 300_000);
+    expect(withLocalMinimumLife({ url: "u", expiresAt: now - 5 }, now).expiresAt).toBe(now + 120_000);
   });
 });

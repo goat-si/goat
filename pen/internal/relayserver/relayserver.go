@@ -78,6 +78,11 @@ type Hooks struct {
 	// relay handles it; blocking here holds that socket's later messages too (tests hold forwarding
 	// or pongs).
 	OnMessage func(nodeID, role string, text bool)
+	// OnSocketStart is called when an upgraded socket joins its node's room (role "node" or "client";
+	// control is a client's declared control channel), and OnRead with the size of each message a
+	// socket sent, before OnMessage (relaytest's event log counts sessions and bytes with them).
+	OnSocketStart func(nodeID, role string, control bool)
+	OnRead        func(nodeID, role string, text bool, n int)
 	// OnEnd is called when the relay ends a socket with a close code (role "node" or "client"),
 	// and OnWriteFailed when a socket's write failed or timed out (tests count exit paths).
 	OnEnd         func(role string, code uint16)
@@ -321,6 +326,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	k.room = rm
 	evicted := k.evicted
 	s.mu.Unlock()
+	if f := s.Hooks.OnSocketStart; f != nil {
+		f(nodeID, role, k.control)
+	}
 	if abort {
 		// Close took its list of sockets before this one joined.
 		ws.CloseNow()
@@ -784,6 +792,13 @@ func (k *sock) readLoop() {
 
 // handle passes one message to the room; it reports whether the socket is done.
 func (k *sock) handle(typ websocket.MessageType, data []byte, preAuth bool) bool {
+	if f := k.srv.Hooks.OnRead; f != nil {
+		role := "client"
+		if k.role == roleNode {
+			role = "node"
+		}
+		f(k.nodeID, role, typ == websocket.MessageText, len(data))
+	}
 	if f := k.srv.Hooks.OnMessage; f != nil {
 		role := "client"
 		if k.role == roleNode {

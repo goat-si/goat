@@ -27,14 +27,6 @@ test("OpenCode 1.x keeps a command's and a tool's output, and a failed tool's er
   if (quiet.type === "command_execution") assert.equal("output" in quiet, false); else assert.fail(quiet.type);
 });
 
-test("OpenCode 1.x keeps the tail of a very long output", () => {
-  const long = "x".repeat(300 * 1024) + "END";
-  const command = projectTool(part("bash", done({ command: "yes" }, long)), "turn", host, "opencode");
-  if (command.type !== "command_execution") assert.fail(command.type);
-  assert.equal(command.output!.length, 256 * 1024);
-  assert.ok(command.output!.endsWith("END"));
-});
-
 test("Muse keeps a command's and a tool's visible output, with a failure's reason first", () => {
   const project = (fields: Record<string, unknown>) => projectMuseItem({ itemId: "i", kind: "toolCall", revision: 2, ...fields }, "turn", "turn:i", "2026-01-01T00:00:00Z", "muse");
   const command = project({ tool: "shell", status: "completed", args: JSON.stringify({ command: "ls" }), visibleOutput: "a.txt", exitCode: 0 });
@@ -45,52 +37,32 @@ test("Muse keeps a command's and a tool's visible output, with a failure's reaso
   if (failed?.type === "command_execution") assert.equal(failed.output, "denied\npartial"); else assert.fail(failed?.type);
 });
 
-import { outputTail, OUTPUT_TAIL_CHARS } from "../src/items.ts";
+import { toolOutputFields, toolValueFields, TOOL_OUTPUT_READ_MAX_BYTES } from "../src/items.ts";
 
-test("a cut output never starts inside a surrogate pair and parses as JSON in Rust's sense", () => {
-  const emoji = "\u{1F600}".repeat(OUTPUT_TAIL_CHARS); // two UTF-16 units each, no whitespace
-  const tail = outputTail(emoji + "x");
-  assert.equal(/^[\udc00-\udfff]/.test(tail), false);
-  assert.ok(tail.length <= OUTPUT_TAIL_CHARS);
-  assert.ok(tail.endsWith("x"));
-  assert.equal(JSON.stringify(tail).includes("\\ud"), false);
-  const opencode = projectTool(part("bash", done({ command: "emoji" }, emoji + "x")), "turn", host, "opencode");
-  if (opencode.type !== "command_execution") assert.fail(opencode.type);
-  assert.equal(/^[\udc00-\udfff]/.test(opencode.output!), false);
-  const muse = projectMuseItem({ itemId: "i", kind: "toolCall", tool: "shell", status: "completed", args: "{}", visibleOutput: emoji + "x" }, "turn", "turn:i", "2026-01-01T00:00:00Z", "muse");
-  if (muse?.type !== "command_execution") assert.fail(muse?.type);
-  assert.equal(/^[\udc00-\udfff]/.test(muse.output!), false);
-});
-
-test("a cut output starts after the first whitespace, so a token cut in half is not kept", () => {
-  const text = "sk-proj-SECRETTOKEN1234 " + "line\n".repeat(OUTPUT_TAIL_CHARS / 5);
-  const tail = outputTail("A".repeat(10) + text, text.length - 4);
-  assert.equal(tail.includes("SECRETTOKEN"), false);
-  assert.ok(tail.startsWith("line\n"), JSON.stringify(tail.slice(0, 20)));
-  assert.equal(outputTail("short"), "short");
-});
-
-import { outputHead } from "../src/items.ts";
-
-test("a dynamic tool's long output keeps its start (v1 truncateDetail), commands keep their end", () => {
-  const long = "BEGIN " + "y".repeat(300 * 1024) + " END";
-  const tool = projectTool(part("mcp__docs__lookup", done({}, long)), "turn", host, "opencode");
-  if (tool.type !== "dynamic_tool") assert.fail(tool.type);
-  assert.equal(tool.output, long); // under the 8 MiB bound: passed whole, the store cuts its blob
-  const muse = projectMuseItem({ itemId: "i", kind: "toolCall", tool: "lookup", status: "completed", args: "{}", visibleOutput: long }, "turn", "turn:i", "2026-01-01T00:00:00Z", "muse");
-  if (muse?.type !== "dynamic_tool") assert.fail(muse?.type);
-  assert.equal(muse.output, long);
+test("a long output goes whole and uncut, command and tool alike (the store makes the one cut)", () => {
+  const long = "BEGIN sk-proj-" + "y".repeat(300 * 1024) + " \u{1F600} END";
   const command = projectTool(part("bash", done({ command: "yes" }, long)), "turn", host, "opencode");
   if (command.type !== "command_execution") assert.fail(command.type);
-  assert.ok(command.output!.endsWith(" END") && !command.output!.startsWith("BEGIN"));
+  assert.equal(command.output, long);
+  const tool = projectTool(part("mcp__docs__lookup", done({}, long)), "turn", host, "opencode");
+  if (tool.type !== "dynamic_tool") assert.fail(tool.type);
+  assert.equal(tool.output, long);
+  const museCommand = projectMuseItem({ itemId: "i", kind: "toolCall", tool: "shell", status: "completed", args: "{}", visibleOutput: long }, "turn", "turn:i", "2026-01-01T00:00:00Z", "muse");
+  if (museCommand?.type !== "command_execution") assert.fail(museCommand?.type);
+  assert.equal(museCommand.output, long);
+  const museTool = projectMuseItem({ itemId: "i", kind: "toolCall", tool: "lookup", status: "completed", args: "{}", visibleOutput: long }, "turn", "turn:i", "2026-01-01T00:00:00Z", "muse");
+  if (museTool?.type !== "dynamic_tool") assert.fail(museTool?.type);
+  assert.equal(museTool.output, long);
 });
 
-test("outputHead keeps whole characters and stops before a token cut in half", () => {
-  const emoji = "\u{1F600}".repeat(100);
-  const head = outputHead(emoji, 31); // 7 whole emoji = 28 bytes; a cut through the 8th is dropped
-  assert.equal(head, "\u{1F600}".repeat(7));
-  assert.equal(JSON.stringify(head).includes("\\ud"), false);
-  const cut = outputHead("line one sk-proj-SECRETTOKEN1234", 20);
-  assert.equal(cut, "line one ");
-  assert.equal(outputHead("short", 10), "short");
+test("over the read bound the output is omitted, never cut", () => {
+  assert.equal(TOOL_OUTPUT_READ_MAX_BYTES, 64 * 1024 * 1024);
+  assert.deepEqual(toolOutputFields("12345678", 10), { output: "12345678" }); // JSON "12345678" = 10 bytes
+  assert.deepEqual(toolOutputFields("123456789", 10), { outputOmitted: true });
+  assert.deepEqual(toolOutputFields("\u0001\u0001", 10), { outputOmitted: true }); // escapes count: 14 bytes as JSON
+  assert.deepEqual(toolOutputFields("", 10), {});
+  assert.deepEqual(toolOutputFields(undefined, 10), {});
+  assert.deepEqual(toolValueFields({ a: "b" }, 9), { output: { a: "b" } });
+  assert.deepEqual(toolValueFields({ a: "bc" }, 9), { outputOmitted: true });
+  assert.deepEqual(toolValueFields(undefined, 9), {});
 });

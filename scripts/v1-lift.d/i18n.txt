@@ -1,0 +1,13 @@
+# P6-I: GOAT 1's i18n runtime, provider and the 9 catalogs (en + de, es, fr, ja, ko, pt-BR, ru, zh), verbatim.
+# They replace the fixed-English seams P3-T and P5-U had at i18n/{locales,runtime,I18nProvider}.
+# gt.config.json lands at apps/web/src/gt.config.json, where locales.ts's "../../gt.config.json" reaches it.
+# v1's catalogs.test.ts is not carried: at 916b5ccc1b2 it fails on v1's own catalogs (its regex reads plural branch
+# text like "{day}" as an argument); seam/goat2/i18nCatalogs.test.ts checks the same with an ICU parse.
+apps/web/gt.config.json
+apps/web/src/i18n/I18nProvider.tsx
+apps/web/src/i18n/initializeI18n.ts
+apps/web/src/i18n/locales.ts
+apps/web/src/i18n/runtime.ts
+apps/web/src/i18n/GENERALTRANSLATION-ICU-NOTICES
+dir:apps/web/src/i18n/translations
+pkg:@goat/client-runtime/locales

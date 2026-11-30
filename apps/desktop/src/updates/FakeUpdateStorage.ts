@@ -1,0 +1,14 @@
+// Adapted from apps/desktop/src/updates/updatesTestHarness.ts @ 916b5ccc1b2.
+import type { PendingUpdate, UpdateStoragePort } from "./UpdateStoragePort.ts";
+export class FakeUpdateStorage implements UpdateStoragePort {
+  pending: PendingUpdate | null = null;
+  notApplied: string | null = null;
+  installTarget: string | null = null;
+  files = new Set<string>(["/update.zip"]);
+  async readPendingUpdate() { return this.pending; }
+  async writePendingUpdate(record: PendingUpdate | null) { this.pending = record; }
+  async downloadedFileExists(path: string) { return this.files.has(path); }
+  async readNotAppliedInstallVersion() { return this.notApplied; }
+  async writeInstallRecord(targetVersion: string) { this.installTarget = targetVersion; }
+  async removeInstallRecord() { this.installTarget = null; }
+}

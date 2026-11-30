@@ -88,3 +88,23 @@
 [data-v1] [data-testid="timeline-minimap"][data-persistent-gutter="true"]:focus-within {
   opacity: 1;
 }
+
+/* Unified compact 1-line resting composer (D-2026-12-01-C / G24):
+   Centers single-line text and placeholder vertically at ~48-52px total pill height,
+   and keeps empty/disabled stash button out of the way until text is typed or expanded. */
+[data-v1] [data-composer-layout="compact"] .composer-tiptap {
+  min-height: 28px;
+  max-height: 28px;
+  padding-block: 3px;
+  line-height: 22px;
+  overflow-y: hidden;
+}
+
+[data-v1] [data-composer-layout="compact"] [data-composer-placeholder="true"] {
+  top: 3px;
+  line-height: 22px;
+}
+
+[data-v1] [data-composer-layout="compact"] [data-composer-stash-button="true"]:disabled {
+  display: none;
+}

@@ -55,8 +55,12 @@ def read_lists():
 LIFT, LIFT_DIRS, LIFT_PKG, ADAPTED = read_lists()
 
 def mirror(p):
-    """v1 apps/web/src/<X> -> <X>; v1 packages/... -> packages/... (layout shared with goat2_providers_ui)."""
-    return p[len("apps/web/src/"):] if p.startswith("apps/web/src/") else p
+    """v1 apps/web/src/<X> -> <X>; v1 packages/... -> packages/... (layout shared with goat2_providers_ui).
+    v1 apps/web/<X> outside src/ (gt.config.json) -> ../<X>, i.e. GOAT 2 apps/web/src/<X>: the folder a lifted
+    file's relative import (v1 src/i18n/locales.ts: "../../gt.config.json") reaches from apps/web/src/v1/."""
+    if p.startswith("apps/web/src/"): return p[len("apps/web/src/"):]
+    if p.startswith("apps/web/"): return "../" + p[len("apps/web/"):]
+    return p
 
 def git(*a):
     return subprocess.run(["git", "-C", V1, *a], capture_output=True, text=True, check=True).stdout

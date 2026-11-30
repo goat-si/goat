@@ -1,0 +1,288 @@
+// Adapted from apps/desktop/src/updates/DesktopUpdates.ts:291-510,750-930,970-1219,1298-1456 @ 916b5ccc1b2.
+import { compareSemverVersions } from "./semver.ts";
+import type { UpdateStoragePort } from "./UpdateStoragePort.ts";
+import { downloadWithNetworkRetry } from "./automaticDownloadRetry.ts";
+import { checkFailureMessage, describeUpdateErrorCause, downloadFailureMessage } from "./updateFailures.ts";
+import { normalizeDesktopUpdateReleaseNotes, releaseNotesOfOfferedVersion } from "./releaseNotes.ts";
+import { resolveDefaultDesktopUpdateChannel, type DesktopUpdateChannel } from "./updateChannels.ts";
+import { available, checkFailure, checkStart, downloadFailure, initialState, noUpdate, type DesktopUpdateState } from "./updateMachine.ts";
+import type { UpdateInfo, UpdaterEvent, UpdaterListener, UpdaterPort } from "./UpdaterPort.ts";
+
+export interface RunningWorkPort {
+  count(): number;
+  subscribe(listener: () => void): () => void;
+}
+export type InstallChoice = "now" | "when-work-finishes" | "later";
+export interface DesktopUpdatesOptions {
+  currentVersion: string;
+  channel: DesktopUpdateChannel;
+  updater: UpdaterPort;
+  runningWork: RunningWorkPort;
+  storage: UpdateStoragePort;
+  runtimeInfo?: { hostArch: string; appArch: string; runningUnderArm64Translation: boolean };
+  installationNotice?: string;
+  askInstall: () => Promise<InstallChoice>;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => Date;
+  checkTimeoutMs?: number;
+  autoDownload?: boolean;
+}
+export interface UpdateActionResult { accepted: boolean; completed: boolean; state: DesktopUpdateState }
+class UpdateCheckTimeout extends Error {}
+const STARTUP_DELAY = 15_000;
+const POLL_INTERVAL = 4 * 60 * 60_000;
+
+function updateInfo(value: unknown): UpdateInfo | null {
+  if (!value || typeof value !== "object") return null;
+  const data = value as Record<string, unknown>;
+  if (typeof data.version !== "string" || !data.version) return null;
+  return { version: data.version, releaseNotes: data.releaseNotes,
+    ...(typeof data.releaseName === "string" ? { releaseName: data.releaseName } : {}),
+    ...(typeof data.releaseDate === "string" ? { releaseDate: data.releaseDate } : {}),
+    ...(typeof data.downloadedFile === "string" ? { downloadedFile: data.downloadedFile } : {}) };
+}
+
+export class DesktopUpdates {
+  private state: DesktopUpdateState;
+  private action: "check" | "download" | "install" | "channel" | null = null;
+  private listeners = new Set<(state: DesktopUpdateState) => void>();
+  private handlers: Array<[UpdaterEvent, UpdaterListener]> = [];
+  private timers: ReturnType<typeof setTimeout>[] = [];
+  private stopWork: (() => void) | undefined;
+  private deferredVersion: string | null = null;
+  private activeDownload: { version: string; channel: DesktopUpdateChannel; received: boolean; file?: string } | null = null;
+  private downloadedFile: string | undefined;
+  private ready: Promise<void> = Promise.resolve();
+  private checkOffer: UpdateInfo | "none" | null = null;
+  private configured = false;
+  private disposed = false;
+  private readonly options: DesktopUpdatesOptions;
+  constructor(options: DesktopUpdatesOptions) {
+    this.options = options;
+    this.state = { ...initialState(options.currentVersion, options.channel), ...options.runtimeInfo, ...(options.installationNotice ? { installationNotice: options.installationNotice } : {}) };
+  }
+  getState(): DesktopUpdateState { return this.state; }
+  subscribe(listener: (state: DesktopUpdateState) => void): () => void {
+    this.listeners.add(listener); return () => this.listeners.delete(listener);
+  }
+  private set(state: DesktopUpdateState) { this.state = state; for (const listener of this.listeners) listener(state); }
+  private timestamp() { return (this.options.now?.() ?? new Date()).toISOString(); }
+  private result(accepted: boolean, completed = false): UpdateActionResult { return { accepted, completed, state: this.state }; }
+  private attach(event: UpdaterEvent, handler: UpdaterListener) { this.options.updater.on(event, handler); this.handlers.push([event, handler]); }
+  private applyChannel(channel: Exclude<DesktopUpdateChannel, "dev">) {
+    const port = this.options.updater;
+    port.channel = channel; port.allowPrerelease = channel === "nightly"; port.allowDowngrade = false;
+    port.autoDownload = false; port.autoInstallOnAppQuit = false;
+  }
+  configure(): void {
+    if (this.configured || this.disposed || this.state.channel === "dev") return;
+    this.configured = true;
+    this.ready = this.restore();
+    void this.ready.catch(() => {});
+    this.applyChannel(this.state.channel);
+    this.attach("checking-for-update", () => {});
+    this.attach("update-available", (raw) => { if (this.action === "check" || this.action === "channel" || this.action === "install" || this.action === "download") this.checkOffer = updateInfo(raw); });
+    this.attach("update-not-available", () => { if (this.action === "check" || this.action === "channel" || this.action === "install" || this.action === "download") this.checkOffer = "none"; });
+    this.attach("download-progress", (raw) => {
+      if (!this.activeDownload || this.state.status !== "downloading" || !raw || typeof raw !== "object") return;
+      const percent = (raw as { percent?: unknown }).percent;
+      if (typeof percent === "number" && Number.isFinite(percent) && percent >= 0 && percent <= 100)
+        this.set({ ...this.state, downloadPercent: percent });
+    });
+    this.attach("update-downloaded", (raw) => {
+      const info = updateInfo(raw); const attempt = this.activeDownload;
+      if (!attempt || !info || attempt.channel !== this.state.channel || info.version !== attempt.version || this.state.availableVersion !== info.version) return;
+      const file = (info as UpdateInfo & { downloadedFile?: string }).downloadedFile;
+      if (!file || attempt.received) return;
+      attempt.received = true; attempt.file = file;
+    });
+    this.attach("error", (error, detail) => {
+      if (this.action || (typeof detail === "string" && detail.startsWith("Cannot check for updates"))) return;
+      this.set({ ...this.state, status: "error", message: `Desktop updater background operation reported an error. ${describeUpdateErrorCause(error)}`, checkedAt: this.timestamp(), downloadPercent: null });
+    });
+    this.timers.push(setTimeout(() => { void this.check(); }, STARTUP_DELAY));
+    const poll = () => { if (this.disposed) return; void this.check(); this.timers.push(setTimeout(poll, POLL_INTERVAL)); };
+    this.timers.push(setTimeout(poll, POLL_INTERVAL));
+  }
+  private async restore(): Promise<void> {
+    try {
+      const [pending, notApplied] = await Promise.all([this.options.storage.readPendingUpdate(), this.options.storage.readNotAppliedInstallVersion()]);
+      let usable = pending;
+      if (pending && (pending.channel !== this.state.channel || compareSemverVersions(pending.version, this.state.currentVersion) <= 0)) {
+        await this.options.storage.writePendingUpdate(null); usable = null;
+      }
+      this.set({ ...this.state, pendingUpdate: usable, recoveryStatus: usable ? "restoring" : null, ...(notApplied ? { notAppliedVersion: notApplied } : {}) });
+    } catch (error) {
+      this.set({ ...this.state, status: "error", message: `Could not restore pending update: ${describeUpdateErrorCause(error)}`, errorContext: "check", canRetry: true });
+      throw error;
+    }
+  }
+  dispose(): void {
+    this.disposed = true;
+    for (const timer of this.timers) clearTimeout(timer);
+    this.timers = [];
+    this.stopWork?.(); this.stopWork = undefined; this.deferredVersion = null;
+    for (const [event, handler] of this.handlers) this.options.updater.off(event, handler);
+    this.handlers = []; this.configured = false;
+  }
+  private async checkFeed(): Promise<void> {
+    this.checkOffer = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        this.options.updater.checkForUpdates(),
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new UpdateCheckTimeout("the update server did not answer within 2 minutes.")), this.options.checkTimeoutMs ?? 120_000); }),
+      ]);
+      const offer = this.checkOffer as UpdateInfo | "none" | null;
+      if (offer === "none") {
+        if (this.state.pendingUpdate && !this.state.downloadedVersion) await this.options.storage.writePendingUpdate(null);
+        this.set({ ...noUpdate(this.state, this.timestamp()), ...(this.state.downloadedVersion ? {} : { pendingUpdate: null, recoveryStatus: null, pendingRestartReason: null }) });
+      }
+      else if (offer) {
+        if (compareSemverVersions(offer.version, this.state.currentVersion) <= 0) {
+          this.set(noUpdate(this.state, this.timestamp())); return;
+        }
+        if (resolveDefaultDesktopUpdateChannel(offer.version) !== this.state.channel) throw new Error("Update offer does not match the selected channel.");
+        const notes = normalizeDesktopUpdateReleaseNotes(releaseNotesOfOfferedVersion(offer), offer.version, this.state.channel, offer.releaseDate);
+        this.set(available(this.state, offer.version, this.timestamp(), notes.releaseNotes, notes.omittedReleaseCount));
+      } else throw new Error("Update feed did not report an available or unavailable update.");
+    } finally { if (timer) clearTimeout(timer); }
+  }
+  async check(): Promise<{ checked: boolean; state: DesktopUpdateState }> {
+    try { await this.ready; } catch { return { checked: false, state: this.state }; }
+    if (!this.configured || this.disposed || this.state.channel === "dev" || this.action) return { checked: false, state: this.state };
+    this.action = "check";
+    this.set(checkStart(this.state, this.timestamp()));
+    try { await this.checkFeed(); }
+    catch (error) { this.set({ ...checkFailure(this.state, checkFailureMessage(describeUpdateErrorCause(error)), this.timestamp()), recoveryStatus: this.state.pendingUpdate ? "needs-network" : null }); }
+    finally { this.action = null; }
+    if ((this.options.autoDownload !== false || this.state.recoveryStatus === "restoring") && this.state.status === "available") await this.automaticDownload();
+    return { checked: true, state: this.state };
+  }
+  async setChannel(channel: DesktopUpdateChannel): Promise<DesktopUpdateState> {
+    await this.ready;
+    if (this.action) throw new Error(`Cannot change the desktop update channel while an update ${this.action} action is in progress.`);
+    if (this.state.channel === channel) return this.state;
+    this.stopWork?.(); this.stopWork = undefined; this.deferredVersion = null;
+    await this.options.storage.writePendingUpdate(null);
+    this.downloadedFile = undefined;
+    this.set({ ...initialState(this.options.currentVersion, channel), ...this.options.runtimeInfo });
+    if (channel === "dev") { if (this.configured) this.detach(); return this.state; }
+    if (!this.configured) { this.configure(); await this.ready; } else this.applyChannel(channel);
+    this.action = "channel"; this.options.updater.allowDowngrade = true;
+    try { this.set(checkStart(this.state, this.timestamp())); await this.checkFeed(); }
+    catch (error) { this.set(checkFailure(this.state, checkFailureMessage(describeUpdateErrorCause(error)), this.timestamp())); }
+    finally { this.options.updater.allowDowngrade = false; this.action = null; }
+    if (this.options.autoDownload !== false && this.state.status === "available") await this.automaticDownload();
+    return this.state;
+  }
+  private detach() {
+    for (const timer of this.timers) clearTimeout(timer); this.timers = [];
+    for (const [event, handler] of this.handlers) this.options.updater.off(event, handler);
+    this.handlers = []; this.configured = false;
+  }
+  async download(retryOf?: DesktopUpdateState): Promise<UpdateActionResult> {
+    try { await this.ready; } catch { return this.result(false); }
+    if (!this.configured || this.disposed || this.action || this.state.status !== "available" || !this.state.availableVersion || (retryOf && this.state !== retryOf)) return this.result(false);
+    const version = this.state.availableVersion;
+    if (compareSemverVersions(version, this.state.currentVersion) <= 0) return this.result(false);
+    this.action = "download";
+    return this.downloadReserved(version);
+  }
+  private async downloadReserved(version: string, releaseAction = true): Promise<UpdateActionResult> {
+    const attempt: { version: string; channel: DesktopUpdateChannel; received: boolean; file?: string } = { version, channel: this.state.channel, received: false }; this.activeDownload = attempt;
+    this.set({ ...this.state, status: "downloading", downloadedVersion: null, downloadPercent: 0, message: null, errorContext: null, canRetry: false });
+    try {
+      const files = await this.options.updater.downloadUpdate();
+      if (!attempt.received || !attempt.file || !files.includes(attempt.file)) throw new Error("Could not confirm the downloaded update. Retry the download.");
+      const pending = { version, channel: this.state.channel, downloadedAt: this.timestamp() };
+      await this.options.storage.writePendingUpdate(pending);
+      this.downloadedFile = attempt.file;
+      this.set({ ...this.state, status: "downloaded", availableVersion: version, downloadedVersion: version, pendingUpdate: pending, recoveryStatus: null, downloadPercent: 100, message: null, errorContext: null, canRetry: true });
+      return this.result(true, true);
+    } catch (error) {
+      this.set(downloadFailure(this.state, downloadFailureMessage(error)));
+      return this.result(true);
+    } finally {
+      this.activeDownload = null;
+      if (releaseAction) {
+        this.action = null;
+        if (this.deferredVersion && this.options.runningWork.count() === 0) void this.installWhenIdle();
+      }
+    }
+  }
+  async automaticDownload(): Promise<void> { await downloadWithNetworkRetry<DesktopUpdateState>((state) => this.download(state), this.options.sleep); }
+  async install(): Promise<UpdateActionResult> {
+    try { await this.ready; } catch { return this.result(false); }
+    if (!this.configured || this.disposed || this.action || this.state.status !== "downloaded" || !this.state.downloadedVersion) return this.result(false);
+    const version = this.state.downloadedVersion;
+    if (compareSemverVersions(version, this.state.currentVersion) <= 0) return this.result(false);
+    this.deferredVersion = null; this.stopWork?.(); this.stopWork = undefined;
+    this.set({ ...this.state, pendingRestartReason: null });
+    this.action = "install";
+    try {
+      const initiallyIdle = this.options.runningWork.count() === 0;
+      const choice = initiallyIdle ? "now" : await this.options.askInstall();
+      if (choice === "later") return this.result(true);
+      if (choice === "when-work-finishes" && this.options.runningWork.count() > 0) {
+        this.deferInstall();
+        return this.result(true);
+      }
+      const retained = this.state;
+      try { await this.checkFeed(); }
+      catch (error) {
+        if (error instanceof UpdateCheckTimeout) {
+          this.set({ ...retained, message: `Could not refresh update: ${describeUpdateErrorCause(error)}`, errorContext: "install", canRetry: true });
+          return this.result(true);
+        }
+        this.set(retained);
+      }
+      let target = this.state.availableVersion;
+      if (!target || compareSemverVersions(target, version) <= 0) {
+        this.set(retained); target = version;
+      }
+      const missing = this.downloadedFile === undefined || !(await this.options.storage.downloadedFileExists(this.downloadedFile));
+      if (target !== version || missing) {
+        this.set({ ...this.state, status: "available", availableVersion: target, downloadedVersion: null, downloadPercent: null });
+        const downloaded = await this.downloadReserved(target, false);
+        if (!downloaded.completed) return downloaded;
+        this.action = "install";
+      }
+      if (!this.downloadedFile || !(await this.options.storage.downloadedFileExists(this.downloadedFile))) {
+        this.set({ ...this.state, message: "Could not confirm the downloaded update. Retry the download.", errorContext: "install", canRetry: true });
+        return this.result(true);
+      }
+      await this.options.storage.writeInstallRecord(target);
+      if (this.options.runningWork.count() > 0) {
+        const next = await this.options.askInstall();
+        if (next !== "now") {
+          await this.options.storage.removeInstallRecord();
+          if (next === "when-work-finishes") this.deferInstall();
+          return this.result(true);
+        }
+      }
+      await this.options.updater.quitAndInstall();
+      return this.result(true, true);
+    } catch (error) {
+      try { await this.options.storage.removeInstallRecord(); } catch (cleanupError) { this.set({ ...this.state, message: describeUpdateErrorCause(cleanupError), errorContext: "install", canRetry: true }); return this.result(true); }
+      this.set({ ...this.state, status: "downloaded", message: describeUpdateErrorCause(error), errorContext: "install", canRetry: true });
+      return this.result(true);
+    } finally {
+      this.action = null;
+      if (this.deferredVersion && this.options.runningWork.count() === 0) void this.installWhenIdle();
+    }
+  }
+  private deferInstall(): void {
+    this.deferredVersion = this.state.downloadedVersion;
+    this.set({ ...this.state, pendingRestartReason: "running-work" });
+    this.stopWork?.();
+    this.stopWork = this.options.runningWork.subscribe(() => { void this.installWhenIdle(); });
+  }
+  private async installWhenIdle(): Promise<void> {
+    const version = this.deferredVersion;
+    if (!version || this.action || this.disposed || this.options.runningWork.count() !== 0 || !this.state.downloadedVersion) return;
+    this.deferredVersion = null; this.stopWork?.(); this.stopWork = undefined;
+    this.set({ ...this.state, pendingRestartReason: null });
+    await this.install();
+  }
+}

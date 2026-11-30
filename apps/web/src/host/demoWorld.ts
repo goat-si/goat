@@ -89,6 +89,24 @@ export function demoWorld(): FakeWorld {
   const c7709 = { ...blankCard("t-review-7709", "worker", "Review #7709", at(16, 10, 0, -1), { botId: "reviewer", parent: parent("r0-tool"), model: MODEL.model, cwd: "~/Developer/opencodex", projectId: "opencodex" }) };
   add(thread(c7709, [[at(16, 0, 0, -1), created(c7709)]]));
 
+  // Attachment rendering fixture: bytes are served by the fake host asset command.
+  const attachmentCard = blankCard("t-attachments", "user", "Timeline attachments", at(14, 0), { botId: null, parent: null, model: MODEL.model, cwd: "~/Developer/opencodex", projectId: "opencodex" });
+  const attachmentThread = thread(attachmentCard, [
+    [at(14, 0), created(attachmentCard)],
+    [at(14, 0), { type: "input.accepted", inputId: "attachments-input", from: { kind: "user" }, mode: "followup", text: "Please review these attachments.", clientRequestId: "demo-attachments", attachments: [
+      { type: "image", id: "demo-image", name: "image.png", mimeType: "image/png", sizeBytes: 193 },
+      { type: "file", id: "demo-file", name: "notes.txt", mimeType: "text/plain", sizeBytes: 5 },
+    ] }],
+    [at(14, 0), { type: "run.started", runId: "attachments-run", inputIds: ["attachments-input"], generation: 1, engineRef: null }],
+    [at(14, 0), { type: "input.delivered", inputId: "attachments-input", runId: "attachments-run", as: "followup", outcome: "accepted" }],
+    [at(14, 1), { type: "run.finished", runId: "attachments-run", outcome: "completed" }],
+  ]);
+  attachmentThread.assets = {
+    "demo-image": { mime: "image/png", body: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAABACAIAAABqVuVZAAAAiElEQVR42u3QMQ2AMABFwS44ogZaCWjCCyKqqDNMLDggafLHe3kKrrTzjrxfR+R3bJFnr5ELIECAAAECBAgQIECAAAECBAgQIECAAAECBAgQIECAAAECBAgQIECAAAECBAgQIECAAAECBAjQAtCj3wABAgQIECBAgAAJECBAgAABAgRIgADF+gBnXWwzvJGxVQAAAABJRU5ErkJggg==" },
+    "demo-file": { mime: "text/plain", body: "hello" },
+  };
+  add(attachmentThread);
+
   // Person-started threads (thread mode, 1N65-1 / 1NEM-1 / 1OXX-1).
   const user = (id: string, title: string, projectId: string, o: Partial<ThreadCard>, t: string) => ({ ...blankCard(id, "user", title, t, { botId: null, parent: null, model: MODEL.model, cwd: `~/Developer/${projectId}`, projectId }), ...o });
   const B = "t-billing";

@@ -3,47 +3,34 @@
 import type { HelperItem } from "./protocol.ts";
 
 /**
- * A command's output keeps its END, as v1 did (CommandOutputHub.ts:85-101 persistedCommandOutput,
- * last 256K chars); the store keeps the end of a command too (lane E, slice 1).
+ * The largest tool output an item carries, as UTF-8 bytes of its JSON string: the store's read bound,
+ * goat2_contracts::limits::TOOL_OUTPUT_READ_MAX_BYTES (crates/goat2-contracts/src/limits.rs, lane E
+ * slice 1 f523012c5ed). The helper cannot import the Rust constant; the goat2-engine-sdk test
+ * helper_output_limit.rs fails when the two differ. Up to it the output goes whole and uncut,
+ * command and tool alike: the store reads all of it through the secret rules, then makes the one cut
+ * (a command keeps its end as v1 CommandOutputHub.ts:85-101, a tool its start as v1
+ * WireProjection.ts truncateDetail). A cut here could start inside a quoted secret and hide it from
+ * those rules (lane E, 2026-12-01).
  */
-export const OUTPUT_TAIL_CHARS = 256 * 1024;
+export const TOOL_OUTPUT_READ_MAX_BYTES = 64 * 1024 * 1024;
 
 /**
- * The last `max` UTF-16 units of a command's output. The cut never starts inside a surrogate pair: a
- * lone low surrogate serializes as an escape the Rust driver cannot parse, and the whole record would
- * be dropped. When the text was cut, the tail starts after the first whitespace in its first KiB, so a
- * token cut in half (which redaction could no longer match) is not kept.
+ * The output fields for a finished tool: the whole output, or, over the bound, none and
+ * `outputOmitted: true` (as the store does over its bound). Measured as the JSON-encoded string, so
+ * the item line stays within the driver's record limit however the text escapes.
  */
-export function outputTail(text: string, max = OUTPUT_TAIL_CHARS): string {
-  if (text.length <= max) return text;
-  let tail = text.slice(-max);
-  const space = tail.slice(0, 1024).search(/\s/);
-  if (space >= 0) tail = tail.slice(space + 1);
-  else if (/^[\udc00-\udfff]/.test(tail)) tail = tail.slice(1);
-  return tail;
+export function toolOutputFields(text: string | undefined, maxBytes = TOOL_OUTPUT_READ_MAX_BYTES): { output?: string; outputOmitted?: true } {
+  if (text === undefined || text.length === 0) return {};
+  if (text.length * 6 + 2 > maxBytes && Buffer.byteLength(JSON.stringify(text), "utf8") > maxBytes) return { outputOmitted: true };
+  return { output: text };
 }
 
-/**
- * A dynamic (MCP) tool's output keeps its START, as v1 did (WireProjection.ts:38-60,271,280
- * truncateDetail). The helper passes it up to the store's read bound (8 MiB) and leaves the 256 KiB
- * blob cut to the store (lane E, slice 1).
- */
-export const OUTPUT_MAX_BYTES = 8 * 1024 * 1024;
-
-/**
- * The start of `text`, at most `maxBytes` of UTF-8. The cut is on a whole character (TextEncoder
- * encodeInto never writes half a surrogate pair, which would serialize as an escape the Rust driver
- * cannot parse, dropping the whole record) and moves back to the last whitespace in the last KiB, so
- * a token cut in half (which redaction could no longer match) is not kept.
- */
-export function outputHead(text: string, maxBytes = OUTPUT_MAX_BYTES): string {
-  if (text.length * 3 <= maxBytes) return text;
-  const { read } = new TextEncoder().encodeInto(text, new Uint8Array(maxBytes));
-  if (read >= text.length) return text;
-  const head = text.slice(0, read);
-  const lastKiB = head.slice(-1024);
-  const space = lastKiB.search(/\s\S*$/);
-  return space >= 0 ? head.slice(0, head.length - lastKiB.length + space + 1) : head;
+/** As {@link toolOutputFields} for a tool's JSON result (MCP content): whole, or omitted over the bound. */
+export function toolValueFields<T>(value: T | undefined, maxBytes = TOOL_OUTPUT_READ_MAX_BYTES): { output?: T; outputOmitted?: true } {
+  if (value === undefined) return {};
+  const json = JSON.stringify(value);
+  if (json !== undefined && json.length * 3 > maxBytes && Buffer.byteLength(json, "utf8") > maxBytes) return { outputOmitted: true };
+  return { output: value };
 }
 
 type Item<T extends HelperItem["type"]> = Extract<HelperItem, { type: T }>;

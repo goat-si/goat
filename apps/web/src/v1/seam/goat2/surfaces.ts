@@ -10,8 +10,14 @@ import { V1Fixture as Fixture } from "../fixture/V1Fixture.tsx";
 import { setGoat2Location, setGoat2Navigator } from "../npm/tanstack-react-router";
 import { installProviderPort as installPort, type ProviderPort } from "./providerPort";
 import { AppearanceSettingsScreen as AppearanceScreen } from "./AppearanceSettingsScreen";
+import { ShortcutsSettingsScreen as ShortcutsScreen } from "./ShortcutsSettingsScreen";
+import {
+  isDefaultKeybindingCommand as isDefaultKeybindingCommandFn,
+  resolveCommandForKeyboardEvent as resolveKeybindingCommandFn,
+} from "./keybindingsStore";
 import { setTheme as setThemeFn, useTheme as useThemeFn } from "../hooks/useTheme";
 import { initializeAppearance as initializeAppearanceFn } from "../hooks/useAppearancePrefs";
+import { V1I18n as I18n } from "./i18n.tsx";
 import {
   onOpenCommandPalette as onOpenCommandPaletteBus,
   openCommandPalette as openCommandPaletteBus,
@@ -56,6 +62,7 @@ import { V1BotMarkdown as BotMarkdown } from "./BotMarkdown.tsx";
 import { QRCodeSvg } from "../../components/ui/qr-code";
 import { v1Notifications as notificationKit } from "./notifications.ts";
 import { NotificationSettingsScreen as NotificationScreen } from "./NotificationSettingsScreen.tsx";
+import { AboutSettingsScreen as AboutScreen } from "./AboutSettingsScreen.tsx";
 import { FleetScreen, FleetSidebar } from "./fleet/FleetScreen.tsx";
 import { V1ProviderSubagentRow as ProviderSubagentRow } from "./agents/V1ProviderSubagentRow.tsx";
 import { V1AgentInlineRow as AgentInlineRow, V1AgentProviderIcon as AgentProviderIcon } from "./agents/V1AgentInlineRow.tsx";
@@ -122,6 +129,7 @@ export const reviewComments: typeof Api.reviewComments = {
 };
 export const v1Notifications: typeof Api.v1Notifications = notificationKit;
 export const NotificationSettingsScreen: typeof Api.NotificationSettingsScreen = NotificationScreen;
+export const AboutSettingsScreen: typeof Api.AboutSettingsScreen = AboutScreen;
 export const V1FleetScreen: typeof Api.V1FleetScreen = FleetScreen;
 export const V1FleetSidebar: typeof Api.V1FleetSidebar = FleetSidebar;
 export const V1QRCodeSvg: typeof Api.V1QRCodeSvg = QRCodeSvg;
@@ -130,6 +138,23 @@ export const V1QRCodeSvg: typeof Api.V1QRCodeSvg = QRCodeSvg;
 // so the boundary accepts the plain GOAT 2 shape.
 export const installProviderPort: typeof Api.installProviderPort = (port) => installPort(port as ProviderPort | null);
 export const AppearanceSettingsScreen: typeof Api.AppearanceSettingsScreen = AppearanceScreen;
+export const ShortcutsSettingsScreen: typeof Api.ShortcutsSettingsScreen = ShortcutsScreen;
+export const resolveKeybindingCommand: typeof Api.resolveKeybindingCommand = (event, context) =>
+  resolveKeybindingCommandFn(
+    {
+      key: event.key,
+      metaKey: event.metaKey,
+      ctrlKey: event.ctrlKey,
+      altKey: event.altKey,
+      shiftKey: event.shiftKey,
+      ...(event.code !== undefined ? { code: event.code } : {}),
+      ...(event.repeat !== undefined ? { repeat: event.repeat } : {}),
+      ...(event.target !== undefined ? { target: event.target } : {}),
+    },
+    context,
+  );
+export const isDefaultKeybindingCommand: typeof Api.isDefaultKeybindingCommand = (command) =>
+  isDefaultKeybindingCommandFn(command as never);
 export const useTheme: typeof Api.useTheme = useThemeFn;
 export const setTheme: typeof Api.setTheme = setThemeFn;
 export const openCommandPalette: typeof Api.openCommandPalette = (detail) => openCommandPaletteBus(detail);
@@ -141,6 +166,7 @@ export const onOpenCommandPalette: typeof Api.onOpenCommandPalette = (listener) 
     });
   });
 export const initializeAppearance: typeof Api.initializeAppearance = initializeAppearanceFn;
+export const V1I18n: typeof Api.V1I18n = I18n;
 export const GeneralSettingsScreen: typeof Api.GeneralSettingsScreen = GeneralScreen;
 export const SkillsMcpSettingsScreen: typeof Api.SkillsMcpSettingsScreen = SkillsMcpScreen;
 export const V1ThreadTimeline: typeof Api.V1ThreadTimeline = ThreadTimeline;

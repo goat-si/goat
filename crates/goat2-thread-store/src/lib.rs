@@ -22,6 +22,8 @@ mod store;
 mod syncgroup;
 mod writers;
 
+/// Tool output as the store keeps it, for callers that seal it before their own locks.
+pub use blob::{seal_tool_output, seal_tool_outputs};
 pub use error::{Result, StoreError};
 pub use store::{
     Appended, CardFilter, CardUpdate, CardsRead, Faults, IndexOutcome, LOCK_WAIT, Page, Problem,

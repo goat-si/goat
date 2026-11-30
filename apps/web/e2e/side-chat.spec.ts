@@ -151,6 +151,12 @@ test("/side q asks in a new tab (Side 3) and nothing reaches the main timeline; 
   await expect(page.locator(panel)).toHaveCount(0);
   await mainInput.fill("/side");
   await mainInput.press("Enter");
+  // The composer's slash menu is open on "/side": Enter picks it and leaves "/side " for a question to follow, as v1
+  // does (ChatComposer.tsx:1894-1900 @916b5ccc1b2); the next Enter runs plain /side.
+  await expect(mainInput).toHaveText("/side");
+  await expect(page.locator(panel)).toHaveCount(0);
+  await mainInput.press("Enter");
+  await expect(mainInput).toHaveText("");
   await expect(tab(page, "Side 1")).toHaveAttribute("aria-selected", "true");
   expect((await sideChatStarts(page)).map((s) => s.title)).toEqual(["Side 1", "Side 2", "Side 3"]);
   await expectNoForkText(page);

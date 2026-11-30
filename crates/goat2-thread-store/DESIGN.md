@@ -319,9 +319,24 @@ is a cut: no run is active and the checkpoint carries the whole fold.
 
 When an item line would exceed 64 KB, one field per item type moves to `blobs/`: user / assistant text,
 reasoning text, plan markdown, file_change diffStr, subagent result, system_notice message, compaction
-summary. The item keeps the first 2 KB and `ItemCompleted.blob` points at the full text. Contract
-omissions are enforced before that (command / dynamic tool output and file patches are dropped with
-`*Omitted: true`). Any other item still over 64 KB is refused. `read_blob` accepts exactly
+summary. The item keeps the first 2 KB and `ItemCompleted.blob` points at the full text. Before that,
+file patches are dropped (`patchOmitted: true`) and a command's or dynamic tool's output leaves the line
+(`outputOmitted: true`) and becomes the item's blob instead (owner 2026-12-01): read WHOLE through the
+shared secret ruleset (`goat2-secret-redaction`), so every rule sees all of its context (a quoted
+secret whose closing quote lies megabytes later is still matched), then capped at 256 KiB, marker
+included. An output over 64 MiB (`TOOL_OUTPUT_READ_MAX_BYTES`; a dynamic tool's strings and keys
+counted) is not kept: no blob, `outputOmitted` stays, so no text the rules did not read is ever kept.
+A command keeps its END (v1 `CommandOutputHub.ts` `persistedCommandOutput`): a cut one is
+`[earlier output not kept]` then the tail, from a line start within 4 KiB; a tail an engine already
+kept that way and that fits passes as it is. A dynamic tool keeps its START (v1 `WireProjection.ts`
+detail limit): a cut one ends with `\n… output truncated`. A command's blob is that text; a dynamic
+tool's is one JSON value, its strings and keys redacted and credential-named keys' values replaced, or,
+when cut, a JSON string: a string output's start, or the start of any other value's JSON text. An empty
+output (`""`, `null`) stays on the line. Tool items have no main-text field, so the two uses of the
+one blob never meet: a tool item still over 64 KB without its output is refused, like any other item
+with no blob field. `append` seals tool output before the thread's lock (`seal_tool_outputs`; the host
+also does before its own locks); sealing under the lock again reads at most 256 KiB and changes nothing.
+Blobs are written and synced before the line that names them. `read_blob` accepts exactly
 `blobs/<name>` and opens it relative to the blobs directory without following symlinks.
 
 ## Measured startup (release, 1,000 threads)

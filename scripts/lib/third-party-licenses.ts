@@ -36,6 +36,8 @@ export interface ThirdPartyLicensesPluginOptions {
   readonly configFile?: string | URL;
   readonly packageManifests: ReadonlyArray<ThirdPartyLicensePackageManifest>;
   readonly bundleName: string;
+  /** GOAT 2 web (lane P6-A): where a notice file the config names (a v1 path) lives in this checkout. */
+  readonly noticeFilePath?: (configuredPath: string) => string;
 }
 
 interface GeneratedNoticeConfigEntry {
@@ -886,6 +888,21 @@ async function packageEntry(
   };
 }
 
+function withNoticeFilePaths(
+  config: ThirdPartyLicensesConfig,
+  noticeFilePath: ((configuredPath: string) => string) | undefined,
+): ThirdPartyLicensesConfig {
+  if (!noticeFilePath) return config;
+  return {
+    customNotices: config.customNotices.map((notice) =>
+      notice.noticeFiles ? { ...notice, noticeFiles: notice.noticeFiles.map(noticeFilePath) } : notice,
+    ),
+    packageOverrides: config.packageOverrides.map((override) =>
+      override.noticeFile ? { ...override, noticeFile: noticeFilePath(override.noticeFile) } : override,
+    ),
+  };
+}
+
 async function customEntries(
   config: ThirdPartyLicensesConfig,
   configDirectory: string,
@@ -971,11 +988,13 @@ export async function generateThirdPartyLicenseManifest(input: {
   readonly packageManifests: ReadonlyArray<ThirdPartyLicensePackageManifest>;
   readonly bundledModuleIds?: ReadonlyArray<string>;
   readonly bundleName?: string;
+  readonly noticeFilePath?: (configuredPath: string) => string;
 }): Promise<ThirdPartyLicenseManifest> {
-  const [{ config, directory }, collection] = await Promise.all([
+  const [{ config: configured, directory }, collection] = await Promise.all([
     readConfig(input.configFile),
     collectProductionDependencyPackages(input.packageManifests),
   ]);
+  const config = withNoticeFilePaths(configured, input.noticeFilePath);
   if (input.bundledModuleIds && input.bundleName) {
     await addBundledModulePackages(collection, input.bundledModuleIds, input.bundleName);
   }
@@ -1040,6 +1059,7 @@ export function thirdPartyLicensesPlugin(options: ThirdPartyLicensesPluginOption
           packageManifests: options.packageManifests,
           bundleName: options.bundleName,
           ...(options.configFile !== undefined ? { configFile: options.configFile } : {}),
+          ...(options.noticeFilePath !== undefined ? { noticeFilePath: options.noticeFilePath } : {}),
         }).catch((error: unknown) => {
           manifestPromise = null;
           throw error;
@@ -1063,6 +1083,7 @@ export function thirdPartyLicensesPlugin(options: ThirdPartyLicensesPluginOption
         bundledModuleIds: moduleIdsFromBundle(bundle),
         bundleName: options.bundleName,
         ...(options.configFile !== undefined ? { configFile: options.configFile } : {}),
+        ...(options.noticeFilePath !== undefined ? { noticeFilePath: options.noticeFilePath } : {}),
       });
       this.emitFile({
         type: "asset",

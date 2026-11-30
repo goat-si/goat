@@ -26,6 +26,11 @@ export type AssetUrlState = (
 const LOADING: AssetUrlState = { _tag: "Loading" };
 const UNAVAILABLE: AssetUrlState = { _tag: "Failure" };
 const MIN_LIFE_MS = 60_000;
+// A URL the host has just minted is valid by the host's clock. When the host clock runs behind this one (or the demo
+// host's fixed clock), its expiresAt already looks past here: useAssetUrls would never show it and would mint again on
+// every cache write (each write bumps the version its effect depends on), a loop that froze the page. Such a URL gets
+// this much life on this clock, so it shows and is minted again at most once a minute.
+const SKEW_GRACE_MS = 60_000;
 const MAX_CACHED = 256;
 
 type CacheEntry =
@@ -130,7 +135,11 @@ function writeCachedEntry(key: string, entry: CacheEntry, expectedEpoch: number)
 }
 
 function writeCached(key: string, minted: MintedAssetUrl, expectedEpoch: number): boolean {
-  return writeCachedEntry(key, { kind: "ok", value: minted }, expectedEpoch);
+  return writeCachedEntry(key, { kind: "ok", value: withLocalMinimumLife(minted) }, expectedEpoch);
+}
+
+export function withLocalMinimumLife(minted: MintedAssetUrl, now: number = Date.now()): MintedAssetUrl {
+  return minted.expiresAt - now > MIN_LIFE_MS ? minted : { ...minted, expiresAt: now + MIN_LIFE_MS + SKEW_GRACE_MS };
 }
 
 function writeFailed(key: string, expectedEpoch: number): boolean {

@@ -11,6 +11,12 @@ pub fn resend_request_id(run: &RunId) -> RequestId {
     RequestId::new(format!("resend:{}", run.as_str()))
 }
 
+/// A line's `at` as an IsoDateTime, copied exactly. `LogLine.at` is unchecked, so a malformed
+/// legacy value gives None (unknown) instead of an invalid IsoDateTime.
+fn iso(at: &str) -> Option<goat2_contracts::IsoDateTime> {
+    goat2_contracts::serde_util::is_rfc3339(at).then(|| goat2_contracts::IsoDateTime(at.to_owned()))
+}
+
 /// Card and fold right after `thread.created` (seq 1).
 pub fn initial(
     id: &ThreadId,
@@ -38,7 +44,8 @@ pub fn initial(
         needs_you: None,
         active_run_id: None,
         active_run_started_at: None,
-        created_at: None,
+        // C5-34: the thread.created line's own `at`, set once (absent if it is not a timestamp).
+        created_at: iso(at),
         latest_user_message_at: None,
         latest_answer_excerpt: String::new(),
         children: ChildCounts::default(),
@@ -378,6 +385,8 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                     .iter()
                     .any(|h| h.inputs.iter().any(|q| q.input_id == e.input_id));
             if !known {
+                // C5-34: any source (person, child result, system) moves it.
+                card.latest_user_message_at = iso(&line.at);
                 fold.queued_inputs.push(QueuedInput {
                     input_id: e.input_id.clone(),
                     text: e.text.clone(),
@@ -403,6 +412,8 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             {
                 if let Some(text) = &e.text {
                     fold.queued_inputs[pos].text = text.clone();
+                    // C5-34: replacing a queued input's text moves it (v1 message.updated).
+                    card.latest_user_message_at = iso(&line.at);
                 }
                 if let Some(mode) = &e.mode {
                     fold.queued_inputs[pos].mode = mode.clone();
@@ -488,8 +499,7 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             fold.active_run_id = Some(e.run_id.clone());
             // C5-25: the line's own `at`, copied exactly. `LogLine.at` is unchecked, so a
             // malformed legacy value leaves the start unknown instead of an invalid IsoDateTime.
-            fold.active_run_started_at = goat2_contracts::serde_util::is_rfc3339(&line.at)
-                .then(|| goat2_contracts::IsoDateTime(line.at.clone()));
+            fold.active_run_started_at = iso(&line.at);
             fold.active_run_input_ids = e.input_ids.clone();
             fold.active_run_reached_engine = false;
             // Steers of earlier runs can no longer come back.

@@ -117,6 +117,9 @@ gates() {
     # goat2-host's screen supervisor tests spawn target/debug/goat2-screen-cell (another crate's binary), which a
     # scoped `cargo test -p goat2-host` does not build; build it first (owner 2026-11-30, P2-B gate failure).
     case " $scope " in *" goat2-host "*) cargo build -q -p goat2-screen-cell || return 1 ;; esac
+    # goat2-parity's runner tests spawn target/debug/goat2-host and refuse to run without it (goat2_runner.rs), which a
+    # scoped `cargo test -p goat2-parity` does not build; build it first (lane D 2026-12-01, R-G merge gate failure).
+    case " $scope " in *" goat2-parity "*) cargo build -q -p goat2-host --bins || return 1 ;; esac
     cargo fmt --check && cargo clippy "${pkgs[@]}" --all-targets -- -D warnings &&
       cargo test "${pkgs[@]}" ${SKIPARGS[@]+"${SKIPARGS[@]}"} || return 1
   else

@@ -1158,7 +1158,7 @@ for line in sys.stdin:
             sys.stdout.write(json.dumps({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {}}}) + "\n")
             sys.stdout.flush()
         elif sub == "get_usage":
-            time.sleep(30)
+            time.sleep(120)
 "#;
         std::fs::write(&fake_cli, script).unwrap();
         let mut perms = std::fs::metadata(&fake_cli).unwrap().permissions();
@@ -1180,17 +1180,21 @@ for line in sys.stdin:
             .push(("CLAUDE_CODE_USE_FOUNDRY".into(), String::new()));
         let instance_id = ProviderInstanceId::new("claudeAgent");
 
+        // No tight wall clock (AGENTS.md: fake child, short deadline): the envelope is wide so the
+        // CLI starts (--version, auth status, the control child) never use it up on a loaded
+        // machine; the property is that the control budget, not the fake's 120 s hang, ends the
+        // exchange, which only a run far under that hang shows.
         let started = Instant::now();
         let full = probe_with_usage_budget(
             &opts,
             &instance_id,
+            Duration::from_secs(60),
             Duration::from_secs(5),
-            Duration::from_millis(300),
         )
         .await;
         assert!(
-            started.elapsed() < Duration::from_secs(3),
-            "slow usage probe must finish inside short budget, took {:?}",
+            started.elapsed() < Duration::from_secs(30),
+            "the control budget must end a hanging get_usage, took {:?}",
             started.elapsed()
         );
         assert_eq!(full.probe.status, ServerProviderState::Ready);

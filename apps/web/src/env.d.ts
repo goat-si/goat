@@ -27,6 +27,8 @@ export interface Goat2DesktopBridge {
   readonly platform: string;
   revealWindow(): Promise<void>;
   setNotificationBadge(badge: { count: number; image: string | null }): Promise<void>;
+  setTrayMenu?(payload: { needsYou: number; running: number; recentThreads: { threadId: string; title: string; project: string | null }[] }): void;
+  onTrayAction?(listener: (action: { kind: 'inbox' | 'new-thread' } | { kind: 'open-thread'; threadId: string }) => void): () => void;
   readonly preview?: import("../../desktop/src/preview/previewContracts.ts").DesktopPreviewBridge;
   getAvailableEditors?(): Promise<DesktopAvailableEditorsSnapshot>;
   openInEditor?(input: DesktopOpenInEditorInput): Promise<void>;
@@ -36,6 +38,7 @@ export interface Goat2DesktopBridge {
   startFileDrag?(path: string): Promise<boolean>;
   setPowerSaveBlock?(key: string, mode: DesktopPowerSaveBlockMode | null): Promise<void>;
   onDeepLink?(listener: (event: DesktopThreadDeepLink) => void): () => void;
+  onSystemWake?(listener: (event: { reason: "suspend" | "resume" | "unlock-screen"; asleepMs: number | null }) => void): () => void;
   onOpenFile?(listener: (filePath: string) => void): () => void;
 }
 

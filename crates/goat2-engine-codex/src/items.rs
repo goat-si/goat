@@ -168,33 +168,36 @@ fn tool_call(
     }
 }
 
-/// Most output a finished tool item carries, in UTF-8 bytes: the store's read bound (8 MiB). The
-/// store makes the one visible cut at 256 KiB with its marker (owner data rule 2026-12-01, lane E
-/// slice 1): a command keeps its end (v1 CommandOutputHub.ts persistedCommandOutput :85-101), an
-/// MCP or dynamic tool its start (v1 WireProjection.ts truncateDetail :45). This bound only keeps
-/// an engine event from holding unbounded text and is never smaller than the store's.
-pub const OUTPUT_KEEP_BYTES: usize = 8 * 1024 * 1024;
+/// Most output a finished tool item carries: [goat2_contracts::limits::TOOL_OUTPUT_READ_MAX_BYTES]
+/// (64 MiB), the store's read bound, counted in UTF-8 bytes of a
+/// command's text, or of every string and key of a tool's JSON. Up to it the output goes to the
+/// store whole: the store reads all of it through the secret rules and then makes the one visible
+/// cut at 256 KiB (a command keeps its end, v1 CommandOutputHub.ts persistedCommandOutput :85-101;
+/// a tool its start, v1 WireProjection.ts truncateDetail :45). Over it the output is omitted, never
+/// cut: a cut piece could start inside a secret whose context the rules then cannot see (lane E,
+/// slice 1 round 2).
+pub const OUTPUT_KEEP_BYTES: usize = goat2_contracts::limits::TOOL_OUTPUT_READ_MAX_BYTES;
 
-/// A command's output as the finished item carries it: whole up to [OUTPUT_KEEP_BYTES], else its
-/// end (never cut inside a character), the end the store keeps too. Cut only after redaction
-/// (crate::output::scrub_tool_call): a cut through a secret would leave a part of it no rule
-/// recognises (cc-03 review of 39a6663).
-pub fn kept_text(text: &str) -> String {
-    if text.len() <= OUTPUT_KEEP_BYTES {
-        return text.to_owned();
-    }
-    let mut start = text.len() - OUTPUT_KEEP_BYTES;
-    while !text.is_char_boundary(start) {
-        start += 1;
-    }
-    text[start..].to_owned()
+/// A command's output as the finished item carries it: whole up to [OUTPUT_KEEP_BYTES], else none.
+pub fn kept_text(text: &str) -> Option<String> {
+    (text.len() <= OUTPUT_KEEP_BYTES).then(|| text.to_owned())
 }
 
-/// An MCP or dynamic tool's output (v1's stored shape) when it fits [OUTPUT_KEEP_BYTES] as JSON;
-/// a larger one (images, long results) is not cut, which would break it, and stays readable from
-/// Codex through read_item.
+/// An MCP or dynamic tool's output (v1's stored shape) whole when its strings and keys fit
+/// [OUTPUT_KEEP_BYTES]; a larger one is omitted (never cut, which would also break the JSON) and
+/// stays readable from Codex through read_item.
 pub fn kept_json(output: Option<Value>) -> Option<Value> {
-    output.filter(|v| serde_json::to_string(v).is_ok_and(|s| s.len() <= OUTPUT_KEEP_BYTES))
+    output.filter(|v| json_text_bytes(v) <= OUTPUT_KEEP_BYTES)
+}
+
+/// UTF-8 bytes of every string and object key in a JSON value.
+fn json_text_bytes(value: &Value) -> usize {
+    match value {
+        Value::String(s) => s.len(),
+        Value::Array(items) => items.iter().map(json_text_bytes).sum(),
+        Value::Object(map) => map.iter().map(|(k, v)| k.len() + json_text_bytes(v)).sum(),
+        _ => 0,
+    }
 }
 
 /// The GOAT tool a goat_call to GOAT's own server ran, as `path`: v1's fold of the call's
@@ -236,9 +239,9 @@ pub fn completed_item(item: &ThreadItem, ctx: &ItemContext<'_>) -> Option<TurnIt
 }
 
 /// Project the engine's full record for an explicit detail read: the whole command line, a
-/// tool's arguments, the change set as a patch and the output without the [OUTPUT_KEEP_BYTES]
-/// cut. The regular event projection carries only the bounded output, which the host keeps in
-/// the thread's blobs; the rest never enters the thread log.
+/// tool's arguments, the change set as a patch and the output also past [OUTPUT_KEEP_BYTES]. The
+/// regular event projection carries the output only within that bound (the host keeps it in the
+/// thread's blobs); the rest never enters the thread log.
 pub fn read_item(
     item: &ThreadItem,
     raw: &Value,
@@ -359,7 +362,7 @@ fn project(item: &ThreadItem, ctx: &ItemContext<'_>, completed: bool) -> Option<
             let output = aggregated_output
                 .as_deref()
                 .filter(|_| completed)
-                .map(str::to_owned);
+                .and_then(kept_text);
             TurnItemBody::CommandExecution {
                 // The command line is the call's summary, bounded (see [summary_line]).
                 input: summary_line(command),

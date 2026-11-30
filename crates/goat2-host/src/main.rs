@@ -1,6 +1,8 @@
 //! `goat2-host`: started by GOAT 2's Electron main (lane G), or `goat2-host serve` as this
 //! machine's service. See README.md.
 
+mod shell_environment;
+
 use std::io::Read;
 
 use goat2_host::config::Command;
@@ -30,6 +32,7 @@ fn main() {
             std::process::exit(1);
         }
     }
+    shell_environment::restore_home();
     let (cfg, wait) = match Command::from_env_and_args(std::env::args().skip(1)) {
         Ok(Command::Run { cfg, wait }) => (cfg, wait),
         Ok(Command::Version) => {
@@ -59,6 +62,14 @@ fn main() {
             std::process::exit(2);
         }
     };
+    // Desktop prepares this environment; all changes here precede runtime threads.
+    // Off by default until the probe's cleanup is bounded (S3 review r2 P1: a shell stuck in
+    // uninterruptible I/O after SIGKILL blocks the reap); GOAT2_SHELL_PROBE=1 turns it on.
+    if std::env::var("GOAT2_SHELL_PROBE").as_deref() == Ok("1")
+        && std::env::var("GOAT2_SHELL_ENV").as_deref() != Ok("desktop")
+    {
+        shell_environment::hydrate();
+    }
     #[cfg(unix)]
     // SAFETY: setpgid(0, 0) puts this process in its own group so the shell can stop the whole
     // host tree with one signal; no memory is touched.

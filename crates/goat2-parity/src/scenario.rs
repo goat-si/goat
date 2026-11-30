@@ -184,6 +184,16 @@ pub const RESTART_PAUSE_MAX_MS: u64 = 60_000;
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum Step {
+    RemoteWorkerStart {
+        id: String,
+        thread: String,
+        #[serde(rename = "lostAnswer")]
+        lost_answer: bool,
+    },
+    RemoteWorkerStop {
+        id: String,
+        thread: String,
+    },
     Send {
         id: String,
         thread: String,
@@ -375,7 +385,9 @@ pub fn terminal_step(step: &Step) -> Option<(&String, &String, Option<&String>)>
 /// Every step's id.
 pub fn step_id(step: &Step) -> &str {
     match step {
-        Step::Send { id, .. }
+        Step::RemoteWorkerStart { id, .. }
+        | Step::RemoteWorkerStop { id, .. }
+        | Step::Send { id, .. }
         | Step::Await { id, .. }
         | Step::Interrupt { id, .. }
         | Step::QueueEdit { id, .. }
@@ -475,6 +487,16 @@ fn check_terminal_step(step: &Step) -> Result<(), String> {
 #[derive(Deserialize, JsonSchema)]
 #[serde(tag = "do", rename_all = "snake_case")]
 enum StepRaw {
+    RemoteWorkerStart {
+        id: String,
+        thread: String,
+        #[serde(rename = "lostAnswer")]
+        lost_answer: bool,
+    },
+    RemoteWorkerStop {
+        id: String,
+        thread: String,
+    },
     Send {
         id: String,
         thread: String,
@@ -732,8 +754,21 @@ impl LoadedScenario {
         let mut all_calls = BTreeSet::new();
         let mut inputs = BTreeSet::new();
         let mut started = BTreeSet::new();
+        let mut remote_started = BTreeSet::new();
         for step in &scenario.steps {
             let (id, thread) = match step {
+                Step::RemoteWorkerStart { id, thread, .. } => {
+                    if !remote_started.insert(thread) {
+                        return Err(format!("remote worker {thread} started twice"));
+                    }
+                    (id, Some(thread))
+                }
+                Step::RemoteWorkerStop { id, thread } => {
+                    if !remote_started.contains(thread) {
+                        return Err(format!("remote worker {thread} not started"));
+                    }
+                    (id, Some(thread))
+                }
                 Step::Send {
                     id, thread, input, ..
                 } => {
@@ -895,6 +930,25 @@ impl LoadedScenario {
             if thread.is_some_and(|t| scenario.threads[t].absent) {
                 return Err(format!("step {id} targets an absent thread"));
             }
+        }
+        if scenario.steps.iter().any(|s| {
+            matches!(
+                s,
+                Step::RemoteWorkerStart { .. } | Step::RemoteWorkerStop { .. }
+            )
+        }) && (!scenario.streams.is_empty()
+            || scenario.threads.len() != 1
+            || scenario.steps.iter().any(|s| {
+                !matches!(
+                    s,
+                    Step::RemoteWorkerStart { .. } | Step::RemoteWorkerStop { .. }
+                )
+            }))
+        {
+            return Err(
+                "remote worker scenarios need one thread, no streams, and only remote worker steps"
+                    .into(),
+            );
         }
         // The v1 terminal driver takes start and terminal steps only, without a recording.
         if scenario.steps.iter().any(|s| terminal_step(s).is_some()) {
@@ -1164,6 +1218,8 @@ impl<'de> Deserialize<'de> for Step {
             .and_then(Value::as_str)
             .ok_or_else(|| D::Error::custom("missing do"))?;
         let allowed: &[&str] = match tag {
+            "remote_worker_start" => &["id", "thread", "lostAnswer"],
+            "remote_worker_stop" => &["id", "thread"],
             "send" => &["id", "thread", "input", "text", "mode", "run"],
             "await" => &["id", "thread", "until", "run", "status"],
             "interrupt" => &["id", "thread", "run"],
@@ -1217,6 +1273,16 @@ impl<'de> Deserialize<'de> for Step {
                 mode,
                 run,
             },
+            StepRaw::RemoteWorkerStart {
+                id,
+                thread,
+                lost_answer,
+            } => Step::RemoteWorkerStart {
+                id,
+                thread,
+                lost_answer,
+            },
+            StepRaw::RemoteWorkerStop { id, thread } => Step::RemoteWorkerStop { id, thread },
             StepRaw::Await { id, thread, until } => Step::Await { id, thread, until },
             StepRaw::Interrupt { id, thread, run } => Step::Interrupt { id, thread, run },
             StepRaw::QueueEdit {

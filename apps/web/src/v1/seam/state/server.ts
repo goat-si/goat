@@ -25,18 +25,27 @@ import {
   type ServerProvider,
   ServerProviderUpdatedPayload,
   type ServerProviderUpdateInput,
+  type ServerRemoveKeybindingInput,
+  type ServerRemoveKeybindingResult,
   ServerSettings,
   ServerSettingsUpdateInput,
+  type ServerUpsertKeybindingInput,
+  type ServerUpsertKeybindingResult,
 } from "@goat/contracts";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { applyServerSettingsPatch } from "@goat/shared/serverSettings";
-import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat/shared/keybindings";
 import { officialAcpRegistryIconUrlForAgentId } from "@goat/contracts";
 
 import type { AtomCommand, AtomCommandResult, EnvironmentAtomCommand } from "@goat/client-runtime/state/runtime";
 import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../goat2/environment";
+import {
+  getResolvedKeybindings,
+  removeLocalKeybindingRule,
+  subscribeResolvedKeybindings,
+  upsertLocalKeybindingRule,
+} from "../goat2/keybindingsStore";
 import {
   currentProviderPort,
   goat2ProvidersAtom,
@@ -51,7 +60,7 @@ import {
 export const EMPTY_SERVER_PROVIDERS: ReadonlyArray<ServerProvider> = [];
 
 /** GOAT 2 (Dev) runs the host on this machine, so the browser's platform is the host's. */
-function goat2Platform(): Goat2ServerConfig["environment"]["platform"] {
+export function goat2Platform(): Goat2ServerConfig["environment"]["platform"] {
   const ua = typeof navigator === "undefined" ? "" : navigator.userAgent;
   const os = /Mac OS X|Macintosh/.test(ua) ? "darwin" : /Windows/.test(ua) ? "windows" : "linux";
   return { os, arch: /arm|aarch64/i.test(ua) ? "arm64" : "x64", machine: os === "darwin" ? "laptop" : "desktop" };
@@ -275,12 +284,13 @@ const settingsValueAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make((get) => (environmentId === GOAT2_ENVIRONMENT_ID ? get(goat2SettingsAtom) : null)),
 );
 
-/** v1 ServerConfig fields the lifted provider screens read; the rest of v1's config has no GOAT 2 source. */
+/** v1 ServerConfig fields the lifted screens read; the rest of v1's config has no GOAT 2 source. */
 export interface Goat2ServerConfig {
   readonly availableEditors?: undefined;
-  /** P3-T project scripts (ProjectScriptsControl reads script shortcuts here): GOAT 2 has no keybindings file yet, so
-   * absent and v1's `?? DEFAULT_RESOLVED_KEYBINDINGS` applies. */
-  readonly keybindings?: undefined;
+  /** Resolved keybindings merged from DEFAULT_RESOLVED_KEYBINDINGS + local custom overrides (W6-W4). */
+  readonly keybindings?: ResolvedKeybindingsConfig | undefined;
+  /** GOAT 2 persists custom keybindings in localStorage (no host keybindings.json file yet), so stays null. */
+  readonly keybindingsConfigPath?: string | null | undefined;
   readonly newProjectsRoot?: string | null;
   readonly threadFind?: boolean;
   readonly environment: {
@@ -292,6 +302,7 @@ export interface Goat2ServerConfig {
       readonly modelCatalogRefresh: boolean;
       readonly projectProviderInstanceOverrides: boolean;
       readonly providerInstancePreconditions: boolean;
+      readonly projectSettingsOverrides?: boolean | undefined;
       readonly pullRequests?: boolean;
       readonly threadPullRequests?: boolean;
       readonly projectCloneTracking?: boolean;
@@ -303,6 +314,57 @@ export interface Goat2ServerConfig {
   /** P3-F (lifted FilePreviewPanel "Reveal in Finder"): GOAT 2 has no reveal yet, so absent (the action stays hidden). */
   readonly shellRevealInFileManager?: undefined;
 }
+
+/** Reactive resolved keybindings atom (W6-W4), backed by localStorage custom rules merged with v1 defaults. */
+export const primaryServerKeybindingsAtom: Atom.Atom<ResolvedKeybindingsConfig> = Atom.make(
+  (get): ResolvedKeybindingsConfig => {
+    const unsubscribe = subscribeResolvedKeybindings((next) => {
+      get.setSelf(next);
+    });
+    get.addFinalizer(() => {
+      unsubscribe();
+    });
+    return getResolvedKeybindings();
+  },
+).pipe(Atom.keepAlive, Atom.withLabel("goat2:keybindings"));
+
+const upsertKeybindingCommand: EnvironmentAtomCommand<
+  Target<ServerUpsertKeybindingInput>,
+  ServerUpsertKeybindingResult,
+  Error
+> = {
+  label: "environment-data:server:upsert-keybinding",
+  permissionAtom: (environmentId) => allowed(environmentId),
+  run: async (_registry, { environmentId, input }): Promise<AtomCommandResult<ServerUpsertKeybindingResult, Error>> => {
+    if (environmentId !== GOAT2_ENVIRONMENT_ID) {
+      return AsyncResult.failure(Cause.fail(new Error("Unknown environment " + environmentId)));
+    }
+    const result = upsertLocalKeybindingRule(input);
+    if (!result.ok) {
+      return AsyncResult.failure(Cause.fail(new Error(result.error)));
+    }
+    return AsyncResult.success({ keybindings: result.keybindings, issues: [] });
+  },
+};
+
+const removeKeybindingCommand: EnvironmentAtomCommand<
+  Target<ServerRemoveKeybindingInput>,
+  ServerRemoveKeybindingResult,
+  Error
+> = {
+  label: "environment-data:server:remove-keybinding",
+  permissionAtom: (environmentId) => allowed(environmentId),
+  run: async (_registry, { environmentId, input }): Promise<AtomCommandResult<ServerRemoveKeybindingResult, Error>> => {
+    if (environmentId !== GOAT2_ENVIRONMENT_ID) {
+      return AsyncResult.failure(Cause.fail(new Error("Unknown environment " + environmentId)));
+    }
+    const result = removeLocalKeybindingRule(input);
+    if (!result.ok) {
+      return AsyncResult.failure(Cause.fail(new Error(result.error)));
+    }
+    return AsyncResult.success({ keybindings: result.keybindings, issues: [] });
+  },
+};
 
 const configValueAtom = Atom.family((environmentId: EnvironmentId | null) =>
   Atom.make((get): Goat2ServerConfig | null => {
@@ -320,6 +382,8 @@ const configValueAtom = Atom.family((environmentId: EnvironmentId | null) =>
           providerInstancePreconditions: false,
         },
       },
+      keybindings: get(primaryServerKeybindingsAtom),
+      keybindingsConfigPath: null,
       providers,
       settings: get(goat2SettingsAtom),
     };
@@ -360,6 +424,8 @@ export const serverEnvironment = {
     decodeProvidersPayload,
   ),
   updateSettings: updateSettingsCommand,
+  upsertKeybinding: upsertKeybindingCommand,
+  removeKeybinding: removeKeybindingCommand,
   providerAuthState: subscription<ProviderSetupInput, ProviderAuthState>(
     "environment-data:provider:auth-state",
     "providerAuth.subscribe",
@@ -434,11 +500,6 @@ export const serverEnvironment = {
     decoder(AcpRegistryAcceptUrlAuthResult),
   ),
 };
-
-/** GOAT 2 has no custom keybindings file yet; default v1 shortcuts (Cmd+K, etc.) resolve from DEFAULT_RESOLVED_KEYBINDINGS. */
-export const primaryServerKeybindingsAtom: Atom.Atom<ResolvedKeybindingsConfig> = Atom.make<ResolvedKeybindingsConfig>(
-  DEFAULT_RESOLVED_KEYBINDINGS,
-);
 
 /** G20 (lifted CommandPaletteThreadItems): primary environment's provider list. */
 export const primaryServerProvidersAtom: Atom.Atom<ReadonlyArray<ServerProvider>> = Atom.make(

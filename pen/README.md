@@ -109,6 +109,21 @@ Releases pass the Worker, then the Seoul relay:
 `scripts/build.sh <version> https://goat2-pen-relay.pos090001.workers.dev`. `go test ./...` runs the tests;
 `scripts/threenode.sh` checks three nodes end to end against local relays.
 
+## Relay test mode
+
+`internal/relaytest/cmd/relaytest` is a local relay; with `-members N` (up to 304) it also runs N fake devices, members
+of one signed mesh with their own keys and uplinks, that only answer: mesh sync, and service streams (piped raw to the
+address `-service-map` names, one `<nodeId|*> <host:port or /unix/path>` per line, or ended). `-home-out DIR` writes
+the state folder of a node under test admitted in that mesh, and `-events FILE` one flushed JSON line per relay and
+fake-member event (`ts_ms` from one monotonic clock; `members_ready` once every fake uplink is up; `summary` last, on
+SIGINT, SIGTERM or SIGHUP, after an `aborted` line when the fleet never came up):
+
+```sh
+go build -o relaytest ./internal/relaytest/cmd/relaytest && go build -o goat2-pen .
+./relaytest -members 200 -home-out "$PWD/box" -name box -events "$PWD/events.jsonl" &   # prints url, then mesh/observed
+GOAT2_PEN_HOME="$PWD/box" GOAT2_PEN_SERVICE=none GOAT2_PEN_HOSTKEYS=none GOAT2_PEN_SSH_DIR="$PWD/box/ssh" ./goat2-pen up
+```
+
 ## Phone client
 
 `pen/mobile` (package `mobile`) is the phone's Pen client, bound with gomobile into an iOS xcframework and an Android

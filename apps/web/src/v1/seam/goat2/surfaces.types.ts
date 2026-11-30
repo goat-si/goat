@@ -59,6 +59,8 @@ export declare const ThreadSidebarList: ComponentType<{
   readonly onOpenThread: (threadId: string) => void;
   readonly onPin: (threadId: string, orderKey: string | null) => void;
   readonly onUnpin: (threadId: string) => void;
+  /** A pinned row's new order key (host reorder_pinned_thread); false when the host refused it. */
+  readonly onReorderPinned: (threadId: string, orderKey: string) => Promise<boolean>;
   readonly onRename: (threadId: string, title: string) => void;
   /** The row menu's thread actions (host settle_thread, unsettle_thread, snooze_thread, unsnooze_thread,
    * set_auto_settle, archive_thread). */
@@ -220,6 +222,29 @@ export declare const installProviderPort: (port: ProviderPortShape | null) => vo
 /** Settings > Appearance (Wave 6-W3, Part 6): reactive theme mode, contrast, diff colors, typography, and motion. */
 export declare const AppearanceSettingsScreen: ComponentType;
 
+/** Settings > Shortcuts (W6-W4): Verbatim GOAT 1 KeybindingsSettingsPanel backed by local custom overrides. */
+export declare const ShortcutsSettingsScreen: ComponentType;
+/** Resolves a keyboard event against the live merged keybindings (defaults + local custom overrides). */
+export declare function resolveKeybindingCommand(
+  event: {
+    readonly key: string;
+    readonly code?: string | undefined;
+    readonly metaKey: boolean;
+    readonly ctrlKey: boolean;
+    readonly altKey: boolean;
+    readonly shiftKey: boolean;
+    readonly repeat?: boolean | undefined;
+    readonly target?: EventTarget | null | undefined;
+  },
+  context: {
+    readonly platform: string;
+    readonly terminalFocus: boolean;
+    readonly editableFocus?: boolean | undefined;
+  },
+): string | null;
+/** True when a command's resolved bindings match its built-in defaults (used for Cmd+\ rightPanel.toggle fallback). */
+export declare function isDefaultKeybindingCommand(command: string): boolean;
+
 /** Reactive theme mode & appearance store (Wave 6-W3 / Wave 6-W2 Command Palette theme switching). */
 export type ThemeMode = "system" | "light" | "dark";
 export type ResolvedAppearance = "light" | "dark";
@@ -245,6 +270,10 @@ export declare function onOpenCommandPalette(listener: (detail: CommandPaletteBu
 
 /** Bootstraps the reactive theme store and live appearance CSS variables on document.documentElement. */
 export declare function initializeAppearance(): void;
+
+/** GOAT 1's i18n provider (v1 I18nProvider + startI18n): the UI language follows Settings > General > Language.
+ * Mounted once at the app root; every V1Boundary also carries it. */
+export declare const V1I18n: ComponentType<{ readonly children: ReactNode }>;
 
 /** Settings > General: host general settings, client display/composer/snooze preferences, and unified ModelChip text-generation picker. */
 export declare const GeneralSettingsScreen: ComponentType<{
@@ -474,10 +503,12 @@ export declare function useV1RequestDock(input: {
 };
 
 /**
- * The thread composer from v1 (lane F, gap G5): v1 ChatComposer's frame and footer with v1's attach button (Planned)
- * and runtime mode control; the GOAT 2 model + effort control and the send/dock action are passed in.
+ * The unified compact 1-line auto-growing composer from v1 (lane F, gap G5 / G24): v1 ChatComposer's frame and footer
+ * with v1's attach button (Planned) and optional runtime mode control (hidden in variant="bot"); the GOAT 2 model +
+ * effort control and the send/dock action are passed in.
  */
 export declare const V1ThreadComposer: ComponentType<{
+  readonly variant?: "thread" | "bot" | undefined;
   readonly input: ReactNode;
   readonly picker: ReactNode;
   readonly send: ReactNode;
@@ -487,13 +518,17 @@ export declare const V1ThreadComposer: ComponentType<{
   readonly stashMenu?: ReactNode;
   readonly triggerMenu?: ReactNode;
   readonly footerExtra?: ReactNode;
-  /** The thread's runtime mode (card.engine.runtimeMode), or the new thread's. */
-  readonly runtimeMode: string;
-  /** null: the control is shown but disabled. */
-  readonly onRuntimeModeChange: ((mode: import("@goat2/contracts-rs").RuntimeModeKnown) => void) | null;
+  /** The thread's runtime mode (card.engine.runtimeMode), or the new thread's. Optional/hidden in variant="bot". */
+  readonly runtimeMode?: string | undefined;
+  /** null: the control is shown but disabled. Optional/hidden in variant="bot". */
+  readonly onRuntimeModeChange?: ((mode: import("@goat2/contracts-rs").RuntimeModeKnown) => void) | null | undefined;
   readonly attachments: { readonly title: string };
   /** The new thread's toolbar under the composer (v1 context strip). */
   readonly contextStrip?: ReactNode;
+  /** Current draft text for deterministic compact vs expanded measurement. */
+  readonly prompt?: string | undefined;
+  /** Force expanded 2-row tray (e.g. editing queued message, large pastes, review comments, attachments). */
+  readonly forceExpanded?: boolean | undefined;
 }>;
 
 /** Collapsed >= 32KB pasted text pill stored alongside a composer draft (W5-S1). */
@@ -649,6 +684,7 @@ export declare const V1ComposerStashButton: ComponentType<{
 /** Unified thread composer state hook (draft persistence, large pastes, ArrowUp/Down history, Prompt Stash; W5-S1). */
 export declare function useV1ThreadComposerState(input: {
   readonly threadId: string | null;
+  readonly draftKey?: string | null;
   readonly sideChatDraft?: {
     readonly draft: string;
     readonly setDraft: (update: string | ((current: string) => string)) => void;
@@ -790,6 +826,9 @@ export declare const v1Notifications: {
   /** v1 createLiveRegion (hooks/useLiveRegion.ts): a polite live region written straight to the DOM. */
   createLiveRegion(): { attach(node: HTMLElement | null): void; announce(text: string): void; clear(): void };
 };
+/** Settings › About (P6-A): v1's About rows (version from the Dev build stamp, updates note, icon credits) and its
+ * open-source notices panel (OpenSourceLicenses.tsx). */
+export declare const AboutSettingsScreen: ComponentType;
 /** Settings › Notifications (P5-N): v1's Notifications section (SettingsPanels.tsx:818-835: the Thread notifications
  * row, NotificationSettings.tsx) with GOAT 2's results choice, and v1's Bot alerts section (GoatBotAlertSettings.tsx)
  * for this computer. */

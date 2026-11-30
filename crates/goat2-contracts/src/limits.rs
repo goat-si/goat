@@ -94,6 +94,20 @@ pub const CARD_EXCERPT_MAX_CHARS: usize = 280;
 pub const CHILD_SUMMARY_MAX_BYTES: usize = 8 * 1024;
 /// Item bodies above this many UTF-8 bytes go to `blobs/<itemId>.txt`.
 pub const BLOB_THRESHOLD_BYTES: usize = 64 * 1024;
+/// A tool's kept output (command_execution / dynamic_tool, `ItemCompleted.blob`), in UTF-8 bytes
+/// with [TOOL_OUTPUT_TRUNCATED_MARKER] included (owner 2026-12-01; v1 `WireProjection.ts`
+/// `MAX_ON_DEMAND_BYTES`).
+pub const TOOL_OUTPUT_BLOB_MAX_BYTES: usize = 256 * 1024;
+/// The largest tool output that is kept (a dynamic tool's strings and keys counted): the secret
+/// ruleset reads an output whole before it is cut, so a rule never misses a secret for want of
+/// context; a larger output is not kept (no blob, `outputOmitted` stays).
+pub const TOOL_OUTPUT_READ_MAX_BYTES: usize = 64 * 1024 * 1024;
+/// Ends a dynamic tool's kept output that was cut: its start is kept, as v1's detail view kept it
+/// (`WireProjection.ts` `truncateDetail`).
+pub const TOOL_OUTPUT_TRUNCATED_MARKER: &str = "\n… output truncated";
+/// Starts a command's kept output that was cut: its end is kept, as v1 kept a command's persisted
+/// output (`CommandOutputHub.ts` `persistedCommandOutput`); the same line as the Codex driver's.
+pub const TOOL_OUTPUT_EARLIER_MARKER: &str = "[earlier output not kept]\n";
 
 /// Upper bound for the GOAT2_MAX_RUNS override; the host default has no fixed run cap.
 pub const MAX_CONCURRENT_RUNS: usize = 4;
