@@ -187,6 +187,14 @@ function cardPassedNewestRun(view: ThreadView, card: Pick<ThreadCard, "appliedSe
 
 /** Clears transient live state (running items, partial streaming text, tool output) for an ended thread run, when the
  * ended card has applied the thread's newest run (else the live state is a newer run's and stays). */
+// A native child can start another turn after its parent run ends, using the same item id.
+function reopenedNative(item: TurnItem, lines: ThreadView["lines"]): boolean {
+  if (!isKnownTurnItem(item) || item.type !== "subagent" || item.origin !== "provider_native" || item.status !== "running") return false;
+  const completion = [...lines].reverse().find((line) => line.type === "item.completed" && line.item.id === item.id);
+  if (!completion || completion.type !== "item.completed" || !isKnownTurnItem(completion.item) || completion.item.type !== "subagent" || completion.item.origin !== "provider_native" || completion.item.runId !== item.runId || completion.item.driver !== item.driver || completion.item.subagentId !== item.subagentId) return false;
+  return Date.parse(item.updatedAt) > Date.parse(completion.item.updatedAt);
+}
+
 export function clearEndedThreadTransient(state: HostState, threadId: string, card: Pick<ThreadCard, "appliedSeq">): HostState {
   const view = state.threads[threadId];
   if (view && !cardPassedNewestRun(view, card)) return state;
@@ -199,7 +207,7 @@ export function clearEndedThreadTransient(state: HostState, threadId: string, ca
   ) {
     next = {
       ...next,
-      threads: { ...next.threads, [threadId]: { ...view, running: {}, streaming: {}, streamKinds: {} } },
+      threads: { ...next.threads, [threadId]: { ...view, running: Object.fromEntries(Object.entries(view.running).filter(([, item]) => reopenedNative(item, view.lines))), streaming: {}, streamKinds: {} } },
     };
   }
   return dropToolOutput(next, threadId);
@@ -304,7 +312,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
         if (line.type === "run.finished") {
           // Only that run's running rows; a late run.finished (a newer run has started since) leaves the newer run's
           // rows, text and tool output alone (lane E's G12 review P2 on 8a5139c).
-          const kept = Object.fromEntries(Object.entries(next.running).filter(([, started]) => started.runId !== line.runId));
+          const kept = Object.fromEntries(Object.entries(next.running).filter(([, started]) => started.runId !== line.runId || reopenedNative(started, next.lines)));
           if (Object.keys(kept).length !== Object.keys(next.running).length) next.running = kept;
           if (!lateFinish) {
             if (Object.keys(next.streaming).length > 0) next.streaming = {};
@@ -343,7 +351,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       const t = state.threads[frame.threadId];
       if (!t || t.subId !== frame.subId) return none(state);
       // Its item.completed already arrived (a start replayed late): the finished item wins.
-      if (t.lines.some((l) => l.type === "item.completed" && l.item.id === frame.item.id)) return none(state);
+      if (t.lines.some((l) => l.type === "item.completed" && l.item.id === frame.item.id) && !reopenedNative(frame.item, t.lines)) return none(state);
       return none(withThread(state, frame.threadId, (v) => ({ ...v, running: { ...v.running, [frame.item.id]: frame.item } })));
     }
     case "text_append": {

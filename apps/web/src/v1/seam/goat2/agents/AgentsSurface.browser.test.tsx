@@ -187,3 +187,23 @@ it('applies live detail updates only while the selected detail is visible', asyn
     expect(host.textContent).not.toContain('Hidden answer')
   } finally { root.unmount(); host.remove() }
 })
+
+it('shows the full recorded task and the agent source in detail', async () => {
+  const host = document.createElement('div'); document.body.append(host)
+  const root = createRoot(host)
+  const full = 'Shared scope preamble. '.repeat(12) + 'Name the prime 5.'
+  const load = vi.fn(async (agent: AgentEntry): Promise<AgentDetailData> => agent.origin === 'provider_native'
+    ? { kind: 'available', activity: null, finalResponse: '5 is a prime number.', task: full }
+    : { kind: 'available', activity: null, finalResponse: null })
+  try {
+    flushSync(() => root.render(<V1Boundary style={{ width: 900, height: 600 }}><AgentsSurface projection={fixture(2)} providers={[]} visible onOpenThread={() => {}} loadDetail={load} /></V1Boundary>))
+    await frame()
+    await userEvent.click(page.getByRole('button', { name: 'Details for Agent 001' }))
+    await expect.element(page.getByText('Name the prime 5.', { exact: false })).toBeVisible()
+    await expect.element(page.getByText('Provider subagent (engine)')).toBeVisible()
+    await userEvent.click(page.getByRole('button', { name: '← Back' }))
+    await userEvent.click(page.getByRole('button', { name: 'Details for Agent 000' }))
+    await expect.element(page.getByText('Inspect task 0')).toBeVisible()
+    await expect.element(page.getByText('GOAT thread')).toBeVisible()
+  } finally { root.unmount(); host.remove() }
+})

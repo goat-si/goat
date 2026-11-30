@@ -65,7 +65,7 @@ function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevision, on
       }
       const item = result.value?.turnItem;
       if (!item || !isKnownTurnItem(item) || item.type !== "subagent") return { kind: "unavailable", reason: "Native activity is unavailable for this agent" };
-      return { kind: "available", activity: item.progress ?? null, finalResponse: item.result };
+      return { kind: "available", activity: item.progress ?? null, finalResponse: item.result, task: item.prompt ?? null };
     }
     const child = agent.childThreadId;
     if (!child) return { kind: "unavailable", reason: "Activity is unavailable for this agent" };

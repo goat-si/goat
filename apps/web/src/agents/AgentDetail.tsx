@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react'
 import type { AgentEntry } from './model'
 
 export type AgentDetailData =
-  | { kind: 'available'; activity: string | null; finalResponse: string | null }
+  /** task: the full recorded delegated task when the read returns it; the projected task can be bounded (native
+   * summaries keep at most 200 UTF-16 units). */
+  | { kind: 'available'; activity: string | null; finalResponse: string | null; task?: string | null }
   | { kind: 'unavailable'; reason: string }
 export type LoadAgentDetail = (agent: AgentEntry, signal: AbortSignal, onUpdate?: (data: AgentDetailData) => void) => Promise<AgentDetailData>
 
@@ -32,7 +34,8 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread }
     <h2 className="mt-4 break-words font-medium text-foreground">{agent.title || agent.model || 'Agent'}</h2>
     <dl className="mt-4 space-y-4">
       <div><dt className="font-medium">Status</dt><dd className="text-muted-foreground">{agent.needsYou ? 'Needs you' : agent.lifecycle}</dd></div>
-      <div><dt className="font-medium">Delegated task</dt><dd className="whitespace-pre-wrap break-words text-muted-foreground">{agent.task || 'No task recorded'}</dd></div>
+      <div><dt className="font-medium">Source</dt><dd className="text-muted-foreground">{agent.origin === 'provider_native' ? `Provider subagent (${agent.driver ?? 'unknown'})` : 'GOAT thread'}</dd></div>
+      <div><dt className="font-medium">Delegated task</dt><dd className="whitespace-pre-wrap break-words text-muted-foreground">{(state.kind === 'available' && state.task) || agent.task || 'No task recorded'}</dd></div>
       <div><dt className="font-medium">Activity</dt><dd className="whitespace-pre-wrap break-words text-muted-foreground">
         {state.kind === 'loading' && 'Loading activity…'}
         {state.kind === 'unavailable' && state.reason}
