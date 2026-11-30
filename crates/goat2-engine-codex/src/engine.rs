@@ -27,7 +27,8 @@ use crate::approvals::{self, SessionAllowance, WaitingCtx};
 use crate::attachments::{self, AttachmentResolver};
 use crate::contract::{
     EngineDriver, EngineItemLocator, EngineRef, EngineTurnRef, ItemId, ProviderRequestKind,
-    RequestId, RequestKind, RequestOutcome, RuntimeMode, ThreadId, TurnItem,
+    RequestId, RequestKind, RequestOutcome, RuntimeMode, ThreadId, TurnItem, TurnItemBody,
+    TurnItemStatus,
 };
 use crate::home_layout::{self, HomeLayout, Redactor};
 use crate::items::{self, ItemContext};
@@ -722,6 +723,7 @@ async fn start_launched(
         status_gen: 0,
         stopped_turns: HashSet::new(),
         usage: Default::default(),
+        subagents: Default::default(),
         early: Vec::new(),
         pending: HashMap::new(),
         allowance: SessionAllowance::default(),
@@ -1296,6 +1298,8 @@ struct Actor {
     stopped_turns: HashSet<String>,
     /// The account's rate limits as merged so far (src/usage.rs).
     usage: crate::usage::AccountUsage,
+    /// Codex native subagents of this thread (src/subagents.rs).
+    subagents: crate::subagents::Subagents,
     early: Vec<Inbound>,
     pending: HashMap<String, Pending>,
     allowance: SessionAllowance,
@@ -1464,7 +1468,8 @@ impl Actor {
     }
 
     /// Nothing runs or waits. A native turn GOAT does not own keeps the process too: stopping
-    /// it would kill that turn (v1 treats a working thread as busy, CodexTurnStartGuard.ts:78-105).
+    /// it would kill that turn (v1 treats a working thread as busy, CodexTurnStartGuard.ts:78-105),
+    /// and so does a native subagent still working (v1 keeps background subagents alive).
     fn is_quiet(&self) -> bool {
         self.owned.is_none()
             && self.dispatch.is_none()
@@ -1472,6 +1477,7 @@ impl Actor {
             && self.steers.is_empty()
             && !self.thread_active
             && self.native_running.is_none()
+            && !self.subagents.any_active()
     }
 
     // ---- commands ----
@@ -1816,7 +1822,10 @@ impl Actor {
             self.stopped_turns.insert(turn_id.to_string());
             self.stop_deadline = Some(Instant::now() + self.options.stop_grace);
             let turn = turn_id.to_string();
-            self.spawn_interrupt(&turn);
+            // v1 Stop interrupts the turn's descendants too (codexSubagents.ts, #1636).
+            let mut targets = vec![(self.codex_thread.clone(), turn.clone())];
+            targets.extend(self.subagents.stop(&turn));
+            self.spawn_interrupts(targets);
             return Ok(());
         }
         match self.dispatch.as_ref().map(|d| &d.phase) {
@@ -1838,13 +1847,40 @@ impl Actor {
     }
 
     fn spawn_interrupt(&self, turn_id: &str) {
+        self.spawn_interrupts(vec![(self.codex_thread.clone(), turn_id.to_string())]);
+    }
+
+    fn spawn_interrupt_on(&self, thread_id: &str, turn_id: &str) {
+        self.spawn_interrupts(vec![(thread_id.to_string(), turn_id.to_string())]);
+    }
+
+    /// turn/interrupt for each (thread, turn), written in this order (a request is written when
+    /// first polled, so polling them together keeps the order without waiting for answers).
+    fn spawn_interrupts(&self, targets: Vec<(String, String)>) {
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::task::Poll;
         let conn = self.conn.clone();
-        let params = TurnInterruptParams {
-            thread_id: self.codex_thread.clone(),
-            turn_id: turn_id.to_string(),
-        };
         tokio::spawn(async move {
-            let _ = conn.request_value(methods::TURN_INTERRUPT, &params).await;
+            let mut calls: Vec<Pin<Box<dyn Future<Output = ()> + Send>>> = targets
+                .into_iter()
+                .map(|(thread_id, turn_id)| {
+                    let conn = conn.clone();
+                    Box::pin(async move {
+                        let params = TurnInterruptParams { thread_id, turn_id };
+                        let _ = conn.request_value(methods::TURN_INTERRUPT, &params).await;
+                    }) as Pin<Box<dyn Future<Output = ()> + Send>>
+                })
+                .collect();
+            std::future::poll_fn(|cx| {
+                calls.retain_mut(|call| call.as_mut().poll(cx).is_pending());
+                if calls.is_empty() {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
         });
     }
 
@@ -1974,6 +2010,12 @@ impl Actor {
     }
 
     async fn on_notification(&mut self, notification: Notification) {
+        // Turns, items and status of another Codex thread belong to a native subagent of this
+        // one (v1 child turn contexts), never to this thread's own turns or its start guard.
+        if notification_thread(&notification).is_some_and(|t| t != self.codex_thread) {
+            self.on_child_notification(notification);
+            return;
+        }
         if matches!(
             notification,
             Notification::ThreadStatusChanged { .. }
@@ -2082,6 +2124,10 @@ impl Actor {
                     self.stopped_turns.remove(&turn);
                     self.remember_settled(turn.clone());
                     self.stop_deadline = None;
+                    // Subagents of a turn GOAT stopped that run no turn of their own end with it.
+                    for emit in self.subagents.sweep(&turn) {
+                        self.emit_subagent(emit);
+                    }
                     self.emit(EngineEvent::TurnFinished {
                         turn_id: turn,
                         outcome,
@@ -2105,9 +2151,21 @@ impl Actor {
                             .collect(),
                     );
                 }
+                let activity = matches!(
+                    &n.item,
+                    crate::protocol::server::ThreadItem::SubAgentActivity { kind, .. }
+                        if kind.as_deref() == Some("started")
+                )
+                .then(|| n.clone());
                 self.on_item_started(n);
+                if let Some(n) = activity {
+                    self.register_activity(&n);
+                }
             }
             Notification::ItemCompleted(n) => {
+                if self.on_subagent_item(&n) {
+                    return;
+                }
                 if self.owned.as_ref().is_none_or(|o| o.turn_id != n.turn_id) {
                     return;
                 }
@@ -2270,6 +2328,250 @@ impl Actor {
         };
         if let Some(text) = output.finish(&self.output_redaction) {
             self.emit_output(turn_id.to_string(), item_id.to_string(), text);
+        }
+    }
+
+    // ---- native subagents (src/subagents.rs) ----
+
+    /// A subagent's change as events: SubagentUpdate (idle protection and progress), then its
+    /// item, running (ItemStarted, live only) or ended (ItemCompleted, stored), in the GOAT turn
+    /// that spawned it.
+    fn emit_subagent(&self, emit: crate::subagents::Emit) {
+        let frame = crate::subagents::Frame {
+            thread_id: &self.spec_thread,
+            codex_thread: &self.codex_thread,
+            instance: &self.instance,
+        };
+        let Some(projected) = self.subagents.project(&emit, &frame, now_ms()) else {
+            return;
+        };
+        let progress = match &projected.item.body {
+            TurnItemBody::Subagent { progress, .. } => progress.clone(),
+            _ => None,
+        };
+        self.emit(EngineEvent::SubagentUpdate {
+            turn_id: Some(projected.origin_turn.clone()),
+            subagent_id: projected.subagent_id,
+            status: projected.item.status.clone(),
+            title: projected.item.title.clone(),
+            progress,
+        });
+        let turn_id = projected.origin_turn;
+        let item = Box::new(projected.item);
+        self.emit(match emit {
+            crate::subagents::Emit::Live(_) => EngineEvent::ItemStarted { turn_id, item },
+            crate::subagents::Emit::Final(_) => EngineEvent::ItemCompleted {
+                turn_id,
+                item,
+                locator: None,
+            },
+        });
+    }
+
+    /// A child thread's turn or item: the subagent it belongs to (v1 child turn contexts).
+    fn on_child_notification(&mut self, notification: Notification) {
+        use crate::protocol::server::ThreadItem;
+        use crate::subagents::{TurnStart, turn_status};
+        match notification {
+            Notification::TurnStarted(n) => {
+                match self.subagents.turn_started(&n.thread_id, &n.turn.id) {
+                    TurnStart::Show(emit) => self.emit_subagent(emit),
+                    TurnStart::Interrupt => self.spawn_interrupt_on(&n.thread_id, &n.turn.id),
+                    TurnStart::Nothing => {}
+                }
+            }
+            Notification::TurnCompleted(n) => {
+                let status = turn_status(n.turn.status);
+                if let Some(emit) = self
+                    .subagents
+                    .turn_completed(&n.thread_id, &n.turn.id, status)
+                {
+                    self.emit_subagent(emit);
+                }
+            }
+            // v1 reportSubagentProgress: the child's running command or tool is its row's line.
+            Notification::ItemStarted(n) => {
+                let line = match &n.item {
+                    ThreadItem::CommandExecution { command, .. } => Some(command.clone()),
+                    ThreadItem::McpToolCall { .. } | ThreadItem::DynamicToolCall { .. } => {
+                        let ctx = ItemContext {
+                            thread_id: &self.spec_thread,
+                            codex_thread_id: &n.thread_id,
+                            turn_id: &n.turn_id,
+                            ordinal: 0,
+                            started_at_ms: n.started_at_ms,
+                            completed_at_ms: now_ms(),
+                        };
+                        items::started_item(&n.item, &ctx).and_then(|item| {
+                            item.title.or(match item.body {
+                                TurnItemBody::DynamicTool { tool_name, .. } => tool_name,
+                                _ => None,
+                            })
+                        })
+                    }
+                    _ => None,
+                };
+                if let Some(line) = line
+                    && let Some(emit) = self.subagents.progress(&n.thread_id, &line)
+                {
+                    self.emit_subagent(emit);
+                }
+            }
+            Notification::ItemCompleted(n) => match &n.item {
+                // v1 :4825-4840: the child's final answer is the subagent's result.
+                ThreadItem::AgentMessage { text, phase, .. }
+                    if matches!(phase.as_deref(), None | Some("final_answer")) =>
+                {
+                    if let Some(emit) = self.subagents.result(&n.thread_id, text) {
+                        self.emit_subagent(emit);
+                    }
+                }
+                // A child's wait or close reports its own children's states (v1 runs
+                // updateSubagentStates for every non-spawn collab item).
+                ThreadItem::CollabAgentToolCall {
+                    tool,
+                    agents_states,
+                    ..
+                } if tool.as_deref() != Some("spawnAgent") => {
+                    for emit in self.subagents.states(agents_states) {
+                        self.emit_subagent(emit);
+                    }
+                }
+                _ => {}
+            },
+            // A child thread's status never changes this thread's.
+            _ => {}
+        }
+    }
+
+    /// This thread's collab tool calls and subagent activity (v1 emitCompletedItem
+    /// :4474-4486, :4678-4697). True when the item was one: it is never an item of its own,
+    /// the subagent rows stand for it.
+    fn on_subagent_item(&mut self, n: &crate::protocol::server::ItemNotification) -> bool {
+        use crate::protocol::server::ThreadItem;
+        use crate::subagents::Spawn;
+        let owned = self.owned.as_ref().is_some_and(|o| o.turn_id == n.turn_id);
+        match &n.item {
+            ThreadItem::CollabAgentToolCall {
+                id,
+                tool,
+                prompt,
+                receiver_thread_ids,
+                agents_states,
+                ..
+            } => {
+                // v1 drops the collab items of a turn GOAT stopped.
+                if self.stopped_turns.contains(&n.turn_id) {
+                    return true;
+                }
+                let reserved = self
+                    .owned
+                    .as_mut()
+                    .filter(|_| owned)
+                    .and_then(|o| o.positions.remove(id));
+                if owned && tool.as_deref() == Some("spawnAgent") {
+                    // v1 registerSubagentThreads: one subagent per spawned thread, the first in
+                    // the place the call took when it started.
+                    let started_ms = n
+                        .started_at_ms
+                        .or(reserved.and_then(|(_, at)| at))
+                        .unwrap_or_else(now_ms);
+                    let mut first = reserved.map(|(ordinal, _)| ordinal);
+                    for thread in receiver_thread_ids {
+                        let ordinal = first.take().unwrap_or_else(|| {
+                            let owned = self.owned.as_mut().expect("owned turn");
+                            owned.ordinal += 1;
+                            owned.ordinal - 1
+                        });
+                        if let Some(emit) = self.subagents.register(Spawn {
+                            thread,
+                            item_id: format!("{id}:{thread}"),
+                            origin_turn: &n.turn_id,
+                            ordinal,
+                            started_ms,
+                            prompt: prompt.as_deref().unwrap_or_default(),
+                            title: None,
+                        }) {
+                            self.emit_subagent(emit);
+                        }
+                    }
+                } else if owned {
+                    // New input for a child from a later turn: work a Stop ended may run again.
+                    self.subagents.resume(receiver_thread_ids);
+                }
+                for emit in self.subagents.states(agents_states) {
+                    self.emit_subagent(emit);
+                }
+                true
+            }
+            ThreadItem::SubAgentActivity {
+                id,
+                agent_thread_id,
+                kind,
+                ..
+            } => {
+                let ended = match kind.as_deref() {
+                    Some("started") => {
+                        self.register_activity(n);
+                        None
+                    }
+                    Some("interrupted") => Some(TurnItemStatus::Interrupted),
+                    Some("completed") => Some(TurnItemStatus::Completed),
+                    _ => None,
+                };
+                if let Some(status) = ended
+                    && let Some(emit) = self.subagents.activity_ended(agent_thread_id, status)
+                {
+                    self.emit_subagent(emit);
+                }
+                if let Some(o) = self.owned.as_mut().filter(|_| owned) {
+                    o.positions.remove(id);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// v1 registerSubagentActivity "started": a subagent named by its path, in the place the
+    /// activity took in the GOAT turn that runs.
+    fn register_activity(&mut self, n: &crate::protocol::server::ItemNotification) {
+        let crate::protocol::server::ThreadItem::SubAgentActivity {
+            id,
+            agent_path,
+            agent_thread_id,
+            ..
+        } = &n.item
+        else {
+            return;
+        };
+        if self.subagents.is_known(agent_thread_id) {
+            return;
+        }
+        let Some(owned) = self.owned.as_mut().filter(|o| o.turn_id == n.turn_id) else {
+            return;
+        };
+        let (ordinal, at) = match owned.positions.get(id) {
+            Some(&(ordinal, at)) => (ordinal, at),
+            None => {
+                let ordinal = owned.ordinal;
+                owned.ordinal += 1;
+                owned
+                    .positions
+                    .insert(id.clone(), (ordinal, n.started_at_ms));
+                (ordinal, n.started_at_ms)
+            }
+        };
+        if let Some(emit) = self.subagents.register(crate::subagents::Spawn {
+            thread: agent_thread_id,
+            item_id: format!("{id}:{agent_thread_id}"),
+            origin_turn: &n.turn_id,
+            ordinal,
+            started_ms: n.started_at_ms.or(at).unwrap_or_else(now_ms),
+            prompt: "",
+            title: Some(agent_path),
+        }) {
+            self.emit_subagent(emit);
         }
     }
 
@@ -2839,6 +3141,11 @@ impl Actor {
                 });
             }
         }
+        // Subagents still working end with the process (as ACP's do; v1 ends them interrupted
+        // when their work stops).
+        for emit in self.subagents.end_all() {
+            self.emit_subagent(emit);
+        }
         self.conn.close_input();
         if let Some(mut child) = self.child.take() {
             if orderly {
@@ -2850,6 +3157,16 @@ impl Actor {
         self.emit(EngineEvent::Exited {
             reason: reason.to_string(),
         });
+    }
+}
+
+/// The Codex thread a notification names when it carries turns or items of one.
+fn notification_thread(notification: &Notification) -> Option<&str> {
+    match notification {
+        Notification::ThreadStatusChanged { thread_id, .. } => Some(thread_id),
+        Notification::TurnStarted(n) | Notification::TurnCompleted(n) => Some(&n.thread_id),
+        Notification::ItemStarted(n) | Notification::ItemCompleted(n) => Some(&n.thread_id),
+        _ => None,
     }
 }
 

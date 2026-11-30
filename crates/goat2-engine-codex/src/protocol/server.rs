@@ -260,6 +260,15 @@ pub fn parse_notification(method: &str, params: Value) -> Notification {
     })
 }
 
+/// One target agent's last known state on a collab tool call (pinned CollabAgentState).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct CollabAgentState {
+    /// pendingInit, running, interrupted, completed, errored, shutdown, notFound.
+    pub status: String,
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
 /// A Codex thread item. Item types this build does not know decode as `Unknown`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -339,18 +348,28 @@ pub enum ThreadItem {
     #[serde(rename_all = "camelCase")]
     CollabAgentToolCall {
         id: String,
+        /// spawnAgent, sendInput, wait, closeAgent, ... (pinned CollabAgentTool); absent in
+        /// records older than the field.
+        #[serde(default)]
+        tool: Option<String>,
         #[serde(default)]
         prompt: Option<String>,
         #[serde(default)]
         receiver_thread_ids: Vec<String>,
         #[serde(default)]
         status: Option<String>,
+        /// Last known status of the target agents by thread id (pinned CollabAgentState).
+        #[serde(default)]
+        agents_states: std::collections::BTreeMap<String, CollabAgentState>,
     },
     #[serde(rename_all = "camelCase")]
     SubAgentActivity {
         id: String,
         agent_path: String,
         agent_thread_id: String,
+        /// started, interacted, interrupted, completed (pinned SubAgentActivityKind).
+        #[serde(default)]
+        kind: Option<String>,
     },
     WebSearch {
         id: String,

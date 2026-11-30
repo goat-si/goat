@@ -2727,3 +2727,360 @@ async fn a_session_reads_its_accounts_limits_as_it_opens() {
     assert_eq!(usage.windows[0].used_percent, 42.0);
     finish(h).await;
 }
+
+// ---- native subagents (src/subagents.rs) ----
+
+fn spawn_call(id: &str, status: &str, thread: &str, receivers: &[&str], states: Value) -> Value {
+    json!({"type": "collabAgentToolCall", "id": id, "tool": "spawnAgent", "status": status,
+        "senderThreadId": thread, "receiverThreadIds": receivers, "prompt": "Count the files",
+        "model": null, "reasoningEffort": null, "agentsStates": states})
+}
+
+fn item_event(method: &str, thread: &str, turn: &str, item: Value) -> Entry {
+    emit(
+        json!({"method": method, "params": {"threadId": thread, "turnId": turn,
+        "startedAtMs": 1_795_953_000_000_i64, "completedAtMs": 1_795_953_001_000_i64, "item": item}}),
+    )
+}
+
+fn child_turn_started(thread: &str, turn: &str) -> Entry {
+    emit(
+        json!({"method": "turn/started", "params": {"threadId": thread,
+        "turn": {"id": turn, "items": [], "status": "inProgress", "error": null}}}),
+    )
+}
+
+fn child_active(thread: &str) -> Entry {
+    emit(
+        json!({"method": "thread/status/changed", "params": {"threadId": thread,
+        "status": {"type": "active", "activeFlags": []}}}),
+    )
+}
+
+/// (live, turn, item) for every subagent item event, in order.
+fn subagent_items(events: &[EngineEvent]) -> Vec<(bool, String, goat2_contracts::TurnItem)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::ItemStarted { turn_id, item }
+                if matches!(item.body, TurnItemBody::Subagent { .. }) =>
+            {
+                Some((true, turn_id.clone(), (**item).clone()))
+            }
+            EngineEvent::ItemCompleted { turn_id, item, .. }
+                if matches!(item.body, TurnItemBody::Subagent { .. }) =>
+            {
+                Some((false, turn_id.clone(), (**item).clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn subagent_fields(item: &goat2_contracts::TurnItem) -> (&str, &str, Option<&str>, Option<&str>) {
+    match &item.body {
+        TurnItemBody::Subagent {
+            subagent_id,
+            prompt,
+            progress,
+            result,
+            driver,
+            child_thread_id,
+            ..
+        } => {
+            assert_eq!(driver, "codex");
+            assert_eq!(child_thread_id, &None);
+            (
+                subagent_id.as_str(),
+                prompt.as_str(),
+                progress.as_deref(),
+                result.as_deref(),
+            )
+        }
+        other => panic!("not a subagent: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_codex_subagent_shows_while_it_works_and_is_stored_when_it_ends() {
+    // v1 registerSubagentThreads / reportSubagentProgress / the child's final answer as result
+    // (CodexAdapterV2.ts:2011-2025, 2515-2545, 4825-4840 @916b5ccc1b2).
+    let t = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&t);
+    let turn = recorded_turn(&t);
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("turn/started"));
+    entries.push(item_event(
+        "item/started",
+        &thread,
+        &turn,
+        spawn_call("spawn-1", "inProgress", &thread, &[], json!({})),
+    ));
+    // The child's own thread and turn start before the spawn call completes.
+    entries.push(child_active("child-1"));
+    entries.push(child_turn_started("child-1", "ct-1"));
+    entries.push(item_event(
+        "item/completed",
+        &thread,
+        &turn,
+        spawn_call(
+            "spawn-1",
+            "completed",
+            &thread,
+            &["child-1"],
+            json!({"child-1": {"status": "running", "message": null}}),
+        ),
+    ));
+    entries.push(item_event("item/started", "child-1", "ct-1", json!({"type": "commandExecution", "id": "c1", "command": "ls -la", "status": "inProgress"})));
+    entries.push(item_event("item/completed", "child-1", "ct-1", json!({"type": "agentMessage", "id": "m1", "text": "There are 42 files.", "phase": "final_answer"})));
+    entries.push(turn_completed("child-1", "ct-1", "completed"));
+    entries.push(thread_idle(&thread));
+    entries.push(turn_completed(&thread, &turn, "completed"));
+    let t = synthetic("subagent-lifecycle", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    accepted(
+        h.session
+            .start_turn(
+                input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+                &settings(RuntimeMode::ApprovalRequired),
+            )
+            .await,
+    );
+    let events = until(&mut h, is_finished).await;
+    let items = subagent_items(&events);
+    assert_eq!(items.len(), 3, "{events:#?}");
+    assert!(
+        items
+            .iter()
+            .all(|(_, t, i)| *t == turn && i.id.as_str() == "spawn-1:child-1")
+    );
+    let (live, _, first) = &items[0];
+    assert!(*live);
+    assert_eq!(first.status, TurnItemStatus::Running);
+    assert_eq!(
+        subagent_fields(first),
+        ("child-1", "Count the files", None, None)
+    );
+    let (live, _, working) = &items[1];
+    assert!(*live);
+    assert_eq!(subagent_fields(working).2, Some("ls -la"));
+    let (live, _, done) = &items[2];
+    assert!(!*live);
+    assert_eq!(done.status, TurnItemStatus::Completed);
+    assert_eq!(
+        done.ordinal, first.ordinal,
+        "the row keeps the spawn call's place"
+    );
+    assert_eq!(subagent_fields(done).3, Some("There are 42 files."));
+    // The child's command and the spawn call are no items of their own.
+    assert!(!events.iter().any(|e| matches!(e,
+        EngineEvent::ItemStarted { item, .. } | EngineEvent::ItemCompleted { item, .. }
+            if item.id.as_str() == "c1" || item.id.as_str() == "spawn-1")));
+    let updates: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::SubagentUpdate {
+                turn_id,
+                subagent_id,
+                status,
+                ..
+            } => Some((turn_id.clone(), subagent_id.clone(), status.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(updates.len(), 3, "{events:#?}");
+    assert!(
+        updates
+            .iter()
+            .all(|(t, id, _)| t.as_deref() == Some(turn.as_str()) && id == "child-1")
+    );
+    assert_eq!(updates[2].2, TurnItemStatus::Completed);
+    finish(h).await;
+}
+
+#[tokio::test]
+async fn a_subagent_outliving_its_turn_ends_in_that_turn_and_never_blocks_the_next_start() {
+    // A child's turn and status are not this thread's: the next GOAT start goes out while the
+    // child still works (before, its turn/started counted as a turn GOAT did not start and the
+    // start was refused), and the child's end is stored in the turn that spawned it.
+    let t = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&t);
+    let turn = recorded_turn(&t);
+    let template = t
+        .entries
+        .iter()
+        .find_map(|e| match e {
+            Entry::ExpectOutbound { frame, .. } if frame["method"] == "turn/start" => {
+                Some(frame.clone())
+            }
+            _ => None,
+        })
+        .unwrap();
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("turn/started"));
+    entries.push(item_event(
+        "item/started",
+        &thread,
+        &turn,
+        spawn_call("spawn-1", "inProgress", &thread, &[], json!({})),
+    ));
+    entries.push(item_event(
+        "item/completed",
+        &thread,
+        &turn,
+        spawn_call(
+            "spawn-1",
+            "completed",
+            &thread,
+            &["child-1"],
+            json!({"child-1": {"status": "pendingInit", "message": null}}),
+        ),
+    ));
+    entries.push(thread_idle(&thread));
+    entries.push(turn_completed(&thread, &turn, "completed"));
+    entries.push(child_active("child-1"));
+    entries.push(child_turn_started("child-1", "ct-1"));
+    entries.extend(later_turn(&template, 60, &thread, "turn-2"));
+    entries.push(item_event("item/completed", "child-1", "ct-1", json!({"type": "agentMessage", "id": "m1", "text": "Done counting.", "phase": "final_answer"})));
+    entries.push(turn_completed("child-1", "ct-1", "completed"));
+    entries.push(thread_idle(&thread));
+    entries.push(turn_completed(&thread, "turn-2", "completed"));
+    let t = synthetic("subagent-outlives-turn", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    accepted(
+        h.session
+            .start_turn(
+                input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+                &settings(RuntimeMode::ApprovalRequired),
+            )
+            .await,
+    );
+    let first = until(&mut h, is_finished).await;
+    let items = subagent_items(&first);
+    assert!(items.iter().all(|(live, _, _)| *live), "{first:#?}");
+    // Wait until the child's turn is running, then start the next GOAT turn.
+    let mut seen = first;
+    while !seen.iter().any(|e| {
+        matches!(
+            e,
+            EngineEvent::SubagentUpdate {
+                status: TurnItemStatus::Running,
+                ..
+            }
+        ) && subagent_items(std::slice::from_ref(e)).is_empty()
+    }) {
+        seen.push(next(&mut h).await);
+    }
+    let second = accepted(
+        h.session
+            .start_turn(
+                input("goat-input-2", "Again"),
+                &settings_for(RuntimeMode::ApprovalRequired, "run-2"),
+            )
+            .await,
+    );
+    assert_eq!(second, "turn-2");
+    let events = until(&mut h, is_finished).await;
+    let items = subagent_items(&events);
+    let (live, origin, done) = items.last().expect("the subagent ends").clone();
+    assert!(!live, "{events:#?}");
+    assert_eq!(origin, turn, "stored in the turn that spawned it");
+    assert_eq!(done.status, TurnItemStatus::Completed);
+    assert_eq!(subagent_fields(&done).3, Some("Done counting."));
+    finish(h).await;
+}
+
+#[tokio::test]
+async fn stopping_a_turn_stops_its_subagents_and_their_late_turns() {
+    // v1 Stop (codexSubagents.ts, #1636 #1643): the turn's running child turns are interrupted
+    // with it, a child that ran no turn yet ends interrupted with the turn, and a child turn
+    // that starts after the Stop is interrupted.
+    let t = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&t);
+    let turn = recorded_turn(&t);
+    let interrupt = |id: u64, thread: &str, turn: &str| Entry::ExpectOutbound {
+        label: None,
+        frame: json!({"id": id, "method": "turn/interrupt", "params": {"threadId": thread, "turnId": turn}}),
+        wildcards: vec!["/id".into()],
+    };
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("turn/started"));
+    entries.push(item_event(
+        "item/started",
+        &thread,
+        &turn,
+        spawn_call("spawn-1", "inProgress", &thread, &[], json!({})),
+    ));
+    entries.push(child_turn_started("child-1", "ct-1"));
+    entries.push(item_event(
+        "item/completed",
+        &thread,
+        &turn,
+        spawn_call(
+            "spawn-1",
+            "completed",
+            &thread,
+            &["child-1", "child-2"],
+            json!({}),
+        ),
+    ));
+    entries.push(interrupt(900, &thread, &turn));
+    entries.push(interrupt(901, "child-1", "ct-1"));
+    entries.push(emit(json!({"id": 900, "result": {}})));
+    entries.push(emit(json!({"id": 901, "result": {}})));
+    entries.push(turn_completed("child-1", "ct-1", "interrupted"));
+    entries.push(thread_idle(&thread));
+    entries.push(turn_completed(&thread, &turn, "interrupted"));
+    entries.push(child_turn_started("child-2", "ct-2"));
+    entries.push(interrupt(902, "child-2", "ct-2"));
+    entries.push(emit(json!({"id": 902, "result": {}})));
+    // Seen only once the late interrupt went out.
+    entries.push(emit(
+        json!({"method": "account/rateLimits/updated", "params": {"rateLimits": {
+        "limitId": "codex", "primary": {"usedPercent": 5, "windowDurationMins": 300}}}}),
+    ));
+    let t = synthetic("subagent-stop", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    accepted(
+        h.session
+            .start_turn(
+                input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+                &settings(RuntimeMode::ApprovalRequired),
+            )
+            .await,
+    );
+    until(&mut h, |e| matches!(e, EngineEvent::ItemStarted { item, .. } if item.id.as_str() == "spawn-1:child-2")).await;
+    h.session.interrupt(&turn).await.unwrap();
+    let events = until(&mut h, is_finished).await;
+    let ended: Vec<_> = subagent_items(&events)
+        .into_iter()
+        .filter(|(live, _, _)| !live)
+        .map(|(_, t, i)| (t, i.id.as_str().to_string(), i.status))
+        .collect();
+    assert_eq!(
+        ended,
+        [
+            (
+                turn.clone(),
+                "spawn-1:child-1".to_string(),
+                TurnItemStatus::Interrupted
+            ),
+            (
+                turn.clone(),
+                "spawn-1:child-2".to_string(),
+                TurnItemStatus::Interrupted
+            ),
+        ],
+        "{events:#?}"
+    );
+    assert!(matches!(
+        events.last(),
+        Some(EngineEvent::TurnFinished {
+            outcome: TurnOutcome::Interrupted,
+            ..
+        })
+    ));
+    let after = until(&mut h, |e| matches!(e, EngineEvent::ProviderUsage { .. })).await;
+    assert!(
+        subagent_items(&after).is_empty(),
+        "the late turn is stopped, not shown: {after:#?}"
+    );
+    finish(h).await;
+}
