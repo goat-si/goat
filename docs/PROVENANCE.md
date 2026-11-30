@@ -9,6 +9,7 @@ It is identical at the lift script pin `916b5ccc1b2`. The GOAT 2 provider adapte
 |---|---|---|
 | `crates/goat2-contracts/src/card.rs` `ThreadCard.active_run_id` | `apps/server/src/orchestration-v2/ProjectionAwareness.ts:6-15,27-33` @ `502ef3875c5028cdcdacfe1491b498f99cded29a` | GOAT 2-only card field; v1 derived per-thread run state from its projection. Store refresh is lane A's follow-up. |
 | `crates/goat2-contracts/src/card.rs` `ThreadFence`, `ThreadCard.fenced` | none | GOAT 2-only wire contract for the in-memory write fence; v1 had no thread write fence. The host's fence originates at `crates/goat2-host/src/core/actor.rs` `trip_fence` (base `4c5452e446a`). Publishing the field is lane E's follow-up. |
+| `apps/mobile/src/connection/penPairing.ts`, `penRelays.ts`, `penMachines.ts`, `penPairingPlatform.ts` | `packages/pen-protocol/src/client/pairingFlow.ts`, `pairing.ts` @ `7514fe58d14de0ee3e491993ff2cc26afb201170`; `apps/mobile/src/connection/storage.ts` @ `916b5ccc1b2` | New mobile adapter reuses the lifted v1 pairing flow and QR/relay rules; native Pen 2 bridge, secure machine records and identity recovery are GOAT 2-specific. |
 
 All lifted code comes from `goat-si/goat` at origin/dev `437f5b9d38daac712b48ece6965b056be2345277` (2026-11-28), read with
 `git show origin/dev:<path>`. GOAT is MIT, forked from T3 Code; see `LICENSE` / `NOTICE`.

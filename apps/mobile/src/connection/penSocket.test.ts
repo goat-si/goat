@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 const native = vi.hoisted(() => ({
   openSocket: vi.fn(), cancelOpen: vi.fn(async () => {}), sendText: vi.fn(async () => {}),
   closeSocket: vi.fn(async () => {}), onSocketMessage: vi.fn(), onSocketClose: vi.fn(),
+  allowedRelays: vi.fn(async () => ["wss://relay.example"]),
 }));
 vi.mock("@goat/mobile-pen-native", () => native);
 import { PenSocket } from "./penSocket";
@@ -22,7 +23,7 @@ function setup() {
   native.cancelOpen.mockClear(); native.sendText.mockClear(); native.closeSocket.mockClear();
   native.onSocketMessage.mockImplementation((_id, callback) => { messages.push(callback); return { remove() {} }; });
   native.onSocketClose.mockImplementation((_id, callback) => { closes.push(callback); return { remove() {} }; });
-  const socket = new PenSocket({ nodeId: "node", noisePub: "pub", relays: ["relay"], loadNoiseKey: async () => "key" });
+  const socket = new PenSocket({ nodeId: "node", noisePub: "pub", relays: ["wss://relay.example", "wss://unlisted.example"], loadNoiseKey: async () => "key" });
   const events: Array<unknown> = [];
   socket.addEventListener("open", () => opened.resolve());
   for (const type of ["open", "message", "close", "error"] as const) socket.addEventListener(type, (event) => events.push(event));
@@ -35,6 +36,7 @@ describe("PenSocket", () => {
     expect(() => t.socket.send("early")).toThrow("INVALID_STATE_ERR");
     await t.started;
     expect(native.openSocket).toHaveBeenCalledWith(expect.objectContaining({ noiseKey: "key", nodeId: "node", path: "/ws", service: "goat2", requestId: expect.any(String) }));
+    expect(native.openSocket.mock.calls[0]![0].relays).toEqual(["wss://relay.example"]);
     t.dial.resolve("socket"); await t.opened;
     expect(t.socket.readyState).toBe(1);
     t.socket.send("hello"); expect(native.sendText).toHaveBeenCalledWith("socket", "hello");

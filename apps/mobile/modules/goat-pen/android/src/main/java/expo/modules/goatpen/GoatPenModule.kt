@@ -31,6 +31,7 @@ class GoatPenModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("GoatPen")
     Events("onSocketMessage", "onSocketClose")
+    AsyncFunction("allowedRelays") { Mobile.allowedRelays().split("\n").filter { it.isNotEmpty() } }
     AsyncFunction("newIdentity") {
       val key = Penbridge.newNoiseKey()
       mapOf("noiseKey" to encode(key), "noisePub" to makeIdentity(key).noisePub())
@@ -45,10 +46,13 @@ class GoatPenModule : Module() {
         try {
           val target = target(options)
           val stream = op.openPairing(target.id, target.node, target.service, decode(options["inviteSecret"] as String), target.timeout)
+          // Read the hash before registering, as Swift does: a missing hash closes the stream instead of leaving it in the map.
+          val hash = stream.handshakeHash()
+          if (hash == null || hash.size != 32) { stream.close(); error("invalid Pen handshake hash") }
           val id = UUID.randomUUID().toString()
           synchronized(lock) { if (destroyed) { stream.close(); error("module destroyed") }; pairings[id] = stream }
           synchronized(lock) { if (opens[requestId] === op) opens.remove(requestId) }
-          promise.resolve(mapOf("pairingId" to id, "code" to stream.code(), "sas" to stream.sas()))
+          promise.resolve(mapOf("pairingId" to id, "code" to stream.code(), "sas" to stream.sas(), "handshakeHash" to encode(hash)))
         } catch (e: Exception) {
           synchronized(lock) { if (opens[requestId] === op) opens.remove(requestId) }
           promise.reject("ERR_PEN_OPEN", e.message, e)

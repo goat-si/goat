@@ -2,6 +2,9 @@ package penbridge
 
 import (
 	"bufio"
+	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
@@ -9,6 +12,38 @@ import (
 	"strings"
 	"testing"
 )
+
+type pairingMetadata struct{ hash []byte }
+
+func (m pairingMetadata) Code() string          { return "751843" }
+func (m pairingMetadata) SAS() string           { return "sas" }
+func (m pairingMetadata) HandshakeHash() []byte { return m.hash }
+
+func TestPairingCarriesHandshakeHash(t *testing.T) {
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	hash := make([]byte, 32)
+	for i := range hash {
+		hash[i] = byte(i)
+	}
+	metadata := pairingMetadata{hash: hash}
+	p := pairingFromStream(a, "node", metadata)
+	sas := sha256.Sum256(append([]byte("goat-pair/1 sas"), p.HandshakeHash()...))
+	wantCode := fmt.Sprintf("%06d", binary.BigEndian.Uint64(sas[:8])%1000000)
+	if !bytes.Equal(p.HandshakeHash(), hash) || p.Code() != wantCode || p.SAS() != "sas" {
+		t.Fatalf("pairing metadata hash=%x code=%q sas=%q", p.HandshakeHash(), p.Code(), p.SAS())
+	}
+	hash[0] ^= 0xff
+	got := p.HandshakeHash()
+	if got[0] != 0 {
+		t.Fatal("pairing retained the stream's hash buffer")
+	}
+	got[1] ^= 0xff
+	if p.HandshakeHash()[1] != 1 {
+		t.Fatal("pairing exposed its hash buffer")
+	}
+}
 
 func TestPairingSequentialHTTP(t *testing.T) {
 	a, b := net.Pipe()

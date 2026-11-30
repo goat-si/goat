@@ -2,15 +2,20 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 const mock = vi.hoisted(() => ({
   newIdentity: vi.fn().mockResolvedValue({ noiseKey: "A".repeat(43), noisePub: "A".repeat(43) }), openSocket: vi.fn().mockResolvedValue("socket"), pair: vi.fn().mockResolvedValue({}), noisePubFromKey: vi.fn(), closeSocket: vi.fn().mockResolvedValue(undefined), cancelOpen: vi.fn().mockResolvedValue(undefined),
+  allowedRelays: vi.fn().mockResolvedValue(["wss://relay.example"]),
   listeners: new Map<string, (event: any) => void>(),
 }));
 vi.mock("expo", () => ({ requireNativeModule: () => ({
   ...mock,
   addListener: (name: string, listener: (event: any) => void) => { mock.listeners.set(name, listener); return { remove() { mock.listeners.delete(name); } }; },
 }) }));
-import { newIdentity, openSocket, pair, noisePubFromKey, cancelOpen, onSocketMessage, onSocketClose, closeSocket } from "./index";
+import { allowedRelays, newIdentity, openSocket, pair, noisePubFromKey, cancelOpen, onSocketMessage, onSocketClose, closeSocket } from "./index";
 const options = { noiseKey: "A".repeat(43), nodeId: "node", noisePub: "A".repeat(43), relays: ["wss://relay"], service: "goat2", path: "/ws", timeoutMs: 1000, requestId: "r1" };
 describe("Pen native wrapper", () => {
+  it("returns the compiled native relay allowlist", async () => {
+    await expect(allowedRelays()).resolves.toEqual(["wss://relay.example"]);
+    expect(mock.allowedRelays).toHaveBeenCalled();
+  });
   it("returns the native Noise identity and derives public keys", async () => {
     mock.noisePubFromKey.mockResolvedValueOnce("pub");
     await expect(newIdentity()).resolves.toEqual({ noiseKey: "A".repeat(43), noisePub: "A".repeat(43) });

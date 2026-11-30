@@ -1,0 +1,39 @@
+import { EnvironmentRegistry } from "@goat/client-runtime/connection";
+import { createRuntimeCommand } from "@goat/client-runtime/state/runtime";
+import { AsyncResult } from "effect/reactivity";
+import * as Effect from "effect/Effect";
+import * as Crypto from "expo-crypto";
+import * as Device from "expo-device";
+import * as Application from "expo-application";
+import * as SecureStore from "expo-secure-store";
+import { Platform } from "react-native";
+import { secureStore } from "../persistence/namespaced-secure-store";
+import { appAtomRegistry } from "../state/atom-registry";
+import { connectionAtomRuntime } from "./runtime";
+import { createPenPairing, type PairingView } from "./penPairing";
+import type { Goat2PenConnectionTarget } from "@goat/client-runtime/connection";
+
+const registerPen = createRuntimeCommand(connectionAtomRuntime, {
+  label: "mobile:connection:register-pen",
+  execute: (target: Goat2PenConnectionTarget) => EnvironmentRegistry.EnvironmentRegistry.pipe(
+    Effect.flatMap((registry) => registry.registerPen
+      ? registry.registerPen(target)
+      : Effect.fail(new Error("Pen registration is unavailable"))),
+  ),
+});
+
+/** Call once for a pairing UI controller; views are delivered to the caller. */
+export async function createMobilePenPairing(show: (view: PairingView) => void) {
+  const native = await import("@goat/mobile-pen-native");
+  return createPenPairing({
+    native, storage: secureStore, storePhoneKey: (ref, value) => SecureStore.setItemAsync(ref, value),
+    async register(target) {
+      const result = await registerPen.run(appAtomRegistry, target);
+      if (!AsyncResult.isSuccess(result) || !result.value) throw new Error("could not register Pen machine");
+    },
+    random: Crypto.getRandomBytes,
+    clock: { now: Date.now, setTimer: (ms, fn) => { const timer = setTimeout(fn, ms); return { cancel: () => clearTimeout(timer) }; } },
+    device: { name: Device.deviceName ?? "Phone", platform: Platform.OS, appVersion: Application.nativeApplicationVersion ?? "unknown" },
+    show, requestId: Crypto.randomUUID,
+  });
+}

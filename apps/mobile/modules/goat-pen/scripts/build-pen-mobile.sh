@@ -2,11 +2,20 @@
 set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$root/go"
+case "${PEN_CHANNEL-release}" in
+ release) ldflags='' channel='' ;;
+ dev) ldflags='-X github.com/goat-si/goat/apps/pen/internal/state.Channel=dev' channel=dev ;;
+ *) echo 'PEN_CHANNEL must be release or dev' >&2; exit 2 ;;
+esac
+# The Go linker ignores -X for a symbol that does not exist, so a renamed channel variable would silently give a
+# Dev bind the release list. pen/mobile's test checks Channel() against PEN_TEST_CHANNEL with the same ldflags.
+(cd "$root/../../../../pen" && PEN_TEST_CHANNEL="$channel" go test -count=1 -ldflags "$ldflags" -run '^TestNodeAndIdentityInputs$' ./mobile) ||
+ { echo "pen/mobile is not linked for channel '${channel:-release}'; check the -X path in build-pen-mobile.sh" >&2; exit 1; }
 case "${1:-}" in
  ios)
   [ "$(uname -s)" = Darwin ] || { echo 'iOS builds require macOS' >&2; exit 1; }
   mkdir -p "$root/ios/Vendor"
-  gomobile bind -target=ios,iossimulator -o "$root/ios/Vendor/GoatPen.xcframework" github.com/goat-si/goat/apps/pen/mobile .
+  gomobile bind -ldflags "$ldflags" -target=ios,iossimulator -o "$root/ios/Vendor/GoatPen.xcframework" github.com/goat-si/goat/apps/pen/mobile .
   ;;
  android)
   case "$(hostname -s)" in lidge|lidgeai*|lidge-*) ;; *) echo 'Android builds are restricted to lidge' >&2; exit 1;; esac
@@ -18,7 +27,7 @@ case "${1:-}" in
   mkdir "$TMPDIR"
   trap 'rm -rf "$TMPDIR"' EXIT
   export TMPDIR
-  gomobile bind -target=android -androidapi=23 -o "$root/android/libs/goatpen.aar" github.com/goat-si/goat/apps/pen/mobile .
+  gomobile bind -ldflags "$ldflags" -target=android -androidapi=23 -o "$root/android/libs/goatpen.aar" github.com/goat-si/goat/apps/pen/mobile .
   ;;
  *) echo 'usage: build-pen-mobile.sh ios|android' >&2; exit 2 ;;
 esac

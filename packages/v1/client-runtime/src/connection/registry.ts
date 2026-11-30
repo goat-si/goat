@@ -31,6 +31,7 @@ import { makeEnvironmentEstablishmentSlots } from "./establishmentGate.ts";
 import type {
   ConnectionAttemptError,
   ConnectionTarget,
+  Goat2PenConnectionTarget,
   NetworkStatus,
   PersistedConnectionTarget,
   SupervisorConnectionState,
@@ -99,6 +100,7 @@ export class EnvironmentRegistry extends Context.Service<
       registration: ConnectionRegistration,
       options?: { readonly knownAddressOnly?: boolean; readonly unlessSameAddress?: boolean },
     ) => Effect.Effect<boolean, Persistence.ConnectionPersistenceError | ConnectionBlockedError>;
+    readonly registerPen?: (target: Goat2PenConnectionTarget) => Effect.Effect<boolean, Persistence.ConnectionPersistenceError>;
     readonly registerPlatform: (registration: PrimaryConnectionRegistration) => Effect.Effect<void>;
     readonly assertKnownAddress: (
       route: ConnectionRoute,
@@ -529,6 +531,26 @@ export const make = Effect.gen(function* () {
     }
     yield* registrations.setRoutes(environmentId, persistedRoutes(next.entry));
     yield* installEntryLocked(next.entry);
+  });
+
+  const registerPen = Effect.fn("EnvironmentRegistry.registerPen")(function* (target: Goat2PenConnectionTarget) {
+    return yield* withLeaseLock(target.environmentId, Effect.gen(function* () {
+      if ((yield* Ref.get(platformEnvironmentIds)).has(target.environmentId)) return false;
+      const previous = (yield* SubscriptionRef.get(entries)).get(target.environmentId);
+      const route: ConnectionRoute = { target, profile: Option.none() };
+      let entry: ConnectionCatalogEntry = { target, profile: Option.none(), enabled: true };
+      if (previous !== undefined) {
+        const next = withRoutes(previous, upsertRoute(connectionRoutes(previous), route));
+        if (next.addressesChanged) {
+          yield* forgetRoutingTrust(pullRequestRoutingPermissions, target.environmentId, "register-connection");
+        }
+        entry = next.entry;
+      }
+      yield* registrations.setRoutes(target.environmentId, persistedRoutes(entry));
+      yield* Ref.update(persistedEnvironmentIds, (current) => new Set(current).add(target.environmentId));
+      yield* installEntryLocked(entry);
+      return true;
+    }));
   });
 
   const userEntry = Effect.fn("EnvironmentRegistry.userEntry")(function* (
@@ -1183,6 +1205,7 @@ export const make = Effect.gen(function* () {
     start,
     register,
     registerPlatform,
+    registerPen,
     assertKnownAddress,
     reconcilePlatform,
     remove,

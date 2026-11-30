@@ -43,6 +43,7 @@ import {
   ConnectionBlockedError,
   BearerConnectionTarget,
   HubProxyConnectionTarget,
+  Goat2PenConnectionTarget,
   PrimaryConnectionTarget,
   RelayConnectionTarget,
   SshConnectionTarget,
@@ -80,6 +81,21 @@ import {
 } from "./registry.testkit.ts";
 
 describe("EnvironmentRegistry", () => {
+  it.effect("registers a Pen target in storage and the live catalog", () =>
+    Effect.gen(function* () {
+      const target = new Goat2PenConnectionTarget({
+        environmentId: EnvironmentId.make("pen-env"), label: "Mac", connectionId: "pen:node",
+        nodeId: "node", noisePub: "public", relays: ["wss://relay.example"], phoneKeyRef: "key-ref",
+      });
+      const harness = yield* makeHarness([]);
+      yield* Effect.gen(function* () {
+        const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+        expect(yield* registry.registerPen!(target)).toBe(true);
+        expect(yield* Ref.get(harness.storedTargets)).toContainEqual(target);
+        expect((yield* SubscriptionRef.get(registry.entries)).get(target.environmentId)?.target).toEqual(target);
+      }).pipe(Effect.provide(harness.layer), Effect.scoped);
+    }),
+  );
   it.effect("preserves a disabled environment and its route order when hub metadata changes", () =>
     Effect.gen(function* () {
       const target = new HubProxyConnectionTarget({

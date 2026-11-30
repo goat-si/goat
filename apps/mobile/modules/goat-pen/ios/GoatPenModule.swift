@@ -39,6 +39,9 @@ public class GoatPenModule: Module {
   public func definition() -> ModuleDefinition {
     Name("GoatPen")
     Events("onSocketMessage", "onSocketClose")
+    AsyncFunction("allowedRelays") { () -> [String] in
+      MobileAllowedRelays().split(separator: "\n").map(String.init)
+    }
     AsyncFunction("newIdentity") { () throws -> [String: String] in
       var error: NSError?
       guard let key = PenbridgeNewNoiseKey(&error) else { throw error ?? failed() }
@@ -64,11 +67,12 @@ public class GoatPenModule: Module {
           guard let invite = options["inviteSecret"] as? String else { throw failed() }
           // gomobile methods with a trailing NSError** import into Swift as throwing calls.
           let stream = try op.openPairing(identity, node: target, service: service, invite: try decodeKey(invite), timeoutMs: timeout)
+          guard let hash = stream.handshakeHash() else { try? stream.close(); throw failed() }
           let id = UUID().uuidString
           self.lock.lock(); let dead = self.destroyed; if !dead { self.pairings[id] = stream }; self.lock.unlock()
           if dead { try? stream.close(); throw failed() }
           self.lock.lock(); if self.opens[requestId] === op { self.opens.removeValue(forKey: requestId) }; self.lock.unlock()
-          promise.resolve(["pairingId": id, "code": stream.code(), "sas": stream.sas()])
+          promise.resolve(["pairingId": id, "code": stream.code(), "sas": stream.sas(), "handshakeHash": encodeKey(hash)])
         } catch {
           self.lock.lock(); if self.opens[requestId] === op { self.opens.removeValue(forKey: requestId) }; self.lock.unlock()
           promise.reject("ERR_PEN_OPEN", error.localizedDescription)

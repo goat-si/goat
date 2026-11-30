@@ -20,6 +20,7 @@ type Pairing struct {
 	stream          io.ReadWriteCloser
 	reader          *bufio.Reader
 	host, code, sas string
+	handshakeHash   []byte
 	mu              sync.Mutex
 	closeOnce       sync.Once
 }
@@ -47,9 +48,7 @@ func (o *Op) OpenPairing(id *mobile.Identity, node *mobile.Node, service string,
 		if !o.attach(conn) {
 			return openResult{err: errors.New("cancelled")}
 		}
-		p := newPairing(conn, node.NodeID())
-		p.code = s.Code()
-		p.sas = s.SAS()
+		p := pairingFromStream(conn, node.NodeID(), s)
 		return openResult{value: p, close: func() { p.Close() }}
 	})
 	if err != nil {
@@ -61,8 +60,19 @@ func (o *Op) OpenPairing(id *mobile.Identity, node *mobile.Node, service string,
 func newPairing(stream io.ReadWriteCloser, host string) *Pairing {
 	return &Pairing{stream: stream, reader: bufio.NewReader(stream), host: host}
 }
-func (p *Pairing) Code() string { return p.code }
-func (p *Pairing) SAS() string  { return p.sas }
+func pairingFromStream(stream io.ReadWriteCloser, host string, metadata interface {
+	Code() string
+	SAS() string
+	HandshakeHash() []byte
+}) *Pairing {
+	p := newPairing(stream, host)
+	p.code, p.sas = metadata.Code(), metadata.SAS()
+	p.handshakeHash = bytes.Clone(metadata.HandshakeHash())
+	return p
+}
+func (p *Pairing) Code() string          { return p.code }
+func (p *Pairing) SAS() string           { return p.sas }
+func (p *Pairing) HandshakeHash() []byte { return bytes.Clone(p.handshakeHash) }
 
 // Request sends one complete HTTP request. A deadline failure closes this stream.
 func (p *Pairing) Request(method, path, jsonBody string, timeoutMs int) (*PairResponse, error) {

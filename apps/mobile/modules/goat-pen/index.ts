@@ -15,10 +15,11 @@ export interface SocketMessage { socketId: string; text: string }
 export interface SocketClose { socketId: string; code: number; reason: string; clean: boolean; error?: string }
 type Subscription = { remove(): void };
 interface NativePen {
+  allowedRelays(): Promise<string[]>;
   newIdentity(): Promise<{noiseKey: string; noisePub: string}>;
   noisePubFromKey(noiseKey: string): Promise<string>;
   cancelOpen(requestId: string): Promise<void>;
-  pair(options: PairOptions): Promise<{pairingId: string; code: string; sas: string}>;
+  pair(options: PairOptions): Promise<{pairingId: string; code: string; sas: string; handshakeHash: string}>;
   pairRequest(id: string, method: string, path: string, body: string, timeoutMs: number): Promise<{status: number; body: string}>;
   closePairing(id: string): Promise<void>;
   openSocket(options: SocketOptions): Promise<string>;
@@ -51,6 +52,7 @@ function open<T>(requestId: string, start: () => Promise<T>): Promise<T> {
   catch (error) { inFlight.delete(requestId); throw error; }
 }
 export function cancelOpen(requestId: string) { return native.cancelOpen(requestId); }
+export function allowedRelays() { return native.allowedRelays(); }
 export function pair(options: PairOptions) { checkNode(options); checkKey(options.inviteSecret, 32); return open(options.requestId, () => native.pair(options)); }
 export function pairRequest(id: string, method: "GET" | "POST", path: string, body: string, timeoutMs: number) {
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120000) throw new RangeError("timeoutMs must be 1..120000");

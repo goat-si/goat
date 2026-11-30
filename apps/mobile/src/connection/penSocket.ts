@@ -1,5 +1,6 @@
 import type * as PenModule from "@goat/mobile-pen-native";
 import type * as Socket from "effect/socket/Socket";
+import { allowedPenRelays, loadPenRelays } from "./penRelays";
 
 type EventType = "open" | "message" | "close" | "error";
 type Listener = (event: Socket.WebSocketEvent) => void;
@@ -70,8 +71,10 @@ export class PenSocket implements Socket.WebSocketLike {
       const Pen = await import("@goat/mobile-pen-native");
       if (this.readyState !== 0) return;
       this.native = Pen;
+      const relays = allowedPenRelays(await loadPenRelays(), this.options.relays);
+      if (this.readyState !== 0) return;
       this.opening = true;
-      const socketId = await Pen.openSocket({ nodeId: this.options.nodeId, noisePub: this.options.noisePub, relays: this.options.relays, noiseKey, service: "goat2", path: "/ws", timeoutMs: 120000, requestId: this.requestId });
+      const socketId = await Pen.openSocket({ nodeId: this.options.nodeId, noisePub: this.options.noisePub, relays, noiseKey, service: "goat2", path: "/ws", timeoutMs: 120000, requestId: this.requestId });
       this.opening = false;
       if (this.readyState !== 0) {
         await Pen.closeSocket(socketId, 1000, "");
