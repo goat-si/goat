@@ -1381,6 +1381,10 @@
           "$ref": "#/$defs/WorkspaceFileWritten",
           "description": "`workspace_write_file`: the file was saved."
         },
+        "workspaceGitStatus": {
+          "$ref": "#/$defs/WorkspaceGitStatusList",
+          "description": "`workspace_git_status`: the workspace's changed paths."
+        },
         "workspaceListing": {
           "anyOf": [
             {
@@ -9756,6 +9760,60 @@
       },
       "required": [
         "relativePath"
+      ],
+      "type": "object"
+    },
+    "WorkspaceGitStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "added",
+            "deleted",
+            "modified",
+            "renamed",
+            "untracked"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "WorkspaceGitStatusEntry": {
+      "description": "One changed path of `workspace_git_status`.",
+      "properties": {
+        "path": {
+          "description": "Relative to the workspace root, `/`-separated; an untracked folder ends in `/` (git lists it\nonce instead of its files). A renamed file is listed at its new path.",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/WorkspaceGitStatus"
+        }
+      },
+      "required": [
+        "path",
+        "status"
+      ],
+      "type": "object"
+    },
+    "WorkspaceGitStatusList": {
+      "description": "`workspace_git_status`: the workspace's changed paths, empty when it is not in a git work tree\n(outside a repository, inside `.git`, or a bare repository).",
+      "properties": {
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/WorkspaceGitStatusEntry"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "description": "More changes than [crate::limits::WORKSPACE_GIT_STATUS_MAX_ENTRIES] (or\n[crate::limits::WORKSPACE_GIT_STATUS_MAX_PATH_BYTES] of paths) exist; these are the first.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "entries",
+        "truncated"
       ],
       "type": "object"
     },

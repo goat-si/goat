@@ -1280,6 +1280,13 @@ export const client_frame__workspace_asset_url = {
   "type": "workspace_asset_url"
 } satisfies ClientFrame;
 
+export const client_frame__workspace_git_status = {
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "reqId": "r",
+  "type": "workspace_git_status"
+} satisfies ClientFrame;
+
 export const client_frame__workspace_list_entries = {
   "clientRequestId": "k1",
   "cwd": "/Users/jun/Developer/goat2",
@@ -2426,6 +2433,39 @@ export const host_frame__command_result_workspace_file_written = {
     "workspaceFileWritten": {
       "relativePath": "src/main.rs",
       "version": "v1:def"
+    }
+  }
+} satisfies HostFrame;
+
+export const host_frame__command_result_workspace_git_status = {
+  "ok": true,
+  "reqId": "example",
+  "type": "command_result",
+  "value": {
+    "workspaceGitStatus": {
+      "entries": [
+        {
+          "path": "src/lib.rs",
+          "status": "modified"
+        },
+        {
+          "path": "src/new.rs",
+          "status": "added"
+        },
+        {
+          "path": "src/gone.rs",
+          "status": "deleted"
+        },
+        {
+          "path": "src/renamed.rs",
+          "status": "renamed"
+        },
+        {
+          "path": "notes/",
+          "status": "untracked"
+        }
+      ],
+      "truncated": false
     }
   }
 } satisfies HostFrame;

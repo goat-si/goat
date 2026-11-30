@@ -3205,6 +3205,38 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
+      "description": "The workspace's git status for the Files tree's colours (lane P3-F, PRD part3/files.md \"git\nstatus colours\"; GOAT 1's tree dimmed only ignored files). `cwd` as `workspace_read_file`.\nAnswer: `command_result` with `workspaceGitStatus`: the changed paths under `cwd` (git's\n`status --porcelain=v2`, read without taking git's index lock), no entries when `cwd` is not in\na git work tree (not in a repository, inside `.git`, or a bare repository). A read: the\n`clientRequestId` is reserved with these arguments, but each identical frame asks git afresh,\nnever replayed. Refused with the listing's root reasons, or `git_status_failed` when git cannot\nanswer within its bounds.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "workspace_git_status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Watch exactly these open folders of a workspace (lane P3-F). Sending it again with the same\n`subId` replaces the set; `unsubscribe` (or closing the connection) drops every watch. At most\n[crate::limits::WORKSPACE_WATCH_DIRS_MAX] folders. The host answers `workspace_watching` once\nthe new folders are watched, then `workspace_changed` when a folder's listing may differ.",
       "properties": {
         "cwd": {

@@ -6,6 +6,7 @@
 #[cfg(unix)]
 pub(crate) mod anchored;
 pub mod file_io;
+pub mod git_status;
 pub mod ignore_rules;
 pub mod list;
 pub mod paths;
@@ -55,6 +56,15 @@ impl FilesService {
         directory_path: &str,
     ) -> Result<goat2_contracts::WorkspaceListing, FilesError> {
         list::list(&self.ignore, cwd, directory_path)
+    }
+
+    /// The workspace's changed paths for the tree's colours: see [git_status::git_status].
+    /// Blocking: run on a blocking thread.
+    pub fn git_status(
+        &self,
+        cwd: &str,
+    ) -> Result<goat2_contracts::WorkspaceGitStatusList, FilesError> {
+        git_status::git_status(cwd)
     }
 
     /// File and folder names matching a query (lane P3-F slice 4, MCP `workspace.search` kind

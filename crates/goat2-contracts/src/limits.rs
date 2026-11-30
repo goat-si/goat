@@ -145,6 +145,11 @@ pub const WORKSPACE_FILE_PATH_MAX_UTF16: usize = 512;
 pub const WORKSPACE_FILE_CONTENTS_MAX_BYTES: usize = 1024 * 1024;
 /// A file `version` (and `expectedVersion`): opaque, at most this many bytes.
 pub const WORKSPACE_FILE_VERSION_MAX_BYTES: usize = 128;
+/// `workspace_git_status` (lane P3-F): most changed paths one answer carries, and most UTF-8 bytes of
+/// paths among them (so the answer stays far under one frame). Past either the answer is
+/// `truncated`: the tree colours what it got.
+pub const WORKSPACE_GIT_STATUS_MAX_ENTRIES: usize = 5000;
+pub const WORKSPACE_GIT_STATUS_MAX_PATH_BYTES: usize = 1024 * 1024;
 /// UI connection ping interval.
 pub const PING_INTERVAL_SECS: u64 = 30;
 /// A host linking a peer waits at most this long for the peer stream's first frame, mesh_hello (R-D).

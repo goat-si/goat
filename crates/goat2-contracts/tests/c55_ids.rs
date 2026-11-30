@@ -99,10 +99,14 @@ fn workspace_file_command_ids_obey_the_same_bounds() {
         "workspace_read_file",
         "workspace_write_file",
         "workspace_asset_url",
+        "workspace_git_status",
     ] {
         let mut frame = json!({"type":kind, "reqId":"r", "clientRequestId":"c", "cwd":"/work/repo", "relativePath":"a.txt"});
         if kind == "workspace_write_file" {
             frame["contents"] = json!("x");
+        }
+        if kind == "workspace_git_status" {
+            frame.as_object_mut().unwrap().remove("relativePath");
         }
         for field in ["reqId", "clientRequestId"] {
             for (id, valid) in [

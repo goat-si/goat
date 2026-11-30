@@ -23,6 +23,7 @@ import type { TurnItem } from "./TurnItem.ts";
 import type { VcsListRefsResult } from "./VcsListRefsResult.ts";
 import type { WorkspaceFile } from "./WorkspaceFile.ts";
 import type { WorkspaceFileWritten } from "./WorkspaceFileWritten.ts";
+import type { WorkspaceGitStatusList } from "./WorkspaceGitStatusList.ts";
 import type { WorkspaceListing } from "./WorkspaceListing.ts";
 import type { WorktreeMcpHandoffResult } from "./WorktreeMcpHandoffResult.ts";
 
@@ -79,6 +80,10 @@ workspaceFile?: WorkspaceFile,
  * `workspace_write_file`: the file was saved.
  */
 workspaceFileWritten?: WorkspaceFileWritten,
+/**
+ * `workspace_git_status`: the workspace's changed paths.
+ */
+workspaceGitStatus?: WorkspaceGitStatusList,
 /**
  * `create_project`: the new project (`commitError` when the first commit of a title-only
  * creation failed; the project exists either way).

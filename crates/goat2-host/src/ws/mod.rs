@@ -4136,6 +4136,37 @@ mod tests {
         write(&mut ws, json!({"type":"workspace_asset_url","reqId":"u1","clientRequestId":"k5","cwd":cwd,"relativePath":"a.txt"})).await;
         let asset = read_ws_until(&mut ws, result("u1")).await;
         assert_eq!(asset["error"]["reason"], "not_available", "{asset}");
+        // The tree's git colours: a read, answered afresh for the same key (here: not a work tree, so
+        // no entries, then one after git init). The key's reservation is the real host's
+        // (tests/workspace_files.rs).
+        write(
+            &mut ws,
+            json!({"type":"workspace_git_status","reqId":"g1","clientRequestId":"k6","cwd":cwd}),
+        )
+        .await;
+        let plain = read_ws_until(&mut ws, result("g1")).await;
+        assert_eq!(
+            plain["value"]["workspaceGitStatus"],
+            json!({"entries": [], "truncated": false}),
+            "{plain}"
+        );
+        let init = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&root)
+            .status()
+            .unwrap();
+        assert!(init.success());
+        write(
+            &mut ws,
+            json!({"type":"workspace_git_status","reqId":"g2","clientRequestId":"k6","cwd":cwd}),
+        )
+        .await;
+        let repo = read_ws_until(&mut ws, result("g2")).await;
+        assert_eq!(
+            repo["value"]["workspaceGitStatus"]["entries"],
+            json!([{"path": "a.txt", "status": "untracked"}]),
+            "{repo}"
+        );
     }
 
     /// Lane P3-F: list a folder, watch it, hear a change, and drop the watch on unsubscribe.
