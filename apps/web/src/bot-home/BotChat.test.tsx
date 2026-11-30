@@ -253,13 +253,25 @@ describe("BotChat V1ThreadTimeline upgrade & WorkerPanel markdown", () => {
     expect(timeline?.querySelector("[data-bot-calm-timeline]")).not.toBeNull();
     const composer = host.querySelector<HTMLElement>('[data-goat2-composer][data-composer-variant="bot"]');
     expect(composer).not.toBeNull();
-    expect(composer?.getAttribute("data-composer-layout")).toBe("compact");
+    // Keeps v1's two-row composer structure (no single-row compact pill mode), with 1-line resting editor
+    expect(composer?.hasAttribute("data-composer-layout")).toBe(false);
+    const surface = composer?.querySelector<HTMLElement>('[data-chat-composer-surface="true"]');
+    const body = surface?.querySelector<HTMLElement>('[data-chat-composer-body="true"]');
+    const footer = surface?.querySelector<HTMLElement>('[data-chat-composer-footer="true"]');
+    expect(body).not.toBeNull();
+    expect(footer).not.toBeNull();
+    expect(body?.parentElement).toBe(surface);
+    expect(footer?.parentElement).toBe(surface);
+    // No visible stash/bookmark footer button at rest (42a33f90694)
+    expect(composer?.querySelector('[data-composer-stash-button="true"]')).toBeNull();
     // Coding-only RuntimeMode selector is hidden in variant="bot"
     expect(composer?.querySelector('[aria-label="Runtime mode"]')).toBeNull();
     // No provider quota ring — context usage ring only
     expect(composer?.querySelector("[data-provider-quota-ring]")).toBeNull();
     const textbox = composer?.querySelector<HTMLElement>('[role="textbox"][aria-label="Message GOAT"]');
     expect(textbox).not.toBeNull();
+    expect(textbox?.className).toContain("min-h-[22px]");
+    expect(textbox?.className).toContain("max-h-52");
 
     // Populate a non-empty draft via plain-text paste, then verify CJK IME Enter (isComposing & keyCode === 229)
     // does NOT submit while a normal Enter DOES emit send_input.

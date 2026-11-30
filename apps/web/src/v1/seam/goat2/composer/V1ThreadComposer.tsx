@@ -1,17 +1,16 @@
-// Unified compact 1-line auto-growing composer for GOAT 2 Threads and BotChat (D-2026-12-01-C, G24).
-// Built on lifted v1 ComposerSurface, ComposerAttachButton, and ComposerFooterModeControls (@916b5ccc1b2),
-// with a stable non-unmounting DOM layout that switches seamlessly between:
-// - Compact 1-line resting pill (~48-52px, rounded-[24px]) when single-line & unobstructed & width >= 460px
-// - Auto-expanded 2-row tray (rounded-2xl, auto-growing up to max-h-52) on multiline/wrap/dock/editing/chips/narrow width.
+// The unified two-row composer drawn from GOAT v1 (docs/DECISIONS.md 2026-12-01 03:15, 3ac19063e90; lane F gap G5/G24).
+// The frame, body, and footer are v1 ChatComposer's own two-row markup at goat 916b5ccc1b2: ComposerSurface.Shell / Host
+// (ChatView.tsx:3672-3679), the form, the surface (ChatComposer.tsx:3491-3512), row 1 body (:3555-3561) with a 1-line
+// resting TipTap editor (`min-h-[22px] leading-[22px] max-h-52`) that grows naturally with content, and row 2 footer
+// controls (:3747-3790) in v1's exact order: +, runtime mode (variant="thread"), flexible spacer, ModelChip +
+// ContextUsageRing, and Send / Stop. No single-row pill mode; no visible stash/bookmark button (42a33f90694).
 import { useCallback, useRef, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import type { RuntimeMode } from "@goat/contracts";
 import { ComposerSurface } from "../../../components/chat/ComposerSurface";
 import { ComposerAttachButton } from "../../../components/chat/ComposerAttachAction";
 import { ComposerFooterModeControls, type RuntimeModeOption } from "../../../components/chat/ComposerFooterControls";
 import { resolveCompatibleRuntimeMode } from "../../../components/chat/runtimeModeConfig";
-import { cn } from "../../../lib/utils";
 import { V1Boundary } from "../../V1Boundary.tsx";
-import { useComposerSingleRow } from "./useComposerSingleRow.ts";
 
 const noop = () => {};
 
@@ -34,10 +33,6 @@ export function V1ThreadComposer(props: {
   readonly attachments: { readonly title: string };
   /** The new thread's v1 BranchToolbar (context strip under the composer, ChatView.tsx:3907-3973). */
   readonly contextStrip?: ReactNode;
-  /** Current draft text for deterministic compact vs expanded measurement. */
-  readonly prompt?: string | undefined;
-  /** Force expanded 2-row tray (e.g. editing queued message, large paste chips, review comments, attachments). */
-  readonly forceExpanded?: boolean | undefined;
 }) {
   const variant = props.variant ?? "thread";
   const showRuntimeMode = variant !== "bot" && props.runtimeMode !== undefined;
@@ -47,14 +42,8 @@ export function V1ThreadComposer(props: {
   const modeOptions: ReadonlyArray<RuntimeModeOption> = options;
 
   const formRef = useRef<HTMLDivElement | null>(null);
-  const eligibleForCompact = !props.drawer && !props.forceExpanded;
-  const isCompactSingleRow = useComposerSingleRow({
-    formRef,
-    eligible: eligibleForCompact,
-    prompt: props.prompt,
-  });
 
-  // Clicking empty padding on the composer pill/surface focuses the inline TipTap editor without disturbing controls.
+  // Clicking empty padding on the composer surface focuses the inline TipTap editor without disturbing controls.
   const handleSurfaceMouseDown = useCallback((event: MouseEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     const target = event.target;
@@ -87,12 +76,7 @@ export function V1ThreadComposer(props: {
         };
 
   return (
-    <V1Boundary
-      data-goat2-composer=""
-      data-composer-variant={variant}
-      data-composer-layout={isCompactSingleRow ? "compact" : "expanded"}
-      style={boundaryStyle}
-    >
+    <V1Boundary data-goat2-composer="" data-composer-variant={variant} style={boundaryStyle}>
       <div
         data-chat-composer-stack="true"
         className="group/composer-stack pointer-events-auto relative z-10 mx-auto w-full max-w-(--chat-content-max-width)"
@@ -100,10 +84,8 @@ export function V1ThreadComposer(props: {
         {props.stashBadge ? (
           <div className="mb-1 flex items-center justify-end">{props.stashBadge}</div>
         ) : null}
-        <ComposerSurface.Shell
-          className={cn(isCompactSingleRow && "before:rounded-[24px]")}
-        >
-          <ComposerSurface.Host className={cn(isCompactSingleRow && "rounded-[24px]")}>
+        <ComposerSurface.Shell>
+          <ComposerSurface.Host>
             <div className="relative z-10">
               <div
                 ref={formRef}
@@ -114,118 +96,70 @@ export function V1ThreadComposer(props: {
                 {props.banner}
                 {props.stashMenu}
                 <div className="relative">
-                  <ComposerSurface.Main className={cn(isCompactSingleRow && "rounded-[24px]")}>
+                  <ComposerSurface.Main>
                     <div
                       data-chat-composer-surface="true"
-                      data-composer-layout={isCompactSingleRow ? "compact" : "expanded"}
                       onMouseDown={handleSurfaceMouseDown}
-                      className={cn(
-                        "transition-[background-color,border-radius] duration-150",
-                        isCompactSingleRow ? "rounded-[24px]" : "rounded-2xl",
-                      )}
+                      className="rounded-2xl transition-[background-color] duration-200"
                     >
                       {props.drawer}
-                      {/* Stable non-unmounting grid/column layout so TipTap never loses focus on compact <-> expanded. */}
                       <div
-                        data-chat-composer-layout-grid="true"
-                        className={cn(
-                          "grid min-w-0",
-                          isCompactSingleRow
-                            ? "min-h-[48px] cursor-text grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-1.5 px-2.5 py-1.5 sm:px-3"
-                            : "grid-cols-1",
-                        )}
+                        data-chat-composer-body="true"
+                        className="relative cursor-text px-3 pb-2 sm:px-4 pt-3.5 sm:pt-4"
                       >
-                        <div
-                          data-chat-composer-body="true"
-                          className={cn(
-                            "relative min-w-0",
-                            isCompactSingleRow
-                              ? "col-start-2 row-start-1 px-1 py-0.5"
-                              : "col-start-1 row-start-1 px-3 pt-3.5 pb-2 sm:px-4 sm:pt-4",
-                          )}
+                        <div className="relative">{props.input}</div>
+                      </div>
+                      <div
+                        data-chat-composer-footer="true"
+                        className="flex min-w-0 flex-nowrap items-center justify-between gap-0 overflow-visible ps-1.25 pe-3 pb-2 [--composer-control-text-scale:0.8] sm:ps-2.5 sm:pe-4"
+                      >
+                        <span
+                          data-planned="attachments"
+                          title={props.attachments.title}
+                          aria-disabled="true"
+                          className="inline-flex opacity-60"
                         >
-                          <div className="relative">{props.input}</div>
-                        </div>
-
+                          <span inert className="inline-flex">
+                            <ComposerAttachButton onOpenPicker={noop} />
+                          </span>
+                        </span>
                         <div
-                          data-chat-composer-footer="true"
-                          className={cn(
-                            "[--composer-control-text-scale:0.8]",
-                            isCompactSingleRow
-                              ? "contents"
-                              : "col-start-1 row-start-2 flex min-w-0 flex-nowrap items-center justify-between gap-0 overflow-visible ps-1.25 pe-3 pb-2 sm:ps-2.5 sm:pe-4",
-                          )}
+                          data-chat-composer-controls="left"
+                          data-chat-composer-footer-controls="true"
+                          className="relative -m-1 flex min-w-0 flex-1 items-center gap-1 p-1 ms-0"
                         >
-                          <div
-                            data-chat-composer-leading="true"
-                            className={cn(
-                              "flex shrink-0 items-center",
-                              isCompactSingleRow && "col-start-1 row-start-1",
-                            )}
-                          >
-                            <span
-                              data-planned="attachments"
-                              title={props.attachments.title}
-                              aria-disabled="true"
-                              className="inline-flex opacity-60"
-                            >
-                              <span inert className="inline-flex">
-                                <ComposerAttachButton onOpenPicker={noop} />
-                              </span>
-                            </span>
-                          </div>
-
-                          <div
-                            data-chat-composer-controls="left"
-                            data-chat-composer-footer-controls="true"
-                            className={cn(
-                              "relative flex min-w-0 items-center gap-1",
-                              isCompactSingleRow
-                                ? "col-start-3 row-start-1 shrink-0 flex-nowrap"
-                                : "-m-1 flex-1 p-1 ms-0",
-                            )}
-                          >
-                            {!isCompactSingleRow ? (
-                              <span
-                                aria-hidden="true"
-                                data-resting-controls-spacer
-                                className="-order-1 min-w-2 flex-1"
-                              />
-                            ) : null}
-                            {showRuntimeMode ? (
-                              <div
-                                data-resting-block="mode"
-                                className={cn(
-                                  "flex w-max min-w-max shrink-0 items-center gap-1",
-                                  !isCompactSingleRow && "order-first",
-                                )}
-                                {...(props.onRuntimeModeChange
-                                  ? {}
-                                  : { inert: true, "aria-disabled": true })}
-                              >
-                                <ComposerFooterModeControls
-                                  showInteractionModeToggle={false}
-                                  interactionMode="default"
-                                  runtimeMode={resolvedRuntimeMode}
-                                  runtimeModeOptions={modeOptions}
-                                  size="sm"
-                                  onToggleInteractionMode={noop}
-                                  onRuntimeModeChange={props.onRuntimeModeChange ?? noop}
-                                />
-                              </div>
-                            ) : null}
-                            {props.picker}
+                          <span
+                            aria-hidden="true"
+                            data-resting-controls-spacer
+                            className="-order-1 min-w-2 flex-1"
+                          />
+                          {props.picker}
+                          {showRuntimeMode ? (
                             <div
-                              data-chat-composer-actions="right"
-                              className={cn(
-                                "flex shrink-0 flex-nowrap items-center justify-end",
-                                isCompactSingleRow ? "ms-0.5 gap-1.5" : "ms-1 gap-2",
-                              )}
+                              data-resting-block="mode"
+                              className="order-first flex w-max min-w-max shrink-0 items-center gap-1"
+                              {...(props.onRuntimeModeChange
+                                ? {}
+                                : { inert: true, "aria-disabled": true })}
                             >
-                              {props.footerExtra}
-                              {props.send}
+                              <ComposerFooterModeControls
+                                showInteractionModeToggle={false}
+                                interactionMode="default"
+                                runtimeMode={resolvedRuntimeMode}
+                                runtimeModeOptions={modeOptions}
+                                size="sm"
+                                onToggleInteractionMode={noop}
+                                onRuntimeModeChange={props.onRuntimeModeChange ?? noop}
+                              />
                             </div>
-                          </div>
+                          ) : null}
+                        </div>
+                        <div
+                          data-chat-composer-actions="right"
+                          className="ms-1 flex shrink-0 flex-nowrap items-center justify-end gap-2"
+                        >
+                          {props.footerExtra}
+                          {props.send}
                         </div>
                       </div>
                     </div>

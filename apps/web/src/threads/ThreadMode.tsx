@@ -953,8 +953,6 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
         </div>}
         <V1ThreadComposer
           variant="thread"
-          prompt={editing !== null ? editingDraft : draft}
-          forceExpanded={editing !== null || composer.largePastes.length > 0 || reviewComments.length > 0}
           banner={<>{banner}{card && <AgentRunningChip projection={agents} onReveal={() => agentPanel.openAgents()} />}</>} drawer={dock.drawer}
           triggerMenu={<V1ComposerTriggerMenu open={triggers.open} triggerKind={triggers.trigger?.kind ?? null} items={triggers.items} highlightedIndex={triggers.highlightedIndex} isLoading={triggers.isLoading} emptyMessage={triggers.emptyMessage} onHighlightIndex={triggers.setHighlightedIndex} onSelect={triggers.selectItem} onDismiss={triggers.dismiss} />}
           stashBadge={!editing && dock.active !== "question" && composer.stashEntries.length > 0 ? <V1ComposerStashBadge count={composer.stashEntries.length} menuOpen={composer.stashMenuOpen} onToggleMenu={() => composer.setStashMenuOpen((open) => !open)} /> : null}

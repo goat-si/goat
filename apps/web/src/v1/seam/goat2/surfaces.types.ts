@@ -571,9 +571,9 @@ export declare function useV1RequestDock(input: {
 };
 
 /**
- * The unified compact 1-line auto-growing composer from v1 (lane F, gap G5 / G24): v1 ChatComposer's frame and footer
- * with v1's attach button (Planned) and optional runtime mode control (hidden in variant="bot"); the GOAT 2 model +
- * effort control and the send/dock action are passed in.
+ * The unified two-row composer from v1 (docs/DECISIONS.md 3ac19063e90; lane F, gap G5 / G24): v1 ChatComposer's
+ * two-row frame, 1-line auto-growing editor body, and footer with v1's attach button (Planned) and optional runtime
+ * mode control (hidden in variant="bot"); the GOAT 2 model + effort control and the send/dock action are passed in.
  */
 export declare const V1ThreadComposer: ComponentType<{
   readonly variant?: "thread" | "bot" | undefined;
@@ -593,10 +593,6 @@ export declare const V1ThreadComposer: ComponentType<{
   readonly attachments: { readonly title: string };
   /** The new thread's toolbar under the composer (v1 context strip). */
   readonly contextStrip?: ReactNode;
-  /** Current draft text for deterministic compact vs expanded measurement. */
-  readonly prompt?: string | undefined;
-  /** Force expanded 2-row tray (e.g. editing queued message, large pastes, review comments, attachments). */
-  readonly forceExpanded?: boolean | undefined;
 }>;
 
 /** Collapsed >= 32KB pasted text pill stored alongside a composer draft (W5-S1). */

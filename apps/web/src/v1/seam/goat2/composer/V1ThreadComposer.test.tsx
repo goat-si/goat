@@ -3,43 +3,23 @@ import { act, createElement, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ComposerPromptEditor, type ComposerEditorHandle } from "./ComposerPromptEditor.tsx";
+import { ComposerStashBadge } from "./ComposerStashControls.tsx";
 import { V1ThreadComposer } from "./V1ThreadComposer.tsx";
 import { useThreadComposerState } from "./useThreadComposerState.ts";
 import { __resetComposerDraftStoreForTests } from "./composerDraftStore.ts";
 import { __resetPromptHistoryForTests } from "./composerPromptHistory.ts";
 import { __resetPromptStashForTests } from "./promptStashStore.ts";
-import {
-  COMPACT_COMPOSER_MIN_WIDTH_PX,
-  MIN_COMPACT_EDITOR_SLOT_PX,
-} from "./useComposerSingleRow.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let host: HTMLDivElement;
 let root: Root;
 
-interface MockResizeObserverEntry {
-  target: Element;
-  callback: ResizeObserverCallback;
-}
-
-let resizeCallbacks: MockResizeObserverEntry[] = [];
-const origResizeObserver = globalThis.ResizeObserver;
-
-function triggerResize(target: Element) {
-  for (const entry of resizeCallbacks) {
-    if (entry.target === target) {
-      entry.callback([], {} as ResizeObserver);
-    }
-  }
-}
-
 beforeEach(() => {
   window.localStorage.clear();
   __resetComposerDraftStoreForTests();
   __resetPromptHistoryForTests();
   __resetPromptStashForTests();
-  resizeCallbacks = [];
 
   if (typeof window.matchMedia !== "function") {
     Object.defineProperty(window, "matchMedia", {
@@ -58,22 +38,6 @@ beforeEach(() => {
     });
   }
 
-  globalThis.ResizeObserver = class MockResizeObserver {
-    private cb: ResizeObserverCallback;
-    constructor(cb: ResizeObserverCallback) {
-      this.cb = cb;
-    }
-    observe(target: Element) {
-      resizeCallbacks.push({ target, callback: this.cb });
-    }
-    unobserve(target: Element) {
-      resizeCallbacks = resizeCallbacks.filter((e) => e.target !== target || e.callback !== this.cb);
-    }
-    disconnect() {
-      resizeCallbacks = resizeCallbacks.filter((e) => e.callback !== this.cb);
-    }
-  } as unknown as typeof ResizeObserver;
-
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
@@ -82,24 +46,17 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
-  globalThis.ResizeObserver = origResizeObserver;
   vi.restoreAllMocks();
 });
 
-describe("V1ThreadComposer compact 1-line auto-growing layout & variant='bot'", () => {
-  it("rests in compact 1-line mode on empty/short input, expands on Shift+Enter / multiline / dock / forceExpanded, and collapses cleanly after send without remounting editor", () => {
+describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & variant='bot'", () => {
+  it("keeps v1 exact two-row structure at rest, 1-line editor growing up to max-h-52, exact controls order, and no stash button at rest", () => {
     const sent: string[] = [];
     let handle: ComposerEditorHandle | null = null;
-    let setDrawerOpen!: (v: boolean) => void;
-    let setForceExpanded!: (v: boolean) => void;
 
     function Harness() {
       const editorRef = useRef<ComposerEditorHandle | null>(null);
-      const state = useThreadComposerState({ threadId: "t-compact-1", editorRef });
-      const [drawerOpen, _setDrawerOpen] = useState(false);
-      const [forceExpanded, _setForceExpanded] = useState(false);
-      setDrawerOpen = _setDrawerOpen;
-      setForceExpanded = _setForceExpanded;
+      const state = useThreadComposerState({ threadId: "t-two-row-1", editorRef });
 
       const onSubmit = () => {
         const snap = state.snapshotForSend();
@@ -112,14 +69,24 @@ describe("V1ThreadComposer compact 1-line auto-growing layout & variant='bot'", 
 
       return createElement(V1ThreadComposer, {
         variant: "thread",
-        prompt: state.draft,
-        forceExpanded,
-        drawer: drawerOpen ? createElement("div", { "data-chat-composer-top-drawer": "" }, "Approval dock") : null,
         runtimeMode: "full-access",
         onRuntimeModeChange: () => {},
         attachments: { title: "Attach files" },
-        picker: createElement("span", { "data-test-picker": "true" }, "ModelChip"),
-        send: createElement("button", { type: "button", onClick: onSubmit }, "Send"),
+        stashBadge:
+          state.stashEntries.length > 0
+            ? createElement(ComposerStashBadge, {
+                count: state.stashEntries.length,
+                menuOpen: state.stashMenuOpen,
+                onToggleMenu: () => state.setStashMenuOpen((open) => !open),
+              })
+            : null,
+        picker: createElement(
+          "span",
+          { "data-test-picker-group": "true" },
+          createElement("span", { "data-test-model-chip": "true" }, "ModelChip"),
+          createElement("span", { "data-test-context-ring": "true" }, "ContextRing"),
+        ),
+        send: createElement("button", { type: "button", "data-test-send": "true", onClick: onSubmit }, "Send"),
         input: createElement(ComposerPromptEditor, {
           ref: (inst) => {
             editorRef.current = inst;
@@ -131,194 +98,94 @@ describe("V1ThreadComposer compact 1-line auto-growing layout & variant='bot'", 
           richTextEnabled: true,
           onChange: state.setDraft,
           onSubmit,
+          onStash: () => state.stashCurrentDraft(),
         }),
       });
     }
 
     act(() => root.render(createElement(Harness)));
 
-    const composerRoot = () => host.querySelector<HTMLElement>("[data-goat2-composer]")!;
-    const surface = () => host.querySelector<HTMLElement>("[data-chat-composer-surface]")!;
-    const textboxBefore = host.querySelector<HTMLElement>('[role="textbox"][aria-label="Message"]')!;
+    const composerRoot = host.querySelector<HTMLElement>("[data-goat2-composer]")!;
+    const surface = host.querySelector<HTMLElement>('[data-chat-composer-surface="true"]')!;
+    const body = host.querySelector<HTMLElement>('[data-chat-composer-body="true"]')!;
+    const footer = host.querySelector<HTMLElement>('[data-chat-composer-footer="true"]')!;
+    const textbox = host.querySelector<HTMLElement>('[role="textbox"][aria-label="Message"]')!;
 
-    // 1. Empty resting state -> compact 1-line pill
-    expect(composerRoot().getAttribute("data-composer-layout")).toBe("compact");
-    expect(surface().getAttribute("data-composer-layout")).toBe("compact");
-    // Runtime mode selector present in thread variant
-    expect(composerRoot().querySelector('[aria-label="Runtime mode"]')).not.toBeNull();
+    // 1. Exact v1 two-row structure at rest — NO single-row compact pill mode
+    expect(composerRoot.getAttribute("data-composer-variant")).toBe("thread");
+    expect(composerRoot.hasAttribute("data-composer-layout")).toBe(false);
+    expect(surface.hasAttribute("data-composer-layout")).toBe(false);
+    expect(host.querySelector("[data-chat-composer-layout-grid]")).toBeNull();
+    expect(surface.className).toContain("rounded-2xl");
+    expect(body.parentElement).toBe(surface);
+    expect(footer.parentElement).toBe(surface);
+    // Row 1 body precedes Row 2 footer in DOM order
+    expect(Boolean(body.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
 
-    // 2. Short single-line input stays compact
-    act(() => handle!.setValue("Fix auth race", { focus: "end" }));
-    expect(composerRoot().getAttribute("data-composer-layout")).toBe("compact");
+    // 2. Resting editor is 1-line tall (min-h-[22px] matching leading-[22px]) and grows up to max-h-52 with scroll
+    expect(textbox.className).toContain("min-h-[22px]");
+    expect(textbox.className).not.toContain("min-h-[44px]");
+    expect(textbox.className).toContain("leading-[22px]");
+    expect(textbox.className).toContain("max-h-52");
+    expect(textbox.className).toContain("overflow-y-auto");
 
-    // 3. Shift+Enter inserts newline -> expands automatically to 2-row WITHOUT remounting TipTap DOM!
+    // 3. Row 2 controls in v1's exact order:
+    //    Left: + attach button, RuntimeMode (order-first)
+    //    Spacer: -order-1 flex-1
+    //    Right: ModelChip, ContextUsageRing, Send button
+    const attach = footer.querySelector<HTMLElement>('[data-planned="attachments"]')!;
+    const controlsLeft = footer.querySelector<HTMLElement>('[data-chat-composer-controls="left"]')!;
+    const modeBlock = controlsLeft.querySelector<HTMLElement>('[data-resting-block="mode"]')!;
+    const spacer = controlsLeft.querySelector<HTMLElement>("[data-resting-controls-spacer]")!;
+    const modelChip = controlsLeft.querySelector<HTMLElement>('[data-test-model-chip="true"]')!;
+    const contextRing = controlsLeft.querySelector<HTMLElement>('[data-test-context-ring="true"]')!;
+    const actionsRight = footer.querySelector<HTMLElement>('[data-chat-composer-actions="right"]')!;
+    const sendBtn = actionsRight.querySelector<HTMLElement>('[data-test-send="true"]')!;
+
+    expect(footer.children[0]).toBe(attach);
+    expect(footer.children[1]).toBe(controlsLeft);
+    expect(footer.children[2]).toBe(actionsRight);
+    expect(modeBlock.className).toContain("order-first");
+    expect(modeBlock.querySelector('[aria-label="Runtime mode"]')).not.toBeNull();
+    expect(spacer.className).toContain("-order-1");
+    expect(spacer.className).toContain("flex-1");
+    expect(Boolean(modelChip.compareDocumentPosition(contextRing) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(Boolean(contextRing.compareDocumentPosition(sendBtn) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    // No quota ring
+    expect(composerRoot.querySelector("[data-provider-quota-ring]")).toBeNull();
+
+    // 4. NO stash/bookmark footer button at rest, and NO stash badge until stashed entries > 0 (42a33f90694)
+    expect(composerRoot.querySelector('[data-composer-stash-button="true"]')).toBeNull();
+    expect(composerRoot.querySelector('[data-prompt-stash-badge="true"]')).toBeNull();
+
+    // 5. Multiline growth via Shift+Enter & multiline setValue preserves TipTap DOM without remounting
+    act(() => handle!.setValue("Line 1\nLine 2\nLine 3", { focus: "end" }));
+    expect(host.querySelector<HTMLElement>('[role="textbox"][aria-label="Message"]')).toBe(textbox);
+    expect(textbox.querySelectorAll("p").length).toBeGreaterThanOrEqual(3);
+
+    // 6. Mod+S stashes the draft and ONLY then reveals the small stash badge
     act(() => {
-      textboxBefore.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true, cancelable: true }),
-      );
+      textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true, cancelable: true }));
     });
-    expect(composerRoot().getAttribute("data-composer-layout")).toBe("expanded");
-    expect(host.querySelector<HTMLElement>('[role="textbox"][aria-label="Message"]')).toBe(textboxBefore);
-
-    // 4. Sending clears the draft -> collapses cleanly back to compact 1-line pill
-    act(() => {
-      textboxBefore.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-    });
-    expect(sent).toEqual(["Fix auth race"]);
+    expect(composerRoot.querySelector('[data-composer-stash-button="true"]')).toBeNull();
+    expect(composerRoot.querySelector('[data-prompt-stash-badge="true"]')).not.toBeNull();
     expect(handle!.getValue()).toBe("");
-    expect(composerRoot().getAttribute("data-composer-layout")).toBe("compact");
 
-    // 5. Multiline paste/content expands, clearing collapses
-    act(() => handle!.setValue("Line 1\nLine 2"));
-    expect(composerRoot().getAttribute("data-composer-layout")).toBe("expanded");
-    act(() => handle!.setValue(""));
-    expect(composerRoot().getAttribute("data-composer-layout")).toBe("compact");
-
-    // 6. Opening dock drawer forces expanded 2-row; closing returns to compact
-    act(() => setDrawerOpen(true));
-    expect(composerRoot().getAttribute("data-composer-layout")).toBe("expanded");
-    act(() => setDrawerOpen(false));
-    expect(composerRoot().getAttribute("data-composer-layout")).toBe("compact");
-
-    // 7. forceExpanded (e.g. editing queued message / review comments / attachments) expands; clearing returns to compact
-    act(() => setForceExpanded(true));
-    expect(composerRoot().getAttribute("data-composer-layout")).toBe("expanded");
-    act(() => setForceExpanded(false));
-    expect(composerRoot().getAttribute("data-composer-layout")).toBe("compact");
-  });
-
-  it("expands automatically when container width drops below 460px and collapses back when widened", () => {
-    let surfaceWidth = 640;
-
-    function WidthHarness() {
-      const [value, setValue] = useState("");
-      return createElement(V1ThreadComposer, {
-        variant: "thread",
-        prompt: value,
-        runtimeMode: "full-access",
-        onRuntimeModeChange: () => {},
-        attachments: { title: "Attach files" },
-        picker: createElement("span", null, "Model"),
-        send: createElement("button", { type: "button" }, "Send"),
-        input: createElement(ComposerPromptEditor, {
-          value,
-          placeholder: "Ask anything",
-          onChange: setValue,
-          onSubmit: () => {},
-        }),
-      });
-    }
-
-    act(() => root.render(createElement(WidthHarness)));
-
-    const composerRoot = host.querySelector<HTMLElement>("[data-goat2-composer]")!;
-    const surface = host.querySelector<HTMLElement>("[data-chat-composer-surface]")!;
-    const editor = host.querySelector<HTMLElement>('[data-testid="composer-editor"]')!;
-
-    vi.spyOn(surface, "getBoundingClientRect").mockImplementation(
-      () => ({ width: surfaceWidth, height: 48, top: 0, left: 0, right: surfaceWidth, bottom: 48, x: 0, y: 0, toJSON: () => ({}) }),
-    );
-    vi.spyOn(editor, "getBoundingClientRect").mockImplementation(
-      () => ({ width: Math.max(80, surfaceWidth - 280), height: 28, top: 0, left: 0, right: Math.max(80, surfaceWidth - 280), bottom: 28, x: 0, y: 0, toJSON: () => ({}) }),
-    );
-
-    // Wide container (>= 460px) stays compact
-    act(() => triggerResize(surface));
-    expect(composerRoot.getAttribute("data-composer-layout")).toBe("compact");
-
-    // Narrow container (< 460px) expands to 2-row
-    surfaceWidth = COMPACT_COMPOSER_MIN_WIDTH_PX - 40;
-    act(() => triggerResize(surface));
-    expect(composerRoot.getAttribute("data-composer-layout")).toBe("expanded");
-
-    // Widening back to >= 460px with usable editor slot (>= 190px) collapses cleanly to compact
-    surfaceWidth = COMPACT_COMPOSER_MIN_WIDTH_PX + 100;
-    act(() => triggerResize(surface));
-    expect(composerRoot.getAttribute("data-composer-layout")).toBe("compact");
-  });
-
-  it("expands when editor slot is 0px or cramped (< 190px) on a measured surface, and defers flips during IME composition", () => {
-    let surfaceWidth = 500;
-    let editorWidth = 260;
-
-    function CrampedHarness() {
-      const [value, setValue] = useState("");
-      return createElement(V1ThreadComposer, {
-        variant: "thread",
-        prompt: value,
-        runtimeMode: "full-access",
-        onRuntimeModeChange: () => {},
-        attachments: { title: "Attach files" },
-        picker: createElement("span", null, "Model"),
-        send: createElement("button", { type: "button" }, "Send"),
-        input: createElement(ComposerPromptEditor, {
-          value,
-          placeholder: "Ask anything",
-          onChange: setValue,
-          onSubmit: () => {},
-        }),
-      });
-    }
-
-    act(() => root.render(createElement(CrampedHarness)));
-
-    const composerRoot = host.querySelector<HTMLElement>("[data-goat2-composer]")!;
-    const surface = host.querySelector<HTMLElement>("[data-chat-composer-surface]")!;
-    const editor = host.querySelector<HTMLElement>('[data-testid="composer-editor"]')!;
-    const editorContainer = host.querySelector<HTMLElement>('[data-composer-editor-container="true"]')!;
-
-    vi.spyOn(surface, "getBoundingClientRect").mockImplementation(
-      () => ({ width: surfaceWidth, height: 48, top: 0, left: 0, right: surfaceWidth, bottom: 48, x: 0, y: 0, toJSON: () => ({}) }),
-    );
-    vi.spyOn(editor, "getBoundingClientRect").mockImplementation(
-      () => ({ width: editorWidth, height: 28, top: 0, left: 0, right: editorWidth, bottom: 28, x: 0, y: 0, toJSON: () => ({}) }),
-    );
-
-    // Healthy slot (500px surface, 260px editor >= 190px) -> compact
-    act(() => triggerResize(surface));
-    expect(composerRoot.getAttribute("data-composer-layout")).toBe("compact");
-
-    // 0px editor slot on measured surface -> expands (never locks compact)
-    editorWidth = 0;
-    act(() => triggerResize(surface));
-    expect(composerRoot.getAttribute("data-composer-layout")).toBe("expanded");
-
-    // Restore healthy slot -> collapses cleanly back to compact
-    editorWidth = MIN_COMPACT_EDITOR_SLOT_PX + 70;
-    act(() => triggerResize(surface));
-    expect(composerRoot.getAttribute("data-composer-layout")).toBe("compact");
-
-    // Cramped empty editor slot (500px surface, 100px editor < 190px) -> expands to 2-row tray
-    editorWidth = 100;
-    act(() => triggerResize(surface));
-    expect(composerRoot.getAttribute("data-composer-layout")).toBe("expanded");
-
-    // Restore healthy width (700px surface, 300px editor) -> compact
-    surfaceWidth = 700;
-    editorWidth = 300;
-    act(() => triggerResize(surface));
-    expect(composerRoot.getAttribute("data-composer-layout")).toBe("compact");
-
-    // Active IME composition defers layout flip until compositionend
+    // 7. Typing + Enter sends and clears cleanly
+    act(() => handle!.setValue("Ship two-row composer", { focus: "end" }));
     act(() => {
-      editorContainer.dispatchEvent(new Event("compositionstart", { bubbles: true }));
+      textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     });
-    surfaceWidth = 400;
-    act(() => triggerResize(surface));
-    expect(composerRoot.getAttribute("data-composer-layout")).toBe("compact");
-
-    act(() => {
-      editorContainer.dispatchEvent(new Event("compositionend", { bubbles: true }));
-    });
-    expect(composerRoot.getAttribute("data-composer-layout")).toBe("expanded");
+    expect(sent).toEqual(["Ship two-row composer"]);
+    expect(handle!.getValue()).toBe("");
   });
 
-  it("focuses the inline editor when clicking empty padding on the compact pill surface", () => {
+  it("focuses the inline editor when clicking empty padding on the composer surface while ignoring interactive controls", () => {
     function FocusHarness() {
       const [value, setValue] = useState("");
       return createElement(V1ThreadComposer, {
         variant: "bot",
-        prompt: value,
+        drawer: createElement("div", { "data-chat-composer-top-drawer": "true" }, "Approval drawer"),
         attachments: { title: "Attach files" },
         picker: createElement("button", { type: "button", "data-test-picker-btn": "" }, "Model"),
         send: createElement("button", { type: "button", "data-test-send-btn": "" }, "Send"),
@@ -334,16 +201,17 @@ describe("V1ThreadComposer compact 1-line auto-growing layout & variant='bot'", 
 
     act(() => root.render(createElement(FocusHarness)));
 
-    const surface = host.querySelector<HTMLElement>("[data-chat-composer-surface]")!;
-    const grid = host.querySelector<HTMLElement>("[data-chat-composer-layout-grid]")!;
+    const surface = host.querySelector<HTMLElement>('[data-chat-composer-surface="true"]')!;
+    const body = host.querySelector<HTMLElement>('[data-chat-composer-body="true"]')!;
+    const drawer = host.querySelector<HTMLElement>('[data-chat-composer-top-drawer="true"]')!;
     const editor = host.querySelector<HTMLElement>('[data-testid="composer-editor"]')!;
     const pickerBtn = host.querySelector<HTMLButtonElement>("[data-test-picker-btn]")!;
 
     expect(document.activeElement).not.toBe(editor);
 
-    // Clicking empty padding on the compact pill focuses the TipTap editor
+    // Clicking empty padding on Row 1 body focuses TipTap editor
     act(() => {
-      grid.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true, cancelable: true }));
+      body.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true, cancelable: true }));
     });
     expect(document.activeElement).toBe(editor);
 
@@ -354,6 +222,12 @@ describe("V1ThreadComposer compact 1-line auto-growing layout & variant='bot'", 
     });
     expect(document.activeElement).toBe(pickerBtn);
 
+    // Clicking top drawer does NOT steal focus back to the editor
+    act(() => {
+      drawer.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true, cancelable: true }));
+    });
+    expect(document.activeElement).toBe(pickerBtn);
+
     // Clicking outer surface padding focuses the editor again
     act(() => {
       surface.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true, cancelable: true }));
@@ -361,7 +235,7 @@ describe("V1ThreadComposer compact 1-line auto-growing layout & variant='bot'", 
     expect(document.activeElement).toBe(editor);
   });
 
-  it("renders variant='bot' without coding-only runtimeMode, supports per-bot draftKey, send/stop, and CJK IME keyCode 229 guard", () => {
+  it("renders variant='bot' in the same two-row layout without coding-only runtimeMode, with per-bot draftKey and CJK IME guard", () => {
     const sent: string[] = [];
     let handle: ComposerEditorHandle | null = null;
     let switchBot!: (botId: string) => void;
@@ -387,7 +261,6 @@ describe("V1ThreadComposer compact 1-line auto-growing layout & variant='bot'", 
 
       return createElement(V1ThreadComposer, {
         variant: "bot",
-        prompt: state.draft,
         attachments: { title: "Attach files" },
         picker: createElement("span", { "data-bot-picker": "true" }, "BotModel"),
         send: createElement("button", { type: "button", "data-send": "", onClick: onSubmit }, "Send"),
@@ -410,13 +283,17 @@ describe("V1ThreadComposer compact 1-line auto-growing layout & variant='bot'", 
     act(() => root.render(createElement(BotHarness)));
 
     const composerRoot = host.querySelector<HTMLElement>("[data-goat2-composer]")!;
+    const surface = host.querySelector<HTMLElement>('[data-chat-composer-surface="true"]')!;
     expect(composerRoot.getAttribute("data-composer-variant")).toBe("bot");
-    expect(composerRoot.getAttribute("data-composer-layout")).toBe("compact");
+    expect(composerRoot.hasAttribute("data-composer-layout")).toBe(false);
+    expect(surface.querySelector('[data-chat-composer-body="true"]')).not.toBeNull();
+    expect(surface.querySelector('[data-chat-composer-footer="true"]')).not.toBeNull();
     // Coding-only runtime mode control MUST NOT render in bot variant
     expect(composerRoot.querySelector('[aria-label="Runtime mode"]')).toBeNull();
     expect(composerRoot.querySelector('[data-resting-block="mode"]')).toBeNull();
-    // No quota ring
+    // No quota ring, no stash footer button
     expect(composerRoot.querySelector("[data-provider-quota-ring]")).toBeNull();
+    expect(composerRoot.querySelector('[data-composer-stash-button="true"]')).toBeNull();
 
     // Per-bot draft persistence across bot switches
     act(() => handle!.setValue("Draft for main bot"));
@@ -440,6 +317,5 @@ describe("V1ThreadComposer compact 1-line auto-growing layout & variant='bot'", 
     });
     expect(sent).toEqual(["main:Draft for main bot"]);
     expect(handle!.getValue()).toBe("");
-    expect(composerRoot.getAttribute("data-composer-layout")).toBe("compact");
   });
 });

@@ -895,8 +895,6 @@ export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id:
         {queueBanner}
         <V1ThreadComposer
           variant="bot"
-          prompt={activeDraft}
-          forceExpanded={editing !== null || composer.largePastes.length > 0}
           drawer={dock.drawer}
           triggerMenu={<V1ComposerTriggerMenu open={triggers.open} triggerKind={triggers.trigger?.kind ?? null} items={triggers.items} highlightedIndex={triggers.highlightedIndex} isLoading={triggers.isLoading} emptyMessage={triggers.emptyMessage} onHighlightIndex={triggers.setHighlightedIndex} onSelect={triggers.selectItem} onDismiss={triggers.dismiss} />}
           stashBadge={!editing && dock.active !== "question" && composer.stashEntries.length > 0 ? <V1ComposerStashBadge count={composer.stashEntries.length} menuOpen={composer.stashMenuOpen} onToggleMenu={() => composer.setStashMenuOpen((open) => !open)} /> : null}
