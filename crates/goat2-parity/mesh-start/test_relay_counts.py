@@ -1,4 +1,6 @@
+import json
 import unittest
+from pathlib import Path
 from counts import count, relay_counts, relay_sessions
 
 
@@ -32,11 +34,21 @@ class RelayCountsTest(unittest.TestCase):
             {'node': 'a', 'sid': 1, 'role': 'node', 'kind': 'data'},
             {'node': 'a', 'sid': 0, 'role': 'node', 'kind': 'auth'},
         ]
+        lines = [json.loads(json.dumps(dict(ev='msg', ts_ms=i, bytes=61, text=False, **event))) for i, event in enumerate(lines)]
         grouped = relay_sessions(lines)
         self.assertEqual(grouped[('a', 1)]['clientToNodeTransitions'], 2)
         self.assertEqual(grouped[('a', 2)]['clientToNodeTransitions'], 1)
         self.assertEqual(grouped[('a', 0)]['messages'], 1)
         self.assertEqual(grouped[('a', 0)]['directionChanges'], 0)
+
+    def test_recorded_messages_interleaved(self):
+        # Two recorded sessions interleaved deterministically; node ID and timestamps anonymized.
+        path = Path(__file__).with_name('interleaved-recorded.jsonl')
+        messages = [json.loads(line) for line in path.read_text().splitlines()]
+        grouped = relay_sessions(messages)
+        self.assertEqual(grouped[('member', 1)]['clientToNodeTransitions'], 2)
+        self.assertEqual(grouped[('member', 2)]['clientToNodeTransitions'], 2)
+        self.assertEqual(grouped[('member', 1)]['nodeToClientTransitions'], 2)
 
     def test_probe_and_live_link(self):
         remote = [{'kind': 'stream_open', 'at': 1, 'streamId': 1},
