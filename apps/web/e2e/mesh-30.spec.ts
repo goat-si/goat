@@ -260,8 +260,22 @@ test("mesh-30: 30 machines, 10,000 cards, hide/return, focus burst, drop, overfl
     focus.extra["firstTaskMs"] = await taskAfter("focus", focus.at);
     await new Promise((r) => setTimeout(r, HOLD_MS));
 
+    // MESH30_PROFILE_DIR=<dir>: a CPU profile of the app's page for each of drop, overflow and epoch (diagnostics, never
+    // gated): <dir>/<phase>.cpuprofile, from just before the phase mark to the end of its hold.
+    const profileDir = process.env.MESH30_PROFILE_DIR;
+    const startProfile = async () => {
+      if (!profileDir) return;
+      await cdp.send("Profiler.enable");
+      await cdp.send("Profiler.setSamplingInterval", { interval: 100 });
+      await cdp.send("Profiler.start");
+    };
+    const stopProfile = async (phase: string) => {
+      if (profileDir) writeFileSync(join(profileDir, phase + ".cpuprofile"), JSON.stringify((await cdp.send<{ profile: unknown }>("Profiler.stop")).profile));
+    };
+
     // drop: every socket goes away; the client reconnects and resumes from its last caught-up cursor. The notification
     // re-checks after the resume are timed (the longest is reported).
+    await startProfile();
     const drop = await mark("drop");
     await control("/drop");
     const resumed = await waitEvent("cards_caught_up", drop.at);
@@ -269,14 +283,18 @@ test("mesh-30: 30 machines, 10,000 cards, hide/return, focus burst, drop, overfl
     const rechecks = (await pageLog()).events.filter((e) => e.name === "notifications.recheck" && e.t >= resumed.t);
     // No re-check measured: the field stays out, so the gate fails rather than read a zero (review P2 on 1e1fd26).
     if (rechecks.length > 0) drop.extra["notificationReevalMs"] = Math.max(...rechecks.map((e) => e.ms ?? 0));
+    await stopProfile("drop");
 
     // overflow: the host catches the subscription up in place (no reconnect); wait for that catch-up to arrive.
+    await startProfile();
     const overflow = await mark("overflow");
     await control("/overflow");
     await waitEvent("cards_caught_up", overflow.at);
     await new Promise((r) => setTimeout(r, HOLD_MS));
+    await stopProfile("overflow");
 
     // epoch: a real epoch change; the reconnect gets cards_reset and all 10,000 cards, timed until they are on screen.
+    await startProfile();
     const epoch = await mark("epoch");
     await control("/epoch");
     const reset = await waitEvent("cards_reset", epoch.at);
@@ -291,6 +309,7 @@ test("mesh-30: 30 machines, 10,000 cards, hide/return, focus burst, drop, overfl
     epoch.extra["resetDeliveryMs"] = caughtUp.t - reset.t;
     epoch.extra["resetApplyRenderMs"] = rendered.t - caughtUp.t;
     await new Promise((r) => setTimeout(r, HOLD_MS));
+    await stopProfile("epoch");
 
     await writeResult(null);
     cdp.close();
