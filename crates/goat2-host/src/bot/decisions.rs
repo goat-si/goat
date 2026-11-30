@@ -92,7 +92,7 @@ fn human_required(kind: &RequestKind) -> bool {
     )
 }
 
-/// The open items of one thread. \`limit\` = the reading agent's runtime mode: a question whose
+/// The open items of one thread. `limit` = the reading agent's runtime mode: a question whose
 /// thread runs with more than that needs a person (v1 DecisionInbox projectPending,
 /// exceededDispatchModeLimit); None = the person reads.
 pub fn items_of(host: &Host, card: &ThreadCard, limit: Option<RuntimeMode>) -> Vec<DecisionItem> {
@@ -323,7 +323,8 @@ pub fn closed(host: &Host, card: &ThreadCard) -> Vec<DecisionItem> {
 
 /// Every open item the person may see (the inbox, v1 DecisionFeed), newest first (v1
 /// decisionOrder: createdAt desc, then id). Lane E's subscribe_inbox serves it; it changes with
-/// card updates and with [watch].
+/// card updates and with [watch]. Blocking: it reads every card's fold and, for threads with open
+/// requests, their log from disk, so call it from `spawn_blocking`, not on an async worker.
 pub fn inbox(host: &Host) -> Vec<DecisionItem> {
     let mut items: Vec<DecisionItem> = host
         .store()
