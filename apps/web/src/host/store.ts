@@ -275,7 +275,11 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
           const { [line.item.id]: _started, ...rest } = next.running;
           next.running = rest;
         }
-        if (line.type === "run.finished" && Object.keys(next.running).length > 0) next.running = {};
+        if (line.type === "run.finished" && Object.keys(next.running).length > 0) {
+          // Only that run's rows: a run.finished that arrives late must not end a newer run's (G12 pair review P2).
+          const kept = Object.fromEntries(Object.entries(next.running).filter(([, started]) => started.runId !== line.runId));
+          if (Object.keys(kept).length !== Object.keys(next.running).length) next.running = kept;
+        }
         if (line.type === "item.completed" && next.streaming[line.item.id] !== undefined) {
           const { [line.item.id]: _done, ...rest } = next.streaming;
           const { [line.item.id]: _kind, ...kinds } = next.streamKinds;
@@ -332,6 +336,10 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       if (output !== undefined || isToolOutputKind(frame.streamKind)) {
         // Tool output: kept beside the thread view (see HostState.toolOutput) as the host keeps it, a bounded tail for
         // command output (base: what is not kept, shown as v1's "Earlier output not shown").
+        // An item that already finished (its item.completed is in the view, which dropped its output, or its run ended)
+        // never gets a live entry again: a late snapshot would otherwise win over the logged final output until reload
+        // (G12 pair review P1). Checked only when the frame would make a new entry, once per tool item.
+        if (output === undefined && (t.endedStreams?.[frame.itemId] || completedIn(t.lines, frame.itemId))) return none(state);
         const next = appendStream(output ? { base: output.base ?? 0, text: output.text } : null, frame);
         if (next === "resync") return { state, outgoing: [{ type: "resync_item", subId: frame.subId, itemId: frame.itemId }] };
         if (next === "same") return none(state);
@@ -363,6 +371,8 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
           streamRuns: { ...v.streamRuns, [frame.itemId]: known ?? owner ?? null },
         })));
       }
+      // Text for an item with no live copy whose item.completed is logged: it finished, so no resync (G12 pair review).
+      if (t.streaming[frame.itemId] === undefined && completedIn(t.lines, frame.itemId)) return none(state);
       const next = appendStream({ base: 0, text: have }, { text: frame.text, offset: frame.offset });
       if (next === "resync") return { state, outgoing: [{ type: "resync_item", subId: frame.subId, itemId: frame.itemId }] };
       if (next === "same") return none(state);

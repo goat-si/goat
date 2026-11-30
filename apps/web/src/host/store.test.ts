@@ -200,6 +200,38 @@ describe("text_append", () => {
     s = run(s, ev(line(41, "t", { type: "run.finished", runId: "r7", outcome: "completed" })));
     expect(s.threads.t!.streaming).toEqual({});
   });
+  it("a replace snapshot or an overlapping append after the stream settled is dropped (G12 pair review P2)", () => {
+    let s = run(withSub(),
+      ev(line(1, "t", { type: "run.started", runId: "r1", inputIds: [], generation: 1, engineRef: null })),
+      { type: "text_append", subId: "s1", threadId: "t", itemId: "a", offset: 0, text: "1 2 3" },
+      ev(line(2, "t", { type: "run.finished", runId: "r1", outcome: "interrupted", reason: "Stopped." })));
+    expect(s.threads.t!.settledStreams?.["a"]).toMatchObject({ text: "1 2 3" });
+    for (const f of [
+      { type: "text_append", subId: "s1", threadId: "t", itemId: "a", offset: 0, text: "1 2 3 4", replace: true },
+      { type: "text_append", subId: "s1", threadId: "t", itemId: "a", offset: 2, text: "2 3 4" },
+    ] as HostFrame[]) {
+      const r = apply(s, f);
+      expect(r.state).toBe(s);
+      expect(r.outgoing).toEqual([]);
+    }
+    // And after the host's own item.completed for it, a replace snapshot stays out too.
+    s = run(s, ev(line(3, "t", { type: "item.completed", runId: "r1", engineLocator: null, item: { ...item("t", "r1", "a", "t", { type: "assistant_message", messageId: "m", text: "1 2 3", streaming: false }), status: "interrupted" } as import("./wire.ts").TurnItem })));
+    const r = apply(s, { type: "text_append", subId: "s1", threadId: "t", itemId: "a", offset: 0, text: "1 2 3", replace: true } as HostFrame);
+    expect(r.state.threads.t!.streaming).toEqual({});
+    expect(r.outgoing).toEqual([]);
+  });
+  it("a late run.finished ends only its own run's running rows (G12 pair review P2)", () => {
+    const started = (runId: string, id: string): HostFrame => ({ type: "item_started", subId: "s1", threadId: "t", item: item("t", runId, id, "t", { type: "command_execution", input: "ls", exitCode: null }) } as HostFrame);
+    let s = run(withSub(),
+      ev(line(1, "t", { type: "run.started", runId: "r1", inputIds: [], generation: 1, engineRef: null })),
+      started("r1", "old"),
+      ev(line(3, "t", { type: "run.started", runId: "r2", inputIds: [], generation: 2, engineRef: null })),
+      started("r2", "new"));
+    s = run(s, ev(line(2, "t", { type: "run.finished", runId: "r1", outcome: "interrupted", reason: "Stopped." })));
+    expect(Object.keys(s.threads.t!.running)).toEqual(["new"]);
+    s = run(s, ev(line(4, "t", { type: "run.finished", runId: "r2", outcome: "completed" })));
+    expect(s.threads.t!.running).toEqual({});
+  });
   it("appends at the UTF-16 offset and asks for a resync on mismatch", () => {
     const base = withSub();
     const a = apply(base, { type: "text_append", subId: "s1", threadId: "t", itemId: "x", offset: 0, text: "hi 👋" });
@@ -268,6 +300,21 @@ describe("tool output (P3-R: batched 100ms, never in the thread view)", () => {
     expect(apply(s, { ...out("d", 3, "!", "command_output"), subId: "stale" } as HostFrame).state).toBe(s);
     s = run(s, { type: "thread_reset", subId: "s1", threadId: "t", reason: "epoch_changed", epoch: "e2" });
     expect(s.toolOutput).toEqual({});
+  });
+  it("a snapshot of a tool item that already finished makes no live entry, so the logged output stays (G12 pair review P1)", () => {
+    let s = run(withSub(),
+      ev(line(1, "t", { type: "run.started", runId: "r1", inputIds: [], generation: 1, engineRef: null })),
+      out("c", 0, "building", "command_output"));
+    s = run(s, ev(line(2, "t", { type: "item.completed", runId: "r1", engineLocator: null, item: item("t", "r1", "c", "t", { type: "command_execution", input: "make", exitCode: 0 }) })));
+    expect(s.toolOutput).toEqual({});
+    // A replace snapshot, an offset-0 snapshot and a continuing append all stay out, with no resync.
+    for (const f of [{ ...out("c", 40, "tail", "command_output"), replace: true } as HostFrame, out("c", 0, "building", "command_output"), out("c", 8, "!")]) {
+      const r = apply(s, f);
+      expect(r.state).toBe(s);
+      expect(r.outgoing).toEqual([]);
+    }
+    // Another item streams as before.
+    expect(run(s, out("d", 0, "next", "command_output")).toolOutput.t!.d).toEqual({ kind: "command_output", text: "next" });
   });
   it("tells tool-output frames apart from answer text", () => {
     const s = run(withSub(), out("c", 0, "x", "command_output"));

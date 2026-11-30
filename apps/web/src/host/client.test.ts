@@ -118,6 +118,33 @@ describe("client + fake host", () => {
     expect(second.entries[0]).toBe(before.entries[0]);
     stop();
   });
+  it("an idle card settles an open thread's live text only once it has applied that run's start (G12 pair review P2, client card path)", async () => {
+    const { client, fake } = setup();
+    await tick(5);
+    const stop = client.watchThread("t-reviewer");
+    await tick(5);
+    const f = fake as unknown as { threadSubs: Map<string, string>; cardSubs: Set<string>; emit: (f: unknown) => void };
+    const subId = [...f.threadSubs].find(([, id]) => id === "t-reviewer")![0];
+    f.emit({ type: "thread_event", subId, threadId: "t-reviewer", line: { v: 1, seq: 1_000_000, at: "2026-11-30T00:00:00Z", type: "run.started", runId: "r-live", inputIds: [], generation: 1, engineRef: null } });
+    f.emit({ type: "text_append", subId, threadId: "t-reviewer", itemId: "it-live", offset: 0, text: "1 … 87" });
+    await tick(1);
+    const view = () => client.getSnapshot().state.threads["t-reviewer"]!;
+    expect(view().streaming).toEqual({ "it-live": "1 … 87" });
+    const idle = (cardSeq: number, appliedSeq: number) => {
+      const card = { ...client.getSnapshot().state.cards["t-reviewer"]!, status: "idle", cardSeq, appliedSeq };
+      for (const id of f.cardSubs) f.emit({ type: "card_changed", subId: id, card });
+    };
+    // An idle card from before the run started (cards and lines travel apart) leaves the text live.
+    idle(900_000, 999_999);
+    await tick(1);
+    expect(view().streaming).toEqual({ "it-live": "1 … 87" });
+    // Once the card has applied the run's start, the text settles, kept and finished, in that run.
+    idle(900_001, 1_000_000);
+    await tick(1);
+    expect(view().streaming).toEqual({});
+    expect(view().settledStreams?.["it-live"]).toMatchObject({ text: "1 … 87", runId: "r-live" });
+    stop();
+  });
   it("prunes transcripts restored from the cache to the 5 newest closed threads", () => {
     const world = demoWorld();
     const ids = Object.keys(world.threads).slice(0, 7);
