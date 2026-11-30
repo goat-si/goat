@@ -120,6 +120,9 @@ pub struct HostOptions {
     pub secret_reader: Option<Arc<dyn crate::secrets::ReferenceReader>>,
     /// Optional platform computer-use engine for screen cells.
     pub app_engine: Option<Arc<dyn crate::screen::app_port::AppEngine>>,
+    /// A fake-only Forge service for unit tests; production has no injection path.
+    #[cfg(test)]
+    pub(crate) forge: Option<crate::forge::ForgeService>,
 }
 
 impl std::fmt::Debug for HostOptions {
@@ -202,6 +205,8 @@ impl HostOptions {
             bot_guards: crate::bot::guards::GuardOptions::default(),
             secret_reader: None,
             app_engine: None,
+            #[cfg(test)]
+            forge: None,
         }
     }
 }
@@ -432,6 +437,7 @@ fn bound_command_tails(live: &mut HashMap<ThreadId, LiveThread>) {
 
 pub(crate) struct Inner {
     pub opts: HostOptions,
+    pub forge: Option<crate::forge::ForgeService>,
     pub store: Arc<dyn ThreadStore>,
     /// Title generations at once (thread_actions/title.rs): one, apart from the run start slots
     /// so a slow title never holds up a thread's start.
@@ -702,6 +708,10 @@ impl Host {
         let skills = crate::skills::GlobalSkills::for_data_dir(&opts.data_dir);
         let secret_reader = opts.secret_reader.clone();
         let app_engine = opts.app_engine.clone();
+        #[cfg(test)]
+        let forge = opts.forge.clone();
+        #[cfg(not(test))]
+        let forge = None;
         let mcp_servers = crate::mcp_servers::McpServerStore::open(&opts.data_dir)
             .map(Arc::new)
             .map_err(|e| {
@@ -725,6 +735,7 @@ impl Host {
         let held_queues = load_held_queues(&opts.data_dir);
         let host = Self {
             inner: Arc::new(Inner {
+                forge,
                 title_jobs: Arc::new(tokio::sync::Semaphore::new(1)),
                 title_running: Mutex::new(Default::default()),
                 sched: Scheduler::new(opts.max_runs, opts.max_starts),
@@ -2732,6 +2743,8 @@ mod command_tail_tests {
 
 #[cfg(test)]
 mod card_order_tests;
+#[cfg(test)]
+mod forge_route_tests;
 
 #[cfg(test)]
 mod phone_invite_tests;

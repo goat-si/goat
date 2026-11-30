@@ -612,6 +612,13 @@ pub(crate) async fn handle_merge_back_for(
             "secret answers are not available yet",
         ));
     }
+    if matches!(
+        frame,
+        Command::ForgeProviders { .. } | Command::PrGet { .. }
+    ) && host.inner.forge.is_some()
+    {
+        return Box::pin(forge_read(host, &frame)).await;
+    }
     // Pull request reads answer one fixed refusal until the forge route lands (P3-G S6), before
     // the dedupe cache sees them, so a reused clientRequestId cannot turn it into a conflict.
     if matches!(
@@ -966,6 +973,94 @@ pub(crate) async fn handle_merge_back_for(
     let reply = remember(host, key.clone(), args, executed, pathless_cache, read_only);
     finish.answer(reply.clone());
     reply
+}
+
+#[allow(clippy::result_large_err)]
+fn forge_project_request(
+    host: &Host,
+    project_id: &goat2_contracts::ProjectId,
+) -> Result<crate::forge::PullRequestRef, CommandError> {
+    let project = host
+        .inner
+        .projects
+        .as_ref()
+        .ok()
+        .and_then(|projects| projects.get(project_id, false))
+        .ok_or_else(|| command_error(Reason::NotAllowed, "project is not available"))?;
+    let (forge_host, repository) = project
+        .repository_identity
+        .as_ref()
+        .and_then(|identity| identity.canonical_key.as_str().split_once('/'))
+        .unwrap_or(("", ""));
+    Ok(crate::forge::PullRequestRef {
+        cwd: project.workspace_root.as_str().into(),
+        host: forge_host.to_ascii_lowercase(),
+        repository: repository.to_owned(),
+        number: std::num::NonZeroU32::MIN,
+    })
+}
+
+async fn forge_read(host: &Host, frame: &Command) -> CommandReply {
+    use crate::api::WsHost;
+    use crate::forge::{ForgeOperation, ForgeRead};
+    let forge = host.inner.forge.as_ref().expect("forge was checked");
+    let failed = || command_error(Reason::NotAvailable, "pull request read failed");
+    match frame {
+        Command::PrGet {
+            thread_id,
+            pull_request,
+            fresh,
+            ..
+        } => {
+            let request = host.authorize_pull_request(thread_id, pull_request)?;
+            let detail = if *fresh == Some(true) {
+                match forge
+                    .read_fresh(request.clone(), ForgeOperation::PullRequestDetail)
+                    .await
+                    .map_err(|_| failed())?
+                {
+                    ForgeRead::Detail(detail) => detail,
+                    _ => return Err(failed()),
+                }
+            } else {
+                let lease = forge
+                    .try_open_visible(request.clone())
+                    .map_err(|_| failed())?;
+                forge.read_detail(lease.id()).await.map_err(|_| failed())?
+            };
+            if host.authorize_pull_request(thread_id, pull_request)? != request {
+                return Err(command_error(
+                    Reason::NotAllowed,
+                    "pull request access is no longer available",
+                ));
+            }
+            Ok(CommandValue {
+                pull_request: Some(Box::new(detail.into())),
+                ..Default::default()
+            })
+        }
+        Command::ForgeProviders { project_id, .. } => {
+            let request = forge_project_request(host, project_id)?;
+            let result = forge
+                .read_fresh(request.clone(), ForgeOperation::ProviderStatus)
+                .await
+                .map_err(|_| failed())?;
+            if forge_project_request(host, project_id)? != request {
+                return Err(command_error(
+                    Reason::NotAllowed,
+                    "project is not available",
+                ));
+            }
+            match result {
+                ForgeRead::Providers(values) => Ok(CommandValue {
+                    forge_providers: Some(Box::new(values.into_iter().map(Into::into).collect())),
+                    ..Default::default()
+                }),
+                _ => Err(failed()),
+            }
+        }
+        _ => Err(failed()),
+    }
 }
 
 /// A file save's reply without its path, for the dedupe cache.
@@ -3438,6 +3533,61 @@ pub(crate) async fn rebuild_dedupe(host: &Host) {
 
 #[async_trait]
 impl WsHost for Host {
+    fn forge(&self) -> Option<crate::forge::ForgeService> {
+        self.inner.forge.clone()
+    }
+    fn authorize_pull_request(
+        &self,
+        thread_id: &ThreadId,
+        pull_request: &goat2_contracts::PullRequestRef,
+    ) -> Result<crate::forge::PullRequestRef, CommandError> {
+        let card = self
+            .inner
+            .store
+            .card_checked(thread_id)
+            .ok()
+            .flatten()
+            .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
+        let project_id = card
+            .project_id
+            .ok_or_else(|| command_error(Reason::NotAllowed, "thread has no project"))?;
+        let project = self
+            .inner
+            .projects
+            .as_ref()
+            .ok()
+            .and_then(|projects| projects.get(&project_id, false))
+            .ok_or_else(|| command_error(Reason::NotAllowed, "project is not available"))?;
+        let identity = project.repository_identity.as_ref().ok_or_else(|| {
+            command_error(Reason::NotAllowed, "connect this project to its repository")
+        })?;
+        let key = identity.canonical_key.as_str();
+        let Some((host, repository)) = key.split_once('/') else {
+            return Err(command_error(
+                Reason::NotAllowed,
+                "connect this project to its repository",
+            ));
+        };
+        // DNS hosts are case-insensitive; GitHub repository names are case-insensitive.
+        // Other providers keep their repository's case to avoid crossing scopes.
+        let same_repository = if host.eq_ignore_ascii_case("github.com") {
+            repository.eq_ignore_ascii_case(&pull_request.repository)
+        } else {
+            repository == pull_request.repository
+        };
+        if !host.eq_ignore_ascii_case(&pull_request.host) || !same_repository {
+            return Err(command_error(
+                Reason::NotAllowed,
+                "pull request is not in this project",
+            ));
+        }
+        Ok(crate::forge::PullRequestRef {
+            cwd: project.workspace_root.as_str().into(),
+            host: host.to_ascii_lowercase(),
+            repository: repository.to_owned(),
+            number: pull_request.number,
+        })
+    }
     fn ui_token(&self) -> String {
         self.inner.opts.ui_token.clone()
     }
@@ -3750,22 +3900,22 @@ mod dedupe_tests {
 
     #[tokio::test]
     async fn simultaneous_merge_requests_join_or_conflict() {
-        merge_test("join").await;
+        Box::pin(merge_test("join")).await;
     }
 
     #[tokio::test]
     async fn merge_caller_cancellation_preserves_acceptance() {
-        merge_test("cancel").await;
+        Box::pin(merge_test("cancel")).await;
     }
 
     #[tokio::test]
     async fn merge_settlement_failure_remains_unknown() {
-        merge_test("settlement").await;
+        Box::pin(merge_test("settlement")).await;
     }
 
     #[tokio::test]
     async fn merge_shutdown_aborts_paused_preparation() {
-        merge_test("shutdown").await;
+        Box::pin(merge_test("shutdown")).await;
     }
 
     #[tokio::test]
@@ -3776,6 +3926,39 @@ mod dedupe_tests {
         use crate::stall::StallRecorder;
         use crate::store::LaneAStore;
         use std::sync::Arc;
+
+        struct CountingBackend(std::sync::atomic::AtomicUsize);
+        #[async_trait::async_trait]
+        impl crate::forge::ForgeBackend for CountingBackend {
+            async fn read_pull_request(
+                &self,
+                _request: &crate::forge::PullRequestRef,
+            ) -> Result<goat2_contracts::PullRequestSummary, crate::forge::ForgeBackendError>
+            {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Err(crate::forge::ForgeError::Unavailable.into())
+            }
+            async fn read_detail(
+                &self,
+                _request: &crate::forge::PullRequestRef,
+            ) -> Result<crate::forge::protocol::PullRequestDetail, crate::forge::ForgeBackendError>
+            {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Err(crate::forge::ForgeError::Unavailable.into())
+            }
+            async fn read_providers(
+                &self,
+                _request: &crate::forge::PullRequestRef,
+            ) -> Result<
+                Vec<crate::forge::protocol::ForgeProviderStatus>,
+                crate::forge::ForgeBackendError,
+            > {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Err(crate::forge::ForgeError::Unavailable.into())
+            }
+        }
+        let backend = Arc::new(CountingBackend(std::sync::atomic::AtomicUsize::new(0)));
+        let _uninjected_service = crate::forge::ForgeService::new(backend.clone());
 
         let dir = tempfile::tempdir().unwrap();
         let (store, _) = LaneAStore::open(dir.path()).unwrap();
@@ -3844,46 +4027,47 @@ mod dedupe_tests {
             dedupe.get("held").unwrap().args,
             Some(serde_json::json!({"other":"command"}))
         );
+        assert_eq!(backend.0.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
     async fn merge_back_shutdown_bounded_admitting_reopens_unknown() {
-        merge_test("bounded").await;
+        Box::pin(merge_test("bounded")).await;
     }
 
     #[tokio::test]
     async fn merge_back_caller_ends_after_admission_releases_receipt() {
-        merge_test("fence-ended").await;
+        Box::pin(merge_test("fence-ended")).await;
     }
 
     #[tokio::test]
     async fn merge_back_stopping_caller_releases_receipt() {
-        merge_test("fence-stopping").await;
+        Box::pin(merge_test("fence-stopping")).await;
     }
 
     #[tokio::test]
     async fn merge_back_replaced_caller_releases_receipt() {
-        merge_test("fence-replaced").await;
+        Box::pin(merge_test("fence-replaced")).await;
     }
 
     #[tokio::test]
     async fn merge_back_concurrent_caller_ending_releases_receipt() {
-        merge_test("fence-concurrent").await;
+        Box::pin(merge_test("fence-concurrent")).await;
     }
 
     #[tokio::test]
     async fn merge_back_ended_caller_receipt_absent_after_restart() {
-        merge_test("fence-restart").await;
+        Box::pin(merge_test("fence-restart")).await;
     }
 
     #[tokio::test]
     async fn merge_back_self_caller_ends_before_actor_step() {
-        merge_test("fence-self").await;
+        Box::pin(merge_test("fence-self")).await;
     }
 
     #[tokio::test]
     async fn merge_back_late_turn_started_keeps_stop_fence() {
-        merge_test("fence-late-start").await;
+        Box::pin(merge_test("fence-late-start")).await;
     }
 
     async fn merge_test(case: &str) {

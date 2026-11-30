@@ -35,6 +35,7 @@ const MERGED_DETAIL_TTL: Duration = Duration::from_secs(10 * 60);
 const CACHE_CAPACITY: usize = 128;
 const MAX_FLIGHTS: usize = 64;
 const MAX_WAITERS: usize = 64;
+const MAX_VISIBLE_SURFACES: usize = 64;
 static NEXT_SURFACE_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -269,8 +270,36 @@ pub struct ForgeService {
     backend: Backend,
     state: Arc<Mutex<State>>,
     clock: Arc<dyn Clock>,
+    visible_slots: Arc<tokio::sync::Semaphore>,
+}
+
+/// A bounded visible surface, released even when its owning task is aborted.
+pub struct VisibleSurface {
+    service: ForgeService,
+    id: SurfaceId,
+    _slot: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl VisibleSurface {
+    pub fn id(&self) -> SurfaceId {
+        self.id
+    }
+}
+
+impl Drop for VisibleSurface {
+    fn drop(&mut self) {
+        self.service.close_surface(self.id);
+    }
 }
 impl ForgeService {
+    #[cfg(test)]
+    pub(crate) fn visible_surface_count(&self) -> usize {
+        self.state
+            .lock()
+            .expect("forge state poisoned")
+            .surfaces
+            .len()
+    }
     /// WP1 compatibility: a credential-free fake-only scope. Never use for a real provider.
     pub fn new(backend: Arc<dyn ForgeBackend>) -> Self {
         Self::construct(Backend::Fake(backend))
@@ -284,7 +313,25 @@ impl ForgeService {
             backend,
             state: Arc::new(Mutex::new(State::default())),
             clock: Arc::new(SystemClock),
+            visible_slots: Arc::new(tokio::sync::Semaphore::new(MAX_VISIBLE_SURFACES)),
         }
+    }
+    /// Admit a fake visible surface without allowing unbounded socket subscriptions.
+    pub fn try_open_visible(&self, request: PullRequestRef) -> Result<VisibleSurface, ForgeError> {
+        if !matches!(self.backend, Backend::Fake(_)) {
+            return Err(ForgeError::Unavailable);
+        }
+        let slot = self
+            .visible_slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| ForgeError::Busy)?;
+        let id = self.open_surface(request);
+        Ok(VisibleSurface {
+            service: self.clone(),
+            id,
+            _slot: slot,
+        })
     }
     /// Open a credential-free WP1 fake surface. No I/O is started here.
     pub fn open_surface(&self, request: PullRequestRef) -> SurfaceId {

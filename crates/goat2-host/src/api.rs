@@ -230,6 +230,22 @@ pub struct AttentionPage {
 /// What the WebSocket module needs from the host.
 #[async_trait]
 pub trait WsHost: Send + Sync + 'static {
+    /// Fake Forge service, absent on production hosts until WP4.
+    fn forge(&self) -> Option<crate::forge::ForgeService> {
+        None
+    }
+    /// Resolve a public PR only after checking the thread and its project's repository.
+    #[allow(clippy::result_large_err)]
+    fn authorize_pull_request(
+        &self,
+        _thread_id: &ThreadId,
+        _pull_request: &goat2_contracts::PullRequestRef,
+    ) -> Result<crate::forge::PullRequestRef, CommandError> {
+        Err(command_error(
+            Reason::NotAvailable,
+            "pull requests are not available yet",
+        ))
+    }
     /// The UI bearer token (`GOAT2_HOST_TOKEN` or generated).
     fn ui_token(&self) -> String;
     /// Read-only store access for replay and pages (call body reads in `spawn_blocking`).

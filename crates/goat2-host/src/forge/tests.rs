@@ -280,6 +280,33 @@ fn setup() -> (ForgeService, Arc<FakeBackend>, Arc<FakeClock>) {
     (service, backend, clock)
 }
 
+#[test]
+fn visible_surfaces_are_bounded_shared_and_released_on_drop() {
+    let (service, backend, _) = setup();
+    let another_handle = service.clone();
+    let mut leases: Vec<_> = (0..MAX_VISIBLE_SURFACES)
+        .map(|_| service.try_open_visible(request()).unwrap())
+        .collect();
+    assert!(matches!(
+        another_handle.try_open_visible(request()),
+        Err(ForgeError::Busy)
+    ));
+    assert_eq!(
+        service.state.lock().unwrap().surfaces.len(),
+        MAX_VISIBLE_SURFACES
+    );
+    drop(leases.pop());
+    let replacement = another_handle.try_open_visible(request()).unwrap();
+    assert_eq!(
+        service.state.lock().unwrap().surfaces.len(),
+        MAX_VISIBLE_SURFACES
+    );
+    drop(replacement);
+    drop(leases);
+    assert!(service.state.lock().unwrap().surfaces.is_empty());
+    assert!(backend.calls().is_empty());
+}
+
 #[tokio::test]
 async fn closed_surface_never_calls_backend_even_when_read_was_created_before_close() {
     let (service, backend, _) = setup();

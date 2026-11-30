@@ -532,11 +532,27 @@ async fn connection(socket: WebSocket, app: App) {
                             continue;
                         }
                         match frame {
-                            ClientFrame::SubscribePullRequest { sub_id, .. } => {
+                            ClientFrame::SubscribePullRequest { sub_id, thread_id, pull_request } => {
                                 // A reused subId replaces its stream as every subscribe does, even when refused.
                                 providers_subs.lock().expect("providers subs").remove(&sub_id);
                                 if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
-                                error(&tx,Some(sub_id),None,"not_available","pull requests are not available yet")
+                                let Some(forge) = app.host.forge() else { error(&tx,Some(sub_id),None,"not_available","pull requests are not available yet"); continue; };
+                                let request = match app.host.authorize_pull_request(&thread_id, &pull_request) {
+                                    Ok(request) => request,
+                                    Err(e) => { error(&tx,Some(sub_id),None,&e.reason,&e.message); continue; }
+                                };
+                                let cards = app.host.watch_cards();
+                                let projects = app.host.watch_projects();
+                                if app.host.authorize_pull_request(&thread_id, &pull_request).ok().as_ref() != Some(&request) {
+                                    error(&tx,Some(sub_id),None,"not_allowed","pull request access is no longer available"); continue;
+                                }
+                                let lease = match forge.try_open_visible(request.clone()) {
+                                    Ok(lease) => lease,
+                                    Err(_) => { error(&tx,Some(sub_id),None,"busy","pull request surface is unavailable"); continue; }
+                                };
+                                let host=app.host.clone(); let tx=tx.for_subscription(); let id=sub_id.clone();
+                                let handle=tokio::spawn(async move { pull_request_feed(PrFeed { host, tx, id, thread_id, pull_request, request, forge, lease, cards, projects }).await });
+                                subs.insert(sub_id,(handle,None));
                             }
                             ClientFrame::SubscribeCards { include_remote, sub_id, after } => {
                                 if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
@@ -681,6 +697,72 @@ async fn connection(socket: WebSocket, app: App) {
     }
     for (_, (handle, _)) in subs {
         handle.abort();
+    }
+}
+
+struct PrFeed {
+    host: Arc<dyn WsHost>,
+    tx: Tx,
+    id: String,
+    thread_id: ThreadId,
+    pull_request: goat2_contracts::PullRequestRef,
+    request: crate::forge::PullRequestRef,
+    forge: crate::forge::ForgeService,
+    lease: crate::forge::VisibleSurface,
+    cards: broadcast::Receiver<CardUpdate>,
+    projects: Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String>,
+}
+
+async fn pull_request_feed(mut feed: PrFeed) {
+    let Ok(mut projects) = feed.projects else {
+        return;
+    };
+    let read = feed.forge.read_detail(feed.lease.id());
+    tokio::pin!(read);
+    let mut pending = true;
+    loop {
+        let detail = tokio::select! {
+            detail = &mut read, if pending => { pending = false; Some(detail) },
+            event = feed.cards.recv() => { if matches!(event, Err(broadcast::error::RecvError::Closed)) { return; } None },
+            event = projects.changed() => { if event.is_err() { return; } None },
+        };
+        if feed
+            .host
+            .authorize_pull_request(&feed.thread_id, &feed.pull_request)
+            .ok()
+            .as_ref()
+            != Some(&feed.request)
+        {
+            error(
+                &feed.tx,
+                Some(feed.id),
+                None,
+                "not_allowed",
+                "pull request access is no longer available",
+            );
+            return;
+        }
+        if let Some(detail) = detail {
+            match detail {
+                Ok(detail) => send(
+                    &feed.tx,
+                    HostFrame::PrChanged {
+                        sub_id: feed.id.clone(),
+                        pull_request: Box::new(detail.into()),
+                    },
+                ),
+                Err(_) => {
+                    error(
+                        &feed.tx,
+                        Some(feed.id),
+                        None,
+                        "not_available",
+                        "pull request read failed",
+                    );
+                    return;
+                }
+            }
+        }
     }
 }
 
