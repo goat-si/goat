@@ -1006,12 +1006,14 @@ impl InboxWire {
     }
 }
 
-/// The wire form of each inbox snapshot that a subscription still holds ([InboxWire]). An entry
-/// lives while its snapshot does (the feed's current value, or a subscription's last sent list);
-/// frames already queued keep their own share of its JSON.
+/// The wire form of each inbox snapshot ([InboxWire]), found here by the subscriptions sending
+/// it. The cache holds it weakly: each subscription holds the wire of the list it last sent, so a
+/// snapshot's JSON is freed once no subscription holds it (all moved on, or ended), and frames
+/// already queued keep their own share of it. An entry whose snapshot or wire is gone is dropped
+/// at the next lookup.
 #[derive(Default)]
 struct InboxWires {
-    wires: std::sync::Mutex<Vec<(InboxSnapshot, Arc<InboxWireCell>)>>,
+    wires: std::sync::Mutex<Vec<(InboxSnapshot, std::sync::Weak<InboxWireCell>)>>,
     /// Snapshots serialized so far (a test probe).
     built: AtomicU64,
 }
@@ -1024,15 +1026,16 @@ impl InboxWires {
             let mut wires = self.wires.lock().unwrap_or_else(|p| p.into_inner());
             // A snapshot nobody holds any more is never asked for again: its allocation stays
             // while a Weak points at it, so its address is not reused by a live one meanwhile.
-            wires.retain(|(snapshot, _)| snapshot.strong_count() > 0);
-            match wires
+            wires.retain(|(snapshot, cell)| snapshot.strong_count() > 0 && cell.strong_count() > 0);
+            let held = wires
                 .iter()
                 .find(|(snapshot, _)| std::ptr::eq(snapshot.as_ptr(), Arc::as_ptr(items)))
-            {
-                Some((_, cell)) => cell.clone(),
+                .and_then(|(_, cell)| cell.upgrade());
+            match held {
+                Some(cell) => cell,
                 None => {
-                    let cell = Arc::default();
-                    wires.push((Arc::downgrade(items), Arc::clone(&cell)));
+                    let cell: Arc<InboxWireCell> = Arc::default();
+                    wires.push((Arc::downgrade(items), Arc::downgrade(&cell)));
                     cell
                 }
             }
@@ -1141,6 +1144,9 @@ async fn inbox(
 ) {
     let full = tx.unbounded();
     let mut last: Option<crate::core::inbox_feed::InboxItems> = None;
+    // The wire form of `last`, held (never read) so other subscriptions sending it share it
+    // ([InboxWires]).
+    let mut _last_wire: Option<Arc<InboxWireCell>> = None;
     let mut snapshot_seq: u64 = 0;
     // The client was told the current list is too large (until one fits); the host logged it.
     let (mut refused, mut warned) = (false, false);
@@ -1169,6 +1175,10 @@ async fn inbox(
                     );
                     unreadable = true;
                 }
+                // The next list read goes out even when it equals the one sent before the
+                // failure: it tells the client the inbox is current again (C5-30).
+                last = None;
+                _last_wire = None;
                 if rx.changed().await.is_err() {
                     return;
                 }
@@ -1179,8 +1189,8 @@ async fn inbox(
             .as_ref()
             .is_none_or(|sent| !Arc::ptr_eq(sent, &items) && **sent != *items)
         {
-            let wire = wires.wire(&items);
-            let wire = wire
+            let wire_cell = wires.wire(&items);
+            let wire = wire_cell
                 .as_ref()
                 .and_then(|cell| cell.get())
                 .and_then(Option::as_ref);
@@ -1276,6 +1286,7 @@ async fn inbox(
                 None => tracing::error!("an inbox frame failed to serialize and was not sent"),
             }
             last = Some(items);
+            _last_wire = wire_cell;
         }
         if rx.changed().await.is_err() {
             return;
@@ -8108,6 +8119,115 @@ mod tests {
         let (last, rest) = parts.split_last().unwrap();
         assert_eq!(last["unreadable"], json!({"threadIds":["a"],"total":1}));
         assert!(rest.iter().all(|p| p.get("unreadable").is_none()));
+    }
+
+    /// C5-30 (lane F clears its "couldn't refresh" state on it): after a failure, the list read
+    /// next is sent even when it equals the one sent before the failure.
+    #[tokio::test]
+    async fn a_recovered_list_equal_to_the_last_one_is_sent_again() {
+        use crate::core::inbox_feed::InboxReadFailed;
+        let (_dir, host, url) = setup().await;
+        host.serves_inbox.store(true, Ordering::SeqCst);
+        let _ = host
+            .inbox
+            .send_replace(Ok(Arc::new(vec![decision("d1", "")].into())));
+        let mut ws = connect(&url).await;
+        write(&mut ws, json!({"type":"subscribe_inbox","subId":"in"})).await;
+        assert_eq!(inbox_ids(&read(&mut ws).await), ["d1"]);
+        let _ = host.inbox.send_replace(Err(InboxReadFailed::Failed));
+        assert_eq!(read(&mut ws).await["code"], "store_error");
+        let _ = host
+            .inbox
+            .send_replace(Ok(Arc::new(vec![decision("d1", "")].into())));
+        let frames = frames_of_in_before_a_command(&mut ws, "q1").await;
+        assert_eq!(frames.len(), 1, "{frames:?}");
+        assert_eq!(inbox_ids(&frames[0]), ["d1"]);
+    }
+
+    /// The same for a list sent in parts: the recovered list goes out again whole, as a new
+    /// snapshot.
+    #[tokio::test]
+    async fn a_recovered_split_list_equal_to_the_last_one_is_sent_again_as_a_new_snapshot() {
+        use crate::core::inbox_feed::InboxReadFailed;
+        const PHASE: Duration = Duration::from_secs(30);
+        let (_dir, host, url) = setup().await;
+        host.serves_inbox.store(true, Ordering::SeqCst);
+        let pad = "x".repeat(16 * 1024);
+        let list: Vec<_> = (0..200).map(|n| decision(&format!("h{n}"), &pad)).collect();
+        let _ = host.inbox.send_replace(Ok(Arc::new(list.clone().into())));
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"subscribe_inbox","subId":"in","acceptParts":true}),
+        )
+        .await;
+        async fn snapshot(ws: &mut Socket) -> (String, Vec<String>) {
+            let phase = tokio::time::Instant::now() + PHASE;
+            let mut ids = Vec::new();
+            loop {
+                let frame = read_by(ws, phase, || "the snapshot did not finish".into()).await;
+                let id = frame["part"]["snapshotId"]
+                    .as_str()
+                    .expect("a part")
+                    .to_owned();
+                ids.extend(inbox_ids(&frame));
+                if frame["part"]["last"] == true {
+                    return (id, ids);
+                }
+            }
+        }
+        let (first, ids) = snapshot(&mut ws).await;
+        assert_eq!(ids.len(), 200);
+        let _ = host.inbox.send_replace(Err(InboxReadFailed::Failed));
+        assert_eq!(read(&mut ws).await["code"], "store_error");
+        let _ = host.inbox.send_replace(Ok(Arc::new(list.into())));
+        let (again, ids_again) = snapshot(&mut ws).await;
+        assert_ne!(first, again, "a new snapshot");
+        assert_eq!(ids_again, ids);
+    }
+
+    /// A snapshot's wire form lives only while a subscription holds it: once the subscription
+    /// has moved on to a newer list, and once it has ended, the earlier wire is freed without
+    /// waiting for another lookup.
+    #[tokio::test]
+    async fn a_snapshots_wire_is_freed_once_no_subscription_holds_it() {
+        let a: crate::core::inbox_feed::InboxItems = Arc::new(vec![decision("a", "")].into());
+        let (feed, _) = tokio::sync::watch::channel(Ok(a.clone()));
+        let wires = Arc::new(InboxWires::default());
+        let (raw, mut rx) = mpsc::unbounded_channel();
+        let tx = Tx::new(raw, 1 << 20).for_subscription();
+        let task = tokio::spawn(inbox(
+            feed.subscribe(),
+            tx,
+            "in".into(),
+            false,
+            wires.clone(),
+        ));
+        let next = |rx: &mut mpsc::UnboundedReceiver<Outgoing>| {
+            let frame = rx.try_recv().map(|out| out.into_text());
+            frame.ok()
+        };
+        async fn freed(wire: &std::sync::Weak<InboxWireCell>) {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while wire.strong_count() > 0 {
+                assert!(Instant::now() < deadline, "the wire was kept");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while next(&mut rx).is_none() {
+            assert!(Instant::now() < deadline, "no first list");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let wire_a = Arc::downgrade(&wires.wire(&a).expect("a's wire"));
+        drop(a);
+        let b: crate::core::inbox_feed::InboxItems = Arc::new(vec![decision("b", "")].into());
+        let _ = feed.send_replace(Ok(b.clone()));
+        freed(&wire_a).await;
+        let wire_b = Arc::downgrade(&wires.wire(&b).expect("b's wire"));
+        task.abort();
+        let _ = task.await;
+        freed(&wire_b).await;
     }
 
     /// A client that subscribes while the inbox cannot be read gets store_error, never an empty

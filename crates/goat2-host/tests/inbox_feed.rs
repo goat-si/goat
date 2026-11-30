@@ -1109,31 +1109,68 @@ async fn an_expired_ask_leaves_the_feed_when_the_timer_closes_it() {
     say(&t, &id, "x-1", "plan the release").await;
     eventually("running", || running(&t, &id)).await;
     let me = caller(&t, &id).await;
-    let mut ask = decision_args("Before noon?");
-    ask.expires_at = Some(soon());
-    assert!(matches!(
-        t.host.request_ask(&me, ask).await,
-        SurfaceResult::NeedsHuman { .. }
-    ));
-    let start = Instant::now();
-    while !rx
-        .borrow_and_update()
-        .as_ref()
-        .unwrap()
-        .iter()
-        .any(|i| i.title == "Before noon?")
-    {
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "the ask never listed"
-        );
-        let _ = tokio::time::timeout(Duration::from_millis(200), rx.changed()).await;
+    // The ask has to be listed before it expires to show the timer taking it out: on a host
+    // too slow for that (the read filter already left it out), ask again with a new expiry.
+    // Its expiry is real time: the actor closes an ask as expired only once its expiresAt has
+    // passed on the host's clock (nobody expires an ask early), so no test hook can advance it.
+    let mut title = None;
+    let mut attempts = 0;
+    for attempt in 0..5 {
+        attempts = attempt + 1;
+        let summary = format!("Before noon? {attempt}");
+        let at = soon();
+        let mut ask = decision_args(&summary);
+        ask.expires_at = Some(at.clone());
+        if !matches!(
+            t.host.request_ask(&me, ask).await,
+            SurfaceResult::NeedsHuman { .. }
+        ) {
+            continue;
+        }
+        let expires = chrono::DateTime::parse_from_rfc3339(&at).unwrap();
+        let listed = loop {
+            // The clock first: a list seen before this moment was taken before the expiry.
+            let now = chrono::Utc::now();
+            let listed = rx
+                .borrow_and_update()
+                .as_ref()
+                .unwrap()
+                .iter()
+                .any(|i| i.title == summary);
+            if now >= expires {
+                break false;
+            }
+            if listed {
+                break true;
+            }
+            let _ = tokio::time::timeout(Duration::from_millis(200), rx.changed()).await;
+        };
+        if listed {
+            title = Some(summary);
+            break;
+        }
+        // This ask expired before it was seen listed: let the timer close it and the feed take
+        // that in before the next try, so it cannot be what the next try sees change.
+        eventually("the missed ask is closed", || {
+            !t.host
+                .store()
+                .fold(&id)
+                .unwrap()
+                .open_requests
+                .iter()
+                .any(|r| r.summary == summary)
+        })
+        .await;
+        settled_recomputes(&t).await;
+        rx.borrow_and_update();
     }
+    let title = title.expect("no ask was listed before it expired in 5 tries");
+    println!("an ask was listed before its expiry on attempt {attempts} of 5");
     let items = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             rx.changed().await.unwrap();
             let items = rx.borrow_and_update().as_ref().unwrap().clone();
-            if !items.iter().any(|i| i.title == "Before noon?") {
+            if !items.iter().any(|i| i.title == title) {
                 return items;
             }
         }
@@ -1148,7 +1185,7 @@ async fn an_expired_ask_leaves_the_feed_when_the_timer_closes_it() {
         .unwrap()
         .open_requests
         .iter()
-        .any(|r| r.summary == "Before noon?");
+        .any(|r| r.summary == title);
     assert!(!closed, "the timer closed the ask");
 }
 
