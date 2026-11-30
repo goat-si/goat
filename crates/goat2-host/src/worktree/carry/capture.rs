@@ -907,11 +907,16 @@ mod tests {
     async fn refuses_non_utf8_paths() {
         use std::os::unix::ffi::OsStrExt;
         let dir = repo();
-        std::fs::write(
+        // APFS (macOS) refuses non-UTF-8 file names itself (EILSEQ, os error 92), so such a path cannot
+        // exist there and there is nothing to refuse; the case is real on Linux filesystems.
+        match std::fs::write(
             dir.path().join(std::ffi::OsStr::from_bytes(b"invalid\xff")),
             b"x",
-        )
-        .unwrap();
+        ) {
+            Ok(()) => {}
+            Err(e) if cfg!(target_os = "macos") && e.raw_os_error() == Some(92) => return,
+            Err(e) => panic!("fixture write failed: {e}"),
+        }
         assert!(capture_snapshot(&Git::default(), dir.path()).await.is_err());
     }
 }
