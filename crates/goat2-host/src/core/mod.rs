@@ -1166,6 +1166,8 @@ impl Host {
     }
 
     pub(crate) fn publish(&self, id: &ThreadId, appended: &Appended) {
+        crate::bot::attention::noted(self, id, &appended.lines);
+        crate::bot::alerts::noted(self, id, &appended.lines);
         if let Some(live) = self.inner.live.lock().expect("live").get_mut(id) {
             for line in &appended.lines {
                 match &line.event {

@@ -122,7 +122,12 @@ fn project(
     if open.is_empty() {
         return Vec::new();
     }
-    let ctx = Ctx::new(host, card);
+    // The log is read only when an item needs it (a question card's body, or an opened time
+    // the fold does not have): the inbox recomputes often, and a long thread's log is costly.
+    let read_log = open
+        .iter()
+        .any(|r| r.item_id.is_some() || r.opened_at.is_none());
+    let ctx = Ctx::new(host, card, read_log);
     open.iter().map(|r| ctx.item(r, limit.as_ref())).collect()
 }
 
@@ -136,13 +141,17 @@ struct Ctx<'a> {
 }
 
 impl<'a> Ctx<'a> {
-    fn new(host: &'a Host, card: &'a ThreadCard) -> Self {
+    fn new(host: &'a Host, card: &'a ThreadCard, read_log: bool) -> Self {
         let store = host.store();
         let parent = card.parent.as_ref().and_then(|p| store.card(&p.thread_id));
         Self {
             host,
             card,
-            lines: store.read_after(&card.id, 0).unwrap_or_default(),
+            lines: if read_log {
+                store.read_after(&card.id, 0).unwrap_or_default()
+            } else {
+                Vec::new()
+            },
             // The bot whose work this is: the bot thread itself, or the bot that started this
             // worker.
             bot: card
@@ -154,6 +163,10 @@ impl<'a> Ctx<'a> {
     }
 
     fn opened_at(&self, r: &RequestOpened) -> String {
+        // The fold keeps when each open request opened; the log only for older ones.
+        if let Some(at) = &r.opened_at {
+            return at.clone();
+        }
         self.lines
             .iter()
             .find(
@@ -289,7 +302,7 @@ pub fn closed_status(
 
 /// Closed items of one thread, newest first (I-6 history: answered, expired, withdrawn).
 pub fn closed(host: &Host, card: &ThreadCard) -> Vec<DecisionItem> {
-    let ctx = Ctx::new(host, card);
+    let ctx = Ctx::new(host, card, true);
     let mut opened: std::collections::HashMap<RequestId, RequestOpened> =
         std::collections::HashMap::new();
     let mut out = Vec::new();

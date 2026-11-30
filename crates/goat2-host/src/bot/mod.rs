@@ -3,7 +3,9 @@
 //! rotation, receipt guards for a person's messages (bot-reply.md), and the bot commands from the
 //! UI. The core calls in through single-call hooks (boundary agreed with lane E).
 
+pub mod alerts;
 pub mod asks;
+pub mod attention;
 pub mod brief;
 pub mod commands;
 pub mod decisions;
@@ -30,6 +32,10 @@ pub struct BotState {
     pub(crate) briefed: Mutex<brief::Briefed>,
     pub(crate) guards: Mutex<guards::Guards>,
     pub(crate) routes: Mutex<routing::Routes>,
+    pub(crate) attention: Mutex<attention::Attention>,
+    pub(crate) alerts: Mutex<alerts::Alerts>,
+    /// Newest attention event sequence ([alerts::watch]).
+    pub(crate) alerts_seq: tokio::sync::watch::Sender<u64>,
     /// Bumped when routing changes what the inbox shows ([decisions::watch]).
     pub(crate) inbox_gen: tokio::sync::watch::Sender<u64>,
 }
@@ -40,6 +46,9 @@ impl Default for BotState {
             briefed: Mutex::default(),
             guards: Mutex::default(),
             routes: Mutex::default(),
+            attention: Mutex::default(),
+            alerts: Mutex::default(),
+            alerts_seq: tokio::sync::watch::channel(0).0,
             inbox_gen: tokio::sync::watch::channel(0).0,
         }
     }
@@ -47,6 +56,7 @@ impl Default for BotState {
 
 /// Hook (host start): background work of the bot module.
 pub(crate) fn start(host: &Host) {
+    attention::start(host);
     expiry::start(host);
     models::start(host);
 }

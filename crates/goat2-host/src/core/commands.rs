@@ -1440,8 +1440,10 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                 }
             }
         }
-        Command::MarkRead { .. }
-        | Command::RetryThread { .. }
+        Command::MarkRead { thread_id, seq, .. } => {
+            crate::bot::commands::mark_read(host, &thread_id, seq).map_err(Refused::from)
+        }
+        Command::RetryThread { .. }
         | Command::ChangeThreadWorkspace { .. }
         | Command::HandoffWorktree { .. } => Err(Refused::passing(
             Reason::NotAvailable,
@@ -2191,6 +2193,10 @@ impl WsHost for Host {
 
     fn bots(&self) -> Vec<BotProfile> {
         self.inner.bots.lock().expect("bots").clone()
+    }
+
+    fn serve_card(&self, card: ThreadCard) -> ThreadCard {
+        crate::bot::attention::serve(self, card)
     }
 
     fn watch_cards(&self) -> broadcast::Receiver<CardUpdate> {
