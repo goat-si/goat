@@ -140,3 +140,48 @@ fn nested_unknown_keys_count_round_trip_and_cannot_repeat_typed_keys() {
     }
     assert!(serde_json::to_value(&typed).is_ok());
 }
+
+/// Slice 14 (pool review P2s on slice 13): a repeated JSON key is refused on read, so a long first
+/// copy cannot slip past the bound; an `extra` key naming a typed field is refused on write even
+/// when the typed field is unset.
+#[test]
+fn repeated_keys_and_typed_names_in_extra_are_refused() {
+    let long = "SENTINEL".repeat(1100);
+    for meta in [
+        format!(r#"{{"futureKey":"{long}","futureKey":"x"}}"#),
+        format!(r#"{{"thread":{{"threadId":"t","futureKey":"{long}","futureKey":"x"}}}}"#),
+        r#"{"threadId":"a","threadId":"b"}"#.to_string(),
+    ] {
+        let text =
+            format!(r#"{{"type":"dynamic_tool","toolName":"t","input":{{}},"outputMeta":{meta}}}"#);
+        let err = serde_json::from_str::<TurnItemBody>(&text)
+            .unwrap_err()
+            .to_string();
+        assert!(!err.contains("SENTINEL"), "{err}");
+    }
+
+    let base: TurnItemBody =
+        serde_json::from_value(body(json!({"goatMcpApp": {"attachmentId": "a",
+        "server": "s", "tool": "t", "resourceUri": "u", "csp": {}}})))
+        .unwrap();
+    assert!(serde_json::to_value(&base).is_ok());
+    for case in 0..3 {
+        let mut built = base.clone();
+        let TurnItemBody::DynamicTool {
+            output_meta: Some(meta),
+            ..
+        } = &mut built
+        else {
+            panic!()
+        };
+        match case {
+            0 => drop(meta.extra.insert("isError".into(), json!("bad"))),
+            1 => drop(meta.extra.insert("status".into(), json!("future"))),
+            _ => {
+                let csp = meta.mcp_app.as_mut().unwrap().csp.as_mut().unwrap();
+                drop(csp.extra.insert("connectDomains".into(), json!(1)));
+            }
+        }
+        assert!(serde_json::to_value(&built).is_err(), "case {case}");
+    }
+}

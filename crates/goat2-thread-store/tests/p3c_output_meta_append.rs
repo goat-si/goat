@@ -60,3 +60,38 @@ fn output_meta_is_kept_while_output_is_omitted_and_future_statuses_are_refused()
     assert_eq!(line["item"]["outputOmitted"], true);
     assert!(line["item"].get("output").is_none());
 }
+
+/// Slice 14: an `extra` key naming an unset typed field (here an unchecked `status`) is refused
+/// on append, so the known-status check cannot be bypassed.
+#[test]
+fn a_typed_name_in_extra_is_refused_on_append() {
+    use goat2_thread_store::contract::*;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = open(dir.path());
+    let thread = tid("t");
+    store
+        .create_thread(Some(thread.clone()), created("b", "/w"))
+        .unwrap();
+    store
+        .append(&thread, vec![input("i", "q"), started("r", &["i"])])
+        .unwrap();
+    let mut event = item("r", "x", tool(json!({"threadId": "a"})));
+    let LogEvent::ItemCompleted(done) = &mut event else {
+        panic!()
+    };
+    let TurnItemBody::DynamicTool {
+        output_meta: Some(meta),
+        ..
+    } = &mut done.item.body
+    else {
+        panic!()
+    };
+    meta.extra.insert("status".into(), json!("future"));
+    let before = std::fs::read(log_path(dir.path(), "t")).unwrap();
+    let err = store.append(&thread, vec![event]).unwrap_err();
+    assert!(
+        matches!(err, StoreError::InvalidEvent(ref s) if s.contains("item.outputMeta")),
+        "{err:?}"
+    );
+    assert_eq!(std::fs::read(log_path(dir.path(), "t")).unwrap(), before);
+}

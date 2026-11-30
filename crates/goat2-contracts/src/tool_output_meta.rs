@@ -351,20 +351,81 @@ pub fn compact_tool_output_bytes(value: &CompactToolOutput) -> usize {
         .unwrap_or(usize::MAX)
 }
 
-/// Whether a value may be written: within the byte bound, and no flattened `extra` key (at any
-/// level) repeats a typed key. A repeat would emit one JSON key twice, which a reader folds into
-/// one value, so it changes meaning; folding through `serde_json::Value` drops the repeat, and
-/// the compact length shows it (key order does not change the length).
+/// Whether a value may be written: within the byte bound, and its JSON reads back as the same
+/// value. That refuses any `extra` key (at any level) that names a typed field, whether the typed
+/// field is set (the key would be written twice) or not (it would read back as the typed field,
+/// e.g. an `isError` that is not a boolean or a `status` the store never checked).
 pub fn compact_tool_output_is_writable(value: &CompactToolOutput) -> bool {
     let Ok(bytes) = serde_json::to_vec(value) else {
         return false;
     };
-    if bytes.len() > COMPACT_TOOL_OUTPUT_MAX_BYTES {
-        return false;
+    bytes.len() <= COMPACT_TOOL_OUTPUT_MAX_BYTES
+        && serde_json::from_slice::<Strict>(&bytes)
+            .ok()
+            .and_then(|read| serde_json::from_value::<CompactToolOutput>(read.0).ok())
+            .is_some_and(|read| &read == value)
+}
+
+/// A JSON value read with every object key at most once (serde_json's `Value` keeps the last of
+/// a repeated key, so a long first copy would slip past the byte bound unmeasured).
+struct Strict(serde_json::Value);
+
+impl<'de> Deserialize<'de> for Strict {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::{Error, MapAccess, SeqAccess, Visitor};
+        use serde_json::Value;
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Strict;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("JSON")
+            }
+            fn visit_unit<E: Error>(self) -> Result<Strict, E> {
+                Ok(Strict(Value::Null))
+            }
+            fn visit_none<E: Error>(self) -> Result<Strict, E> {
+                Ok(Strict(Value::Null))
+            }
+            fn visit_bool<E: Error>(self, v: bool) -> Result<Strict, E> {
+                Ok(Strict(Value::Bool(v)))
+            }
+            fn visit_i64<E: Error>(self, v: i64) -> Result<Strict, E> {
+                Ok(Strict(Value::from(v)))
+            }
+            fn visit_u64<E: Error>(self, v: u64) -> Result<Strict, E> {
+                Ok(Strict(Value::from(v)))
+            }
+            fn visit_f64<E: Error>(self, v: f64) -> Result<Strict, E> {
+                serde_json::Number::from_f64(v)
+                    .map(|n| Strict(Value::Number(n)))
+                    .ok_or_else(|| E::custom(INVALID))
+            }
+            fn visit_str<E: Error>(self, v: &str) -> Result<Strict, E> {
+                Ok(Strict(Value::String(v.to_owned())))
+            }
+            fn visit_string<E: Error>(self, v: String) -> Result<Strict, E> {
+                Ok(Strict(Value::String(v)))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Strict, A::Error> {
+                let mut out = Vec::new();
+                while let Some(Strict(v)) = seq.next_element::<Strict>()? {
+                    out.push(v);
+                }
+                Ok(Strict(Value::Array(out)))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Strict, A::Error> {
+                let mut out = serde_json::Map::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    let Strict(v) = map.next_value::<Strict>()?;
+                    if out.insert(key, v).is_some() {
+                        return Err(A::Error::custom(INVALID));
+                    }
+                }
+                Ok(Strict(Value::Object(out)))
+            }
+        }
+        d.deserialize_any(V)
     }
-    serde_json::to_value(value)
-        .and_then(|folded| serde_json::to_vec(&folded))
-        .is_ok_and(|folded| folded.len() == bytes.len())
 }
 
 /// `outputMeta` on read: absent or an object (never `null`), within the byte bound. One fixed
@@ -372,8 +433,8 @@ pub fn compact_tool_output_is_writable(value: &CompactToolOutput) -> bool {
 pub(crate) fn read_output_meta<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<Option<Box<CompactToolOutput>>, D::Error> {
-    let value = serde_json::Value::deserialize(d).map_err(|_| serde::de::Error::custom(INVALID))?;
-    // Measured as read, before typed parsing, so nothing is dropped before the bound is checked.
+    let Strict(value) = Strict::deserialize(d).map_err(|_| serde::de::Error::custom(INVALID))?;
+    // Measured as read (no repeated keys), before typed parsing, so nothing is dropped unmeasured.
     let read_bytes = serde_json::to_vec(&value).map_or(usize::MAX, |v| v.len());
     if !value.is_object() || read_bytes > COMPACT_TOOL_OUTPUT_MAX_BYTES {
         return Err(serde::de::Error::custom(INVALID));
@@ -413,6 +474,7 @@ mod tests {
             r#""SENTINEL""#,
             r#"{"isError":"SENTINEL"}"#,
             r#"{"threads":[{"threadId":7}]}"#,
+            r#"{"futureKey":1,"futureKey":2}"#,
             over.as_str(),
         ] {
             let err = read_output_meta(&mut serde_json::Deserializer::from_str(text))
