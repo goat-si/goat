@@ -101,3 +101,59 @@ test("Settings › Machines (Paper M1): a Fleet row's Settings… opens this mac
   await expect(settings).not.toContainText("iPhone");
   await page.screenshot({ path: join(out, "settings-machines-m1.png") });
 });
+
+test("identity alerts (R-D): Fleet warns in red, Trust asks first, Settings › Machines forgets a device", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?fake=1");
+  await page.getByTitle("Fleet").click();
+  await expect(page.locator("[data-fleet-screen]").getByRole("status").first()).toHaveText("1 online · 2 running");
+  type Host = { raiseIdentityAlerts(): void; received: ReadonlyArray<Record<string, unknown>> };
+  await page.evaluate(() => (window as unknown as { __goat2FakeHost: Host }).__goat2FakeHost.raiseIdentityAlerts());
+  const sent = (type: string) => page.evaluate((t) => (window as unknown as { __goat2FakeHost: Host }).__goat2FakeHost.received
+    .filter((f) => f.type === t).map(({ reqId: _r, clientRequestId: _c, ...rest }) => rest), type);
+  const security = page.locator("[data-fleet-security]");
+  await expect(security.locator("[data-identity-alert]")).toHaveCount(2);
+  const held = security.locator('[data-identity-alert="bbbbbbbbbbbbbbbbbbbbbbbbbb:identity"]');
+  await expect(held).toContainText("Refused: the device id it named is bound to another Pen node");
+  await expect(held).toContainText("It says it is Mac mini.");
+  // A security notice: red, never needs-you blue.
+  await expect(held.locator("[aria-hidden]").first()).toHaveCSS("background-color", "rgb(220, 38, 38)");
+  // Trust asks first; Cancel sends nothing.
+  await held.getByRole("button", { name: "Trust this machine" }).click();
+  const dialog = page.getByRole("alertdialog");
+  await expect(dialog).toContainText('Trust this machine as "Mac mini"?');
+  await expect(dialog).toContainText("(device 5d1c2a64-3f0e-4c8e-9a52-1b2c3d4e5f60)");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(await sent("trust_machine")).toEqual([]);
+  await held.getByRole("button", { name: "Trust this machine" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Confirm" }).click();
+  await expect.poll(() => sent("trust_machine")).toEqual([
+    { type: "trust_machine", penNodeId: "bbbbbbbbbbbbbbbbbbbbbbbbbb", deviceId: "5d1c2a64-3f0e-4c8e-9a52-1b2c3d4e5f60" }]);
+  // The demo host answers not_available; the refusal shows on the alert.
+  await expect(held.getByRole("alert")).toHaveText("Remote machines are not available in this demo.");
+  await page.screenshot({ path: join(out, "fleet-identity-alert.png") });
+  // Without a holder there is no trust: the recovery is the replaced machine's own row in Machine settings.
+  const holderless = security.locator('[data-identity-alert="aaaaaaaaaaaaaaaaaaaaaaaaaa:identity"]');
+  await expect(holderless.getByRole("button", { name: "Trust this machine" })).toHaveCount(0);
+  await holderless.getByRole("button", { name: "Machine settings…" }).click();
+  const settings = page.locator('[data-settings-page="machines"]');
+  await expect(settings.getByRole("heading", { name: "Unknown machine" })).toBeVisible();
+  await expect(settings.getByRole("status")).toHaveText("Not paired · Pen node aaaaaaaaaaaaaaaaaaaaaaaaaa");
+  await expect(settings).toContainText("Refused: this Pen node named a different device id before");
+  // The holder's row carries the alert; its page offers Trust and Forget device.
+  const mini = settings.getByRole("button", { name: /^Mac mini/ });
+  await expect(mini).toContainText("Claimed by an unknown machine");
+  await mini.click();
+  await expect(settings.getByRole("heading", { name: "Mac mini" })).toBeVisible();
+  await expect(settings.locator("[data-identity-alert]")).toHaveCount(1);
+  await settings.getByRole("button", { name: "Forget device…" }).click();
+  await expect(page.getByRole("alertdialog")).toContainText('Forget "Mac mini"?');
+  await page.getByRole("alertdialog").getByRole("button", { name: "Confirm" }).click();
+  await expect.poll(() => sent("forget_machine")).toEqual([{ type: "forget_machine", nodeId: "5d1c2a64-3f0e-4c8e-9a52-1b2c3d4e5f60" }]);
+  await expect(settings).toContainText("Remote machines are not available in this demo.");
+  // This Mac is never forgotten from its own page.
+  await settings.getByRole("button", { name: /^This device/ }).click();
+  await expect(settings.getByRole("button", { name: "Forget device…" })).toHaveCount(0);
+  await page.screenshot({ path: join(out, "settings-machines-identity.png") });
+});

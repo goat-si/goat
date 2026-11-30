@@ -578,6 +578,8 @@ export declare const V1FleetScreen: ComponentType<{
   readonly onSelectMachine: (machineId: string | null) => void;
   /** A machine row's "Settings…": Settings › Machines on that machine. */
   readonly onOpenSettings: (machineId: string) => void;
+  /** The host's security alerts (identity alerts), drawn above the graph and under the Analysis header. */
+  readonly alerts?: ReactNode;
 }>;
 /** The Machines sidebar beside Fleet (Paper M7): search, Overview, This Mac, Your machines, Cloud, Machine settings…. */
 export declare const V1FleetSidebar: ComponentType<{

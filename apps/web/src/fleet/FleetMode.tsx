@@ -5,6 +5,7 @@ import * as P from "../paper/parts.tsx";
 import { V1Boundary, V1FleetScreen, V1FleetSidebar } from "@v1/surfaces";
 import type { UiState, UiStore } from "../ui-state/uiState.ts";
 import { useFleetFeed } from "./useFleetFeed.ts";
+import { IdentityAlertList, identityAlerts, useMachineActions } from "./machineActions.tsx";
 import { useState } from "react";
 
 import { SETTINGS_MACHINES_PATH } from "../settings/MachinesSettingsPage.tsx";
@@ -13,6 +14,8 @@ export function FleetMode(props: { readonly ui: UiState; readonly setUi: UiStore
   const { ui, setUi } = props;
   const feed = useFleetFeed();
   const [selected, setSelected] = useState<string | null>(null);
+  const actions = useMachineActions();
+  const alerts = identityAlerts(feed.snapshot);
   // Settings configures, the rail operates (Paper rule board): a row's "Settings…" opens that machine's page.
   const openSettings = (machineId?: string) =>
     setUi({ mode: "settings", settingsPath: SETTINGS_MACHINES_PATH, settingsSearch: machineId === undefined ? {} : { machine: machineId } });
@@ -26,7 +29,8 @@ export function FleetMode(props: { readonly ui: UiState; readonly setUi: UiStore
       main={<V1Boundary data-fleet-main="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, height: "100%" }}>
         <V1FleetScreen snapshot={feed.snapshot} unavailable={feed.unavailable} live={feed.live}
           tab={ui.fleetTab ?? "table"} onTab={(tab) => setUi({ fleetTab: tab })}
-          selectedMachineId={selected} onSelectMachine={setSelected} onOpenSettings={(machineId) => openSettings(machineId)} />
+          selectedMachineId={selected} onSelectMachine={setSelected} onOpenSettings={(machineId) => openSettings(machineId)}
+          alerts={alerts.length === 0 ? null : <IdentityAlertList alerts={alerts} actions={actions} onOpenSettings={(alert) => openSettings(alert.machine.nodeId)} />} />
       </V1Boundary>} />
   );
 }

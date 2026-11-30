@@ -4,7 +4,7 @@
 // pretends an engine ran: a demo run answers that no engine is connected.
 import type { ConnectionState, Transport } from "./transport.ts";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
-import type { Project, ThreadWorkspace, WorkspaceStrategy } from "@goat2/contracts-rs";
+import type { FleetSnapshot, Project, ThreadWorkspace, WorkspaceStrategy } from "@goat2/contracts-rs";
 import type { FakeProviders } from "./fakeProviders.ts";
 import { FakeTerminals } from "./fakeTerminals.ts";
 import { listFakeRefs, type FakeRepo } from "./fakeRefs.ts";
@@ -160,6 +160,36 @@ export class FakeHost implements Transport {
     this.fleetSubs.clear();
   }
 
+  /** R-D identity alerts as goat2-host raises them (e2e/fleet.spec.ts): a second paired machine and two refused Pen
+   * nodes, one claiming that machine's device id (holder) and one with no holder. The demo still answers trust_machine
+   * and forget_machine not_available. */
+  private fleetAlerts = false;
+  raiseIdentityAlerts() {
+    this.fleetAlerts = true;
+    for (const subId of this.fleetSubs) this.emit({ type: "fleet", subId, snapshot: this.fleetSnapshot() });
+  }
+  private fleetSnapshot(): FleetSnapshot {
+    // This device as goat2-host serves it (lane R-E): online, its version, one HostSample.
+    const since = this.opts.now();
+    const local = { status: { machine: { nodeId: "demo-local", name: "This device" }, state: "online" as const, version: "0.0.0+demo" },
+      sample: { cpuPercent: 23, memoryUsedBytes: 9 * 2 ** 30, memoryTotalBytes: 16 * 2 ** 30, loadPerCore: 0.31,
+        disk: { level: "ok" as const, since, availableBytes: 412 * 2 ** 30, totalBytes: 994 * 2 ** 30 }, maxThreads: null, heavySlots: 0,
+        pressure: { level: "ok" as const, since, reasons: [], loadPerCore: 0.31, eventLoopDelayMs: null },
+        admission: { running: 2, waiting: 0, waitingThreadIds: [], maxRuns: null } } };
+    if (!this.fleetAlerts) return { machines: [local] };
+    const mini = { nodeId: "5d1c2a64-3f0e-4c8e-9a52-1b2c3d4e5f60", name: "Mac mini" };
+    const unknown = (penNodeId: string) => ({ nodeId: penNodeId, name: "Unknown machine" });
+    return {
+      machines: [local, { status: { machine: mini, state: "offline", version: "0.0.0+demo" } }],
+      alerts: [
+        { kind: "identity", tone: "destructive", machine: unknown("aaaaaaaaaaaaaaaaaaaaaaaaaa"), key: "aaaaaaaaaaaaaaaaaaaaaaaaaa:identity",
+          label: "Unknown machine", detail: "Refused: this Pen node named a different device id before" },
+        { kind: "identity", tone: "destructive", machine: unknown("bbbbbbbbbbbbbbbbbbbbbbbbbb"), key: "bbbbbbbbbbbbbbbbbbbbbbbbbb:identity",
+          label: "Unknown machine", detail: "Refused: the device id it named is bound to another Pen node", holder: mini },
+      ],
+    };
+  }
+
   // ------------------------------------------------------------ Transport
   onFrame(cb: (f: HostFrame) => void) { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }
   onState(cb: (s: ConnectionState) => void) { this.stateCbs.add(cb); return () => { this.stateCbs.delete(cb); }; }
@@ -257,15 +287,7 @@ export class FakeHost implements Transport {
       }
       case "subscribe_fleet": {
         this.fleetSubs.add(frame.subId);
-        // This device as goat2-host serves it (lane R-E): online, its version, one HostSample.
-        const since = this.opts.now();
-        this.emit({ type: "fleet", subId: frame.subId, snapshot: { machines: [
-          { status: { machine: { nodeId: "demo-local", name: "This device" }, state: "online", version: "0.0.0+demo" },
-            sample: { cpuPercent: 23, memoryUsedBytes: 9 * 2 ** 30, memoryTotalBytes: 16 * 2 ** 30, loadPerCore: 0.31,
-              disk: { level: "ok", since, availableBytes: 412 * 2 ** 30, totalBytes: 994 * 2 ** 30 }, maxThreads: null, heavySlots: 0,
-              pressure: { level: "ok", since, reasons: [], loadPerCore: 0.31, eventLoopDelayMs: null },
-              admission: { running: 2, waiting: 0, waitingThreadIds: [], maxRuns: null } } },
-        ] } });
+        this.emit({ type: "fleet", subId: frame.subId, snapshot: this.fleetSnapshot() });
         return;
       }
       case "subscribe_projects":

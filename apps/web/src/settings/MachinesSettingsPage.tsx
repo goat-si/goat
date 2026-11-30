@@ -4,10 +4,11 @@
 // add a machine, details) are drawn where M1 draws them, disabled with the Planned pattern (planned/registry.ts), so the
 // owning lanes only wire them. Settings configures; the rail operates (Paper "Rule · Settings configures, rail operates").
 import { useState, type CSSProperties, type ReactNode } from "react";
-import type { FleetMachine, FleetSnapshot } from "@goat2/contracts-rs";
+import type { FleetAlert, FleetMachine, FleetSnapshot } from "@goat2/contracts-rs";
 import { Planned, plannedProps } from "../planned/Planned.tsx";
 import { plannedTooltip, type PlannedId } from "../planned/registry.ts";
 import { useFleetFeed } from "../fleet/useFleetFeed.ts";
+import { forgetKey, IdentityAlertCard, identityAlerts, SECURITY_RED, useMachineActions, type MachineActions } from "../fleet/machineActions.tsx";
 
 export const SETTINGS_MACHINES_PATH = "/settings/machines";
 
@@ -103,9 +104,29 @@ function PlannedButton({ id, children, framed = true }: { readonly id: PlannedId
   );
 }
 
-function Detail({ machine, current, live }: { readonly machine: FleetMachine; readonly current: boolean; readonly live: boolean }) {
+/** The identity alerts naming this machine as the holder of the device id a refused node claimed. */
+const heldAlerts = (alerts: readonly FleetAlert[], id: string) => alerts.filter((alert) => alert.holder?.nodeId === id);
+
+/** "Forget device" on another machine's page (R-D forget_machine): drops its pairing; it pairs again on its next hello. */
+function ForgetDevice({ machine, actions }: { readonly machine: FleetMachine; readonly actions: MachineActions }) {
+  const ref = machine.status.machine;
+  const key = forgetKey(ref.nodeId);
+  const busy = actions.pending.has(key);
+  const error = actions.errors.get(key);
+  return (
+    <Row title="Forget device" last
+      line={error ?? "Drops this machine's pairing and its link. It pairs again on its own when it next connects."}
+      control={<button type="button" disabled={busy} onClick={() => actions.forget(ref)}
+        style={{ all: "unset", alignItems: "center", borderRadius: 8, boxShadow: "#DFDFDF 0px 0px 0px 1px inset", boxSizing: "border-box", cursor: "pointer", display: "flex", flexShrink: 0, height: 30, paddingInline: 12, opacity: busy ? 0.5 : 1, ...t(13, 16, SECURITY_RED, 500) }}>
+        Forget device…
+      </button>} />
+  );
+}
+
+function Detail({ machine, current, live, alerts, actions }: { readonly machine: FleetMachine; readonly current: boolean; readonly live: boolean; readonly alerts: readonly FleetAlert[]; readonly actions: MachineActions }) {
   const sample = machine.sample ?? null;
-  const dot = dotOf(machine, live);
+  const held = heldAlerts(alerts, machine.status.machine.nodeId);
+  const dot = held.length > 0 ? SECURITY_RED : dotOf(machine, live);
   const loadPercent = sample?.loadPerCore == null ? null : Math.round(sample.loadPerCore * 100);
   const freeGiB = sample === null ? null : Math.round((sample.memoryTotalBytes - sample.memoryUsedBytes) / GIB);
   const totalGiB = sample === null ? null : Math.round(sample.memoryTotalBytes / GIB);
@@ -128,6 +149,11 @@ function Detail({ machine, current, live }: { readonly machine: FleetMachine; re
         <Card label="Load" value={loadPercent === null ? "—" : `${loadPercent}%`} unit={loadPercent === null ? undefined : "per core"} />
         <Card label="Memory free" value={freeGiB === null ? "—" : `${freeGiB} GB`} unit={totalGiB === null ? undefined : `of ${totalGiB} GB`} />
       </div>
+      {held.length === 0 ? null : (
+        <section aria-label="Security alerts" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          {held.map((alert) => <IdentityAlertCard key={alert.key} alert={alert} actions={actions} />)}
+        </section>
+      )}
       {current ? (
         <section aria-label="On this Mac" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           <div style={{ alignItems: "center", display: "flex", height: 24 }}><div style={t(13, 18, INK, 600)}>On this Mac</div></div>
@@ -168,11 +194,32 @@ function Detail({ machine, current, live }: { readonly machine: FleetMachine; re
         <Planned id="machines-details" />
         <span style={{ ...t(12, 16, FAINT), flex: "1 1 0%" }}>Port · Tailscale HTTPS · GOAT Connect · held webhooks · worktree checkouts · copy MCP URL / trace ID</span>
       </button>
+      {current ? null : (
+        <section aria-label="Pairing" style={{ borderRadius: 12, boxShadow: "#ECECEC 0px 0px 0px 1px inset", display: "flex", flexDirection: "column", overflow: "clip" }}>
+          <ForgetDevice machine={machine} actions={actions} />
+        </section>
+      )}
     </div>
   );
 }
 
-function MachineList(props: { readonly snapshot: FleetSnapshot | null; readonly live: boolean; readonly selected: string | null; readonly onSelect: (id: string) => void }) {
+/** A refused node's page: the host's fixed text and the one next step (trust with a holder, else forget the replaced device). */
+function AlertDetail({ alert, actions }: { readonly alert: FleetAlert; readonly actions: MachineActions }) {
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 22, maxWidth: 760 }}>
+      <div style={{ alignItems: "center", display: "flex", gap: 14 }}>
+        <div style={{ alignItems: "center", backgroundColor: "#F3F3F3", borderRadius: 12, display: "flex", flexShrink: 0, height: 44, justifyContent: "center", width: 44 }}><Laptop size={22} color={MUTED} /></div>
+        <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 3, minWidth: 0 }}>
+          <h1 style={{ margin: 0, ...t(20, 26, INK, 600) }}>{alert.machine.name}</h1>
+          <div role="status" style={t(13, 18, MUTED)}>{`Not paired · Pen node ${alert.machine.nodeId}`}</div>
+        </div>
+      </div>
+      <IdentityAlertCard alert={alert} actions={actions} />
+    </div>
+  );
+}
+
+function MachineList(props: { readonly snapshot: FleetSnapshot | null; readonly live: boolean; readonly selected: string | null; readonly onSelect: (id: string) => void; readonly alerts: readonly FleetAlert[] }) {
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
   const all = props.snapshot?.machines ?? [];
@@ -182,7 +229,9 @@ function MachineList(props: { readonly snapshot: FleetSnapshot | null; readonly 
   const others = all.slice(1).filter(matches);
   const row = (machine: FleetMachine, line: string) => {
     const id = machine.status.machine.nodeId;
-    const dot = dotOf(machine, props.live);
+    const held = heldAlerts(props.alerts, id).length > 0;
+    const dot = held ? SECURITY_RED : dotOf(machine, props.live);
+    const shown = held ? `${line} · Claimed by an unknown machine` : line;
     return (
       <button key={id} type="button" aria-pressed={props.selected === id} onClick={() => props.onSelect(id)}
         style={{ all: "unset", cursor: "pointer", alignItems: "center", backgroundColor: props.selected === id ? "#ECECEC" : undefined, borderRadius: 8, boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 10, height: 48, paddingInline: 8 }}>
@@ -192,13 +241,14 @@ function MachineList(props: { readonly snapshot: FleetSnapshot | null; readonly 
         </div>
         <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 1, minWidth: 0 }}>
           <div style={{ ...t(13, 18, INK, 500), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{machine.status.machine.name}</div>
-          <div style={{ ...t(12, 16, MUTED), whiteSpace: "pre" }}>{line}</div>
+          <div style={{ ...t(12, 16, MUTED), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "pre" }}>{shown}</div>
         </div>
       </button>
     );
   };
   // No sample yet: say so, never a measured 0.
-  const running = (m: FleetMachine) => (!props.live ? "Reconnecting…" : m.sample == null ? "Reading…" : `${m.sample.admission.running} running`);
+  const running = (m: FleetMachine) => (!props.live ? "Reconnecting…" : m.status.state !== "online" ? statusLine(m, false, true).split(" · ")[0]!
+    : m.sample == null ? "Reading…" : `${m.sample.admission.running} running`);
   const group = (label: string) => <div style={{ paddingBottom: 4, paddingInline: 8, paddingTop: 12 }}><div style={t(12, 16, FAINT, 500)}>{label}</div></div>;
   return (
     <nav aria-label="Machines" style={{ backgroundColor: "#FFFFFF", borderRight: "1px solid #ECECEC", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, height: "100%", paddingBottom: 10, paddingInline: 8, paddingTop: 6, width: 280 }}>
@@ -213,6 +263,19 @@ function MachineList(props: { readonly snapshot: FleetSnapshot | null; readonly 
       <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0, overflowY: "auto" }}>
         {current === null ? null : <>{group("This Mac")}{row(current, `This Mac · ${running(current)}`)}</>}
         {others.length > 0 ? <>{group("Your machines")}{others.map((m) => row(m, running(m)))}</> : null}
+        {props.alerts.length > 0 ? <>{group("Refused")}{props.alerts.map((alert) => (
+          <button key={alert.key} type="button" aria-pressed={props.selected === alert.machine.nodeId} onClick={() => props.onSelect(alert.machine.nodeId)}
+            style={{ all: "unset", cursor: "pointer", alignItems: "center", backgroundColor: props.selected === alert.machine.nodeId ? "#ECECEC" : undefined, borderRadius: 8, boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 10, height: 48, paddingInline: 8 }}>
+            <div style={{ alignItems: "center", backgroundColor: "#FFFFFF", borderRadius: 8, boxShadow: "#E6E6E6 0px 0px 0px 1px inset", display: "flex", flexShrink: 0, height: 30, justifyContent: "center", position: "relative", width: 30 }}>
+              <Laptop size={16} color={MUTED} />
+              <div style={{ backgroundColor: SECURITY_RED, border: "2px solid #FFFFFF", borderRadius: 999, bottom: -2, boxSizing: "border-box", height: 10, position: "absolute", right: -2, width: 10 }} />
+            </div>
+            <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 1, minWidth: 0 }}>
+              <div style={{ ...t(13, 18, INK, 500), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{alert.label}</div>
+              <div style={{ ...t(12, 16, MUTED), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{alert.holder === undefined ? "Refused" : `Says it is ${alert.holder.name}`}</div>
+            </div>
+          </button>
+        ))}</> : null}
         {group("Cloud")}
         <div style={{ alignItems: "center", display: "flex", gap: 10, height: 40, paddingInline: 8 }}>
           <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden style={{ flexShrink: 0 }}><path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 9.5a4 4 0 0 1-.5 8.5z" fill="none" stroke={FAINT} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
@@ -233,14 +296,19 @@ export function MachinesSettingsMain({ machineId, onSelect }: { readonly machine
   const feed = useFleetFeed();
   const live = feed.live && feed.unavailable === null;
   const machines = feed.snapshot?.machines ?? [];
+  const alerts = identityAlerts(feed.snapshot);
+  const actions = useMachineActions();
+  // A refused node is picked by its Pen node id (Fleet's alert opens it); a machine by its device id; else this Mac.
+  const pickedAlert = machines.some((m) => m.status.machine.nodeId === machineId) ? null : alerts.find((a) => a.machine.nodeId === machineId) ?? null;
   const picked = machines.find((m) => m.status.machine.nodeId === machineId) ?? machines[0] ?? null;
   return (
     <div data-settings-page="machines" style={{ backgroundColor: "#FFFFFF", display: "flex", flex: "1 1 0%", minHeight: 0, minWidth: 0 }}>
-      <MachineList snapshot={feed.snapshot} live={live} selected={picked?.status.machine.nodeId ?? null} onSelect={onSelect} />
+      <MachineList snapshot={feed.snapshot} live={live} alerts={alerts} selected={pickedAlert?.machine.nodeId ?? picked?.status.machine.nodeId ?? null} onSelect={onSelect} />
       <div style={{ flex: "1 1 0%", minWidth: 0, overflowY: "auto", paddingBottom: 24, paddingInline: 40, paddingTop: 28 }}>
-        {picked === null
+        {pickedAlert !== null ? <AlertDetail alert={pickedAlert} actions={actions} />
+          : picked === null
           ? <div role="status" style={t(13, 18, MUTED)}>{feed.unavailable ?? (feed.live ? "Reading this machine…" : "Not connected to GOAT host.")}</div>
-          : <Detail machine={picked} current={picked === machines[0]} live={live} />}
+          : <Detail machine={picked} current={picked === machines[0]} live={live} alerts={alerts} actions={actions} />}
       </div>
     </div>
   );

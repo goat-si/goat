@@ -231,6 +231,8 @@ export interface FleetScreenProps {
   readonly selectedMachineId: string | null;
   readonly onSelectMachine: (machineId: string | null) => void;
   readonly onOpenSettings: (machineId: string) => void;
+  /** The host's security alerts (identity), drawn by the caller: above the graph, and under the Analysis header. */
+  readonly alerts?: ReactNode;
 }
 
 /** One adapter per mounted screen, so heat hysteresis and the cached view follow the screen's life. */
@@ -252,7 +254,7 @@ export function FleetScreen(props: FleetScreenProps) {
   if (props.tab === "analysis" && view !== null) {
     return (
       <div data-fleet-screen="" style={{ boxSizing: "border-box", display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0, overflow: "hidden" }}>
-        <FleetAnalysis view={view} live={live} unavailable={props.unavailable} tabs={<Tabs tab={props.tab} onTab={props.onTab} analysis />} />
+        <FleetAnalysis view={view} live={live} unavailable={props.unavailable} alerts={props.alerts} tabs={<Tabs tab={props.tab} onTab={props.onTab} analysis />} />
       </div>
     );
   }
@@ -274,6 +276,7 @@ export function FleetScreen(props: FleetScreenProps) {
           ? props.unavailable !== null ? <Message>{props.unavailable}</Message> : null
           : <>
             <div role="tabpanel" id="fleet-table-panel" aria-labelledby="fleet-tab-table" style={{ display: "flex", flexDirection: "column", gap: 22 }}>
+              {props.alerts}
               <GraphCard view={view} selected={props.selectedMachineId} onSelect={toggle} />
               <MachinesTable view={view} live={live} selected={props.selectedMachineId} onSelect={toggle} onOpenSettings={props.onOpenSettings} />
             </div>

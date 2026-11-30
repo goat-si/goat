@@ -54,7 +54,7 @@ function Stat(props: { readonly dot: string; readonly name: string; readonly val
   );
 }
 
-export function FleetAnalysis(props: { readonly view: Goat2FleetView; readonly live: boolean; readonly tabs: ReactNode; readonly unavailable: string | null }) {
+export function FleetAnalysis(props: { readonly view: Goat2FleetView; readonly live: boolean; readonly tabs: ReactNode; readonly unavailable: string | null; readonly alerts?: ReactNode }) {
   const { view, live } = props;
   // One report per machine (its own host entry), last known while the feed is not live, as v1's reads are.
   const reports = useMemo(() => {
@@ -102,6 +102,7 @@ export function FleetAnalysis(props: { readonly view: Goat2FleetView; readonly l
         {props.tabs}
       </header>
       <div aria-hidden style={{ backgroundImage: `linear-gradient(in oklab 90deg, ${ACCENT}00 0%, ${ACCENT} 50%, ${ACCENT}00 100%)`, flexShrink: 0, height: 1 }} />
+      {props.alerts == null ? null : <div style={{ boxSizing: "border-box", flexShrink: 0, maxWidth: 760, paddingInline: 28, paddingTop: 14 }}>{props.alerts}</div>}
       <Bracket at="tl" /><Bracket at="tr" /><Bracket at="bl" /><Bracket at="br" />
       <div style={{ boxSizing: "border-box", display: "flex", flexGrow: 1, minHeight: 0 }}>
         <section aria-label="Threads" style={{ boxShadow: `${RULE} -1px 0px 0px inset`, boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, gap: 18, padding: 22, width: 300 }}>
