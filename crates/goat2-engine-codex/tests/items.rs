@@ -239,3 +239,129 @@ fn search_patterns() {
     );
     assert!(web_search_patterns(" ", None).is_empty());
 }
+
+#[test]
+fn goat_call_keeps_its_target_and_the_page_it_rendered() {
+    let page = json!({"attachmentId": "att-1", "title": "Report", "height": 400});
+    let envelope = json!({"status": "ok", "value": {"htmlRender": page, "message": "Rendered"}});
+    let v = project(json!({
+        "type": "mcpToolCall", "id": "m", "server": "goat", "tool": "goat_call", "status": "completed",
+        "arguments": {"path": "html.render", "args": {"html": "<p>private page body</p>", "apiKey": "secret-value"}},
+        "result": {"content": [{"type": "text", "text": envelope.to_string()}], "structuredContent": envelope}
+    }));
+    assert_eq!(v["toolName"], "goat.goat_call");
+    // The target the client labels the row by and finds the page through; never the args.
+    assert_eq!(v["input"], json!({"path": "html.render"}));
+    assert_eq!(v["outputMeta"], json!({"htmlRender": page}));
+    assert_eq!(v["outputOmitted"], true);
+    assert!(v.get("output").is_none());
+    let text = v.to_string();
+    assert!(
+        !text.contains("secret-value")
+            && !text.contains("private page body")
+            && !text.contains("Rendered"),
+        "{text}"
+    );
+}
+
+#[test]
+fn only_a_goat_call_to_goat_keeps_its_target_and_only_a_valid_one() {
+    let input = |server: &str, tool: &str, arguments: Value| {
+        project(json!({"type": "mcpToolCall", "id": "m", "server": server, "tool": tool, "status": "completed", "arguments": arguments}))["input"].clone()
+    };
+    // v1 surfaceArguments' spellings fold into one path.
+    for arguments in [
+        json!({"name": "thread.send", "arguments": {"message": "hi"}}),
+        json!({"resource": "thread", "verb": "send", "input": {}}),
+        json!({"path": "thread.send", "tool": "thread.send", "args": {"a": 1}, "input": {"a": 1}}),
+    ] {
+        assert_eq!(
+            input("goat", "goat_call", arguments.clone()),
+            json!({"path": "thread.send"}),
+            "{arguments}"
+        );
+    }
+    // Spellings that disagree, a non-string one among them, or arguments that disagree: the
+    // server refused the call (v1 conflict), so no target (pen-cc-03 review of 11fdd7c).
+    for arguments in [
+        json!({"path": "html.render", "name": 7}),
+        json!({"path": "html.render", "tool": "thread.send"}),
+        json!({"path": "html.render", "args": {"a": 1}, "arguments": {"a": 2}}),
+        // Not a short one-line string.
+        json!({"path": "a\nb"}),
+        json!({"tool": "x".repeat(201)}),
+        json!({"path": 7}),
+        json!("html.render"),
+    ] {
+        assert_eq!(
+            input("goat", "goat_call", arguments.clone()),
+            Value::Null,
+            "{arguments}"
+        );
+    }
+    // Another tool of GOAT's server, or goat_call on another server: no input.
+    assert_eq!(
+        input("goat", "goat_describe", json!({"path": "html.render"})),
+        Value::Null
+    );
+    assert_eq!(
+        input("other", "goat_call", json!({"path": "html.render"})),
+        Value::Null
+    );
+}
+
+#[test]
+fn every_mcp_and_dynamic_tool_keeps_compact_metadata_only() {
+    // Any server's result keeps its ids (v1 compacts every tool's output); a failure keeps only
+    // the flag, never the message.
+    let ok = project(
+        json!({"type": "mcpToolCall", "id": "m", "server": "s", "tool": "t", "status": "completed", "arguments": {},
+        "result": {"content": [{"type": "text", "text": "private"}], "structuredContent": {"threadId": "thr-1", "body": "private"}}}),
+    );
+    assert_eq!(ok["outputMeta"], json!({"threadId": "thr-1"}));
+    let failed = project(
+        json!({"type": "mcpToolCall", "id": "m", "server": "s", "tool": "t", "status": "failed", "arguments": {},
+        "error": {"message": "private failure"}}),
+    );
+    assert_eq!(failed["status"], "failed");
+    assert_eq!(failed["outputMeta"], json!({"isError": true}));
+    assert!(!failed.to_string().contains("private failure"));
+    // Plain text output has no metadata.
+    let plain = project(
+        json!({"type": "mcpToolCall", "id": "m", "server": "s", "tool": "t", "status": "completed", "arguments": {},
+        "result": {"content": [{"type": "text", "text": "just text"}]}}),
+    );
+    assert!(plain.get("outputMeta").is_none());
+    // A dynamic tool's returned text is read the same way.
+    let dynamic = project(
+        json!({"type": "dynamicToolCall", "id": "d", "tool": "t", "status": "completed", "arguments": {},
+        "contentItems": [{"type": "inputText", "text": json!({"taskId": "task-1", "body": "private"}).to_string()}]}),
+    );
+    assert_eq!(dynamic["outputMeta"], json!({"taskId": "task-1"}));
+    let declined = project(
+        json!({"type": "dynamicToolCall", "id": "d", "tool": "t", "status": "completed", "arguments": {}, "success": false}),
+    );
+    assert!(declined.get("outputMeta").is_none());
+}
+
+#[test]
+fn a_running_goat_call_shows_its_target_without_metadata() {
+    let thread = ThreadId::from("t");
+    let ctx = ItemContext {
+        thread_id: &thread,
+        codex_thread_id: "codex-thread",
+        turn_id: "u",
+        ordinal: 0,
+        started_at_ms: None,
+        completed_at_ms: 0,
+    };
+    let item: ThreadItem = serde_json::from_value(
+        json!({"type": "mcpToolCall", "id": "m", "server": "goat", "tool": "goat_call",
+        "status": "inProgress", "arguments": {"path": "html.render", "args": {"html": "x"}}}),
+    )
+    .unwrap();
+    let v = serde_json::to_value(started_item(&item, &ctx).unwrap()).unwrap();
+    assert_eq!(v["status"], "running");
+    assert_eq!(v["input"], json!({"path": "html.render"}));
+    assert!(v.get("outputMeta").is_none());
+}

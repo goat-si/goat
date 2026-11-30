@@ -60,6 +60,9 @@ pub trait SecretStore: Send + Sync {
     /// The directory the files live in; `None` for a store without files (tests).
     fn directory(&self) -> Option<&Path>;
     fn get(&self, name: &str) -> Result<Option<Vec<u8>>, StoreError>;
+    /// Replaces the value. Contract: on an error the old value is still in place (an
+    /// implementation never publishes the new value and then fails); callers rely on it to know
+    /// what is stored after a failed write.
     fn set(&self, name: &str, value: &[u8]) -> Result<(), StoreError>;
     /// Fails with an `AlreadyExists` [StoreError::Persist] when the name is taken.
     fn create(&self, name: &str, value: &[u8]) -> Result<(), StoreError>;
@@ -180,7 +183,10 @@ impl SecretStore for FileSecretStore {
 
     fn remove(&self, name: &str) -> Result<(), StoreError> {
         let path = self.path(name)?;
-        self.remove_temporaries_of(&path);
+        // A temporary copy that cannot be removed fails the removal before the value goes, so a
+        // value is never reported removed (or handed out) while a copy remains (stage 1 P2s).
+        self.remove_temporaries_except(&path, None)
+            .map_err(StoreError::Remove)?;
         match fs::remove_file(&path) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -192,7 +198,10 @@ impl SecretStore for FileSecretStore {
         let path = self.path(name)?;
         // A temporary name a crash or a failed unlink left behind (a hard link to the same
         // value, from `create`) goes with it (final review 4).
-        self.remove_temporaries_of(&path);
+        // A temporary copy that cannot be removed fails the removal before the value goes, so a
+        // value is never reported removed (or handed out) while a copy remains (stage 1 P2s).
+        self.remove_temporaries_except(&path, None)
+            .map_err(StoreError::Remove)?;
         match fs::remove_file(&path) {
             Ok(()) => Ok(true),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -270,14 +279,9 @@ pub(crate) fn set_mode(_path: &Path, _mode: u32) -> io::Result<()> {
 }
 
 impl FileSecretStore {
-    /// Removes `<name>.bin.<uuid>.tmp` copies of `path` (see [Self::temp_path]). Called with a
-    /// value's removal, which runs under the consume lock that every in-place write of this store
-    /// also holds; `create` of a name that already exists only ever loses its own temp copy.
-    fn remove_temporaries_of(&self, path: &Path) {
-        let _ = self.remove_temporaries_except(path, None);
-    }
-
-    /// [Self::remove_temporaries_of], except `keep`, failing when one cannot be listed or removed.
+    /// Removes `<name>.bin.<uuid>.tmp` copies of `path` (see [Self::temp_path]) except `keep`,
+    /// failing when one cannot be listed or removed. Called when a value is removed and before a
+    /// `set` publishes, both under the consume lock that every in-place write of this store holds.
     fn remove_temporaries_except(&self, path: &Path, keep: Option<&Path>) -> io::Result<()> {
         let Some(prefix) = path
             .file_name()

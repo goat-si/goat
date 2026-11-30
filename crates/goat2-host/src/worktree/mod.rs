@@ -14,9 +14,11 @@
 //! - [`prep_log`]: the bounded, redacted preparation log shown with a failure.
 //! - [`setup_script`]: runs the project's `runOnWorktreeCreate` script in the new worktree.
 
+pub mod attach;
 pub mod create;
 pub mod directory;
 pub mod git;
+pub mod include;
 pub mod lease;
 pub mod list;
 pub mod names;
@@ -25,6 +27,7 @@ pub mod prep_log;
 pub mod redact;
 pub mod remove;
 pub mod setup_script;
+pub mod space;
 
 // The tests drive real git, sh and Unix permissions.
 #[cfg(all(test, unix))]

@@ -1,0 +1,1 @@
+{"type":"command_result","reqId":"r","ok":true,"value":{"stopAgents":[{"target":{"kind":"thread","threadId":"example-child","expectedRunId":"example-run"},"status":"not_running","runId":null}]}}

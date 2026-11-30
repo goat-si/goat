@@ -303,6 +303,97 @@
         }
       ]
     },
+    "CompactThreadEntry": {
+      "additionalProperties": true,
+      "description": "v1 `CompactToolOutput.threads` entry: a thread id, a rollback flag, or both.",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/CompactToolStatus"
+        },
+        "threadId": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "CompactThreadRef": {
+      "additionalProperties": true,
+      "description": "v1 `CompactToolOutput.thread`.",
+      "properties": {
+        "threadId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "CompactToolOutput": {
+      "additionalProperties": true,
+      "description": "v1 `CompactToolOutput`. Built by the engines from a raw tool result (lane B's port of\n`compactDynamicToolOutput`); at most [COMPACT_TOOL_OUTPUT_MAX_BYTES] as compact JSON.",
+      "properties": {
+        "goatMcpApp": {
+          "$ref": "#/$defs/McpAppReference",
+          "description": "v1 `MCP_APP_OUTPUT_KEY` (`goatMcpApp`, legacyT3Names.ts:182)."
+        },
+        "htmlRender": {
+          "$ref": "#/$defs/HtmlRenderReference"
+        },
+        "isError": {
+          "type": "boolean"
+        },
+        "linkedCount": {
+          "format": "double",
+          "type": "number"
+        },
+        "messageId": {
+          "type": "string"
+        },
+        "scheduledTaskId": {
+          "type": "string"
+        },
+        "settle": {
+          "$ref": "#/$defs/ToolOutputSettle"
+        },
+        "status": {
+          "$ref": "#/$defs/CompactToolStatus"
+        },
+        "taskId": {
+          "type": "string"
+        },
+        "thread": {
+          "$ref": "#/$defs/CompactThreadRef"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "threads": {
+          "items": {
+            "$ref": "#/$defs/CompactThreadEntry"
+          },
+          "type": "array"
+        },
+        "unlinkedCount": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
+    "CompactToolStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "rolled_back"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "CreationSource": {
       "anyOf": [
         {
@@ -588,6 +679,48 @@
       ],
       "type": "object"
     },
+    "HtmlRenderReference": {
+      "additionalProperties": true,
+      "description": "v1 `HtmlRenderReference`: an html-render frame stored as a thread attachment.",
+      "properties": {
+        "attachmentId": {
+          "description": "The id `create_asset_url` takes.",
+          "type": "string"
+        },
+        "height": {
+          "format": "double",
+          "type": "number"
+        },
+        "heights": {
+          "description": "Measured heights as `[width, height]` pairs.",
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "format": "double",
+                "type": "number"
+              },
+              {
+                "format": "double",
+                "type": "number"
+              }
+            ],
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "attachmentId",
+        "title",
+        "height"
+      ],
+      "type": "object"
+    },
     "InputId": {
       "description": "An input accepted into a thread's mailbox.",
       "type": "string"
@@ -657,6 +790,95 @@
     "ItemId": {
       "description": "A finished item inside a run (TurnItem id).",
       "type": "string"
+    },
+    "McpAppCsp": {
+      "additionalProperties": true,
+      "description": "v1 `McpAppCsp`: origins the app frame may reach.",
+      "properties": {
+        "baseUriDomains": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "connectDomains": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "frameDomains": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "resourceDomains": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "McpAppPermissions": {
+      "additionalProperties": true,
+      "description": "v1 `McpAppPermissions`: v1 writes each granted permission as an empty object; any object is\nread, and TS and the schema say the same (`Record<string, unknown>`), so the surfaces agree.",
+      "properties": {
+        "camera": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "clipboardWrite": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "geolocation": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "microphone": {
+          "additionalProperties": true,
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "McpAppReference": {
+      "additionalProperties": true,
+      "description": "v1 `McpAppReference`: an MCP App's resource, stored as a thread attachment.",
+      "properties": {
+        "attachmentId": {
+          "description": "The id `create_asset_url` takes.",
+          "type": "string"
+        },
+        "csp": {
+          "$ref": "#/$defs/McpAppCsp"
+        },
+        "permissions": {
+          "$ref": "#/$defs/McpAppPermissions"
+        },
+        "prefersBorder": {
+          "type": "boolean"
+        },
+        "resourceUri": {
+          "type": "string"
+        },
+        "server": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "attachmentId",
+        "server",
+        "tool",
+        "resourceUri"
+      ],
+      "type": "object"
     },
     "MessageId": {
       "description": "A chat message id carried by user and assistant TurnItems.",
@@ -1424,6 +1646,23 @@
       "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
       "type": "string"
     },
+    "ToolOutputSettle": {
+      "additionalProperties": true,
+      "description": "v1 `ToolOutputSettle`.",
+      "properties": {
+        "outcome": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "outcome",
+        "reason"
+      ],
+      "type": "object"
+    },
     "TurnItem": {
       "anyOf": [
         {
@@ -1915,6 +2154,10 @@
             "input": true,
             "output": {
               "description": "Absent when there is no output; an explicit `null` output is kept as `null`."
+            },
+            "outputMeta": {
+              "$ref": "#/$defs/CompactToolOutput",
+              "description": "Compact metadata from the output (v1 `CompactToolOutput`): kept when the output itself is\nomitted, so html-render and McpApp rows survive. Never the output, arguments or secrets.\nAbsent or an object of at most 8192 bytes as compact JSON (serde, on read and write; JSON\nSchema cannot count bytes, so the schema does not carry that bound)."
             },
             "outputOmitted": {
               "type": [
@@ -2500,7 +2743,7 @@
       "description": "Outcome of the last finished run, for the `failed` status after later events."
     },
     "nativeAgents": {
-      "description": "Store contract (implemented by the thread-store fold, goat2 2e8997e5efd):\nnative history, keyed by (driver, subagentId). Each item.completed, including late\nitems after run.finished, updates itemId, itemOrdinal, runId, status, title, task, model,\nchildThreadId and last seq/at; firstItemId and first seq/at stay fixed. On run.finished the run's\nnon-terminal entries become interrupted.\nKeep the newest 256 by lastSeq; count evictions saturating in nativeAgentsTruncated.\nThe history lives in the in-memory fold and card.json, not the startup card index; the store\nrestores it on first touch. A checkpoint line may carry it (stores up to lane A's\ncheckpoint change) or leave it out; readers take the history from the fold, card.json or\nthread_caught_up, never from a checkpoint line, and a store that resumes from a checkpoint\nwithout it tracks from the next folded line (nativeAgentsFrom = that seq). Old data reads empty with nativeAgentsFrom absent. Tracking\nstarts at the applied seq when first folded by the implementing store, or 1 for new threads. UI history\nis partial if nativeAgentsFrom is absent or > 1, or nativeAgentsTruncated > 0.",
+      "description": "Store contract (implemented by the thread-store fold, goat2 2e8997e5efd):\nnative history, keyed by (driver, subagentId). Each item.completed, including late\nitems after run.finished, updates itemId, itemOrdinal, runId, status, title, task, model,\nchildThreadId and last seq/at; firstItemId and first seq/at stay fixed. On run.finished the run's\nnon-terminal entries become interrupted.\nKeep the newest 256 by lastSeq; count evictions saturating in nativeAgentsTruncated.\nThe history lives in the in-memory fold and card.json, not the startup card index; the store\nrestores it on first touch. A checkpoint line may carry it (stores up to lane A's\ncheckpoint change) or leave it out; readers take the history from the fold, card.json or\nthread_caught_up, never from a checkpoint line, and a store that resumes from a checkpoint\nwithout it (nativeAgents, nativeAgentsTruncated and nativeAgentsFrom all absent) tracks\nfrom the next folded line (nativeAgentsFrom = that seq). Old data reads empty with\nnativeAgentsFrom absent. Tracking starts at the applied seq when first folded by the\nimplementing store, or 1 for new threads. UI history is partial if nativeAgentsFrom is\nabsent or > 1, or nativeAgentsTruncated > 0.",
       "items": {
         "$ref": "#/$defs/NativeAgentSummary"
       },

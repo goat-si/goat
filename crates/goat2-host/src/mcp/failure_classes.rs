@@ -333,6 +333,8 @@ pub(crate) fn class_of(reason: &str) -> Option<FailureClass> {
         "log_unreadable" => before(Unavailable),
         // thread.wait (a read) passed its 60 s bound.
         "wait_timeout" => before(Timeout),
+        // html.render gave up before anything was kept (the run lock and the write come after).
+        "render_timeout" => before(Timeout),
         _ => return None,
     })
 }

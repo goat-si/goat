@@ -317,6 +317,9 @@ pub enum ThreadItem {
         status: Option<String>,
         #[serde(default)]
         error: Option<McpToolCallError>,
+        /// The MCP result (`content`, `structuredContent`); only its compact metadata is kept.
+        #[serde(default)]
+        result: Option<Value>,
     },
     DynamicToolCall {
         id: String,
@@ -329,6 +332,9 @@ pub enum ThreadItem {
         status: Option<String>,
         #[serde(default)]
         success: Option<bool>,
+        /// What the tool returned; only its compact metadata is kept.
+        #[serde(default, rename = "contentItems")]
+        content_items: Option<Value>,
     },
     #[serde(rename_all = "camelCase")]
     CollabAgentToolCall {

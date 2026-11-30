@@ -1180,7 +1180,9 @@ fn review_4_a_lost_table_recreates_the_file_as_incomplete() {
     drop(counting);
 }
 
-/// A store whose next read waits until the test lets it go.
+/// A store whose reads wait until the test lets them go. Every read waits, so a test releases
+/// by dropping its sender (every read from then on passes): one `send` frees one read, and a
+/// backfill that starts another read before it sees its stop flag would block forever.
 struct Blocking {
     inner: Arc<dyn ThreadStore>,
     entered: Mutex<std::sync::mpsc::Sender<()>>,
@@ -1281,7 +1283,7 @@ fn review_5_stop_joins_a_backfill_reading_a_thread_and_the_store_reopens() {
         let index = index.clone();
         std::thread::spawn(move || index.stop_backfill())
     };
-    release.send(()).unwrap();
+    drop(release);
     stopper.join().unwrap();
     drop(blocking);
     drop(index);
@@ -1459,7 +1461,7 @@ fn review2_2_a_backfill_reading_an_old_blob_does_not_hold_up_appends_of_other_th
         done_tx.send(()).unwrap();
     });
     let finished = done.recv_timeout(std::time::Duration::from_secs(10));
-    release.send(()).unwrap();
+    drop(release);
     writer.join().unwrap();
     assert!(
         finished.is_ok(),
@@ -1598,9 +1600,7 @@ fn review3_2_a_rebuild_does_not_end_while_the_worker_holds_a_thread() {
         "the rebuild ended while the worker held a thread"
     );
     // Let every later read through.
-    for _ in 0..16 {
-        let _ = release.send(());
-    }
+    drop(release);
     let progress = done
         .recv_timeout(std::time::Duration::from_secs(10))
         .unwrap();
@@ -1809,9 +1809,7 @@ fn review4_2_shutdown_does_not_wait_for_an_on_demand_rebuild() {
         })
     };
     let prompt = stopped.recv_timeout(std::time::Duration::from_secs(5));
-    for _ in 0..16 {
-        let _ = release.send(());
-    }
+    drop(release);
     stopper.join().unwrap();
     rebuilder.join().unwrap().unwrap();
     assert!(prompt.is_ok(), "shutdown waited for the rebuild");

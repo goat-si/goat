@@ -327,9 +327,13 @@ pub enum ClientFrame {
     /// `subscribe_projects`. The four project frames refuse with v1's `ProjectServiceError` tags
     /// (`ProjectService.ts:64-103`) in snake case: `not_found` / `project_not_found`, `conflict` /
     /// `project_conflict` (another live project has the folder), `failed_precondition` /
-    /// `project_not_empty` (`delete_project` of a project with threads, without `force`) and
-    /// `invalid_request` / `project_invalid`. Until lane P5-P wires them, the real host answers all
-    /// four with `not_available` through normal deduplication.
+    /// `project_not_empty` (`delete_project` of a project with threads, without `force`),
+    /// `invalid_request` / `project_invalid`, and `unavailable` / `project_operation` (v1
+    /// `ProjectOperationError`, mapped to unavailable: a missing or non-directory folder, or the
+    /// projects store could not be read or written). The codes are GOAT 2's choice; v1's MCP layer
+    /// maps `ProjectOperationError` to `unavailable` and the other four to `invalid_request` (`apps/server/src/mcp/toolkits/project/handlers.ts:23-34`).
+    /// Until lane P5-P wires them, the real host answers all four with `not_available` through
+    /// normal deduplication.
     #[serde(deserialize_with = "closed_create_project")]
     #[schemars(extend("additionalProperties" = false))]
     CreateProject {
@@ -1236,6 +1240,54 @@ pub enum ClientFrame {
         client_request_id: String,
         thread_id: ThreadId,
     },
+    /// Stop chosen agents of `threadId` (the parent): app-owned child threads and provider-native
+    /// subagents, each fenced by the run the client saw (P3-A agents view). Closed like the other
+    /// closed frames, with 1..=256 `targets`, each agent named once (a repeat refuses the frame).
+    /// Answer: `command_result` with `value.stopAgents`, one [crate::StopAgentResult] per target
+    /// in request order; a `threadId` that does not exist answers `thread_not_found` and stops
+    /// nothing. The real host refuses with
+    /// `not_available` (through normal deduplication) until lane E2 builds it; the host it builds
+    /// must follow these rules:
+    ///
+    /// - Fence: stop only the run `expectedRunId` names: for a thread target, that child's active
+    ///   run; for a native target, the subagent while the parent's active run is `expectedRunId`.
+    ///   Any other active run, or none, answers `not_running` and stops nothing, so a run started
+    ///   after the client's snapshot is never stopped.
+    /// - A thread target interrupts that one run and then always holds that child's queue, the
+    ///   same hold `stop_thread` sets and released the same way: queued follow-ups stay queued
+    ///   (not cancelled) until `resume_queue` or the next send that releases a `stop_thread` hold
+    ///   (a person's input to the child, or the parent's `thread.send` to it). A stop never
+    ///   releases it. No cascade: if the interrupted child run was waiting on its own
+    ///   children, those waits end with the run, but the grandchildren keep running and are not
+    ///   reported as stopped; stop them with their own targets. A thread target that is not a
+    ///   child of `threadId` answers `failed` and stops nothing.
+    /// - `stopped` only after the terminal outcome: for a thread target that run's `run.finished`,
+    ///   for a native target the subagent item's terminal status. The host waits at most 10 s per
+    ///   command, for all targets in parallel; a target not terminal by then answers `stopping`,
+    ///   and the client follows the card / item stream (it never infers the outcome from coalesced
+    ///   cards). `runId` names the run stopped or stopping.
+    /// - `unsupported`: the driver has no single-subagent stop. The planned engine capability is
+    ///   `EngineSession::stop_subagent(subagent_id) -> Stopped | NotRunning | Unsupported`
+    ///   (default `Unsupported`) in lane E's engine-api crate; it does not exist yet.
+    /// - `failed`: the stop could not be delivered (engine error) or the target is not this
+    ///   thread's agent.
+    /// - Idempotency: `clientRequestId` reserves its arguments (other arguments with the same key
+    ///   answer `idempotency_conflict`), but the result is not replayed: a retry with the same key
+    ///   and arguments runs again and reports the current state, and the run fence means it never
+    ///   stops a later run.
+    #[serde(deserialize_with = "closed_stop_agents")]
+    #[schemars(extend("additionalProperties" = false))]
+    StopAgents {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
+        #[schemars(length(min = 1, max = 256))]
+        targets: Vec<crate::StopAgentTarget>,
+    },
     /// Release a queue held after a stop.
     ResumeQueue {
         #[serde(deserialize_with = "client_frame_id")]
@@ -1677,6 +1729,9 @@ impl ClientFrame {
             | Self::StopThread {
                 client_request_id, ..
             }
+            | Self::StopAgents {
+                client_request_id, ..
+            }
             | Self::ResumeQueue {
                 client_request_id, ..
             }
@@ -1971,6 +2026,16 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::ProjectOpened")]
     pub project_opened: Option<crate::ProjectOpened>,
+    /// `stop_agents`: one result per target, in request order. Absent for every other command;
+    /// never null.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::stop_agents::results"
+    )]
+    #[ts(optional, as = "Option<Vec<crate::StopAgentResult>>")]
+    #[schemars(with = "Vec<crate::StopAgentResult>", length(max = 256))]
+    pub stop_agents: Option<Vec<crate::StopAgentResult>>,
 }
 
 /// Failure class, v1 `AgentSurfaceErrorCode` (`agentSurface/envelope.ts`). The domain cause goes in
@@ -2010,11 +2075,27 @@ pub enum AgentSurfaceErrorCode {
 /// - `unavailable` / `not_available` (the command's host module has not landed yet);
 /// - `internal` / `internal`.
 ///
-/// `workspace_read_file`, `workspace_write_file` and `workspace_asset_url` refuse with a v1
+/// `workspace_read_file` and `workspace_write_file` refuse with a v1
 /// `ProjectFileFailure` tag as `reason` (project.ts:482-491 @ 916b5ccc1b2; an open domain, so a
-/// newer host may add tags): `workspace_path_outside_root`, `resolved_path_outside_root`,
-/// `path_not_file`, `binary_file`, `changed_on_disk`, `deleted_on_disk`,
-/// `unsupported_text_format`, `operation_failed`. Messages never include the path or contents.
+/// newer host may add tags), as `goat2-host` `files/file_io.rs` `FileFailure` maps them:
+/// `permission_denied` / `workspace_path_outside_root`, `resolved_path_outside_root`;
+/// `failed_precondition` / `path_not_file`, `binary_file`, `unsupported_text_format`;
+/// `conflict` / `changed_on_disk`; `not_found` / `deleted_on_disk`; `internal` / `operation_failed`.
+/// Messages never include the path or contents.
+/// `workspace_asset_url` is not served yet: once its `clientRequestId` is reserved it is answered
+/// `unavailable` / `not_available`; a reservation that fails (for example `conflict` /
+/// `idempotency_conflict`) is answered with that reservation error instead.
+///
+/// `workspace_list_entries` refuses with the listing's own reasons (`files/paths.rs` `FilesError`):
+/// `invalid_request` / `invalid_request` (root not absolute); `not_found` / `workspace_root_not_found`;
+/// `failed_precondition` / `workspace_root_not_directory`; `internal` / `workspace_root_stat_failed`;
+/// `not_found` / `directory_list_failed` (the folder is gone) or `failed_precondition` /
+/// `directory_list_failed` (a path outside the workspace or inside `.git`, not a folder, or a folder
+/// that could not be read).
+///
+/// The project frames (`create_project`, `update_project`, `delete_project`,
+/// `open_project_folder`) refuse with the reasons listed on `create_project`: `project_not_found`,
+/// `project_conflict`, `project_not_empty`, `project_invalid` and `project_operation`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandError {
@@ -2076,13 +2157,18 @@ pub enum HostFrame {
     },
     /// Drop every card held for this subscription; fresh cards follow. With `machine` (R-D): drop only that
     /// machine's cards and DROP that machine's `cursor.remotes` entry (the next `cards_caught_up` carries the
-    /// new one; a client that resubscribes before it sends none for that machine); the local cursor is
-    /// untouched. `epoch` is then the new generation of the host's projection of that machine. Sent only to a
-    /// subscription with `includeRemote`, never before its first `cards_caught_up`, and only when that
-    /// machine's entry cannot be served (another generation, ahead, or older than the host keeps). A machine
-    /// that left the mesh gets one such reset with no cards after it, and the next fleet frame no longer lists
-    /// it; one that leaves before the first `cards_caught_up` is simply left out. A machine's own store
-    /// changing epoch is never a reset: the host sends the differences as card_changed / card_removed.
+    /// new one; a client that resubscribes before it sends none for that machine); the local cards, the local
+    /// cursor and the client's caught-up state are untouched. `epoch` is then the new generation of the host's
+    /// projection of that machine. Sent only to a subscription with `includeRemote`, and only when that
+    /// machine's entry cannot be served (another generation, ahead, or older than the host keeps). A client
+    /// that sets `includeRemote` must apply it to that machine only; a client that treats every `cards_reset`
+    /// as a full reset must not set `includeRemote`. Order: never before the first `cards_caught_up` of a
+    /// cursorless subscription; a subscription that sent a cursor gets, for each unservable machine, this reset
+    /// first, then that machine's fresh cards, then its first `cards_caught_up` (local catch-up may interleave).
+    /// Per machine, no card from before the reset comes after it. A machine that left the mesh gets one such
+    /// reset with no cards after it, and the next fleet frame no longer lists it; one that leaves before the
+    /// first `cards_caught_up` of a cursorless subscription is simply left out. A machine's own store changing
+    /// epoch is never a reset: the host sends the differences as card_changed / card_removed.
     CardsReset {
         sub_id: String,
         reason: ResetReason,
@@ -2628,6 +2714,10 @@ closed_frame!(closed_retry_thread, (String, String, ThreadId), {
 closed_frame!(closed_delete_thread, (String, String, ThreadId), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
+closed_frame!(closed_stop_agents, (String, String, ThreadId, Vec<crate::StopAgentTarget>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId,
+    #[serde(deserialize_with = "crate::stop_agents::targets")] targets: Vec<crate::StopAgentTarget>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.targets));
 closed_frame!(closed_regenerate_thread_title, (String, String, ThreadId), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));

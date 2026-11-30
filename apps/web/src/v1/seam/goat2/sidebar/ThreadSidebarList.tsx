@@ -22,7 +22,6 @@ import { OrchestrationProjectShell, ProviderDriverKind, ProviderInstanceId, isSi
 import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
 import type { EnvironmentProject, EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import {
-  foldLaunchedThreads,
   foldedUnseenUnder,
   launchRootKey,
   liftedChildAttention,
@@ -64,6 +63,7 @@ import { createSidebarListMotion } from "../../../components/Sidebar.motion.ts";
 import { ChevronDownIcon } from "../../../components/solar/index.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { cardShell, projectFolderOf, type Goat2SidebarCard } from "./cardShell.ts";
+import { foldLaunchedThreadsByFamily } from "./launchFoldFamilies.ts";
 import { InThreadSidebar } from "./inThreadSidebar.ts";
 import { showContextMenuFallback } from "../../../contextMenuFallback.ts";
 import { runThreadMenuPick, threadMenuItems } from "./threadMenu.ts";
@@ -110,6 +110,10 @@ export interface ThreadSidebarListProps {
   readonly onUnsnooze: (threadId: string) => void;
   readonly onSetAutoSettle: (threadId: string, enabled: boolean) => void;
   readonly onArchive: (threadId: string) => void;
+  /** The row menu's Regenerate title (host regenerate_thread_title). */
+  readonly onRegenerateTitle: (threadId: string) => void;
+  /** The row menu's Delete (asks first, then host delete_thread). */
+  readonly onDelete: (threadId: string) => void;
   /** A menu action that failed on this screen (copy without a clipboard); shown where host refusals show. */
   readonly onError: (message: string) => void;
   /** Marks one thread read (host mark_read, local read mark); false when it could not be marked, so the row returns. */
@@ -164,6 +168,8 @@ const keyOf = (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => 
   return key;
 };
 const rankCache = new WeakMap<object, ThreadPriorityRank | null>();
+const markableCache = new WeakMap<object, boolean>();
+const clearableCache = new WeakMap<object, { readonly attention: ReturnType<typeof liftedChildAttention>; readonly yes: boolean }>();
 const ownRank = (thread: EnvironmentThreadShell): ThreadPriorityRank | null => {
   if (rankCache.has(thread)) return rankCache.get(thread)!;
   const rank = resolveThreadPriorityRank({ thread, wokeAt: null, hasChildAttention: false });
@@ -214,7 +220,13 @@ export const VISIBLE_CARDS_INTERVAL_MS = 100;
 function useListProps(props: ThreadSidebarListProps): ShownProps {
   const [hidden, setHidden] = useState(() => typeof document !== "undefined" && document.visibilityState === "hidden");
   useEffect(() => {
-    const update = () => setHidden(document.visibilityState === "hidden");
+    // When the window shows again the rest of the app draws first; the list takes its new cards in a task of its own
+    // (the interval timer), so the return is two shorter tasks instead of one long one (mesh-30 return phase).
+    const update = () => {
+      const nowHidden = document.visibilityState === "hidden";
+      if (!nowHidden) shownAt.current = performance.now();
+      setHidden(nowHidden);
+    };
     document.addEventListener("visibilitychange", update);
     return () => document.removeEventListener("visibilitychange", update);
   }, []);
@@ -342,7 +354,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const searchResultIds = searchResults.map((thread) => thread.id as string);
   const searchResultsKey = searchResultIds.join("\n");
   useEffect(() => { publishThreadSidebarResults(searchResultsKey ? searchResultsKey.split("\n") : []); }, [searchResultsKey]);
-  const fold = foldLaunchedThreads({ visible, all: shells, now, unseen: (thread) => ownRank(thread) === 2 });
+  const fold = foldLaunchedThreadsByFamily({ visible, all: shells, now, unseen: (thread) => ownRank(thread) === 2 }, keyOf);
 
   const activeRootKey = launchRootKey(fold, activeKey);
   // Reading a Priority row keeps it there while the list stays mounted (v1 holds); Mark all read and Clear read
@@ -417,6 +429,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         unsnooze: () => props.onUnsnooze(id),
         setAutoSettle: (enabled) => props.onSetAutoSettle(id, enabled),
         rename: () => setRenaming({ key, title: card.title }),
+        regenerateTitle: () => props.onRegenerateTitle(id),
+        delete: () => props.onDelete(id),
         archive: () => props.onArchive(id),
         copy,
       });
@@ -554,8 +568,25 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   // withFoldedUnseen visits every row's folded unread work and releases a row held only by it, so: Mark all read does
   // something when a row is a target or has folded unread work; Clear read when a row is released or held only by it.
   const hasFoldedUnseen = (row: EnvironmentThreadShell) => foldedUnseenUnder(fold, keyOf(row)).length > 0;
-  const canMarkAllRead = priorityRows.some((row) => markReadTargetsOf([row]).length > 0 || hasFoldedUnseen(row));
-  const canClearRead = priorityRows.some((row) => clearOf([row]).releaseKeys.length > 0 || (hasFoldedUnseen(row) && ownRank(row) === null));
+  // Per row, cached by shell (and, for Clear read, the child-attention flag v1's plan reads): an unchanged row is not asked
+  // again on the next update (mesh-30).
+  const markable = (row: EnvironmentThreadShell) => {
+    const hit = markableCache.get(row);
+    if (hit !== undefined) return hit;
+    const yes = markReadTargetsOf([row]).length > 0;
+    markableCache.set(row, yes);
+    return yes;
+  };
+  const clearable = (row: EnvironmentThreadShell) => {
+    const attention = liftedChildAttention(fold.liftByKey.get(keyOf(row)));
+    const hit = clearableCache.get(row);
+    if (hit !== undefined && hit.attention === attention) return hit.yes;
+    const yes = clearOf([row]).releaseKeys.length > 0;
+    clearableCache.set(row, { attention, yes });
+    return yes;
+  };
+  const canMarkAllRead = priorityRows.some((row) => markable(row) || hasFoldedUnseen(row));
+  const canClearRead = priorityRows.some((row) => clearable(row) || (hasFoldedUnseen(row) && ownRank(row) === null));
   const runRead = (plan: ThreadPriorityReadPlan<EnvironmentThreadShell>) => {
     const counts = releasingKeys.current;
     for (const key of plan.releaseKeys) counts.set(key, (counts.get(key) ?? 0) + 1);

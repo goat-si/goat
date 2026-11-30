@@ -195,9 +195,27 @@ pub struct ProviderUsageWindow {
     pub observed_at: Option<String>,
 }
 
+crate::open_enum! {
+    /// How far to trust a usage snapshot (GOAT 2; absent = the last observation succeeded).
+    pub enum ProviderUsageStatus {
+    /// The driver's latest read failed; `windows` are the last ones the driver still holds, or
+    /// empty when it holds none.
+    Unavailable => "unavailable",
+    /// Set by the host only: the session that produced the snapshot ended without a newer
+    /// report. The host is to record a driver-sent `stale` as absent and log it once, so a
+    /// driver cannot make a live session's usage look ended (E2's host slice; until it lands the
+    /// host passes a snapshot's status through as sent, and no driver sets one).
+    Stale => "stale",
+    }
+}
+
 /// The latest rate limits the host saw for one provider instance (and account), from engine
 /// events only (v1 `account.rate-limits.updated`, `ServerProviderUsageLimits` subset). Feeds the
-/// composer usage ring; nothing is fetched when a menu opens.
+/// composer usage ring; nothing is fetched when a menu opens. `checkedAt` is when the driver
+/// last handed these windows over: today the Codex driver sends only changed windows, so it means
+/// "when they last changed"; with lane B's planned re-emit of unchanged observations (at most once
+/// per 60 s per session) it becomes "last verified". A replayed frame carries the stored value,
+/// not a fresh observation, so a UI labels it "as of checkedAt".
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderUsageSnapshot {
@@ -207,6 +225,15 @@ pub struct ProviderUsageSnapshot {
     pub account_id: Option<String>,
     pub checked_at: String,
     pub windows: Vec<ProviderUsageWindow>,
+    /// Absent-only (null invalid); older snapshots read as absent.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ProviderUsageStatus")]
+    pub status: Option<ProviderUsageStatus>,
 }
 
 /// Provider usage safe for a providers frame. Account identifiers never cross the wire.
@@ -216,6 +243,15 @@ pub struct ProviderWireUsage {
     pub provider_instance_id: crate::ids::ProviderInstanceId,
     pub checked_at: String,
     pub windows: Vec<ProviderUsageWindow>,
+    /// As [ProviderUsageSnapshot::status]; absent-only.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ProviderUsageStatus")]
+    pub status: Option<ProviderUsageStatus>,
 }
 
 impl From<ProviderUsageSnapshot> for ProviderWireUsage {
@@ -224,6 +260,7 @@ impl From<ProviderUsageSnapshot> for ProviderWireUsage {
             provider_instance_id: value.provider_instance_id,
             checked_at: value.checked_at,
             windows: value.windows,
+            status: value.status,
         }
     }
 }

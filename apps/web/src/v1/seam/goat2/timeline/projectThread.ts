@@ -72,6 +72,13 @@ function fromTurnItem(item: TurnItem, lineRunId: string | null = null): Encoded 
       failure: { class: "unknown", code: ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE, message: error, retryable: canRetry, ...(log ? { log } : {}) },
     } as unknown as Encoded;
   }
+  // A tool's output stays out of the log; its compact metadata (outputMeta: html-render page, ids, ...) is what v1's
+  // wire carried as the item's output (v1 WireProjection compactDynamicToolOutput), so v1's readers take it there. The
+  // item stays marked omitted, so the expanded inspector still reads the full output through get_turn_item.
+  if (item.type === "dynamic_tool" && item.output == null && item.outputMeta !== undefined) {
+    const { outputMeta, ...rest } = item;
+    return { ...rest, output: outputMeta, nodeId: null } as unknown as Encoded;
+  }
   return { ...item, nodeId: null } as unknown as Encoded;
 }
 

@@ -346,6 +346,9 @@ pub struct ChildProcess {
     kill_grace: Duration,
     group: Arc<Mutex<GroupState>>,
     kill_wake: Arc<tokio::sync::Notify>,
+    /// Test seam: called by a wait once it has seen the leader exit, before it reaps it.
+    #[cfg(test)]
+    exit_observed: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl ChildProcess {
@@ -365,9 +368,17 @@ impl ChildProcess {
             launch.child_path().as_deref(),
             launch.cwd.as_deref(),
         )?;
+        // No Node inspector in a child (goat2_engine_api::node_inspector).
+        let (args, _) = goat2_engine_api::node_inspector::strip_inspector_args(
+            program.as_os_str(),
+            &launch.args,
+            &launch.env_set,
+            !launch.env_remove_prefixes.iter().any(String::is_empty),
+            launch.cwd.as_deref(),
+        );
         let mut command = Command::new(&program);
         command
-            .args(&launch.args)
+            .args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -397,9 +408,13 @@ impl ChildProcess {
         for (name, value) in &launch.env_set {
             command.env(name, value);
         }
+        goat2_engine_api::node_inspector::remove_inspector_node_options(
+            command.as_std_mut(),
+            !launch.env_remove_prefixes.iter().any(String::is_empty),
+        );
         #[cfg(unix)]
         command.process_group(0);
-        let mut child = command.spawn()?;
+        let mut child = spawn_retrying_text_busy(&mut command)?;
         let pid = child
             .id()
             .ok_or_else(|| io::Error::other("child exited before its pid was read"))?;
@@ -452,6 +467,8 @@ impl ChildProcess {
             kill_grace: launch.kill_grace,
             group: Arc::default(),
             kill_wake: Arc::default(),
+            #[cfg(test)]
+            exit_observed: None,
         })
     }
 
@@ -517,6 +534,10 @@ impl ChildProcess {
                     biased;
                     exited = unix::exited(self.pid) => exited?,
                     () = &mut expired => return Ok(None),
+                }
+                #[cfg(test)]
+                if let Some(observed) = &self.exit_observed {
+                    observed();
                 }
                 // Reaped under the lock: a GroupKiller either signalled the group before (the
                 // zombie leader still reserved its id) or sees it reaped and sends nothing.
@@ -826,10 +847,166 @@ mod unix {
     }
 }
 
+/// Pauses before each retry of a spawn that failed with ETXTBSY. [retry_text_busy] makes at most
+/// `TEXT_BUSY_PAUSES.len() + 1` attempts.
+const TEXT_BUSY_PAUSES: [Duration; 2] = [Duration::ZERO, Duration::from_millis(5)];
+
+/// Linux `ETXTBSY` ("Text file busy") on a fresh agent install: the registry installer writes
+/// the agent executable inside the host process (raw downloads, in-process tar/zip extraction,
+/// `registry/install.rs`, `registry/archive.rs`). Every handle is closed before the file is
+/// published by rename, and Rust opens files with `O_CLOEXEC`, but a child that another host
+/// thread forked while the file was still open for writing holds a copy of that fd until the
+/// child calls exec. If the host execs the published file inside that window, Linux refuses with
+/// ETXTBSY. GOAT forks often (agents, probes, terminals), so the window is real, if short.
+///
+/// The race cannot be closed from inside the host: closing every inherited fd needs a lock that
+/// every spawner in the process (tokio, std, other crates) would have to take, and v1
+/// (916b5ccc1b2) only avoided it for archives by extracting with `tar`/`unzip` child processes
+/// and had the same window for raw downloads. The window ends as soon as the forked child reaches
+/// exec (microseconds), so a spawn that fails with ETXTBSY is retried after a yield, then after
+/// [TEXT_BUSY_PAUSES]'s short pause, then the error is returned. Any other error is returned at
+/// once. Only Linux refuses exec of a file open for writing; elsewhere the first attempt's
+/// result is final, so [spawn_retrying_text_busy] applies it on every platform.
+pub(crate) fn retry_text_busy<T>(
+    mut attempt: impl FnMut() -> io::Result<T>,
+    mut pause: impl FnMut(Duration),
+) -> io::Result<T> {
+    for wait in TEXT_BUSY_PAUSES {
+        match attempt() {
+            Err(error) if is_text_busy(&error) => pause(wait),
+            done => return done,
+        }
+    }
+    attempt()
+}
+
+fn pause_for_text_busy(wait: Duration) {
+    if wait.is_zero() {
+        std::thread::yield_now();
+    } else {
+        std::thread::sleep(wait);
+    }
+}
+
+/// Spawn `command` with [retry_text_busy]. Every spawn of an installed agent binary goes
+/// through here: the agent itself ([ChildProcess]), its probes
+/// ([crate::probe::support::collect_command], which runs grok skill discovery and the version
+/// and model probes) and grok's initialize probe.
+pub(crate) fn spawn_retrying_text_busy(command: &mut Command) -> io::Result<Child> {
+    retry_text_busy(|| spawn_once(command), pause_for_text_busy)
+}
+
+/// One spawn attempt. Tests can make it fail with ETXTBSY ([text_busy_seam]) without a real
+/// fork race.
+fn spawn_once(command: &mut Command) -> io::Result<Child> {
+    #[cfg(all(test, unix))]
+    if text_busy_seam::take() {
+        return Err(io::Error::from_raw_os_error(libc::ETXTBSY));
+    }
+    command.spawn()
+}
+
+/// Test seam: the next `count` spawn attempts on this thread ([spawn_once]) fail with ETXTBSY.
+#[cfg(all(test, unix))]
+pub(crate) mod text_busy_seam {
+    use std::cell::Cell;
+
+    thread_local! {
+        static REMAINING: Cell<u32> = const { Cell::new(0) };
+        static ATTEMPTS: Cell<u32> = const { Cell::new(0) };
+    }
+
+    /// Fail the next `count` attempts (`u32::MAX`: every one) and reset the attempt count.
+    pub(crate) fn fail_next(count: u32) {
+        REMAINING.with(|r| r.set(count));
+        ATTEMPTS.with(|a| a.set(0));
+    }
+
+    /// Spawn attempts made on this thread since [fail_next].
+    pub(crate) fn attempts() -> u32 {
+        ATTEMPTS.with(Cell::get)
+    }
+
+    pub(super) fn take() -> bool {
+        ATTEMPTS.with(|a| a.set(a.get() + 1));
+        REMAINING.with(|r| {
+            let left = r.get();
+            if left == 0 {
+                return false;
+            }
+            if left != u32::MAX {
+                r.set(left - 1);
+            }
+            true
+        })
+    }
+}
+
+#[cfg(unix)]
+fn is_text_busy(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(libc::ETXTBSY)
+}
+
+#[cfg(not(unix))]
+fn is_text_busy(_: &io::Error) -> bool {
+    false
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use tokio::io::AsyncBufReadExt;
+
+    fn text_busy() -> io::Error {
+        io::Error::from_raw_os_error(libc::ETXTBSY)
+    }
+
+    /// The seam replaces both the spawn and the pause, so no real fork races here.
+    #[test]
+    fn a_spawn_refused_with_text_busy_is_retried_a_bounded_number_of_times() {
+        // Busy twice, then the exec goes through: the third attempt succeeds.
+        let mut attempts = 0;
+        let mut pauses = Vec::new();
+        let result = retry_text_busy(
+            || {
+                attempts += 1;
+                if attempts <= 2 {
+                    Err(text_busy())
+                } else {
+                    Ok(attempts)
+                }
+            },
+            |wait| pauses.push(wait),
+        );
+        assert_eq!(result.unwrap(), 3);
+        assert_eq!(pauses, TEXT_BUSY_PAUSES);
+
+        // Still busy after every retry: the ETXTBSY error comes back, no further attempt.
+        let mut attempts = 0;
+        let error = retry_text_busy(
+            || -> io::Result<()> {
+                attempts += 1;
+                Err(text_busy())
+            },
+            |_| {},
+        )
+        .unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::ETXTBSY));
+        assert_eq!(attempts, TEXT_BUSY_PAUSES.len() + 1);
+
+        // Any other error is final at once.
+        let mut attempts = 0;
+        let error = retry_text_busy(
+            || -> io::Result<()> {
+                attempts += 1;
+                Err(io::Error::from(io::ErrorKind::NotFound))
+            },
+            |_| panic!("no pause for a missing program"),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert_eq!(attempts, 1);
+    }
 
     /// Ported from lane B's goat2-engine-codex/tests/process.rs:152-155 (80fc24dbd9): the host's
     /// UI bearer token is GOAT2_, which the GOAT_ prefix rule does not catch (round 7 part 2.1).
@@ -930,36 +1107,42 @@ mod tests {
 
     /// Pool review of 1500c128bc (P2, finding 2): a kill asked while a wait was in flight, with
     /// the leader already exited, was dropped when that wait reaped the leader, and the
-    /// descendants survived. The leader exits (a zombie, not reaped), then the kill comes, then
-    /// the wait ends: the descendant must be dead.
+    /// descendants survived. The `exit_observed` seam fixes the order (lane-cc-01 review of
+    /// 002fa79609, P2: the earlier version of this test did not): the leader has exited, the
+    /// wait has seen it, then the kill is asked, then the wait reaps. The descendant must die.
     #[tokio::test]
     async fn a_kill_while_the_leader_exits_still_kills_the_group() {
+        use std::sync::atomic::{AtomicBool, Ordering};
         let (mut child, stdout) = group_with_descendant("read _; exit 0").await;
         let pid = child.pid();
         let killer = child.killer();
-        let stdin = child.take_stdin();
-        let wait = child.wait();
-        tokio::pin!(wait);
-        tokio::select! {
-            biased;
-            _ = &mut wait => panic!("the leader still runs"),
-            () = std::future::ready(()) => {}
-        }
-        drop(stdin); // the leader's read ends: it exits
-        // SAFETY: a blocking wait for the leader's exit that leaves it unreaped (WNOWAIT).
-        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-        let rc = unsafe {
-            libc::waitid(
-                libc::P_PID,
-                pid as libc::id_t,
-                &mut info,
-                libc::WEXITED | libc::WNOWAIT,
-            )
-        };
-        assert_eq!(rc, 0, "{}", io::Error::last_os_error());
-        killer.kill();
-        assert!(wait.await.unwrap().success());
+        let (killed, unreaped) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (seen, zombie) = (Arc::clone(&killed), Arc::clone(&unreaped));
+        child.exit_observed = Some(Box::new(move || {
+            // SAFETY: a zeroed siginfo is a valid output buffer; WNOWAIT leaves the leader
+            // unreaped, WNOHANG only reads its state.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let options = libc::WEXITED | libc::WNOWAIT | libc::WNOHANG;
+            let rc = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, options) };
+            // SAFETY: waitid filled `info` when it returned 0.
+            zombie.store(
+                rc == 0 && unsafe { info.si_pid() } as u32 == pid,
+                Ordering::SeqCst,
+            );
+            killer.kill();
+            seen.store(true, Ordering::SeqCst);
+        }));
+        drop(child.take_stdin()); // the leader's read ends: it exits
+        assert!(child.wait().await.unwrap().success());
+        assert!(killed.load(Ordering::SeqCst), "the seam did not run");
         assert!(group_dies(stdout).await, "the descendant survived the kill");
+        assert!(
+            unreaped.load(Ordering::SeqCst),
+            "the leader had exited and was not reaped yet when the kill came"
+        );
     }
 
     /// Pool review of 1500c128bc (P2, finding 3): a cancelled wait left the group marked as

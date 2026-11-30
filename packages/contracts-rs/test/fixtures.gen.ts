@@ -954,6 +954,26 @@ export const client_frame__start_thread_side_chat = {
   "type": "start_thread"
 } satisfies ClientFrame;
 
+export const client_frame__stop_agents = {
+  "clientRequestId": "example",
+  "reqId": "example",
+  "targets": [
+    {
+      "expectedRunId": "example-run",
+      "kind": "thread",
+      "threadId": "example-child"
+    },
+    {
+      "driver": "claudeAgent",
+      "expectedRunId": "example-parent-run",
+      "kind": "native",
+      "subagentId": "example-subagent"
+    }
+  ],
+  "threadId": "example",
+  "type": "stop_agents"
+} satisfies ClientFrame;
+
 export const client_frame__stop_thread = {
   "clientRequestId": "example",
   "reqId": "example",
@@ -2091,6 +2111,69 @@ export const host_frame__command_result_provider_notes = {
     "registrySearch": {
       "agents": []
     }
+  }
+} satisfies HostFrame;
+
+export const host_frame__command_result_stop_agents = {
+  "ok": true,
+  "reqId": "r",
+  "type": "command_result",
+  "value": {
+    "stopAgents": [
+      {
+        "runId": "example-run",
+        "status": "stopped",
+        "target": {
+          "expectedRunId": "example-run",
+          "kind": "thread",
+          "threadId": "example-child"
+        }
+      },
+      {
+        "runId": "example-parent-run",
+        "status": "stopping",
+        "target": {
+          "driver": "claudeAgent",
+          "expectedRunId": "example-parent-run",
+          "kind": "native",
+          "subagentId": "example-subagent"
+        }
+      },
+      {
+        "status": "not_running",
+        "target": {
+          "expectedRunId": "example-run",
+          "kind": "thread",
+          "threadId": "example-idle-child"
+        }
+      },
+      {
+        "status": "unsupported",
+        "target": {
+          "driver": "codex",
+          "expectedRunId": "example-parent-run",
+          "kind": "native",
+          "subagentId": "example-subagent"
+        }
+      },
+      {
+        "status": "failed",
+        "target": {
+          "expectedRunId": "example-run",
+          "kind": "thread",
+          "threadId": "example-other-thread"
+        }
+      },
+      {
+        "status": "a_status_from_a_newer_host",
+        "target": {
+          "driver": "claudeAgent",
+          "expectedRunId": "example-parent-run",
+          "kind": "native",
+          "subagentId": "example-future"
+        }
+      }
+    ]
   }
 } satisfies HostFrame;
 
@@ -3331,6 +3414,85 @@ export const log_event__item_dynamic_tool_null = {
     "threadId": "example",
     "title": null,
     "toolName": null,
+    "type": "dynamic_tool",
+    "updatedAt": "2026-11-28T10:00:00Z"
+  },
+  "runId": "example",
+  "type": "item.completed"
+} satisfies LogEvent;
+
+export const log_event__item_dynamic_tool_output_meta = {
+  "engineLocator": null,
+  "item": {
+    "completedAt": null,
+    "id": "example",
+    "input": {
+      "path": "html/report.html"
+    },
+    "nativeItemRef": null,
+    "ordinal": 1,
+    "outputMeta": {
+      "goatMcpApp": {
+        "attachmentId": "att-app-1",
+        "csp": {
+          "connectDomains": [
+            "https://api.example.com"
+          ],
+          "resourceDomains": [
+            "https://cdn.example.com"
+          ]
+        },
+        "permissions": {
+          "clipboardWrite": {}
+        },
+        "prefersBorder": false,
+        "resourceUri": "ui://charts/draw",
+        "server": "charts",
+        "tool": "draw"
+      },
+      "htmlRender": {
+        "attachmentId": "att-html-1",
+        "height": 480,
+        "heights": [
+          [
+            640,
+            520
+          ],
+          [
+            1024,
+            480
+          ]
+        ],
+        "title": "Report"
+      },
+      "isError": true,
+      "linkedCount": 2,
+      "settle": {
+        "outcome": "settled",
+        "reason": "AXMoved"
+      },
+      "status": "rolled_back",
+      "threadId": "thread-1",
+      "threads": [
+        {
+          "threadId": "thread-2"
+        },
+        {
+          "status": "rolled_back"
+        }
+      ],
+      "unlinkedCount": 0
+    },
+    "outputOmitted": true,
+    "parentItemId": null,
+    "providerThreadId": null,
+    "providerTurnId": null,
+    "runId": null,
+    "startedAt": null,
+    "status": "completed",
+    "threadId": "example",
+    "title": null,
+    "toolName": "goat_call",
     "type": "dynamic_tool",
     "updatedAt": "2026-11-28T10:00:00Z"
   },
@@ -4590,6 +4752,88 @@ export const log_line__item_dynamic_tool_null = {
     "threadId": "example",
     "title": null,
     "toolName": null,
+    "type": "dynamic_tool",
+    "updatedAt": "2026-11-28T10:00:00Z"
+  },
+  "runId": "example",
+  "seq": 1,
+  "type": "item.completed",
+  "v": 1
+} satisfies LogLine;
+
+export const log_line__item_dynamic_tool_output_meta = {
+  "at": "2026-11-28T10:00:00Z",
+  "engineLocator": null,
+  "item": {
+    "completedAt": null,
+    "id": "example",
+    "input": {
+      "path": "html/report.html"
+    },
+    "nativeItemRef": null,
+    "ordinal": 1,
+    "outputMeta": {
+      "goatMcpApp": {
+        "attachmentId": "att-app-1",
+        "csp": {
+          "connectDomains": [
+            "https://api.example.com"
+          ],
+          "resourceDomains": [
+            "https://cdn.example.com"
+          ]
+        },
+        "permissions": {
+          "clipboardWrite": {}
+        },
+        "prefersBorder": false,
+        "resourceUri": "ui://charts/draw",
+        "server": "charts",
+        "tool": "draw"
+      },
+      "htmlRender": {
+        "attachmentId": "att-html-1",
+        "height": 480,
+        "heights": [
+          [
+            640,
+            520
+          ],
+          [
+            1024,
+            480
+          ]
+        ],
+        "title": "Report"
+      },
+      "isError": true,
+      "linkedCount": 2,
+      "settle": {
+        "outcome": "settled",
+        "reason": "AXMoved"
+      },
+      "status": "rolled_back",
+      "threadId": "thread-1",
+      "threads": [
+        {
+          "threadId": "thread-2"
+        },
+        {
+          "status": "rolled_back"
+        }
+      ],
+      "unlinkedCount": 0
+    },
+    "outputOmitted": true,
+    "parentItemId": null,
+    "providerThreadId": null,
+    "providerTurnId": null,
+    "runId": null,
+    "startedAt": null,
+    "status": "completed",
+    "threadId": "example",
+    "title": null,
+    "toolName": "goat_call",
     "type": "dynamic_tool",
     "updatedAt": "2026-11-28T10:00:00Z"
   },
@@ -8130,6 +8374,80 @@ export const turn_item__item_dynamic_tool_null = {
   "updatedAt": "2026-11-28T10:00:00Z"
 } satisfies TurnItem;
 
+export const turn_item__item_dynamic_tool_output_meta = {
+  "completedAt": null,
+  "id": "example",
+  "input": {
+    "path": "html/report.html"
+  },
+  "nativeItemRef": null,
+  "ordinal": 1,
+  "outputMeta": {
+    "goatMcpApp": {
+      "attachmentId": "att-app-1",
+      "csp": {
+        "connectDomains": [
+          "https://api.example.com"
+        ],
+        "resourceDomains": [
+          "https://cdn.example.com"
+        ]
+      },
+      "permissions": {
+        "clipboardWrite": {}
+      },
+      "prefersBorder": false,
+      "resourceUri": "ui://charts/draw",
+      "server": "charts",
+      "tool": "draw"
+    },
+    "htmlRender": {
+      "attachmentId": "att-html-1",
+      "height": 480,
+      "heights": [
+        [
+          640,
+          520
+        ],
+        [
+          1024,
+          480
+        ]
+      ],
+      "title": "Report"
+    },
+    "isError": true,
+    "linkedCount": 2,
+    "settle": {
+      "outcome": "settled",
+      "reason": "AXMoved"
+    },
+    "status": "rolled_back",
+    "threadId": "thread-1",
+    "threads": [
+      {
+        "threadId": "thread-2"
+      },
+      {
+        "status": "rolled_back"
+      }
+    ],
+    "unlinkedCount": 0
+  },
+  "outputOmitted": true,
+  "parentItemId": null,
+  "providerThreadId": null,
+  "providerTurnId": null,
+  "runId": null,
+  "startedAt": null,
+  "status": "completed",
+  "threadId": "example",
+  "title": null,
+  "toolName": "goat_call",
+  "type": "dynamic_tool",
+  "updatedAt": "2026-11-28T10:00:00Z"
+} satisfies TurnItem;
+
 export const turn_item__item_error = {
   "completedAt": null,
   "failure": {
@@ -8541,6 +8859,67 @@ export const turn_item_body__item_dynamic_tool_null = {
   "input": null,
   "output": null,
   "toolName": null,
+  "type": "dynamic_tool"
+} satisfies TurnItemBody;
+
+export const turn_item_body__item_dynamic_tool_output_meta = {
+  "input": {
+    "path": "html/report.html"
+  },
+  "outputMeta": {
+    "goatMcpApp": {
+      "attachmentId": "att-app-1",
+      "csp": {
+        "connectDomains": [
+          "https://api.example.com"
+        ],
+        "resourceDomains": [
+          "https://cdn.example.com"
+        ]
+      },
+      "permissions": {
+        "clipboardWrite": {}
+      },
+      "prefersBorder": false,
+      "resourceUri": "ui://charts/draw",
+      "server": "charts",
+      "tool": "draw"
+    },
+    "htmlRender": {
+      "attachmentId": "att-html-1",
+      "height": 480,
+      "heights": [
+        [
+          640,
+          520
+        ],
+        [
+          1024,
+          480
+        ]
+      ],
+      "title": "Report"
+    },
+    "isError": true,
+    "linkedCount": 2,
+    "settle": {
+      "outcome": "settled",
+      "reason": "AXMoved"
+    },
+    "status": "rolled_back",
+    "threadId": "thread-1",
+    "threads": [
+      {
+        "threadId": "thread-2"
+      },
+      {
+        "status": "rolled_back"
+      }
+    ],
+    "unlinkedCount": 0
+  },
+  "outputOmitted": true,
+  "toolName": "goat_call",
   "type": "dynamic_tool"
 } satisfies TurnItemBody;
 

@@ -163,9 +163,17 @@ pub struct ChildProcess {
 impl ChildProcess {
     /// Start the child with piped stdio in a new process group, `nice` lower than the host.
     pub fn spawn(launch: &Launch) -> io::Result<Self> {
+        // No Node inspector in a child (goat2_engine_api::node_inspector).
+        let (args, _) = goat2_engine_api::node_inspector::strip_inspector_args(
+            launch.program.as_os_str(),
+            &launch.args,
+            &launch.env_set,
+            true,
+            launch.cwd.as_deref(),
+        );
         let mut command = Command::new(&launch.program);
         command
-            .args(&launch.args)
+            .args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -189,6 +197,7 @@ impl ChildProcess {
         for (name, value) in &launch.env_set {
             command.env(name, value);
         }
+        goat2_engine_api::node_inspector::remove_inspector_node_options(command.as_std_mut(), true);
         #[cfg(unix)]
         {
             command.process_group(0);

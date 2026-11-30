@@ -335,6 +335,7 @@ export const installPreviewEventForwarding = (
     send(Channels.PREVIEW_STATE_CHANGE_CHANNEL, tabId, state),
   );
   const offOpenLink = manager.subscribeOpenLinks((event) => send(Channels.PREVIEW_OPEN_LINK_CHANNEL, event));
+  const offAgentTab = manager.subscribeAgentTabRequests((request) => send(Channels.PREVIEW_AGENT_TAB_CHANNEL, request));
   const offRecordingInput = manager.subscribeRecordingInputs((event) => send(Channels.PREVIEW_RECORDING_INPUT_CHANNEL, event));
   const offRecordingPrivate = manager.subscribeRecordingPrivate((event) =>
     send(Channels.PREVIEW_RECORDING_PRIVATE_CHANNEL, event),
@@ -342,6 +343,7 @@ export const installPreviewEventForwarding = (
   return () => {
     offState();
     offOpenLink();
+    offAgentTab();
     offRecordingInput();
     offRecordingPrivate();
   };

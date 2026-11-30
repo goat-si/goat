@@ -1,5 +1,5 @@
 {
-  "$comment": "The single secret redaction ruleset (lane P3-V, owner decision 2026-11-29). Data only: two thin engines read it, packages/secret-redaction/src/index.ts (TypeScript, P3-B applies it at capture to snapshots, logs and mirrors) and crates/goat2-secret-redaction/src/lib.rs (host logs as goat2-host secrets::redact, engine-driver diagnostics; via include_str). Both must pass packages/secret-redaction/fixtures.json unchanged: any edit here needs a fixture there, and both test suites run it. Name decoding before the secretName test (decodeName): percent-ascii decodes %XX only where XX is ASCII; json-ascii decodes JSON string escapes (\\\" \\\\ \\/ \\b \\f \\n \\r \\t, \\uXXXX below 0x80 to that character, any other \\uXXXX to U+FFFD, which no pattern matches). Pattern dialect, so both engines match the same characters: ASCII only (JavaScript RegExp without the u flag; Rust regex::bytes with Unicode off), flag i is ASCII case folding, no m flag (line starts are written as (^|[\\r\\n])), no lookaround (a rule's notFollowedBy names one character class the character right after a match must not be in; the engines check that one character, so the next candidate's boundary is never consumed), no backreferences, no \\s, \\w, \\b or '.'. Sources: GOAT v1 916b5ccc1b2 apps/server/src/preview/PreviewPrivateMode.ts:20-29 (secret fields), apps/server/src/preview/inPageFetch.ts:236-256 (SECRET_NAME, header lines, JSON pairs, Bearer/Basic). Profiles: profiles.diagnostic rules run before the text rules (their matches are wider, so a base rule never cuts a credential short) for diagnostic text a driver hands on (failed-turn and exit reasons, RPC errors, probe messages; redact_diagnostic / redactDiagnosticText), from goat2-engine-codex src/scrub.rs (lane B review P1s): credential-named fields in free text, bare hex runs of 32+ characters (Azure keys) and sk- keys from 8 characters. Never for logs or snapshots: the hex rule removes git SHAs. A regex rule's optional wrap goes around its replacement (a quoted name with an unquoted value gets a quoted [REDACTED], so JSON stays valid).",
+  "$comment": "The single secret redaction ruleset (lane P3-V, owner decision 2026-11-29). Data only: two thin engines read it, packages/secret-redaction/src/index.ts (TypeScript, P3-B applies it at capture to snapshots, logs and mirrors) and crates/goat2-secret-redaction/src/lib.rs (host logs as goat2-host secrets::redact, engine-driver diagnostics; via include_str). Both must pass packages/secret-redaction/fixtures.json unchanged: any edit here needs a fixture there, and both test suites run it. Name decoding before the secretName test (decodeName): percent-ascii decodes %XX only where XX is ASCII; json-ascii decodes JSON string escapes (\\\" \\\\ \\/ \\b \\f \\n \\r \\t, \\uXXXX below 0x80 to that character, any other \\uXXXX to U+FFFD, which no pattern matches). Pattern dialect, so both engines match the same characters: ASCII only (JavaScript RegExp without the u flag; Rust regex::bytes with Unicode off), flag i is ASCII case folding, no m flag (line starts are written as (^|[\\r\\n])), no lookaround (a rule's notFollowedBy is a pattern that must not match right after a match; the engines test it anchored at the match's end, so the next candidate's boundary is never consumed), no backreferences, no \\s, \\w, \\b or '.'. Sources: GOAT v1 916b5ccc1b2 apps/server/src/preview/PreviewPrivateMode.ts:20-29 (secret fields), apps/server/src/preview/inPageFetch.ts:236-256 (SECRET_NAME, header lines, JSON pairs, Bearer/Basic). Profiles: profiles.diagnostic rules run before the text rules (their matches are wider, so a base rule never cuts a credential short) for diagnostic text a driver hands on (failed-turn and exit reasons, RPC errors, probe messages; redact_diagnostic / redactDiagnosticText), from goat2-engine-codex src/scrub.rs (lane B review P1s): credential-named fields in free text, bare hex runs of 32+ characters (Azure keys) and sk- keys from 8 characters. Never for logs or snapshots: the hex rule removes git SHAs. A regex rule's optional wrap goes around its replacement (a quoted name with an unquoted value gets a quoted [REDACTED], so JSON stays valid).",
   "version": 1,
   "replacement": "[REDACTED]",
   "fields": {
@@ -132,7 +132,7 @@
     {
       "id": "card-number",
       "kind": "luhn",
-      "pattern": "(^|[^0-9])([0-9]{4}(?:[ -][0-9]{4}){3}|[0-9]{4}[ -][0-9]{6}[ -][0-9]{4,5}|[0-9]{13,19})",
+      "pattern": "(^-|^|[^0-9-]|[^0-9]-)([0-9]{4}(?:[ -][0-9]{4}){3}|[0-9]{4}[ -][0-9]{6}[ -][0-9]{4,5}|[0-9]{13,19})",
       "flags": "",
       "keep": [
         1
@@ -141,7 +141,7 @@
       "minDigits": 13,
       "maxDigits": 19,
       "issuerPrefix": "^(?:4|5[1-5]|2[2-7]|3[47]|3[0689]|6[0-9])",
-      "notFollowedBy": "[0-9]"
+      "notFollowedBy": "[0-9]|-[0-9]"
     }
   ],
   "profiles": {

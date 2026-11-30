@@ -265,6 +265,10 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<WorktreesDirectoryStatus>(&cfg)?;
         export::<WorktreeMcpHandoffInput>(&cfg)?;
         export::<WorktreeMcpHandoffResult>(&cfg)?;
+        // C5-12 stop_agents parts, also reached through ClientFrame and CommandValue.
+        export::<StopAgentTarget>(&cfg)?;
+        export::<StopAgentResult>(&cfg)?;
+        export::<StopAgentStatus>(&cfg)?;
         // Preserve previously exported enum names even though the tagged unions no longer use
         // them directly.
         export::<ThreadOrganizeAction>(&cfg)?;

@@ -234,6 +234,10 @@ async fn read_item_fetches_full_details_from_the_requested_turn() {
             {"path": "two.rs", "kind": {"type": "add"}, "diff": "two\n"}]}),
         json!({"type": "dynamicToolCall", "id": "tool", "tool": "example", "status": "completed", "arguments": {"query": "full"}, "contentItems": [{"type": "inputText", "text": "full output\nsecond line"}]}),
         json!({"type": "mcpToolCall", "id": "mcp", "server": "server", "tool": "call", "status": "completed", "arguments": {}, "result": {"content": [{"type": "text", "text": "result"}]}}),
+        json!({"type": "mcpToolCall", "id": "call", "server": "goat", "tool": "goat_call", "status": "completed",
+            "arguments": {"path": "html.render", "args": {"apiKey": "sk-live-0123456789abcdef", "note": "Authorization: Bearer abcdefghijklmnop0123456789", "title": "Report", "nested": {"ghp_0123456789abcdefABCDEF0123456789abcd": "present", "kept": 1}}},
+            "result": {"content": [{"type": "text", "text": "password=hunter2-hunter2"}],
+                "structuredContent": {"htmlRender": {"attachmentId": "att-1", "title": "Report Authorization: Bearer abcdefghijklmnop0123456789", "height": 400}}}}),
     ];
     // One thread/items/read per item (never the whole history), answered from the asked turn only.
     let mut id = 3;
@@ -290,6 +294,51 @@ async fn read_item_fetches_full_details_from_the_requested_turn() {
     assert!(
         matches!(item.body, TurnItemBody::DynamicTool { output: Some(output), output_omitted: None, .. } if output == json!([{"type": "text", "text": "result"}]))
     );
+    // A goat_call's full args come back for the expanded view, through the credential ruleset;
+    // its output keeps the live stream's rule (lane E).
+    let item = h
+        .session
+        .read_item(&locator("wanted-turn", "call"))
+        .await
+        .unwrap();
+    let TurnItemBody::DynamicTool {
+        input,
+        output,
+        output_meta,
+        ..
+    } = item.body
+    else {
+        panic!("not a tool call");
+    };
+    let replacement = goat2_secret_redaction::replacement();
+    assert_eq!(input["path"], "html.render");
+    assert_eq!(input["args"]["apiKey"], replacement);
+    assert_eq!(input["args"]["title"], "Report");
+    // A credential-shaped key is redacted too, its value kept (pen-cc-02).
+    assert_eq!(input["args"]["nested"]["kept"], 1);
+    assert_eq!(input["args"]["nested"][replacement], "present");
+    let args = input.to_string();
+    assert!(
+        !args.contains("sk-live-0123456789abcdef")
+            && !args.contains("abcdefghijklmnop0123456789")
+            && !args.contains("ghp_0123456789abcdefABCDEF0123456789abcd"),
+        "{args}"
+    );
+    // The output keeps the live stream's rule; the credential ruleset is for args and metadata.
+    // (v1 mcpToolResultOutput: the structured content when it has no image, unchanged.)
+    assert_eq!(
+        output,
+        Some(
+            json!({"htmlRender": {"attachmentId": "att-1", "title": "Report Authorization: Bearer abcdefghijklmnop0123456789", "height": 400}})
+        )
+    );
+    // The metadata reads as the logged item has it: the credential ruleset applied (round 2).
+    let title = output_meta
+        .and_then(|m| m.html_render)
+        .map(|p| p.title)
+        .unwrap();
+    assert!(!title.contains("abcdefghijklmnop0123456789"), "{title}");
+    assert!(title.starts_with("Report"), "{title}");
     assert!(
         h.session
             .read_item(&locator("missing", "cmd"))
@@ -2598,5 +2647,60 @@ async fn a_request_answered_by_the_driver_is_preceded_by_turn_started() {
         [("run-1".to_string(), turn)],
         "{events:#?}"
     );
+    finish(h).await;
+}
+
+/// A goat_call's kept target and the compact output metadata reach the log only after the live
+/// output rule: the session's GOAT MCP token never shows in either; a target it touched is dropped
+/// (pen-cc-03 review of 11fdd7c).
+#[tokio::test]
+async fn a_tool_calls_kept_target_and_metadata_never_show_the_session_token() {
+    let t = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&t);
+    let turn = recorded_turn(&t);
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("turn/started"));
+    let token = "test-token-0123456789abcdef";
+    let page = json!({"attachmentId": "att-1", "title": format!("Report {token}"), "height": 400});
+    let call = |id: &str, path: String| {
+        json!({"type": "mcpToolCall", "id": id, "server": "goat", "tool": "goat_call", "status": "completed",
+            "arguments": {"path": path, "args": {"html": "x"}},
+            "result": {"content": [], "structuredContent": {"status": "ok", "value": {"htmlRender": page, "threadId": "thr-1"}}}})
+    };
+    for item in [
+        call("a", format!("html.render{token}")),
+        call("b", "html.render".into()),
+    ] {
+        entries.push(emit(json!({"method": "item/completed", "params": {"threadId": thread, "turnId": turn, "completedAtMs": 1_795_953_001_000_i64, "item": item}})));
+    }
+    entries.push(turn_completed(&thread, &turn, "completed"));
+    let t = synthetic("tool-call-token", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    accepted(
+        h.session
+            .start_turn(
+                input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+                &settings(RuntimeMode::ApprovalRequired),
+            )
+            .await,
+    );
+    let events = until(&mut h, is_finished).await;
+    let items: Vec<Value> = events
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::ItemCompleted { item, .. } => Some(serde_json::to_value(item).unwrap()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(items.len(), 2, "{events:#?}");
+    for item in &items {
+        assert!(!item.to_string().contains(token), "{item}");
+        assert_eq!(
+            item["outputMeta"]["htmlRender"]["title"],
+            "Report [redacted]"
+        );
+        assert_eq!(item["outputMeta"]["threadId"], "thr-1");
+    }
+    assert_eq!(items[0]["input"], Value::Null);
+    assert_eq!(items[1]["input"], json!({"path": "html.render"}));
     finish(h).await;
 }

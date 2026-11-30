@@ -14,6 +14,8 @@
 
 pub mod rules;
 pub(crate) mod timers;
+pub mod title;
+pub mod title_prompt;
 
 #[cfg(test)]
 mod tests;
@@ -369,6 +371,54 @@ impl Host {
     /// Run a thread action in the thread's actor and return the card after it.
     pub async fn organize(&self, id: &ThreadId, op: OrganizeOp) -> Result<ThreadCard, Refusal> {
         crate::core::commands::ask(self, id, |tx| Msg::Organize(op, tx)).await
+    }
+
+    /// Delete a thread as a person does (v1 `thread.delete`, ThreadDeletion.ts:57-88; PRD
+    /// part5/thread-actions.md row 18): its run ends and its engine stops in its actor, then the
+    /// store deletes its folder and card row and every card subscriber gets the removal. A
+    /// person's delete is never refused for running work (v1 refuses only an agent caller,
+    /// McpThreadDeletionPolicy.ts:18-41). Children keep running as threads of their own; a
+    /// waiting parent hears that this thread's run ended.
+    pub async fn delete_thread(&self, id: &ThreadId) -> Result<(), Refusal> {
+        if self.inner.store.card(id).is_none() {
+            return Err(Refusal::new(
+                crate::api::Reason::ThreadNotFound,
+                "thread not found",
+            ));
+        }
+        let not_found = || Refusal::new(crate::api::Reason::ThreadNotFound, "thread not found");
+        // The actor that takes the delete is the one retired below (never a newer one).
+        let actor = self.actor(id).ok_or_else(not_found)?;
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        actor.send(Msg::Delete(reply)).map_err(|_| not_found())?;
+        answer.await.unwrap_or_else(|_| {
+            Err(Refusal::new(
+                crate::api::Reason::Internal,
+                "the thread's actor stopped",
+            ))
+        })?;
+        // The deleted actor still holds the id (and refuses everything) through the store delete,
+        // so a concurrent command never spawns a replacement for a card that still exists.
+        let (seq, result) = self.delete_published(id);
+        self.retire_actor(id, &actor);
+        // The host's other state for the thread goes only once its card is gone; after a failed
+        // delete the thread is still there, and a fresh actor may already be using it.
+        if seq.is_some() || result.is_ok() {
+            self.forget_thread(id);
+        }
+        match (seq, result) {
+            (_, Ok(())) => Ok(()),
+            (Some(_), Err(err)) => Err(Refusal::new(
+                crate::api::Reason::Internal,
+                format!("the thread was deleted but not all of it reached the disk: {err}"),
+            )),
+            // Nothing changed in the store: the thread is still there (its actor already
+            // stopped its work and refuses; the next command spawns a fresh one).
+            (None, Err(err)) => Err(Refusal::new(
+                crate::api::Reason::Internal,
+                format!("the thread could not be deleted: {err}"),
+            )),
+        }
     }
 
     /// One auto-settle pass over the card index with the host's quiet time (what the timer

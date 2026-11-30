@@ -105,8 +105,8 @@ struct CompiledRule {
     rule: TextRule,
     regex: Regex,
     issuer: Option<Regex>,
-    /// One character class the character right after a match must not be in (the dialect has no
-    /// lookahead); tested on that one byte.
+    /// A pattern that must not match right after a match (the dialect has no lookahead); tested,
+    /// anchored, on the text after the match.
     not_followed_by: Option<Regex>,
 }
 
@@ -149,7 +149,7 @@ fn compile_rules(rules: Vec<TextRule>) -> Vec<CompiledRule> {
                 ),
             };
             let not_followed_by =
-                not_followed_by.map(|class| compile(&format!("^(?:{class})$"), ""));
+                not_followed_by.map(|pattern| compile(&format!("^(?:{pattern})"), ""));
             CompiledRule {
                 rule,
                 regex,
@@ -355,8 +355,8 @@ fn apply_rule(
             // No lookahead in the dialect: a match followed by a character in the rule's
             // notFollowedBy class is part of a longer run and stays as it is.
             let end = caps.get(0).map_or(0, |m| m.end());
-            if let (Some(class), Some(next)) = (&compiled.not_followed_by, text.get(end))
-                && class.is_match(std::slice::from_ref(next))
+            if let (Some(pattern), Some(rest)) = (&compiled.not_followed_by, text.get(end..))
+                && pattern.is_match(rest)
             {
                 out.extend_from_slice(&caps[0]);
                 return out;

@@ -170,6 +170,7 @@ pub async fn discover_skills(program: &Path, context: &PromptContext) -> Option<
     ] {
         command.env(name, value);
     }
+    goat2_engine_api::node_inspector::remove_inspector_node_options(command.as_std_mut(), true);
     let output = tokio::time::timeout(
         probe_timeout(&context.launch_env),
         crate::probe::support::collect_command(command),
@@ -319,5 +320,45 @@ mod tests {
             !alive,
             "the inspect process {pid} was left running or unreaped"
         );
+    }
+
+    /// Review of 62df1e9960 (P2): the inspect spawn goes through the bounded ETXTBSY retry, so a
+    /// freshly installed grok whose file a concurrently forked child still holds open (Linux
+    /// ETXTBSY) is still asked for its skills. A file that stays busy ends like every other
+    /// spawn failure did before the retry: no skills, the mention left as typed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn skill_discovery_retries_a_text_busy_spawn() {
+        use crate::process::text_busy_seam;
+        let dir = tempfile::tempdir().unwrap();
+        let program = fake_grok(
+            dir.path(),
+            "printf '%s' '{\"skills\":[{\"name\":\"deploy\",\"source\":{\"path\":\"/s\"}}]}'",
+        );
+        let context = context(dir.path(), &program, &[]);
+
+        text_busy_seam::fail_next(1);
+        let skills = discover_skills(&program, &context).await;
+        assert_eq!(
+            skills
+                .as_deref()
+                .map(|s| s.iter().map(|s| s.name.as_str()).collect::<Vec<_>>()),
+            Some(vec!["deploy"]),
+            "one ETXTBSY is retried and the inspect runs"
+        );
+        assert_eq!(text_busy_seam::attempts(), 2);
+        assert_eq!(
+            rewrite_skill_mention("$deploy now".into(), context.clone()).await,
+            "/deploy now"
+        );
+
+        text_busy_seam::fail_next(u32::MAX);
+        assert_eq!(discover_skills(&program, &context).await, None);
+        assert_eq!(text_busy_seam::attempts(), 3, "the retry is bounded");
+        assert_eq!(
+            rewrite_skill_mention("$deploy now".into(), context.clone()).await,
+            "$deploy now"
+        );
+        text_busy_seam::fail_next(0);
     }
 }

@@ -267,6 +267,7 @@ impl AccountUsage {
             account_id: self.account_id.clone(),
             checked_at,
             windows,
+            status: None,
         })
     }
 }

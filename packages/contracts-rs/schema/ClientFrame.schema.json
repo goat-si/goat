@@ -353,6 +353,46 @@
         }
       ]
     },
+    "EngineDriver": {
+      "description": "The provider behind an engine, as v1 `ProviderDriverKind` values (goat\n`apps/web/src/components/settings/providerDriverMeta.ts`). It names the provider, not the\ntransport, so moving a provider between driver crates never changes persisted lines. Registry\nagents are `acpRegistry` plus the agent id. Cloud kinds are Part 3.\n\nWire: `\"codex\"`, `\"claudeAgent\"`, `\"grok\"`, ..., `{\"acpRegistry\": {\"agentId\": \"kimi\"}}`.",
+      "oneOf": [
+        {
+          "enum": [
+            "codex",
+            "claudeAgent",
+            "grok",
+            "fx",
+            "antigravity",
+            "opencode",
+            "cursor",
+            "muse",
+            "pi",
+            "omo"
+          ],
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "acpRegistry": {
+              "properties": {
+                "agentId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "agentId"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "acpRegistry"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "Epoch": {
       "description": "Generation of a `goat.jsonl` file or of the card index. A UUID string.",
       "type": "string"
@@ -957,6 +997,61 @@
       ],
       "type": "string"
     },
+    "StopAgentTarget": {
+      "description": "One agent a `stop_agents` command names. Closed: an unknown `kind`, a missing field or an\nextra field refuses the whole frame. `expectedRunId` is required because a client offers Stop\nonly for an agent it saw active, and the host stops nothing but that run.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "An app-owned child thread of the command's `threadId`; `expectedRunId` is the child's run\nthe client saw active.",
+          "properties": {
+            "expectedRunId": {
+              "$ref": "#/$defs/RunId"
+            },
+            "kind": {
+              "const": "thread",
+              "type": "string"
+            },
+            "threadId": {
+              "$ref": "#/$defs/ThreadId"
+            }
+          },
+          "required": [
+            "kind",
+            "threadId",
+            "expectedRunId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A provider-native subagent of the command's thread (`NativeAgentSummary`): `driver` and\n`subagentId` as there (1..=256 UTF-16 units), and `expectedRunId` the parent's run the\nsubagent belongs to (`NativeAgentSummary.runId`).",
+          "properties": {
+            "driver": {
+              "$ref": "#/$defs/EngineDriver"
+            },
+            "expectedRunId": {
+              "$ref": "#/$defs/RunId"
+            },
+            "kind": {
+              "const": "native",
+              "type": "string"
+            },
+            "subagentId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "driver",
+            "subagentId",
+            "expectedRunId"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "TerminalCursor": {
       "description": "Where a reader is in a terminal's output. `position` counts bytes of the attach named by `epoch`;\na cursor from another attach makes the host replay from the start with `reset`.",
       "properties": {
@@ -1374,7 +1469,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "Create a project (the UI's add project; C5-15). The fields and rules of\n[crate::ProjectCreateInput] (v1 `project.create`, `apps/server/src/mcp/toolkits/project/tools.ts:96-101`,\n`ProjectCreatePayload` `packages/contracts/src/project.ts:194-200` @ 916b5ccc1b2) laid flat in the\nframe, decoded by the same decoder: the same field types and bounds, `defaultModelSelection`\nabsent or null for none, the other optional fields absent-only. The input's own retry key is\nthis frame's `clientRequestId`. Without `workspaceRoot` GOAT creates a Git repository from the\ntitle in its own projects folder; a folder that another live project has is refused.\n\nAnswered by `command_result` with `value.projectCreated`; the new project then arrives on\n`subscribe_projects`. The four project frames refuse with v1's `ProjectServiceError` tags\n(`ProjectService.ts:64-103`) in snake case: `not_found` / `project_not_found`, `conflict` /\n`project_conflict` (another live project has the folder), `failed_precondition` /\n`project_not_empty` (`delete_project` of a project with threads, without `force`) and\n`invalid_request` / `project_invalid`. Until lane P5-P wires them, the real host answers all\nfour with `not_available` through normal deduplication.",
+      "description": "Create a project (the UI's add project; C5-15). The fields and rules of\n[crate::ProjectCreateInput] (v1 `project.create`, `apps/server/src/mcp/toolkits/project/tools.ts:96-101`,\n`ProjectCreatePayload` `packages/contracts/src/project.ts:194-200` @ 916b5ccc1b2) laid flat in the\nframe, decoded by the same decoder: the same field types and bounds, `defaultModelSelection`\nabsent or null for none, the other optional fields absent-only. The input's own retry key is\nthis frame's `clientRequestId`. Without `workspaceRoot` GOAT creates a Git repository from the\ntitle in its own projects folder; a folder that another live project has is refused.\n\nAnswered by `command_result` with `value.projectCreated`; the new project then arrives on\n`subscribe_projects`. The four project frames refuse with v1's `ProjectServiceError` tags\n(`ProjectService.ts:64-103`) in snake case: `not_found` / `project_not_found`, `conflict` /\n`project_conflict` (another live project has the folder), `failed_precondition` /\n`project_not_empty` (`delete_project` of a project with threads, without `force`),\n`invalid_request` / `project_invalid`, and `unavailable` / `project_operation` (v1\n`ProjectOperationError`, mapped to unavailable: a missing or non-directory folder, or the\nprojects store could not be read or written). The codes are GOAT 2's choice; v1's MCP layer\nmaps `ProjectOperationError` to `unavailable` and the other four to `invalid_request` (`apps/server/src/mcp/toolkits/project/handlers.ts:23-34`).\nUntil lane P5-P wires them, the real host answers all four with `not_available` through\nnormal deduplication.",
       "properties": {
         "clientRequestId": {
           "maxLength": 256,
@@ -3329,6 +3424,45 @@
         "reqId",
         "clientRequestId",
         "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Stop chosen agents of `threadId` (the parent): app-owned child threads and provider-native\nsubagents, each fenced by the run the client saw (P3-A agents view). Closed like the other\nclosed frames, with 1..=256 `targets`, each agent named once (a repeat refuses the frame).\nAnswer: `command_result` with `value.stopAgents`, one [crate::StopAgentResult] per target\nin request order; a `threadId` that does not exist answers `thread_not_found` and stops\nnothing. The real host refuses with\n`not_available` (through normal deduplication) until lane E2 builds it; the host it builds\nmust follow these rules:\n\n- Fence: stop only the run `expectedRunId` names: for a thread target, that child's active\n  run; for a native target, the subagent while the parent's active run is `expectedRunId`.\n  Any other active run, or none, answers `not_running` and stops nothing, so a run started\n  after the client's snapshot is never stopped.\n- A thread target interrupts that one run and then always holds that child's queue, the\n  same hold `stop_thread` sets and released the same way: queued follow-ups stay queued\n  (not cancelled) until `resume_queue` or the next send that releases a `stop_thread` hold\n  (a person's input to the child, or the parent's `thread.send` to it). A stop never\n  releases it. No cascade: if the interrupted child run was waiting on its own\n  children, those waits end with the run, but the grandchildren keep running and are not\n  reported as stopped; stop them with their own targets. A thread target that is not a\n  child of `threadId` answers `failed` and stops nothing.\n- `stopped` only after the terminal outcome: for a thread target that run's `run.finished`,\n  for a native target the subagent item's terminal status. The host waits at most 10 s per\n  command, for all targets in parallel; a target not terminal by then answers `stopping`,\n  and the client follows the card / item stream (it never infers the outcome from coalesced\n  cards). `runId` names the run stopped or stopping.\n- `unsupported`: the driver has no single-subagent stop. The planned engine capability is\n  `EngineSession::stop_subagent(subagent_id) -> Stopped | NotRunning | Unsupported`\n  (default `Unsupported`) in lane E's engine-api crate; it does not exist yet.\n- `failed`: the stop could not be delivered (engine error) or the target is not this\n  thread's agent.\n- Idempotency: `clientRequestId` reserves its arguments (other arguments with the same key\n  answer `idempotency_conflict`), but the result is not replayed: a retry with the same key\n  and arguments runs again and reports the current state, and the run fence means it never\n  stops a later run.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "targets": {
+          "items": {
+            "$ref": "#/$defs/StopAgentTarget"
+          },
+          "maxItems": 256,
+          "minItems": 1,
+          "type": "array"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "stop_agents",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "targets"
       ],
       "type": "object"
     },

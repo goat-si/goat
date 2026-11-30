@@ -12,9 +12,9 @@ import { buildThreadActionMenuItems, type ThreadActionMenuId } from "../../../co
 /** GOAT 2's note on a menu item whose host command comes later (settings/MachinesSettingsPage.tsx wording). */
 export const LATER_UPDATE = "Comes with a later update";
 
-/** v1 menu items with no GOAT 2 host command yet: delete (P5-T, lane C C5-4), regenerate title (P5-T, lane C C5-4),
- * mark unread (read state is the screens' own, no host frame), project settings (P5-P). */
-const LATER: ReadonlySet<ThreadActionMenuId> = new Set(["delete", "regenerate-title", "mark-unread", "project-settings"]);
+/** v1 menu items with no GOAT 2 host command yet: mark unread (read state is the screens' own, no host frame),
+ * project settings (P5-P). */
+const LATER: ReadonlySet<ThreadActionMenuId> = new Set(["mark-unread", "project-settings"]);
 
 /** v1's "Custom…" snooze opens a date dialog (requestCustomSnooze) GOAT 2 does not have yet. */
 const LATER_CHILDREN: ReadonlySet<ThreadActionMenuId> = new Set(["snooze:custom"]);
@@ -74,7 +74,8 @@ export function threadMenuItems(
     autoSettleEnabled: card.autoSettleDisabledAt == null,
     isSnoozed: cardIsSnoozed(card, now),
     canSnoozeNow: cardCanSnooze(card, now),
-    isRegeneratingTitle: false,
+    // v1 Sidebar.tsx:2460: a request in progress shows "Regenerating…", disabled.
+    isRegeneratingTitle: card.titleRegeneration != null,
     // v1 disables archive while a run is going (archive rejects attached providers).
     isRunning: running,
     // Shown so it is not hidden; disabled below until GOAT 2 has a host mark-unread.
@@ -100,7 +101,9 @@ export interface ThreadMenuActions {
   readonly unsnooze: () => void;
   readonly setAutoSettle: (enabled: boolean) => void;
   readonly rename: () => void;
+  readonly regenerateTitle: () => void;
   readonly archive: () => void;
+  readonly delete: () => void;
   readonly copy: (text: string, what: string) => void;
 }
 
@@ -128,7 +131,9 @@ export function runThreadMenuPick(
     case "auto-settle:disabled":
       return actions.setAutoSettle(picked === "auto-settle:enabled");
     case "rename": return actions.rename();
+    case "regenerate-title": return actions.regenerateTitle();
     case "archive": return actions.archive();
+    case "delete": return actions.delete();
     case "copy-path": return actions.copy(card.engine.cwd, "path");
     case "copy-thread": return actions.copy(threadLinkMarkdown(card), "thread link");
     case "copy-thread-id": return actions.copy(card.id, "thread ID");

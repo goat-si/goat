@@ -94,6 +94,11 @@ pub trait ThreadStore: Send + Sync + 'static {
     /// another epoch, past the end or before a deletion.
     fn cards_after(&self, after: Option<&CardCursor>) -> CardsAfter;
     fn delete(&self, id: &ThreadId) -> StoreResult<()>;
+    /// [Self::delete], also answering the `cardSeq` of the card removal when the thread left
+    /// the index (an error reported after that included). Stores that cannot tell answer `None`.
+    fn delete_seq(&self, id: &ThreadId) -> (Option<u64>, StoreResult<()>) {
+        (None, self.delete(id))
+    }
     fn thread_epoch(&self, id: &ThreadId) -> Option<Epoch>;
     /// Last written seq.
     fn last_seq(&self, id: &ThreadId) -> Option<u64>;
@@ -179,7 +184,25 @@ impl LaneAStore {
     /// store dropped a moment ago is not refused while this process spawns children. A real second
     /// holder (another host) is still refused, `LOCK_WAIT` later.
     pub fn open(data_dir: &Path) -> StoreResult<(Self, StartupReport)> {
-        let (store, report) = Store::open(data_dir, StoreOptions::default())?;
+        Self::open_with(data_dir, StoreOptions::default())
+    }
+
+    /// [LaneAStore::open] without fsync, for tests that generate large fixtures (lane A's
+    /// `StoreOptions::fsync`: off only for generated fixtures). 10,000 creates with fsync take
+    /// minutes on macOS.
+    #[cfg(test)]
+    pub(crate) fn open_unsynced(data_dir: &Path) -> StoreResult<(Self, StartupReport)> {
+        Self::open_with(
+            data_dir,
+            StoreOptions {
+                fsync: false,
+                ..StoreOptions::default()
+            },
+        )
+    }
+
+    fn open_with(data_dir: &Path, options: StoreOptions) -> StoreResult<(Self, StartupReport)> {
+        let (store, report) = Store::open(data_dir, options)?;
         Ok((
             Self {
                 store,
@@ -289,9 +312,13 @@ impl ThreadStore for LaneAStore {
     }
 
     fn delete(&self, id: &ThreadId) -> StoreResult<()> {
+        self.delete_seq(id).1
+    }
+
+    fn delete_seq(&self, id: &ThreadId) -> (Option<u64>, StoreResult<()>) {
         let lock = self.write_lock(id);
         let _write = lock.lock().expect("write");
-        self.store.delete_thread(id)
+        self.store.delete_thread_seq(id)
     }
 
     fn thread_epoch(&self, id: &ThreadId) -> Option<Epoch> {

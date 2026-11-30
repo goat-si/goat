@@ -17,7 +17,8 @@ import { OpenInPicker } from "../../../components/chat/OpenInPicker";
 import { ComputerUseHistorySection } from "../../../components/chat/ComputerUseHistorySection";
 import { ThreadAutomationsPanel } from "../../../components/chat/ThreadAutomationsPanel";
 import { Popover, PopoverCreateHandle, PopoverPopup } from "../../../components/ui/popover";
-import { useProject } from "../../../state/entities";
+import { useProject, useProjects } from "../../../state/entities";
+import type { EnvironmentProject } from "@goat/client-runtime/state/models";
 import { V1Boundary } from "../../V1Boundary";
 import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../environment";
 import { GOAT2_SCRATCH_PROJECT_ID } from "../newThreadDraft";
@@ -27,11 +28,31 @@ const noop = () => {};
 const NO_EDITORS: readonly never[] = [];
 const refused = async (): Promise<ProjectScriptActionResult> => AsyncResult.failure(Cause.fail(new Error(GOAT2_SCRIPTS_UNAVAILABLE)));
 
+/**
+ * The host project a started thread works in, by its folder. start_thread has no project field (a project is its folder,
+ * newThreadDraft.ts), so cards come without projectId: the thread's project is the host project whose folder is the
+ * thread's cwd or holds it (the deepest one). None means v1's "No project". v1 reads thread.projectId instead
+ * (ThreadDetailsPanel.tsx:90-100). Limit: a worktree outside its project's folder matches no project.
+ */
+export function projectOfFolder(cwd: string, projects: ReadonlyArray<EnvironmentProject>): EnvironmentProject | null {
+  if (cwd === "") return null;
+  let best: EnvironmentProject | null = null;
+  for (const project of projects) {
+    if (project.id === GOAT2_SCRATCH_PROJECT_ID) continue;
+    const root = project.workspaceRoot.replace(/\/+$/, "");
+    if (root === "" || (cwd !== root && !cwd.startsWith(root + "/"))) continue;
+    if (best === null || root.length > best.workspaceRoot.replace(/\/+$/, "").length) best = project;
+  }
+  return best;
+}
+
 function Details({ card, threadId, agents }: { card: ThreadCard; threadId: string; agents?: ReactNode }) {
   const id = ThreadId.make(threadId);
-  const projectId = ProjectId.make(card.projectId ?? GOAT2_SCRATCH_PROJECT_ID);
+  const projects = useProjects();
+  const byFolder = card.projectId == null ? projectOfFolder(card.engine.cwd, projects) : null;
+  const projectId = ProjectId.make(card.projectId ?? byFolder?.id ?? GOAT2_SCRATCH_PROJECT_ID);
   const project = useProject(scopeProjectRef(GOAT2_ENVIRONMENT_ID, projectId));
-  const offersGit = card.projectId != null && card.projectId !== GOAT2_SCRATCH_PROJECT_ID && !!card.engine.cwd;
+  const offersGit = projectId !== GOAT2_SCRATCH_PROJECT_ID && !!card.engine.cwd;
   const toolbar = {
     environmentId: GOAT2_ENVIRONMENT_ID, threadId: id, projectId,
     worktreePath: card.engine.cwd, isServerThread: true, showGitControls: offersGit,

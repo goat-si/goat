@@ -472,3 +472,89 @@ async fn mcp_thread_start_refuses_a_model_of_another_driver() {
         .await;
     assert!(matches!(started, SurfaceResult::Ok { .. }), "{started:?}");
 }
+
+/// P2-E slice 1 review (pool cc-03): an empty thread that moves to another provider takes its
+/// model along, so a model only another driver lists is refused there as well, through
+/// change_thread and through update_bot on a bot's own thread. The provider's own model moves.
+#[tokio::test]
+async fn a_move_with_a_model_only_another_driver_lists_is_refused() {
+    let (host, _fake, _dir) = two_drivers(
+        FakeScript::default(),
+        &["gpt-6.1-terra"],
+        &["claude-sonnet-5-5"],
+    )
+    .await;
+    let id = host
+        .command(ClientFrame::StartThread {
+            machine: None,
+            req_id: "r".into(),
+            client_request_id: "empty".into(),
+            kind: ThreadKind::User,
+            title: Some("empty".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(selection("codex", "gpt-6.1-terra")),
+            runtime_mode: None,
+            cwd: Some("/tmp".into()),
+            text: None,
+            mode: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let refused = host
+        .command(change(
+            &id,
+            "move-wrong",
+            selection("claudeAgent", "gpt-6.1-terra"),
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.message,
+        "gpt-6.1-terra is a Codex model; pick a Claude model."
+    );
+    let card = host.store().card(&id).unwrap();
+    assert_eq!(card.engine.provider_instance_id.to_string(), "codex");
+    // A bot's default model goes through the same check.
+    let bot = host.bots().into_iter().next().unwrap();
+    let frame: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "update_bot", "reqId": "r", "clientRequestId": "bot-move-wrong",
+        "botId": bot.bot_id,
+        "defaultModelSelection": {"instanceId": "claudeAgent", "model": "gpt-6.1-terra"},
+    }))
+    .unwrap();
+    let refused = host.command(frame).await.unwrap_err();
+    assert_eq!(
+        refused.message,
+        "gpt-6.1-terra is a Codex model; pick a Claude model."
+    );
+    assert_eq!(
+        host.bots()
+            .into_iter()
+            .next()
+            .unwrap()
+            .default_model_selection,
+        bot.default_model_selection
+    );
+    // The destination's own model moves.
+    host.command(change(
+        &id,
+        "move-right",
+        selection("claudeAgent", "claude-sonnet-5-5"),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(
+        host.store()
+            .card(&id)
+            .unwrap()
+            .engine
+            .provider_instance_id
+            .to_string(),
+        "claudeAgent"
+    );
+}

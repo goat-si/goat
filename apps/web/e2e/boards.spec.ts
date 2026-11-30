@@ -1331,7 +1331,7 @@ test("the row menu is v1's thread menu: settle flips to un-settle, archive leave
   const row = page.locator('[data-sidebar-row="goat2-local:t-copy"]').first();
   await row.click({ button: "right" });
   // Commands without a host yet are shown, disabled, with the later-update note.
-  await expect(page.getByRole("menuitem", { name: /Delete/ })).toHaveAttribute("aria-disabled", "true");
+  await expect(page.getByRole("menuitem", { name: /Mark unread/ })).toHaveAttribute("aria-disabled", "true");
   await page.getByRole("menuitem", { name: "Settle thread", exact: true }).click();
   await expect.poll(() => received(page, "settle_thread")).toEqual([expect.objectContaining({ threadId: "t-copy" })]);
   await row.click({ button: "right" });
@@ -1557,7 +1557,8 @@ test("the rail's account avatar replaces the settings gear: its menu opens each 
   await expect(avatar).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(page.getByRole("menu")).toBeVisible();
-  await page.keyboard.press("ArrowDown");
+  // Opened from the keyboard, the menu focuses its first item (wait for it: a busy machine can be slower than the keys).
+  await expect(page.getByRole("menuitem", { name: "General", exact: true })).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await expect(page.getByRole("menuitem", { name: "Notifications", exact: true })).toBeFocused();
   await page.keyboard.press("Enter");
@@ -1649,4 +1650,55 @@ test("a read that settles while the window is hidden still takes its row out of 
   await setHidden(false);
   await expect(row).toHaveCount(0);
   await expect(row2).toHaveCount(0);
+});
+
+test("Regenerate title in the row menu asks the host and the row takes the new title (v1 Sidebar regenerate-title)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await page.getByTestId("sidebar-settled-shelf-toggle").click();
+  const row = page.locator('[data-sidebar-row="goat2-local:t-copy"]').first();
+  await row.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Regenerate title", exact: true }).click();
+  await expect.poll(() => received(page, "regenerate_thread_title")).toEqual([expect.objectContaining({ threadId: "t-copy" })]);
+  // The demo host renames to "New conversation" once its generation finishes.
+  await expect(page.locator('[data-sidebar-row="goat2-local:t-copy"]').first()).toContainText("New conversation");
+});
+
+test("Delete in the row menu asks v1's question, then the host deletes the thread and its row goes", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await page.getByTestId("sidebar-settled-shelf-toggle").click();
+  const questions: string[] = [];
+  page.on("dialog", (dialog) => { questions.push(dialog.message()); void dialog.accept(); });
+  await page.locator('[data-sidebar-row="goat2-local:t-copy"]').first().click({ button: "right" });
+  await page.getByRole("menuitem", { name: /^Delete/ }).click();
+  await expect.poll(() => received(page, "delete_thread")).toEqual([expect.objectContaining({ threadId: "t-copy" })]);
+  expect(questions).toEqual(['Delete thread "Update onboarding copy"?\nThis permanently clears conversation history for this thread.']);
+  await expect(page.locator('[data-sidebar-row="goat2-local:t-copy"]')).toHaveCount(0);
+});
+
+test("Delete stays when the question is declined", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await page.getByTestId("sidebar-settled-shelf-toggle").click();
+  page.on("dialog", (dialog) => void dialog.dismiss());
+  await page.locator('[data-sidebar-row="goat2-local:t-copy"]').first().click({ button: "right" });
+  await page.getByRole("menuitem", { name: /^Delete/ }).click();
+  await expect(page.locator('[data-sidebar-row="goat2-local:t-copy"]').first()).toBeVisible();
+  expect(await received(page, "delete_thread")).toEqual([]);
+});
+
+test("a delete answered late leaves whatever thread the person opened meanwhile", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.clock.setFixedTime(new Date(2026, 10, 28, 15, 41, 0));
+  await page.goto("/?fake=1NEM-1&latency=600");
+  await page.getByTestId("sidebar-settled-shelf-toggle").click();
+  page.on("dialog", (dialog) => void dialog.accept());
+  const copy = page.locator('[data-sidebar-row="goat2-local:t-copy"]').first();
+  await copy.click();
+  await expect(page.locator("[data-timeline]").first()).toHaveAttribute("data-timeline", "t-copy");
+  await copy.click({ button: "right" });
+  await page.getByRole("menuitem", { name: /^Delete/ }).click();
+  // While the host has not answered yet, the person opens another thread.
+  const other = page.locator('[data-sidebar-row="goat2-local:t-mem"]').first();
+  await other.click();
+  await expect(page.locator('[data-sidebar-row="goat2-local:t-copy"]')).toHaveCount(0);
+  await expect(page.locator("[data-timeline]").first()).toHaveAttribute("data-timeline", "t-mem");
 });

@@ -2,21 +2,26 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import type { ThreadCard } from "@goat2/contracts-rs";
-import { thread_card__example } from "../../../../../../../packages/contracts-rs/test/fixtures.gen.ts";
+import type { Project as WireProject } from "@goat2/contracts-rs";
+import { project__example, thread_card__example } from "../../../../../../../packages/contracts-rs/test/fixtures.gen.ts";
+import { setGoat2HostProjects } from "../newThreadDraft";
 import { V1ThreadDetailsPopover } from "./V1ThreadDetailsPopover";
 
 const fixture = thread_card__example as unknown as ThreadCard;
 const cleanups: Array<() => void> = [];
-afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); });
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) cleanup();
+  setGoat2HostProjects([]);
+});
 
-async function mount(projectId: string | null, width: number) {
+async function mount(projectId: string | null, width: number, cwd?: string) {
   await page.viewport(width, 700);
   const container = document.createElement("div");
   container.style.cssText = "display:flex;justify-content:flex-end;height:40px;padding-right:30px";
   document.body.append(container);
   const root = createRoot(container);
   cleanups.push(() => { root.unmount(); container.remove(); });
-  const card = { ...fixture, projectId } as ThreadCard;
+  const card = { ...fixture, projectId, ...(cwd === undefined ? {} : { engine: { ...fixture.engine, cwd } }) } as ThreadCard;
   root.render(<V1ThreadDetailsPopover threadId={card.id} card={card} cards={{ [card.id]: card }} agents={<div>Agents slot</div>} />);
   const button = () => container.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]');
   await expect.poll(button).not.toBeNull();
@@ -74,4 +79,34 @@ it("offers Version Control for a project even at narrow widths and closes on out
   expect(document.querySelector('[data-thread-details-panel="inline"]')).toBeNull();
   await userEvent.click(document.body, { position: { x: 5, y: 500 } });
   await expect.poll(() => button.getAttribute("aria-pressed")).toBe("false");
+});
+it("finds a started thread's project by its folder, as cards carry no projectId (start_thread has no project field)", async () => {
+  // GOAT 2 Dev threads come with projectId null and a cwd; the host project whose folder holds that cwd is the thread's
+  // project, so Version Control shows. A sibling folder sharing the name prefix is not inside it.
+  const goat = project__example as unknown as WireProject;
+  const inner = { ...goat, id: "prj_inner", title: "inner", workspaceRoot: goat.workspaceRoot + "/apps" } as WireProject;
+  setGoat2HostProjects([goat, inner]);
+  const button = await mount(null, 1280, goat.workspaceRoot + "/apps/web");
+  await userEvent.click(button);
+  const section = () => document.querySelector<HTMLElement>('[data-thread-details-panel="popover"] [aria-label="Version Control"]');
+  await expect.poll(section).not.toBeNull();
+  // The project is found (no loading row), and it is the deepest folder holding the cwd.
+  await expect.poll(() => section()!.querySelector('[aria-label="Loading version control"]')).toBeNull();
+  const { projectOfFolder } = await import("./V1ThreadDetailsPopover");
+  const { listedProjects } = await import("../newThreadDraft");
+  expect(projectOfFolder(goat.workspaceRoot + "/apps/web", listedProjects())?.id).toBe("prj_inner");
+  expect(projectOfFolder(goat.workspaceRoot, listedProjects())?.id).toBe(goat.id);
+  expect(projectOfFolder(goat.workspaceRoot + "x/src", listedProjects())).toBeNull();
+  expect(projectOfFolder("", listedProjects())).toBeNull();
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => button.getAttribute("aria-pressed")).toBe("false");
+});
+
+it("keeps Version Control hidden for a thread whose folder is in no host project", async () => {
+  setGoat2HostProjects([project__example as unknown as WireProject]);
+  const button = await mount(null, 1280, "/Users/me/elsewhere");
+  await userEvent.click(button);
+  await expect.poll(() => document.querySelector('[data-thread-details-panel="popover"]')).not.toBeNull();
+  expect(document.querySelector('[data-thread-details-panel="popover"] [aria-label="Version Control"]')).toBeNull();
+  await userEvent.keyboard("{Escape}");
 });

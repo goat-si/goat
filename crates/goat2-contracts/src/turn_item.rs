@@ -562,6 +562,19 @@ pub enum TurnItemBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         tool_summary: Option<String>,
+        /// Compact metadata from the output (v1 `CompactToolOutput`): kept when the output itself is
+        /// omitted, so html-render and McpApp rows survive. Never the output, arguments or secrets.
+        /// Absent or an object of at most 8192 bytes as compact JSON (serde, on read and write; JSON
+        /// Schema cannot count bytes, so the schema does not carry that bound).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::tool_output_meta::read_output_meta",
+            serialize_with = "crate::tool_output_meta::write_output_meta"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::tool_output_meta::CompactToolOutput")]
+        output_meta: Option<Box<crate::tool_output_meta::CompactToolOutput>>,
     },
     Compaction {
         driver: Option<String>,

@@ -30,9 +30,13 @@ pub const TOKEN_TTL: Duration = Duration::from_secs(60 * 60);
 pub const ROUTE_PREFIX: &str = "/api/assets";
 /// Largest thread blob kept for a frame (P3-F/P3-S agreement).
 pub const MAX_THREAD_BLOB: usize = 2 * 1024 * 1024;
+/// Largest text/html thread blob: an html.render page with its images inlined as data: URLs, up
+/// to v1's MAX_PAGE_BYTES (apps/server/src/htmlRender/HtmlRender.ts:49 @916b5ccc1b2). Images and
+/// every other kept type stay at [MAX_THREAD_BLOB].
+pub const MAX_THREAD_HTML: usize = crate::html_render::MAX_PAGE_BYTES;
 /// Largest workspace file served (read whole; ranges are a later Files slice).
 pub const MAX_WORKSPACE_FILE: u64 = 64 * 1024 * 1024;
-/// Workspace files read into memory at once (each up to [MAX_WORKSPACE_FILE]); more wait for a retry.
+/// Files served from memory at once (workspace files up to [MAX_WORKSPACE_FILE], kept pages up to 25 MiB); more wait for a retry.
 const MAX_WORKSPACE_READS: usize = 4;
 
 /// One of the [MAX_WORKSPACE_READS] slots, given back when dropped.
@@ -302,7 +306,12 @@ impl AssetService {
         if !THREAD_BLOB_TYPES.contains(&mime.as_str()) {
             return Err(AssetError::UnsupportedType);
         }
-        if bytes.len() > MAX_THREAD_BLOB {
+        let cap = if mime == "text/html" {
+            MAX_THREAD_HTML
+        } else {
+            MAX_THREAD_BLOB
+        };
+        if bytes.len() > cap {
             return Err(AssetError::TooLarge);
         }
         let path = self.index_path(thread_id)?;
@@ -461,6 +470,9 @@ impl AssetService {
                 thread_id,
                 attachment_id,
             } => {
+                // Kept pages are up to 25 MiB: the same in-memory read slots as workspace files
+                // (lane E review of 8c583c014a).
+                let _slot = WorkspaceRead::take(&self.workspace_reads).ok_or(AssetError::Busy)?;
                 let (bytes, mime) = self.read_thread_blob(&thread_id, &attachment_id)?;
                 Ok(ServedAsset {
                     bytes,

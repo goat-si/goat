@@ -10,6 +10,7 @@ import type { CheckpointFileTotals } from "./CheckpointFileTotals.ts";
 import type { CheckpointId } from "./CheckpointId.ts";
 import type { CheckpointScopeId } from "./CheckpointScopeId.ts";
 import type { CommandAction } from "./CommandAction.ts";
+import type { CompactToolOutput } from "./CompactToolOutput.ts";
 import type { CreationSource } from "./CreationSource.ts";
 import type { FileChangeDetail } from "./FileChangeDetail.ts";
 import type { FileSearchResult } from "./FileSearchResult.ts";
@@ -57,7 +58,14 @@ output?: JsonValue, outputOmitted?: boolean,
 /**
  * A muted one-line outcome for the row; display only.
  */
-toolSummary?: string, } | { "type": "compaction", driver: string | null, summary?: string, beforeTokenCount?: number, afterTokenCount?: number, } | { "type": "system_notice", message: string, severity?: NoticeSeverity, } | { "type": "error", failure: ProviderFailure, retry?: ProviderRetry, } | { "type": "subagent", subagentId: string, origin: SubagentOrigin, driver: string, providerInstanceId: string, childThreadId: ThreadId | null, prompt: string, progress?: string, result: string | null, } | { "type": "screen_cell",
+toolSummary?: string,
+/**
+ * Compact metadata from the output (v1 `CompactToolOutput`): kept when the output itself is
+ * omitted, so html-render and McpApp rows survive. Never the output, arguments or secrets.
+ * Absent or an object of at most 8192 bytes as compact JSON (serde, on read and write; JSON
+ * Schema cannot count bytes, so the schema does not carry that bound).
+ */
+outputMeta?: CompactToolOutput, } | { "type": "compaction", driver: string | null, summary?: string, beforeTokenCount?: number, afterTokenCount?: number, } | { "type": "system_notice", message: string, severity?: NoticeSeverity, } | { "type": "error", failure: ProviderFailure, retry?: ProviderRetry, } | { "type": "subagent", subagentId: string, origin: SubagentOrigin, driver: string, providerInstanceId: string, childThreadId: ThreadId | null, prompt: string, progress?: string, result: string | null, } | { "type": "screen_cell",
 /**
  * The cell's outcome. Named apart from the item's own `status`, which shares the object.
  */

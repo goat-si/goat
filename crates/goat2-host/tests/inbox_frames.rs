@@ -16,6 +16,60 @@ use tokio_tungstenite::tungstenite::Message;
 const SENTINEL: &str = "SENTINEL-3h2-do-not-echo";
 
 #[tokio::test]
+async fn stop_agents_for_a_missing_parent_is_refused_keyed_and_never_echoes() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = HostConfig {
+        data_dir: dir.path().to_path_buf(),
+        port: 0,
+        ui_token: Some("ui-secret".into()),
+        engine: EngineChoice::Fake,
+        codex_bin: None,
+        claude_bin: None,
+        grok_bin: None,
+        fx_bin: None,
+        antigravity_bin: None,
+        exit_on_stdin_close: false,
+        owner: Default::default(),
+        owner_id: None,
+    };
+    let running = goat2_host::server::start_with_engine(
+        cfg,
+        Some(Arc::new(FakeEngine::new(FakeScript::default()))),
+    )
+    .await
+    .unwrap();
+    let (mut ws, _) =
+        tokio_tungstenite::connect_async(format!("{}?token=ui-secret", running.ready.ws_url))
+            .await
+            .unwrap();
+    let mut all = Vec::new();
+    let mut replies = Vec::new();
+    for (req, subagent) in [("r1", "task-1"), ("r2", "task-1"), ("r3", SENTINEL)] {
+        let f = json!({"type":"stop_agents", "reqId":req, "clientRequestId":"key", "threadId":"parent",
+            "targets":[{"kind":"thread","threadId":"child","expectedRunId":"run-c"},
+                {"kind":"native","driver":"claudeAgent","subagentId":subagent,"expectedRunId":"run-p"}]});
+        ws.send(Message::text(f.to_string())).await.unwrap();
+        replies.push(until(&mut ws, &mut all, |f| f["reqId"] == req).await);
+    }
+    // C5-12: a parent that does not exist answers thread_not_found and stops nothing; the key
+    // keeps its arguments (a repeat runs again, other arguments conflict).
+    assert_eq!(replies[0]["ok"], false);
+    assert_eq!(replies[0]["error"]["reason"], "thread_not_found");
+    assert_eq!(replies[1]["error"], replies[0]["error"]);
+    assert_eq!(replies[2]["error"]["reason"], "idempotency_conflict");
+    // A target with a field the contract does not know is a malformed frame, never echoed.
+    let bad = json!({"type":"stop_agents", "reqId":"r4", "clientRequestId":"bad", "threadId":"parent",
+        "targets":[{"kind":"thread","threadId":"child","expectedRunId":"run-c","note":SENTINEL}]});
+    ws.send(Message::text(bad.to_string())).await.unwrap();
+    let ping = json!({"type":"stop_agents", "reqId":"r5", "clientRequestId":"after", "threadId":"parent",
+        "targets":[{"kind":"thread","threadId":"child","expectedRunId":"run-c"}]});
+    ws.send(Message::text(ping.to_string())).await.unwrap();
+    let after = until(&mut ws, &mut all, |f| f["reqId"] == "r5").await;
+    assert_eq!(after["error"]["reason"], "thread_not_found");
+    assert!(!format!("{all:?}").contains(SENTINEL));
+}
+
+#[tokio::test]
 async fn delete_thread_refusal_is_deduplicated_and_never_echoes() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = HostConfig {
@@ -49,7 +103,9 @@ async fn delete_thread_refusal_is_deduplicated_and_never_echoes() {
         ws.send(Message::text(f.to_string())).await.unwrap();
         replies.push(until(&mut ws, &mut all, |f| f["reqId"] == req).await);
     }
-    assert_eq!(replies[0]["error"]["reason"], "not_available");
+    // P5-T wired delete_thread: deleting a thread that does not exist is refused (it answered
+    // not_available before); the refusal is still deduplicated and never echoes the id.
+    assert_eq!(replies[0]["error"]["reason"], "thread_not_found");
     assert_eq!(replies[1]["error"], replies[0]["error"]);
     assert_eq!(replies[2]["error"]["reason"], "idempotency_conflict");
     assert!(!format!("{all:?}").contains(SENTINEL));

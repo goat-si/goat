@@ -42,6 +42,8 @@ export interface Goat2SidebarCard {
   readonly settledOverride?: string | null | undefined;
   readonly snoozedUntil?: string | null | undefined;
   readonly autoSettleDisabledAt?: string | null | undefined;
+  /** A title regeneration in progress (host ThreadCard, lane C C5-7). */
+  readonly titleRegeneration?: { readonly requestId: string } | null | undefined;
 }
 
 const decode = Schema.decodeUnknownExit(Schema.toCodecJson(OrchestrationV2ThreadShell));
@@ -123,23 +125,55 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
   };
 }
 
-const shellCache = new WeakMap<object, { readonly parentTitle: string | undefined; readonly shell: EnvironmentThreadShell | null }>();
+// Keyed also by the launcher's title and the lineage root, which the shell reads from other cards (a grandparent that
+// arrives, leaves or is archived changes the root without changing this card or its parent's title).
+const shellCache = new WeakMap<object, { readonly parentTitle: string | undefined; readonly root: string; readonly shell: EnvironmentThreadShell | null }>();
+/** Per thread: the last decoded shell and the wire shell it came from (as JSON). A card object the WeakMap has not seen
+ * (a cards_reset or a cold full sync sends every card again as a new object) reuses its thread's shell when its wire
+ * shell is unchanged, so only changed threads go through v1's schema decode (about 13 µs each with presentThreadShell;
+ * 10,000 threads made a reset ~140 ms, mesh-30). Bounded: the oldest half goes past BY_ID_LIMIT threads. */
+const byId = new Map<string, { readonly wire: string; readonly shell: EnvironmentThreadShell | null }>();
+const BY_ID_LIMIT = 40_000;
 const reported = new Set<string>();
 
-/** The v1 shell for a card, or null (logged once) when v1 cannot decode it. Cached per card object. */
+/** The v1 shell for a card, or null (logged once) when v1 cannot decode it. Cached per card object, and per thread by
+ * the exact wire shell v1's schema would decode. */
 export function cardShell(card: Goat2SidebarCard, cards: Readonly<Record<string, Goat2SidebarCard>>): EnvironmentThreadShell | null {
   const parentTitle = card.parent ? cards[card.parent.threadId]?.title : undefined;
+  const root = rootOf(card, cards);
   const hit = shellCache.get(card);
-  if (hit && hit.parentTitle === parentTitle) return hit.shell;
-  const exit = decode(cardWireShell(card, cards));
+  if (hit && hit.parentTitle === parentTitle && hit.root === root) return hit.shell;
+  const wireShell = cardWireShell(card, cards);
+  const wire = JSON.stringify(wireShell);
+  const same = byId.get(card.id);
+  if (same !== undefined && same.wire === wire) {
+    shellCache.set(card, { parentTitle, root, shell: same.shell });
+    return same.shell;
+  }
+  const exit = decode(wireShell);
   let shell: EnvironmentThreadShell | null = null;
   if (exit._tag === "Success") shell = presentThreadShell(GOAT2_ENVIRONMENT_ID, exit.value);
   else if (!reported.has(card.id)) {
     reported.add(card.id);
     console.error("v1 sidebar: a thread card v1 cannot decode", { threadId: card.id, message: String(exit.cause) });
   }
-  shellCache.set(card, { parentTitle, shell });
+  shellCache.set(card, { parentTitle, root, shell });
+  byId.delete(card.id);
+  byId.set(card.id, { wire, shell });
+  if (byId.size > BY_ID_LIMIT) {
+    let drop = byId.size - BY_ID_LIMIT / 2;
+    for (const id of byId.keys()) {
+      if (drop-- <= 0) break;
+      byId.delete(id);
+    }
+  }
   return shell;
 }
 
 export const goat2ThreadId = (id: string) => ThreadId.make(id);
+
+/** Turns these cards into v1 shells ahead of the list's next draw (a hidden window, mesh-30); cached as cardShell. all:
+ * every card, for launchers' titles and roots (the cards themselves by default). */
+export function prepareThreadShells(cards: Readonly<Record<string, Goat2SidebarCard>>, all: Readonly<Record<string, Goat2SidebarCard>> = cards): void {
+  for (const card of Object.values(cards)) cardShell(card, all);
+}

@@ -34,6 +34,10 @@ export interface Goat2FleetView {
    * dash, never as a measured 0.
    */
   readonly attentionKnown: boolean;
+  /** Totals are complete only when every counted machine reports them (no partial sum shown as measured). */
+  readonly runningKnown: boolean;
+  /** Machines whose running count is known (the host's counters, else its sample's run count). */
+  readonly runningKnownIds: ReadonlySet<string>;
 }
 
 /** Same reading: GOAT 2's HostSample has no time of its own, so a snapshot sent for a run-count change is not a new point. */
@@ -130,6 +134,9 @@ export function createGoat2FleetAdapter(now: () => number = Date.now) {
     let running = 0;
     let attention = 0;
     let answering = 0;
+    const runningKnownIds = new Set<string>();
+    let allRunningKnown = true;
+    let allAttentionKnown = true;
     for (const record of input.machines) {
       const machine = machineOf(record);
       machines.push(machine);
@@ -149,6 +156,11 @@ export function createGoat2FleetAdapter(now: () => number = Date.now) {
         answering += 1;
         running += machine.running;
         attention += machine.attention;
+        const hasWork = (record as { work?: unknown }).work !== undefined;
+        if (hasWork || record.sample != null) runningKnownIds.add(machine.id); else allRunningKnown = false;
+        if (!hasWork) allAttentionKnown = false;
+      } else if ((record as { work?: unknown }).work !== undefined || record.sample != null) {
+        runningKnownIds.add(machine.id);
       }
     }
     const reads = [...entries].map(([id, entry]) => ({ environmentId: id as EnvironmentId, hosts: [entry] }));
@@ -171,7 +183,10 @@ export function createGoat2FleetAdapter(now: () => number = Date.now) {
       entries,
       observedAt: input === lastInput && lastView !== null ? lastView.observedAt : seenAt,
       history: recordHostSamples(lastView?.history ?? new Map(), reads, seenAt),
-      attentionKnown: input.machines.some((record) => (record as { work?: unknown }).work !== undefined),
+      // Every machine in the totals must report: a machine without counts would make the sum partial.
+      attentionKnown: answering > 0 && allAttentionKnown,
+      runningKnown: answering > 0 && allRunningKnown,
+      runningKnownIds,
     };
     lastInput = input;
     lastLive = live;

@@ -23,7 +23,8 @@
 //   the side chat (asking first when it has a conversation) before its tab goes; other tabs close as in v1.
 //   P3-W's tab row (seam components/RightPanelTabs.tsx) shows a side chat tab as its "Side N" title with the tooltip
 //   "Side N · <parent title> · <parent status>", its tab menu's "Open as a full thread" calls onOpenSideChatThread, and the "+" menu's
-//   "New side chat" calls onNewSideChat (P3-T's newSideChat).
+//   "New side chat" calls onNewSideChat (P3-T's newSideChat). A Side tab not on screen gets the blue unread dot when its
+//   side chat's answer changes (sideChatUnread.ts, PRD part3/side-chat.md section 3).
 // - P3-T: a terminal tab draws the thread's terminals (PersistentThreadTerminalPanel, v1 ChatRightPanel terminal
 //   surface); "+" -> Terminal opens a host terminal into a new tab (v1 usePanelTerminalActions addTerminalSurface).
 //   Closing terminal tabs closes their host terminals, a single terminal tab after v1's confirmation
@@ -61,6 +62,7 @@ import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { cardShell } from "../sidebar/cardShell";
 import { sideChatParentStatus } from "../../../components/sideChat/sideChat.logic";
 import type { ThreadCard } from "@goat2/contracts-rs";
+import { useSideChatUnread } from "./sideChatUnread";
 import { goat2PreviewSnapshot, useGoat2ThreadBrowser } from "../../previewStateStore";
 import { V1BrowserTab, type Goat2BrowserAskPage } from "../browser/V1BrowserTab";
 import { goat2RuntimeTabId } from "../browser/Goat2BrowserHost";
@@ -147,6 +149,8 @@ function sideChatParentLabel(parent: V1ThreadRightPanelProps["sideChatParent"]):
 
 const sideChatThreadId = (surface: RightPanelSurface): string | null =>
   surface.kind === "side-chat" && "threadId" in surface ? surface.threadId : null;
+
+const NO_CARDS: Readonly<Record<string, ThreadCard>> = {};
 
 export function useThreadRightPanel(threadId: string | null) {
   const ref = useMemo(() => rightPanelThreadRef(threadId), [threadId]);
@@ -256,6 +260,14 @@ function PresentRightPanel(
     </div>
   ) : null;
   const activeSideChat = activeSurface ? sideChatThreadId(activeSurface) : null;
+  const sideChatTabs = useMemo(
+    () => state.surfaces.flatMap((surface) => {
+      const threadId = sideChatThreadId(surface);
+      return threadId === null ? [] : [{ surfaceId: surface.id, threadId }];
+    }),
+    [state.surfaces],
+  );
+  const unreadSurfaceIds = useSideChatUnread(sideChatTabs, open ? activeSideChat : null, props.sideChatParent?.cards ?? NO_CARDS);
   // v1's singleton side-chat surface never shows here: useSideChats reconciles it away (P3-T).
   // The terminal tab runs the drawer's atom commands (write, resize) in the app registry, as V1ThreadTerminal does.
   const content = activeSurface === null ? null : activeSurface.kind === "side-chat" ? (
@@ -335,6 +347,7 @@ function PresentRightPanel(
       environmentId={ref.environmentId}
       activeSurfaceId={activeSurface?.id ?? null}
       pendingSurfaceIds={NO_PENDING}
+      unreadSurfaceIds={unreadSurfaceIds}
       previewSessions={previewSessions}
       desktopByTabId={browser.desktopByTabId}
       previewRuntimeTabId={previewRuntimeTabId}

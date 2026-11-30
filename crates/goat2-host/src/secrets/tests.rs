@@ -1729,9 +1729,10 @@ async fn a_failed_file_rename_leaves_no_partial_copy_and_the_request_can_retry()
 
 #[tokio::test]
 async fn a_failed_update_after_a_fill_removes_the_used_login() {
-    // Set 0 marks the login in flight; set 1 is the update after the fill.
+    // Set 0 confirms the answer, set 1 marks the login in flight; set 2 is the update after the
+    // fill.
     let h = Harness::new(Options {
-        fail_sets_from: Some(1),
+        fail_sets_from: Some(2),
         ..login_options()
     });
     h.answer(login("test-user", "test-password", Some(KEY)))
@@ -1752,8 +1753,9 @@ async fn a_failed_update_after_a_fill_removes_the_used_login() {
 
 #[tokio::test]
 async fn a_failed_restore_after_no_delivery_removes_the_login() {
+    // Set 0 confirms the answer, set 1 marks the login in flight; set 2 restores it.
     let h = Harness::new(Options {
-        fail_sets_from: Some(1),
+        fail_sets_from: Some(2),
         ..login_options()
     });
     h.answer(login("test-user", "test-password", None))
@@ -2256,8 +2258,9 @@ struct GatedLedger {
     fail_first_record: AtomicBool,
     /// Records wait forever (until the answer is dropped).
     hold_records: AtomicBool,
-    /// Records commit, then wait forever before returning.
+    /// Records commit, then wait for release_after_record before returning.
     hold_after_record: AtomicBool,
+    release_after_record: tokio::sync::Notify,
     /// A successful record also stops the asker / removes the request.
     stop_asker_on_record: AtomicBool,
     vanish_on_record: AtomicBool,
@@ -2276,6 +2279,7 @@ impl GatedLedger {
             fail_first_record: AtomicBool::new(false),
             hold_records: AtomicBool::new(false),
             hold_after_record: AtomicBool::new(false),
+            release_after_record: tokio::sync::Notify::new(),
             stop_asker_on_record: AtomicBool::new(false),
             vanish_on_record: AtomicBool::new(false),
             asker_stopped: AtomicBool::new(false),
@@ -2341,7 +2345,7 @@ impl SecretRequestLedger for GatedLedger {
             self.vanished.store(true, Ordering::SeqCst);
         }
         if self.hold_after_record.load(Ordering::SeqCst) {
-            std::future::pending::<()>().await;
+            self.release_after_record.notified().await;
         }
         Ok(())
     }
@@ -2691,4 +2695,253 @@ async fn a_decline_that_cannot_remove_a_leftover_is_not_recorded() {
     );
     assert_eq!(ledger.status(), SecretRequestStatus::Pending);
     assert!(service.saved_ref(&thread(), &request_id()).is_none());
+}
+
+// Stage 1 fix-forward (P2s from final reviews 6 and 8, and v1 cases not ported before).
+
+#[tokio::test]
+async fn an_answer_being_recorded_becomes_usable_and_can_be_filed_once_confirmed() {
+    let ledger = Arc::new(GatedLedger::ungated(SecretRequestKind::Secret));
+    ledger.inner.0.request.lock().unwrap().delivery = Some(SecretDelivery::File);
+    ledger.hold_after_record.store(true, Ordering::SeqCst);
+    let directory = temp_dir();
+    let store = Arc::new(MemoryStore {
+        directory: Some(directory.path().to_owned()),
+        ..MemoryStore::default()
+    });
+    let service = gated_service_on(ledger.clone(), store.clone());
+    let answering = tokio::spawn({
+        let service = service.clone();
+        async move { service.answer(answer_input(save("file-value-1"))).await }
+    });
+    until(|| ledger.status() == SecretRequestStatus::Saved).await;
+    assert_eq!(
+        reason(service.save_to_file(&thread(), &request_id()).await),
+        Reason::RefUnavailable,
+        "not filed before it is confirmed"
+    );
+    ledger.release_after_record.notify_one();
+    answering.await.unwrap().unwrap();
+    assert!(service.saved_ref(&thread(), &request_id()).is_some());
+    let file = service
+        .save_to_file(&thread(), &request_id())
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "file-value-1");
+}
+
+#[tokio::test]
+async fn a_decline_never_removes_a_confirmed_value() {
+    let ledger = Arc::new(GatedLedger::ungated(SecretRequestKind::Secret));
+    let service = gated_service_on(ledger.clone(), Arc::new(MemoryStore::default()));
+    service
+        .answer(answer_input(save("confirmed")))
+        .await
+        .unwrap();
+    // An inconsistent ledger view that shows the request open again.
+    ledger.inner.0.request.lock().unwrap().status = SecretRequestStatus::Pending;
+    assert_eq!(
+        reason(
+            service
+                .answer(answer_input(SecretRequestAnswer::Decline))
+                .await
+        ),
+        Reason::AlreadyAnswered
+    );
+    assert!(service.saved_ref(&thread(), &request_id()).is_some());
+}
+
+#[tokio::test]
+async fn a_sweep_keeps_a_value_it_cannot_read() {
+    let h = Harness::new(Options::default());
+    h.answer(save("kept-value")).await.unwrap();
+    h.store.gets_fail.store(true, Ordering::SeqCst);
+    let _ = h.service.sweep();
+    h.store.gets_fail.store(false, Ordering::SeqCst);
+    assert!(h.saved_ref().is_some(), "a failed read is not an expiry");
+}
+
+#[tokio::test]
+async fn a_sweep_removes_a_reservation_an_ended_process_left_but_never_a_live_one() {
+    let h = Arc::new(Harness::new(login_options()));
+    h.answer(login("test-user", "test-password", None))
+        .await
+        .unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    let in_flight = |h: &Harness| {
+        h.store
+            .values()
+            .iter()
+            .any(|v| v.contains("\"loginInFlight\":true"))
+    };
+    // A live fill: the sweep leaves its reservation alone.
+    let release = Arc::new(tokio::sync::Notify::new());
+    let fill = tokio::spawn({
+        let (h, secret_ref, release) = (h.clone(), secret_ref.clone(), release.clone());
+        async move {
+            let me = thread();
+            h.service
+                .use_login(target(&secret_ref, &me, ORIGIN), |_| async move {
+                    release.notified().await;
+                    Ok::<_, ()>(LoginDelivery::None)
+                })
+                .await
+                .is_ok()
+        }
+    });
+    until(|| in_flight(&h)).await;
+    let _ = h.service.sweep();
+    assert!(in_flight(&h), "a live reservation survives the sweep");
+    release.notify_one();
+    assert!(fill.await.unwrap());
+    assert!(h.saved_ref().is_some(), "no delivery: the login stays");
+    // What a process that ended mid-fill leaves: an in-flight envelope no fill holds.
+    let name = format!(
+        "secret-request-{}",
+        secret_ref.as_str().strip_prefix("secret-ref:").unwrap()
+    );
+    let bytes = h.store.values.lock().unwrap().get(&name).cloned().unwrap();
+    let mut envelope: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    envelope["loginInFlight"] = serde_json::Value::Bool(true);
+    h.store
+        .values
+        .lock()
+        .unwrap()
+        .insert(name, serde_json::to_vec(&envelope).unwrap());
+    let _ = h.service.sweep();
+    assert!(h.saved_ref().is_none(), "the abandoned reservation went");
+}
+
+#[tokio::test]
+async fn a_temporary_copy_that_cannot_be_removed_keeps_the_value_from_being_handed_out() {
+    let directory = temp_dir();
+    let root = directory.path().join("secrets");
+    let store = Arc::new(FileSecretStore::open(&root).unwrap());
+    let service = SecretRequests::new(
+        store,
+        Arc::new(FakeLedgerHandle::new()),
+        None,
+        Arc::new(|| START),
+    )
+    .unwrap();
+    service
+        .answer(answer_input(save("CANARY-stuck-copy")))
+        .await
+        .unwrap();
+    let secret_ref = service.saved_ref(&thread(), &request_id()).unwrap();
+    let hex = secret_ref.as_str().strip_prefix("secret-ref:").unwrap();
+    // A temporary name the store cannot unlink (a directory stands in for a failing unlink).
+    let stuck = root.join(format!(
+        "secret-request-{hex}.bin.{}.tmp",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir(&stuck).unwrap();
+    assert_eq!(
+        reason(service.consume(&secret_ref, SCOPE)),
+        Reason::ConsumeFailed
+    );
+    assert!(root.join(format!("secret-request-{hex}.bin")).exists());
+    std::fs::remove_dir(&stuck).unwrap();
+    assert_eq!(
+        service.consume(&secret_ref, SCOPE).unwrap().expose(),
+        "CANARY-stuck-copy"
+    );
+}
+
+/// v1 SecretRequestsCard.test.ts:253 "a reserved card cannot be used concurrently".
+#[tokio::test]
+async fn a_reserved_card_cannot_be_used_concurrently() {
+    let h = Arc::new(Harness::new(card_options()));
+    h.answer(card_answer("003")).await.unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let first = tokio::spawn({
+        let (h, secret_ref, entered, release) = (
+            h.clone(),
+            secret_ref.clone(),
+            entered.clone(),
+            release.clone(),
+        );
+        async move {
+            let me = thread();
+            h.service
+                .use_card(target(&secret_ref, &me, ORIGIN), |_| async move {
+                    entered.notify_one();
+                    release.notified().await;
+                    Ok::<_, ()>(LoginDelivery::Complete)
+                })
+                .await
+                .ok()
+        }
+    });
+    entered.notified().await;
+    let me = thread();
+    assert_eq!(
+        use_reason(
+            h.service
+                .use_card(target(&secret_ref, &me, ORIGIN), |_| done(
+                    LoginDelivery::Complete
+                ))
+                .await
+        ),
+        Reason::RefUnavailable
+    );
+    release.notify_one();
+    assert_eq!(first.await.unwrap(), Some(LoginDelivery::Complete));
+}
+
+/// v1 SecretRequestsAuthenticator.test.ts:137 "reserves code while a fill is in flight and
+/// releases it after no delivery".
+#[tokio::test]
+async fn reserves_code_while_a_fill_is_in_flight_and_releases_it_after_no_delivery() {
+    let h = Arc::new(Harness::new(login_options()));
+    h.answer(login("user", "password", Some(KEY)))
+        .await
+        .unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let first = tokio::spawn({
+        let (h, secret_ref, entered, release) = (
+            h.clone(),
+            secret_ref.clone(),
+            entered.clone(),
+            release.clone(),
+        );
+        async move {
+            let me = thread();
+            h.service
+                .use_one_time_code(target(&secret_ref, &me, ORIGIN), |_| async move {
+                    entered.notify_one();
+                    release.notified().await;
+                    Ok::<_, ()>(LoginDelivery::None)
+                })
+                .await
+                .ok()
+        }
+    });
+    entered.notified().await;
+    let me = thread();
+    assert_eq!(
+        use_reason(
+            h.service
+                .use_one_time_code(target(&secret_ref, &me, ORIGIN), |_| done(
+                    LoginDelivery::Complete
+                ))
+                .await
+        ),
+        Reason::RefUnavailable
+    );
+    release.notify_one();
+    assert_eq!(first.await.unwrap(), Some(LoginDelivery::None));
+    assert_eq!(
+        h.service
+            .use_one_time_code(target(&secret_ref, &me, ORIGIN), |_| done(
+                LoginDelivery::Complete
+            ))
+            .await
+            .ok(),
+        Some(LoginDelivery::Complete)
+    );
 }

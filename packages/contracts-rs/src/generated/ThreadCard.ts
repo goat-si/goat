@@ -65,13 +65,12 @@ sideChatOf?: ThreadId, engine: EngineConfig, engineRef: EngineRef | null, status
  * Active run for per-row lifecycle, absent-only. A child with status `needs_you` and an
  * active run is still running; `latestRunOutcome` describes only the last finished run.
  *
- * Not populated yet: at this contract version every host sends it absent. Lane A's store
- * follow-up sets it from Fold.activeRunId in refresh_counts, which also runs when a card
- * is loaded, so from that host build on, absence on a local card means no active run,
- * old cards included. The card alone does not say which build sent it, so until then a
- * client must read absence as unknown, never as "no active run". For a relayed card
- * (`machine` is set), absence is also unknown when the originating machine's MeshHello
- * version predates this field.
+ * Populated by the store since goat2 9c135e0: set from Fold.activeRunId in refresh_counts
+ * (also when a card is loaded, so cached and old cards are corrected), present while a run is
+ * active (including `needs_you` mid-run), cleared by restart settlement. So on a card a
+ * current host serves, absence means no active run. On a relayed card (`machine` is set)
+ * absence is unknown: MeshHello carries no protocol bump or capability for this field, so a
+ * client cannot tell whether the originating machine's store sets it.
  *
  * Persisted in card.json and checkpoints (not wire-only). Once populated, the store
  * recomputes it on every load, so a stale stored value does not survive, and run start

@@ -175,6 +175,17 @@ wrote") rather than an I/O error (`read_raw` checks unsupported threads too). Th
 corrupt and refuses appends until the store is reopened, so nothing more goes to the removed file; a
 restart reads the file as it is.
 
+Append handles are bounded: at most `max_open_logs` (128) thread logs keep one open, the least
+recently appended is closed, so file descriptors do not grow with the thread count (a 256 soft limit
+broke appends for a host with a few hundred threads). A thread whose handle was closed reopens it on
+its next append and first checks the file against what the store wrote: its length must equal what
+the store wrote and, on unix, it must be the same file (device and inode) as before. Compaction's
+own swap resets that. A mismatch is the same "replaced outside the store" quarantine as above, with
+nothing appended. Each write holds its own handle reference, so closing one never waits on another
+thread. The cap bounds the cached handles: while appends run, each also holds its own reference, so
+open descriptors can exceed the cap by the number of threads appending at that moment. A handle of a
+thread quarantined by a read stays cached (unused) until it ages out.
+
 Format v1 rules (lane C freeze): a v1 line with an unknown `type` is skipped (the fold only advances
 `appliedSeq`; reads leave it out; `read_raw` returns it). A line with `v > 1` stops the thread:
 append / read / read_page return `UnsupportedEvent`, `read_raw` still works (but returns `Poisoned`

@@ -30,11 +30,15 @@ mod unix {
 
     pub(super) type Environment = BTreeMap<OsString, OsString>;
 
-    /// What the socket carries: the CLI's arguments after its program, and its environment.
+    /// What the socket carries: the CLI's arguments after its program, its environment, and the host's
+    /// own inspector decision. The launcher runs under whichever hc started it, so it never reads that
+    /// decision from its own environment; a payload without it (an older host) means no inspector.
     #[derive(serde::Serialize, serde::Deserialize)]
     pub(crate) struct Payload {
         pub args: Vec<OsString>,
         pub env: Vec<(OsString, OsString)>,
+        #[serde(default)]
+        pub keep_inspector: bool,
     }
 
     pub(crate) struct Relay {
@@ -67,6 +71,7 @@ mod unix {
             let payload = Payload {
                 args,
                 env: env.into_iter().collect(),
+                keep_inspector: goat2_engine_api::node_inspector::inspector_allowed(),
             };
             tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
                 let (mut stream, _) = self.listener.accept().await?;
@@ -130,6 +135,34 @@ mod unix {
             )
     }
 
+    /// The CLI's command from the relay payload and the terminal's own variables. No Node inspector
+    /// in its argv or environment unless the host that sent the payload allowed one
+    /// (goat2_engine_api::node_inspector); nothing here reads this process's environment.
+    pub(crate) fn cli_command(
+        program: &OsStr,
+        payload: Payload,
+        terminal: impl Iterator<Item = (OsString, OsString)>,
+    ) -> std::process::Command {
+        use goat2_engine_api::node_inspector as inspector;
+        let Payload {
+            args,
+            env,
+            keep_inspector,
+        } = payload;
+        let (args, _) = inspector::strip_inspector_args_decided(
+            program,
+            &args,
+            &env,
+            false,
+            None,
+            keep_inspector,
+        );
+        let mut command = std::process::Command::new(program);
+        command.args(args).env_clear().envs(env).envs(terminal);
+        inspector::remove_inspector_node_options_decided(&mut command, false, keep_inspector);
+        command
+    }
+
     pub fn exec(mut argv: impl Iterator<Item = OsString>) -> io::Error {
         let result = (|| -> io::Result<io::Error> {
             let program = argv.next().ok_or(io::Error::other("missing CLI"))?;
@@ -144,17 +177,61 @@ mod unix {
             stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
             let mut bytes = Vec::new();
             stream.read_to_end(&mut bytes)?;
-            let Payload { args, env } = serde_json::from_slice(&bytes)?;
+            let payload: Payload = serde_json::from_slice(&bytes)?;
             drop(bytes);
-            Ok(std::process::Command::new(program)
-                .args(args)
-                .env_clear()
-                .envs(env)
-                .envs(std::env::vars_os().filter(|(name, _)| terminal_variable(name)))
-                .exec())
+            let terminal = std::env::vars_os().filter(|(name, _)| terminal_variable(name));
+            Ok(cli_command(&program, payload, terminal).exec())
         })();
         match result {
             Ok(err) | Err(err) => err,
+        }
+    }
+
+    #[cfg(test)]
+    mod inspector_tests {
+        use super::*;
+
+        fn payload(keep_inspector: bool) -> Payload {
+            Payload {
+                args: ["--no-warnings", "--inspect-brk=127.0.0.1:0", "-e", "1"]
+                    .map(OsString::from)
+                    .to_vec(),
+                env: vec![
+                    ("NODE_OPTIONS".into(), "--inspect".into()),
+                    ("PATH".into(), "/usr/bin".into()),
+                ],
+                keep_inspector,
+            }
+        }
+
+        /// The launcher runs under whichever hc started it: it follows the decision of the host that
+        /// sent the payload, never its own environment (cli_command reads none).
+        #[test]
+        fn the_cli_command_follows_the_senders_decision() {
+            let refused = cli_command(OsStr::new("node"), payload(false), std::iter::empty());
+            assert_eq!(
+                refused.get_args().collect::<Vec<_>>(),
+                ["--no-warnings", "-e", "1"]
+            );
+            // env_clear: the child gets only what is set, and NODE_OPTIONS is no longer set.
+            assert!(
+                !refused
+                    .get_envs()
+                    .any(|(name, value)| name == "NODE_OPTIONS" && value.is_some())
+            );
+            assert!(refused.get_envs().any(|(name, _)| name == "PATH"));
+            let kept = cli_command(OsStr::new("node"), payload(true), std::iter::empty());
+            assert_eq!(kept.get_args().count(), 4);
+            assert!(
+                kept.get_envs().any(|(name, value)| name == "NODE_OPTIONS"
+                    && value == Some(OsStr::new("--inspect")))
+            );
+        }
+
+        #[test]
+        fn a_payload_from_an_older_host_means_no_inspector() {
+            let older: Payload = serde_json::from_str(r#"{"args":[],"env":[]}"#).unwrap();
+            assert!(!older.keep_inspector);
         }
     }
 }

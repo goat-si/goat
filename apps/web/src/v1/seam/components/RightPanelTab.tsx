@@ -1,5 +1,6 @@
 // Seam (P3-W): v1 apps/web/src/components/RightPanelTab.tsx @916b5ccc1b2, adapted: an optional tooltip text (a side chat
-// tab's "Side N · <parent title>", PRD part3/side-chat.md section 3). Everything else verbatim; relative imports point at the
+// tab's "Side N · <parent title>", PRD part3/side-chat.md section 3) and an optional unread dot on the icon (same section).
+// Everything else verbatim; relative imports point at the
 // lifted modules. docs/PROVENANCE.md bridge table.
 import type { SourceControlProviderKind } from "@goat/contracts";
 import { pullRequestTabReference } from "../../components/pullRequestTabReference";
@@ -372,6 +373,8 @@ export function RightPanelTab(
     panelId: string;
     /** GOAT 2: tooltip text instead of the title (side chat tabs). */
     tooltip?: string | undefined;
+    /** GOAT 2: an answer not seen yet (a hidden Side tab): the blue #0169CC dot on the icon (PRD part3/side-chat.md section 3). */
+    unread?: boolean | undefined;
   },
 ) {
   const {
@@ -410,6 +413,13 @@ export function RightPanelTab(
         {props.pending ? (
           <span
             className="absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full bg-current"
+            aria-hidden
+          />
+        ) : null}
+        {props.unread ? (
+          <span
+            data-unread-dot=""
+            className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-[#0169CC]"
             aria-hidden
           />
         ) : null}
@@ -509,6 +519,7 @@ export function RightPanelTab(
       id={props.tabId}
       aria-label={title}
       aria-selected={props.active}
+      aria-description={props.unread ? "New answer" : undefined}
       aria-controls={props.active ? props.panelId : undefined}
       tabIndex={props.active ? 0 : -1}
       data-active-tab={props.active}

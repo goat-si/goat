@@ -845,9 +845,11 @@ pub struct Fold {
     /// restores it on first touch. A checkpoint line may carry it (stores up to lane A's
     /// checkpoint change) or leave it out; readers take the history from the fold, card.json or
     /// thread_caught_up, never from a checkpoint line, and a store that resumes from a checkpoint
-    /// without it tracks from the next folded line (nativeAgentsFrom = that seq). Old data reads empty with nativeAgentsFrom absent. Tracking
-    /// starts at the applied seq when first folded by the implementing store, or 1 for new threads. UI history
-    /// is partial if nativeAgentsFrom is absent or > 1, or nativeAgentsTruncated > 0.
+    /// without it (nativeAgents, nativeAgentsTruncated and nativeAgentsFrom all absent) tracks
+    /// from the next folded line (nativeAgentsFrom = that seq). Old data reads empty with
+    /// nativeAgentsFrom absent. Tracking starts at the applied seq when first folded by the
+    /// implementing store, or 1 for new threads. UI history is partial if nativeAgentsFrom is
+    /// absent or > 1, or nativeAgentsTruncated > 0.
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",

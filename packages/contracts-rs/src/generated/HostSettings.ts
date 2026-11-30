@@ -32,6 +32,7 @@ textGenerationModelSelection: ModelSelection,
  * Extra instructions for generated thread titles (v1 `threadTitleInstructions`,
  * settings.ts:1331, a TrimmedString defaulting to ""). Trimmed of ECMAScript whitespace on
  * read like v1; at most [THREAD_TITLE_INSTRUCTIONS_MAX_UTF16] UTF-16 units after trimming
- * (a GOAT 2 bound; the schema's maxLength counts code points, serde is authoritative).
+ * (a GOAT 2 bound; the schema's maxLength counts code points and applies before trimming, so
+ * a padded value serde accepts can fail the schema; serde is authoritative).
  */
 threadTitleInstructions: string, };

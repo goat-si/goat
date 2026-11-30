@@ -19,7 +19,7 @@ use goat2_contracts::SecretReference;
 use regex::Regex;
 use tokio::io::AsyncReadExt;
 
-use super::requests::{ReferenceReader, SecretValue};
+use super::requests::{ReadAdmission, ReferenceReader, SecretValue, shared_admission};
 
 /// v1 `TIMEOUT_MS`: the process is killed after this.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(45);
@@ -74,17 +74,60 @@ impl Default for BoundedRun {
 #[async_trait]
 impl Run for BoundedRun {
     async fn run(&self, program: &str, args: &[String]) -> Result<Vec<u8>, ()> {
-        let mut child = tokio::process::Command::new(program)
+        let child = Contained::spawn(program, args)?;
+        child.finish(self.timeout, self.max_output).await
+    }
+}
+
+/// A child in its own process group (Unix), so a wrapper's or `op`'s own descendants go with it:
+/// unless it exited successfully, dropping this kills the whole group (review P2; v1 killed only
+/// the direct child).
+pub(crate) struct Contained {
+    child: tokio::process::Child,
+    #[cfg(unix)]
+    group: Option<i32>,
+    /// Set once the group needs no more signals from Drop: it was signalled while its leader
+    /// was still unreaped, right before the leader is reaped.
+    released: bool,
+}
+
+impl Contained {
+    pub(crate) fn spawn(program: &str, args: &[String]) -> Result<Self, ()> {
+        let mut command = tokio::process::Command::new(program);
+        command
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|_| ())?;
-        let mut stdout = child.stdout.take().ok_or(())?;
-        let limit = self.max_output;
-        let finished = tokio::time::timeout(self.timeout, async {
+            .kill_on_drop(true);
+        #[cfg(unix)]
+        command.process_group(0);
+        // No Node inspector from the host's environment (goat2_engine_api::node_inspector).
+        goat2_engine_api::node_inspector::remove_inspector_node_options(command.as_std_mut(), true);
+        let child = command.spawn().map_err(|_| ())?;
+        Ok(Self {
+            #[cfg(unix)]
+            group: child.id().and_then(|pid| i32::try_from(pid).ok()),
+            child,
+            released: false,
+        })
+    }
+
+    /// Reads stdout to the end (at most `limit` bytes) and waits for a successful exit, all
+    /// within `timeout`. The group is only ever signalled while its leader is unreaped (a running
+    /// leader, or its zombie), so the group id cannot have been reused by then (review P1): after
+    /// stdout ends, the leader's exit is awaited without reaping it, every process left in the
+    /// group is killed (also after a successful exit, so no descendant outlives the read), and
+    /// only then is the leader reaped. On a timeout, oversize or a dropped read the leader was
+    /// never reaped, and Drop kills the group.
+    pub(crate) async fn finish(mut self, timeout: Duration, limit: usize) -> Result<Vec<u8>, ()> {
+        let mut stdout = self.child.stdout.take().ok_or(())?;
+        #[cfg(unix)]
+        let (group, pid) = (self.group, self.child.id());
+        let Self {
+            child, released, ..
+        } = &mut self;
+        let finished = tokio::time::timeout(timeout, async {
             let mut output = Vec::new();
             (&mut stdout)
                 .take(limit as u64 + 1)
@@ -94,6 +137,15 @@ impl Run for BoundedRun {
             if output.len() > limit {
                 return Err(());
             }
+            #[cfg(unix)]
+            {
+                let pid = pid.ok_or(())?;
+                exited_unreaped(pid).await?;
+                if let Some(group) = group {
+                    kill_group(group);
+                }
+            }
+            *released = true;
             let status = child.wait().await.map_err(|_| ())?;
             if status.success() {
                 Ok(output)
@@ -102,15 +154,53 @@ impl Run for BoundedRun {
             }
         })
         .await;
-        // On a timeout or oversized output the child is still running: kill it now (and
-        // kill_on_drop covers a dropped read).
-        match finished {
-            Ok(Ok(output)) => Ok(output),
-            _ => {
-                let _ = child.start_kill();
-                Err(())
+        finished.map_err(|_| ())?
+    }
+}
+
+/// Waits until the process exits, leaving it unreaped (`waitid` with `WNOWAIT); the caller's
+/// Child reaps it afterwards. A blocking call, so it runs on the blocking pool; it returns once
+/// the process is gone, also when a dropped read killed the group meanwhile.
+#[cfg(unix)]
+async fn exited_unreaped(pid: u32) -> Result<(), ()> {
+    let pid = libc::id_t::try_from(pid).map_err(|_| ())?;
+    tokio::task::spawn_blocking(move || {
+        loop {
+            // SAFETY: a zeroed siginfo_t is a valid out-parameter; nothing else is touched.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let rc =
+                unsafe { libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT) };
+            if rc == 0 {
+                return Ok(());
+            }
+            if std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                return Err(());
             }
         }
+    })
+    .await
+    .map_err(|_| ())?
+}
+
+#[cfg(unix)]
+fn kill_group(group: i32) {
+    // SAFETY: signals a process group this value created, while its leader is unreaped; no
+    // memory is touched.
+    unsafe {
+        libc::kill(-group, libc::SIGKILL);
+    }
+}
+
+impl Drop for Contained {
+    fn drop(&mut self) {
+        if self.released {
+            return;
+        }
+        #[cfg(unix)]
+        if let Some(group) = self.group {
+            kill_group(group);
+        }
+        let _ = self.child.start_kill();
     }
 }
 
@@ -120,6 +210,9 @@ pub struct OnePasswordReader {
     accounts: HashMap<String, String>,
     program: String,
     run: Arc<dyn Run>,
+    /// The process-wide read gate (its own in tests); every read takes it, so calling this
+    /// reader directly cannot bypass it (review P2).
+    admission: Arc<ReadAdmission>,
 }
 
 impl std::fmt::Debug for OnePasswordReader {
@@ -140,13 +233,19 @@ impl OnePasswordReader {
             accounts,
             program: program.to_owned(),
             run,
+            admission: shared_admission(),
         }
     }
-}
 
-#[async_trait]
-impl ReferenceReader for OnePasswordReader {
-    async fn read(&self, reference: &SecretReference) -> Result<SecretValue, ()> {
+    /// With its own read gate (tests that fill the gate).
+    #[cfg(test)]
+    fn with_admission(mut self, admission: Arc<ReadAdmission>) -> Self {
+        self.admission = admission;
+        self
+    }
+
+    /// One read, without the gate: only through [Unadmitted] under the gate.
+    async fn read_unadmitted(&self, reference: &SecretReference) -> Result<SecretValue, ()> {
         let account = self.accounts.get(&reference.provider).ok_or(())?;
         // Checked before any process starts, so neither can become an option.
         if !is_account(account) || !is_one_password_reference(&reference.reference) {
@@ -167,6 +266,27 @@ impl ReferenceReader for OnePasswordReader {
             return Err(());
         }
         Ok(SecretValue::new(value))
+    }
+}
+
+/// The ungated read, handed to the gate.
+struct Unadmitted<'a>(&'a OnePasswordReader);
+
+#[async_trait]
+impl ReferenceReader for Unadmitted<'_> {
+    async fn read(&self, reference: &SecretReference) -> Result<SecretValue, ()> {
+        self.0.read_unadmitted(reference).await
+    }
+}
+
+#[async_trait]
+impl ReferenceReader for OnePasswordReader {
+    async fn read(&self, reference: &SecretReference) -> Result<SecretValue, ()> {
+        self.admission.read(&Unadmitted(self), reference).await
+    }
+
+    fn admitted_reader(&self) -> Option<&OnePasswordReader> {
+        Some(self)
     }
 }
 
@@ -309,6 +429,7 @@ mod tests {
     }
 
     // v1 :48 "captures successful output but refuses oversized output".
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_bounded_run_returns_stdout_and_refuses_oversized_output() {
         let run = BoundedRun::default();
@@ -325,15 +446,327 @@ mod tests {
         assert!(run.run("sh", &sh("printf x; exit 3")).await.is_err());
     }
 
-    // v1 :57 "terminates an unresponsive subprocess on timeout".
+    /// A runner whose runs wait until released, counting how many are running.
+    struct HeldRun {
+        running: std::sync::atomic::AtomicUsize,
+        release: tokio::sync::Semaphore,
+    }
+
+    #[async_trait]
+    impl Run for HeldRun {
+        async fn run(&self, _program: &str, _args: &[String]) -> Result<Vec<u8>, ()> {
+            self.running
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.release.acquire().await.map_err(|_| ())?.forget();
+            Ok(b"held-value".to_vec())
+        }
+    }
+
+    // Review P2: calling the public reader directly goes through the gate: eight run, 128 wait,
+    // the next is refused at once.
     #[tokio::test]
-    async fn the_bounded_run_ends_an_unresponsive_process_on_timeout() {
+    async fn direct_reads_take_the_gate_eight_running_128_waiting_then_refused() {
+        use std::sync::atomic::Ordering;
+        let run = Arc::new(HeldRun {
+            running: std::sync::atomic::AtomicUsize::new(0),
+            release: tokio::sync::Semaphore::new(0),
+        });
+        let gate = Arc::new(ReadAdmission::new());
+        let reader = Arc::new(
+            OnePasswordReader::with_run(
+                HashMap::from([("1password".to_owned(), "account".to_owned())]),
+                "op",
+                run.clone(),
+            )
+            .with_admission(gate),
+        );
+        let mut reads = Vec::new();
+        for _ in 0..(8 + 128) {
+            let reader = reader.clone();
+            reads.push(tokio::spawn(
+                async move { reader.read(&reference(REF)).await },
+            ));
+        }
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while run.running.load(Ordering::SeqCst) < 8 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(run.running.load(Ordering::SeqCst), 8, "eight at a time");
+        let refused = tokio::time::timeout(Duration::from_secs(1), reader.read(&reference(REF)))
+            .await
+            .expect("refused at once, not queued");
+        assert!(refused.is_err());
+        run.release.add_permits(8 + 128);
+        for read in reads {
+            assert_eq!(read.await.unwrap().unwrap().expose(), "held-value");
+        }
+        // Through read_reference too, without taking the gate twice.
+        run.release.add_permits(1);
+        assert_eq!(
+            crate::secrets::read_reference(reader.as_ref(), &reference(REF))
+                .await
+                .unwrap()
+                .expose(),
+            "held-value"
+        );
+    }
+
+    // v1 :19: a reference with a newline and an option never reaches a process.
+    #[test]
+    fn a_reference_carrying_a_newline_and_an_option_is_refused() {
+        assert!(!is_one_password_reference("op://vault/item/field\n--help"));
+        // A name may contain "--" (v1 too); it is still one op:// argument, never an option.
+        assert!(is_one_password_reference("op://vault/item/--help"));
+    }
+
+    #[tokio::test]
+    async fn output_that_is_not_utf8_is_refused() {
+        let run = Arc::new(FakeRun {
+            output: Ok(vec![0xff, 0xfe, b'a']),
+            calls: Mutex::new(Vec::new()),
+        });
+        assert!(reader("account", run).read(&reference(REF)).await.is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_output_limit_is_exact() {
         let run = BoundedRun {
-            timeout: Duration::from_millis(200),
-            max_output: MAX_OUTPUT_BYTES,
+            timeout: READ_TIMEOUT,
+            max_output: 8,
         };
-        let started = std::time::Instant::now();
-        assert!(run.run("sleep", &["30".to_owned()]).await.is_err());
-        assert!(started.elapsed() < Duration::from_secs(5));
+        let sh = |script: &str| vec!["-c".to_owned(), script.to_owned()];
+        assert_eq!(
+            run.run("sh", &sh("printf 12345678")).await.unwrap(),
+            b"12345678"
+        );
+        assert!(run.run("sh", &sh("printf 123456789")).await.is_err());
+    }
+
+    // A real process: arguments arrive as given (no shell splitting), stdin is closed (EOF at
+    // once) and stderr is not captured.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_real_process_gets_the_exact_arguments_and_closed_streams() {
+        let run = BoundedRun::default();
+        let args = [
+            "-c",
+            r#"read line || printf eof; printf ' %s' "$0" "$@"; printf leaked >&2"#,
+            "argv0",
+            "a b",
+            "--c",
+        ]
+        .map(String::from);
+        assert_eq!(
+            String::from_utf8(run.run("sh", &args).await.unwrap()).unwrap(),
+            "eof argv0 a b --c"
+        );
+    }
+
+    /// A reader elsewhere that forwards a gated reader: its reads go to that reader, through
+    /// the gate; its own read is never called (review 2: no transferable token).
+    struct Forwarding {
+        inner: OnePasswordReader,
+        own_reads: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait]
+    impl ReferenceReader for Forwarding {
+        async fn read(&self, _reference: &SecretReference) -> Result<SecretValue, ()> {
+            self.own_reads
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(SecretValue::new("ungated"))
+        }
+
+        fn admitted_reader(&self) -> Option<&OnePasswordReader> {
+            Some(&self.inner)
+        }
+    }
+
+    #[tokio::test]
+    async fn forwarding_a_gated_reader_only_delegates_to_it() {
+        let forwarding = Forwarding {
+            inner: reader("account", FakeRun::new(Ok("gated-value"))),
+            own_reads: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let value = crate::secrets::read_reference(&forwarding, &reference(REF))
+            .await
+            .unwrap();
+        assert_eq!(value.expose(), "gated-value");
+        assert_eq!(
+            forwarding
+                .own_reads
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+    }
+
+    /// Real child processes, following the owner's rule for tests with a fake child and a short
+    /// deadline (AGENTS.md, 2026-11-30): the child proves it started (its pid file and a
+    /// descendant's) before the deadline is armed or the read is dropped, and the end is polled
+    /// for (bounded), never read after a fixed sleep.
+    #[cfg(unix)]
+    mod processes {
+        use std::path::Path;
+        use std::time::Instant;
+
+        use super::*;
+
+        async fn within_10s(mut done: impl FnMut() -> bool) -> bool {
+            let started = Instant::now();
+            while started.elapsed() < Duration::from_secs(10) {
+                if done() {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            done()
+        }
+
+        /// Running, not a zombie waiting to be reaped.
+        fn alive(pid: &str) -> bool {
+            let out = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", pid])
+                .output()
+                .unwrap();
+            let stat = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+            !stat.is_empty() && !stat.starts_with('Z')
+        }
+
+        /// A shell that starts a descendant, writes both pids, then runs `then`.
+        fn script(dir: &Path, then: &str) -> Vec<String> {
+            let d = dir.display();
+            vec![
+                "-c".to_owned(),
+                format!("sleep 30 & echo $! > '{d}/kid'; echo $$ > '{d}/pid'; {then}"),
+            ]
+        }
+
+        fn complete(path: &Path) -> Option<String> {
+            let text = std::fs::read_to_string(path).ok()?;
+            text.ends_with('\n').then(|| text.trim().to_owned())
+        }
+
+        /// Waits (bounded) until the shell and its descendant have written their pids.
+        async fn started(dir: &Path) -> (String, String) {
+            assert!(
+                within_10s(
+                    || complete(&dir.join("pid")).is_some() && complete(&dir.join("kid")).is_some()
+                )
+                .await,
+                "the child started"
+            );
+            let pids = (
+                complete(&dir.join("pid")).unwrap(),
+                complete(&dir.join("kid")).unwrap(),
+            );
+            assert!(
+                alive(&pids.0) && alive(&pids.1),
+                "both are running before the end"
+            );
+            pids
+        }
+
+        async fn assert_gone((pid, kid): (String, String)) {
+            assert!(
+                within_10s(|| !alive(&pid) && !alive(&kid)).await,
+                "the child {pid} and its descendant {kid} were ended"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_timeout_ends_the_child_and_its_descendants() {
+            let dir = tempfile::tempdir().unwrap();
+            let child = Contained::spawn("sh", &script(dir.path(), "wait")).unwrap();
+            let pids = started(dir.path()).await;
+            assert!(
+                child
+                    .finish(Duration::from_millis(200), MAX_OUTPUT_BYTES)
+                    .await
+                    .is_err()
+            );
+            assert_gone(pids).await;
+        }
+
+        #[tokio::test]
+        async fn oversized_output_ends_the_child_and_its_descendants() {
+            let dir = tempfile::tempdir().unwrap();
+            let child =
+                Contained::spawn("sh", &script(dir.path(), "printf 123456789; wait")).unwrap();
+            let pids = started(dir.path()).await;
+            assert!(child.finish(READ_TIMEOUT, 4).await.is_err());
+            assert_gone(pids).await;
+        }
+
+        /// The descendant's pid, once written.
+        async fn descendant(dir: &Path) -> String {
+            assert!(
+                within_10s(|| complete(&dir.join("kid")).is_some()).await,
+                "the descendant started"
+            );
+            complete(&dir.join("kid")).unwrap()
+        }
+
+        // Review 2: a successful exit still ends what the child left running (its stdout
+        // detached so the read can finish), and a failed exit does too.
+        #[tokio::test]
+        async fn a_successful_read_ends_what_the_child_left_running() {
+            let dir = tempfile::tempdir().unwrap();
+            let d = dir.path().display();
+            let script = vec![
+                "-c".to_owned(),
+                format!("sleep 30 >/dev/null & echo $! > '{d}/kid'; printf ok"),
+            ];
+            let output = Contained::spawn("sh", &script)
+                .unwrap()
+                .finish(READ_TIMEOUT, MAX_OUTPUT_BYTES)
+                .await
+                .unwrap();
+            assert_eq!(output, b"ok");
+            let kid = descendant(dir.path()).await;
+            assert!(
+                within_10s(|| !alive(&kid)).await,
+                "the leftover {kid} was ended"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_failed_exit_ends_what_the_child_left_running() {
+            let dir = tempfile::tempdir().unwrap();
+            let d = dir.path().display();
+            let script = vec![
+                "-c".to_owned(),
+                format!("sleep 30 >/dev/null & echo $! > '{d}/kid'; exit 3"),
+            ];
+            assert!(
+                Contained::spawn("sh", &script)
+                    .unwrap()
+                    .finish(READ_TIMEOUT, MAX_OUTPUT_BYTES)
+                    .await
+                    .is_err()
+            );
+            let kid = descendant(dir.path()).await;
+            assert!(
+                within_10s(|| !alive(&kid)).await,
+                "the leftover {kid} was ended"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_dropped_read_ends_the_child_and_its_descendants() {
+            let dir = tempfile::tempdir().unwrap();
+            let child = Contained::spawn("sh", &script(dir.path(), "wait")).unwrap();
+            let pids = started(dir.path()).await;
+            let read = tokio::spawn(child.finish(READ_TIMEOUT, MAX_OUTPUT_BYTES));
+            read.abort();
+            assert!(read.await.unwrap_err().is_cancelled());
+            assert_gone(pids).await;
+        }
     }
 }
