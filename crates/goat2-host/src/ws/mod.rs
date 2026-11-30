@@ -6937,6 +6937,9 @@ mod tests {
     /// snapshots with distinct `snapshotId`s, and never cuts a single oversized item.
     #[tokio::test]
     async fn subscribe_inbox_with_accept_parts_chunks_large_snapshots_at_one_mib() {
+        // One deadline per phase, never per frame: a loaded machine serializes the whole
+        // snapshot before its first part goes out.
+        const PHASE: Duration = Duration::from_secs(30);
         let (_dir, host, url) = setup().await;
         host.serves_inbox
             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -6946,7 +6949,8 @@ mod tests {
             json!({"type":"subscribe_inbox","subId":"in","acceptParts":true}),
         )
         .await;
-        let first = read(&mut ws).await;
+        let phase = tokio::time::Instant::now() + PHASE;
+        let first = read_by(&mut ws, phase, || "no first list".into()).await;
         assert_eq!(first["type"], "inbox");
         assert!(first.get("part").is_none());
         assert!(inbox_ids(&first).is_empty());
@@ -6957,8 +6961,12 @@ mod tests {
         host.inbox.send_replace(Arc::new(huge));
 
         let mut parts = Vec::new();
+        let phase = tokio::time::Instant::now() + PHASE;
         loop {
-            let frame = read(&mut ws).await;
+            let frame = read_by(&mut ws, phase, || {
+                "the 600-item snapshot did not finish".into()
+            })
+            .await;
             assert_eq!(frame["type"], "inbox", "{frame}");
             assert_eq!(frame["subId"], "in");
             let last = frame["part"]["last"].as_bool().expect("part.last");
@@ -6998,8 +7006,12 @@ mod tests {
             decision("after", "b"),
         ]));
         let mut giant_parts = Vec::new();
+        let phase = tokio::time::Instant::now() + PHASE;
         loop {
-            let frame = read(&mut ws).await;
+            let frame = read_by(&mut ws, phase, || {
+                "the giant-item snapshot did not finish".into()
+            })
+            .await;
             assert_eq!(frame["type"], "inbox");
             let last = frame["part"]["last"].as_bool().expect("part.last");
             giant_parts.push(frame);
@@ -7806,5 +7818,56 @@ mod tests {
         assert!(!skill_dir.exists());
 
         host.shutdown().await;
+    }
+
+    /// C5-20: a snapshot in parts is never abandoned: a list published while one is on its way
+    /// comes after that snapshot's last part, with no other inbox frame of the subscription in
+    /// between. One deadline per phase (no per-frame timeout).
+    #[tokio::test]
+    async fn an_inbox_snapshot_in_parts_is_finished_before_the_next_list() {
+        const PHASE: Duration = Duration::from_secs(30);
+        let (_dir, host, url) = setup().await;
+        host.serves_inbox
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"subscribe_inbox","subId":"in","acceptParts":true}),
+        )
+        .await;
+        let phase = tokio::time::Instant::now() + PHASE;
+        let first = read_by(&mut ws, phase, || "no first list".into()).await;
+        assert!(inbox_ids(&first).is_empty());
+        let pad = "x".repeat(16 * 1024);
+        host.inbox.send_replace(Arc::new(
+            (0..300)
+                .map(|n| decision(&format!("a{n:03}"), &pad))
+                .collect(),
+        ));
+        let phase = tokio::time::Instant::now() + PHASE;
+        let part0 = read_by(&mut ws, phase, || "no first part".into()).await;
+        assert_eq!(part0["part"]["index"], 0, "{}", part0["part"]);
+        assert_eq!(part0["part"]["last"], false);
+        let snapshot = part0["part"]["snapshotId"].clone();
+        // B is published while A's other parts are on their way.
+        host.inbox.send_replace(Arc::new(vec![decision("b", "")]));
+        let mut a_ids = inbox_ids(&part0);
+        let mut next = 1;
+        loop {
+            let frame = read_by(&mut ws, phase, || "A never finished".into()).await;
+            assert_eq!(frame["type"], "inbox", "{frame}");
+            assert_eq!(frame["part"]["snapshotId"], snapshot, "A was interrupted");
+            assert_eq!(frame["part"]["index"], next, "A's parts out of order");
+            a_ids.extend(inbox_ids(&frame));
+            next += 1;
+            if frame["part"]["last"] == true {
+                break;
+            }
+        }
+        assert_eq!(a_ids.len(), 300);
+        let b = read_by(&mut ws, phase, || "B never came".into()).await;
+        assert_eq!(b["type"], "inbox", "{b}");
+        assert_ne!(b["part"]["snapshotId"], snapshot);
+        assert_eq!(inbox_ids(&b), ["b"]);
     }
 }

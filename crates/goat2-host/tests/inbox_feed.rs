@@ -722,6 +722,91 @@ async fn the_attention_feed_serves_a_bots_question() {
     );
 }
 
+/// C5-21: the feed's copy of an item is clamped to the wire bounds (a label cut, an option whose
+/// id is too long left out, truncated set) while the stored request keeps everything: the bot
+/// answers with the option the clamp left out, and that answer is taken.
+#[tokio::test]
+async fn inbox_items_are_clamped_on_the_wire_and_answered_against_the_stored_request() {
+    let t = setup().await;
+    let mut rx = t.host.watch_inbox().unwrap();
+    let id = bot(&t);
+    say(&t, &id, "c-1", "plan").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let worker = start_worker(&t, &me, "Prepare it").await;
+    eventually("worker running", || running(&t, &worker)).await;
+    let wme = caller(&t, &worker).await;
+    let long_id = "o".repeat(goat2_contracts::limits::DECISION_ID_MAX_CHARS + 10);
+    let long_label = "L".repeat(goat2_contracts::limits::DECISION_LABEL_MAX_CHARS + 50);
+    let mut args = decision_args("Which one?");
+    args.options = vec![
+        goat2_contracts::DecisionOption {
+            id: "a".into(),
+            label: long_label.clone(),
+            consequence: "A it is".into(),
+        },
+        goat2_contracts::DecisionOption {
+            id: long_id.clone(),
+            label: "Long".into(),
+            consequence: "Long it is".into(),
+        },
+    ];
+    let asked = t.host.request_ask(&wme, args).await;
+    assert!(
+        matches!(asked, SurfaceResult::NeedsHuman { .. }),
+        "{asked:?}"
+    );
+    let item = loop {
+        if let Some(item) = rx
+            .borrow_and_update()
+            .iter()
+            .find(|i| i.title == "Which one?")
+        {
+            break item.clone();
+        }
+        tokio::time::timeout(Duration::from_secs(30), rx.changed())
+            .await
+            .expect("the item never listed")
+            .unwrap();
+    };
+    assert!(item.truncated);
+    let ids: Vec<&str> = item.options.iter().map(|o| o.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["a"],
+        "the option with a too long id is left out of the wire copy"
+    );
+    assert!(
+        item.options[0].label.chars().count() <= goat2_contracts::limits::DECISION_LABEL_MAX_CHARS
+    );
+    let stored = t.host.store().fold(&worker).unwrap().open_requests;
+    let options = stored[0].options.as_ref().unwrap();
+    assert!(options.iter().any(|o| o.id == long_id) && options[0].label == long_label);
+    let answered = t
+        .host
+        .decision_answer(
+            &me,
+            goat2_contracts::DecisionAnswerInput {
+                id: item.id.clone(),
+                option_id: Some(long_id.clone()),
+                answers: None,
+                decision: None,
+                reason: "the long one".into(),
+            },
+        )
+        .await;
+    assert!(matches!(answered, SurfaceResult::Ok { .. }), "{answered:?}");
+    eventually("answered", || {
+        t.host
+            .store()
+            .fold(&worker)
+            .unwrap()
+            .open_requests
+            .is_empty()
+    })
+    .await;
+}
+
 /// A burst of changes during a recompute costs one more recompute, never one per change: with
 /// the feed's recompute parked (its hold), one rename starts a recompute, nineteen more arrive
 /// while it is held, and after it is released exactly one follow-up runs (the changes coalesced

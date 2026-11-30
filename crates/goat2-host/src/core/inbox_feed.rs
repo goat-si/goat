@@ -327,7 +327,12 @@ fn compute(host: &Host, read_cards: bool) -> (Option<(Seen, u64)>, Vec<DecisionI
         let read = host.store().cards_after(None);
         (Seen::from_cards(&read.cards), read.cursor.card_seq)
     });
-    let items = crate::bot::decisions::inbox(host);
+    let mut items = crate::bot::decisions::inbox(host);
+    // C5-21: the wire copy is clamped to the DecisionItem bounds before the change check (these
+    // are fresh copies; requests are answered against the stored request, never this copy).
+    for item in &mut items {
+        item.clamp_for_wire();
+    }
     host.inner
         .inbox_feed
         .recomputes
