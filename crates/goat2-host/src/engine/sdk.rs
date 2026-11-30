@@ -48,7 +48,11 @@ pub fn sdk_factories(
                 if let Some(factory) = HelperFactory::new(driver, launch.clone()) {
                     factories.insert(
                         kind,
-                        Arc::new(factory.with_attachment_resolver(resolver.clone())),
+                        Arc::new(
+                            factory
+                                .with_data_dir(data_dir.to_path_buf())
+                                .with_attachment_resolver(resolver.clone()),
+                        ),
                     );
                 }
             }
@@ -125,5 +129,15 @@ mod tests {
             super::super::codex::attachment_path(&threads, &t1, &at("../../secret.txt")),
             None
         );
+    }
+
+    #[test]
+    fn cursor_factory_advertises_authentication_setup() {
+        let dir = tempfile::tempdir().unwrap();
+        let factories = sdk_factories(dir.path(), Some(HelperLaunch::new("node", "/x/main.js")));
+        assert!(factories["cursor"].setup().can_authenticate);
+        assert!(!factories["cursor"].setup().can_install);
+        assert!(!factories["opencode"].setup().can_authenticate);
+        assert!(!factories["muse"].setup().can_authenticate);
     }
 }

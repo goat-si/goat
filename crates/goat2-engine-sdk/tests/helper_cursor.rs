@@ -1,16 +1,22 @@
 //! Cursor SDK helper against the offline SDK double; no Cursor login or network.
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use goat2_contracts::{
-    EngineConfig, EngineDriver, InputId, ModelSelection, PlanStepStatus, ProviderInstanceId,
-    RuntimeMode, SubagentOrigin, ThreadId, TurnItemBody, TurnItemStatus,
+    EngineConfig, EngineDriver, InputId, ModelSelection, PlanStepStatus, ProviderAuthInteraction,
+    ProviderAuthMethodType, ProviderAuthPhase, ProviderInstanceId, RuntimeMode,
+    ServerProviderAuthStatus, ServerProviderState, SubagentOrigin, ThreadId, TurnItemBody,
+    TurnItemStatus,
 };
 use goat2_engine_api::{
-    EngineEvent, EngineFactory, EngineInput, McpEndpoint, SessionSpec, TurnOutcome, TurnSettings,
-    TurnStartResult,
+    EngineEvent, EngineFactory, EngineInput, LaunchSpec, McpEndpoint, ProviderTarget, SessionSpec,
+    TurnOutcome, TurnSettings, TurnStartResult,
 };
 use goat2_engine_sdk::{HelperFactory, HelperLaunch};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::sync::mpsc;
 
 fn setup(thread: &str) -> (HelperFactory, SessionSpec, TurnSettings) {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -344,4 +350,518 @@ async fn cursor_set_config_reaches_next_send() {
         }
     }
     handle.session.shutdown().await;
+}
+
+/// Minimal local HTTP/1.1 mock for Cursor `/v1/me` and `/v1/models` (no external network).
+async fn spawn_mock_cursor_api(
+    expected_tokens: Vec<String>,
+) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock cursor api");
+    let addr = listener.local_addr().expect("mock addr");
+    let handle = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let tokens = expected_tokens.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let n = match stream.read(&mut buf).await {
+                    Ok(n) if n > 0 => n,
+                    _ => return,
+                };
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let path = first_line.split_whitespace().nth(1).unwrap_or("");
+                let auth_header = req
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        k.eq_ignore_ascii_case("authorization")
+                            .then(|| v.trim().to_string())
+                    })
+                    .unwrap_or_default();
+                let authorized = tokens
+                    .iter()
+                    .any(|token| auth_header == format!("Bearer {token}"));
+                let (status, body) = if !authorized {
+                    (
+                        "401 Unauthorized",
+                        r#"{"error":{"code":"unauthorized","message":"invalid"}}"#,
+                    )
+                } else if path == "/v1/me" {
+                    (
+                        "200 OK",
+                        r#"{"apiKeyName":"GOAT - Cursor","createdAt":"2026-11-30T00:00:00Z","userEmail":"rust-oauth@example.com"}"#,
+                    )
+                } else if path == "/v1/models" {
+                    (
+                        "200 OK",
+                        r#"{"items":[{"id":"cursor-fast-model","displayName":"Cursor Fast Model"}]}"#,
+                    )
+                } else {
+                    ("404 Not Found", r#"{}"#)
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+            });
+        }
+    });
+    (format!("http://{addr}"), handle)
+}
+
+fn auth_factory(data_dir: PathBuf, extra_env: &[(&str, &str)]) -> HelperFactory {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let node = std::process::Command::new("node")
+        .args(["-p", "process.execPath"])
+        .output()
+        .expect("resolve node");
+    assert!(node.status.success(), "node executable must resolve");
+    let node = String::from_utf8(node.stdout).expect("node path");
+    let node_dir = std::path::Path::new(node.trim())
+        .parent()
+        .expect("node directory");
+    let mut paths = vec![node_dir.to_path_buf()];
+    paths.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
+    let path = std::env::join_paths(paths).expect("test PATH");
+    let mut launch = HelperLaunch::new("node", root.join("apps/engine-helper/src/main.ts"))
+        .with_env("PATH", path)
+        .with_env(
+            "GOAT2_ENGINE_HELPER_SDK_CURSOR",
+            root.join("apps/engine-helper/test/fakes/cursor-sdk.ts"),
+        )
+        .with_env("HOME", "/nonexistent")
+        .with_env("CURSOR_API_KEY", "");
+    for (k, v) in extra_env {
+        launch = launch.with_env(*k, *v);
+    }
+    HelperFactory::new(EngineDriver::Cursor, launch)
+        .expect("cursor factory")
+        .with_data_dir(data_dir)
+}
+
+fn temp_test_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "goat2-cursor-auth-test-{tag}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).expect("create temp test dir");
+    dir
+}
+
+#[tokio::test]
+async fn cursor_auth_browser_oauth_probe_and_logout_flow() {
+    let dir = temp_test_dir("oauth");
+    let secret = "rust-oauth-secret-key-999";
+    let (backend, server) = spawn_mock_cursor_api(vec![secret.to_owned()]).await;
+    let factory = auth_factory(
+        dir.clone(),
+        &[
+            ("CURSOR_BACKEND_URL", &backend),
+            ("GOAT_TEST_AUTH_KEY", secret),
+            (
+                "GOAT_TEST_AUTH_URL",
+                "https://cursor.com/loginDeepControl?challenge=rust-test",
+            ),
+        ],
+    );
+
+    assert!(factory.setup().can_authenticate);
+    assert!(!factory.setup().can_install);
+
+    let target = ProviderTarget {
+        instance_id: ProviderInstanceId::from("cursor"),
+        launch: None,
+        home: None,
+        shared_home: None,
+    };
+
+    // 1. Advertises browser auth method
+    let methods = factory.auth_methods(&target).await.expect("auth_methods");
+    assert_eq!(methods.len(), 1);
+    assert_eq!(methods[0].id, "browser");
+    assert_eq!(methods[0].name, "Sign in with Cursor");
+    assert_eq!(methods[0].r#type, ProviderAuthMethodType::Agent);
+
+    // 2. Before sign-in, probe reports unauthenticated
+    let before = factory.probe_instance(&target).await.expect("probe before");
+    assert_eq!(before.status, ServerProviderState::Error);
+    assert_eq!(
+        before.auth.status,
+        ServerProviderAuthStatus::Unauthenticated
+    );
+    assert!(before.models.is_empty());
+
+    // 3. auth_start streams Waiting (with browser URL) -> Verifying -> Succeeded
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let initial = factory
+        .auth_start(&target, Some("browser".into()), tx)
+        .await
+        .expect("auth_start");
+    assert_eq!(initial.phase, ProviderAuthPhase::Starting);
+    assert!(initial.flow_id.is_some());
+
+    let mut saw_browser_url = false;
+    let mut saw_verifying = false;
+    let mut saw_succeeded = false;
+    while let Some(state) = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+        .await
+        .expect("auth update timeout")
+    {
+        let serialized = serde_json::to_string(&state).unwrap();
+        assert!(
+            !serialized.contains(secret),
+            "secret leaked into auth state"
+        );
+        match state.phase {
+            ProviderAuthPhase::Waiting => {
+                assert_eq!(
+                    state.authorization_url.as_deref(),
+                    Some("https://cursor.com/loginDeepControl?challenge=rust-test")
+                );
+                assert!(matches!(
+                    state.interaction,
+                    Some(Some(ProviderAuthInteraction::Browser { ref url, requires_consent: false, .. }))
+                        if url == "https://cursor.com/loginDeepControl?challenge=rust-test"
+                ));
+                saw_browser_url = true;
+            }
+            ProviderAuthPhase::Verifying => saw_verifying = true,
+            ProviderAuthPhase::Succeeded => {
+                saw_succeeded = true;
+                break;
+            }
+            ProviderAuthPhase::Failed | ProviderAuthPhase::Cancelled => {
+                panic!("unexpected terminal auth state: {state:?}");
+            }
+            _ => {}
+        }
+    }
+    assert!(saw_browser_url && saw_verifying && saw_succeeded);
+
+    // 4. Subsequent probe uses saved OAuth credential and returns Ready + models
+    let after = factory.probe_instance(&target).await.expect("probe after");
+    assert_eq!(after.status, ServerProviderState::Ready);
+    assert_eq!(after.auth.status, ServerProviderAuthStatus::Authenticated);
+    assert_eq!(after.auth.auth_type.as_deref(), Some("browser"));
+    assert_eq!(after.auth.can_logout, Some(true));
+    assert_eq!(after.auth.email.as_deref(), Some("rust-oauth@example.com"));
+    assert_eq!(after.models.len(), 1);
+    assert_eq!(after.models[0].slug, "cursor-fast-model");
+    assert!(!serde_json::to_string(&after).unwrap().contains(secret));
+
+    // 5. Logout removes stored credential and probe goes back to Unauthenticated
+    let logged_out = factory.auth_logout(&target).await.expect("auth_logout");
+    assert_eq!(logged_out.phase, ProviderAuthPhase::Idle);
+    let post_logout = factory
+        .probe_instance(&target)
+        .await
+        .expect("probe post logout");
+    assert_eq!(
+        post_logout.auth.status,
+        ServerProviderAuthStatus::Unauthenticated
+    );
+    assert!(post_logout.models.is_empty());
+
+    server.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn cursor_auth_cancel_stops_flow_without_saving_credential() {
+    let dir = temp_test_dir("cancel");
+    let secret = "cancelled-oauth-secret-key";
+    let (backend, server) = spawn_mock_cursor_api(vec![secret.to_owned()]).await;
+    let factory = auth_factory(
+        dir.clone(),
+        &[
+            ("CURSOR_BACKEND_URL", &backend),
+            ("GOAT_TEST_AUTH_MODE", "late-after-cancel"),
+            ("GOAT_TEST_AUTH_KEY", secret),
+        ],
+    );
+    let target = ProviderTarget {
+        instance_id: ProviderInstanceId::from("cursor"),
+        launch: None,
+        home: None,
+        shared_home: None,
+    };
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let initial = factory
+        .auth_start(&target, Some("browser".into()), tx)
+        .await
+        .expect("auth_start");
+    let flow_id = initial.flow_id.clone().expect("flow_id");
+
+    // Wait until the login flow has reached Waiting before cancelling
+    loop {
+        let state = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .expect("wait timeout")
+            .expect("channel open");
+        if state.phase == ProviderAuthPhase::Waiting {
+            break;
+        }
+    }
+
+    let cancelled = factory
+        .auth_cancel(&target, &flow_id)
+        .await
+        .expect("auth_cancel");
+    assert_eq!(cancelled.phase, ProviderAuthPhase::Cancelled);
+
+    // Stored credential must not exist after cancel
+    let probe = factory.probe_instance(&target).await.expect("probe");
+    assert_eq!(probe.auth.status, ServerProviderAuthStatus::Unauthenticated);
+    assert!(!serde_json::to_string(&cancelled).unwrap().contains(secret));
+
+    server.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn cursor_probe_env_precedence_and_keychain_fallback_and_redaction() {
+    let dir = temp_test_dir("precedence");
+    let env_secret = "rust-env-secret-111";
+    let keychain_secret = "rust-keychain-secret-222";
+    let (backend, server) =
+        spawn_mock_cursor_api(vec![env_secret.to_owned(), keychain_secret.to_owned()]).await;
+
+    // 1. Keychain fallback when no env key and no stored credential
+    let kc_factory = auth_factory(
+        dir.clone(),
+        &[
+            ("CURSOR_BACKEND_URL", &backend),
+            ("GOAT_TEST_KEYCHAIN_TOKEN", keychain_secret),
+        ],
+    );
+    let target = ProviderTarget {
+        instance_id: ProviderInstanceId::from("cursor"),
+        launch: None,
+        home: None,
+        shared_home: None,
+    };
+    let kc_probe = kc_factory
+        .probe_instance(&target)
+        .await
+        .expect("keychain probe");
+    assert_eq!(kc_probe.status, ServerProviderState::Ready);
+    assert_eq!(
+        kc_probe.auth.status,
+        ServerProviderAuthStatus::Authenticated
+    );
+    assert_eq!(kc_probe.auth.auth_type.as_deref(), Some("keychain"));
+    assert_eq!(kc_probe.auth.can_logout, Some(false));
+    assert_eq!(kc_probe.models[0].slug, "cursor-fast-model");
+    assert!(
+        !serde_json::to_string(&kc_probe)
+            .unwrap()
+            .contains(keychain_secret)
+    );
+
+    // 2. CURSOR_API_KEY env outranks Keychain
+    let mut env = BTreeMap::new();
+    env.insert("CURSOR_API_KEY".to_owned(), env_secret.to_owned());
+    let env_target = ProviderTarget {
+        instance_id: ProviderInstanceId::from("cursor"),
+        launch: Some(LaunchSpec {
+            binary: None,
+            args: Vec::new(),
+            env,
+        }),
+        home: None,
+        shared_home: None,
+    };
+    let env_probe = kc_factory
+        .probe_instance(&env_target)
+        .await
+        .expect("env probe");
+    assert_eq!(env_probe.status, ServerProviderState::Ready);
+    assert_eq!(env_probe.auth.auth_type.as_deref(), Some("api-key"));
+    assert_eq!(env_probe.auth.can_logout, Some(false));
+    assert!(
+        !serde_json::to_string(&env_probe)
+            .unwrap()
+            .contains(env_secret)
+    );
+
+    // 3. Auth failure with secret never leaks secret in state or errors
+    let fail_secret = "sk-fail-never-leak-777";
+    let fail_factory = auth_factory(
+        dir.clone(),
+        &[
+            ("CURSOR_BACKEND_URL", &backend),
+            ("GOAT_TEST_AUTH_MODE", "fail-secret"),
+            ("GOAT_TEST_AUTH_KEY", fail_secret),
+        ],
+    );
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let _ = fail_factory
+        .auth_start(&target, Some("browser".into()), tx)
+        .await
+        .expect("auth_start");
+    let mut failed_msg = String::new();
+    while let Some(state) = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+        .await
+        .expect("fail timeout")
+    {
+        let json = serde_json::to_string(&state).unwrap();
+        assert!(!json.contains(fail_secret));
+        if state.phase == ProviderAuthPhase::Failed {
+            failed_msg = state.message.unwrap_or_default();
+            break;
+        }
+    }
+    assert!(failed_msg.contains("timed out") || failed_msg.contains("failed"));
+    assert!(!failed_msg.contains(fail_secret));
+
+    server.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn dropping_helper_factory_cancels_active_auth_flow_and_closes_updates() {
+    let dir = temp_test_dir("drop");
+    let (backend, server) = spawn_mock_cursor_api(Vec::new()).await;
+    let factory = auth_factory(
+        dir.clone(),
+        &[
+            ("CURSOR_BACKEND_URL", &backend),
+            ("GOAT_TEST_AUTH_MODE", "hold"),
+        ],
+    );
+    let target = ProviderTarget {
+        instance_id: ProviderInstanceId::from("cursor"),
+        launch: None,
+        home: None,
+        shared_home: None,
+    };
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let _ = factory
+        .auth_start(&target, Some("browser".into()), tx)
+        .await
+        .expect("auth_start");
+
+    // Wait until helper is live and holding in Waiting
+    loop {
+        let state = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .expect("waiting timeout")
+            .expect("updates open");
+        if state.phase == ProviderAuthPhase::Waiting {
+            break;
+        }
+    }
+
+    // Dropping HelperFactory must cancel and kill active flows (no Arc cycle leak)
+    drop(factory);
+
+    let terminal = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .expect("drop cancel timeout")
+        .expect("cancelled state");
+    assert_eq!(terminal.phase, ProviderAuthPhase::Cancelled);
+    // Sender must be dropped after terminal phase
+    let closed = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .expect("channel close timeout");
+    assert!(closed.is_none());
+
+    server.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn second_auth_start_cancels_previous_flow_before_starting_replacement() {
+    let dir = temp_test_dir("replace");
+    let secret = "replacement-secret-key-456";
+    let (backend, server) = spawn_mock_cursor_api(vec![secret.to_owned()]).await;
+    let factory = auth_factory(
+        dir.clone(),
+        &[
+            ("CURSOR_BACKEND_URL", &backend),
+            ("GOAT_TEST_AUTH_MODE", "hold"),
+        ],
+    );
+    let target = ProviderTarget {
+        instance_id: ProviderInstanceId::from("cursor"),
+        launch: None,
+        home: None,
+        shared_home: None,
+    };
+
+    let (tx1, mut rx1) = mpsc::unbounded_channel();
+    let first = factory
+        .auth_start(&target, Some("browser".into()), tx1)
+        .await
+        .expect("first auth_start");
+    loop {
+        let state = tokio::time::timeout(Duration::from_secs(10), rx1.recv())
+            .await
+            .expect("first wait timeout")
+            .expect("first open");
+        if state.phase == ProviderAuthPhase::Waiting {
+            break;
+        }
+    }
+
+    // Second start replaces first cleanly
+    let mut env = BTreeMap::new();
+    env.insert("GOAT_TEST_AUTH_MODE".to_owned(), "succeed".to_owned());
+    env.insert("GOAT_TEST_AUTH_KEY".to_owned(), secret.to_owned());
+    let target2 = ProviderTarget {
+        instance_id: ProviderInstanceId::from("cursor"),
+        launch: Some(LaunchSpec {
+            binary: None,
+            args: Vec::new(),
+            env,
+        }),
+        home: None,
+        shared_home: None,
+    };
+    let (tx2, mut rx2) = mpsc::unbounded_channel();
+    let second = factory
+        .auth_start(&target2, Some("browser".into()), tx2)
+        .await
+        .expect("second auth_start");
+    assert_ne!(first.flow_id, second.flow_id);
+
+    // First flow must be cancelled and closed
+    let first_end = tokio::time::timeout(Duration::from_secs(5), rx1.recv())
+        .await
+        .expect("first cancel timeout")
+        .expect("first cancelled state");
+    assert_eq!(first_end.phase, ProviderAuthPhase::Cancelled);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), rx1.recv())
+            .await
+            .expect("first close timeout")
+            .is_none()
+    );
+
+    // Second flow must complete cleanly
+    let mut succeeded = false;
+    while let Some(state) = tokio::time::timeout(Duration::from_secs(10), rx2.recv())
+        .await
+        .expect("second flow timeout")
+    {
+        if state.phase == ProviderAuthPhase::Succeeded {
+            succeeded = true;
+            break;
+        }
+    }
+    assert!(succeeded);
+
+    server.abort();
+    let _ = std::fs::remove_dir_all(&dir);
 }
