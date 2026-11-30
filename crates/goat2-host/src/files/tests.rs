@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::time::Duration;
 
 use goat2_contracts::{WorkspaceEntry, WorkspaceEntryKind};
@@ -62,7 +62,7 @@ fn service() -> Arc<FilesService> {
 
 /// Changes arriving within `quiet` of each other, for at most `limit` (a gone folder repeats its
 /// Missing notice every LOST_RETRY, so a plain drain would never end).
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn drain(
     rx: &mut tokio::sync::mpsc::UnboundedReceiver<Change>,
     quiet: Duration,
@@ -913,19 +913,27 @@ fn one_os_watch_per_open_folder_shared_by_tabs_and_none_when_closed() {
     let sink = rec.1.lock().unwrap().clone().unwrap();
     sink(RawEvent::Paths {
         paths: vec![PathBuf::from("/r/src/new.rs")],
-        listing: true,
+        kind: PathChange::Listing,
     });
     assert_eq!(a_rx.try_recv().unwrap(), Change::Dirs(vec!["src".into()]));
     assert_eq!(b_rx.try_recv().unwrap(), Change::Dirs(vec!["src".into()]));
-    // A file's content changing is not a listing change; its .gitignore neighbour is.
+    // A file's content written reaches its folder (an open viewer and the git colours follow, S14);
+    // a metadata-only change does not (reading can touch times), except for an ignore file.
     sink(RawEvent::Paths {
         paths: vec![PathBuf::from("/r/src/new.rs")],
-        listing: false,
+        kind: PathChange::Content,
+    });
+    assert_eq!(a_rx.try_recv().unwrap(), Change::Dirs(vec!["src".into()]));
+    assert_eq!(b_rx.try_recv().unwrap(), Change::Dirs(vec!["src".into()]));
+    sink(RawEvent::Paths {
+        paths: vec![PathBuf::from("/r/src/new.rs")],
+        kind: PathChange::Metadata,
     });
     assert!(a_rx.try_recv().is_err());
+    assert!(b_rx.try_recv().is_err());
     sink(RawEvent::Paths {
         paths: vec![PathBuf::from("/r/.gitignore")],
-        listing: false,
+        kind: PathChange::Metadata,
     });
     // An ignore file changes labels in every open folder below it.
     assert_eq!(
@@ -937,7 +945,7 @@ fn one_os_watch_per_open_folder_shared_by_tabs_and_none_when_closed() {
     // Unwatched folders say nothing.
     sink(RawEvent::Paths {
         paths: vec![PathBuf::from("/r/other/f")],
-        listing: true,
+        kind: PathChange::Listing,
     });
     assert!(a_rx.try_recv().is_err());
 
@@ -1161,7 +1169,7 @@ fn an_ancestor_gitignore_edit_reaches_open_descendants() {
     let sink = rec.1.lock().unwrap().clone().unwrap();
     sink(RawEvent::Paths {
         paths: vec![PathBuf::from("/r/src/.gitignore")],
-        listing: false,
+        kind: PathChange::Metadata,
     });
     assert_eq!(
         rx.try_recv().unwrap(),
@@ -1211,6 +1219,63 @@ async fn a_recreated_folder_is_watched_again() {
         .unwrap()
         .unwrap();
     assert_eq!(change, Change::Dirs(vec!["src".into()]));
+}
+
+/// S14 on 956edd6: an append to a file in an open folder reaches the subscriber (an open viewer rereads,
+/// the tree's git colours follow), with the real OS watcher; reading the file reports nothing.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn an_append_to_a_file_in_an_open_folder_is_reported_and_a_read_is_not() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    std::fs::create_dir_all(root.join("docs")).unwrap();
+    std::fs::write(root.join("docs/notes.md"), "one\n").unwrap();
+    let svc = service();
+    let cwd = root.to_str().unwrap().to_owned();
+    let (mut sub, mut rx) = svc.hub.subscribe();
+    sub.set(svc.resolve_watch(&cwd, &["docs".into()]).0);
+    // Settle first: macOS restarts its stream on a watch-set change and asks for a reread of the open
+    // folders, and FSEvents may still deliver the fixture's own creation.
+    let _ = drain(&mut rx, Duration::from_secs(1), Duration::from_secs(8)).await;
+    // Reading touches nothing a subscriber shows.
+    let _ = std::fs::read_to_string(root.join("docs/notes.md")).unwrap();
+    let quiet = drain(
+        &mut rx,
+        Duration::from_millis(300),
+        Duration::from_millis(600),
+    )
+    .await;
+    assert!(quiet.is_empty(), "a read is not a change: {quiet:?}");
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(root.join("docs/notes.md"))
+        .unwrap();
+    file.write_all(b"two\n").unwrap();
+    drop(file);
+    let change = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(change, Change::Dirs(vec!["docs".into()]));
+    // A size-only change (truncate) is a write too (review on f73186f93: the FSEvents edge).
+    let _ = drain(
+        &mut rx,
+        Duration::from_millis(300),
+        Duration::from_millis(600),
+    )
+    .await;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(root.join("docs/notes.md"))
+        .unwrap()
+        .set_len(2)
+        .unwrap();
+    let change = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(change, Change::Dirs(vec!["docs".into()]));
 }
 
 /// Review round 2 probes on c0216a1: a BOM, config includes, and config.worktree without worktreeConfig.

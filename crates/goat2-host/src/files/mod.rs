@@ -26,7 +26,7 @@ pub use ignore_rules::IgnoreCache;
 pub use list::list;
 pub use paths::FilesError;
 pub use watch::{
-    BackendFactory, Change, NotifyBackend, RawEvent, WatchBackend, WatchHub, WatchSub,
+    BackendFactory, Change, NotifyBackend, PathChange, RawEvent, WatchBackend, WatchHub, WatchSub,
 };
 
 /// The host's files service: one ignore cache and one watch hub for every connection.

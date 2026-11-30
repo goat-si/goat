@@ -21,11 +21,27 @@ use tokio::sync::mpsc;
 /// What a backend reports.
 #[derive(Debug, Clone)]
 pub enum RawEvent {
-    /// Paths an event touched; `listing` is false for content-only changes (a file's data or
-    /// metadata), which do not change a folder listing.
-    Paths { paths: Vec<PathBuf>, listing: bool },
+    /// Paths an event touched, and what kind of change it was.
+    Paths {
+        paths: Vec<PathBuf>,
+        kind: PathChange,
+    },
     /// Events were lost; every watched folder may differ.
     Overflow,
+}
+
+/// What a path event changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathChange {
+    /// Created, removed, renamed: the folder's listing may differ.
+    Listing,
+    /// A file's data was written: its folder's listing is the same, but the file (and its git
+    /// status) differ, so the folder is reported too (an open viewer and the tree's colours follow;
+    /// S14 on 956edd6: an append to an open file went unseen).
+    Content,
+    /// Only metadata (mode, times): nothing a subscriber shows, except an ignore file. Never reported
+    /// otherwise, since reading a file can touch its times and an open viewer would read again forever.
+    Metadata,
 }
 
 pub type Sink = Arc<dyn Fn(RawEvent) + Send + Sync>;
@@ -91,15 +107,16 @@ fn classify(event: notify::Event) -> RawEvent {
         EventKind::Access(_) => {
             return RawEvent::Paths {
                 paths: Vec::new(),
-                listing: false,
+                kind: PathChange::Metadata,
             };
         }
-        EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Metadata(_)) => false,
-        _ => true,
+        EventKind::Modify(ModifyKind::Data(_)) => PathChange::Content,
+        EventKind::Modify(ModifyKind::Metadata(_)) => PathChange::Metadata,
+        _ => PathChange::Listing,
     };
     RawEvent::Paths {
         paths: event.paths,
-        listing,
+        kind: listing,
     }
 }
 
@@ -190,14 +207,15 @@ fn dispatch(state: &Weak<Mutex<State>>, event: RawEvent) {
                 let _ = tx.send(Change::Overflow);
             }
         }
-        RawEvent::Paths { paths, listing } => {
+        RawEvent::Paths { paths, kind } => {
+            let listing = kind == PathChange::Listing;
             let mut hits: HashMap<u64, HashSet<String>> = HashMap::new();
             // No filesystem calls here: this runs under the state lock on the backend's thread.
             let mut rearm = Vec::new();
             for path in &paths {
-                // A data change matters to a listing only for the ignore file beside it.
+                // Metadata matters only for the ignore file; content and listing changes reach the folder.
                 let gitignore = path.file_name().is_some_and(|n| n == ".gitignore");
-                if !listing && !gitignore {
+                if kind == PathChange::Metadata && !gitignore {
                     continue;
                 }
                 // A lost folder made again (its parent's event names it): register it again now.

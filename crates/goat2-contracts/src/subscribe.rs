@@ -1460,7 +1460,9 @@ pub enum ClientFrame {
     /// Watch exactly these open folders of a workspace (lane P3-F). Sending it again with the same
     /// `subId` replaces the set; `unsubscribe` (or closing the connection) drops every watch. At most
     /// [crate::limits::WORKSPACE_WATCH_DIRS_MAX] folders. The host answers `workspace_watching` once
-    /// the new folders are watched, then `workspace_changed` when a folder's listing may differ.
+    /// the new folders are watched, then `workspace_changed` when a folder's listing may differ or a
+    /// file directly in it was written (its contents and git status; metadata-only changes are not
+    /// reported).
     SubscribeWorkspace {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
