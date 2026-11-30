@@ -178,3 +178,15 @@ Newest at the bottom.
 - **Composer shows only the context ring** (Jun 2026-11-30): the provider quota ring ("Weekly · N% left · resets …") is removed
   from the thread composer; only the context-window ring stays (threads and bot chat). Provider quota stays on the Usage
   surfaces (Settings › Providers / usage page), not next to the model chip.
+- **Bots always wear GOAT's own face** (Jun 2026-11-30): every bot avatar on desktop, mobile app and mobile Paper boards is drawn
+  with GOAT 1's face engine (`client-runtime/src/goatBot/face.ts`, `faceHead.ts`, `GoatBotFace.tsx`; mobile
+  `features/goat-bot/GoatBotFace.tsx` @ 916b5ccc1b2), never initials, emoji or generic avatars.
+- **Desktop thread rows are three lines, like GOAT 1 mobile ThreadListV2** (Jun 2026-11-30, deliberate difference from v1
+  desktop's one-line SidebarThreadRow): line 1 title (one line, ellipsis) with the status/time slot on the right (Working 3m /
+  Waiting / Approval / Input / Done or time; only Input/Approval blue); line 2 one-line preview of the latest answer or of what it
+  waits on; line 3 meta (project icon 15 · branch · machine · provider logo). Same in the sidebar Threads list and the agents
+  list rows. Row paddings/fonts from mobile `thread-list-v2-row-appearance.ts` scaled to desktop.
+- **Home gets a "Now" strip on top** (owner decision on Jun's "홈은 위에 하나 더", 2026-11-30): above the pinned bots on the
+  desktop bot home and the mobile Bots tab, one row of up to 3 compact cards across all machines: things that need you first
+  (blue dot, the question in one line, Answer), then running threads (live "Working 3m", machine, provider logo). Tap opens it.
+  Hidden when nothing needs you and nothing runs. No new data: it reads the existing cards/inbox feeds.
