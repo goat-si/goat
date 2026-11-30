@@ -30,18 +30,6 @@ struct Fake {
     handoffs: std::sync::Mutex<HashMap<String, api::HandoffObservation>>,
 }
 
-/// `queued_run.start` as P5-M's catalog entry will declare it (keyed), for these tests only.
-pub(super) fn unlisted(name: &str) -> Option<&'static Value> {
-    static ENTRY: OnceLock<Value> = OnceLock::new();
-    (name == "queued_run.start").then(|| {
-        ENTRY.get_or_init(|| {
-            json!({"path":"queued_run.start","name":"goat_queued_run_start","idempotency":"key",
-                "inputSchema":{"type":"object","properties":{"threadId":{"type":"string"},
-                "queuedRunId":{"type":"string"},"clientRequestId":{"type":"string"}},
-                "required":["threadId","queuedRunId"],"additionalProperties":false}})
-        })
-    })
-}
 #[async_trait]
 impl McpHost for Fake {
     async fn authorize_thread_fork(
@@ -498,7 +486,25 @@ impl McpHost for Fake {
         self.routes.lock().unwrap().push("bot.notes_change");
         SurfaceResult::ok(json!({}))
     }
+    async fn authorize_queued_run_start(
+        &self,
+        caller: &api::Caller,
+        _: &api::QueuedRunStartArgs,
+    ) -> Result<(), api::SurfaceError> {
+        self.authorize_thread_interrupt(
+            caller,
+            &api::ThreadInterruptArgs {
+                thread_id: "child".into(),
+                run_id: "run".into(),
+                reason: None,
+                stop_cascade: false,
+                client_request_id: "key".into(),
+            },
+        )
+        .await
+    }
     async fn queued_run_start(&self, _: &api::Caller, a: api::QueuedRunStartArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("queued_run.start");
         let n = self.starts.fetch_add(1, Ordering::SeqCst);
         SurfaceResult::ok(
             json!({"accepted":true,"threadId":a.thread_id,"queuedRunId":a.queued_run_id,"runId":format!("run-{n}")}),
@@ -955,6 +961,9 @@ fn registry_examples_decode() {
                 "thread.interrupt" => {
                     serde_json::from_value::<api::ThreadInterruptArgs>(a).map(|_| ())
                 }
+                "queued_run.start" => {
+                    serde_json::from_value::<api::QueuedRunStartArgs>(a).map(|_| ())
+                }
                 "thread.report_result" => {
                     serde_json::from_value::<api::ReportResultArgs>(a).map(|_| ())
                 }
@@ -1122,6 +1131,7 @@ fn registry_schema_fields_match_structs() {
             "thread.wait" => fields::<api::ThreadWaitArgs>(e),
             "thread.stop" => fields::<api::ThreadStopArgs>(e),
             "thread.interrupt" => fields::<api::ThreadInterruptArgs>(e),
+            "queued_run.start" => fields::<api::QueuedRunStartArgs>(e),
             "thread.report_result" => fields::<api::ReportResultArgs>(e),
             "user.send" => fields::<api::UserSendArgs>(e),
             "request.ask" => fields::<api::RequestAskArgs>(e),
@@ -1224,6 +1234,10 @@ async fn every_canonical_example_reaches_a_handler() {
                     assert_eq!(example["args"]["path"], "thread.list");
                     assert_eq!(result["value"], json!({}));
                     assert_eq!(&recorded[before..], &["thread.list"]);
+                }
+                "queued_run.start" => {
+                    assert_eq!(result["status"], "ok", "{path}: {result}");
+                    assert_eq!(&recorded[before..], &[path]);
                 }
                 "thread.start" => {
                     assert_eq!(result["status"], "ok", "{path}: {result}");
@@ -2152,4 +2166,38 @@ async fn queued_run_start_retries_replay_the_first_outcome() {
             "replayed, not run again"
         );
     }
+}
+
+#[tokio::test]
+async fn queued_start_requires_key_and_authorizes_before_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, host) = serve_with(Some(dir.path().to_path_buf())).await;
+    let invoke = |args: Value| {
+        call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path":"queued_run.start", "args":args}),
+        )
+    };
+    for key in [None, Some(""), Some("   ")] {
+        let mut args = json!({"threadId":"child", "queuedRunId":"input"});
+        if let Some(key) = key {
+            args["clientRequestId"] = json!(key);
+        }
+        assert_eq!(invoke(args).await["error"]["reason"], "invalid_params");
+    }
+    assert_eq!(host.starts.load(Ordering::SeqCst), 0);
+    let args = json!({"threadId":"child", "queuedRunId":"input", "clientRequestId":"used"});
+    assert_eq!(invoke(args.clone()).await["status"], "ok");
+    host.deny_organize.store(true, Ordering::SeqCst);
+    let denied = invoke(args.clone()).await;
+    let mut fresh = args.clone();
+    fresh["clientRequestId"] = json!("unused");
+    assert_eq!(denied, invoke(fresh).await);
+    assert_eq!(denied["error"]["reason"], "not_your_child");
+    assert_eq!(host.starts.load(Ordering::SeqCst), 1);
+    host.deny_organize.store(false, Ordering::SeqCst);
+    assert_eq!(invoke(args).await["status"], "ok");
+    assert_eq!(host.starts.load(Ordering::SeqCst), 1);
 }
