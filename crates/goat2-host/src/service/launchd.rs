@@ -443,7 +443,7 @@ mod manager {
                 problems.push("service-stopped");
             }
             Ok(
-                json!({"installed":snapshot.is_some(),"running":running,"state":if running {"running"} else if snapshot.is_none() {"not installed"} else if host["running"] == true {"held by another host"} else {"inactive"},"manager":"launchd","name":self.label,"mainPid":pid,"enabled":enabled,"problems":problems,"server":host}),
+                json!({"installed":snapshot.is_some(),"running":running,"state":if running {"running"} else if snapshot.is_none() {"not installed"} else if host["running"] == true {"held by another host"} else {"inactive"},"manager":"launchd","registeredExe":snapshot.as_ref().map(|s| &s.spec.exe),"name":self.label,"mainPid":pid,"enabled":enabled,"problems":problems,"server":host}),
             )
         }
         fn verify_running(&self, previous: Option<u64>) -> Result<Value, String> {
@@ -628,6 +628,354 @@ mod manager {
         )
         .map_err(|e| (1, e))
     }
+    /// Update an already installed and running service within the managed prefix.
+    pub fn update(
+        dir: &Path,
+        prefix: &Path,
+        exe: &Path,
+        version: &str,
+    ) -> Result<Value, (i32, String)> {
+        let home = service::home().ok_or((1, "no HOME".to_owned()))?;
+        // SAFETY: geteuid has no arguments or memory effects.
+        let uid = unsafe { libc::geteuid() };
+        update_with(
+            &ProcessRunner,
+            dir,
+            &home.join("Library/LaunchAgents"),
+            prefix,
+            exe,
+            version,
+            uid,
+        )
+        .map_err(|e| (1, e))
+    }
+
+    fn managed_exe(
+        prefix: &Path,
+        exe: &Path,
+        required_version: Option<&str>,
+    ) -> Result<PathBuf, String> {
+        let root =
+            std::fs::canonicalize(prefix).map_err(|e| format!("canonicalize prefix: {e}"))?;
+        let canonical =
+            std::fs::canonicalize(exe).map_err(|e| format!("canonicalize executable: {e}"))?;
+        let relative = canonical
+            .strip_prefix(root.join("versions"))
+            .map_err(|_| "executable is outside managed versions".to_owned())?;
+        let parts: Vec<_> = relative.components().collect();
+        let [
+            std::path::Component::Normal(installed_version),
+            std::path::Component::Normal(name),
+        ] = parts.as_slice()
+        else {
+            return Err("executable is not in a managed version directory".into());
+        };
+        if *name != std::ffi::OsStr::new("goat2-host")
+            || required_version.is_some_and(|v| *installed_version != std::ffi::OsStr::new(v))
+        {
+            return Err("executable name or version does not match managed installation".into());
+        }
+        if !std::fs::metadata(&canonical)
+            .map_err(|e| e.to_string())?
+            .is_file()
+        {
+            return Err("managed executable is not a file".into());
+        }
+        Ok(canonical)
+    }
+
+    fn update_with(
+        runner: &dyn ManagerRunner,
+        dir: &Path,
+        agent_dir: &Path,
+        prefix: &Path,
+        exe: &Path,
+        version: &str,
+        uid: u32,
+    ) -> Result<Value, String> {
+        let new_exe = managed_exe(prefix, exe, Some(version))?;
+        let label = service::label(dir);
+        let ctx = Context {
+            runner,
+            dir,
+            plist: agent_dir.join(format!("{label}.plist")),
+            label,
+            domain: format!("gui/{uid}"),
+            deadline: Instant::now() + Duration::from_secs(180),
+        };
+        let _lock = service::lock_unit(
+            &agent_dir.join(format!(".{}.goat2.lock", ctx.label)),
+            ctx.deadline,
+        )?;
+        let old = ctx
+            .snapshot()?
+            .ok_or("service is not installed; update will not install it")?;
+        let old_exe = managed_exe(prefix, &old.spec.exe, None)?;
+        if old_exe != old.spec.exe {
+            return Err("installed executable path is not canonical; refusing update".into());
+        }
+        let job = ctx.loaded(Some(&old))?;
+        let pid = match &job {
+            Some(job) if job.state == "running" && job.pid.is_some() => job.pid,
+            Some(job) if job.state == "not running" && job.pid.is_none() => None,
+            None => None,
+            _ => return Err("ambiguous launchd service state; refusing update".into()),
+        };
+        let host = runner.host_status(dir, ctx.remaining()?.min(Duration::from_secs(2)));
+        if let Some(pid) = pid {
+            if host["running"] != true
+                || host["owner"] != "service"
+                || host["pid"].as_u64() != Some(u64::from(pid))
+                || host["dataDir"].as_str() != dir.to_str()
+            {
+                return Err(
+                    "running host does not match the loaded service; refusing update".into(),
+                );
+            }
+        } else {
+            if host["running"] != false {
+                return Err("host status is not idle; refusing update".into());
+            }
+            runner.ensure_host_absent(dir)?;
+        }
+        let old_version = if pid.is_some() {
+            Some(
+                host["version"]
+                    .as_str()
+                    .filter(|v| !v.is_empty())
+                    .ok_or("running service has no version; refusing update")?
+                    .to_owned(),
+            )
+        } else {
+            Some(
+                old_exe
+                    .parent()
+                    .and_then(Path::file_name)
+                    .and_then(|v| v.to_str())
+                    .ok_or("installed version is not UTF-8")?
+                    .to_owned(),
+            )
+        };
+        let spec = Spec {
+            exe: new_exe,
+            data_dir: old.spec.data_dir.clone(),
+            port: old.spec.port,
+            path_env: old.spec.path_env.clone(),
+        };
+        let body = service::render_plist(&spec)?;
+        if !ctx.unchanged(&old) || ctx.loaded(Some(&old))? != job {
+            return Err("service changed before update; refusing stop".into());
+        }
+        ctx.safe_host_record()?;
+        if pid.is_none() {
+            runner.ensure_host_absent(dir)?;
+        }
+        let mut stop_failed = false;
+        let update_result = (|| {
+            if job.is_some()
+                && let Err(error) = ctx.run_with_timeout(
+                    "launchctl",
+                    &["bootout", "--wait", &ctx.target()],
+                    Duration::from_secs(120),
+                )
+            {
+                stop_failed = true;
+                return Err(error);
+            }
+            if !ctx.unchanged(&old) || ctx.loaded(Some(&old))?.is_some() {
+                return Err("service changed after stop; refusing replacement".into());
+            }
+            let after_stop = runner.host_status(dir, ctx.remaining()?.min(Duration::from_secs(2)));
+            if after_stop["running"] != false {
+                return Err("a host is running after service stop; refusing replacement".into());
+            }
+            runner.ensure_host_absent(dir)?;
+            let tmp = ctx.temp(body.as_bytes())?;
+            ctx.replace(&tmp, Some(&old))?;
+            runner.ensure_host_absent(dir)?;
+            ctx.bootstrap()?;
+            ctx.mutate("kickstart")?;
+            let report = ctx.verify_running(pid.map(u64::from))?;
+            if report["server"]["version"].as_str() != Some(version) {
+                return Err(format!(
+                    "updated service reports unexpected version: {report}"
+                ));
+            }
+            Ok(report)
+        })();
+        let Err(update_error) = update_result else {
+            return update_result;
+        };
+        let old_version = old_version.expect("old version was established before stopping");
+        // Recovery gets its own deadline, but retains the same unit lock.
+        let recovery = Context {
+            deadline: Instant::now() + Duration::from_secs(180),
+            ..ctx
+        };
+        if stop_failed
+            && recovery.unchanged(&old)
+            && let Ok(Some(current_job)) = recovery.loaded(Some(&old))
+        {
+            let host = recovery.runner.host_status(dir, Duration::from_secs(2));
+            if Some(&current_job) == job.as_ref()
+                && pid.is_some()
+                && host["running"] == true
+                && host["owner"] == "service"
+                && host["pid"].as_u64() == pid.map(u64::from)
+                && host["dataDir"].as_str() == dir.to_str()
+                && host["version"].as_str() == Some(&old_version)
+            {
+                return Err(format!(
+                    "update failed: {update_error}; old service is still running unchanged"
+                ));
+            }
+        }
+        let recovery_result = if stop_failed {
+            (|| {
+                if !recovery.unchanged(&old) {
+                    return Err("service definition changed after uncertain stop".into());
+                }
+                let job = recovery.loaded(Some(&old))?;
+                if !match &job {
+                    None => true,
+                    Some(job) => job.state == "not running" && job.pid.is_none(),
+                } {
+                    return Err("service state is uncertain after stop".into());
+                }
+                if recovery
+                    .runner
+                    .host_status(dir, recovery.remaining()?.min(Duration::from_secs(2)))["running"]
+                    != false
+                {
+                    return Err("host state is uncertain after stop".into());
+                }
+                recovery.runner.ensure_host_absent(dir)?;
+                rollback(&recovery, &old, body.as_bytes(), pid, &old_version)
+            })()
+        } else {
+            rollback(&recovery, &old, body.as_bytes(), pid, &old_version)
+        };
+        match recovery_result {
+            Ok(()) => Err(format!(
+                "update failed: {update_error}; rolled back to {old_version}"
+            )),
+            Err(rollback_error) => {
+                let backup = recovery.temp(&old.bytes);
+                let dir_arg = shell_quote(&dir.to_string_lossy());
+                let target = shell_quote(&recovery.target());
+                let plist = shell_quote(&recovery.plist.to_string_lossy());
+                let inspect = format!(
+                    "launchctl print {target}; goat2-host service status --data-dir {dir_arg}"
+                );
+                let recovery_instructions = match backup {
+                    Ok(backup) => {
+                        let restore = format!(
+                            "launchctl bootout --wait {target}; cp {} {plist}",
+                            shell_quote(&backup.to_string_lossy())
+                        );
+                        let start = if pid.is_some() {
+                            format!(
+                                "; launchctl bootstrap {} {plist}; goat2-host service restart --data-dir {dir_arg}",
+                                shell_quote(&recovery.domain)
+                            )
+                        } else {
+                            format!(
+                                "; to start later: goat2-host service restart --data-dir {dir_arg}"
+                            )
+                        };
+                        format!(
+                            "original plist saved at {}; after inspecting and confirming no foreign host is running, recovery commands: {inspect}; {restore}; goat2-host service status --data-dir {dir_arg}{start}",
+                            backup.display()
+                        )
+                    }
+                    Err(e) => format!(
+                        "could not save original plist for manual recovery: {e}; original executable: {}; inspect with: {inspect}; goat2-host service restart --data-dir {dir_arg}",
+                        old.spec.exe.display()
+                    ),
+                };
+                Err(format!(
+                    "update failed: {update_error}; rollback failed: {rollback_error}; {recovery_instructions}"
+                ))
+            }
+        }
+    }
+
+    fn shell_quote(value: &str) -> String {
+        format!("'{}'", value.replace('\'', "'\\''"))
+    }
+
+    fn rollback(
+        ctx: &Context<'_>,
+        old: &Snapshot,
+        new_bytes: &[u8],
+        previous_pid: Option<u32>,
+        old_version: &str,
+    ) -> Result<(), String> {
+        let current = ctx.snapshot()?.ok_or("plist disappeared during update")?;
+        if current.bytes != old.bytes && current.bytes != new_bytes {
+            return Err("plist changed during update; refusing rollback".into());
+        }
+        let job = ctx.loaded(Some(&current))?;
+        let host = ctx
+            .runner
+            .host_status(ctx.dir, ctx.remaining()?.min(Duration::from_secs(2)));
+        match &job {
+            Some(job) if job.state == "running" && job.pid.is_some() => {
+                if host["running"] != true
+                    || host["owner"] != "service"
+                    || host["pid"].as_u64() != job.pid.map(u64::from)
+                    || host["dataDir"].as_str() != ctx.dir.to_str()
+                {
+                    return Err(
+                        "running host does not match loaded service; refusing rollback stop".into(),
+                    );
+                }
+            }
+            Some(job) if job.state == "not running" && job.pid.is_none() => {
+                if host["running"] != false {
+                    return Err("host status is not idle; refusing rollback".into());
+                }
+                ctx.runner.ensure_host_absent(ctx.dir)?;
+            }
+            None => {
+                if host["running"] != false {
+                    return Err("host status is not idle; refusing rollback".into());
+                }
+                ctx.runner.ensure_host_absent(ctx.dir)?;
+            }
+            _ => return Err("ambiguous job state; refusing rollback".into()),
+        }
+        if job.is_some() {
+            ctx.mutate("bootout")?;
+        }
+        if !ctx.unchanged(&current) || ctx.loaded(Some(&current))?.is_some() {
+            return Err("service changed during rollback stop".into());
+        }
+        if ctx
+            .runner
+            .host_status(ctx.dir, ctx.remaining()?.min(Duration::from_secs(2)))["running"]
+            != false
+        {
+            return Err("host is running after rollback stop".into());
+        }
+        ctx.runner.ensure_host_absent(ctx.dir)?;
+        if current.bytes != old.bytes {
+            let tmp = ctx.temp(&old.bytes)?;
+            ctx.replace(&tmp, Some(&current))?;
+        }
+        let Some(previous_pid) = previous_pid else {
+            return Ok(());
+        };
+        ctx.bootstrap()?;
+        ctx.mutate("kickstart")?;
+        let report = ctx.verify_running(Some(u64::from(previous_pid)))?;
+        if report["server"]["version"].as_str() != Some(old_version) {
+            return Err(format!(
+                "restored service reports unexpected version: {report}"
+            ));
+        }
+        Ok(())
+    }
     fn execute(
         runner: &dyn ManagerRunner,
         command: ServiceCommand,
@@ -734,6 +1082,7 @@ mod manager {
             calls: RefCell<Vec<String>>,
             host: RefCell<Value>,
             bootstrap_job: String,
+            bootstrap_host: Option<Value>,
             bootout_delay: Duration,
             contest: bool,
         }
@@ -767,6 +1116,9 @@ mod manager {
                     }),
                     Some("bootstrap") => {
                         *self.job.borrow_mut() = Some(self.bootstrap_job.clone());
+                        if let Some(host) = &self.bootstrap_host {
+                            *self.host.borrow_mut() = host.clone();
+                        }
                         Ok(Output {
                             stdout: String::new(),
                         })
@@ -835,6 +1187,7 @@ mod manager {
                     json!({"running":true,"owner":"service","pid":42,"dataDir":spec.data_dir}),
                 ),
                 bootstrap_job: job,
+                bootstrap_host: None,
                 bootout_delay: Duration::ZERO,
                 contest: false,
             }
@@ -853,6 +1206,412 @@ mod manager {
             spec: &Spec,
         ) -> Result<Value, String> {
             execute(fake, cmd, dir, agents, &spec.exe, &spec.path_env, 501)
+        }
+        fn stopped_update_fixture() -> (
+            tempfile::TempDir,
+            PathBuf,
+            PathBuf,
+            PathBuf,
+            PathBuf,
+            Spec,
+            Fake,
+        ) {
+            let (tmp, dir, agents, mut spec) = setup();
+            let prefix = tmp.path().join("prefix");
+            let old = prefix.join("versions/old/goat2-host");
+            let new = prefix.join("versions/new/goat2-host");
+            std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+            std::fs::create_dir_all(new.parent().unwrap()).unwrap();
+            std::fs::write(&old, b"old").unwrap();
+            std::fs::write(&new, b"new").unwrap();
+            spec.exe = std::fs::canonicalize(old).unwrap();
+            owned(&agents, &spec);
+            let mut runner = fake(&spec);
+            let stopped = runner
+                .job
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .replace("state = running", "state = not running")
+                .replace("\tpid = 42\n", "");
+            *runner.job.borrow_mut() = Some(stopped);
+            *runner.host.borrow_mut() = json!({"running": false});
+            let mut updated = spec.clone();
+            updated.exe = std::fs::canonicalize(&new).unwrap();
+            runner.bootstrap_job = fake(&updated).bootstrap_job;
+            runner.bootstrap_host = Some(
+                json!({"running":true,"owner":"service","pid":42,"dataDir":dir,"version":"new"}),
+            );
+            (tmp, dir, agents, prefix, new, spec, runner)
+        }
+
+        struct RollbackRunner {
+            inner: Fake,
+            old_job: String,
+            old_host: Value,
+            bootstraps: RefCell<usize>,
+            foreign_on_failure: bool,
+        }
+        impl ManagerRunner for RollbackRunner {
+            fn run(
+                &self,
+                program: &str,
+                args: &[&str],
+                timeout: Duration,
+            ) -> Result<Output, RunError> {
+                if program == "launchctl" && args.first() == Some(&"bootstrap") {
+                    let mut count = self.bootstraps.borrow_mut();
+                    *count += 1;
+                    if *count == 1 {
+                        self.inner
+                            .calls
+                            .borrow_mut()
+                            .push(format!("{program} {}", args.join(" ")));
+                        if self.foreign_on_failure {
+                            *self.inner.job.borrow_mut() = Some(self.inner.bootstrap_job.clone());
+                            *self.inner.host.borrow_mut() =
+                                json!({"running": true, "owner": "app", "pid": 99});
+                        }
+                        return Err(RunError::Failed("scripted bootstrap failure".into()));
+                    }
+                    self.inner
+                        .calls
+                        .borrow_mut()
+                        .push(format!("{program} {}", args.join(" ")));
+                    *self.inner.job.borrow_mut() = Some(self.old_job.clone());
+                    *self.inner.host.borrow_mut() = self.old_host.clone();
+                    return Ok(Output {
+                        stdout: String::new(),
+                    });
+                }
+                let result = self.inner.run(program, args, timeout);
+                if program == "launchctl" && args.first() == Some(&"bootout") && result.is_ok() {
+                    *self.inner.host.borrow_mut() = json!({"running": false});
+                }
+                result
+            }
+            fn host_status(&self, _: &Path, _: Duration) -> Value {
+                self.inner.host.borrow().clone()
+            }
+            fn ensure_host_absent(&self, _: &Path) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        fn running_rollback_fixture(
+            foreign_on_failure: bool,
+        ) -> (
+            tempfile::TempDir,
+            PathBuf,
+            PathBuf,
+            PathBuf,
+            PathBuf,
+            Spec,
+            RollbackRunner,
+        ) {
+            let (tmp, dir, agents, prefix, new, spec, inner) = stopped_update_fixture();
+            let old_job = fake(&spec).bootstrap_job.replace("pid = 42", "pid = 44");
+            *inner.job.borrow_mut() = Some(fake(&spec).bootstrap_job);
+            *inner.host.borrow_mut() = json!({"running": true, "owner": "service", "pid": 42, "dataDir": dir, "version": "old"});
+            let old_host = json!({"running": true, "owner": "service", "pid": 44, "dataDir": dir, "version": "old"});
+            (
+                tmp,
+                dir,
+                agents,
+                prefix,
+                new,
+                spec,
+                RollbackRunner {
+                    inner,
+                    old_job,
+                    old_host,
+                    bootstraps: RefCell::new(0),
+                    foreign_on_failure,
+                },
+            )
+        }
+        #[test]
+        fn status_reports_owned_registration_executable() {
+            let (_tmp, dir, agents, _prefix, _new, spec, runner) = stopped_update_fixture();
+            let report =
+                execute_for(&runner, ServiceCommand::Status, &dir, &agents, &spec).unwrap();
+            assert_eq!(report["registeredExe"].as_str(), spec.exe.to_str());
+            *runner.job.borrow_mut() = Some(
+                fake(&spec)
+                    .bootstrap_job
+                    .replace(spec.exe.to_str().unwrap(), "/foreign/goat2-host"),
+            );
+            assert!(execute_for(&runner, ServiceCommand::Status, &dir, &agents, &spec).is_err());
+        }
+
+        #[test]
+        fn failed_stopped_update_restores_bytes_and_stays_stopped() {
+            let (_tmp, dir, agents, prefix, new, spec, inner) = stopped_update_fixture();
+            let original = std::fs::read(plist(&agents, &spec)).unwrap();
+            let runner = RollbackRunner {
+                inner,
+                old_job: String::new(),
+                old_host: json!({}),
+                bootstraps: RefCell::new(0),
+                foreign_on_failure: false,
+            };
+            let error = update_with(&runner, &dir, &agents, &prefix, &new, "new", 501).unwrap_err();
+            assert!(error.contains("scripted bootstrap failure"));
+            assert!(error.contains("rolled back to old"));
+            assert_eq!(std::fs::read(plist(&agents, &spec)).unwrap(), original);
+            assert!(runner.inner.job.borrow().is_none());
+            assert_eq!(runner.inner.host.borrow()["running"], false);
+            assert_eq!(*runner.bootstraps.borrow(), 1);
+        }
+
+        #[test]
+        fn failed_stopped_rollback_reports_both_errors_and_commands() {
+            let (_tmp, dir, agents, prefix, new, _spec, inner) = stopped_update_fixture();
+            let runner = RollbackRunner {
+                inner,
+                old_job: String::new(),
+                old_host: json!({}),
+                bootstraps: RefCell::new(0),
+                foreign_on_failure: true,
+            };
+            let error = update_with(&runner, &dir, &agents, &prefix, &new, "new", 501).unwrap_err();
+            assert!(error.contains("scripted bootstrap failure"));
+            assert!(error.contains("rollback failed"));
+            assert!(error.contains("refusing rollback stop"));
+            assert!(error.contains("launchctl print"));
+            assert!(error.contains("launchctl bootout"));
+            assert!(error.contains("goat2-host service status"));
+            assert!(error.contains("goat2-host service restart"));
+        }
+
+        struct LostStop {
+            inner: Fake,
+            accepted: bool,
+            inspect_timeout: bool,
+        }
+        impl ManagerRunner for LostStop {
+            fn run(
+                &self,
+                program: &str,
+                args: &[&str],
+                timeout: Duration,
+            ) -> Result<Output, RunError> {
+                if program == "launchctl" && args.first() == Some(&"bootout") {
+                    self.inner
+                        .calls
+                        .borrow_mut()
+                        .push("launchctl bootout scripted".into());
+                    if self.accepted {
+                        *self.inner.job.borrow_mut() = None;
+                        *self.inner.host.borrow_mut() = json!({"running": false});
+                    }
+                    return Err(RunError::Timeout);
+                }
+                if program == "launchctl"
+                    && args.first() == Some(&"print")
+                    && self.inspect_timeout
+                    && self
+                        .inner
+                        .calls
+                        .borrow()
+                        .iter()
+                        .any(|c| c == "launchctl bootout scripted")
+                {
+                    return Err(RunError::Timeout);
+                }
+                self.inner.run(program, args, timeout)
+            }
+            fn host_status(&self, _: &Path, _: Duration) -> Value {
+                self.inner.host.borrow().clone()
+            }
+            fn ensure_host_absent(&self, _: &Path) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        #[test]
+        fn uncertain_stop_recovers_if_accepted_and_reports_unknown_on_inspection_timeout() {
+            for inspect_timeout in [false, true] {
+                let (_tmp, dir, agents, prefix, new, spec, inner) = stopped_update_fixture();
+                let original = std::fs::read(plist(&agents, &spec)).unwrap();
+                let runner = LostStop {
+                    inner,
+                    accepted: true,
+                    inspect_timeout,
+                };
+                let error =
+                    update_with(&runner, &dir, &agents, &prefix, &new, "new", 501).unwrap_err();
+                assert!(error.contains("Timeout"));
+                if inspect_timeout {
+                    assert!(error.contains("rollback failed"));
+                    assert!(error.contains("launchctl print"));
+                    assert!(error.contains("goat2-host service status"));
+                } else {
+                    assert!(error.contains("rolled back to old"));
+                }
+                assert_eq!(std::fs::read(plist(&agents, &spec)).unwrap(), original);
+            }
+        }
+        #[test]
+        fn uncertain_stop_with_running_unchanged_aborts() {
+            let (_tmp, dir, agents, prefix, new, spec, inner) = stopped_update_fixture();
+            *inner.job.borrow_mut() = Some(fake(&spec).bootstrap_job);
+            *inner.host.borrow_mut() =
+                json!({"running":true,"owner":"service","pid":42,"dataDir":dir,"version":"old"});
+            let runner = LostStop {
+                inner,
+                accepted: false,
+                inspect_timeout: false,
+            };
+            let error = update_with(&runner, &dir, &agents, &prefix, &new, "new", 501).unwrap_err();
+            assert!(error.contains("old service is still running unchanged"));
+            assert!(
+                !runner
+                    .inner
+                    .calls
+                    .borrow()
+                    .iter()
+                    .any(|c| c.starts_with("launchctl bootstrap"))
+            );
+        }
+
+        #[test]
+        fn failed_update_restores_exact_running_definition() {
+            let (_tmp, dir, agents, prefix, new, spec, runner) = running_rollback_fixture(false);
+            let original = std::fs::read(plist(&agents, &spec)).unwrap();
+            let error = update_with(&runner, &dir, &agents, &prefix, &new, "new", 501).unwrap_err();
+            assert!(error.contains("scripted bootstrap failure"));
+            assert!(error.contains("rolled back to old"));
+            assert_eq!(std::fs::read(plist(&agents, &spec)).unwrap(), original);
+            assert_eq!(runner.inner.host.borrow()["pid"], 44);
+            assert_eq!(*runner.bootstraps.borrow(), 2);
+        }
+        #[test]
+        fn rollback_refuses_to_stop_foreign_host_and_reports_recovery() {
+            let (_tmp, dir, agents, prefix, new, _spec, runner) = running_rollback_fixture(true);
+            let error = update_with(&runner, &dir, &agents, &prefix, &new, "new", 501).unwrap_err();
+            assert!(error.contains("scripted bootstrap failure"));
+            assert!(error.contains("rollback failed"));
+            assert!(error.contains("refusing rollback stop"));
+            assert!(error.contains("recovery commands:"));
+            assert_eq!(
+                runner
+                    .inner
+                    .calls
+                    .borrow()
+                    .iter()
+                    .filter(|c| c.starts_with("launchctl bootout "))
+                    .count(),
+                1
+            );
+        }
+
+        #[test]
+        fn update_stopped_owned_job_and_unloaded_install() {
+            for loaded in [true, false] {
+                let (_tmp, dir, agents, prefix, new, spec, runner) = stopped_update_fixture();
+                if !loaded {
+                    *runner.job.borrow_mut() = None;
+                }
+                let report =
+                    update_with(&runner, &dir, &agents, &prefix, &new, "new", 501).unwrap();
+                assert_eq!(report["server"]["version"], "new");
+                assert_eq!(report["mainPid"], 42);
+                let calls = runner.calls.borrow();
+                assert_eq!(
+                    calls
+                        .iter()
+                        .filter(|s| s.starts_with("launchctl bootout "))
+                        .count(),
+                    usize::from(loaded)
+                );
+                let bootstrap = calls
+                    .iter()
+                    .position(|s| s.starts_with("launchctl bootstrap "))
+                    .unwrap();
+                let kickstart = calls
+                    .iter()
+                    .position(|s| s.starts_with("launchctl kickstart gui/"))
+                    .unwrap();
+                assert!(bootstrap < kickstart);
+                assert!(
+                    std::fs::read_to_string(plist(&agents, &spec))
+                        .unwrap()
+                        .contains(new.to_str().unwrap())
+                );
+            }
+        }
+
+        #[test]
+        fn update_stopped_refuses_unknown_host_and_ambiguous_job() {
+            for case in 0..4 {
+                let (_tmp, dir, agents, prefix, new, spec, runner) = stopped_update_fixture();
+                match case {
+                    0 => *runner.host.borrow_mut() = json!({"running": true, "owner": "app"}),
+                    1 => *runner.host.borrow_mut() = json!({}),
+                    2 => std::fs::write(dir.join("host.json"), b"invalid").unwrap(),
+                    _ => {
+                        let job = runner
+                            .job
+                            .borrow()
+                            .as_ref()
+                            .unwrap()
+                            .replace("state = not running", "state = not running\n\tpid = 99");
+                        *runner.job.borrow_mut() = Some(job);
+                    }
+                }
+                assert!(update_with(&runner, &dir, &agents, &prefix, &new, "new", 501).is_err());
+                assert!(
+                    !runner
+                        .calls
+                        .borrow()
+                        .iter()
+                        .any(|s| s.starts_with("launchctl bootout ")
+                            || s.starts_with("launchctl bootstrap "))
+                );
+                assert_eq!(
+                    std::fs::read(plist(&agents, &spec)).unwrap(),
+                    service::render_plist(&spec).unwrap().as_bytes()
+                );
+            }
+        }
+
+        #[test]
+        fn update_stopped_rejects_wrong_started_version() {
+            let (_tmp, dir, agents, prefix, new, _spec, mut runner) = stopped_update_fixture();
+            runner.bootstrap_host.as_mut().unwrap()["version"] = json!("wrong");
+            let error = update_with(&runner, &dir, &agents, &prefix, &new, "new", 501).unwrap_err();
+            assert!(error.contains("unexpected version"));
+        }
+        #[test]
+        fn update_refuses_another_host_before_stopping_service() {
+            let (tmp, dir, agents, mut spec) = setup();
+            let prefix = tmp.path().join("prefix");
+            let old = prefix.join("versions/old/goat2-host");
+            let new = prefix.join("versions/new/goat2-host");
+            std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+            std::fs::create_dir_all(new.parent().unwrap()).unwrap();
+            std::fs::write(&old, b"old").unwrap();
+            std::fs::write(&new, b"new").unwrap();
+            spec.exe = std::fs::canonicalize(old).unwrap();
+            owned(&agents, &spec);
+            let runner = fake(&spec);
+            runner.host.borrow_mut()["owner"] = json!("app");
+            assert!(update_with(&runner, &dir, &agents, &prefix, &new, "new", 501).is_err());
+            assert!(!runner.calls.borrow().iter().any(|s| s.contains("bootout")));
+            assert_eq!(
+                std::fs::read(plist(&agents, &spec)).unwrap(),
+                service::render_plist(&spec).unwrap().as_bytes()
+            );
+        }
+        #[test]
+        fn update_refuses_executable_outside_requested_version() {
+            let (tmp, dir, agents, spec) = setup();
+            let prefix = tmp.path().join("prefix");
+            let exe = prefix.join("versions/other/goat2-host");
+            std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+            std::fs::write(&exe, b"host").unwrap();
+            let runner = fake(&spec);
+            assert!(update_with(&runner, &dir, &agents, &prefix, &exe, "new", 501).is_err());
+            assert!(runner.calls.borrow().is_empty());
         }
         #[test]
         fn foreign_plist_is_refused_before_manager_mutation() {
@@ -1016,4 +1775,4 @@ mod manager {
 }
 
 #[cfg(target_os = "macos")]
-pub use manager::dispatch;
+pub use manager::{dispatch, update};

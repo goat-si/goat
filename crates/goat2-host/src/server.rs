@@ -1427,6 +1427,81 @@ pub fn request_stop(data_dir: &Path) -> Result<serde_json::Value, String> {
     request_stop_inner(data_dir, None, std::time::Duration::from_secs(15))
 }
 
+/// Read the activity count from the same verified service connection before asking to restart.
+pub(crate) fn service_busy_threads(data_dir: &Path) -> Result<u64, String> {
+    let record = read_host_json(&data_dir.join("host.json")).ok_or("no readable host record")?;
+    if record.owner != HostOwner::Service || record.data_dir != data_dir.to_string_lossy() {
+        return Err("host is not the service for this data directory".into());
+    }
+    let mut conn = LocalConn::open(record.port, std::time::Duration::from_secs(2))
+        .ok_or("service is not answering")?;
+    let valid = matches!(conn.request("GET", "/health", None),
+        Some((200, ref h)) if h["instance"].as_str() == Some(record.instance.as_str())
+            && h["pid"].as_u64() == Some(u64::from(record.pid))
+            && h["owner"].as_str() == Some("service")
+            && h["dataDir"].as_str() == data_dir.to_str());
+    if !valid {
+        return Err("host identity changed while checking activity".into());
+    }
+    let token = record.token.as_deref().ok_or("host record has no token")?;
+    match conn.request("GET", "/lifecycle", Some(token)) {
+        Some((200, value)) => value["busyThreads"]
+            .as_u64()
+            .ok_or("invalid lifecycle response".into()),
+        _ => Err("could not check service activity".into()),
+    }
+}
+
+/// Refuse to start a service over a host record whose process may still be alive.
+pub(crate) fn ensure_host_absent(data_dir: &Path) -> Result<(), String> {
+    let lock_path = data_dir.join("store.lock");
+    if std::fs::symlink_metadata(&lock_path)
+        .is_ok_and(|m| !m.is_file() || m.file_type().is_symlink())
+    {
+        return Err("store lock is not a regular file".into());
+    }
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(lock_path)
+        .map_err(|e| format!("cannot inspect store lock: {e}"))?;
+    // A child spawned by any thread shares open file descriptions from fork until exec, so a lock
+    // that was just released can look held for a moment (macOS saw it in the update tests). Like
+    // goat2-thread-store's Store::open, a lock that goes away within 1 s is not a holder, and this
+    // probe unlocks explicitly so its own description never keeps the lock in a forked child.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    loop {
+        match lock.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(_) => return Err("store lock is held or cannot be inspected".into()),
+        }
+    }
+    // Held until this check returns, then released explicitly (not just closed).
+    struct Unlock<'a>(&'a std::fs::File);
+    impl Drop for Unlock<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.unlock();
+        }
+    }
+    let _held = Unlock(&lock);
+    let path = data_dir.join("host.json");
+    match std::fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Ok(m) if m.is_file() && !m.file_type().is_symlink() => {}
+        _ => return Err("host record cannot be safely inspected".into()),
+    }
+    let record = read_host_json(&path).ok_or("host record cannot be read")?;
+    if process_gone(record.pid) == Some(true) {
+        Ok(())
+    } else {
+        Err("host record names a process that may still be running".into())
+    }
+}
+
 /// Stop only the service identified by the scheduler, using the authenticated stop path.
 pub(crate) fn request_stop_expecting(
     data_dir: &Path,
@@ -1589,7 +1664,14 @@ pub(crate) fn service_host(data_dir: &Path, timeout: std::time::Duration) -> ser
         && h["instance"].as_str() == Some(record.instance.as_str()) && !record.instance.is_empty()
         && h["owner"].as_str() == Some(owner) && h["dataDir"].as_str() == data_dir.to_str()
         && record.data_dir == data_dir.to_string_lossy());
-    json!({"running": answering, "owner": owner, "pid": record.pid, "dataDir": record.data_dir})
+    let version = if answering {
+        health
+            .as_ref()
+            .and_then(|(_, body)| body["version"].as_str())
+    } else {
+        None
+    };
+    json!({"running": answering, "owner": owner, "pid": record.pid, "dataDir": record.data_dir, "version": version})
 }
 
 /// Driver kind (v1 ProviderDriverKind slug) -> factory; each gets a default instance named after
@@ -2833,6 +2915,29 @@ mod port_tests {
 #[cfg(test)]
 mod stop_tests {
     use super::*;
+
+    #[test]
+    fn service_update_absence_refuses_unreadable_and_live_host_records() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(ensure_host_absent(dir.path()).is_ok());
+        let path = dir.path().join("host.json");
+        std::fs::write(&path, b"{").unwrap();
+        assert!(ensure_host_absent(dir.path()).is_err());
+        let record = HostJson {
+            pid: std::process::id(),
+            ..Default::default()
+        };
+        std::fs::write(path, serde_json::to_vec(&record).unwrap()).unwrap();
+        assert!(ensure_host_absent(dir.path()).is_err());
+        std::fs::remove_file(dir.path().join("host.json")).unwrap();
+        let held = std::fs::OpenOptions::new()
+            .write(true)
+            .open(dir.path().join("store.lock"))
+            .unwrap();
+        held.try_lock().unwrap();
+        assert!(ensure_host_absent(dir.path()).is_err());
+        held.unlock().unwrap();
+    }
 
     #[test]
     fn process_gone_tells_a_live_process_from_an_exited_one() {

@@ -90,6 +90,16 @@ fn main() {
             println!("{report}");
             std::process::exit(if running { 0 } else { 1 });
         }
+        Ok(Command::Update(options)) => match goat2_host::update::run(&options) {
+            Ok(report) => {
+                println!("{report}");
+                return;
+            }
+            Err(err) => {
+                eprintln!("goat2-host update: {err}");
+                std::process::exit(1);
+            }
+        },
         Ok(Command::Stop { data_dir }) => match goat2_host::server::request_stop(&data_dir) {
             Ok(report) => {
                 println!("{report}");

@@ -28,6 +28,13 @@ Design sources: PRD Part 1 (`goat-si/goat2-design` `prd-src/part1/{runtime,stora
 - `goat2-host connect [--data-dir D] [--json]` reports the local host's attachment URL and
   identity after checking `/health`. It exits 1 when no host answers and never prints the token;
   clients read the token from the private `host.json` file.
+- `goat2-host update --archive FILE [--sha256 HEX] [--prefix DIR] [--data-dir D] [--yes]`
+  verifies a `.tar.gz` or `.zip` against the given SHA-256 or the adjacent `SHA256SUMS`,
+  stages its version and switches installer-owned launchers after any service update succeeds.
+  Alternatively use `--base-url URL`
+  (or `GOAT2_RELEASE_BASE_URL`) and `--version VERSION` (default `latest`); no URL is built in.
+  A running installed service remains on its old version unless an interactive confirmation or
+  `--yes` approves a restart. The command reports when a service restart and launcher switch remain pending.
 - `goat2-host service install [--no-start] [--data-dir D] [--allow-dev-binary]` and
   `goat2-host service status|restart|uninstall [--data-dir D]` manage a systemd user unit on
   Linux, a launchd user agent on macOS, or an interactive Task Scheduler task on Windows.
