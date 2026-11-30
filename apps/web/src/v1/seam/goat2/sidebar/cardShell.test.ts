@@ -3,7 +3,7 @@ import { isSideChatThread } from "@goat/contracts";
 import { demoWorld } from "../../../../host/demoWorld.ts";
 import { foldsUnderLauncherRow } from "@goat/client-runtime/state/launch-fold";
 import { hasUnseenCompletion, resolveThreadListStatus } from "@goat/client-runtime/state/thread-list-priority";
-import { cardShell, type Goat2SidebarCard } from "./cardShell.ts";
+import { rowPreviewOf, cardShell, type Goat2SidebarCard } from "./cardShell.ts";
 
 const cards = () => Object.fromEntries(Object.values(demoWorld().threads).map((t) => [t.card.id, t.card as unknown as Goat2SidebarCard]));
 
@@ -108,5 +108,13 @@ describe("cardShell (GOAT 2 card -> v1 thread shell)", () => {
     const activeShell = cardShell(active, { ...all, [active.id]: active })!;
     expect(activeShell.settledOverride).toBe("active");
     expect(activeShell.snoozedUntil).toBeNull();
+  });
+});
+
+describe("rowPreviewOf (owner 2026-11-30 three-line rows)", () => {
+  it("is what the thread waits on, else the first non-empty line of the latest answer, else null", () => {
+    expect(rowPreviewOf({ needsYou: { kind: "approval", summary: "Run pnpm install?" }, latestAnswerExcerpt: "Done." })).toBe("Run pnpm install?");
+    expect(rowPreviewOf({ needsYou: null, latestAnswerExcerpt: "  " + String.fromCharCode(10) + "First line" + String.fromCharCode(10) + "second" })).toBe("First line");
+    expect(rowPreviewOf({ needsYou: null, latestAnswerExcerpt: "" })).toBeNull();
   });
 });

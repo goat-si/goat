@@ -392,6 +392,10 @@ const dropVerbBadge: Record<SidebarDropVerb, ReactNode> = {
 
 type SidebarThreadRowProps = {
   thread: SidebarThreadSummary;
+  // GOAT 2 adaptation (lane F, owner 2026-11-30, docs/DECISIONS.md; recorded in scripts/v1-lift.d/sidebar.txt): a third
+  // line like v1 mobile ThreadListV2. Set (null included), the card row is three lines: the title with its status, this
+  // one-line preview, then the meta line led by the project icon and branch and ended by the provider icon.
+  preview?: string | null | undefined;
   // The open subagent this row owns; subagents never get rows of their own.
   openSubagent: EnvironmentThreadShell | null;
   // A pending approval or question from one of this row's subagents.
@@ -615,7 +619,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           ? {
               label: "Approval",
               icon: "approval" as const,
-              className: "text-warning-foreground",
+              // GOAT 2 three-line rows (owner 2026-11-30): only Input and Approval are blue.
+              className: props.preview !== undefined ? "text-info-foreground" : "text-warning-foreground",
             }
           : status === "input"
             ? {
@@ -1205,7 +1210,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               aria-busy={isRegeneratingTitle || undefined}
               className={cn(
                 rowSurfaceClassName,
-                "[content-visibility:auto] [contain-intrinsic-size:auto_54px]",
+                props.preview !== undefined
+                  ? "[content-visibility:auto] [contain-intrinsic-size:auto_74px]"
+                  : "[content-visibility:auto] [contain-intrinsic-size:auto_54px]",
               )}
               onClick={handleClick}
               onDoubleClick={handleDoubleClick}
@@ -1214,9 +1221,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             />
           }
         >
-          <div className="relative z-10 h-[3.375rem] px-(--sidebar-row-content-inset) py-(--sidebar-content-inset)">
+          <div className={cn("relative z-10 px-(--sidebar-row-content-inset) py-(--sidebar-content-inset)", props.preview !== undefined ? "h-[4.625rem]" : "h-[3.375rem]")}>
             <div className="flex h-5 min-w-0 items-center gap-1.5">
-              {providerEntry ? (
+              {providerEntry && props.preview === undefined ? (
                 <ProviderInstanceIcon
                   driverKind={providerEntry.driverKind}
                   displayName={providerEntry.displayName}
@@ -1420,9 +1427,20 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               )}
               {props.sweepAction !== null ? dragDestination : null}
             </div>
+            {props.preview !== undefined ? (
+              <div className="mt-0.5 flex h-4 min-w-0 items-center text-xs text-muted-foreground">
+                <span className="min-w-0 flex-1 truncate" data-sidebar-row-preview="">
+                  {props.preview}
+                </span>
+              </div>
+            ) : null}
             <div className="mt-0.5 flex h-4 min-w-0 items-center gap-1.5 text-xs text-secondary-label">
+              {props.preview !== undefined && props.project ? (
+                <ProjectFavicon project={props.project} className="size-[15px] shrink-0" />
+              ) : null}
               <span className="min-w-0 flex-1 truncate">
                 {sidebarFolderName(props.project?.workspaceRoot) ?? props.projectDisplayName}
+                {props.preview !== undefined && thread.branch ? ` · ${thread.branch}` : null}
               </span>
               {originLabel ? (
                 <span className="max-w-[40%] shrink-0 truncate">{originLabel}</span>
@@ -1452,6 +1470,19 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                   ) : // oxlint-enable goat/no-native-title-tooltip
                   null}
                 </span>
+                {providerEntry && props.preview !== undefined ? (
+                  <ProviderInstanceIcon
+                    driverKind={providerEntry.driverKind}
+                    displayName={providerEntry.displayName}
+                    accentColor={providerEntry.accentColor}
+                    acpRegistryAgentId={providerEntry.acpRegistryAgentId}
+                    acpRegistryIconUrl={providerEntry.acpRegistryIconUrl}
+                    showBadge={showInstanceBadge}
+                    badgeContent="none"
+                    badgeClassName="h-2 min-w-2 px-0"
+                    iconClassName="size-3.5 shrink-0 opacity-60"
+                  />
+                ) : null}
               </span>
             </div>
           </div>

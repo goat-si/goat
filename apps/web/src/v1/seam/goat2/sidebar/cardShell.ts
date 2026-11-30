@@ -27,7 +27,7 @@ export interface Goat2SidebarCard {
   readonly title: string;
   readonly fenced?: unknown;
   /** P5-W: a failed preparation shows the thread as a failed run. */
-  readonly workspace?: { readonly preparation: string | null } | null;
+  readonly workspace?: { readonly preparation: string | null; readonly branch?: string | null } | null;
   readonly projectId: string | null;
   readonly parent: { readonly threadId: string } | null;
   readonly sideChatOf?: string | undefined;
@@ -94,7 +94,9 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
     modelSelection: card.engine.modelSelection,
     runtimeMode: card.engine.runtimeMode,
     interactionMode: "default",
-    branch: null,
+    // The row's meta line shows the thread's branch (owner 2026-11-30 three-line rows); the worktree path stays unset, so v1
+    // runs no git lookups for it.
+    branch: card.workspace?.branch ?? null,
     worktreePath: null,
     lineage: { parentThreadId: card.parent?.threadId ?? null, relationshipToParent: null, rootThreadId: rootOf(card, cards) },
     ...(card.parent
@@ -186,4 +188,11 @@ export const goat2ThreadId = (id: string) => ThreadId.make(id);
  * every card, for launchers' titles and roots (the cards themselves by default). */
 export function prepareThreadShells(cards: Readonly<Record<string, Goat2SidebarCard>>, all: Readonly<Record<string, Goat2SidebarCard>> = cards): void {
   for (const card of Object.values(cards)) cardShell(card, all);
+}
+
+/** A thread row's second line (owner 2026-11-30, three-line rows like v1 mobile ThreadListV2): what the thread waits on, else
+ * the first line of its latest answer; null when it has neither. From the card only (no thread body is read). */
+export function rowPreviewOf(card: Pick<Goat2SidebarCard, "needsYou" | "latestAnswerExcerpt">): string | null {
+  const text = card.needsYou?.summary.trim() || card.latestAnswerExcerpt.split("\n").map((l) => l.trim()).find((l) => l.length > 0) || "";
+  return text.length > 0 ? text : null;
 }

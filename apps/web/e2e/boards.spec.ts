@@ -352,6 +352,24 @@ test("rows that need you carry the blue dot (approval and question); an unread r
   await expect.poll(() => row.locator("span[dir]").evaluate((el) => getComputedStyle(el).fontWeight)).toBe("600");
 });
 
+test("thread rows are three lines: title and status, a one-line preview, then project · branch · machine with the provider icon (owner 2026-11-30)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await addChildCard(page, { id: "t-three", title: "Three line row", parent: null, status: "idle", latestAnswerExcerpt: "Merged the fix." + String.fromCharCode(10) + "Second line stays out.", unread: true,
+    workspace: { mode: "worktree", root: "/Users/you/api-server", worktreePath: "/Users/you/wt/x", branch: "feature/rows", baseRef: "main", managed: true, preparation: "ready" } });
+  await addChildCard(page, { id: "t-asks", title: "Asks a question", parent: null, status: "needs_you", needsYou: { kind: "question", summary: "Which branch should I use?" }, latestAnswerExcerpt: "Earlier answer.", unread: true, cardSeq: 9101 });
+  const row = page.locator('[data-sidebar-row="goat2-local:t-three"]').and(page.getByTestId("sidebar-row-card"));
+  await expect(row.locator("[data-sidebar-row-preview]")).toHaveText("Merged the fix.");
+  await expect(row).toContainText("feature/rows");
+  await expect(page.locator('[data-sidebar-row="goat2-local:t-asks"]').and(page.getByTestId("sidebar-row-card")).locator("[data-sidebar-row-preview]")).toHaveText("Which branch should I use?");
+  // Only Input and Approval are blue: the two needs-you labels share one colour.
+  await addChildCard(page, { id: "t-approve", title: "Wants approval", parent: null, status: "needs_you", needsYou: { kind: "approval", summary: "Run pnpm install?" }, latestAnswerExcerpt: "", unread: true, cardSeq: 9102 });
+  const colorOf = (id: string, label: string) => page.locator('[data-sidebar-row="goat2-local:' + id + '"]').and(page.getByTestId("sidebar-row-card")).getByText(label, { exact: true }).evaluate((el) => getComputedStyle(el).color);
+  expect(await colorOf("t-approve", "Approval")).toBe(await colorOf("t-asks", "Input"));
+  // Three lines: 20 + 16 + 16 px plus gaps and padding (v1's two-line card is 54 px).
+  const box = await row.boundingBox();
+  expect(box!.height).toBeGreaterThan(70);
+});
+
 test("an unread failed thread ranks in Priority (the Threads fold stays closed)", async ({ page }) => {
   await open(page, "1NEM-1");
   await addChildCard(page, { id: "t-broke", title: "Broke overnight", parent: null, status: "failed", latestAnswerExcerpt: "", unread: true });
