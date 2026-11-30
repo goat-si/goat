@@ -1,5 +1,8 @@
 //! C5-24 (G16): provider move through a context handoff.
-use goat2_contracts::limits::{LOG_FORMAT_VERSION, PROVIDER_SWITCHED_LINE_VERSION};
+use goat2_contracts::limits::{
+    CARD_FILE_FORMAT_VERSION, CARD_FILE_PENDING_HANDOFF_VERSION, LOG_FORMAT_VERSION,
+    PROVIDER_SWITCHED_LINE_VERSION,
+};
 use goat2_contracts::*;
 use serde_json::json;
 
@@ -101,4 +104,19 @@ fn a_checkpoint_holding_a_pending_handoff_is_written_as_v2() {
         LogLine::new(9, "2026-11-28T10:00:00Z", settled).v,
         LOG_FORMAT_VERSION
     );
+}
+
+/// A card file (card.json and the index row) holding a pending handoff is v 2, so an older store
+/// (which takes only v 1) rebuilds from the log and meets the fence; one without stays v 1
+/// (C5-24 delta review 2).
+#[test]
+fn a_card_file_holding_a_pending_handoff_is_v2() {
+    let file: CardFile =
+        serde_json::from_str(include_str!("fixtures/card_file/pending_handoff.json")).unwrap();
+    assert_eq!(file.v, 2);
+    let pending = CardFile::new(file.card.clone(), file.fold.clone());
+    assert_eq!(pending.v, CARD_FILE_PENDING_HANDOFF_VERSION);
+    let mut fold = file.fold;
+    fold.pending_handoff = None;
+    assert_eq!(CardFile::new(file.card, fold).v, CARD_FILE_FORMAT_VERSION);
 }

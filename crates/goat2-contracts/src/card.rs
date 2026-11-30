@@ -660,11 +660,22 @@ pub struct CardFile {
 }
 
 impl CardFile {
+    /// A card file at [CardFile::version_for] its fold.
     pub fn new(card: ThreadCard, fold: Fold) -> Self {
         Self {
-            v: crate::limits::CARD_FILE_FORMAT_VERSION,
+            v: Self::version_for(&fold),
             card,
             fold,
+        }
+    }
+
+    /// `v` for a card file holding this fold: [crate::limits::CARD_FILE_PENDING_HANDOFF_VERSION]
+    /// while a handoff is pending, else [crate::limits::CARD_FILE_FORMAT_VERSION].
+    pub fn version_for(fold: &Fold) -> u32 {
+        if fold.pending_handoff.is_some() {
+            crate::limits::CARD_FILE_PENDING_HANDOFF_VERSION
+        } else {
+            crate::limits::CARD_FILE_FORMAT_VERSION
         }
     }
 }

@@ -248,7 +248,7 @@ export const card_file__pending_handoff = {
     "queuedInputs": [],
     "runningChildIds": []
   },
-  "v": 1
+  "v": 2
 } satisfies CardFile;
 
 export const card_file__pending_steers = {
