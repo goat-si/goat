@@ -58,3 +58,9 @@ iPhone Duo boards (M4/M5) have no island (side camera), Fold8 boards (M6/M7) kee
 
 Later: dark mode boards, Android Material variants, Library file preview beyond markdown.
 Browser / computer-use phone views M1-M3 of Part 3 live on the Part 3 page (2QDK-3, 2QFO-3, 2QHS-3), not exported here.
+
+## 2026-11-30 follow-up (Jun: GOAT face everywhere, Now strip, three-line rows)
+- Bot faces: every bot avatar is GOAT's own face engine output (GOAT 1 `faceHead.ts` head path for the GOAT bot; member bots use `packages/bot-face` shapes in the 20-unit box with v1's eye drawing via `apps/web/src/v1/seam/goat2/face/faceArt.ts` + `memberShapes.ts`), rendered to static SVG by running that code in node. Bot set (same everywhere): GOAT (head, #2E2E30), CI Watch (bean #B4644A), Release Notes (hex #1C4FD9), Reviewer (squircle #E9782F), Browser Hand (cloud #5C9A57), Standup (shield #5F6672).
+- C0 `32JK-2`: each Inbox card header shows the asking bot's face after the blue dot. N1 `32Q3-2`: app icon is the GOAT head (white on black) instead of "G".
+- A1 `1HQE-2` and F1 `33RS-0`: "Now" strip on top (max 3 cards: needs-you first with Answer, then running threads with "Working Nm · machine"); hidden when nothing needs you and nothing runs (not drawn as a separate board).
+- Thread rows on B1 `1HU1-2`, B1b `2XKF-5`, B2 `1HYB-2`, E3 `3323-0`, F1 `33RS-0`: three lines (title + status, one-line preview of the latest answer or what it waits on, meta).

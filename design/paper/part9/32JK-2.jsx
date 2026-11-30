@@ -38,7 +38,13 @@
         </div>
         <div style={{ backgroundColor: '#FFFFFF', borderRadius: '20px', boxShadow: '#EAEAEC 0px 0px 0px 1px inset', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '10px', marginBottom: '10px', marginLeft: '16px', marginRight: '16px', padding: '16px' }}>
           <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '8px' }}>
-            <div style={{ backgroundColor: '#0169CC', borderRadius: 'calc(infinity * 1px)', boxSizing: 'border-box', flexShrink: '0', height: '8px', width: '8px' }} />
+            <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexShrink: '0', gap: '6px' }}>
+              <div style={{ backgroundColor: '#0169CC', borderRadius: '999px', boxSizing: 'border-box', flexShrink: '0', height: '8px', width: '8px' }} />
+              <svg width="22" height="22" viewBox="2 2 20 20" overflow="visible" xmlns="http://www.w3.org/2000/svg" style={{ width: '22px', height: '22px', flexShrink: '0', display: 'inline-block', overflow: 'visible' }}>
+                <path d="M5.5 13 a6.5 7.1 0 1 1 13 0 a6.5 7.1 0 1 1 -13 0 Z M6.2 10.4 C5.7 11.2 4.9 12.1 4 12.4 C3.5 12.55 2.95 12.4 2.75 11.9 C2.55 11.4 2.75 10.6 3.1 10 C3.7 9 4.9 8.1 6 7.6 C6.8 7.25 7.6 7.05 8.6 7.1 Z M15.4 7.1 C16.4 7.05 17.2 7.25 18 7.6 C19.1 8.1 20.3 9 20.9 10 C21.25 10.6 21.45 11.4 21.25 11.9 C21.05 12.4 20.5 12.55 20 12.4 C19.1 12.1 18.3 11.2 17.8 10.4 Z M8.3 7.8 C8.1 6.2 8.3 4.7 9 3.6 C9.8 4.5 10.5 5.6 10.9 6.9 Z M13.1 6.9 C13.5 5.6 14.2 4.5 15 3.6 C15.7 4.7 15.9 6.2 15.7 7.8 Z" fill="#2E2E30" />
+                <path d="M8.104 11.361 A0.9 0.9 0 0 1 9.894 11.549 L9.696 13.439 A0.9 0.9 0 0 1 7.906 13.251 Z M14.106 11.549 A0.9 0.9 0 0 1 15.896 11.361 L16.094 13.251 A0.9 0.9 0 0 1 14.304 13.439 Z" fill="#FFFFFF" />
+              </svg>
+            </div>
             <div style={{ boxSizing: 'border-box', color: '#5D5D5D', flexBasis: '0%', flexGrow: '1', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '13px', lineHeight: '16px' }}>
               GOAT · Mac Studio
             </div>
@@ -72,7 +78,13 @@
         </div>
         <div style={{ backgroundColor: '#FFFFFF', borderRadius: '20px', boxShadow: '#EAEAEC 0px 0px 0px 1px inset', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '10px', marginBottom: '10px', marginLeft: '16px', marginRight: '16px', padding: '16px' }}>
           <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '8px' }}>
-            <div style={{ backgroundColor: '#0169CC', borderRadius: 'calc(infinity * 1px)', boxSizing: 'border-box', flexShrink: '0', height: '8px', width: '8px' }} />
+            <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexShrink: '0', gap: '6px' }}>
+              <div style={{ backgroundColor: '#0169CC', borderRadius: '999px', boxSizing: 'border-box', flexShrink: '0', height: '8px', width: '8px' }} />
+              <svg width="22" height="22" viewBox="2 2 20 20" overflow="visible" xmlns="http://www.w3.org/2000/svg" style={{ width: '22px', height: '22px', flexShrink: '0', display: 'inline-block', overflow: 'visible' }}>
+                <path d="M20.00 12.00 C20.49 12.00 20.97 12.00 21.46 12.00 C21.96 12.00 22.45 12.00 22.97 12.01 C23.48 12.01 24.00 12.02 24.54 12.04 C25.07 12.06 25.63 12.08 26.19 12.14 C26.76 12.20 27.35 12.27 27.91 12.40 C28.48 12.54 29.07 12.71 29.59 12.97 C30.11 13.24 30.62 13.57 31.02 13.98 C31.43 14.38 31.76 14.89 32.03 15.41 C32.29 15.93 32.46 16.52 32.60 17.09 C32.73 17.65 32.80 18.24 32.86 18.81 C32.92 19.37 32.94 19.93 32.96 20.46 C32.98 21.00 32.99 21.52 32.99 22.03 C33.00 22.55 33.00 23.04 33.00 23.54 C33.00 24.03 33.00 24.51 33.00 25.00 C33.00 25.49 33.00 25.97 33.00 26.46 C33.00 26.96 33.00 27.45 32.99 27.97 C32.99 28.48 32.98 29.00 32.96 29.54 C32.94 30.07 32.92 30.63 32.86 31.19 C32.80 31.76 32.73 32.35 32.60 32.91 C32.46 33.48 32.29 34.07 32.03 34.59 C31.76 35.11 31.43 35.62 31.02 36.02 C30.62 36.43 30.11 36.76 29.59 37.03 C29.07 37.29 28.48 37.46 27.91 37.60 C27.35 37.73 26.76 37.80 26.19 37.86 C25.63 37.92 25.07 37.94 24.54 37.96 C24.00 37.98 23.48 37.99 22.97 37.99 C22.45 38.00 21.96 38.00 21.46 38.00 C20.97 38.00 20.49 38.00 20.00 38.00 C19.51 38.00 19.03 38.00 18.54 38.00 C18.04 38.00 17.55 38.00 17.03 37.99 C16.52 37.99 16.00 37.98 15.46 37.96 C14.93 37.94 14.37 37.92 13.81 37.86 C13.24 37.80 12.65 37.73 12.09 37.60 C11.52 37.46 10.93 37.29 10.41 37.03 C9.89 36.76 9.38 36.43 8.98 36.02 C8.57 35.62 8.24 35.11 7.97 34.59 C7.71 34.07 7.54 33.48 7.40 32.91 C7.27 32.35 7.20 31.76 7.14 31.19 C7.08 30.63 7.06 30.07 7.04 29.54 C7.02 29.00 7.01 28.48 7.01 27.97 C7.00 27.45 7.00 26.96 7.00 26.46 C7.00 25.97 7.00 25.49 7.00 25.00 C7.00 24.51 7.00 24.03 7.00 23.54 C7.00 23.04 7.00 22.55 7.01 22.03 C7.01 21.52 7.02 21.00 7.04 20.46 C7.06 19.93 7.08 19.37 7.14 18.81 C7.20 18.24 7.27 17.65 7.40 17.09 C7.54 16.52 7.71 15.93 7.97 15.41 C8.24 14.89 8.57 14.38 8.98 13.98 C9.38 13.57 9.89 13.24 10.41 12.97 C10.93 12.71 11.52 12.54 12.09 12.40 C12.65 12.27 13.24 12.20 13.81 12.14 C14.37 12.08 14.93 12.06 15.46 12.04 C16.00 12.02 16.52 12.01 17.03 12.01 C17.55 12.00 18.04 12.00 18.54 12.00 C19.03 12.00 19.51 12.00 20.00 12.00Z" transform="translate(2 0) scale(0.5)" fill="#E9782F" />
+                <path d="M8.904 10.861 A0.9 0.9 0 0 1 10.694 11.049 L10.496 12.939 A0.9 0.9 0 0 1 8.706 12.751 Z M13.306 11.049 A0.9 0.9 0 0 1 15.096 10.861 L15.294 12.751 A0.9 0.9 0 0 1 13.504 12.939 Z" fill="#FFFFFF" />
+              </svg>
+            </div>
             <div style={{ boxSizing: 'border-box', color: '#5D5D5D', flexBasis: '0%', flexGrow: '1', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '13px', lineHeight: '16px' }}>
               Reviewer · MacBook Pro
             </div>
@@ -116,7 +128,13 @@
         </div>
         <div style={{ backgroundColor: '#FFFFFF', borderRadius: '20px', boxShadow: '#EAEAEC 0px 0px 0px 1px inset', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '10px', marginBottom: '10px', marginLeft: '16px', marginRight: '16px', padding: '16px' }}>
           <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '8px' }}>
-            <div style={{ backgroundColor: '#0169CC', borderRadius: 'calc(infinity * 1px)', boxSizing: 'border-box', flexShrink: '0', height: '8px', width: '8px' }} />
+            <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexShrink: '0', gap: '6px' }}>
+              <div style={{ backgroundColor: '#0169CC', borderRadius: '999px', boxSizing: 'border-box', flexShrink: '0', height: '8px', width: '8px' }} />
+              <svg width="22" height="22" viewBox="2 2 20 20" overflow="visible" xmlns="http://www.w3.org/2000/svg" style={{ width: '22px', height: '22px', flexShrink: '0', display: 'inline-block', overflow: 'visible' }}>
+                <path d="M5.5 13 a6.5 7.1 0 1 1 13 0 a6.5 7.1 0 1 1 -13 0 Z M6.2 10.4 C5.7 11.2 4.9 12.1 4 12.4 C3.5 12.55 2.95 12.4 2.75 11.9 C2.55 11.4 2.75 10.6 3.1 10 C3.7 9 4.9 8.1 6 7.6 C6.8 7.25 7.6 7.05 8.6 7.1 Z M15.4 7.1 C16.4 7.05 17.2 7.25 18 7.6 C19.1 8.1 20.3 9 20.9 10 C21.25 10.6 21.45 11.4 21.25 11.9 C21.05 12.4 20.5 12.55 20 12.4 C19.1 12.1 18.3 11.2 17.8 10.4 Z M8.3 7.8 C8.1 6.2 8.3 4.7 9 3.6 C9.8 4.5 10.5 5.6 10.9 6.9 Z M13.1 6.9 C13.5 5.6 14.2 4.5 15 3.6 C15.7 4.7 15.9 6.2 15.7 7.8 Z" fill="#2E2E30" />
+                <path d="M8.104 11.361 A0.9 0.9 0 0 1 9.894 11.549 L9.696 13.439 A0.9 0.9 0 0 1 7.906 13.251 Z M14.106 11.549 A0.9 0.9 0 0 1 15.896 11.361 L16.094 13.251 A0.9 0.9 0 0 1 14.304 13.439 Z" fill="#FFFFFF" />
+              </svg>
+            </div>
             <div style={{ boxSizing: 'border-box', color: '#5D5D5D', flexBasis: '0%', flexGrow: '1', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '13px', lineHeight: '16px' }}>
               GOAT · juns-macbook-pro
             </div>

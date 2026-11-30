@@ -75,6 +75,67 @@
               </div>
             </div>
           </div>
+          <div style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: '0', gap: '8px', paddingBottom: '14px', paddingInline: '16px', paddingTop: '4px', width: '379px' }}>
+            <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: '-webkit-box', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '13px', fontVariationSettings: '"wght" 600', fontWeight: 600, lineHeight: '17px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
+              Now
+            </div>
+            <div style={{ boxSizing: 'border-box', display: 'flex', gap: '8px' }}>
+              <div style={{ backgroundColor: '#FFFFFF', borderRadius: '16px', boxShadow: '#ECECEC 0px 0px 0px 1px inset', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexDirection: 'column', flexGrow: '1', gap: '6px', minWidth: '0px', padding: '10px' }}>
+                <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '6px' }}>
+                  <div style={{ backgroundColor: '#0169CC', borderRadius: '999px', boxSizing: 'border-box', flexShrink: '0', height: '8px', width: '8px' }} />
+                  <svg width="18" height="18" viewBox="2 2 20 20" overflow="visible" xmlns="http://www.w3.org/2000/svg" style={{ width: '18px', height: '18px', flexShrink: '0', display: 'inline-block', overflow: 'visible' }}>
+                    <path d="M20.00 12.00 C20.49 12.00 20.97 12.00 21.46 12.00 C21.96 12.00 22.45 12.00 22.97 12.01 C23.48 12.01 24.00 12.02 24.54 12.04 C25.07 12.06 25.63 12.08 26.19 12.14 C26.76 12.20 27.35 12.27 27.91 12.40 C28.48 12.54 29.07 12.71 29.59 12.97 C30.11 13.24 30.62 13.57 31.02 13.98 C31.43 14.38 31.76 14.89 32.03 15.41 C32.29 15.93 32.46 16.52 32.60 17.09 C32.73 17.65 32.80 18.24 32.86 18.81 C32.92 19.37 32.94 19.93 32.96 20.46 C32.98 21.00 32.99 21.52 32.99 22.03 C33.00 22.55 33.00 23.04 33.00 23.54 C33.00 24.03 33.00 24.51 33.00 25.00 C33.00 25.49 33.00 25.97 33.00 26.46 C33.00 26.96 33.00 27.45 32.99 27.97 C32.99 28.48 32.98 29.00 32.96 29.54 C32.94 30.07 32.92 30.63 32.86 31.19 C32.80 31.76 32.73 32.35 32.60 32.91 C32.46 33.48 32.29 34.07 32.03 34.59 C31.76 35.11 31.43 35.62 31.02 36.02 C30.62 36.43 30.11 36.76 29.59 37.03 C29.07 37.29 28.48 37.46 27.91 37.60 C27.35 37.73 26.76 37.80 26.19 37.86 C25.63 37.92 25.07 37.94 24.54 37.96 C24.00 37.98 23.48 37.99 22.97 37.99 C22.45 38.00 21.96 38.00 21.46 38.00 C20.97 38.00 20.49 38.00 20.00 38.00 C19.51 38.00 19.03 38.00 18.54 38.00 C18.04 38.00 17.55 38.00 17.03 37.99 C16.52 37.99 16.00 37.98 15.46 37.96 C14.93 37.94 14.37 37.92 13.81 37.86 C13.24 37.80 12.65 37.73 12.09 37.60 C11.52 37.46 10.93 37.29 10.41 37.03 C9.89 36.76 9.38 36.43 8.98 36.02 C8.57 35.62 8.24 35.11 7.97 34.59 C7.71 34.07 7.54 33.48 7.40 32.91 C7.27 32.35 7.20 31.76 7.14 31.19 C7.08 30.63 7.06 30.07 7.04 29.54 C7.02 29.00 7.01 28.48 7.01 27.97 C7.00 27.45 7.00 26.96 7.00 26.46 C7.00 25.97 7.00 25.49 7.00 25.00 C7.00 24.51 7.00 24.03 7.00 23.54 C7.00 23.04 7.00 22.55 7.01 22.03 C7.01 21.52 7.02 21.00 7.04 20.46 C7.06 19.93 7.08 19.37 7.14 18.81 C7.20 18.24 7.27 17.65 7.40 17.09 C7.54 16.52 7.71 15.93 7.97 15.41 C8.24 14.89 8.57 14.38 8.98 13.98 C9.38 13.57 9.89 13.24 10.41 12.97 C10.93 12.71 11.52 12.54 12.09 12.40 C12.65 12.27 13.24 12.20 13.81 12.14 C14.37 12.08 14.93 12.06 15.46 12.04 C16.00 12.02 16.52 12.01 17.03 12.01 C17.55 12.00 18.04 12.00 18.54 12.00 C19.03 12.00 19.51 12.00 20.00 12.00Z" transform="translate(2 0) scale(0.5)" fill="#E9782F" />
+                    <path d="M8.904 10.861 A0.9 0.9 0 0 1 10.694 11.049 L10.496 12.939 A0.9 0.9 0 0 1 8.706 12.751 Z M13.306 11.049 A0.9 0.9 0 0 1 15.096 10.861 L15.294 12.751 A0.9 0.9 0 0 1 13.504 12.939 Z" fill="#FFFFFF" />
+                  </svg>
+                  <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: '-webkit-box', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
+                    Reviewer
+                  </div>
+                </div>
+                <div style={{ boxSizing: 'border-box', color: '#0D0D0D', display: '-webkit-box', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '13px', fontVariationSettings: '"wght" 600', fontWeight: 600, lineHeight: '17px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
+                  Merge PR #7712?
+                </div>
+                <div style={{ alignItems: 'center', backgroundColor: '#0D0D0D', borderRadius: '13px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '26px', justifyContent: 'center' }}>
+                  <div style={{ boxSizing: 'border-box', color: '#FFFFFF', display: '-webkit-box', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', fontVariationSettings: '"wght" 600', fontWeight: 600, lineHeight: '16px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
+                    Answer
+                  </div>
+                </div>
+              </div>
+              <div style={{ backgroundColor: '#F3F3F3', borderRadius: '16px', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexDirection: 'column', flexGrow: '1', gap: '6px', minWidth: '0px', padding: '10px' }}>
+                <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '6px' }}>
+                  <svg width="18" height="18" viewBox="2 2 20 20" overflow="visible" xmlns="http://www.w3.org/2000/svg" style={{ width: '18px', height: '18px', flexShrink: '0', display: 'inline-block', overflow: 'visible' }}>
+                    <path d="M5.5 13 a6.5 7.1 0 1 1 13 0 a6.5 7.1 0 1 1 -13 0 Z M6.2 10.4 C5.7 11.2 4.9 12.1 4 12.4 C3.5 12.55 2.95 12.4 2.75 11.9 C2.55 11.4 2.75 10.6 3.1 10 C3.7 9 4.9 8.1 6 7.6 C6.8 7.25 7.6 7.05 8.6 7.1 Z M15.4 7.1 C16.4 7.05 17.2 7.25 18 7.6 C19.1 8.1 20.3 9 20.9 10 C21.25 10.6 21.45 11.4 21.25 11.9 C21.05 12.4 20.5 12.55 20 12.4 C19.1 12.1 18.3 11.2 17.8 10.4 Z M8.3 7.8 C8.1 6.2 8.3 4.7 9 3.6 C9.8 4.5 10.5 5.6 10.9 6.9 Z M13.1 6.9 C13.5 5.6 14.2 4.5 15 3.6 C15.7 4.7 15.9 6.2 15.7 7.8 Z" fill="#2E2E30" />
+                    <path d="M8.017 12.487 A0.9 0.9 0 0 1 9.808 12.675 L9.783 12.913 A0.9 0.9 0 0 1 7.992 12.725 Z M14.192 12.675 A0.9 0.9 0 0 1 15.983 12.487 L16.008 12.725 A0.9 0.9 0 0 1 14.217 12.913 Z" fill="#FFFFFF" />
+                  </svg>
+                  <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: '-webkit-box', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
+                    GOAT
+                  </div>
+                </div>
+                <div style={{ boxSizing: 'border-box', color: '#0D0D0D', display: '-webkit-box', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '13px', fontVariationSettings: '"wght" 600', fontWeight: 600, lineHeight: '17px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
+                  Fix card order
+                </div>
+                <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: '-webkit-box', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
+                  Working 3m · Mac Studio
+                </div>
+              </div>
+              <div style={{ backgroundColor: '#F3F3F3', borderRadius: '16px', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexDirection: 'column', flexGrow: '1', gap: '6px', minWidth: '0px', padding: '10px' }}>
+                <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '6px' }}>
+                  <svg width="18" height="18" viewBox="2 2 20 20" overflow="visible" xmlns="http://www.w3.org/2000/svg" style={{ width: '18px', height: '18px', flexShrink: '0', display: 'inline-block', overflow: 'visible' }}>
+                    <path d="M20.00 14.58 C20.43 14.58 20.85 14.58 21.29 14.59 C21.72 14.60 22.15 14.61 22.59 14.64 C23.04 14.67 23.48 14.70 23.94 14.75 C24.39 14.80 24.86 14.86 25.33 14.94 C25.80 15.02 26.28 15.11 26.77 15.23 C27.26 15.35 27.76 15.48 28.25 15.65 C28.75 15.82 29.26 16.01 29.76 16.24 C30.25 16.48 30.75 16.74 31.23 17.04 C31.71 17.35 32.18 17.69 32.61 18.08 C33.04 18.46 33.46 18.89 33.81 19.35 C34.17 19.81 34.49 20.31 34.75 20.84 C35.01 21.36 35.22 21.92 35.38 22.49 C35.54 23.05 35.64 23.65 35.70 24.23 C35.77 24.82 35.78 25.41 35.78 26.00 C35.78 26.59 35.77 27.18 35.70 27.77 C35.64 28.35 35.54 28.95 35.38 29.51 C35.22 30.08 35.01 30.64 34.75 31.16 C34.49 31.69 34.17 32.19 33.81 32.65 C33.46 33.11 33.04 33.54 32.61 33.92 C32.18 34.31 31.71 34.65 31.23 34.96 C30.75 35.26 30.25 35.52 29.76 35.76 C29.26 35.99 28.75 36.18 28.25 36.35 C27.76 36.52 27.26 36.65 26.77 36.77 C26.28 36.89 25.80 36.98 25.33 37.06 C24.86 37.14 24.39 37.20 23.94 37.25 C23.48 37.30 23.04 37.33 22.59 37.36 C22.15 37.39 21.72 37.40 21.29 37.41 C20.85 37.42 20.43 37.42 20.00 37.42 C19.57 37.42 19.15 37.42 18.71 37.41 C18.28 37.40 17.85 37.39 17.41 37.36 C16.96 37.33 16.52 37.30 16.06 37.25 C15.61 37.20 15.14 37.14 14.67 37.06 C14.20 36.98 13.72 36.89 13.23 36.77 C12.74 36.65 12.24 36.52 11.75 36.35 C11.25 36.18 10.74 35.99 10.24 35.76 C9.75 35.52 9.25 35.26 8.77 34.96 C8.29 34.65 7.82 34.31 7.39 33.92 C6.96 33.54 6.54 33.11 6.19 32.65 C5.83 32.19 5.51 31.69 5.25 31.16 C4.99 30.64 4.78 30.08 4.62 29.51 C4.46 28.95 4.36 28.35 4.30 27.77 C4.23 27.18 4.22 26.59 4.22 26.00 C4.22 25.41 4.23 24.82 4.30 24.23 C4.36 23.65 4.46 23.05 4.62 22.49 C4.78 21.92 4.99 21.36 5.25 20.84 C5.51 20.31 5.83 19.81 6.19 19.35 C6.54 18.89 6.96 18.46 7.39 18.08 C7.82 17.69 8.29 17.35 8.77 17.04 C9.25 16.74 9.75 16.48 10.24 16.24 C10.74 16.01 11.25 15.82 11.75 15.65 C12.24 15.48 12.74 15.35 13.23 15.23 C13.72 15.11 14.20 15.02 14.67 14.94 C15.14 14.86 15.61 14.80 16.06 14.75 C16.52 14.70 16.96 14.67 17.41 14.64 C17.85 14.61 18.28 14.60 18.71 14.59 C19.15 14.58 19.57 14.58 20.00 14.58Z" transform="translate(2 0) scale(0.5)" fill="#B4644A" />
+                    <path d="M8.817 12.487 A0.9 0.9 0 0 1 10.608 12.675 L10.583 12.913 A0.9 0.9 0 0 1 8.792 12.725 Z M13.392 12.675 A0.9 0.9 0 0 1 15.183 12.487 L15.208 12.725 A0.9 0.9 0 0 1 13.417 12.913 Z" fill="#FFFFFF" />
+                  </svg>
+                  <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: '-webkit-box', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
+                    CI Watch
+                  </div>
+                </div>
+                <div style={{ boxSizing: 'border-box', color: '#0D0D0D', display: '-webkit-box', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '13px', fontVariationSettings: '"wght" 600', fontWeight: 600, lineHeight: '17px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
+                  Rerun Windows CI
+                </div>
+                <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: '-webkit-box', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
+                  Working 12m · cc-02
+                </div>
+              </div>
+            </div>
+          </div>
           <div style={{ alignItems: 'end', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '36px', justifyContent: 'space-between', paddingBottom: '6px', paddingInline: '20px' }}>
             <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '5px' }}>
               <div style={{ boxSizing: 'border-box', color: '#5D5D5D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '13px', fontVariationSettings: '"wght" 600', fontWeight: 600, lineHeight: '17px' }}>
@@ -110,6 +171,11 @@
                       <path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719" fill="none" stroke="#0169CC" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
                     </svg>
                   </div>
+                </div>
+              </div>
+              <div style={{ boxSizing: 'border-box', minHeight: '0px', overflow: 'clip', paddingLeft: '23px', whiteSpace: 'nowrap', width: '100%' }}>
+                <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: '-webkit-box', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', lineHeight: '19px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
+                  스냅샷 1개가 바뀌어요. 갱신할까요?
                 </div>
               </div>
               <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '8px', paddingLeft: '23px' }}>
@@ -177,6 +243,11 @@
                   </div>
                 </div>
               </div>
+              <div style={{ boxSizing: 'border-box', minHeight: '0px', overflow: 'clip', paddingLeft: '23px', whiteSpace: 'nowrap', width: '100%' }}>
+                <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: '-webkit-box', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', lineHeight: '19px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
+                  Wants to run: pnpm deploy --prod
+                </div>
+              </div>
               <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '8px', paddingLeft: '23px' }}>
                 <svg width="11" height="11" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
                   <path d="M15 6a9 9 0 0 0-9 9V3" fill="none" stroke="#8F8F8F" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
@@ -229,6 +300,11 @@
                       <path d="m9 12 2 2 4-4" fill="none" stroke="#6B6B70" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
                     </svg>
                   </div>
+                </div>
+              </div>
+              <div style={{ boxSizing: 'border-box', minHeight: '0px', overflow: 'clip', paddingLeft: '23px', whiteSpace: 'nowrap', width: '100%' }}>
+                <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: '-webkit-box', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', lineHeight: '19px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
+                  WAL checkpoint moved off the UI thread; tests pass.
                 </div>
               </div>
               <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '8px', paddingLeft: '23px' }}>
@@ -291,6 +367,11 @@
                       <path d="M8 2 A6 6 0 0 1 14 8" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" />
                     </svg>
                   </div>
+                </div>
+              </div>
+              <div style={{ boxSizing: 'border-box', minHeight: '0px', overflow: 'clip', paddingLeft: '23px', whiteSpace: 'nowrap', width: '100%' }}>
+                <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: '-webkit-box', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', lineHeight: '19px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
+                  Running cargo test -p goat2-host…
                 </div>
               </div>
               <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '8px', paddingLeft: '23px' }}>
@@ -357,6 +438,11 @@
                       <path d="M8 2 A6 6 0 0 1 14 8" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" />
                     </svg>
                   </div>
+                </div>
+              </div>
+              <div style={{ boxSizing: 'border-box', minHeight: '0px', overflow: 'clip', paddingLeft: '23px', whiteSpace: 'nowrap', width: '100%' }}>
+                <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: '-webkit-box', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', lineHeight: '19px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
+                  Bisecting the keepalive timer between 3 commits
                 </div>
               </div>
               <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '8px', paddingLeft: '23px' }}>
