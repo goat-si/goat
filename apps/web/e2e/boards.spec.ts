@@ -1284,9 +1284,10 @@ test("new thread is v1's draft hero: no project, a chosen project as start_threa
 test("new thread has v1's BranchToolbar and details card: New worktree goes out as a worktree strategy and the host makes the worktree (P5-W), refs and scripts answer from the host (owner brief 2026-11-29)", async ({ page }) => {
   await open(page, "1NEM-1");
   await page.evaluate(() => {
-    const fake = (window as unknown as { __goat2Fake: { projectSubs: Set<string>; emit: (f: unknown) => void } }).__goat2Fake;
+    const fake = (window as unknown as { __goat2Fake: { world: { projects: unknown[] }; projectSubs: Set<string>; emit: (f: unknown) => void } }).__goat2Fake;
     const at = "2026-11-29T00:00:00Z";
-    for (const subId of fake.projectSubs) fake.emit({ type: "projects", subId, projects: [{ id: "api-server", title: "api-server", workspaceRoot: "/Users/you/api-server", defaultModelSelection: null, scripts: [], createdAt: at, updatedAt: at, deletedAt: null }] });
+    fake.world.projects = [{ id: "api-server", title: "api-server", workspaceRoot: "/Users/you/api-server", defaultModelSelection: null, scripts: [], createdAt: at, updatedAt: at, deletedAt: null }];
+    for (const subId of fake.projectSubs) fake.emit({ type: "projects", subId, projects: fake.world.projects });
   });
   await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
   const toolbar = page.locator("[data-new-thread-toolbar]");
@@ -1329,19 +1330,19 @@ test("new thread has v1's BranchToolbar and details card: New worktree goes out 
   // The started thread is open now; the next steps use a new draft.
   await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
   await expect(card).toBeVisible();
-  // Add project script: v1's editor; saving answers with the projects module's reason.
+  // Add project script through the host's project update.
   await card.getByRole("button", { name: "Add project script" }).click();
   const dialog = page.getByRole("dialog", { name: "Add Action" });
   await dialog.getByPlaceholder("Test", { exact: true }).fill("Test");
   await dialog.getByPlaceholder("bun test", { exact: true }).fill("pnpm test");
   await dialog.getByRole("button", { name: "Save action" }).click();
-  await expect(page.getByText("Project scripts are not available yet: the projects module is not on this host yet").first()).toBeVisible();
-  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect.poll(() => received(page, "update_project")).toHaveLength(1);
   // A narrow window: the canvas cannot fit the card beside the chat, so the header control opens it as a popover.
   await page.setViewportSize({ width: 1100, height: 800 });
   await expect(page.locator("[data-thread-details-panel='inline']")).toHaveCount(0);
   await page.getByRole("button", { name: "Toggle thread details panel" }).click();
-  await expect(page.getByRole("dialog").filter({ hasText: "Add project script" })).toBeVisible();
+  await expect(page.getByRole("dialog").filter({ hasText: "Test" })).toBeVisible();
   await page.keyboard.press("Escape");
   // No project: v1 offers no workspace modes, refs or scripts for the scratch folder.
   await page.locator("[data-new-thread-hero]").getByRole("button", { name: "or start without a project" }).click();

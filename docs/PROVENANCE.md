@@ -2377,6 +2377,16 @@ Sources read from GOAT v1 (`goat-si/goat` at `/Users/jun/Developer/goat`, MIT).
 | MCP `thread.merge_back` | `packages/contracts/src/agentSurface/entries/thread.ts:797` and `packages/contracts/src/orchestrationV2.ts:3301-3324` @ `916b5ccc1b2`; GOAT 2 P5-K `core/commands.rs` MergeBack | domain idempotency through P5-K merge_back receipts (no MCP key row); clientRequestId required and downstream key namespaced by caller thread and path; source and target must be the caller or its direct child; capability metadata only (owner decision `5617f10d`); v1 reconciles with `thread.transfers`, which is not registered, so GOAT 2 uses `thread.read`; checkpoint source points are not available yet. |
 
 | MCP `thread.interrupt` | `packages/contracts/src/agentSurface/entries/thread.ts:353-390`, `packages/contracts/src/orchestratorMcp.ts:958-981` @ `916b5ccc1b2` | Adapted to local direct children; stopCascade unavailable. GOAT 2 requires a durable key and replays the first outcome with `thread.read` reconciliation; v1 uses domain idempotency and ignores keys with host or stopCascade. GOAT 2 also requires `runId` (v1: optional, newest interruptible run): the keyed receipt expires 24 h after completion, so the named run is what keeps a later retry from interrupting a later run (it answers `already_finished`); callers read the active run with `thread.read` first. Test: `tests/mcp_interrupt.rs` retry with a later run active. |
+## P5-U project script editing (v1 pin `916b5ccc1b2`)
+
+| GOAT 2 | Source file:line | How |
+|---|---|---|
+| `scripts/v1-lift.d/project-scripts-edit.txt` | `apps/web/src/components/ProjectScriptsControl.tsx:1`, `projectScriptEditor.tsx:1`, `apps/web/src/projectScripts.ts:1` | Records the existing verbatim lifts reused by this slice. |
+| `apps/web/src/v1/seam/goat2/projectScriptActions.ts` | `apps/web/src/projectScripts.ts:26,49,107`; `apps/web/src/components/projectScriptEditor.tsx:375` | Adapts v1's script construction, role release, and IDs to the host's `update_project` array; reports refused writes in v1's result shape and delete toast. |
+| `apps/web/src/v1/seam/goat2/NewThreadCanvas.tsx` | `apps/web/src/components/chat/ThreadDetailsPanel.tsx:203` | Connects the draft's lifted control to project writes. |
+| `apps/web/src/v1/seam/goat2/terminal/projectScripts.tsx` | `apps/web/src/components/chat/ThreadDetailsPanel.tsx:203` | Connects the started thread's lifted control to project writes. |
+| `apps/web/src/v1/seam/goat2/terminal/projectScriptRun.ts` | `apps/web/src/projectScripts.ts:26` | Updates seam documentation for the available write command. |
+| `apps/web/src/v1/seam/goat2/projectScriptActions.test.ts`, `apps/web/e2e/project-scripts.spec.ts`, `apps/web/e2e/boards.spec.ts` | `apps/web/src/components/projectScriptEditor.tsx:375,222` | New host-command and demo-host coverage; updates the board's former refusal expectation. |
 
 ### P5-U Settings > Projects (2026-11-30)
 

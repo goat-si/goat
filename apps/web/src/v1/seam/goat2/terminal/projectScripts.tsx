@@ -3,20 +3,19 @@
 // "P3-T project scripts".
 import type { EnvironmentId, ProjectScript } from "@goat/contracts";
 import type { EnvironmentProject } from "@goat/client-runtime/state/models";
-import * as Cause from "effect/Cause";
-import { AsyncResult } from "effect/reactivity";
 import { useEffect, useEffectEvent, useState, useSyncExternalStore } from "react";
 import type { ProjectsFeed } from "../../../../host/client.ts";
 import { useClient, useHostSelector, useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { useHostProjects } from "../../../../host/useHostProjects.ts";
 import { LAST_INVOKED_SCRIPT_BY_PROJECT_KEY, LastInvokedScriptByProjectSchema } from "../../../components/ChatView.logic";
-import ProjectScriptsControl, { type ProjectScriptActionResult } from "../../../components/ProjectScriptsControl";
+import ProjectScriptsControl from "../../../components/ProjectScriptsControl";
 import { useLocalStorage } from "../../../hooks/useLocalStorage";
 import { isTerminalFocused } from "../../../lib/terminalFocus";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../../terminalUiStateStore";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
+import { projectScriptActions } from "../projectScriptActions";
 import {
-  CANNOT_CHANGE_PROJECT_ACTIONS, projectScriptForShortcut, projectScriptRunErrors, runProjectScriptInDrawer, scriptKeybindings,
+  projectScriptForShortcut, projectScriptRunErrors, runProjectScriptInDrawer, scriptKeybindings,
   scriptRunCwd, setProjectScriptRunError, threadProjectScriptsOf, threadRefOf, type ThreadProjectScripts,
 } from "./projectScriptRun";
 
@@ -90,9 +89,6 @@ export function useProjectScriptShortcuts(threadId: string | null, cwd: string |
   }, []);
 }
 
-const fail = (message: string): Promise<ProjectScriptActionResult> =>
-  Promise.resolve(AsyncResult.failure(Cause.fail(new Error(message))) as ProjectScriptActionResult);
-
 /**
  * v1's ProjectScriptsControl for the thread's project (ThreadDetailsPanel.tsx:203-214 passes it the project's scripts,
  * the last run script and the run / add / update / delete actions). Nothing for a thread outside a project, or one whose
@@ -106,9 +102,10 @@ export function ThreadProjectScriptsControl({ threadId, cwd, displayMode = "pane
   readonly displayMode?: "toolbar" | "panel";
 }) {
   const { project, inProject, scripts, unavailable } = useThreadProjectScripts(threadId, cwd);
+  const client = useClient();
+  const feed = useHostProjects();
+  const actions = projectScriptActions(client, feed.projects.find((p) => p.id === project?.id), feed.projects, unavailable);
   const { run, lastInvokedScriptByProjectId } = useProjectScriptRunner(threadId, cwd);
-  // While the host does not serve projects the scripts are unknown; changes are refused with its reason.
-  const refused = unavailable ?? CANNOT_CHANGE_PROJECT_ACTIONS;
   if (!inProject || (project === null && unavailable === null)) return null;
   return (
     <ProjectScriptsControl
@@ -117,9 +114,9 @@ export function ThreadProjectScriptsControl({ threadId, cwd, displayMode = "pane
       scripts={scripts}
       preferredScriptId={project ? (lastInvokedScriptByProjectId[project.id] ?? null) : null}
       onRunScript={run && project ? (script) => run(script, project) : undefined}
-      onAddScript={() => fail(refused)}
-      onUpdateScript={() => fail(refused)}
-      onDeleteScript={() => fail(refused)}
+      onAddScript={actions.add}
+      onUpdateScript={actions.update}
+      onDeleteScript={actions.delete}
     />
   );
 }
