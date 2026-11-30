@@ -3107,6 +3107,14 @@ impl WsHost for Host {
         self.inner.inbox_feed.watch()
     }
 
+    fn watch_attention(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        Some(crate::bot::alerts::watch(self))
+    }
+
+    fn attention_after(&self, sequence: u64) -> Vec<goat2_contracts::ChannelAttentionEvent> {
+        crate::bot::alerts::events_after(self, sequence)
+    }
+
     fn host_status(&self) -> Option<crate::api::HostStatusValue> {
         let (pressure, disk) = self.pressure().to_contract();
         let admission = self.admission();

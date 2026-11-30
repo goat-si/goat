@@ -437,10 +437,12 @@ async fn connection(socket: WebSocket, app: App) {
                                     None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
                                 }
                             }
-                            // Lane P2-E implements this feed (structure/71 I-2); until then the refusal
-                            // carries the subId so the client can match it.
-                            ClientFrame::SubscribeAttention { sub_id, .. } => {
-                                error(&tx,Some(sub_id),None,"not_available","this feed is not available yet")
+                            ClientFrame::SubscribeAttention { sub_id, after_sequence } => {
+                                if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
+                                match app.host.watch_attention() {
+                                    Some(rx) => { let host=app.host.clone(); let tx=tx.for_subscription(); let id=sub_id.clone(); let handle=tokio::spawn(async move { attention(host,rx,tx,id,after_sequence).await }); subs.insert(sub_id,(handle,None)); }
+                                    None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
+                                }
                             }
                             ClientFrame::SubscribeProjects { sub_id } => {
                                 if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
@@ -596,6 +598,94 @@ async fn inbox(
                 Err(_) => tracing::error!("an inbox frame failed to serialize and was not sent"),
             }
             last = Some(items);
+        }
+        if rx.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// `subscribe_attention` (structure/71 I-2, v1 channel attention stream): the events after the
+/// client's `afterSequence` (all when absent) in pages, oldest first, then each new event as it
+/// is written; one frame per page, none while there is nothing new.
+///
+/// The task remembers the last sequence it sent and reads the next page after it, on subscribe
+/// and whenever the host's newest sequence changes, until a page comes back empty. Before each
+/// page it waits until the connection's queue is under half its cap, and a page goes out whole
+/// (never dropped), so a client that reads slowly resumes from its last sent sequence once it
+/// drains: no backlog piles up in the queue, and no event is skipped or sent twice. A page is
+/// read in spawn_blocking (the host's first read loads its event file); a read that fails ends
+/// the subscription with a store_error for its subId.
+///
+/// Known limits, accepted by lane E for this slice: the host keeps the newest 500 events for 7
+/// days, so a client that stays behind past that misses the pruned events with no gap marker in
+/// the frame (as v1's cursor walk; the host logs the gap at warn with the subId; lane C follow-up
+/// for a contract signal); and, as for every feed here, frames a replaced or unsubscribed task
+/// had already queued still go out under its subId (lane E follow-up: a per-subscription
+/// generation at the writer), so a client ignores sequences at or below its cursor.
+async fn attention(
+    host: Arc<dyn WsHost>,
+    mut rx: tokio::sync::watch::Receiver<u64>,
+    tx: Tx,
+    sub_id: String,
+    after: Option<u64>,
+) {
+    let full = tx.unbounded();
+    let mut last = after.unwrap_or(0);
+    // The client has a position to measure a gap from: the afterSequence it gave (0 included),
+    // or, without one, the first page this subscription sent.
+    let mut cursor = after.is_some();
+    loop {
+        rx.borrow_and_update();
+        loop {
+            if !tx.has_burst_room() {
+                tx.wait_drained().await;
+            }
+            let h = host.clone();
+            let from = last;
+            let Ok(page) = tokio::task::spawn_blocking(move || h.attention_after(from)).await
+            else {
+                // The subscription ends; the client is told, so it never takes the silence for
+                // an idle feed (it may subscribe again from its last sequence).
+                tracing::error!("an attention page read failed; the subscription ends");
+                error(
+                    &full,
+                    Some(sub_id),
+                    None,
+                    "store_error",
+                    "the attention feed stopped: reading its events failed",
+                );
+                return;
+            };
+            // Only what follows the last sent event (a page never goes back).
+            let events: Vec<_> = page.into_iter().filter(|e| e.sequence > last).collect();
+            let Some(newest) = events.last().map(|e| e.sequence) else {
+                break;
+            };
+            // Sequences are contiguous, so a jump past the last one this client has means the
+            // host pruned events it never got; the contract has no gap signal yet (lane C
+            // follow-up), so the host at least says so.
+            if let Some(first) = events.first().map(|e| e.sequence)
+                && cursor
+                && first > last + 1
+            {
+                tracing::warn!(
+                    sub_id = %sub_id,
+                    after = last,
+                    missed = first - last - 1,
+                    "attention events were pruned before this subscription sent them"
+                );
+            }
+            last = newest;
+            cursor = true;
+            send(
+                &full,
+                HostFrame::Attention {
+                    sub_id: sub_id.clone(),
+                    events,
+                },
+            );
+            tx.burst_done();
         }
         if rx.changed().await.is_err() {
             return;
@@ -2379,6 +2469,14 @@ mod tests {
         serves_inbox: std::sync::atomic::AtomicBool,
         /// This fake host's own overflow trigger (never shared with another test's host).
         overflow: Arc<OverflowTrigger>,
+        /// The attention log, its newest sequence and the newest sequence a page returned; served by
+        /// [WsHost::watch_attention] only while `serves_attention` is set.
+        attention: std::sync::Mutex<Vec<goat2_contracts::ChannelAttentionEvent>>,
+        attention_seq: tokio::sync::watch::Sender<u64>,
+        attention_served: std::sync::atomic::AtomicU64,
+        serves_attention: std::sync::atomic::AtomicBool,
+        /// [WsHost::attention_after] panics (a poisoned lock in the real host).
+        attention_fails: std::sync::atomic::AtomicBool,
     }
     #[async_trait]
     impl WsHost for Fake {
@@ -2466,6 +2564,33 @@ mod tests {
                 .load(std::sync::atomic::Ordering::SeqCst)
                 .then(|| self.inbox.subscribe())
         }
+        fn watch_attention(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+            self.serves_attention
+                .load(std::sync::atomic::Ordering::SeqCst)
+                .then(|| self.attention_seq.subscribe())
+        }
+        fn attention_after(&self, sequence: u64) -> Vec<goat2_contracts::ChannelAttentionEvent> {
+            assert!(
+                !self
+                    .attention_fails
+                    .load(std::sync::atomic::Ordering::SeqCst),
+                "attention store failed"
+            );
+            let page: Vec<_> = self
+                .attention
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| e.sequence > sequence)
+                .take(crate::bot::alerts::PAGE_SIZE)
+                .cloned()
+                .collect();
+            if let Some(last) = page.last() {
+                self.attention_served
+                    .fetch_max(last.sequence, std::sync::atomic::Ordering::SeqCst);
+            }
+            page
+        }
         async fn command(&self, command: Command) -> CommandReply {
             if matches!(command, Command::RenameThread { .. }) {
                 tokio::time::sleep(Duration::from_millis(200)).await;
@@ -2538,6 +2663,11 @@ mod tests {
             overflow: Default::default(),
             inbox: tokio::sync::watch::channel(Arc::default()).0,
             serves_inbox: std::sync::atomic::AtomicBool::new(false),
+            attention: Default::default(),
+            attention_seq: tokio::sync::watch::channel(0).0,
+            attention_served: std::sync::atomic::AtomicU64::new(0),
+            serves_attention: std::sync::atomic::AtomicBool::new(false),
+            attention_fails: std::sync::atomic::AtomicBool::new(false),
         });
         tokio::spawn(host.cursor.clone().run());
         let listener = super::test_listener();
@@ -4637,6 +4767,11 @@ mod tests {
             overflow: Default::default(),
             inbox: tokio::sync::watch::channel(Arc::default()).0,
             serves_inbox: std::sync::atomic::AtomicBool::new(false),
+            attention: Default::default(),
+            attention_seq: tokio::sync::watch::channel(0).0,
+            attention_served: std::sync::atomic::AtomicU64::new(0),
+            serves_attention: std::sync::atomic::AtomicBool::new(false),
+            attention_fails: std::sync::atomic::AtomicBool::new(false),
         });
         tokio::spawn(host.cursor.clone().run());
         let listener = super::test_listener();
@@ -6160,5 +6295,294 @@ mod tests {
         let back = read(&mut ws).await;
         assert_eq!(back["type"], "inbox");
         assert_eq!(inbox_ids(&back), ["small"]);
+    }
+
+    fn attention_event(sequence: u64, pad: &str) -> goat2_contracts::ChannelAttentionEvent {
+        goat2_contracts::ChannelAttentionEvent {
+            bot_id: "bot".into(),
+            thread_id: ThreadId::from("t"),
+            request_id: None,
+            request: None,
+            event_id: format!("t:1:finished:{sequence}"),
+            sequence,
+            kind: goat2_contracts::ChannelAttentionKind::Finished,
+            generation: 1,
+            occurred_at: "2026-11-30T00:00:00Z".into(),
+            bot_name: format!("GOAT{pad}"),
+        }
+    }
+
+    /// Adds events `from..=to` to the fake's attention log and wakes the feed.
+    fn add_attention(host: &Fake, from: u64, to: u64, pad: &str) {
+        let mut events = host.attention.lock().unwrap();
+        events.extend((from..=to).map(|s| attention_event(s, pad)));
+        host.attention_seq.send_replace(to);
+    }
+
+    fn sequences(frame: &Value) -> Vec<u64> {
+        frame["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["sequence"].as_u64().unwrap())
+            .collect()
+    }
+
+    /// Attention frames until the answer to a stop_thread sent now (after giving the feed time
+    /// to send what it would).
+    async fn attention_frames_before_a_command(ws: &mut Socket, req: &str) -> Vec<Value> {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        write(
+            ws,
+            json!({"type":"stop_thread","reqId":req,"clientRequestId":req,"threadId":"t"}),
+        )
+        .await;
+        let mut frames = Vec::new();
+        loop {
+            let v = read(ws).await;
+            if v["type"] == "command_result" && v["reqId"] == req {
+                return frames;
+            }
+            if v["type"] == "attention" || v["subId"] == "att" {
+                frames.push(v);
+            }
+        }
+    }
+
+    /// subscribe_attention (structure/71 I-2): every stored event in pages, oldest first; from
+    /// afterSequence when given; then each new event once; nothing for a wake without new
+    /// events; a second subscribe with the same subId replaces the first; nothing after
+    /// unsubscribe.
+    #[tokio::test]
+    async fn attention_pages_then_live_events_without_repeats() {
+        let (_dir, host, url) = setup().await;
+        host.serves_attention
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        add_attention(&host, 1, 120, "");
+        let mut ws = connect(&url).await;
+        write(&mut ws, json!({"type":"subscribe_attention","subId":"att"})).await;
+        let pages: Vec<Vec<u64>> = [
+            read(&mut ws).await,
+            read(&mut ws).await,
+            read(&mut ws).await,
+        ]
+        .iter()
+        .inspect(|f| {
+            assert_eq!(
+                (&f["type"], &f["subId"]),
+                (&json!("attention"), &json!("att"))
+            )
+        })
+        .map(sequences)
+        .collect();
+        assert_eq!(pages.iter().map(Vec::len).collect::<Vec<_>>(), [50, 50, 20]);
+        assert_eq!(pages.concat(), (1..=120).collect::<Vec<u64>>());
+        assert!(
+            attention_frames_before_a_command(&mut ws, "q1")
+                .await
+                .is_empty()
+        );
+
+        add_attention(&host, 121, 121, "");
+        assert_eq!(sequences(&read(&mut ws).await), [121]);
+        // A wake with nothing new sends nothing.
+        host.attention_seq.send_replace(121);
+        assert!(
+            attention_frames_before_a_command(&mut ws, "q2")
+                .await
+                .is_empty()
+        );
+
+        // From afterSequence, on a second subscription id.
+        write(
+            &mut ws,
+            json!({"type":"subscribe_attention","subId":"att2","afterSequence":110}),
+        )
+        .await;
+        let from = read(&mut ws).await;
+        assert_eq!(from["subId"], "att2");
+        assert_eq!(sequences(&from), (111..=121).collect::<Vec<u64>>());
+        write(&mut ws, json!({"type":"unsubscribe","subId":"att2"})).await;
+
+        // Replacing "att" (after 121): the old one ends, the new one sends each event once.
+        write(
+            &mut ws,
+            json!({"type":"subscribe_attention","subId":"att","afterSequence":121}),
+        )
+        .await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        add_attention(&host, 122, 122, "");
+        let frames = attention_frames_before_a_command(&mut ws, "q3").await;
+        assert_eq!(
+            frames.iter().map(sequences).collect::<Vec<_>>(),
+            [vec![122]]
+        );
+
+        write(&mut ws, json!({"type":"unsubscribe","subId":"att"})).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        add_attention(&host, 123, 123, "");
+        assert!(
+            attention_frames_before_a_command(&mut ws, "q4")
+                .await
+                .is_empty()
+        );
+    }
+
+    /// A host that serves no attention feed (watch_attention None) refuses with the subId.
+    #[tokio::test]
+    async fn attention_without_a_feed_is_refused_with_its_sub_id() {
+        let (_dir, _host, url) = setup().await;
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"subscribe_attention","subId":"att","afterSequence":3}),
+        )
+        .await;
+        let err = read(&mut ws).await;
+        assert_eq!(err["type"], "error", "{err}");
+        assert_eq!(err["code"], "not_available", "{err}");
+        assert_eq!(err["subId"], "att", "{err}");
+    }
+
+    /// A client that stops reading while 2,000 events (about 1 KB each) are written: the feed
+    /// stops reading pages once the queue is half full (no backlog), and once the client reads
+    /// again it gets every event exactly once, in order, resuming after the last one it was sent.
+    #[tokio::test]
+    async fn a_slow_attention_client_catches_up_without_gaps_or_repeats() {
+        let (_dir, host, url) = setup_with_options(WsOptions {
+            queue_cap_bytes: 64 * 1024,
+            ..WsOptions::default()
+        })
+        .await;
+        host.serves_attention
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut ws = connect_slow_reader(&url).await;
+        write(&mut ws, json!({"type":"subscribe_attention","subId":"att"})).await;
+        let pad = "x".repeat(1000);
+        const EVENTS: u64 = 2000;
+        for s in (1..=EVENTS).step_by(10) {
+            add_attention(&host, s, s + 9, &pad);
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let served = host
+            .attention_served
+            .load(std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            served < EVENTS / 2,
+            "events up to {served} of {EVENTS} were read for a client that does not read"
+        );
+        let mut seen = Vec::new();
+        while seen.last() != Some(&EVENTS) {
+            let frame = tokio::time::timeout(Duration::from_secs(10), ws.next())
+                .await
+                .expect("the feed never caught up")
+                .unwrap()
+                .unwrap();
+            let frame: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+            if frame["type"] == "attention" {
+                seen.extend(sequences(&frame));
+            }
+        }
+        assert_eq!(seen, (1..=EVENTS).collect::<Vec<u64>>());
+    }
+
+    /// Attention review r1 P2: a page read that fails (a panic in the store read) ends the
+    /// subscription with a store_error for its subId instead of leaving it silent; the
+    /// connection goes on.
+    #[tokio::test]
+    async fn a_failed_attention_read_ends_the_subscription_with_an_error() {
+        let (_dir, host, url) = setup().await;
+        host.serves_attention
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        add_attention(&host, 1, 3, "");
+        let mut ws = connect(&url).await;
+        write(&mut ws, json!({"type":"subscribe_attention","subId":"att"})).await;
+        assert_eq!(sequences(&read(&mut ws).await), [1, 2, 3]);
+        host.attention_fails
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        add_attention(&host, 4, 4, "");
+        let err = read(&mut ws).await;
+        assert_eq!(err["type"], "error", "{err}");
+        assert_eq!(err["subId"], "att", "{err}");
+        assert_eq!(err["code"], "store_error", "{err}");
+        host.attention_fails
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        add_attention(&host, 5, 5, "");
+        assert!(
+            attention_frames_before_a_command(&mut ws, "q")
+                .await
+                .is_empty()
+        );
+    }
+
+    /// Lane E: the host never hides a gap it can see. Events after the client's cursor that were
+    /// pruned (the next kept sequence jumps) are logged at warn with the subId and how many; the
+    /// kept events still go out.
+    #[tokio::test]
+    async fn an_attention_gap_is_logged_with_its_size() {
+        #[derive(Clone, Default)]
+        struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Captured {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let captured = Captured::default();
+        let writer = captured.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .finish();
+        let _log = tracing::subscriber::set_default(subscriber);
+        let (_dir, host, url) = setup().await;
+        host.serves_attention
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        add_attention(&host, 1, 3, "");
+        let mut ws = connect(&url).await;
+        write(&mut ws, json!({"type":"subscribe_attention","subId":"att"})).await;
+        assert_eq!(sequences(&read(&mut ws).await), [1, 2, 3]);
+        // 4..=9 were pruned before this subscription could send them.
+        add_attention(&host, 10, 12, "");
+        host.attention
+            .lock()
+            .unwrap()
+            .retain(|e| e.sequence <= 3 || e.sequence >= 10);
+        host.attention_seq.send_replace(12);
+        let frames = attention_frames_before_a_command(&mut ws, "q").await;
+        let sent: Vec<u64> = frames.iter().flat_map(sequences).collect();
+        assert_eq!(sent, [10, 11, 12]);
+        // An explicit afterSequence 0 is a cursor too: the kept events start at 10 here.
+        host.attention.lock().unwrap().retain(|e| e.sequence >= 10);
+        write(
+            &mut ws,
+            json!({"type":"subscribe_attention","subId":"zero","afterSequence":0}),
+        )
+        .await;
+        let zero = read(&mut ws).await;
+        assert_eq!(
+            (&zero["subId"], sequences(&zero)),
+            (&json!("zero"), vec![10, 11, 12])
+        );
+        // Without afterSequence the client asked for every kept event: no gap to report.
+        write(&mut ws, json!({"type":"subscribe_attention","subId":"all"})).await;
+        assert_eq!(sequences(&read(&mut ws).await), [10, 11, 12]);
+        let log = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+        assert!(
+            log.contains("sub_id=zero") && log.contains("missed=9"),
+            "{log}"
+        );
+        assert!(!log.contains("sub_id=all"), "{log}");
+        assert!(
+            log.contains("attention events were pruned")
+                && log.contains("sub_id=att")
+                && log.contains("missed=6"),
+            "{log}"
+        );
     }
 }

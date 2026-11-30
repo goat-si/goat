@@ -258,6 +258,16 @@ pub trait WsHost: Send + Sync + 'static {
     ) -> Option<tokio::sync::watch::Receiver<crate::core::inbox_feed::InboxItems>> {
         None
     }
+    /// The bot attention feed (`subscribe_attention`, structure/71 I-2): wakes with the newest
+    /// event sequence on every new event; None = this host serves no attention feed.
+    fn watch_attention(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        None
+    }
+    /// One page of attention events after `sequence`, oldest first (empty when caught up). May
+    /// block on disk (call it from spawn_blocking).
+    fn attention_after(&self, _sequence: u64) -> Vec<goat2_contracts::ChannelAttentionEvent> {
+        Vec::new()
+    }
     /// The live host status (lane C's host_status frame): pressure, disk and admission. None =
     /// this host serves no host status.
     fn host_status(&self) -> Option<HostStatusValue> {
