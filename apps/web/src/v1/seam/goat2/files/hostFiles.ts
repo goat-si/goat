@@ -88,7 +88,9 @@ function isWorkspaceRelative(path: string): boolean {
   const trimmed = path.trim();
   if (!trimmed || trimmed.startsWith("/") || trimmed.startsWith("\\") || trimmed.startsWith("~")) return false;
   if (/^[a-zA-Z]:/.test(trimmed)) return false;
-  return !trimmed.split(/[\\/]/).includes("..");
+  // A ".." segment leaves the workspace. Win32 also drops trailing dots and spaces from each segment, so a segment of
+  // only dots and spaces with two or more dots (".. ", ". .", "...") can reach the parent there too.
+  return !trimmed.split(/[\\/]/).some((segment) => /^[. ]+$/.test(segment) && (segment.match(/\./g)?.length ?? 0) >= 2);
 }
 
 export async function writeWorkspaceFile(input: {

@@ -73,6 +73,7 @@ describe("Timeline UX closures", () => {
     const uninstall = installTimelineHost(fakeClient);
     try {
       const ok = await save("docs/plan#1.md");
+      expect((await save("./docs/a..b.md"))._tag).toBe("Success");
       expect(ok._tag).toBe("Success");
       if (ok._tag === "Success") expect(ok.value.relativePath).toBe("docs/plan#1.md");
       expect(command).toHaveBeenCalledWith({
@@ -82,7 +83,7 @@ describe("Timeline UX closures", () => {
         contents: "# Plan\n",
       });
       command.mockClear();
-      for (const outside of ["../outside.md", "docs/../../x.md", "/etc/x.md", "~/x.md", "C:\\x.md", "..\\x.md"]) {
+      for (const outside of ["../outside.md", "docs/../../x.md", "/etc/x.md", "~/x.md", "C:\\x.md", "..\\x.md", "a/.. /x.md", "a/. ./x.md", ".../x.md"]) {
         const refused = await save(outside);
         expect(refused._tag, outside).toBe("Failure");
         if (refused._tag === "Failure") {
