@@ -605,3 +605,168 @@ async fn a_refresh_sends_the_list_before_its_answer() {
     }
     drop(running);
 }
+
+/// Gap G12 end to end: an answer streams, the person presses Stop, and a fresh subscribe (a reload)
+/// gets the text streamed so far as a stored interrupted assistant message, with no live stream
+/// left for it.
+#[tokio::test]
+async fn stop_then_reload_keeps_the_cut_off_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let cfg = HostConfig {
+        data_dir: dir.path().to_path_buf(),
+        port: 0,
+        ui_token: Some("ui-secret".into()),
+        engine: EngineChoice::Fake,
+        codex_bin: None,
+        claude_bin: None,
+        grok_bin: None,
+        fx_bin: None,
+        antigravity_bin: None,
+        exit_on_stdin_close: false,
+        owner: Default::default(),
+        owner_id: None,
+    };
+    let running = goat2_host::server::start_with_engine(cfg, Some(Arc::new(fake.clone())))
+        .await
+        .unwrap();
+    let ws_url = format!("{}?token=ui-secret", running.ready.ws_url);
+    let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+    ws.send(Message::text(json!({
+        "type":"start_thread","reqId":"r1","clientRequestId":"c1","kind":"user","title":"count",
+        "modelSelection":{"instanceId":"codex","model":"m"},"runtimeMode":"full-access","cwd":"/tmp","text":"count to 100"
+    }).to_string())).await.unwrap();
+    let (result, _) = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "r1"
+    })
+    .await;
+    assert_eq!(result["ok"], true, "{result}");
+    let thread_id = result["value"]["threadId"].as_str().unwrap().to_owned();
+    let tid = goat2_contracts::ThreadId::from(thread_id.as_str());
+    ws.send(Message::text(
+        json!({"type":"subscribe_thread","subId":"t","threadId":thread_id}).to_string(),
+    ))
+    .await
+    .unwrap();
+    until(&mut ws, |f| {
+        f["type"] == "thread_caught_up" && f["subId"] == "t"
+    })
+    .await;
+    while fake.active_turn(&tid).is_none() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // The answer streams "1" to "45", one delta each, and the subscriber sees all of it live.
+    let item = goat2_contracts::ItemId::from("answer-1");
+    let mut whole = String::new();
+    for n in 1..=45 {
+        let part = format!("{n}\n");
+        whole.push_str(&part);
+        assert!(fake.content_delta(
+            &tid,
+            item.clone(),
+            goat2_contracts::ContentStreamKind::AssistantText,
+            &part
+        ));
+    }
+    // Appends may batch deltas: wait for the one that reaches the end of the text.
+    until(&mut ws, |f| {
+        f["type"] == "text_append"
+            && f["itemId"] == "answer-1"
+            && f["offset"].as_u64().unwrap() + f["text"].as_str().unwrap().len() as u64
+                == whole.len() as u64
+    })
+    .await;
+
+    ws.send(Message::text(
+        json!({"type":"stop_thread","reqId":"s1","clientRequestId":"s1","threadId":thread_id})
+            .to_string(),
+    ))
+    .await
+    .unwrap();
+    let (finished, before) = until(&mut ws, |f| {
+        f["type"] == "thread_event" && f["line"]["type"] == "run.finished"
+    })
+    .await;
+    assert_eq!(finished["line"]["outcome"], "interrupted", "{finished}");
+    let cut = before
+        .iter()
+        .rev()
+        .find(|f| f["type"] == "thread_event")
+        .expect("a line before run.finished");
+    assert_eq!(cut["line"]["type"], "item.completed", "{cut}");
+    assert_eq!(cut["line"]["item"]["id"], "answer-1", "{cut}");
+
+    // A reload: a fresh connection and subscription.
+    let (mut reload, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+    reload
+        .send(Message::text(
+            json!({"type":"subscribe_thread","subId":"reload","threadId":thread_id}).to_string(),
+        ))
+        .await
+        .unwrap();
+    let (_, mut frames) = until(&mut reload, |f| {
+        f["type"] == "thread_caught_up" && f["subId"] == "reload"
+    })
+    .await;
+    // Anything the host would still send for the item after catching up (a live stream replay).
+    while let Ok(Some(Ok(msg))) =
+        tokio::time::timeout(Duration::from_millis(300), reload.next()).await
+    {
+        if let Message::Text(text) = msg {
+            frames.push(serde_json::from_str(&text).unwrap());
+        }
+    }
+    // The subscription starts at the newest checkpoint; the UI reads the lines before it as a page.
+    let first_seq = frames
+        .iter()
+        .find(|f| f["type"] == "thread_event")
+        .and_then(|f| f["line"]["seq"].as_u64())
+        .expect("a line on subscribe");
+    reload
+        .send(Message::text(
+            json!({"type":"read_page","reqId":"p1","threadId":thread_id,"before":first_seq,"limit":500})
+                .to_string(),
+        ))
+        .await
+        .unwrap();
+    let (page, _) = until(&mut reload, |f| f["type"] == "page" && f["reqId"] == "p1").await;
+    let lines: Vec<&Value> = page["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(
+            frames
+                .iter()
+                .filter(|f| f["type"] == "thread_event")
+                .map(|f| &f["line"]),
+        )
+        .collect();
+    let stored: Vec<&&Value> = lines
+        .iter()
+        .filter(|l| l["type"] == "item.completed" && l["item"]["id"] == "answer-1")
+        .collect();
+    assert_eq!(stored.len(), 1, "{lines:#?}");
+    let line = *stored[0];
+    let parsed: goat2_contracts::ItemCompleted =
+        serde_json::from_value(line.clone()).expect("item.completed line");
+    assert_eq!(
+        parsed.item.status,
+        goat2_contracts::TurnItemStatus::Interrupted
+    );
+    assert!(
+        matches!(&parsed.item.body,
+            goat2_contracts::TurnItemBody::AssistantMessage { text, streaming: false, .. } if *text == whole),
+        "{line}"
+    );
+    assert!(
+        !frames
+            .iter()
+            .any(|f| f["type"] == "text_append" && f["itemId"] == "answer-1"),
+        "no live stream for the stored item: {frames:#?}"
+    );
+    drop(running);
+}

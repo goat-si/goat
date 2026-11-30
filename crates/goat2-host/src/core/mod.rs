@@ -277,6 +277,7 @@ struct LiveThread {
 
 /// Text of an unfinished item, with where its item began: the log head and the time of its first
 /// delta (a side chat places it among the parent's messages, side_chat.rs).
+#[derive(Clone)]
 struct StreamingText {
     item_id: ItemId,
     kind: ContentStreamKind,
@@ -1520,6 +1521,15 @@ impl Host {
                 let _ = entry.tx.send(ThreadLive::TextDone { item_id });
             }
         }
+    }
+
+    /// The items still streaming, with their text so far: what a run that ends now cut off
+    /// (actor.rs `finish_run` stores them as interrupted items).
+    fn unfinished_streams(&self, id: &ThreadId) -> Vec<StreamingText> {
+        let live = self.inner.live.lock().expect("live");
+        live.get(id)
+            .map(|entry| entry.streaming.clone())
+            .unwrap_or_default()
     }
 
     pub(crate) fn watch(

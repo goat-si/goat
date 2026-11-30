@@ -19,12 +19,13 @@ use std::time::Instant;
 use goat2_contracts::limits::CHILD_SUMMARY_MAX_BYTES;
 use goat2_contracts::text::clamp_bytes;
 use goat2_contracts::{
-    AssistantMessagePhase, ChatAttachment, ChildReported, ChildResultStatus, DeliveredAs,
-    DeliveryOutcome, EngineDriver, EngineTurnRef, FollowUpMode, InputAccepted, InputChanged,
-    InputDelivered, InputId, InputKind, InputMode, InputSource, InputSteering, ItemCompleted,
-    LogEvent, MergeBackSource, QueuedInput, RequestId, RequestKind, RequestOpened, RequestOutcome,
-    RequestResolved, RunAccepted, RunFinished, RunId, RunOutcome, RunStarted, ThreadCard,
-    ThreadCursor, ThreadId, TurnItemBody,
+    AssistantMessagePhase, ChatAttachment, ChildReported, ChildResultStatus, ContentStreamKind,
+    DeliveredAs, DeliveryOutcome, EngineDriver, EngineTurnRef, FollowUpMode, InputAccepted,
+    InputChanged, InputDelivered, InputId, InputKind, InputMode, InputSource, InputSteering,
+    ItemCompleted, ItemId, LogEvent, MergeBackSource, MessageId, PlanId, QueuedInput, RequestId,
+    RequestKind, RequestOpened, RequestOutcome, RequestResolved, RunAccepted, RunFinished, RunId,
+    RunOutcome, RunStarted, ThreadCard, ThreadCursor, ThreadId, TurnItem, TurnItemBody,
+    TurnItemStatus,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -485,6 +486,11 @@ struct Actor {
     /// (background subagents) go to their origin run. A turn with a live subagent is never
     /// evicted, so its subagent's late item always finds its run.
     turn_runs: std::collections::VecDeque<(String, RunId)>,
+    /// Items ended runs streamed but never completed, stored as interrupted by
+    /// [Actor::finish_run], with their turn: the engine's own item.completed for one of them
+    /// arriving late (also after a later run) is not stored a second time. Kept as long as their
+    /// turn is in [Actor::turn_runs] (a late item of a forgotten turn is dropped anyway).
+    cut_items: std::collections::HashMap<ItemId, String>,
     /// Engine-native subagents still running in this session (non-terminal SubagentUpdate):
     /// subagent id -> the turn it belongs to. The engine is not idle-stopped while any runs
     /// (v1 keeps background subagents alive).
@@ -546,6 +552,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         settled_signin_keys: std::collections::HashSet::new(),
         fenced: std::sync::atomic::AtomicBool::new(false),
         turn_runs: std::collections::VecDeque::new(),
+        cut_items: std::collections::HashMap::new(),
         live_subagents: std::collections::HashMap::new(),
         session_requests: Vec::new(),
         settled_session_keys: std::collections::HashSet::new(),
@@ -3179,6 +3186,10 @@ impl Actor {
                 {
                     self.arm_idle();
                 }
+                if self.cut_items.contains_key(&item.id) {
+                    tracing::debug!(thread = %self.id, item = %item.id, "late item already stored as cut off: dropped");
+                    return;
+                }
                 // The run of the item's turn: the active run, or the earlier run of this session
                 // a late item (a background subagent finishing after its turn) belongs to. It is
                 // appended after that run's run.finished; the run is not reopened.
@@ -3537,6 +3548,9 @@ impl Actor {
                 return;
             };
             self.turn_runs.remove(pos);
+            let turns = &self.turn_runs;
+            self.cut_items
+                .retain(|_, turn| turns.iter().any(|(t, _)| t == turn));
         }
     }
 
@@ -3891,6 +3905,27 @@ impl Actor {
                 .and_then(|i| i.stopped_by.clone()),
             _ => None,
         };
+        // Text the run streamed for an item that never completed (Stop, failure, engine exit) is
+        // kept in the run as an interrupted item, as v1 keeps the cut-off text in the interrupted
+        // turn; otherwise it would vanish on reload (deltas are never stored).
+        let now = crate::util::now_rfc3339();
+        let cut: Vec<ItemCompleted> = self
+            .host
+            .unfinished_streams(&self.id)
+            .into_iter()
+            .filter_map(|stream| cut_off_item(&self.id, &run, stream, &now))
+            .collect();
+        if !cut.is_empty() && outcome == RunOutcome::Completed {
+            // A driver that completes a run without completing every item it streamed: the
+            // text is still kept (as interrupted: the item never completed), and the gap shows.
+            tracing::warn!(thread = %self.id, run = %run.run_id, items = cut.len(), "a completed run left streamed items without item.completed");
+        }
+        self.cut_items
+            .extend(cut.iter().map(|c| (c.item.id.clone(), run.turn_id.clone())));
+        events.extend(
+            cut.into_iter()
+                .map(|c| LogEvent::ItemCompleted(Box::new(c))),
+        );
         events.push(LogEvent::RunFinished(RunFinished {
             stopped_by,
             run_id: run.run_id.clone(),
@@ -4904,6 +4939,7 @@ impl Actor {
         self.undeclined_signin_keys.clear();
         self.settled_signin_keys.clear();
         self.turn_runs.clear();
+        self.cut_items.clear();
         self.live_subagents.clear();
         let signins = std::mem::take(&mut self.session_signins);
         let mut closed = self.close_signins(&signins, "the engine stopped");
@@ -5091,6 +5127,69 @@ fn start_failed_hold(run_id: &RunId) -> LogEvent {
         expires_at: None,
         secret: None,
         handoff: None,
+    })
+}
+
+/// The item a stream the ending run cut off becomes: the streamed item's id, the text streamed so
+/// far, status interrupted. Assistant text, reasoning and plan streams only: command and
+/// file-change output belong to their tool's item, and an unknown kind has no body to fill. Ids
+/// follow the drivers (Codex and ACP use the item id as message and plan id). The engine's ordinal
+/// is unknown here: the item's place is its log line, just before the run's run.finished. Text over
+/// the line limit moves to a blob in the store, as for any item.
+fn cut_off_item(
+    thread: &ThreadId,
+    run: &ActiveRun,
+    stream: super::StreamingText,
+    now: &str,
+) -> Option<ItemCompleted> {
+    if stream.text.trim().is_empty() {
+        return None;
+    }
+    let id = stream.item_id;
+    let body = match stream.kind {
+        ContentStreamKind::AssistantText => TurnItemBody::AssistantMessage {
+            phase: None,
+            delivery: None,
+            message_id: MessageId::new(id.as_str()),
+            text: stream.text,
+            attachments: None,
+            streaming: false,
+        },
+        ContentStreamKind::ReasoningText | ContentStreamKind::ReasoningSummaryText => {
+            TurnItemBody::Reasoning {
+                text: stream.text,
+                streaming: false,
+            }
+        }
+        ContentStreamKind::PlanText => TurnItemBody::ProposedPlan {
+            plan_id: PlanId::new(id.as_str()),
+            markdown: stream.text,
+            streaming: false,
+        },
+        ContentStreamKind::CommandOutput
+        | ContentStreamKind::FileChangeOutput
+        | ContentStreamKind::Unknown => return None,
+    };
+    Some(ItemCompleted {
+        run_id: run.run_id.clone(),
+        item: TurnItem {
+            id,
+            thread_id: thread.clone(),
+            run_id: Some(run.run_id.clone()),
+            provider_thread_id: None,
+            provider_turn_id: (!run.turn_id.is_empty()).then(|| run.turn_id.clone()),
+            native_item_ref: None,
+            parent_item_id: None,
+            ordinal: 0,
+            status: TurnItemStatus::Interrupted,
+            title: None,
+            started_at: (!stream.at.is_empty()).then_some(stream.at),
+            completed_at: Some(now.to_owned()),
+            updated_at: now.to_owned(),
+            body,
+        },
+        engine_locator: None,
+        blob: None,
     })
 }
 

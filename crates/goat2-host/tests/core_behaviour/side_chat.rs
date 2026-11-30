@@ -514,8 +514,9 @@ async fn side_conversation_reads_live_messages_but_logs_the_typed_input() {
         })
         .collect();
     assert!(steers[0][0].contains("The main thread finished its first turn."));
-    // The unfinished item ended with its run: it is no longer shown as being written.
-    assert!(!steers[0][0].contains("UNFINISHED ANSWER"));
+    // The unfinished item ended with its run: it is no longer shown as being written, and its
+    // text so far stays as a finished message (the host stores it as an interrupted item, gap G12).
+    assert!(steers[0][0].contains("] UNFINISHED ANSWER\n"));
     assert!(!steers[0][0].contains("(still writing)"));
     assert!(steers[0][0].contains("] Edited follow-up"));
     assert!(!steers[0][0].contains("UNDELIVERED QUESTION"));

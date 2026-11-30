@@ -1,6 +1,8 @@
 //! Host core behaviour on the fake engine: caps, follow-up modes, Stop, child wake, restart
 //! settlement, MCP caller rules, memory limit, command dedupe.
 
+#[path = "core_behaviour/cut_stream.rs"]
+mod cut_stream;
 #[path = "core_behaviour/queued_start.rs"]
 mod queued_start;
 #[path = "core_behaviour/send_idle.rs"]
