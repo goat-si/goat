@@ -25,12 +25,14 @@ Design sources: PRD Part 1 (`goat-si/goat2-design` `prd-src/part1/{runtime,stora
 - `goat2-host` (the app starts it; owner `app`, exits when stdin closes), `goat2-host serve`
   (headless or service; owner `service`, stdin ignored), `goat2-host status` (exit 0 only when
   the `host.json` server answers as itself), `goat2-host version`.
-- Linux: `goat2-host service install [--no-start] [--data-dir D] [--allow-dev-binary]`,
-  `goat2-host service status|restart|uninstall [--data-dir D]` manages a systemd user unit.
-  Installing requires a user manager and lingering; the data directory survives uninstall.
+- Linux and macOS: `goat2-host service install [--no-start] [--data-dir D] [--allow-dev-binary]`,
+  `goat2-host service status|restart|uninstall [--data-dir D]` manages a systemd user unit or a launchd user agent.
+  Linux requires a user manager and lingering; the data directory survives uninstall.
+  On macOS, the plist lives in `~/Library/LaunchAgents`; `--no-start` writes it without
+  loading it, and `restart` can load it later.
   A development binary in a temporary or Cargo target directory requires `--allow-dev-binary`.
-  The `goat2` alias accepts the same arguments. macOS and Windows service management is not yet supported.
-  Service status includes `enabled`, `linger`, and `problems` for a stopped or disabled unit,
+  The `goat2` alias accepts the same arguments. Windows service management is not yet supported.
+  Linux service status includes `enabled`, `linger`, and `problems` for a stopped or disabled unit,
   an unavailable user manager, and disabled or unavailable lingering.
   The service reads `<data-dir>/service.env` at every start: `KEY=VALUE` entries accept quotes
   and comments and are literal, with no shell expansion. `PATH`, `HOME`, `GOAT_HOME`,

@@ -90,6 +90,13 @@ PEN
 install --archive "$scratch/host.tar.gz" --version v1 --no-service --join test-code
 grep -q '^join test-code$' "$HOME/pen.log"
 [ ! -e "$HOME/v1-pen.log" ]
+# Exercise both supported service managers independently of the host running the test.
+cat > "$scratch/bin/uname" <<'UNAME'
+#!/bin/sh
+if [ "$1" = -s ] && [ -n "${FAKE_OS:-}" ]; then printf '%s\n' "$FAKE_OS"; else /usr/bin/uname "$@"; fi
+UNAME
+chmod +x "$scratch/bin/uname"
+FAKE_OS=Linux; export FAKE_OS
 # Service starts only when status proves no host is running.
 install --archive "$scratch/host.tar.gz" --version v1
 grep -q '^service install --no-start .*preview=unset$' "$HOME/service.log"
@@ -122,6 +129,15 @@ FAKE_UNSUPPORTED=1; export FAKE_UNSUPPORTED
 install --archive "$scratch/host.tar.gz" --version v1
 grep -q 'not supported on this OS yet' "$scratch/out"
 unset FAKE_UNSUPPORTED
+FAKE_OS=Darwin; export FAKE_OS
+rm -f "$HOME/service.log" "$HOME/started"
+install --archive "$scratch/host.tar.gz" --version v1
+grep -q '^service install --data-dir ' "$HOME/service.log"
+grep -q 'Service status confirms a running service-owned host' "$scratch/out"
+FAKE_UNSUPPORTED=1; export FAKE_UNSUPPORTED
+if install --archive "$scratch/host.tar.gz" --version v1; then echo 'Darwin unsupported service accepted' >&2; exit 1; fi
+grep -q 'service install failed (exit 2)' "$scratch/out"
+unset FAKE_UNSUPPORTED FAKE_OS
 rm "$HOME/.local/bin/goat2-host" "$HOME/.local/bin/goat2"
 printf '%064d  host.tar.gz\n' 0 > "$scratch/SHA256SUMS"
 if install --archive "$scratch/host.tar.gz" --version bad; then echo 'bad checksum accepted' >&2; exit 1; fi

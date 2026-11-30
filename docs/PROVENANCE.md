@@ -1321,11 +1321,14 @@ Perf audit (lift): v1 `answer` loads the thread's turn items and runs twice per 
 
 ## One server per machine (lane R-L, 2026-11-29)
 
-Service management (Linux; launchd and Task Scheduler management are future slices):
+Service management (Linux and macOS; Task Scheduler management is a future slice):
 
 | GOAT 2 | GOAT 1 source | Adaptation |
 |---|---|---|
 | `crates/goat2-host/src/service.rs` renderers and names | `apps/server/src/cloud/bootService.ts:95-205`; `apps/pen/internal/cli/service_task.go:27-79` @ 916b5ccc1b2 | Separate per-data-directory names and `serve --wait`; launchd and systemd restart settings, logging, and Windows interactive least-privilege task. Systemd user-manager operations use an injected runner with deadlines, verify the complete owned unit before mutation, and match systemd MainPID to the answering service-owned host. |
+| `crates/goat2-host/src/service/launchd.rs` launchctl output parser | macOS `launchctl print` captures on macbookpro2, 2026-12-01 | New GOAT 2 ownership proof: require exact program, arguments and service markers from the job environment before manager changes. |
+| `crates/goat2-host/src/service/launchd.rs` user agent operations | `apps/server/src/cloud/bootService.ts:285-336,703-712` @ 916b5ccc1b2 | Adapted launchctl enable, bootstrap, kickstart and bootout; GOAT 2 adds a data-directory label, semantic plist and loaded-job ownership checks, safe atomic replacement, deadlines, and health/PID verification. `--no-start` writes the plist without loading its RunAtLoad job. |
+| `crates/goat2-host/src/service.rs` launchd plist process settings | `apps/server/src/cloud/bootService.ts:150-205` @ 916b5ccc1b2 | Ported working directory and Interactive process type; GOAT 2 uses its own service owner and unit markers. |
 | `crates/goat2-host/src/service/systemd.rs` user-manager prerequisite and operations | `apps/server/src/cloud/bootService.ts:615-683` @ 916b5ccc1b2 | Adapted: check the user manager and linger, request linger and recheck, refuse foreign units, and verify systemd PID against host identity. GOAT 2 adds per-data-directory names, bounded calls and keeps data on uninstall. |
 | `crates/goat2-host/src/service/systemd.rs` status and loaded-job proof | `apps/server/src/cloud/bootService.ts:621-648` @ 916b5ccc1b2 | Reports stopped, disabled, unavailable user-manager and lingering problems; GOAT 2 additionally compares the loaded job with the verified unit before reload and refuses loaded auxiliary commands and foreign process settings before manager mutations. |
 | `crates/goat2-host/src/service.rs` S4b unit migration; `service/systemd.rs` output and process settings | v1 `apps/server/src/cloud/bootService.ts:104-143` @ 916b5ccc1b2; systemd v255 `src/core/execute.c:1093-1121` | Exact S4b template is accepted and rewritten on reinstall. Systemd 255 exposes loaded output modes but not loaded append paths; GOAT checks the modes and validates configured paths in the exact locked disk unit. Generated restart, weight, memory and OOM settings are checked too. |

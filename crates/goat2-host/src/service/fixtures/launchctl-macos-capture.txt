@@ -1,0 +1,281 @@
+$ sw_vers
+ProductName:		macOS
+ProductVersion:		27.0
+BuildVersion:		26A5378n
+[exit code: 0]
+
+$ id -u
+501
+[exit code: 0]
+
+$ launchctl list | grep -i -E 'goat|pen'
+6930	0	application.com.opencodex.desktop.469365368.469365600
+-	0	com.openssh.ssh-agent
+30983	0	si.goat.pen
+[exit code: 0]
+
+$ launchctl print gui/$(id -u)/si.goat.pen
+gui/501/si.goat.pen = {
+	active count = 1
+	path = /Users/jun/Library/LaunchAgents/si.goat.pen.plist
+	type = LaunchAgent
+	state = running
+
+	program = /Users/jun/.local/bin/pen
+	arguments = {
+		/Users/jun/.local/bin/pen
+		up
+		--foreground
+		--service
+	}
+
+	stdout path = /Users/jun/.pen/daemon.log
+	stderr path = /Users/jun/.pen/daemon.log
+	inherited environment = {
+		SSH_AUTH_SOCK => /var/run/com.apple.launchd.ksmbyQCszA/Listeners
+	}
+
+	default environment = {
+		PATH => /usr/bin:/bin:/usr/sbin:/sbin
+	}
+
+	environment = {
+		OSLogRateLimit => 64
+		XPC_SERVICE_NAME => si.goat.pen
+	}
+
+	domain = gui/501 [100021]
+	asid = 100021
+	minimum runtime = 10
+	exit timeout = 5
+	runs = 1
+	pid = 30983
+	immediate reason = speculative
+	forks = 0
+	execs = 1
+	initialized = 1
+	trampolined = 1
+	started suspended = 0
+	proxy started suspended = 0
+	checked allocations = 0 (queried = 1)
+	checked allocations reason = no host
+	checked allocations flags = 0x0
+	last exit code = (never exited)
+
+	semaphores = {
+		successful exit => 0
+	}
+
+	resource coalition = {
+		ID = 22164
+		type = resource
+		state = active
+		active count = 1
+		name = si.goat.pen
+	}
+
+	jetsam coalition = {
+		ID = 22165
+		type = jetsam
+		state = active
+		active count = 1
+		name = si.goat.pen
+	}
+
+	spawn type = daemon (3)
+	jetsam priority = 40
+	jetsam memory limit (active) = (unlimited)
+	jetsam memory limit (inactive) = (unlimited)
+	jetsamproperties category = daemon
+	jetsam thread limit = 32
+	cpumon = default
+	job state = running
+	sanitizer flags = 0x0
+
+	properties = runatload | inferred program
+}
+[exit code: 0]
+
+$ launchctl print gui/$(id -u)/ninja.kunobi.kache
+gui/501/ninja.kunobi.kache = {
+	active count = 1
+	path = /Users/jun/Library/LaunchAgents/ninja.kunobi.kache.plist
+	type = LaunchAgent
+	state = running
+
+	program = /Users/jun/.cargo/bin/kache-engine
+	arguments = {
+		/Users/jun/.cargo/bin/kache-engine
+		daemon
+		run
+	}
+
+	stdout path = /Users/jun/Library/Logs/kache/out.log
+	stderr path = /Users/jun/Library/Logs/kache/err.log
+	inherited environment = {
+		SSH_AUTH_SOCK => /var/run/com.apple.launchd.ksmbyQCszA/Listeners
+	}
+
+	default environment = {
+		PATH => /usr/bin:/bin:/usr/sbin:/sbin
+	}
+
+	environment = {
+		OSLogRateLimit => 64
+		KACHE_LOG => kache=info
+		XPC_SERVICE_NAME => ninja.kunobi.kache
+	}
+
+	domain = gui/501 [100021]
+	asid = 100021
+	minimum runtime = 5
+	exit timeout = 5
+	runs = 5
+	pid = 99293
+	immediate reason = non-ipc demand
+	forks = 871
+	execs = 1
+	initialized = 1
+	trampolined = 1
+	started suspended = 0
+	proxy started suspended = 0
+	checked allocations = 0 (queried = 1)
+	checked allocations reason = no host
+	checked allocations flags = 0x0
+	last exit code = 0
+
+	semaphores = {
+		successful exit => 0
+	}
+
+	resource coalition = {
+		ID = 233975
+		type = resource
+		state = active
+		active count = 1
+		name = ninja.kunobi.kache
+	}
+
+	jetsam coalition = {
+		ID = 233976
+		type = jetsam
+		state = active
+		active count = 1
+		name = ninja.kunobi.kache
+	}
+
+	spawn type = daemon (3)
+	jetsam priority = 40
+	jetsam memory limit (active) = (unlimited)
+	jetsam memory limit (inactive) = (unlimited)
+	jetsamproperties category = daemon
+	jetsam thread limit = 32
+	cpumon = default
+	job state = running
+	sanitizer flags = 0x0
+
+	properties = runatload | inferred program
+}
+[exit code: 0]
+
+$ launchctl print gui/$(id -u)/local.reap-skycomputeruseclient
+gui/501/local.reap-skycomputeruseclient = {
+	active count = 0
+	path = /Users/jun/Library/LaunchAgents/local.reap-skycomputeruseclient.plist
+	type = LaunchAgent
+	state = not running
+
+	program = /Users/jun/.local/bin/reap-skycomputeruseclient
+	arguments = {
+		/Users/jun/.local/bin/reap-skycomputeruseclient
+	}
+
+	stdout path = /tmp/reap-skycomputeruseclient.out
+	stderr path = /tmp/reap-skycomputeruseclient.err
+	inherited environment = {
+		SSH_AUTH_SOCK => /var/run/com.apple.launchd.ksmbyQCszA/Listeners
+	}
+
+	default environment = {
+		PATH => /usr/bin:/bin:/usr/sbin:/sbin
+	}
+
+	environment = {
+		OSLogRateLimit => 64
+		XPC_SERVICE_NAME => local.reap-skycomputeruseclient
+	}
+
+	domain = gui/501 [100021]
+	asid = 100021
+	minimum runtime = 10
+	exit timeout = 5
+	runs = 32148
+	last exit code = 0
+
+	resource coalition = {
+		ID = 1189
+		type = resource
+		state = active
+		active count = 1
+		name = local.reap-skycomputeruseclient
+	}
+
+	jetsam coalition = {
+		ID = 1190
+		type = jetsam
+		state = active
+		active count = 1
+		name = local.reap-skycomputeruseclient
+	}
+
+	spawn type = daemon (3)
+	jetsam priority = 40
+	jetsam memory limit (active) = (unlimited)
+	jetsam memory limit (inactive) = (unlimited)
+	jetsamproperties category = daemon
+	jetsam thread limit = 32
+	cpumon = default
+	run interval = 60 seconds
+	job state = exited
+	sanitizer flags = 0x0
+
+	properties = runatload | inferred program | managed LWCR
+}
+[exit code: 0]
+
+$ launchctl print gui/$(id -u)/si.goat.goat2.host.doesnotexist
+Bad request.
+Could not find service "si.goat.goat2.host.doesnotexist" in domain for user gui: 501
+[exit code: 113]
+
+$ plutil -convert json -o - /Users/jun/Library/LaunchAgents/si.goat.pen.plist
+{"ProgramArguments":["\/Users\/jun\/.local\/bin\/pen","up","--foreground","--service"],"KeepAlive":{"SuccessfulExit":false},"Label":"si.goat.pen","RunAtLoad":true,"StandardOutPath":"\/Users\/jun\/.pen\/daemon.log","StandardErrorPath":"\/Users\/jun\/.pen\/daemon.log"}
+[exit code: 0]
+
+$ plutil -lint /Users/jun/Library/LaunchAgents/si.goat.pen.plist
+/Users/jun/Library/LaunchAgents/si.goat.pen.plist: OK
+[exit code: 0]
+
+$ launchctl print-disabled gui/$(id -u) | head -20
+
+	disabled services = {
+		"com.docker.helper" => enabled
+		"com.cli-jaw.local.cli-jaw-3459" => disabled
+		"com.cli-jaw.cli-jaw-3459" => disabled
+		"com.cli-jaw.cli-jaw-3462-2d8c0c4c" => enabled
+		"com.jun.sugang.macro" => disabled
+		"org.pqrs.service.agent.Karabiner-Console-User-Server" => enabled
+		"com.jun.clisu-oracle-rdp-tunnel" => disabled
+		"com.ahnlab.astxagent" => disabled
+		"us.zoom.updater" => disabled
+		"com.google.keystone.agent" => disabled
+		"com.google.keystone.xpcservice" => disabled
+		"com.apple.ManagedClientAgent.enrollagent" => disabled
+		"com.surfshark.vpnclient.macos.direct.launchAgent" => enabled
+		"com.cli-jaw.jaw-work-f4d6d260" => disabled
+		"com.cli-jaw.--port-7ae09c28" => disabled
+		"com.wizvera.veraport" => disabled
+		"com.chatgpt-web.ocx-sidecar" => enabled
+		"si.goat.goat2.00a19420" => enabled
+[exit code: 0]
+

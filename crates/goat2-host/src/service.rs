@@ -6,7 +6,23 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 pub mod env;
+pub mod launchd;
 pub mod systemd;
+
+/// Dispatch to the service manager supported by this operating system.
+pub fn dispatch(
+    command: systemd::ServiceCommand,
+    dir: &Path,
+) -> Result<serde_json::Value, (i32, String)> {
+    #[cfg(target_os = "macos")]
+    {
+        launchd::dispatch(command, dir)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        systemd::dispatch(command, dir, std::env::consts::OS)
+    }
+}
 
 /// Which service manager this OS uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,8 +73,8 @@ pub fn suffix(data_dir: &Path) -> Option<String> {
 /// Launchd label, with a data-directory hash for non-default directories.
 pub fn label(data_dir: &Path) -> String {
     match suffix(data_dir) {
-        None => "si.goat.goat2-host".to_owned(),
-        Some(s) => format!("si.goat.goat2-host.{s}"),
+        None => "si.goat.goat2.host".to_owned(),
+        Some(s) => format!("si.goat.goat2.host.{s}"),
     }
 }
 
@@ -144,6 +160,13 @@ pub fn render_plist(spec: &Spec) -> Result<String, String> {
     let log = spec.data_dir.join("service.log");
     let log = xml_text(&log.to_string_lossy());
     let path_env = xml_text(&spec.path_env);
+    let home = home().ok_or("no HOME for launchd working directory")?;
+    let working_dir = home
+        .to_str()
+        .filter(|s| home.is_absolute() && !bad_text(s))
+        .ok_or("launchd requires an absolute UTF-8 HOME without control characters")?;
+    let working_dir = xml_text(working_dir);
+    let unit = xml_text(&format!("{label}.plist"));
     Ok(format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -159,7 +182,15 @@ pub fn render_plist(spec: &Spec) -> Result<String, String> {
 	<dict>
 		<key>PATH</key>
 		<string>{path_env}</string>
+		<key>GOAT2_HOST_OWNER</key>
+		<string>service</string>
+		<key>GOAT2_SERVICE_UNIT</key>
+		<string>{unit}</string>
 	</dict>
+	<key>WorkingDirectory</key>
+	<string>{working_dir}</string>
+	<key>ProcessType</key>
+	<string>Interactive</string>
 	<key>RunAtLoad</key>
 	<true/>
 	<key>KeepAlive</key>
@@ -341,10 +372,27 @@ mod tests {
     fn names_are_stable_and_distinct_from_v1_and_pen() {
         let d = home().unwrap().join(".goat2");
         assert_eq!(unit_base(&d), "goat2-host");
-        assert_eq!(label(&d), "si.goat.goat2-host");
+        assert_eq!(label(&d), "si.goat.goat2.host");
         let other = d.join("other");
         assert_ne!(unit_base(&d), unit_base(&other));
         assert_eq!(unit_base(&other), unit_base(&other));
+    }
+    #[test]
+    fn plist_escapes_values_and_sets_service_environment() {
+        let spec = Spec {
+            exe: "/opt/a&b/goat2-host".into(),
+            data_dir: "/home/a<b/data".into(),
+            port: 0,
+            path_env: "/opt/\"tools\":/bin".into(),
+        };
+        let plist = render_plist(&spec).unwrap();
+        assert!(plist.contains("/opt/a&amp;b/goat2-host"));
+        assert!(plist.contains("/home/a&lt;b/data"));
+        assert!(plist.contains("/opt/&quot;tools&quot;:/bin"));
+        assert!(plist.contains("<key>GOAT2_HOST_OWNER</key>\n\t\t<string>service</string>"));
+        assert!(plist.contains(&format!("<string>{}.plist</string>", label(&spec.data_dir))));
+        assert!(plist.contains("<key>WorkingDirectory</key>"));
+        assert!(plist.contains("<key>ProcessType</key>\n\t<string>Interactive</string>"));
     }
     #[test]
     fn service_definitions_quote_paths_and_keep_v1_restart_settings() {

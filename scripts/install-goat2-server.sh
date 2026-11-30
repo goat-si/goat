@@ -136,7 +136,7 @@ service_install() {
  service_call install "$@" >"$work/service-out" 2>&1 || code=$?
  cat "$work/service-out" >&2
  if [ "$code" -eq 0 ]; then return 0; fi
- if [ "$code" -eq 2 ] && grep -Eq 'not supported on this OS yet|not enabled in this build yet' "$work/service-out"; then
+ if [ "$os" != darwin ] && [ "$code" -eq 2 ] && grep -Eq 'not supported on this OS yet|not enabled in this build yet' "$work/service-out"; then
   say 'Service is unavailable in this build or on this OS; the binary is installed.'
   return 2
  fi
@@ -145,7 +145,7 @@ service_install() {
 if [ "$service" = 1 ]; then
  # Registration alone cannot interrupt a running app or service.
  code=0; service_install --no-start --data-dir "$data" || code=$?
- if [ "$code" -eq 0 ] && [ "$os" = linux ]; then
+ if [ "$code" -eq 0 ] && { [ "$os" = linux ] || [ "$os" = darwin ]; }; then
   host_code=0; host_status=$("$host" status --data-dir "$data" 2>"$work/status-error") || host_code=$?
   host_state=$(printf '%s\n' "$host_status" | json_state host) || fail 'cannot determine host status (valid JSON and python3 or jq required); service was registered but not started'
   case $host_code:$host_state in 0:running|1:stopped) ;; *) fail 'host status returned an inconsistent result; service was registered but not started';; esac

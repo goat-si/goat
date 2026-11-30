@@ -1,0 +1,898 @@
+//! Parsing of the launchd user-service manager's diagnostic output.
+//!
+//! The grammar deliberately distinguishes the job's `environment` block from launchd's
+//! inherited and default environment blocks. Ambiguous output must not authorize mutation.
+
+use std::collections::BTreeMap;
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Job {
+    pub program: String,
+    pub arguments: Vec<String>,
+    pub environment: BTreeMap<String, String>,
+    pub state: String,
+    pub pid: Option<u32>,
+}
+
+/// Parse a successful `launchctl print gui/<uid>/<label>` result. Refuse ambiguous fields.
+pub fn parse_job(output: &str) -> Result<Job, String> {
+    let mut program = None;
+    let mut arguments = None;
+    let mut environment = None;
+    let mut state = None;
+    let mut pid = None;
+    let mut lines = output.lines();
+    let header = lines.next().ok_or("empty launchctl output")?;
+    if !header.starts_with("gui/") || !header.ends_with(" = {") {
+        return Err("invalid launchctl job header".into());
+    }
+    let mut closed = false;
+    while let Some(line) = lines.next() {
+        if line == "}" {
+            closed = true;
+            break;
+        }
+        if let Some(value) = line.strip_prefix("\tprogram = ") {
+            set_once(&mut program, value.to_owned(), "program")?;
+        } else if let Some(value) = line.strip_prefix("\tstate = ") {
+            set_once(&mut state, value.to_owned(), "state")?;
+        } else if let Some(value) = line.strip_prefix("\tpid = ") {
+            let value = value.parse::<u32>().map_err(|_| "invalid launchctl pid")?;
+            if value == 0 {
+                return Err("invalid launchctl pid".into());
+            }
+            set_once(&mut pid, value, "pid")?;
+        } else if line == "\targuments = {" {
+            let mut values = Vec::new();
+            read_block(&mut lines, |line| {
+                values.push(line.to_owned());
+                Ok(())
+            })?;
+            set_once(&mut arguments, values, "arguments")?;
+        } else if line == "\tenvironment = {" {
+            let mut values = BTreeMap::new();
+            read_block(&mut lines, |line| {
+                let (key, value) = line.split_once(" => ").ok_or("invalid environment entry")?;
+                if key.is_empty() || values.insert(key.to_owned(), value.to_owned()).is_some() {
+                    return Err("duplicate or empty environment key".into());
+                }
+                Ok(())
+            })?;
+            set_once(&mut environment, values, "environment")?;
+        }
+    }
+    if !closed || lines.any(|line| !line.trim().is_empty()) {
+        return Err("unterminated or trailing launchctl output".into());
+    }
+    Ok(Job {
+        program: program.ok_or("missing program")?,
+        arguments: arguments.ok_or("missing arguments")?,
+        environment: environment.ok_or("missing environment")?,
+        state: state.ok_or("missing state")?,
+        pid,
+    })
+}
+
+/// A loaded job must match the service definition before any manager mutation.
+pub fn verify_loaded(job: &Job, spec: &super::Spec) -> Result<(), String> {
+    let exe = spec.exe.to_str().ok_or("non-UTF-8 executable")?;
+    let mut expected = vec![exe.to_owned()];
+    expected.extend(super::args(spec));
+    let unit = format!("{}.plist", super::label(&spec.data_dir));
+    if job.program != exe || job.arguments != expected {
+        return Err("launchd loaded a foreign program or arguments; refusing change".into());
+    }
+    if job.environment.get("GOAT2_HOST_OWNER").map(String::as_str) != Some("service")
+        || job
+            .environment
+            .get("GOAT2_SERVICE_UNIT")
+            .map(String::as_str)
+            != Some(unit.as_str())
+    {
+        return Err("launchd loaded foreign or missing service markers; refusing change".into());
+    }
+    Ok(())
+}
+
+fn set_once<T>(slot: &mut Option<T>, value: T, field: &str) -> Result<(), String> {
+    if slot.replace(value).is_some() {
+        return Err(format!("duplicate launchctl {field}"));
+    }
+    Ok(())
+}
+
+fn read_block<'a>(
+    lines: &mut impl Iterator<Item = &'a str>,
+    mut entry: impl FnMut(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    for line in lines {
+        if line == "\t}" {
+            return Ok(());
+        }
+        entry(line.strip_prefix("\t\t").ok_or("invalid launchctl block")?)?;
+    }
+    Err("unterminated launchctl block".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CAPTURE: &str = include_str!("fixtures/launchctl-macos-capture.txt");
+
+    fn capture(command: &str) -> &'static str {
+        CAPTURE
+            .split_once(command)
+            .unwrap()
+            .1
+            .split_once("\n[exit code:")
+            .unwrap()
+            .0
+            .trim_start_matches('\n')
+    }
+
+    #[test]
+    fn captured_running_and_stopped_jobs_are_parsed() {
+        let running = parse_job(capture("$ launchctl print gui/$(id -u)/si.goat.pen\n")).unwrap();
+        assert_eq!(running.program, "/Users/jun/.local/bin/pen");
+        assert_eq!(
+            running.arguments,
+            [
+                "/Users/jun/.local/bin/pen",
+                "up",
+                "--foreground",
+                "--service"
+            ]
+        );
+        assert_eq!(running.state, "running");
+        assert_eq!(running.pid, Some(30983));
+        assert_eq!(
+            running.environment.get("XPC_SERVICE_NAME").unwrap(),
+            "si.goat.pen"
+        );
+        assert!(!running.environment.contains_key("PATH"));
+        let stopped = parse_job(capture(
+            "$ launchctl print gui/$(id -u)/local.reap-skycomputeruseclient\n",
+        ))
+        .unwrap();
+        assert_eq!(stopped.state, "not running");
+        assert_eq!(stopped.pid, None);
+    }
+
+    #[test]
+    fn ownership_requires_exact_program_arguments_and_job_environment() {
+        let spec = super::super::Spec {
+            exe: "/Users/jun/bin/goat2-host".into(),
+            data_dir: "/Users/jun/data".into(),
+            port: 0,
+            path_env: "/bin".into(),
+        };
+        let unit = format!("{}.plist", super::super::label(&spec.data_dir));
+        let text = format!(
+            "gui/501/example = {{\n\tstate = running\n\tprogram = /Users/jun/bin/goat2-host\n\targuments = {{\n\t\t/Users/jun/bin/goat2-host\n\t\tserve\n\t\t--wait\n\t\t--data-dir\n\t\t/Users/jun/data\n\t}}\n\tenvironment = {{\n\t\tGOAT2_HOST_OWNER => service\n\t\tGOAT2_SERVICE_UNIT => {unit}\n\t}}\n\tpid = 42\n}}\n"
+        );
+        let job = parse_job(&text).unwrap();
+        assert!(verify_loaded(&job, &spec).is_ok());
+        assert!(
+            verify_loaded(
+                &parse_job(&text.replace("--wait", "--other")).unwrap(),
+                &spec
+            )
+            .is_err()
+        );
+        assert!(
+            verify_loaded(
+                &parse_job(&text.replace("GOAT2_HOST_OWNER => service", "GOAT2_HOST_OWNER => app"))
+                    .unwrap(),
+                &spec
+            )
+            .is_err()
+        );
+        assert!(
+            verify_loaded(
+                &parse_job(&text.replace("\tenvironment = {", "\tinherited environment = {"))
+                    .unwrap_or_else(|_| Job {
+                        environment: BTreeMap::new(),
+                        ..job
+                    }),
+                &spec
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn foreign_and_ambiguous_output_cannot_supply_markers() {
+        let original = capture("$ launchctl print gui/$(id -u)/si.goat.pen\n");
+        let spoofed = original.replace(
+            "\tdefault environment = {",
+            "\tdefault environment = {\n\t\tGOAT2_HOST_OWNER => service",
+        );
+        let job = parse_job(&spoofed).unwrap();
+        assert!(!job.environment.contains_key("GOAT2_HOST_OWNER"));
+        assert!(
+            parse_job(&original.replace("\tprogram = ", "\tprogram = /foreign\n\tprogram = "))
+                .is_err()
+        );
+        assert!(parse_job("Bad request.\nCould not find service").is_err());
+        assert!(parse_job(&original.replace("\tpid = 30983", "\tpid = 0")).is_err());
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod manager {
+    use super::{Job, parse_job, verify_loaded};
+    use crate::service::{
+        self, Spec,
+        systemd::{self, ManagerRunner, ProcessRunner, RunError, ServiceCommand},
+    };
+    use serde_json::{Value, json};
+    use std::{
+        io::{Read, Write},
+        os::unix::{
+            ffi::OsStrExt,
+            fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+        },
+        path::{Path, PathBuf},
+        time::{Duration, Instant},
+    };
+
+    struct Snapshot {
+        file: std::fs::File,
+        bytes: Vec<u8>,
+        dev: u64,
+        ino: u64,
+        spec: Spec,
+    }
+    struct Context<'a> {
+        runner: &'a dyn ManagerRunner,
+        dir: &'a Path,
+        plist: PathBuf,
+        label: String,
+        domain: String,
+        deadline: Instant,
+    }
+
+    impl Context<'_> {
+        fn remaining(&self) -> Result<Duration, String> {
+            self.deadline
+                .checked_duration_since(Instant::now())
+                .filter(|d| !d.is_zero())
+                .ok_or_else(|| "service command timed out after 60 seconds".into())
+        }
+        fn run(&self, program: &str, args: &[&str]) -> Result<String, String> {
+            self.runner
+                .run(
+                    program,
+                    args,
+                    self.remaining()?.min(Duration::from_secs(10)),
+                )
+                .map(|o| o.stdout)
+                .map_err(|e| format!("{program} {}: {e:?}", args.join(" ")))
+        }
+        fn target(&self) -> String {
+            format!("{}/{}", self.domain, self.label)
+        }
+        fn job(&self) -> Result<Option<Job>, String> {
+            let target = self.target();
+            match self.runner.run(
+                "launchctl",
+                &["print", &target],
+                self.remaining()?.min(Duration::from_secs(10)),
+            ) {
+                Ok(out) => {
+                    let expected = format!("{target} = {{");
+                    if out.stdout.lines().next() != Some(expected.as_str()) {
+                        return Err("launchctl returned a different job; refusing change".into());
+                    }
+                    Ok(Some(parse_job(&out.stdout)?))
+                }
+                Err(RunError::Failed(message))
+                    if message.contains(&format!(
+                        "Could not find service \"{}\" in domain for user gui:",
+                        self.label
+                    )) =>
+                {
+                    Ok(None)
+                }
+                Err(e) => Err(format!("cannot inspect launchd job {target}: {e:?}")),
+            }
+        }
+        fn json_file(&self, path: &Path) -> Result<Value, String> {
+            let path = path.to_str().ok_or("non-UTF-8 plist path")?;
+            let out = self.run("plutil", &["-convert", "json", "-o", "-", path])?;
+            serde_json::from_str(&out).map_err(|_| "cannot parse plist JSON".into())
+        }
+        fn temp(&self, bytes: &[u8]) -> Result<PathBuf, String> {
+            let parent = self.plist.parent().ok_or("plist has no parent")?;
+            let p = parent.join(format!(".goat2-plist-{}", uuid::Uuid::new_v4().simple()));
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&p)
+                .map_err(|e| e.to_string())?;
+            if let Err(e) = f
+                .write_all(bytes)
+                .and_then(|()| f.set_permissions(std::fs::Permissions::from_mode(0o644)))
+            {
+                let _ = std::fs::remove_file(&p);
+                return Err(e.to_string());
+            }
+            Ok(p)
+        }
+        fn snapshot(&self) -> Result<Option<Snapshot>, String> {
+            let mut file = match std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(&self.plist)
+            {
+                Ok(f) => f,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(e) => return Err(format!("open plist: {e}")),
+            };
+            let meta = file.metadata().map_err(|e| e.to_string())?;
+            if !meta.is_file() {
+                return Err("plist is not a regular file".into());
+            }
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+            let tmp = self.temp(&bytes)?;
+            let result = self.json_file(&tmp);
+            std::fs::remove_file(&tmp).map_err(|e| e.to_string())?;
+            let value = result?;
+            let argv = value["ProgramArguments"]
+                .as_array()
+                .ok_or("foreign plist: missing arguments")?;
+            let exe = argv
+                .first()
+                .and_then(Value::as_str)
+                .ok_or("foreign plist: missing program")?;
+            if Path::new(exe).file_name().and_then(|x| x.to_str()) != Some("goat2-host") {
+                return Err("foreign plist program".into());
+            }
+            let path = value["EnvironmentVariables"]["PATH"]
+                .as_str()
+                .ok_or("foreign plist PATH")?;
+            let port = match argv.as_slice() {
+                [_, _, _, _, _] => 0,
+                [_, _, _, _, _, flag, p] if flag.as_str() == Some("--port") => p
+                    .as_str()
+                    .and_then(|p| p.parse().ok())
+                    .filter(|p: &u16| *p != 0)
+                    .ok_or("foreign plist port")?,
+                _ => return Err("foreign plist arguments".into()),
+            };
+            let spec = Spec {
+                exe: exe.into(),
+                data_dir: self.dir.into(),
+                port,
+                path_env: path.into(),
+            };
+            let rendered = service::render_plist(&spec)?;
+            let expected_file = self.temp(rendered.as_bytes())?;
+            let expected = self.json_file(&expected_file);
+            std::fs::remove_file(&expected_file).map_err(|e| e.to_string())?;
+            if value != expected? {
+                return Err("foreign or changed plist; refusing change".into());
+            }
+            Ok(Some(Snapshot {
+                file,
+                bytes,
+                dev: meta.dev(),
+                ino: meta.ino(),
+                spec,
+            }))
+        }
+        fn loaded(&self, snap: Option<&Snapshot>) -> Result<Option<Job>, String> {
+            let job = self.job()?;
+            if let Some(job) = &job {
+                verify_loaded(
+                    job,
+                    &snap
+                        .ok_or("loaded job without owned plist; refusing change")?
+                        .spec,
+                )?;
+            }
+            Ok(job)
+        }
+        fn enabled(&self) -> Result<bool, String> {
+            let out = self.run("launchctl", &["print-disabled", &self.domain])?;
+            let needle = format!("\"{}\" => ", self.label);
+            let mut found = None;
+            for line in out.lines() {
+                if let Some(v) = line.trim().strip_prefix(&needle) {
+                    if found.is_some() {
+                        return Err("ambiguous launchctl disabled state".into());
+                    }
+                    found = Some(match v {
+                        "enabled" => true,
+                        "disabled" => false,
+                        _ => return Err("unknown launchctl disabled state".into()),
+                    });
+                }
+            }
+            if !out.contains("disabled services = {") {
+                return Err("invalid launchctl disabled state".into());
+            }
+            Ok(found.unwrap_or(true))
+        }
+        fn report(&self) -> Result<Value, String> {
+            let snapshot = self.snapshot()?;
+            let job = self.loaded(snapshot.as_ref())?;
+            let enabled = self.enabled()?;
+            let host = self
+                .runner
+                .host_status(self.dir, self.remaining()?.min(Duration::from_secs(2)));
+            let pid = job.as_ref().and_then(|j| j.pid).unwrap_or(0);
+            let running = pid != 0
+                && job.as_ref().is_some_and(|j| j.state == "running")
+                && host["running"] == true
+                && host["owner"] == "service"
+                && host["pid"].as_u64() == Some(pid.into())
+                && host["dataDir"].as_str() == self.dir.to_str();
+            let mut problems = Vec::new();
+            if snapshot.is_some() && !enabled {
+                problems.push("service-disabled");
+            }
+            if snapshot.is_some() && !running {
+                problems.push("service-stopped");
+            }
+            Ok(
+                json!({"installed":snapshot.is_some(),"running":running,"state":if running {"running"} else if snapshot.is_none() {"not installed"} else if host["running"] == true {"held by another host"} else {"inactive"},"manager":"launchd","name":self.label,"mainPid":pid,"enabled":enabled,"problems":problems,"server":host}),
+            )
+        }
+        fn verify_running(&self, previous: Option<u64>) -> Result<Value, String> {
+            let until = Instant::now() + Duration::from_secs(20);
+            loop {
+                let report = self.report()?;
+                if report["running"] == true && previous != report["mainPid"].as_u64() {
+                    return Ok(report);
+                }
+                if Instant::now() >= until {
+                    return Err(format!("service did not verify as running: {report}"));
+                }
+                std::thread::sleep(Duration::from_millis(200).min(self.remaining()?));
+            }
+        }
+        fn checked_job(&self) -> Result<(Snapshot, Option<Job>), String> {
+            let snap = self.snapshot()?.ok_or("service is not installed")?;
+            let job = self.loaded(Some(&snap))?;
+            Ok((snap, job))
+        }
+        fn unchanged(&self, original: &Snapshot) -> bool {
+            let Ok(meta) = std::fs::symlink_metadata(&self.plist) else {
+                return false;
+            };
+            meta.is_file()
+                && !meta.file_type().is_symlink()
+                && meta.dev() == original.dev
+                && meta.ino() == original.ino
+                && std::fs::read(&self.plist).is_ok_and(|b| b == original.bytes)
+        }
+        fn displaced_matches(path: &Path, original: &Snapshot) -> bool {
+            let Ok(meta) = std::fs::symlink_metadata(path) else {
+                return false;
+            };
+            let held = original.file.metadata().ok();
+            meta.is_file()
+                && !meta.file_type().is_symlink()
+                && meta.dev() == original.dev
+                && meta.ino() == original.ino
+                && held.is_some_and(|m| m.dev() == original.dev && m.ino() == original.ino)
+                && std::fs::read(path).is_ok_and(|b| b == original.bytes)
+        }
+        fn replace(&self, tmp: &Path, original: Option<&Snapshot>) -> Result<(), String> {
+            self.runner.before_boundary(
+                if original.is_some() {
+                    "replace"
+                } else {
+                    "create"
+                },
+                &self.plist,
+            );
+            if let Some(original) = original {
+                rename(tmp, &self.plist, libc::RENAME_SWAP)?;
+                if !Self::displaced_matches(tmp, original) {
+                    return Err(format!(
+                        "plist changed at replacement; preserve {} and {}",
+                        self.plist.display(),
+                        tmp.display()
+                    ));
+                }
+                std::fs::remove_file(tmp).map_err(|e| e.to_string())?;
+            } else {
+                rename(tmp, &self.plist, libc::RENAME_EXCL)?;
+            }
+            Ok(())
+        }
+        fn remove(&self, original: &Snapshot) -> Result<(), String> {
+            let saved = self
+                .plist
+                .parent()
+                .ok_or("plist has no parent")?
+                .join(format!(".goat2-remove-{}", uuid::Uuid::new_v4().simple()));
+            self.runner.before_boundary("remove", &self.plist);
+            rename(&self.plist, &saved, libc::RENAME_EXCL)?;
+            if !Self::displaced_matches(&saved, original) {
+                rename(&saved, &self.plist, libc::RENAME_EXCL)
+                    .map_err(|e| format!("plist changed; preserve {}: {e}", saved.display()))?;
+                return Err("plist changed at removal; refusing change".into());
+            }
+            std::fs::remove_file(saved).map_err(|e| e.to_string())
+        }
+        fn safe_host_record(&self) -> Result<(), String> {
+            let path = self.dir.join("host.json");
+            match std::fs::symlink_metadata(&path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => {}
+                _ => {
+                    return Err(
+                        "host.json cannot be safely inspected; refusing manager change".into(),
+                    );
+                }
+            }
+            let bytes = std::fs::read(&path).map_err(|_| "host.json cannot be read")?;
+            let owner = serde_json::from_slice::<Value>(&bytes)
+                .ok()
+                .and_then(|v| v["owner"].as_str().map(str::to_owned));
+            if !matches!(owner.as_deref(), Some("app" | "service"))
+                || crate::server::read_host_json(&path).is_none()
+            {
+                return Err(
+                    "host.json has an unknown owner or invalid record; refusing manager change"
+                        .into(),
+                );
+            }
+            Ok(())
+        }
+        fn bootstrap(&self) -> Result<(), String> {
+            self.safe_host_record()?;
+            let snap = self.snapshot()?.ok_or("plist disappeared")?;
+            if !self.unchanged(&snap) || self.loaded(Some(&snap))?.is_some() {
+                return Err("plist or job changed before bootstrap".into());
+            }
+            self.run("launchctl", &["enable", &self.target()])?;
+            if !self.unchanged(&snap) || self.job()?.is_some() {
+                return Err("plist or job changed before bootstrap".into());
+            }
+            self.run(
+                "launchctl",
+                &[
+                    "bootstrap",
+                    &self.domain,
+                    self.plist.to_str().ok_or("non-UTF-8 plist")?,
+                ],
+            )?;
+            let (loaded_snapshot, loaded) = self.checked_job()?;
+            if loaded.is_none() || !self.unchanged(&loaded_snapshot) {
+                return Err("bootstrap did not load owned job".into());
+            }
+            Ok(())
+        }
+        fn mutate(&self, verb: &str) -> Result<(), String> {
+            self.safe_host_record()?;
+            let (snap, job) = self.checked_job()?;
+            if job.is_none() || !self.unchanged(&snap) {
+                return Err("launchd job is not loaded or plist changed".into());
+            }
+            if verb == "kickstart" {
+                self.run("launchctl", &[verb, "-k", &self.target()])?;
+            } else if verb == "bootout" {
+                self.run("launchctl", &[verb, "--wait", &self.target()])?;
+            } else {
+                return Err("unsupported launchd mutation".into());
+            }
+            Ok(())
+        }
+    }
+    fn rename(from: &Path, to: &Path, flags: u32) -> Result<(), String> {
+        let from =
+            std::ffi::CString::new(from.as_os_str().as_bytes()).map_err(|_| "NUL in path")?;
+        let to = std::ffi::CString::new(to.as_os_str().as_bytes()).map_err(|_| "NUL in path")?;
+        // SAFETY: both C strings remain alive for the duration of renamex_np.
+        if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), flags) } == 0 {
+            Ok(())
+        } else {
+            Err(format!(
+                "safe plist rename: {}",
+                std::io::Error::last_os_error()
+            ))
+        }
+    }
+    pub fn dispatch(command: ServiceCommand, dir: &Path) -> Result<Value, (i32, String)> {
+        let exe = std::env::current_exe()
+            .and_then(std::fs::canonicalize)
+            .map_err(|e| (1, e.to_string()))?;
+        let home = service::home().ok_or((1, "no HOME".to_owned()))?;
+        // SAFETY: geteuid has no arguments or memory effects.
+        let uid = unsafe { libc::geteuid() };
+        execute(
+            &ProcessRunner,
+            command,
+            dir,
+            &home.join("Library/LaunchAgents"),
+            &exe,
+            &std::env::var("PATH").unwrap_or_default(),
+            uid,
+        )
+        .map_err(|e| (1, e))
+    }
+    fn execute(
+        runner: &dyn ManagerRunner,
+        command: ServiceCommand,
+        dir: &Path,
+        agent_dir: &Path,
+        exe: &Path,
+        path: &str,
+        uid: u32,
+    ) -> Result<Value, String> {
+        let label = service::label(dir);
+        let ctx = Context {
+            runner,
+            dir,
+            plist: agent_dir.join(format!("{label}.plist")),
+            label,
+            domain: format!("gui/{uid}"),
+            deadline: Instant::now() + Duration::from_secs(60),
+        };
+        std::fs::create_dir_all(agent_dir).map_err(|e| e.to_string())?;
+        let _lock = systemd::lock_unit(
+            &agent_dir.join(format!(".{}.goat2.lock", ctx.label)),
+            ctx.deadline,
+        )?;
+        match command {
+            ServiceCommand::Status => ctx.report(),
+            ServiceCommand::Install {
+                no_start,
+                allow_dev_binary,
+            } => {
+                if !allow_dev_binary && systemd::bad_binary(exe) {
+                    return Err("refusing binary under a temporary or cargo target directory; use --allow-dev-binary".into());
+                }
+                if exe.file_name().and_then(|n| n.to_str()) != Some("goat2-host") {
+                    return Err("executable must be named goat2-host".into());
+                }
+                let spec = Spec {
+                    exe: exe.into(),
+                    data_dir: dir.into(),
+                    port: 0,
+                    path_env: path.into(),
+                };
+                let body = service::render_plist(&spec)?;
+                let old = ctx.snapshot()?;
+                let job = ctx.loaded(old.as_ref())?;
+                if no_start
+                    && job.is_some()
+                    && old.as_ref().is_some_and(|s| s.bytes != body.as_bytes())
+                {
+                    return Err(
+                        "loaded service would change; refusing --no-start replacement".into(),
+                    );
+                }
+                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+                if !no_start && job.is_some() {
+                    ctx.mutate("bootout")?;
+                }
+                if old.as_ref().is_some_and(|s| !ctx.unchanged(s)) {
+                    return Err("plist changed before replacement".into());
+                }
+                let tmp = ctx.temp(body.as_bytes())?;
+                ctx.replace(&tmp, old.as_ref())?;
+                if no_start {
+                    return ctx.report();
+                }
+                ctx.bootstrap()?;
+                ctx.mutate("kickstart")?;
+                ctx.verify_running(None)
+            }
+            ServiceCommand::Restart => {
+                let (_, job) = ctx.checked_job()?;
+                let previous = job.as_ref().and_then(|j| j.pid).map(u64::from);
+                if job.is_none() {
+                    ctx.bootstrap()?;
+                }
+                ctx.mutate("kickstart")?;
+                ctx.verify_running(previous)
+            }
+            ServiceCommand::Uninstall => {
+                let Some(original) = ctx.snapshot()? else {
+                    ctx.loaded(None)?;
+                    return Ok(json!({"installed":false,"running":false}));
+                };
+                if ctx.loaded(Some(&original))?.is_some() {
+                    ctx.mutate("bootout")?;
+                }
+                if !ctx.unchanged(&original) {
+                    return Err("plist changed before removal".into());
+                }
+                ctx.remove(&original)?;
+                Ok(json!({"installed":false,"running":false}))
+            }
+        }
+    }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::service::systemd::Output;
+        use std::cell::RefCell;
+
+        struct Fake {
+            job: RefCell<Option<String>>,
+            calls: RefCell<Vec<String>>,
+            host: Value,
+            contest: bool,
+        }
+        impl ManagerRunner for Fake {
+            fn run(
+                &self,
+                program: &str,
+                args: &[&str],
+                timeout: Duration,
+            ) -> Result<Output, RunError> {
+                if program == "plutil" {
+                    return ProcessRunner.run(program, args, timeout);
+                }
+                self.calls
+                    .borrow_mut()
+                    .push(format!("{program} {}", args.join(" ")));
+                match args.first().copied() {
+                    Some("print") => self
+                        .job
+                        .borrow()
+                        .clone()
+                        .map(|stdout| Output { stdout })
+                        .ok_or_else(|| {
+                            let label = args[1].rsplit('/').next().unwrap();
+                            RunError::Failed(format!(
+                                "Could not find service \"{label}\" in domain for user gui: 501"
+                            ))
+                        }),
+                    Some("print-disabled") => Ok(Output {
+                        stdout: "disabled services = {\n}\n".into(),
+                    }),
+                    Some("bootout") => {
+                        *self.job.borrow_mut() = None;
+                        Ok(Output {
+                            stdout: String::new(),
+                        })
+                    }
+                    _ => Ok(Output {
+                        stdout: String::new(),
+                    }),
+                }
+            }
+            fn host_status(&self, _: &Path, _: Duration) -> Value {
+                self.host.clone()
+            }
+            fn before_boundary(&self, operation: &str, path: &Path) {
+                if self.contest && operation == "replace" {
+                    std::fs::write(path, b"foreign edit").unwrap();
+                }
+            }
+        }
+        fn setup() -> (tempfile::TempDir, PathBuf, PathBuf, Spec) {
+            let temp = tempfile::tempdir().unwrap();
+            let dir = temp.path().join("data");
+            let agents = temp.path().join("agents");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::create_dir_all(&agents).unwrap();
+            let spec = Spec {
+                exe: "/opt/goat2-host".into(),
+                data_dir: dir.clone(),
+                port: 0,
+                path_env: "/bin".into(),
+            };
+            (temp, dir, agents, spec)
+        }
+        fn fake(spec: &Spec) -> Fake {
+            let label = service::label(&spec.data_dir);
+            let job = format!(
+                "gui/501/{label} = {{\n\tstate = running\n\tprogram = {}\n\targuments = {{\n\t\t{}\n\t\tserve\n\t\t--wait\n\t\t--data-dir\n\t\t{}\n\t}}\n\tenvironment = {{\n\t\tGOAT2_HOST_OWNER => service\n\t\tGOAT2_SERVICE_UNIT => {label}.plist\n\t}}\n\tpid = 42\n}}\n",
+                spec.exe.display(),
+                spec.exe.display(),
+                spec.data_dir.display()
+            );
+            Fake {
+                job: RefCell::new(Some(job)),
+                calls: RefCell::new(Vec::new()),
+                host: json!({"running":true,"owner":"service","pid":42,"dataDir":spec.data_dir}),
+                contest: false,
+            }
+        }
+        fn plist(agents: &Path, spec: &Spec) -> PathBuf {
+            agents.join(format!("{}.plist", service::label(&spec.data_dir)))
+        }
+        fn owned(agents: &Path, spec: &Spec) {
+            std::fs::write(plist(agents, spec), service::render_plist(spec).unwrap()).unwrap();
+        }
+        fn execute_for(
+            fake: &Fake,
+            cmd: ServiceCommand,
+            dir: &Path,
+            agents: &Path,
+            spec: &Spec,
+        ) -> Result<Value, String> {
+            execute(fake, cmd, dir, agents, &spec.exe, &spec.path_env, 501)
+        }
+        #[test]
+        fn foreign_plist_is_refused_before_manager_mutation() {
+            let (_tmp, dir, agents, spec) = setup();
+            std::fs::write(plist(&agents,&spec), b"<plist version=\"1.0\"><dict><key>Label</key><string>foreign</string></dict></plist>").unwrap();
+            let runner = fake(&spec);
+            assert!(execute_for(&runner, ServiceCommand::Uninstall, &dir, &agents, &spec).is_err());
+            assert!(runner.calls.borrow().is_empty());
+            assert!(plist(&agents, &spec).exists());
+        }
+        #[test]
+        fn loaded_foreign_arguments_are_refused_before_bootout() {
+            let (_tmp, dir, agents, spec) = setup();
+            owned(&agents, &spec);
+            let runner = fake(&spec);
+            let foreign = runner
+                .job
+                .borrow()
+                .as_ref()
+                .map(|s| s.replace("\t\t--wait", "\t\t--other"));
+            *runner.job.borrow_mut() = foreign;
+            assert!(execute_for(&runner, ServiceCommand::Uninstall, &dir, &agents, &spec).is_err());
+            assert!(!runner.calls.borrow().iter().any(|s| s.contains("bootout")));
+            assert!(plist(&agents, &spec).exists());
+        }
+        #[test]
+        fn status_requires_host_pid_to_match_job() {
+            let (_tmp, dir, agents, spec) = setup();
+            owned(&agents, &spec);
+            let mut runner = fake(&spec);
+            runner.host["pid"] = json!(43);
+            let status =
+                execute_for(&runner, ServiceCommand::Status, &dir, &agents, &spec).unwrap();
+            assert_eq!(status["mainPid"], 42);
+            assert_eq!(status["running"], false);
+        }
+        #[test]
+        fn uninstall_removes_only_owned_plist_and_keeps_data() {
+            let (_tmp, dir, agents, spec) = setup();
+            owned(&agents, &spec);
+            std::fs::write(dir.join("keep"), b"important").unwrap();
+            let runner = fake(&spec);
+            let status =
+                execute_for(&runner, ServiceCommand::Uninstall, &dir, &agents, &spec).unwrap();
+            assert_eq!(status["installed"], false);
+            assert!(!plist(&agents, &spec).exists());
+            assert_eq!(std::fs::read(dir.join("keep")).unwrap(), b"important");
+            assert!(runner.calls.borrow().iter().any(|s| s.contains("bootout")));
+        }
+        #[test]
+        fn contested_swap_never_swaps_back_or_unlinks_the_displaced_file() {
+            let (_tmp, dir, agents, spec) = setup();
+            owned(&agents, &spec);
+            let mut runner = fake(&spec);
+            runner.contest = true;
+            *runner.job.borrow_mut() = None;
+            let result = execute_for(
+                &runner,
+                ServiceCommand::Install {
+                    no_start: true,
+                    allow_dev_binary: true,
+                },
+                &dir,
+                &agents,
+                &spec,
+            );
+            assert!(result.unwrap_err().contains("plist changed at replacement"));
+            assert_eq!(
+                std::fs::read(plist(&agents, &spec)).unwrap(),
+                service::render_plist(&spec).unwrap().as_bytes()
+            );
+            assert!(
+                std::fs::read_dir(&agents)
+                    .unwrap()
+                    .any(|e| std::fs::read(e.unwrap().path()).is_ok_and(|b| b == b"foreign edit"))
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub use manager::dispatch;

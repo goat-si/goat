@@ -51,7 +51,7 @@ fn main() {
     let (cfg, wait) = match Command::from_env_and_args(args) {
         Ok(Command::Run { cfg, wait }) => (cfg, wait),
         Ok(Command::Service { command, data_dir }) => {
-            match goat2_host::service::systemd::dispatch(command, &data_dir, std::env::consts::OS) {
+            match goat2_host::service::dispatch(command, &data_dir) {
                 Ok(report) => {
                     println!("{report}");
                     return;

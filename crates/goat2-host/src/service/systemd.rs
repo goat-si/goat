@@ -776,7 +776,7 @@ fn unit_dir() -> Result<PathBuf, String> {
         .ok_or("no HOME")?
         .join("systemd/user"))
 }
-fn bad_binary(exe: &Path) -> bool {
+pub(super) fn bad_binary(exe: &Path) -> bool {
     exe.starts_with("/tmp")
         || exe.starts_with("/var/tmp")
         || exe.starts_with(std::env::temp_dir())
@@ -803,7 +803,7 @@ pub fn dispatch(command: ServiceCommand, dir: &Path, os: &str) -> Result<Value, 
 }
 // Advisory lock serializes GOAT commands. An unrelated editor that ignores it is outside this guarantee.
 #[cfg(unix)]
-fn lock_unit(path: &Path, deadline: Instant) -> Result<std::fs::File, String> {
+pub(super) fn lock_unit(path: &Path, deadline: Instant) -> Result<std::fs::File, String> {
     use std::os::unix::fs::OpenOptionsExt;
     let f = std::fs::OpenOptions::new()
         .read(true)
@@ -834,7 +834,7 @@ fn lock_unit(path: &Path, deadline: Instant) -> Result<std::fs::File, String> {
     }
 }
 #[cfg(not(unix))]
-fn lock_unit(_: &Path, _: Instant) -> Result<std::fs::File, String> {
+pub(super) fn lock_unit(_: &Path, _: Instant) -> Result<std::fs::File, String> {
     Err("service management is not supported on this OS".into())
 }
 #[cfg(target_os = "linux")]
