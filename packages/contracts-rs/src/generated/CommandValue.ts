@@ -5,6 +5,7 @@ import type { AssetUrl } from "./AssetUrl.ts";
 import type { BotId } from "./BotId.ts";
 import type { BotProfile } from "./BotProfile.ts";
 import type { ChannelListBotNotesResult } from "./ChannelListBotNotesResult.ts";
+import type { DirectoryBrowse } from "./DirectoryBrowse.ts";
 import type { InputId } from "./InputId.ts";
 import type { McpAppCallToolResult } from "./McpAppCallToolResult.ts";
 import type { McpAppReadResourceResult } from "./McpAppReadResourceResult.ts";
@@ -71,6 +72,10 @@ mcpReadResource?: McpAppReadResourceResult,
  * `workspace_list_entries`: the folder's children.
  */
 workspaceListing?: WorkspaceListing,
+/**
+ * `browse_directory`: the folder listed and its matching child folders (C5-23).
+ */
+directoryBrowse?: DirectoryBrowse,
 /**
  * `workspace_read_file`: the file's text (or one page of it).
  */

@@ -406,6 +406,14 @@ export const client_frame__archive_thread = {
   "type": "archive_thread"
 } satisfies ClientFrame;
 
+export const client_frame__browse_directory = {
+  "clientRequestId": "c",
+  "cwd": "/Users/demo/Developer/web",
+  "partialPath": "./src",
+  "reqId": "r",
+  "type": "browse_directory"
+} satisfies ClientFrame;
+
 export const client_frame__cancel_queued = {
   "clientRequestId": "example",
   "inputId": "example",

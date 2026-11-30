@@ -518,6 +518,8 @@ export class FakeHost implements Transport {
       case "forget_machine":
       case "trust_machine":
         return this.fail("not_available", "Remote machines are not available in this demo.");
+      case "browse_directory":
+        return this.fail("not_available", "Browsing the host's folders is not available in this demo.");
       case "open_machine":
       case "set_machine_interest":
         return frame.machine.nodeId === "demo-local"

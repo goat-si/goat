@@ -365,6 +365,8 @@ pub fn render_limits() -> String {
         WORKSPACE_FILE_PATH_MAX_UTF16,
         WORKSPACE_FILE_CONTENTS_MAX_BYTES,
         WORKSPACE_FILE_VERSION_MAX_BYTES,
+        BROWSE_PATH_MAX_UTF16,
+        BROWSE_ENTRIES_MAX,
     );
     let tags = LogEvent::TYPE_TAGS
         .iter()

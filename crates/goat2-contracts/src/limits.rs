@@ -145,6 +145,12 @@ pub const WORKSPACE_FILE_PATH_MAX_UTF16: usize = 512;
 pub const WORKSPACE_FILE_CONTENTS_MAX_BYTES: usize = 1024 * 1024;
 /// A file `version` (and `expectedVersion`): opaque, at most this many bytes.
 pub const WORKSPACE_FILE_VERSION_MAX_BYTES: usize = 128;
+/// `browse_directory` `partialPath` and `cwd`, in UTF-16 units after trimming (v1
+/// `FILESYSTEM_PATH_MAX_LENGTH`, filesystem.ts:4 @ 916b5ccc1b2).
+pub const BROWSE_PATH_MAX_UTF16: usize = 512;
+/// Entries in one `directoryBrowse` answer; past it the host sets `truncated` (GOAT 2; v1 had
+/// no bound).
+pub const BROWSE_ENTRIES_MAX: usize = 1000;
 /// UI connection ping interval.
 pub const PING_INTERVAL_SECS: u64 = 30;
 /// A host linking a peer waits at most this long for the peer stream's first frame, mesh_hello (R-D).
