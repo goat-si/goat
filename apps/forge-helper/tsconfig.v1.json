@@ -44,6 +44,9 @@
       "@goat/client-runtime/errors": [
         "../../apps/web/src/v1/packages/client-runtime/src/errors/index.ts"
       ],
+      "@goat/client-runtime/file-preview": [
+        "../../apps/web/src/v1/packages/client-runtime/src/filePreview.ts"
+      ],
       "@goat/client-runtime/goatBot": [
         "../../apps/web/src/v1/seam/packages/client-runtime/src/goatBot/index.ts"
       ],
@@ -61,6 +64,9 @@
       ],
       "@goat/client-runtime/media-actions": [
         "../../apps/web/src/v1/packages/client-runtime/src/mediaActions.ts"
+      ],
+      "@goat/client-runtime/media-reference": [
+        "../../apps/web/src/v1/packages/client-runtime/src/mediaReference.ts"
       ],
       "@goat/client-runtime/media-source": [
         "../../apps/web/src/v1/packages/client-runtime/src/mediaSource.ts"
@@ -85,6 +91,12 @@
       ],
       "@goat/client-runtime/source-control-clients": [
         "../../apps/web/src/v1/packages/client-runtime/src/sourceControlClients.ts"
+      ],
+      "@goat/client-runtime/state/assets": [
+        "../../apps/web/src/v1/seam/packages/client-runtime/src/state/assets.ts"
+      ],
+      "@goat/client-runtime/state/attachments": [
+        "../../apps/web/src/v1/seam/packages/client-runtime/src/state/attachments.ts"
       ],
       "@goat/client-runtime/state/cloud-task": [
         "../../apps/web/src/v1/packages/client-runtime/src/state/cloudTask.ts"
@@ -254,6 +266,9 @@
       "@goat/client-runtime/worktree-setup": [
         "../../apps/web/src/v1/packages/client-runtime/src/worktreeSetup.ts"
       ],
+      "@goat/client-runtime/zip/bounded-zip": [
+        "../../apps/web/src/v1/seam/packages/client-runtime/src/zip/boundedZip.ts"
+      ],
       "@goat/contracts": [
         "../../apps/web/src/v1/packages/contracts/src/index.ts"
       ],
@@ -365,6 +380,9 @@
       "@goat/shared/composerTrigger": [
         "../../apps/web/src/v1/packages/shared/src/composerTrigger.ts"
       ],
+      "@goat/shared/delimitedPreview": [
+        "../../apps/web/src/v1/packages/shared/src/delimitedPreview.ts"
+      ],
       "@goat/shared/diffCutLines": [
         "v1/packages/shared/src/diffCutLines.ts"
       ],
@@ -406,6 +424,9 @@
       ],
       "@goat/shared/keybindings": [
         "../../apps/web/src/v1/packages/shared/src/keybindings.ts"
+      ],
+      "@goat/shared/markdownFrontmatter": [
+        "../../apps/web/src/v1/packages/shared/src/markdownFrontmatter.ts"
       ],
       "@goat/shared/markdownLinks": [
         "../../apps/web/src/v1/packages/shared/src/markdownLinks.ts"

@@ -54,7 +54,10 @@ const SHUTDOWN_BYTES: usize = 128;
 /// Trusted launch configuration. Construction performs no I/O.
 #[derive(Clone, Debug)]
 pub struct HelperConfig {
-    /// Executable, normally an absolute path to Node.
+    /// Absolute path to the real Node (or Electron-as-Node) executable, never a
+    /// shim that re-spawns Node. The supervisor relies on its direct child being
+    /// the helper for process-group, nice and exit observation, and on the
+    /// helper receiving exactly the allowlisted environment.
     pub program: PathBuf,
     /// Arguments identifying the helper entry point.
     pub args: Vec<OsString>,

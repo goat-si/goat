@@ -3,7 +3,7 @@ use std::{
     ffi::OsString,
     num::NonZeroU32,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 
@@ -32,6 +32,18 @@ fn fixture(name: &str) -> PathBuf {
         .join("../../apps/forge-helper/test/fixtures")
         .join(name)
 }
+/// Loader hook for fixtures that import the lifted v1 sources. Those need the
+/// helper's Node dependencies; without them the fixture dies before it reports
+/// readiness, so fail here with the fix instead of a readiness timeout.
+fn v1_hooks() -> PathBuf {
+    let modules =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/forge-helper/node_modules/effect");
+    assert!(
+        modules.is_dir(),
+        "apps/forge-helper dependencies are missing: run `pnpm install --frozen-lockfile` at the repository root before `cargo test -p goat2-host`"
+    );
+    fixture("../support/v1Hooks.ts")
+}
 fn key(number: u32) -> PullRequestRef {
     PullRequestRef {
         cwd: "/repo".into(),
@@ -43,11 +55,28 @@ fn key(number: u32) -> PullRequestRef {
 fn summary(number: u32) -> Value {
     json!({"host":"github.com", "repository":"owner/repo", "number": number, "url":"https://example.test/pr", "state":"open", "title":format!("PR {number}"), "headBranch":"feature", "baseBranch":"main", "isDraft":false, "updatedAt":null, "syncedAt":"now"})
 }
+fn node_executable() -> &'static Path {
+    static NODE: OnceLock<PathBuf> = OnceLock::new();
+    NODE.get_or_init(|| {
+        let output = std::process::Command::new("node")
+            .args(["-p", "process.execPath"])
+            .output()
+            .expect("resolve the Node executable from PATH");
+        assert!(output.status.success(), "Node executable lookup failed");
+        let stdout = String::from_utf8(output.stdout).expect("Node executable path is UTF-8");
+        let path = PathBuf::from(stdout.trim_end_matches(['\r', '\n']));
+        assert!(
+            path.is_absolute() && path.is_file(),
+            "invalid Node executable path"
+        );
+        path
+    })
+}
 fn config(entry: &str, args: Vec<OsString>, timeout: Duration) -> HelperConfig {
     let mut all = vec![fixture(entry).into_os_string()];
     all.extend(args);
     HelperConfig {
-        program: "node".into(),
+        program: node_executable().into(),
         args: all,
         initialize: json!({"protocol":1,"driver":"fake","fake":{"pullRequests":[summary(1), summary(2)]}}),
         timeout,
@@ -170,9 +199,9 @@ async fn provider_tree_dies_on_helper_sigkill_and_generation_retirement() {
         let descendant_file = dir.path().join("descendant");
         let retire_file = dir.path().join("retire");
         let group_file = dir.path().join("group");
-        let hook = fixture("../support/v1Hooks.ts");
+        let hook = v1_hooks();
         let backend = Arc::new(HelperBackend::new(HelperConfig {
-            program: "node".into(),
+            program: node_executable().into(),
             args: vec![
                 "--import".into(),
                 hook.into_os_string(),
@@ -236,7 +265,7 @@ async fn obsolete_group_announcement_retires_helper() {
     let descendant_file = dir.path().join("descendant");
     let announcement_file = dir.path().join("announced");
     let backend = Arc::new(HelperBackend::new(HelperConfig {
-        program: "node".into(),
+        program: node_executable().into(),
         args: vec![
             fixture("raw-group-main.ts").into_os_string(),
             helper_file.as_os_str().into(),
@@ -291,10 +320,10 @@ async fn helper_death_before_handoff_never_launches_credentialed_child() {
     let descendant_file = dir.path().join("descendant");
     let group_file = dir.path().join("group");
     let backend = Arc::new(HelperBackend::new(HelperConfig {
-        program: "node".into(),
+        program: node_executable().into(),
         args: vec![
             "--import".into(),
-            fixture("../support/v1Hooks.ts").into_os_string(),
+            v1_hooks().into_os_string(),
             fixture("provider-tree-main.ts").into_os_string(),
             helper_file.as_os_str().into(),
             child_file.as_os_str().into(),

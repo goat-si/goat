@@ -1,6 +1,12 @@
 # forge-helper private stdio protocol (v1)
 
-`@goat2/forge-helper` is a machine-local Node >=22.18 process for the Rust forge supervisor.
+`@goat2/forge-helper` is a machine-local process for the Rust forge supervisor. The bundled helper
+runs on Node >=22.19 (`engines`). Its source tests, typecheck and `check-v1` script run
+TypeScript directly and therefore need a Node build that includes type stripping (official builds
+from 22.18 do); a distribution build compiled without it fails with `ERR_UNKNOWN_FILE_EXTENSION` or
+`ERR_NO_TYPESCRIPT`, while the bundled helper still runs there.
+The supervisor must launch the real Node executable, never a version-manager shim that re-spawns
+Node, because it relies on its direct child being the helper.
 Only trusted test fixtures inject a fake; no protocol request can enable it in production.
 
 ## Framing and lifecycle
@@ -31,6 +37,8 @@ LFs; overflow or a write failure ends the helper with a fixed diagnostic. The bo
 complete frames and serializes output. A `cancel` uses its own id and targets an outstanding
 `pr.get`, `pr.detail`, `forge.providers` or `credential.gitlab_cli`; the helper aborts its driver and, after cleanup settles, sends the original `cancelled` once, followed by `{}` for
 the cancel. An already settled or unknown target is acknowledged without changing its outcome.
+Each target holds at most one waiting acknowledgement; a further `cancel` for that target while it
+settles gets `busy` at once, so cancel reservations stay within the 64-call bound.
 Canceled driver work remains counted until it actually settles, and a late completion emits no
 second response. The supervisor must retire the process if it cannot queue a required cancellation.
 

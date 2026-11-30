@@ -27,6 +27,8 @@ interface Pending {
   readonly releaseOperation: () => void;
   settled: boolean;
   operationDone: boolean;
+  /** A cancel acknowledgement is already waiting on this request. */
+  cancelAcked: boolean;
 }
 interface WriteItem {
   readonly line: string;
@@ -175,7 +177,7 @@ export function createServer(options: ServerOptions) {
     let resolveOperation: () => void = () => {};
     const operationSettled = new Promise<void>((resolve) => { resolveOperation = resolve; });
     const entry: Pending = {
-      id, method, abort: new AbortController(), done, operationSettled, settled: false, operationDone: false,
+      id, method, abort: new AbortController(), done, operationSettled, settled: false, operationDone: false, cancelAcked: false,
       release: resolveDone, releaseOperation: resolveOperation,
       finish: (frame) => {
         if (entry.settled || state === "ended") return;
@@ -377,6 +379,10 @@ export function createServer(options: ServerOptions) {
       }
       const target = pending.get(frame.params.targetId);
       if (target !== undefined && ["pr.get", "pr.detail", "forge.providers", "credential.gitlab_cli"].includes(target.method) && !target.settled) {
+        // One waiting acknowledgement per target keeps reservations bounded by the
+        // admission limit; a repeated cancel is refused instead of queued.
+        if (target.cancelAcked) { void sendDirect(id, { id, error: errorFrame("busy") }); return; }
+        target.cancelAcked = true;
         if (!target.operationDone) late.add(target.id);
         // Reserve the cancel ID while cleanup runs; send both responses only after
         // the underlying operation has completed and the target response flushed.

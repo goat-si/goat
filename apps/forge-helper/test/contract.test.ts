@@ -408,3 +408,26 @@ test("fixture records call and abort events and can crash on a selected request"
     rmSync(directory, { recursive: true, force: true });
   }
 });
+test("repeated cancels of one unsettled request are refused instead of accumulating", async () => {
+  let resolve!: (value: PullRequestSummary) => void;
+  // Ignores abort, so the target stays unsettled while cancels arrive.
+  const driver: ForgeDriver = { getPullRequest: () => new Promise((r) => { resolve = r; }) };
+  const h = harness(driver);
+  h.send(1, "initialize", init);
+  await tick();
+  h.send(2, "pr.get", key);
+  await tick();
+  h.send(3, "cancel", { targetId: 2 });
+  for (let i = 0; i < 1000; i += 1) h.send(1000 + i, "cancel", { targetId: 2 });
+  await tick();
+  const repeated = h.responses.filter((r) => typeof r.id === "number" && r.id >= 1000);
+  assert.equal(repeated.length, 1000);
+  assert.ok(repeated.every((r) => (r.error as { code: string } | undefined)?.code === "busy"));
+  assert.equal(h.responses.find((r) => r.id === 3), undefined);
+  resolve(summary);
+  await tick();
+  await tick();
+  assert.deepEqual(h.responses.find((r) => r.id === 2)?.error, error("cancelled", "Forge request cancelled"));
+  assert.deepEqual(h.responses.filter((r) => r.id === 3), [{ id: 3, result: {} }]);
+  await h.server.close();
+});
