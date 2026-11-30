@@ -761,7 +761,8 @@ pub enum ClientFrame {
         /// The run whose `item.completed` to return (C5-27). Item ids can repeat across runs in
         /// older logs (ACP before P2-B's fix); pass `runId` to address one turn's item. Absent:
         /// the newest `item.completed` with that `itemId`, as before. Absent-only (null invalid),
-        /// 1..=256 UTF-16 units like the other client frame ids.
+        /// 1..=256 UTF-16 units like the other client frame ids (serde; the schema's `maxLength`
+        /// counts code points, so it admits up to 256 supplementary characters that serde refuses).
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
