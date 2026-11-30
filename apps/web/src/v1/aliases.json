@@ -182,6 +182,7 @@
   "@goat/shared/terminalOutput": "apps/web/src/v1/packages/shared/src/terminalOutput.ts",
   "@goat/shared/textDirection": "apps/web/src/v1/packages/shared/src/textDirection.ts",
   "@goat/shared/themePalettes": "apps/web/src/v1/packages/shared/src/themePalettes.ts",
+  "@goat/shared/thirdPartyLicenses": "apps/web/src/v1/packages/shared/src/thirdPartyLicenses.ts",
   "@goat/shared/threadFindText": "apps/web/src/v1/packages/shared/src/threadFindText.ts",
   "@goat/shared/threadLaunchState": "apps/web/src/v1/packages/shared/src/threadLaunchState.ts",
   "@goat/shared/threadLinks": "apps/web/src/v1/packages/shared/src/threadLinks.ts",

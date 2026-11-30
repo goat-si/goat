@@ -554,6 +554,9 @@
       "@goat/shared/themePalettes": [
         "./src/v1/packages/shared/src/themePalettes.ts"
       ],
+      "@goat/shared/thirdPartyLicenses": [
+        "./src/v1/packages/shared/src/thirdPartyLicenses.ts"
+      ],
       "@goat/shared/threadFindText": [
         "./src/v1/packages/shared/src/threadFindText.ts"
       ],

@@ -1,0 +1,10 @@
+# lane P6-A (goat2_p6_about): Settings > About and open-source licenses (PRD part6)
+apps/web/src/components/settings/AboutVersionTitle.tsx
+apps/web/src/components/settings/OpenSourceLicenses.tsx
+packages/shared/src/thirdPartyLicenses.ts
+# web notice files third-party-licenses.config.json names (read by the Vite license plugin through the v1 mirror)
+apps/web/src/assets/fonts/Pretendard-LICENSE.txt
+apps/web/src/components/BOAT-LOGO-NOTICE
+apps/web/src/components/files/office/LICENSE.opencode
+apps/web/src/components/files/pdf/PDFJS-ASSET-NOTICES
+apps/web/src/components/files/pdf/SYNARA-LICENSE

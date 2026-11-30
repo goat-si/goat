@@ -11,4 +11,5 @@ export const SETTINGS_APPEARANCE_PATH = "/settings/appearance";
 /** Settings > Archived threads: v1's archived thread list with Unarchive (P5-T, settings/ArchivedThreadsPage.tsx). */
 export const SETTINGS_ARCHIVED_PATH = "/settings/archived";
 export const SETTINGS_PROJECTS_PATH = "/settings/projects";
+export const SETTINGS_ABOUT_PATH = "/settings/about";
 
