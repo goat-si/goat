@@ -2300,9 +2300,50 @@ mod port_tests {
             assert_eq!(health["instance"], running.instance.as_str());
         }
         drop(others);
+        let instance = running.instance.as_str().to_owned();
         running.shutdown().await;
-        // The port is free again once the host is gone.
-        drop(reuse_listen(SocketAddr::from((Ipv4Addr::LOCALHOST, port))).unwrap());
+        released_by_this_host(port, &instance).await;
+    }
+
+    /// After shutdown nothing of this host listens on `port`. The bind is retried until a
+    /// deadline: the port counts as released only when the bind succeeds, or when an HTTP server
+    /// that is not this host instance answers on it (under load another test in this binary can
+    /// bind port 0 and be handed the freed port). A timeout or a refused connection proves
+    /// nothing (a silent listener or a bound-only guard of this host looks the same, and another
+    /// test's short client socket lets go quickly), so it is retried; at the deadline it fails.
+    async fn released_by_this_host(port: u16, instance: &str) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_millis(500))
+            .build()
+            .unwrap();
+        loop {
+            let why = match reuse_listen(SocketAddr::from((Ipv4Addr::LOCALHOST, port))) {
+                Ok(listener) => return drop(listener),
+                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                    match client
+                        .get(format!("http://127.0.0.1:{port}/health"))
+                        .send()
+                        .await
+                    {
+                        Ok(response) => match response.json::<serde_json::Value>().await {
+                            Ok(h) if h["instance"] == instance => {
+                                "this host still answers /health".to_owned()
+                            }
+                            // Another host instance, or an HTTP server that is not a host.
+                            _ => return,
+                        },
+                        Err(e) => format!("in use, /health gave no answer: {e}"),
+                    }
+                }
+                Err(e) => panic!("127.0.0.1:{port}: {e}"),
+            };
+            assert!(
+                std::time::Instant::now() < deadline,
+                "127.0.0.1:{port} not released after shutdown: {why}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
     }
 
     /// A local non-loopback address (no packet is sent), if this machine has one.
