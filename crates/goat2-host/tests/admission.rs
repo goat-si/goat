@@ -1,7 +1,8 @@
 //! Dynamic run admission (owner decision 2026-11-29, PRD decisions.md): no fixed run cap; new
 //! runs wait only while host pressure is critical, and then only behind the one new run critical
-//! pressure admits (G15, v1 EffectOutbox.ts:215-219 @916b5ccc1b2); they show why and start when
-//! the slot frees or pressure clears; running work is never stopped.
+//! pressure admits while it starts (G15, v1 EffectOutbox.ts:215-219 @916b5ccc1b2: the slot frees
+//! once the engine accepts that run's turn, or its start ends without one); they show why and
+//! start when the slot frees or pressure clears; running work is never stopped.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -9,7 +10,8 @@ use std::time::{Duration, Instant};
 use goat2_contracts::{ClientFrame, ModelSelection, ThreadId, ThreadKind, ThreadStatus};
 use goat2_host::api::WsHost;
 use goat2_host::core::{Host, HostOptions};
-use goat2_host::engine::fake::{FakeEngine, FakeScript};
+use goat2_host::engine::TurnStartResult;
+use goat2_host::engine::fake::{FakeEngine, FakeScript, ProbeHold};
 use goat2_host::pressure::{Level, Sample, Sampler, Settings};
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::LaneAStore;
@@ -138,6 +140,24 @@ fn status(t: &T, id: &ThreadId) -> ThreadStatus {
     t.host.store().card(id).unwrap().status
 }
 
+/// G15: the one new run critical pressure admits, kept starting: the returned hold leaves its
+/// start_turn (and every later one) unanswered until it is released, so the run keeps the
+/// critical slot.
+async fn starting_slot_holder(t: &T) -> (ThreadId, ProbeHold) {
+    let hold = t.fake.hold_all_turn_starts();
+    let slot = start_thread(t, "critical-slot").await;
+    eventually("the one new run is starting", || {
+        t.fake.turn_starts_held_by_all() == 1
+    })
+    .await;
+    (slot, hold)
+}
+
+async fn critical(t: &T) {
+    t.machine.set(memory_critical());
+    eventually("critical", || t.host.pressure().level == Level::Critical).await;
+}
+
 #[tokio::test]
 async fn runs_start_beyond_the_old_cap_of_four_while_pressure_is_ok() {
     let t = setup().await;
@@ -153,7 +173,8 @@ async fn runs_start_beyond_the_old_cap_of_four_while_pressure_is_ok() {
 }
 
 #[tokio::test]
-async fn critical_pressure_admits_one_new_run_and_holds_the_rest_with_a_reason_until_it_clears() {
+async fn critical_pressure_admits_one_starting_run_and_holds_the_rest_with_a_reason_until_it_clears()
+ {
     let t = setup().await;
     let busy = start_thread(&t, "already-running").await;
     eventually("the first run", || running(&t, &busy)).await;
@@ -166,16 +187,15 @@ async fn critical_pressure_admits_one_new_run_and_holds_the_rest_with_a_reason_u
         "This Mac is busy: memory 1% free (threshold 5%)"
     );
 
-    // G15: one new run is admitted while critical; work already running does not count.
-    let slot = start_thread(&t, "critical-slot").await;
-    eventually("the one new run", || running(&t, &slot)).await;
+    // G15: one new run is admitted while critical; work already running does not count. Its
+    // turn is not accepted yet, so it keeps the slot.
+    let (slot, hold) = starting_slot_holder(&t).await;
     let held = start_thread(&t, "held").await;
     eventually("held by pressure", || {
         t.host.admission().held_by_pressure == vec![held.clone()]
     })
     .await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(!running(&t, &held), "no new run while critical");
+    assert!(!t.host.admits_new_run(), "the critical slot is taken");
     assert_eq!(
         status(&t, &held),
         ThreadStatus::Queued,
@@ -184,16 +204,118 @@ async fn critical_pressure_admits_one_new_run_and_holds_the_rest_with_a_reason_u
     // Running work is never stopped, and the end of a run that does not hold the critical slot
     // does not let a new one in.
     assert!(running(&t, &busy));
-    assert!(running(&t, &slot));
     assert!(t.fake.finish_turn(&busy, "done"));
-    eventually("the first run ended", || !running(&t, &busy)).await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(!running(&t, &held));
+    eventually("the first run ended", || t.host.admission().running == 1).await;
+    assert_eq!(t.host.admission().held_by_pressure, vec![held.clone()]);
 
+    // Pressure clears while the slot holder is still starting: the held run is admitted too.
     t.machine.set(calm());
-    eventually("the held run starts", || running(&t, &held)).await;
+    eventually("the held run is admitted", || {
+        t.fake.turn_starts_held_by_all() == 2
+    })
+    .await;
     assert_eq!(t.host.pressure().level, Level::Ok);
     assert!(t.host.admission().held_by_pressure.is_empty());
+    hold.release();
+    eventually("both run", || running(&t, &slot) && running(&t, &held)).await;
+}
+
+/// A start still waiting for the engine when the host turns critical holds the critical slot
+/// until its turn is accepted (v1 EffectExecutionFences.ts:109-113 @916b5ccc1b2 counts every
+/// executing start under the reduced capacity, whenever it was claimed).
+#[tokio::test]
+async fn a_start_in_flight_when_the_host_turns_critical_holds_the_slot_until_accepted() {
+    let t = setup().await;
+    let hold = t.fake.hold_all_turn_starts();
+    let early = start_thread(&t, "early").await;
+    eventually("the early run is starting", || {
+        t.fake.turn_starts_held_by_all() == 1
+    })
+    .await;
+    critical(&t).await;
+    let next = start_thread(&t, "next").await;
+    eventually("held by pressure", || {
+        t.host.admission().held_by_pressure == vec![next.clone()]
+    })
+    .await;
+    assert_eq!(
+        t.fake.turn_starts_held_by_all(),
+        1,
+        "only the early start is out"
+    );
+    hold.release();
+    eventually("both run", || running(&t, &early) && running(&t, &next)).await;
+    assert_eq!(t.host.pressure().level, Level::Critical);
+}
+
+/// G15 follow-up (owner decision 2026-11-30, v1 parity): a start that ends without an accepted
+/// turn (declined, refused, no answer, or stopped while its engine starts) gives the critical
+/// slot back at once, and the waiting run starts while the host is still critical.
+#[tokio::test]
+async fn a_start_that_ends_before_its_turn_is_accepted_frees_the_critical_slot() {
+    let answers = [
+        TurnStartResult::Declined {
+            reason: "declined".into(),
+        },
+        TurnStartResult::RefusedUnowned {
+            reason: "refused".into(),
+        },
+        TurnStartResult::Unknown {
+            reason: "no answer".into(),
+        },
+    ];
+    for answer in answers {
+        let what = format!("{answer:?}");
+        let t = setup().await;
+        critical(&t).await;
+        let (first, hold) = starting_slot_holder(&t).await;
+        t.fake.push_turn_result(&first, answer);
+        let second = start_thread(&t, "second").await;
+        eventually("held by pressure", || {
+            t.host.admission().held_by_pressure == vec![second.clone()]
+        })
+        .await;
+        hold.release();
+        eventually(&format!("the waiting run starts after {what}"), || {
+            running(&t, &second)
+        })
+        .await;
+        assert!(!running(&t, &first), "{what}: the first turn never ran");
+        assert_eq!(t.host.pressure().level, Level::Critical, "{what}");
+        assert!(t.host.admission().held_by_pressure.is_empty(), "{what}");
+    }
+
+    // Stopped while its engine process starts (before any turn was asked for).
+    let t = setup().await;
+    critical(&t).await;
+    t.fake.hold_starts(true);
+    let first = start_thread(&t, "first").await;
+    eventually("the first engine is starting", || {
+        t.fake.starts_in_flight() == 1
+    })
+    .await;
+    let second = start_thread(&t, "second").await;
+    eventually("held by pressure", || {
+        t.host.admission().held_by_pressure == vec![second.clone()]
+    })
+    .await;
+    t.host
+        .command(ClientFrame::StopThread {
+            req_id: "r".into(),
+            client_request_id: "stop-first".into(),
+            thread_id: first.clone(),
+        })
+        .await
+        .unwrap();
+    eventually("the waiting run is admitted", || {
+        t.fake.starts_in_flight() == 2
+    })
+    .await;
+    assert!(t.host.admission().held_by_pressure.is_empty());
+    t.fake.hold_starts(false);
+    eventually("the waiting run starts", || running(&t, &second)).await;
+    assert!(!running(&t, &first), "the stopped start never ran");
+    assert_eq!(t.host.pressure().level, Level::Critical);
 }
 
 #[tokio::test]
@@ -225,8 +347,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
 
     t.machine.set(memory_critical());
     eventually("critical", || t.host.pressure().level == Level::Critical).await;
-    let slot = start_thread(&t, "critical-slot").await;
-    eventually("the one new run", || running(&t, &slot)).await;
+    let (_slot, _hold) = starting_slot_holder(&t).await;
     let held = start_thread(&t, "held").await;
     eventually("held by pressure", || {
         t.host.host_status().unwrap().admission.waiting_thread_ids == vec![held.clone()]
@@ -265,8 +386,7 @@ async fn a_thread_stopped_while_held_by_pressure_no_longer_reads_as_waiting() {
     let t = setup().await;
     t.machine.set(memory_critical());
     eventually("critical", || t.host.pressure().level == Level::Critical).await;
-    let slot = start_thread(&t, "critical-slot").await;
-    eventually("the one new run", || running(&t, &slot)).await;
+    let (_slot, _hold) = starting_slot_holder(&t).await;
     let held = start_thread(&t, "held").await;
     eventually("held by pressure", || {
         t.host.admission().held_by_pressure == vec![held.clone()]
@@ -359,8 +479,7 @@ async fn a_stop_while_held_wakes_the_admission_feed_at_once() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     eventually("critical", || t.host.pressure().level == Level::Critical).await;
-    let slot = start_thread(&t, "critical-slot").await;
-    eventually("the one new run", || running(&t, &slot)).await;
+    let (_slot, _hold) = starting_slot_holder(&t).await;
     let held = start_thread(&t, "held").await;
     eventually("held by pressure", || {
         t.host.admission().held_by_pressure == vec![held.clone()]

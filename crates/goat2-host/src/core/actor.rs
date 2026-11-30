@@ -3038,6 +3038,12 @@ impl Actor {
         }
         match result {
             TurnStartResult::Accepted { turn_id } => {
+                // G15, v1 parity (owner 2026-11-30): the turn is accepted, so this run no longer
+                // counts as starting and gives back the critical-pressure slot now; the next
+                // waiting run is admitted at once. v1 frees its critical start lane at this same
+                // point (EffectOutbox.ts:215-219 with RunExecutionService.ts:1900-1906
+                // @916b5ccc1b2, see RunSlot::turn_accepted). The run keeps its run slot.
+                permit.turn_accepted();
                 let mut events = vec![LogEvent::RunAccepted(RunAccepted {
                     run_id: run_id.clone(),
                     engine_turn_ref: EngineTurnRef {

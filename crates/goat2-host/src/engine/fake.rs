@@ -124,6 +124,11 @@ struct Shared {
     fork_result: Option<Result<EngineRef, EngineError>>,
     fork_specs: Vec<super::NativeForkSpec>,
     fork_hold: Option<tokio::sync::watch::Receiver<bool>>,
+    /// While set and not yet opened, start_turn waits before it answers
+    /// ([FakeEngine::hold_all_turn_starts]).
+    all_turn_start_hold: Option<tokio::sync::watch::Receiver<bool>>,
+    /// start_turn calls waiting on that hold now.
+    turn_starts_held_by_all: usize,
     calls: Vec<FakeCall>,
     turn_attempts: Vec<(ThreadId, Vec<String>)>,
     turn_results: HashMap<ThreadId, VecDeque<TurnStartResult>>,
@@ -240,6 +245,19 @@ impl FakeEngine {
         let (tx, rx) = tokio::sync::watch::channel(false);
         self.shared.lock().expect("fake").fork_hold = Some(rx);
         ProbeHold(tx)
+    }
+
+    /// From now on start_turn waits, before it decides its answer, until the returned hold is
+    /// released (or dropped): a turn start the engine has not accepted yet.
+    pub fn hold_all_turn_starts(&self) -> ProbeHold {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        self.shared.lock().expect("fake").all_turn_start_hold = Some(rx);
+        ProbeHold(tx)
+    }
+
+    /// start_turn calls waiting on [FakeEngine::hold_all_turn_starts] now.
+    pub fn turn_starts_held_by_all(&self) -> usize {
+        self.shared.lock().expect("fake").turn_starts_held_by_all
     }
 
     pub fn new(script: FakeScript) -> Self {
@@ -1107,6 +1125,23 @@ impl EngineSession for FakeSession {
         inputs: Vec<EngineInput>,
         settings: &TurnSettings,
     ) -> TurnStartResult {
+        let hold = {
+            let mut shared = self.engine.shared.lock().expect("fake");
+            // An opened (released or dropped) hold holds nothing and counts nothing.
+            let hold = shared
+                .all_turn_start_hold
+                .clone()
+                .filter(|hold| !*hold.borrow() && hold.has_changed().is_ok());
+            if hold.is_some() {
+                shared.turn_starts_held_by_all += 1;
+            }
+            hold
+        };
+        if hold.is_some() {
+            // Counted down also when this start is dropped while it waits.
+            let _held = HeldTurnStart(self.engine.shared.clone());
+            wait_for_release(hold).await;
+        }
         let (result, script, started) = {
             let mut shared = self.engine.shared.lock().expect("fake");
             shared.turn_attempts.push((
@@ -1415,6 +1450,17 @@ impl EngineSession for FakeSession {
 
 /// Opens the probes held by [FakeEngine::hold_probes].
 pub struct ProbeHold(tokio::sync::watch::Sender<bool>);
+
+/// One start_turn waiting on [FakeEngine::hold_all_turn_starts]; counts it down when it ends.
+struct HeldTurnStart(Arc<Mutex<Shared>>);
+
+impl Drop for HeldTurnStart {
+    fn drop(&mut self) {
+        if let Ok(mut shared) = self.0.lock() {
+            shared.turn_starts_held_by_all -= 1;
+        }
+    }
+}
 
 impl ProbeHold {
     /// Let every held probe (and any later one under this hold) finish.
