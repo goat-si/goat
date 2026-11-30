@@ -130,7 +130,9 @@ const NOTICE_TEXT_EXTENSIONS = new Set([
   ".txt",
   ".unlicense",
 ]);
-const FIRST_PARTY_PACKAGE_PREFIX = "@goat/";
+// GOAT 1 workspace packages are @goat/*, GOAT 2 ones @goat2/* (M-B: client-runtime now depends on @goat2/contracts-rs).
+const FIRST_PARTY_PACKAGE_PREFIXES = ["@goat/", "@goat2/"] as const;
+const isFirstPartyPackage = (name: string) => FIRST_PARTY_PACKAGE_PREFIXES.some((prefix) => name.startsWith(prefix));
 
 function isNoticeTextFile(fileName: string): boolean {
   return (
@@ -601,7 +603,7 @@ async function collectProductionDependencyPackages(
         typeof resolved.packageJson.name === "string" ? resolved.packageJson.name : dependencyName;
       // Type-only packages ship nothing, but what they depend on may, so the walk goes on below.
       if (
-        !name.startsWith(FIRST_PARTY_PACKAGE_PREFIX) &&
+        !isFirstPartyPackage(name) &&
         !(await isTypeOnlyPackage(resolved.packageJson, resolved.packageRoot))
       ) {
         const identity = packageIdentity(resolved.packageJson, resolved.packageRoot);
@@ -659,7 +661,7 @@ async function addBundledModulePackages(
       throw error;
     }
     if (!found || typeof found.packageJson.name !== "string") continue;
-    if (found.packageJson.name.startsWith(FIRST_PARTY_PACKAGE_PREFIX)) continue;
+    if (isFirstPartyPackage(found.packageJson.name)) continue;
     const identity = packageIdentity(found.packageJson, found.packageRoot);
     const existing = collection.byIdentity.get(identity);
     if (existing) {

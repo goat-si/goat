@@ -1,0 +1,50 @@
+import type * as Socket from "effect/socket/Socket";
+import type { ClientFrame, HostFrame, PhoneHello } from "../frames.ts";
+
+type Result = Extract<HostFrame, { type: "command_result" }>;
+type WithoutSubId<T> = T extends { subId: string } ? Omit<T, "subId"> : T extends { type: "error" } ? Omit<T, "subId" | "reqId"> : never;
+type Options = {
+  hello?: unknown;
+  command?: (frame: Extract<ClientFrame, { clientRequestId: string }>) => Omit<Result, "reqId"> | undefined;
+  subscriptions?: Partial<Record<"subscribe_cards" | "subscribe_thread" | "subscribe_projects" | "subscribe_inbox", Array<WithoutSubId<HostFrame>>>>;
+  read?: (frame: ClientFrame) => HostFrame | undefined;
+};
+const canonical = (value: unknown): string => JSON.stringify(value, (_key, v: unknown) => {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return v;
+  return Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b)));
+});
+const defaultHello: PhoneHello = { type: "phone_hello", hello: { protocolVersion: 1, minProtocolVersion: 1, capabilities: [], hostVersion: "test" }, environmentId: "machine", label: "Machine", phoneId: "phone" };
+export function makeHostDouble(options: Options = {}) {
+  const listeners = new Map<string, Set<(event: Socket.WebSocketEvent) => void>>();
+  const sent: ClientFrame[] = [];
+  const cache = new Map<string, { body: string; result: Omit<Result, "reqId"> }>();
+  let state = 1;
+  const dispatch = (type: string, event: Socket.WebSocketEvent) => { for (const listener of listeners.get(type) ?? []) listener(event); };
+  const push = (frame: unknown) => { if (state === 1) dispatch("message", { type: "message", data: JSON.stringify(frame) }); };
+  const drop = (code = 1006, reason = "dropped") => { if (state >= 2) return; state = 3; dispatch("close", { type: "close", code, reason }); };
+  const socket: Socket.WebSocketLike = {
+    get readyState() { return state; },
+    addEventListener(type, listener) { let set = listeners.get(type); if (!set) listeners.set(type, set = new Set()); set.add(listener); },
+    removeEventListener(type, listener) { listeners.get(type)?.delete(listener); },
+    close(code = 1000, reason = "") { drop(code, reason); },
+    send(data) {
+      if (state !== 1) return;
+      const frame = JSON.parse(typeof data === "string" ? data : new TextDecoder().decode(data)) as ClientFrame;
+      sent.push(frame);
+      if ("clientRequestId" in frame) {
+        const { reqId, clientRequestId, ...body } = frame;
+        const key = canonical(body);
+        const prior = cache.get(clientRequestId);
+        const result: Omit<Result, "reqId"> | undefined = prior ? prior.body === key ? prior.result : { type: "command_result", ok: false, error: { code: "conflict", reason: "idempotency_conflict", message: "Different arguments", retryable: false } } : options.command ? options.command(frame) : { type: "command_result", ok: true };
+        if (result) { if (!prior) cache.set(clientRequestId, { body: key, result }); push({ ...result, reqId }); }
+      } else if (frame.type === "subscribe_cards" || frame.type === "subscribe_thread" || frame.type === "subscribe_projects" || frame.type === "subscribe_inbox") {
+        for (const item of options.subscriptions?.[frame.type] ?? []) push({ ...item, subId: frame.subId });
+      } else if (frame.type === "read_page" || frame.type === "vcs_diff" || frame.type === "vcs_patch") {
+        const answer = options.read?.(frame) ?? (frame.type === "read_page" ? { type: "page", reqId: frame.reqId, threadId: frame.threadId, lines: [], hasMore: false } : undefined);
+        if (answer) push({ ...answer, reqId: frame.reqId });
+      }
+    },
+  };
+  queueMicrotask(() => push(options.hello ?? defaultHello));
+  return { socket, sent, push, drop, raw(data: unknown) { dispatch("message", { type: "message", data }); } };
+}

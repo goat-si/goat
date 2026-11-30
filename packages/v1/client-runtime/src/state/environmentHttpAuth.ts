@@ -141,6 +141,12 @@ const executeEnvironmentRequest = Effect.fnUntraced(function* <
   RemoteEnvironmentRequestError,
   Effect.Services<ReturnType<typeof makeEnvironmentHttpApiGroupClient<Group>>> | R
 > {
+  if (input.prepared.target._tag === "Goat2PenConnectionTarget") {
+    return yield* new RemoteEnvironmentAuthFetchError({
+      message: "HTTP requests are not over Pen (GOAT 2).",
+      cause: input.prepared.target._tag,
+    });
+  }
   let httpBaseUrl = input.prepared.httpBaseUrl;
   const requestUrlFor = (baseUrl: string) =>
     input.url(makeEnvironmentHttpApiUrlBuilder(baseUrl)[input.group]);

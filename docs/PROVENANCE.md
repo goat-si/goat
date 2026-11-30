@@ -2559,7 +2559,8 @@ Additional v1 support files used by this lift:
 | `packages/v1/client-runtime/src/testing/lifted/stallRelay.fixture.ts` | `packages/ssh/src/stallRelay.fixture.ts` | verbatim, relocated |
 | `packages/v1/client-runtime/src/testing/lifted/settledLaunchShelf.ts` | `apps/web/src/components/sidebar/settledLaunchShelf.ts` | verbatim, relocated |
 | `packages/v1/provider-acp/test-support/server/` | `apps/server/` matching paths | verbatim, relocated test fixtures and mock scripts |
-| `scripts/lib/brand-assets.ts`, `scripts/lib/third-party-licenses.ts` | same paths | verbatim |
+| `scripts/lib/brand-assets.ts` | same path | verbatim |
+| `scripts/lib/third-party-licenses.ts` | same path | adapted (M-B): first-party packages are `@goat/*` and `@goat2/*` (FIRST_PARTY_PACKAGE_PREFIXES), so the mobile bundle's `@goat2/contracts-rs` needs no third-party notice |
 | `scripts/lib/public-config.ts` | same path | adapted: contracts import points at lifted package |
 | `third-party-licenses/`, `third-party-licenses.config.json` | same paths | verbatim |
 | `apps/web/src/i18n/GENERALTRANSLATION-ICU-NOTICES` | same path | verbatim |

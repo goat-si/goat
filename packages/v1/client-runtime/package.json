@@ -798,6 +798,14 @@
     "./model-traits": {
       "types": "./src/modelTraits.ts",
       "default": "./src/modelTraits.ts"
+    },
+    "./goat2/machine-identity": {
+      "types": "./src/goat2/machineIdentity.ts",
+      "default": "./src/goat2/machineIdentity.ts"
+    },
+    "./goat2/phone-hello": {
+      "types": "./src/goat2/phoneHello.ts",
+      "default": "./src/goat2/phoneHello.ts"
     }
   },
   "scripts": {
@@ -806,6 +814,7 @@
   },
   "dependencies": {
     "@goat/contracts": "workspace:*",
+    "@goat2/contracts-rs": "workspace:*",
     "@goat/shared": "workspace:*",
     "@goat/source-control-core": "workspace:*",
     "@goat/source-control-definitions": "workspace:*",

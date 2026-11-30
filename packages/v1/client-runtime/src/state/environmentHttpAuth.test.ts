@@ -25,6 +25,7 @@ import type { HttpClient } from "effect/http";
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
 import {
   ConnectionTransientError,
+  Goat2PenConnectionTarget,
   HubProxyConnectionTarget,
   RelayConnectionTarget,
   type PreparedConnection,
@@ -277,6 +278,27 @@ const LOADERS: ReadonlyArray<{
 ];
 
 describe("authenticated environment HTTP requests", () => {
+  it.effect.each(LOADERS)("rejects $name over Pen before authorization or network", (loader) =>
+    Effect.gen(function* () {
+      const harness = makeHarness(() => Response.json(loader.response));
+      const target = new Goat2PenConnectionTarget({
+        environmentId: TARGET.environmentId,
+        label: TARGET.label,
+        connectionId: "pen-1",
+        nodeId: "node-1",
+        noisePub: "public-key",
+        relays: [],
+        phoneKeyRef: "key-1",
+      });
+      const error = yield* loader.load({
+        ...harness.input,
+        prepared: { ...PREPARED, target },
+      }).pipe(Effect.provide(harness.httpLayer), Effect.flip);
+      expect(error.message).toContain("not over Pen (GOAT 2)");
+      expect(harness.calls).toHaveLength(0);
+      expect(harness.authorizations).toHaveLength(0);
+    }),
+  );
   it.effect.each(LOADERS)("rejects an invalid $name response", (loader) =>
     Effect.gen(function* () {
       const harness = makeHarness(() => Response.json({}));

@@ -139,6 +139,7 @@ export const layer: Layer.Layer<ShellSnapshotLoader, never, HttpClient.HttpClien
     );
     return ShellSnapshotLoader.of({
       load: Effect.fn("ShellSnapshotLoader.load")(function (prepared, options) {
+        if (prepared.target._tag === "Goat2PenConnectionTarget") return Effect.succeedNone;
         return fetchEnvironmentShellSnapshot({
           prepared,
           signer,
