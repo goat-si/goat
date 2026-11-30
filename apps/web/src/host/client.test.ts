@@ -17,12 +17,33 @@ const setup = (connect: "open" | "never" = "open", world = demoWorld()) => {
 };
 
 describe("client + fake host", () => {
+  it("starts a thread in a new worktree, on a recorded branch or in an existing worktree, as P5-W's host does", async () => {
+    const { client, fake } = setup();
+    await tick(5);
+    const start = async (workspaceStrategy: Record<string, unknown>) => {
+      const r = await client.command({ type: "start_thread", kind: "user", cwd: "/Users/you/api-server", modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" }, workspaceStrategy } as CommandBody);
+      expect(r.ok).toBe(true);
+      return fake.world.threads[(r as { value: { threadId: string } }).value.threadId]!.card;
+    };
+    const wt = await start({ type: "worktree", baseRef: "HEAD", startFromOrigin: true });
+    expect(wt.workspace).toMatchObject({ mode: "worktree", root: "/Users/you/api-server", baseRef: "HEAD", managed: true, preparation: "ready" });
+    expect(wt.workspace!.branch).toMatch(/^goat[/][0-9a-f]{8}$/);
+    expect(wt.engine.cwd).toBe(wt.workspace!.worktreePath);
+    expect(await start({ type: "worktree", baseRef: "main", branch: "feature/x" })).toMatchObject({ workspace: { branch: "feature/x", baseRef: "main" } });
+    const root = await start({ type: "root", branch: "release" });
+    expect(root.workspace).toMatchObject({ mode: "local", worktreePath: null, branch: "release", managed: false });
+    expect(root.engine.cwd).toBe("/Users/you/api-server");
+    const existing = await start({ type: "existing_worktree", worktreePath: "/Users/you/wt/a", branch: "a" });
+    expect(existing.workspace).toMatchObject({ mode: "worktree", worktreePath: "/Users/you/wt/a", managed: false });
+    expect(existing.engine.cwd).toBe("/Users/you/wt/a");
+    // A strategy needs the project folder.
+    expect(await client.command({ type: "start_thread", kind: "user", modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" }, workspaceStrategy: { type: "root" } } as CommandBody)).toMatchObject({ ok: false, error: { reason: "invalid_request" } });
+  });
   it("refuses unavailable workspace commands without changing the world", async () => {
     const { client, fake } = setup();
     await tick(5);
     const before = JSON.stringify(fake.world);
     const requests = [
-      { type: "start_thread", kind: "user", workspaceStrategy: { type: "root" } },
       { type: "send_input", threadId: "t-main", text: "x", mode: "followup", workspaceStrategy: { type: "root" } },
       { type: "retry_thread", threadId: "t-main" },
       { type: "change_thread_workspace", threadId: "t-main", workspaceStrategy: { type: "root" } },

@@ -1264,7 +1264,7 @@ test("new thread is v1's draft hero: no project, a chosen project as start_threa
   expect((await received(page, "start_thread"))[2]!.cwd).toBeUndefined();
 });
 
-test("new thread has v1's BranchToolbar and details card: New worktree goes out as a worktree strategy, refs and scripts say the host cannot yet (owner brief 2026-11-29)", async ({ page }) => {
+test("new thread has v1's BranchToolbar and details card: New worktree goes out as a worktree strategy and the host makes the worktree (P5-W), refs and scripts answer from the host (owner brief 2026-11-29)", async ({ page }) => {
   await open(page, "1NEM-1");
   await page.evaluate(() => {
     const fake = (window as unknown as { __goat2Fake: { projectSubs: Set<string>; emit: (f: unknown) => void } }).__goat2Fake;
@@ -1303,7 +1303,15 @@ test("new thread has v1's BranchToolbar and details card: New worktree goes out 
   await expect.poll(() => received(page, "start_thread")).toHaveLength(2);
   // v1: New worktree starts from the remote by default (newWorktreesStartFromOrigin, useComposerSelection.ts:251-263).
   expect((await received(page, "start_thread"))[1]).toMatchObject({ cwd: "/Users/you/api-server", workspaceStrategy: { type: "worktree", baseRef: "HEAD", startFromOrigin: true } });
-  await expect(page.getByRole("alert").filter({ hasText: "Workspace strategy is not available." })).toBeVisible();
+  // The host makes the worktree (P5-W): no refusal, and the new thread's card runs in a managed worktree.
+  await expect(page.getByRole("alert").filter({ hasText: "Workspace strategy is not available." })).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: { world: { threads: Record<string, { card: { title: string; workspace?: { mode: string; managed: boolean } | null } }> } } }).__goat2Fake;
+    return Object.values(fake.world.threads).find((t) => t.card.title === "in a worktree")?.card.workspace ?? null;
+  })).toMatchObject({ mode: "worktree", managed: true });
+  // The started thread is open now; the next steps use a new draft.
+  await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
+  await expect(card).toBeVisible();
   // Add project script: v1's editor; saving answers with the projects module's reason.
   await card.getByRole("button", { name: "Add project script" }).click();
   const dialog = page.getByRole("dialog", { name: "Add Action" });
@@ -1462,11 +1470,12 @@ test("New worktree follows the host's newWorktreesStartFromOrigin setting (lane 
   await page.getByLabel("Message", { exact: true }).press("Enter");
   await expect.poll(() => received(page, "start_thread")).toHaveLength(1);
   expect((await received(page, "start_thread"))[0]).toMatchObject({ workspaceStrategy: { type: "worktree", baseRef: "HEAD", startFromOrigin: false } });
-  // A host that omits the field (older than C5-11) means v1's default, on, even after an earlier false. The demo host
-  // refuses worktree starts, so the draft is still in New worktree: pick Local, then New worktree again.
+  // A host that omits the field (older than C5-11) means v1's default, on, even after an earlier false. The started
+  // thread is open now: in a new draft pick Local, then New worktree again.
   await settings(false);
   await settings(undefined);
-  await toolbar.locator("[data-composer-context-control]").filter({ hasText: "New worktree" }).first().click();
+  await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
+  await toolbar.locator("[data-composer-context-control]").filter({ hasText: /Local|New worktree/ }).first().click();
   await page.getByRole("menuitemradio", { name: "Local" }).click();
   await expect(toolbar).toContainText("Local");
   await toolbar.locator("[data-composer-context-control]").filter({ hasText: "Local" }).first().click();

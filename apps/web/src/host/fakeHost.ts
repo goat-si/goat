@@ -4,7 +4,7 @@
 // pretends an engine ran: a demo run answers that no engine is connected.
 import type { ConnectionState, Transport } from "./transport.ts";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
-import type { Project } from "@goat2/contracts-rs";
+import type { Project, ThreadWorkspace, WorkspaceStrategy } from "@goat2/contracts-rs";
 import type { FakeProviders } from "./fakeProviders.ts";
 import { FakeTerminals } from "./fakeTerminals.ts";
 import { listFakeRefs, type FakeRepo } from "./fakeRefs.ts";
@@ -724,7 +724,7 @@ export class FakeHost implements Transport {
       }
       case "start_thread": {
         if (frame.machine && frame.machine.nodeId !== "demo-local") return this.fail("not_available", "This machine is not available in the demo.");
-        if (frame.workspaceStrategy !== undefined) return this.fail("not_available", "Workspace strategy is not available.");
+        if (frame.workspaceStrategy !== undefined && !frame.cwd) return this.fail("invalid_request", "A workspace strategy needs the project folder (cwd).");
         const id = `t-${frame.clientRequestId}`;
         const main = frame.sideChatOf ? this.world.threads[frame.sideChatOf]?.card : undefined;
         if (frame.sideChatOf && !main) return this.fail("thread_not_found", "No such main thread.");
@@ -735,6 +735,10 @@ export class FakeHost implements Transport {
         const card = blankCard(id, frame.kind, frame.title ?? (main ? `Side chat: ${main.title}` : "New thread"), now, { botId: frame.botId ?? null, parent: frame.parent ? { threadId: frame.parent, byItemId: "user" } : null, model: modelSelection.model, cwd: frame.cwd ?? main?.engine.cwd ?? "~" });
         if (main) card.sideChatOf = main.id;
         card.engine = { ...card.engine, providerInstanceId: modelSelection.instanceId, modelSelection, runtimeMode: frame.runtimeMode ?? main?.engine.runtimeMode ?? card.engine.runtimeMode };
+        if (frame.workspaceStrategy !== undefined && frame.cwd) {
+          card.workspace = demoWorkspace(frame.cwd, frame.workspaceStrategy, id);
+          card.engine = { ...card.engine, cwd: card.workspace.worktreePath ?? card.workspace.root };
+        }
         const t: FakeThread = { card, lines: [] };
         this.world.threads[id] = t;
         this.append(t, { type: "thread.created", kind: frame.kind, title: card.title, projectId: null, botId: card.botId, parent: card.parent, ...(main ? { sideChatOf: main.id } : {}), engine: card.engine, followUpMode: card.followUpMode });
@@ -968,4 +972,19 @@ export function blankCard(id: string, kind: ThreadCard["kind"], title: string, a
     status: "idle", needsYou: null, latestAnswerExcerpt: "", children: { running: 0, total: 0 }, archivedAt: null,
     followUpMode: kind === "bot" ? "followup" : "steer", updatedAt: at, epoch: "demo", appliedSeq: 0, cardSeq: ++cardSeqCounter,
   };
+}
+
+/** The workspace P5-W's host gives a thread started with a strategy (goat2 9fbe006: crates/goat2-host/src/worktree), the
+ * demo's way: a managed worktree on goat/<hex> (unless a branch is given) is ready at once, root only records the branch
+ * (no checkout, v1 launchBranch.ts), an existing worktree is attached unmanaged. */
+function demoWorkspace(root: string, strategy: WorkspaceStrategy, threadId: string): ThreadWorkspace {
+  if (strategy.type === "worktree") {
+    const hex = Array.from(threadId).reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7).toString(16).padStart(8, "0").slice(0, 8);
+    const name = root.split("/").filter(Boolean).at(-1) ?? "project";
+    return { mode: "worktree", root, worktreePath: `/Users/you/.goat2/worktrees/${name}-${hex}`, branch: strategy.branch ?? `goat/${hex}`, baseRef: strategy.baseRef, managed: true, preparation: "ready" };
+  }
+  if (strategy.type === "existing_worktree") {
+    return { mode: "worktree", root, worktreePath: strategy.worktreePath, branch: strategy.branch ?? null, baseRef: null, managed: false, preparation: null };
+  }
+  return { mode: "local", root, worktreePath: null, branch: strategy.branch ?? null, baseRef: null, managed: false, preparation: null };
 }
