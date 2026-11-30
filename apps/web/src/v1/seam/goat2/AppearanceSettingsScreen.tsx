@@ -1,27 +1,24 @@
-// GOAT 2 seam (Wave 6-W3, Part 6 Appearance): Settings › Appearance screen.
+// GOAT 2 seam (Wave 6-W3, Part 6 Appearance + #6C Typography): Settings › Appearance screen.
 // Adapted from GOAT 1 apps/web/src/components/settings/AppearanceSettingsPanel.tsx @916b5ccc1b2 (see docs/PROVENANCE.md).
+// Mounts GOAT 1's verbatim TypographySection (TypographySettings.tsx + FontFamilyPicker.tsx + SettingsFontPreviews.tsx).
 // Every control rendered here is live-backed by reactive stores and CSS custom properties / attributes on
 // document.documentElement; desktop-only window material (vibrancy / translucent sidebar) is disclosed honestly.
+import "../hooks/localFontsFallback";
 import { useEffect, useState } from "react";
 import {
   DEFAULT_APPEARANCE_CONTRAST,
   DEFAULT_CLIENT_SETTINGS,
-  DEFAULT_CODE_FONT_SIZE,
-  DEFAULT_INTERFACE_FONT_SIZE,
-  MAX_CODE_FONT_SIZE,
-  MAX_INTERFACE_FONT_SIZE,
-  MIN_CODE_FONT_SIZE,
-  MIN_INTERFACE_FONT_SIZE,
   type ChatWidth,
   type ClientSettings,
 } from "@goat/contracts";
+import { discoverInstalledFonts } from "../../components/settings/FontFamilyPicker";
+import { TypographySection } from "../../components/settings/TypographySettings";
 import {
   SettingResetButton,
   SettingsPageContainer,
   SettingsRow,
   SettingsSection,
 } from "../../components/settings/settingsLayout";
-import { Button } from "../../components/ui/button";
 import {
   Select,
   SelectItem,
@@ -30,7 +27,8 @@ import {
   SelectValue,
 } from "../../components/ui/select";
 import { Switch } from "../../components/ui/switch";
-import { updateClientSettings, useClientSettings } from "../hooks/useSettings";
+import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
+import { hasNativeLocalFontsApi, installLocalFontsFallback } from "../hooks/localFontsFallback";
 import {
   HIGH_CONTRAST_VALUE,
   applyAppearanceDom,
@@ -38,6 +36,7 @@ import {
   setReducedMotion,
   useReducedMotion,
 } from "../hooks/useAppearancePrefs";
+import { updateClientSettings, useClientSettings } from "../hooks/useSettings";
 import { useTheme, type ThemeMode } from "../hooks/useTheme";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
 
@@ -150,9 +149,26 @@ export function AppearanceSettingsScreen() {
   const reducedMotion = useReducedMotion();
   const [storageWarning, setStorageWarning] = useState<string | null>(null);
 
-  // Ensure live DOM variables stay synchronized even when rendered in isolation (e.g. tests).
+  // Ensure live DOM variables stay synchronized even when rendered in isolation (e.g. tests),
+  // and eagerly populate the curated font list when no browser permission prompt is needed.
   useEffect(() => {
+    installLocalFontsFallback();
     initializeAppearance();
+    if (!hasNativeLocalFontsApi()) {
+      discoverInstalledFonts();
+      return;
+    }
+    const permissions = typeof navigator !== "undefined" ? navigator.permissions : undefined;
+    if (typeof permissions?.query === "function") {
+      void permissions.query({ name: "local-fonts" as PermissionName }).then(
+        (status) => {
+          if (status.state === "granted" || status.state === "denied") {
+            discoverInstalledFonts();
+          }
+        },
+        () => {},
+      );
+    }
   }, []);
 
   const highContrast = settings.appearanceContrast > DEFAULT_APPEARANCE_CONTRAST;
@@ -166,333 +182,223 @@ export function AppearanceSettingsScreen() {
     );
   };
 
-  const handleInterfaceFontStep = (delta: number) => {
-    const next = Math.min(
-      MAX_INTERFACE_FONT_SIZE,
-      Math.max(MIN_INTERFACE_FONT_SIZE, settings.fontSizeInterface + delta),
-    );
-    if (next === settings.fontSizeInterface) return;
-    void updateClientSettings({ fontSizeInterface: next }).then(() => applyAppearanceDom());
-  };
-
-  const handleCodeFontStep = (delta: number) => {
-    const next = Math.min(
-      MAX_CODE_FONT_SIZE,
-      Math.max(MIN_CODE_FONT_SIZE, settings.fontSizeCode + delta),
-    );
-    if (next === settings.fontSizeCode) return;
-    void updateClientSettings({ fontSizeCode: next }).then(() => applyAppearanceDom());
-  };
-
   const resolvedDescription =
     theme === "system"
       ? `Following system preference (currently ${resolvedTheme}).`
       : `Using ${resolvedTheme} appearance on this device.`;
 
   return (
-    <FallbackToastProviders>
-      <SettingsPageContainer>
-        <SettingsSection id="theme" title="Theme">
-          <SettingsRow
-            id="theme-mode"
-            title="Color mode"
-            description="Choose whether GOAT follows your operating system or stays in light or dark mode."
-            status={storageWarning ?? resolvedDescription}
-            resetAction={
-              theme !== "system" ? (
-                <SettingResetButton
-                  label="color mode"
-                  onClick={() => handleSelectTheme("system")}
-                />
-              ) : null
-            }
-          >
-            <div
-              role="radiogroup"
-              aria-label="Theme mode"
-              className="grid grid-cols-1 gap-3 pt-3 pb-2 sm:grid-cols-3"
+    <AppAtomRegistryProvider>
+      <FallbackToastProviders>
+        <SettingsPageContainer>
+          <SettingsSection id="theme" title="Theme">
+            <SettingsRow
+              id="theme-mode"
+              title="Color mode"
+              description="Choose whether GOAT follows your operating system or stays in light or dark mode."
+              status={storageWarning ?? resolvedDescription}
+              resetAction={
+                theme !== "system" ? (
+                  <SettingResetButton
+                    label="color mode"
+                    onClick={() => handleSelectTheme("system")}
+                  />
+                ) : null
+              }
             >
-              {THEME_OPTIONS.map((option) => {
-                const selected = theme === option.value;
-                const badge =
-                  option.value === "system" ? (systemDark ? "Dark" : "Light") : null;
-                return (
-                  <button
-                    key={option.value}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    data-theme-option={option.value}
-                    onClick={() => handleSelectTheme(option.value)}
-                    className={`flex flex-col gap-2 rounded-xl border p-2.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-                      selected
-                        ? "border-ring bg-accent/60 shadow-xs"
-                        : "border-border bg-card hover:bg-accent/40"
-                    }`}
-                  >
-                    <ThemePreviewArtwork mode={option.value} />
-                    <div className="flex items-center justify-between gap-2 px-0.5">
-                      <span className="text-sm font-medium text-foreground">{option.label}</span>
-                      {badge ? (
-                        <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
-                          {badge}
-                        </span>
-                      ) : selected ? (
-                        <span className="size-2 rounded-full bg-ring" aria-hidden="true" />
-                      ) : null}
-                    </div>
-                    <span className="px-0.5 text-xs text-muted-foreground">
-                      {option.description}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </SettingsRow>
-
-          <SettingsRow
-            id="high-contrast"
-            title="High contrast"
-            description="Increase border and muted-text contrast across light and dark surfaces."
-            resetAction={
-              highContrast ? (
-                <SettingResetButton
-                  label="high contrast"
-                  onClick={() => {
-                    void updateClientSettings({
-                      appearanceContrast: DEFAULT_APPEARANCE_CONTRAST,
-                    }).then(() => applyAppearanceDom());
-                  }}
-                />
-              ) : null
-            }
-            control={
-              <Switch
-                checked={highContrast}
-                onCheckedChange={(checked) => {
-                  void updateClientSettings({
-                    appearanceContrast: checked
-                      ? HIGH_CONTRAST_VALUE
-                      : DEFAULT_APPEARANCE_CONTRAST,
-                  }).then(() => applyAppearanceDom());
-                }}
-                aria-label="High contrast"
-              />
-            }
-          />
-
-          <SettingsRow
-            id="diff-color-scheme"
-            title="Diff colors"
-            description="Color palette used for added and removed lines in inline diffs and the Diff panel."
-            resetAction={
-              settings.diffColorScheme !== DEFAULT_CLIENT_SETTINGS.diffColorScheme ? (
-                <SettingResetButton
-                  label="diff colors"
-                  onClick={() => {
-                    void updateClientSettings({
-                      diffColorScheme: DEFAULT_CLIENT_SETTINGS.diffColorScheme,
-                    }).then(() => applyAppearanceDom());
-                  }}
-                />
-              ) : null
-            }
-            control={
-              <Select
-                value={settings.diffColorScheme}
-                onValueChange={(value) => {
-                  if (value === "red-green" || value === "blue-orange") {
-                    void updateClientSettings({ diffColorScheme: value }).then(() =>
-                      applyAppearanceDom(),
-                    );
-                  }
-                }}
+              <div
+                role="radiogroup"
+                aria-label="Theme mode"
+                className="grid grid-cols-1 gap-3 pt-3 pb-2 sm:grid-cols-3"
               >
-                <SelectTrigger size="sm" className="w-full sm:w-44" aria-label="Diff colors">
-                  <SelectValue>{DIFF_COLOR_LABELS[settings.diffColorScheme]}</SelectValue>
-                </SelectTrigger>
-                <SelectPopup align="end" alignItemWithTrigger={false}>
-                  {(["red-green", "blue-orange"] as const).map((value) => (
-                    <SelectItem key={value} hideIndicator value={value}>
-                      {DIFF_COLOR_LABELS[value]}
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
-            }
-          />
-
-          <p
-            data-desktop-material-notice=""
-            className="px-3 py-2 text-xs leading-relaxed text-muted-foreground sm:px-4"
-          >
-            Native desktop window materials (vibrancy and translucent sidebars) are not active in
-            this web slice and await desktop shell wiring.
-          </p>
-        </SettingsSection>
-
-        <SettingsSection id="interface" title="Interface & Typography">
-          <SettingsRow
-            id="chat-width"
-            title="Reading width"
-            description="Maximum column width for thread transcripts and messages."
-            resetAction={
-              settings.chatWidth !== DEFAULT_CLIENT_SETTINGS.chatWidth ? (
-                <SettingResetButton
-                  label="reading width"
-                  onClick={() => {
-                    void updateClientSettings({
-                      chatWidth: DEFAULT_CLIENT_SETTINGS.chatWidth,
-                    }).then(() => applyAppearanceDom());
-                  }}
-                />
-              ) : null
-            }
-            control={
-              <Select
-                value={settings.chatWidth}
-                onValueChange={(value) => {
-                  if (value === "comfortable" || value === "wide" || value === "full") {
-                    void updateClientSettings({ chatWidth: value }).then(() =>
-                      applyAppearanceDom(),
-                    );
-                  }
-                }}
-              >
-                <SelectTrigger size="sm" className="w-full sm:w-44" aria-label="Reading width">
-                  <SelectValue>{CHAT_WIDTH_LABELS[settings.chatWidth]}</SelectValue>
-                </SelectTrigger>
-                <SelectPopup align="end" alignItemWithTrigger={false}>
-                  {(["comfortable", "wide", "full"] as const).map((value) => (
-                    <SelectItem key={value} hideIndicator value={value}>
-                      {CHAT_WIDTH_LABELS[value]}
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
-            }
-          />
-
-          <SettingsRow
-            id="interface-font-size"
-            title="Interface font size"
-            description="Scales UI text across timelines, settings, dialogs, and panels."
-            resetAction={
-              settings.fontSizeInterface !== DEFAULT_INTERFACE_FONT_SIZE ? (
-                <SettingResetButton
-                  label="interface font size"
-                  onClick={() => {
-                    void updateClientSettings({
-                      fontSizeInterface: DEFAULT_INTERFACE_FONT_SIZE,
-                    }).then(() => applyAppearanceDom());
-                  }}
-                />
-              ) : null
-            }
-            control={
-              <div className="flex items-center gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  aria-label="Decrease interface font size"
-                  disabled={settings.fontSizeInterface <= MIN_INTERFACE_FONT_SIZE}
-                  onClick={() => handleInterfaceFontStep(-1)}
-                >
-                  −
-                </Button>
-                <output
-                  data-testid="interface-font-size-value"
-                  className="min-w-12 text-center font-mono text-xs font-medium tabular-nums text-foreground"
-                >
-                  {settings.fontSizeInterface}px
-                </output>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  aria-label="Increase interface font size"
-                  disabled={settings.fontSizeInterface >= MAX_INTERFACE_FONT_SIZE}
-                  onClick={() => handleInterfaceFontStep(1)}
-                >
-                  +
-                </Button>
+                {THEME_OPTIONS.map((option) => {
+                  const selected = theme === option.value;
+                  const badge =
+                    option.value === "system" ? (systemDark ? "Dark" : "Light") : null;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      data-theme-option={option.value}
+                      onClick={() => handleSelectTheme(option.value)}
+                      className={`flex flex-col gap-2 rounded-xl border p-2.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                        selected
+                          ? "border-ring bg-accent/60 shadow-xs"
+                          : "border-border bg-card hover:bg-accent/40"
+                      }`}
+                    >
+                      <ThemePreviewArtwork mode={option.value} />
+                      <div className="flex items-center justify-between gap-2 px-0.5">
+                        <span className="text-sm font-medium text-foreground">{option.label}</span>
+                        {badge ? (
+                          <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                            {badge}
+                          </span>
+                        ) : selected ? (
+                          <span className="size-2 rounded-full bg-ring" aria-hidden="true" />
+                        ) : null}
+                      </div>
+                      <span className="px-0.5 text-xs text-muted-foreground">
+                        {option.description}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
-            }
-          />
+            </SettingsRow>
 
-          <SettingsRow
-            id="code-font-size"
-            title="Code font size"
-            description="Sets the font size for code blocks, diffs, and source previews."
-            resetAction={
-              settings.fontSizeCode !== DEFAULT_CODE_FONT_SIZE ? (
-                <SettingResetButton
-                  label="code font size"
-                  onClick={() => {
+            <SettingsRow
+              id="high-contrast"
+              title="High contrast"
+              description="Increase border and muted-text contrast across light and dark surfaces."
+              resetAction={
+                highContrast ? (
+                  <SettingResetButton
+                    label="high contrast"
+                    onClick={() => {
+                      void updateClientSettings({
+                        appearanceContrast: DEFAULT_APPEARANCE_CONTRAST,
+                      }).then(() => applyAppearanceDom());
+                    }}
+                  />
+                ) : null
+              }
+              control={
+                <Switch
+                  checked={highContrast}
+                  onCheckedChange={(checked) => {
                     void updateClientSettings({
-                      fontSizeCode: DEFAULT_CODE_FONT_SIZE,
+                      appearanceContrast: checked
+                        ? HIGH_CONTRAST_VALUE
+                        : DEFAULT_APPEARANCE_CONTRAST,
                     }).then(() => applyAppearanceDom());
                   }}
+                  aria-label="High contrast"
                 />
-              ) : null
-            }
-            control={
-              <div className="flex items-center gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  aria-label="Decrease code font size"
-                  disabled={settings.fontSizeCode <= MIN_CODE_FONT_SIZE}
-                  onClick={() => handleCodeFontStep(-1)}
-                >
-                  −
-                </Button>
-                <output
-                  data-testid="code-font-size-value"
-                  className="min-w-12 text-center font-mono text-xs font-medium tabular-nums text-foreground"
-                >
-                  {settings.fontSizeCode}px
-                </output>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  aria-label="Increase code font size"
-                  disabled={settings.fontSizeCode >= MAX_CODE_FONT_SIZE}
-                  onClick={() => handleCodeFontStep(1)}
-                >
-                  +
-                </Button>
-              </div>
-            }
-          />
-        </SettingsSection>
+              }
+            />
 
-        <SettingsSection id="motion" title="Motion">
-          <SettingsRow
-            id="reduced-motion"
-            title="Reduce motion"
-            description="Minimizes animations and transitions across spinners, bot faces, and panels."
-            resetAction={
-              reducedMotion ? (
-                <SettingResetButton
-                  label="reduce motion"
-                  onClick={() => setReducedMotion(false)}
+            <SettingsRow
+              id="diff-color-scheme"
+              title="Diff colors"
+              description="Color palette used for added and removed lines in inline diffs and the Diff panel."
+              resetAction={
+                settings.diffColorScheme !== DEFAULT_CLIENT_SETTINGS.diffColorScheme ? (
+                  <SettingResetButton
+                    label="diff colors"
+                    onClick={() => {
+                      void updateClientSettings({
+                        diffColorScheme: DEFAULT_CLIENT_SETTINGS.diffColorScheme,
+                      }).then(() => applyAppearanceDom());
+                    }}
+                  />
+                ) : null
+              }
+              control={
+                <Select
+                  value={settings.diffColorScheme}
+                  onValueChange={(value) => {
+                    if (value === "red-green" || value === "blue-orange") {
+                      void updateClientSettings({ diffColorScheme: value }).then(() =>
+                        applyAppearanceDom(),
+                      );
+                    }
+                  }}
+                >
+                  <SelectTrigger size="sm" className="w-full sm:w-44" aria-label="Diff colors">
+                    <SelectValue>{DIFF_COLOR_LABELS[settings.diffColorScheme]}</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup align="end" alignItemWithTrigger={false}>
+                    {(["red-green", "blue-orange"] as const).map((value) => (
+                      <SelectItem key={value} hideIndicator value={value}>
+                        {DIFF_COLOR_LABELS[value]}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              }
+            />
+
+            <p
+              data-desktop-material-notice=""
+              className="px-3 py-2 text-xs leading-relaxed text-muted-foreground sm:px-4"
+            >
+              Native desktop window materials (vibrancy and translucent sidebars) are not active in
+              this web slice and await desktop shell wiring.
+            </p>
+          </SettingsSection>
+
+          <SettingsSection id="interface" title="Interface">
+            <SettingsRow
+              id="chat-width"
+              title="Reading width"
+              description="Maximum column width for thread transcripts and messages."
+              resetAction={
+                settings.chatWidth !== DEFAULT_CLIENT_SETTINGS.chatWidth ? (
+                  <SettingResetButton
+                    label="reading width"
+                    onClick={() => {
+                      void updateClientSettings({
+                        chatWidth: DEFAULT_CLIENT_SETTINGS.chatWidth,
+                      }).then(() => applyAppearanceDom());
+                    }}
+                  />
+                ) : null
+              }
+              control={
+                <Select
+                  value={settings.chatWidth}
+                  onValueChange={(value) => {
+                    if (value === "comfortable" || value === "wide" || value === "full") {
+                      void updateClientSettings({ chatWidth: value }).then(() =>
+                        applyAppearanceDom(),
+                      );
+                    }
+                  }}
+                >
+                  <SelectTrigger size="sm" className="w-full sm:w-44" aria-label="Reading width">
+                    <SelectValue>{CHAT_WIDTH_LABELS[settings.chatWidth]}</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup align="end" alignItemWithTrigger={false}>
+                    {(["comfortable", "wide", "full"] as const).map((value) => (
+                      <SelectItem key={value} hideIndicator value={value}>
+                        {CHAT_WIDTH_LABELS[value]}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              }
+            />
+          </SettingsSection>
+
+          <TypographySection />
+
+          <SettingsSection id="motion" title="Motion">
+            <SettingsRow
+              id="reduced-motion"
+              title="Reduce motion"
+              description="Minimizes animations and transitions across spinners, bot faces, and panels."
+              resetAction={
+                reducedMotion ? (
+                  <SettingResetButton
+                    label="reduce motion"
+                    onClick={() => setReducedMotion(false)}
+                  />
+                ) : null
+              }
+              control={
+                <Switch
+                  checked={reducedMotion}
+                  onCheckedChange={(checked) => setReducedMotion(Boolean(checked))}
+                  aria-label="Reduce motion"
                 />
-              ) : null
-            }
-            control={
-              <Switch
-                checked={reducedMotion}
-                onCheckedChange={(checked) => setReducedMotion(Boolean(checked))}
-                aria-label="Reduce motion"
-              />
-            }
-          />
-        </SettingsSection>
-      </SettingsPageContainer>
-    </FallbackToastProviders>
+              }
+            />
+          </SettingsSection>
+        </SettingsPageContainer>
+      </FallbackToastProviders>
+    </AppAtomRegistryProvider>
   );
 }

@@ -1,25 +1,26 @@
-// GOAT 2 seam (Wave 6-W3, Part 6 Appearance): applies live appearance CSS variables and data attributes
-// onto document.documentElement from ClientSettings (interface/code font sizes, chat width, diff color scheme,
-// high contrast) plus device-local reduced-motion preference, adapted from GOAT 1 appearanceFonts.ts
-// & AppearanceSettingsPanel.tsx @916b5ccc1b2 (see docs/PROVENANCE.md).
+// GOAT 2 seam (Wave 6-W3, Part 6 Appearance + #6C Typography): applies live appearance CSS variables and data
+// attributes onto document.documentElement from ClientSettings (interface/prompt/code/terminal font families and sizes,
+// font smoothing, chat width, diff color scheme, high contrast) plus device-local reduced-motion and advanced-typography
+// preferences, delegating font CSS variable application to verbatim-lifted apps/web/src/v1/appearanceFonts.ts
+// (@916b5ccc1b2; see docs/PROVENANCE.md).
 import { useSyncExternalStore } from "react";
 import {
   DEFAULT_APPEARANCE_CONTRAST,
   DEFAULT_CLIENT_SETTINGS,
-  DEFAULT_CODE_FONT_SIZE,
-  DEFAULT_INTERFACE_FONT_SIZE,
-  MAX_CODE_FONT_SIZE,
-  MAX_INTERFACE_FONT_SIZE,
-  MIN_CODE_FONT_SIZE,
-  MIN_INTERFACE_FONT_SIZE,
   type ChatWidth,
   type ClientSettings,
 } from "@goat/contracts";
+import {
+  TYPOGRAPHY_ADVANCED_STORAGE_KEY,
+  applyAppearanceFontVariables,
+} from "../../appearanceFonts";
 import { getClientSettings, subscribeClientSettings, updateClientSettings } from "./useSettings.ts";
 import { initializeTheme } from "./useTheme.ts";
 
 export const REDUCED_MOTION_STORAGE_KEY = "goat2:reduced-motion";
 export const HIGH_CONTRAST_VALUE = 135;
+
+const LOCAL_STORAGE_CHANGE_EVENT = "goat:local_storage_change";
 
 const reducedMotionListeners = new Set<() => void>();
 let cachedReducedMotion: boolean | null = null;
@@ -30,6 +31,15 @@ function readStoredReducedMotion(): boolean {
   if (typeof window === "undefined") return false;
   try {
     return window.localStorage.getItem(REDUCED_MOTION_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+function readTypographyAdvanced(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(TYPOGRAPHY_ADVANCED_STORAGE_KEY) === "true";
   } catch {
     return false;
   }
@@ -74,9 +84,11 @@ export function useReducedMotion(): boolean {
   return useSyncExternalStore(subscribeReducedMotion, getReducedMotion, () => false);
 }
 
-function clampInt(value: number, min: number, max: number, fallback: number): number {
-  if (!Number.isFinite(value)) return fallback;
-  return Math.min(max, Math.max(min, Math.round(value)));
+function sanitizeFontFamilyInput(value: unknown): string {
+  if (typeof value !== "string") return "";
+  // Strip ASCII control characters, backslashes, and stray quote characters so corrupted localStorage
+  // values cannot throw or inject unexpected CSS syntax when applyAppearanceFontVariables runs.
+  return value.replace(/[\u0000-\u001f\u007f\\"'`]/g, "").trim();
 }
 
 /** Syncs all live appearance CSS custom properties and data attributes to document.documentElement. */
@@ -86,26 +98,31 @@ export function applyAppearanceDom(): void {
   if (!root) return;
 
   const settings = getClientSettings();
-  const interfaceSize = clampInt(
-    settings.fontSizeInterface,
-    MIN_INTERFACE_FONT_SIZE,
-    MAX_INTERFACE_FONT_SIZE,
-    DEFAULT_INTERFACE_FONT_SIZE,
-  );
-  if (interfaceSize === DEFAULT_INTERFACE_FONT_SIZE) {
-    root.style.removeProperty("font-size");
-  } else {
-    root.style.fontSize = `${interfaceSize}px`;
-  }
+  applyAppearanceFontVariables(root, {
+    sans: sanitizeFontFamilyInput(settings.fontFamilySans),
+    code: sanitizeFontFamilyInput(settings.fontFamilyCode),
+    composer: sanitizeFontFamilyInput(settings.fontFamilyComposer),
+    sizeInterface: settings.fontSizeInterface,
+    sizePrompt: settings.fontSizePrompt,
+    sizeCode: settings.fontSizeCode,
+    smoothing: Boolean(settings.fontSmoothing),
+    separate: readTypographyAdvanced(),
+  });
 
-  const codeSize = clampInt(
-    settings.fontSizeCode,
-    MIN_CODE_FONT_SIZE,
-    MAX_CODE_FONT_SIZE,
-    DEFAULT_CODE_FONT_SIZE,
-  );
-  root.style.setProperty("--font-size-code", `${codeSize}px`);
-  root.style.setProperty("--diffs-font-size", `${codeSize}px`);
+  // Mirror custom font-family stacks onto --goat2-font-sans / --goat2-font-mono so [data-v1]
+  // surfaces inherit runtime overrides cleanly despite Tailwind @theme scoping :root -> [data-v1].
+  const appliedSans = root.style.getPropertyValue("--font-sans");
+  if (appliedSans) {
+    root.style.setProperty("--goat2-font-sans", appliedSans);
+  } else {
+    root.style.removeProperty("--goat2-font-sans");
+  }
+  const appliedMono = root.style.getPropertyValue("--font-mono");
+  if (appliedMono) {
+    root.style.setProperty("--goat2-font-mono", appliedMono);
+  } else {
+    root.style.removeProperty("--goat2-font-mono");
+  }
 
   const chatWidth: ChatWidth =
     settings.chatWidth === "wide" || settings.chatWidth === "full" ? settings.chatWidth : "comfortable";
@@ -137,11 +154,23 @@ export function applyAppearanceDom(): void {
   }
 }
 
-function handleReducedMotionStorage(event: StorageEvent): void {
-  if (event.key !== null && event.key !== REDUCED_MOTION_STORAGE_KEY) return;
-  cachedReducedMotion = event.newValue === "true";
-  applyAppearanceDom();
-  for (const listener of reducedMotionListeners) listener();
+function handleStorageEvent(event: StorageEvent): void {
+  if (event.key === null || event.key === REDUCED_MOTION_STORAGE_KEY) {
+    cachedReducedMotion = event.key === null ? readStoredReducedMotion() : event.newValue === "true";
+    applyAppearanceDom();
+    for (const listener of reducedMotionListeners) listener();
+    return;
+  }
+  if (event.key === TYPOGRAPHY_ADVANCED_STORAGE_KEY) {
+    applyAppearanceDom();
+  }
+}
+
+function handleLocalStorageChangeEvent(event: Event): void {
+  const detail = (event as CustomEvent<{ readonly key?: string }>).detail;
+  if (detail?.key === TYPOGRAPHY_ADVANCED_STORAGE_KEY) {
+    applyAppearanceDom();
+  }
 }
 
 /** Bootstraps theme + live appearance DOM variables and keeps them synced with client settings changes. */
@@ -154,15 +183,24 @@ export function initializeAppearance(): void {
     });
   }
   if (!storageListenerBound && typeof window !== "undefined" && typeof window.addEventListener === "function") {
-    window.addEventListener("storage", handleReducedMotionStorage);
+    window.addEventListener("storage", handleStorageEvent);
+    window.addEventListener(LOCAL_STORAGE_CHANGE_EVENT, handleLocalStorageChangeEvent);
     storageListenerBound = true;
   }
 }
 
 export async function resetAppearancePreferences(): Promise<boolean> {
   const okSettings = await updateClientSettings({
+    fontFamilySans: DEFAULT_CLIENT_SETTINGS.fontFamilySans,
+    fontFamilyCode: DEFAULT_CLIENT_SETTINGS.fontFamilyCode,
+    fontFamilyComposer: DEFAULT_CLIENT_SETTINGS.fontFamilyComposer,
+    fontFamilyTerminal: DEFAULT_CLIENT_SETTINGS.fontFamilyTerminal,
     fontSizeInterface: DEFAULT_CLIENT_SETTINGS.fontSizeInterface,
+    fontSizePrompt: DEFAULT_CLIENT_SETTINGS.fontSizePrompt,
     fontSizeCode: DEFAULT_CLIENT_SETTINGS.fontSizeCode,
+    fontSizeTerminal: DEFAULT_CLIENT_SETTINGS.fontSizeTerminal,
+    fontSmoothing: DEFAULT_CLIENT_SETTINGS.fontSmoothing,
+    wordWrap: DEFAULT_CLIENT_SETTINGS.wordWrap,
     chatWidth: DEFAULT_CLIENT_SETTINGS.chatWidth,
     diffColorScheme: DEFAULT_CLIENT_SETTINGS.diffColorScheme,
     appearanceContrast: DEFAULT_CLIENT_SETTINGS.appearanceContrast,
@@ -177,15 +215,24 @@ export function __resetAppearancePrefsForTests(): void {
     clientSettingsUnsubscribe = null;
   }
   if (storageListenerBound && typeof window !== "undefined" && typeof window.removeEventListener === "function") {
-    window.removeEventListener("storage", handleReducedMotionStorage);
+    window.removeEventListener("storage", handleStorageEvent);
+    window.removeEventListener(LOCAL_STORAGE_CHANGE_EVENT, handleLocalStorageChangeEvent);
     storageListenerBound = false;
   }
   cachedReducedMotion = null;
   if (typeof document !== "undefined" && document.documentElement) {
     const root = document.documentElement;
     root.style.removeProperty("font-size");
+    root.style.removeProperty("--font-sans");
+    root.style.removeProperty("--font-mono");
+    root.style.removeProperty("--goat2-font-sans");
+    root.style.removeProperty("--goat2-font-mono");
+    root.style.removeProperty("--font-composer");
+    root.style.removeProperty("--list-marker-sans");
+    root.style.removeProperty("--font-size-prompt");
     root.style.removeProperty("--font-size-code");
     root.style.removeProperty("--diffs-font-size");
+    root.style.removeProperty("-webkit-font-smoothing");
     root.removeAttribute("data-chat-width");
     root.removeAttribute("data-diff-color-scheme");
     root.removeAttribute("data-high-contrast");

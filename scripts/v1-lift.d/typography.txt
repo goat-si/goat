@@ -1,0 +1,6 @@
+# #6C: GOAT 1 Settings > Appearance typography controls, font picker, and live font previews.
+# apps/web/src/appearanceFonts.ts is already lifted verbatim by scripts/v1-lift.d/terminal.txt.
+apps/web/src/components/settings/TypographySettings.tsx
+apps/web/src/components/settings/FontFamilyPicker.tsx
+apps/web/src/components/settings/SettingsFontPreviews.tsx
+apps/web/src/components/settings/fontDefaultFamiliesCache.ts

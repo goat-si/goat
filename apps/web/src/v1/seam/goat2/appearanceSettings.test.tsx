@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts";
 import { SETTINGS_APPEARANCE_PATH } from "../../../settings/SettingsMode.tsx";
 import { SETTINGS_GROUPS, settingsSection } from "../../../settings/SettingsNav.tsx";
+import { GhosttyTerminalSurface } from "../../terminal/ghostty/surface";
 import { __setClientSettingsForTests } from "../hooks/useSettings.ts";
 import {
   REDUCED_MOTION_STORAGE_KEY,
@@ -61,6 +62,14 @@ function installMatchMediaMock(initialMatches: boolean) {
   };
 }
 
+function mockGhosttySurfaceCreate() {
+  // Unit project runs without React Compiler; keep TerminalFontPreview's WASM load pending in jsdom
+  // so unmemoized ref callbacks do not re-mount in a loop or fetch relative .wasm URLs.
+  return vi
+    .spyOn(GhosttyTerminalSurface, "create")
+    .mockImplementation(() => new Promise<GhosttyTerminalSurface>(() => {}));
+}
+
 let cleanup: (() => void) | null = null;
 let disposeClientSettings: Disposable | null = null;
 
@@ -70,6 +79,7 @@ beforeEach(() => {
   __resetAppearancePrefsForTests();
   disposeClientSettings = __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS });
   setGoat2Location({ pathname: SETTINGS_APPEARANCE_PATH, hash: "", search: {}, state: {} });
+  mockGhosttySurfaceCreate();
   if (typeof globalThis.ResizeObserver === "undefined") {
     globalThis.ResizeObserver = class {
       observe() {}
@@ -91,12 +101,15 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-function renderAppearanceScreen() {
+async function renderAppearanceScreen() {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  act(() => {
+  await act(async () => {
     root.render(createElement(V1I18n, null, createElement(AppearanceSettingsScreen)));
+  });
+  await act(async () => {
+    await Promise.resolve();
   });
   cleanup = () => {
     act(() => root.unmount());
@@ -118,9 +131,9 @@ describe("Settings › Appearance", () => {
     ).toBe(true);
   });
 
-  it("switches Light / Dark / System live and syncs store + DOM classes", () => {
+  it("switches Light / Dark / System live and syncs store + DOM classes", async () => {
     const media = installMatchMediaMock(false);
-    const container = renderAppearanceScreen();
+    const container = await renderAppearanceScreen();
 
     const option = (mode: "system" | "light" | "dark") =>
       container.querySelector<HTMLButtonElement>(`button[data-theme-option="${mode}"]`)!;
@@ -129,7 +142,7 @@ describe("Settings › Appearance", () => {
     expect(document.documentElement.classList.contains("dark")).toBe(false);
 
     // Switch to Dark.
-    act(() => {
+    await act(async () => {
       option("dark").click();
     });
     expect(option("dark").getAttribute("aria-checked")).toBe("true");
@@ -141,7 +154,7 @@ describe("Settings › Appearance", () => {
     expect(document.documentElement.style.colorScheme).toBe("dark");
 
     // Switch to Light.
-    act(() => {
+    await act(async () => {
       option("light").click();
     });
     expect(option("light").getAttribute("aria-checked")).toBe("true");
@@ -151,47 +164,67 @@ describe("Settings › Appearance", () => {
     expect(document.documentElement.style.colorScheme).toBe("light");
 
     // Switch back to System and toggle OS dark mode.
-    act(() => {
+    await act(async () => {
       option("system").click();
     });
     expect(option("system").getAttribute("aria-checked")).toBe("true");
     expect(getThemeMode()).toBe("system");
 
-    act(() => {
+    await act(async () => {
       media.setMatches(true);
     });
     expect(getRenderedAppearance()).toBe("dark");
     expect(document.documentElement.classList.contains("dark")).toBe(true);
   });
 
-  it("updates live font sizes, high contrast, reduced motion, and shows desktop material disclosure", async () => {
+  it("renders verbatim Typography section alongside high contrast, reduced motion, and desktop material disclosure", async () => {
     installMatchMediaMock(false);
-    const container = renderAppearanceScreen();
+    const container = await renderAppearanceScreen();
 
     // Honest disclosure for desktop-only window materials.
-    const notice = container.querySelector('[data-desktop-material-notice]');
+    const notice = container.querySelector("[data-desktop-material-notice]");
     expect(notice?.textContent).toMatch(/vibrancy|translucent/i);
 
-    // Increase interface font size (16px -> 17px).
-    const incInterface = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Increase interface font size"]',
-    )!;
-    await act(async () => {
-      incInterface.click();
-    });
-    expect(container.querySelector('[data-testid="interface-font-size-value"]')?.textContent).toBe("17px");
-    expect(document.documentElement.style.fontSize).toBe("17px");
+    // Verbatim GOAT 1 TypographySection is mounted with Interface font, Monospace font, and Word wrap.
+    expect(container.querySelector("#typography")).not.toBeNull();
+    expect(container.querySelector('[aria-label="Interface font size"]')).not.toBeNull();
+    expect(container.querySelector('[aria-label="Code font size"]')).not.toBeNull();
+    expect(
+      container.querySelector('[aria-label="Show advanced typography settings"]'),
+    ).not.toBeNull();
 
-    // Increase code font size (13px -> 14px).
-    const incCode = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Increase code font size"]',
+    // Select a new interface font size (16 px -> 18 px) through GOAT 1's Select control.
+    const interfaceSizeTrigger = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Interface font size"]',
     )!;
     await act(async () => {
-      incCode.click();
+      interfaceSizeTrigger.click();
     });
-    expect(container.querySelector('[data-testid="code-font-size-value"]')?.textContent).toBe("14px");
-    expect(document.documentElement.style.getPropertyValue("--font-size-code")).toBe("14px");
-    expect(document.documentElement.style.getPropertyValue("--diffs-font-size")).toBe("14px");
+    const option18 = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(
+      (el) => el.textContent?.trim() === "18 px",
+    );
+    expect(option18).toBeDefined();
+    await act(async () => {
+      option18!.click();
+    });
+    expect(document.documentElement.style.fontSize).toBe("18px");
+
+    // Select a new code font size (13 px -> 15 px) through GOAT 1's Select control.
+    const codeSizeTrigger = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Code font size"]',
+    )!;
+    await act(async () => {
+      codeSizeTrigger.click();
+    });
+    const option15 = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(
+      (el) => el.textContent?.trim() === "15 px",
+    );
+    expect(option15).toBeDefined();
+    await act(async () => {
+      option15!.click();
+    });
+    expect(document.documentElement.style.getPropertyValue("--font-size-code")).toBe("15px");
+    expect(document.documentElement.style.getPropertyValue("--diffs-font-size")).toBe("15px");
 
     // Toggle High contrast.
     const contrastSwitch = container.querySelector<HTMLElement>('[aria-label="High contrast"]')!;
@@ -202,13 +235,13 @@ describe("Settings › Appearance", () => {
 
     // Toggle Reduce motion.
     const motionSwitch = container.querySelector<HTMLElement>('[aria-label="Reduce motion"]')!;
-    act(() => {
+    await act(async () => {
       motionSwitch.click();
     });
     expect(document.documentElement.getAttribute("data-reduced-motion")).toBe("true");
     expect(localStorage.getItem(REDUCED_MOTION_STORAGE_KEY)).toBe("true");
 
-    act(() => {
+    await act(async () => {
       motionSwitch.click();
     });
     expect(document.documentElement.hasAttribute("data-reduced-motion")).toBe(false);

@@ -146,7 +146,14 @@ html.dark[data-high-contrast="true"] {
 }
 
 html, body, #root { margin: 0; height: 100%; background-color: var(--goat2-bg); color: var(--goat2-ink); }
-body { overflow: hidden; }
+body { overflow: hidden; font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Inter Variable", "Segoe UI", system-ui, sans-serif); }
+code, pre, kbd, samp { font-family: var(--font-mono, "SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace); }
+/* #6C: inherit runtime typography overrides from document.documentElement into [data-v1] boundaries
+   (v1-css-scope.js rewrites Tailwind @theme :root to [data-v1], which otherwise shadows --font-sans/--font-mono). */
+[data-v1] {
+  --font-sans: var(--goat2-font-sans, -apple-system, BlinkMacSystemFont, "Inter Variable", "Segoe UI", system-ui, sans-serif);
+  --font-mono: var(--goat2-font-mono, "SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace);
+}
 [data-frame] { width: 100vw !important; height: 100vh !important; }
 [data-frame] > div { width: 100% !important; height: 100% !important; }
 [data-active="false"] { background-color: transparent !important; box-shadow: none !important; }

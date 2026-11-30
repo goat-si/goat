@@ -1,8 +1,11 @@
 // Seam for v1 apps/web/src/components/settings/settingsSearch.ts (goat 916b5ccc1b2): v1's settings search registry
 // (1,397 lines across every settings page) is not carried; the provider page's rows keep v1's anchor ids and titles.
 import type { KeybindingCommand } from "@goat/contracts";
+import * as Schema from "effect/Schema";
 import { msg } from "gt-react";
-import { normalizeSearchText } from "../../../lib/utils";
+import { TYPOGRAPHY_ADVANCED_STORAGE_KEY } from "../../../appearanceFonts";
+import { writeLocalStorageValue } from "../../../hooks/useLocalStorage";
+import { isMacPlatform, normalizeSearchText } from "../../../lib/utils";
 import { validateSettingsScopeSearch, type SettingsScopeSearch } from "../../../components/settings/settingsScope";
 
 // Copied from v1 settingsSearch.ts lines 34–120.
@@ -115,6 +118,16 @@ const TIMELINE_ROWS = {
   "tool-call-visibility": { id: "tool-call-visibility", title: msg("Tool calls in chat") },
 } as const;
 
+// #6C: v1 settingsSearch.ts:339-374 typography row anchor ids and titles.
+const TYPOGRAPHY_ROWS = {
+  "interface-font": { id: "interface-font", title: msg("Interface font") },
+  "prompt-font": { id: "prompt-font", title: msg("Prompt font") },
+  "code-font": { id: "code-font", title: msg("Code font") },
+  "terminal-font": { id: "terminal-font", title: msg("Terminal font") },
+  "font-smoothing": { id: "font-smoothing", title: msg("Font smoothing") },
+  "word-wrap": { id: "word-wrap", title: msg("Word wrap") },
+} as const;
+
 // W6-W4: Settings › Shortcuts (KeybindingsSettingsPanel) anchor & title.
 const KEYBINDINGS_ROWS = {
   keybindings: { id: "keybindings", title: msg("Keybindings") },
@@ -128,6 +141,7 @@ export type SettingsSearchItemId =
   | keyof typeof PROVIDER_ROWS
   | keyof typeof NOTIFICATION_ROWS
   | keyof typeof TIMELINE_ROWS
+  | keyof typeof TYPOGRAPHY_ROWS
   | keyof typeof KEYBINDINGS_ROWS
   | (string & {});
 
@@ -136,6 +150,7 @@ export function searchableSetting(id: SettingsSearchItemId): { readonly id: stri
     ...PROVIDER_ROWS,
     ...NOTIFICATION_ROWS,
     ...TIMELINE_ROWS,
+    ...TYPOGRAPHY_ROWS,
     ...KEYBINDINGS_ROWS,
   } as Record<string, { id: string; title: string }>)[id];
   return row ?? { id, title: id };
@@ -292,5 +307,27 @@ export function searchSettings(
     .map(({ item }) => item);
 }
 
-// v1 reveals advanced typography before navigating; no provider row needs that state.
-export function revealSettingsSearchTarget(_targetId: string): void {}
+// Font smoothing only renders on macOS, so a search jump to it elsewhere
+// must not flip the section - the target would never mount to be scrolled to.
+const ADVANCED_TYPOGRAPHY_TARGET_IDS: ReadonlySet<string> = new Set([
+  "prompt-font",
+  "terminal-font",
+  ...(typeof navigator !== "undefined" && isMacPlatform(navigator.platform)
+    ? ["font-smoothing"]
+    : []),
+]);
+
+export function isAdvancedTypographyTarget(targetId: string): boolean {
+  return ADVANCED_TYPOGRAPHY_TARGET_IDS.has(targetId);
+}
+
+/**
+ * Opens the persisted section a search result lives in before jumping to it, so
+ * its row is mounted to scroll to. The terminal reads the same flag, so it must
+ * stay on after the jump.
+ */
+export function revealSettingsSearchTarget(targetId: string): void {
+  if (isAdvancedTypographyTarget(targetId)) {
+    writeLocalStorageValue(TYPOGRAPHY_ADVANCED_STORAGE_KEY, true, false, Schema.Boolean);
+  }
+}
