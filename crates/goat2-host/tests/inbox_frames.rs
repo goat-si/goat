@@ -675,10 +675,11 @@ async fn an_invalid_device_id_turns_the_fleet_feed_off_with_its_reason() {
     );
 }
 
-/// C5-23: browse_directory answers a passing not_available until P3-F serves it: a resend with the
-/// same key runs again, and the path never comes back in the answer.
+/// C5-23 served by P3-F: browse_directory lists a folder through the real host; a missing folder
+/// refuses without echoing the path; the key is reserved like a workspace read (an identical repeat
+/// runs again, other arguments on it are a conflict).
 #[tokio::test]
-async fn browse_directory_is_not_available_until_served_and_never_echoes_the_path() {
+async fn browse_directory_lists_a_folder_and_never_echoes_a_missing_path() {
     let dir = tempfile::tempdir().unwrap();
     let fake = FakeEngine::new(FakeScript::default());
     let cfg = HostConfig {
@@ -703,15 +704,48 @@ async fn browse_directory_is_not_available_until_served_and_never_echoes_the_pat
         .await
         .unwrap();
     let mut all = Vec::new();
-    for req in ["browse-1", "browse-2"] {
-        let frame = json!({"type":"browse_directory","reqId":req,"clientRequestId":"c523-browse","partialPath":"~/sentinel-secret-folder/"});
+    let work = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(work.path()).unwrap();
+    std::fs::create_dir(root.join("alpha")).unwrap();
+    std::fs::create_dir(root.join("beta")).unwrap();
+    let root = root.to_str().unwrap().to_owned();
+    let mut ask = async |req: &str, key: &str, partial: &str| {
+        let frame = json!({"type":"browse_directory","reqId":req,"clientRequestId":key,"partialPath":partial});
         ws.send(Message::text(frame.to_string())).await.unwrap();
-        let res = until(&mut ws, &mut all, |f| {
+        until(&mut ws, &mut all, |f| {
             f["type"] == "command_result" && f["reqId"] == req
         })
-        .await;
-        assert_eq!(res["ok"], false, "{res}");
-        assert_eq!(res["error"]["reason"], "not_available", "{res}");
-        assert!(!res.to_string().contains("sentinel-secret-folder"), "{res}");
-    }
+        .await
+    };
+    let listed = ask("browse-1", "c523-browse", &format!("{root}/")).await;
+    assert_eq!(listed["ok"], true, "{listed}");
+    assert_eq!(
+        listed["value"]["directoryBrowse"]["parentPath"],
+        root.as_str()
+    );
+    let names: Vec<_> = listed["value"]["directoryBrowse"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["name"].clone())
+        .collect();
+    assert_eq!(names, [json!("alpha"), json!("beta")]);
+    std::fs::create_dir(std::path::Path::new(&root).join("gamma")).unwrap();
+    let again = ask("browse-2", "c523-browse", &format!("{root}/")).await;
+    assert_eq!(
+        again["value"]["directoryBrowse"]["entries"]
+            .as_array()
+            .map(Vec::len),
+        Some(3),
+        "{again}"
+    );
+    let other = ask("browse-3", "c523-browse", "~/").await;
+    assert_eq!(other["error"]["reason"], "idempotency_conflict", "{other}");
+    let missing = ask("browse-4", "c523-missing", "~/sentinel-secret-folder/").await;
+    assert_eq!(missing["ok"], false, "{missing}");
+    assert_eq!(missing["error"]["reason"], "path_missing", "{missing}");
+    assert!(
+        !missing.to_string().contains("sentinel-secret-folder"),
+        "{missing}"
+    );
 }

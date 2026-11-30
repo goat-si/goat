@@ -50,6 +50,9 @@ pub(crate) fn handle(
         }
         | ClientFrame::WorkspaceGitStatus {
             client_request_id, ..
+        }
+        | ClientFrame::BrowseDirectory {
+            client_request_id, ..
         } => {
             let mut args = serde_json::to_value(&frame).unwrap_or(Value::Null);
             if let Some(obj) = args.as_object_mut() {
@@ -250,6 +253,46 @@ pub(crate) fn handle(
                         Err(e) => HostFrame::command_err(
                             req_id,
                             command_error(Reason::Internal, e.to_string()),
+                        ),
+                    },
+                );
+            });
+            None
+        }
+        // C5-23 browse_directory (P5-U's Add project; v1 filesystem.browse): a read, reserved like
+        // workspace_read_file and answered afresh, on a blocking thread (a slow share or symlink).
+        ClientFrame::BrowseDirectory {
+            req_id,
+            partial_path,
+            cwd,
+            ..
+        } => {
+            let (tx, host) = (tx.clone(), host.clone());
+            tokio::spawn(async move {
+                if let Some((key, args)) = reservation
+                    && let Err(e) = host.reserve_read(&key, args).await
+                {
+                    send(&tx, HostFrame::command_err(req_id, e));
+                    return;
+                }
+                let browsed = tokio::task::spawn_blocking(move || {
+                    super::browse::browse(&partial_path, cwd.as_deref())
+                })
+                .await;
+                send(
+                    &tx,
+                    match browsed {
+                        Ok(Ok(listing)) => HostFrame::command_ok(
+                            req_id,
+                            CommandValue {
+                                directory_browse: Some(listing),
+                                ..Default::default()
+                            },
+                        ),
+                        Ok(Err(e)) => HostFrame::command_err(req_id, e.to_command_error()),
+                        Err(_) => HostFrame::command_err(
+                            req_id,
+                            command_error(Reason::Internal, "browsing did not finish"),
                         ),
                     },
                 );
