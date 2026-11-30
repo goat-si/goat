@@ -196,15 +196,15 @@ export class HostClient {
   // instead of 10,000, and a card that did not change keeps its object, so its row does not re-render. The resume cursor
   // still moves only at cards_caught_up: the host can send live cards out of cardSeq order (each thread publishes under
   // its own lock), so following the newest card could skip an older one for good across a reconnect.
-  private cardDraft: { cards: Record<string, ThreadCard>; ids: Set<string>; clearEnded: Set<string> } | null = null;
+  private cardDraft: { cards: Record<string, ThreadCard>; ids: Set<string>; clearEnded: Map<string, ThreadCard> } | null = null;
   private cardPublishTimer: ReturnType<typeof setTimeout> | null = null;
   private cardPublishFrame: number | null = null;
   // Copy on write (owner 2026-11-30, P5-N's hidden-window find): the published card map is copied only if it left the
   // client (getSnapshot, the cache) since it was published; while nobody has seen it, later cards are written into it in
   // place, so a publish costs the changed cards, not all of them. Whoever read a map keeps an unchanged one.
   private cardsShared = true;
-  private clearThreadTransientNow(id: string) {
-    const next = clearEndedThreadTransient(this.snapshot.state, id);
+  private clearThreadTransientNow(id: string, ended: ThreadCard) {
+    const next = clearEndedThreadTransient(this.snapshot.state, id, ended);
     if (next !== this.snapshot.state) this.setState(next);
   }
   private writeCard(id: string, card: ThreadCard | null) {
@@ -212,17 +212,21 @@ export class HostClient {
     const d = (this.cardDraft ??= {
       cards: this.cardsShared ? { ...this.snapshot.state.cards } : this.snapshot.state.cards,
       ids: new Set(),
-      clearEnded: new Set(),
+      clearEnded: new Map(),
     });
     if (card) d.cards[id] = card;
     else delete d.cards[id];
     d.ids.add(id);
     if (card && isEndedCardStatus(card.status)) {
-      if (!prev || !isEndedCardStatus(prev.status)) d.clearEnded.add(id);
-    } else if (d.clearEnded.delete(id)) {
-      // The thread ended and then immediately became active again inside the same card batch:
-      // clear the ended run's stale transient state now before any new run frames arrive.
-      this.clearThreadTransientNow(id);
+      if (!prev || !isEndedCardStatus(prev.status)) d.clearEnded.set(id, card);
+    } else {
+      const ended = d.clearEnded.get(id);
+      if (ended !== undefined) {
+        d.clearEnded.delete(id);
+        // The thread ended and then immediately became active again inside the same card batch:
+        // clear the ended run's stale transient state now before any new run frames arrive.
+        this.clearThreadTransientNow(id, ended);
+      }
     }
     // Card watchers wake from the host frames themselves (see watchCards: no animation frame while hidden); they read
     // through getSnapshot, which publishes the draft first. The publish below then does not wake them again.
@@ -251,8 +255,8 @@ export class HostClient {
     this.cardsShared = false;
     try {
       let next: HostState = { ...s, cards: d.cards };
-      for (const id of d.clearEnded) {
-        next = clearEndedThreadTransient(next, id);
+      for (const [id, ended] of d.clearEnded) {
+        next = clearEndedThreadTransient(next, id, ended);
       }
       this.setState(next);
     } finally {
@@ -453,12 +457,10 @@ export class HostClient {
     // on c35b7fb). If THIS thread has a pending ended-run clear in cardDraft (an earlier card_changed(idle/queued/failed)
     // before a new run's run.started / text_append), apply that thread's transient clear now without flushing cardDraft
     // so the delayed card publish cannot retroactively wipe the new run's live streaming text.
-    if (
-      this.cardDraft !== null &&
-      (frame.type === "thread_event" || frame.type === "text_append") &&
-      this.cardDraft.clearEnded.delete(frame.threadId)
-    ) {
-      this.clearThreadTransientNow(frame.threadId);
+    const pendingEnd = this.cardDraft !== null && (frame.type === "thread_event" || frame.type === "text_append") ? this.cardDraft.clearEnded.get(frame.threadId) : undefined;
+    if (pendingEnd !== undefined && (frame.type === "thread_event" || frame.type === "text_append")) {
+      this.cardDraft!.clearEnded.delete(frame.threadId);
+      this.clearThreadTransientNow(frame.threadId, pendingEnd);
     }
     if (this.cardDraft && !THREAD_STREAM_FRAMES.has(frame.type)) this.publishCards();
     this.applyFrame(frame);

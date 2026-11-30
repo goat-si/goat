@@ -165,9 +165,31 @@ export function isEndedCardStatus(status: ThreadCard["status"]): boolean {
   return status === "idle" || status === "queued" || status === "failed";
 }
 
-/** Clears transient live state (running items, partial streaming text, tool output) for an ended thread run. */
-export function clearEndedThreadTransient(state: HostState, threadId: string): HostState {
+/** The newest run.started's runId in these lines, or the given runId when none started (its own start never arrived). */
+function newestRunStartedOf(lines: ReadonlyArray<LogLine>, fallback: string): string {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const l = lines[i]!;
+    if (l.type === "run.started") return l.runId;
+  }
+  return fallback;
+}
+
+/** True when a card has applied this thread's newest run start (its run.started seq at or below card.appliedSeq), or,
+ * with no run start in the lines held, every line held. Cards and thread lines travel on separate subscriptions, so an
+ * ended card can be older than the run streaming now (lane E's G12 review P1 on 8a5139c). */
+function cardPassedNewestRun(view: ThreadView, card: Pick<ThreadCard, "appliedSeq">): boolean {
+  for (let i = view.lines.length - 1; i >= 0; i--) {
+    const l = view.lines[i]!;
+    if (l.type === "run.started") return card.appliedSeq >= l.seq;
+  }
+  return card.appliedSeq >= (view.lines.at(-1)?.seq ?? 0);
+}
+
+/** Clears transient live state (running items, partial streaming text, tool output) for an ended thread run, when the
+ * ended card has applied the thread's newest run (else the live state is a newer run's and stays). */
+export function clearEndedThreadTransient(state: HostState, threadId: string, card: Pick<ThreadCard, "appliedSeq">): HostState {
   const view = state.threads[threadId];
+  if (view && !cardPassedNewestRun(view, card)) return state;
   let next = state;
   if (
     view &&
@@ -233,7 +255,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       // needs_you keeps them: an approval or question opens while the run (and the tool awaiting it) is still live,
       // and the host does not resend the start after the answer (review P1 on a273536).
       if (isEndedCardStatus(frame.card.status)) {
-        return none(clearEndedThreadTransient({ ...state, cards }, frame.card.id));
+        return none(clearEndedThreadTransient({ ...state, cards }, frame.card.id, frame.card));
       }
       return none({ ...state, cards });
     }
@@ -260,6 +282,8 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       const t = state.threads[frame.threadId];
       if (!t || t.subId !== frame.subId) return none(state);
       const line = frame.line;
+      // A run.finished for a run older than the newest run.started held is late: the newer run is live.
+      const lateFinish = line.type === "run.finished" && newestRunStartedOf(t.lines, line.runId) !== line.runId;
       const updated = withThread(state, frame.threadId, (v) => {
         // In order (the live stream and a replay): append; only an out-of-order line pays for the merge and sort.
         const last = v.lines[v.lines.length - 1];
@@ -278,9 +302,14 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
           next.running = rest;
         }
         if (line.type === "run.finished") {
-          if (Object.keys(next.running).length > 0) next.running = {};
-          if (Object.keys(next.streaming).length > 0) next.streaming = {};
-          if (Object.keys(next.streamKinds).length > 0) next.streamKinds = {};
+          // Only that run's running rows; a late run.finished (a newer run has started since) leaves the newer run's
+          // rows, text and tool output alone (lane E's G12 review P2 on 8a5139c).
+          const kept = Object.fromEntries(Object.entries(next.running).filter(([, started]) => started.runId !== line.runId));
+          if (Object.keys(kept).length !== Object.keys(next.running).length) next.running = kept;
+          if (!lateFinish) {
+            if (Object.keys(next.streaming).length > 0) next.streaming = {};
+            if (Object.keys(next.streamKinds).length > 0) next.streamKinds = {};
+          }
         }
         if (line.type === "item.completed" && next.streaming[line.item.id] !== undefined) {
           const { [line.item.id]: _done, ...rest } = next.streaming;
@@ -291,7 +320,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
         return next;
       });
       if (line.type === "item.completed") return none(dropToolOutput(updated, frame.threadId, line.item.id));
-      if (line.type === "run.finished") return none(dropToolOutput(updated, frame.threadId));
+      if (line.type === "run.finished" && !lateFinish) return none(dropToolOutput(updated, frame.threadId));
       return none(updated);
     }
     case "thread_caught_up": {
@@ -322,7 +351,9 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       if (!t || t.subId !== frame.subId) return none(state);
       const output = state.toolOutput[frame.threadId]?.[frame.itemId];
       if (output !== undefined || isToolOutputKind(frame.streamKind)) {
-        if (output === undefined && frame.offset === 0 && t.lines.some((l) => l.type === "item.completed" && l.item.id === frame.itemId)) {
+        // An item the log finished never gets a live entry again: no snapshot, replace (any offset) or append (lane E's G12
+        // review P1 on 8a5139c: a bounded command-tail replace after item.completed won over the logged output).
+        if (output === undefined && t.lines.some((l) => l.type === "item.completed" && l.item.id === frame.itemId)) {
           return none(state);
         }
         // Tool output: kept beside the thread view (see HostState.toolOutput) as the host keeps it, a bounded tail for
@@ -338,7 +369,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
         return none({ ...state, toolOutput: { ...state.toolOutput, [frame.threadId]: { ...state.toolOutput[frame.threadId], [frame.itemId]: value } } });
       }
       const have = t.streaming[frame.itemId];
-      if (have === undefined && frame.offset === 0 && t.lines.some((l) => l.type === "item.completed" && l.item.id === frame.itemId)) {
+      if (have === undefined && t.lines.some((l) => l.type === "item.completed" && l.item.id === frame.itemId)) {
         return none(state);
       }
       // The item's first delta fixes its kind; a resync snapshot (offset 0) keeps the kind already known.

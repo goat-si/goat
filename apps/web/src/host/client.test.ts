@@ -136,6 +136,38 @@ describe("client + fake host", () => {
     expect(second.entries[0]).toBe(before.entries[0]);
     stop();
   });
+  it("an idle card clears an open thread's live text only once it has applied that run's start (lane E's G12 review P1-2, client card path)", async () => {
+    const { client, fake } = setup();
+    await tick(5);
+    const stop = client.watchThread("t-reviewer");
+    await tick(5);
+    const f = fake as unknown as { threadSubs: Map<string, string>; cardSubs: Set<string>; emit: (f: unknown) => void };
+    const subId = [...f.threadSubs].find(([, id]) => id === "t-reviewer")![0];
+    f.emit({ type: "thread_event", subId, threadId: "t-reviewer", line: { v: 1, seq: 1_000_000, at: "2026-11-30T00:00:00Z", type: "run.started", runId: "r-live", inputIds: [], generation: 1, engineRef: null } });
+    f.emit({ type: "text_append", subId, threadId: "t-reviewer", itemId: "it-live", offset: 0, text: "1 … 87" });
+    await tick(1);
+    const view = () => client.getSnapshot().state.threads["t-reviewer"]!;
+    expect(view().streaming).toEqual({ "it-live": "1 … 87" });
+    const idle = (cardSeq: number, appliedSeq: number) => {
+      const card = { ...client.getSnapshot().state.cards["t-reviewer"]!, status: "idle", cardSeq, appliedSeq };
+      for (const id of f.cardSubs) f.emit({ type: "card_changed", subId: id, card });
+    };
+    // A running card first, so the idle ones below are an end (running -> idle).
+    const running = { ...client.getSnapshot().state.cards["t-reviewer"]!, status: "running", cardSeq: 899_999 };
+    for (const id of f.cardSubs) f.emit({ type: "card_changed", subId: id, card: running });
+    await tick(1);
+    // An idle card from before the run started (cards and lines travel apart) leaves the text live.
+    idle(900_000, 999_999);
+    await tick(1);
+    expect(view().streaming).toEqual({ "it-live": "1 … 87" });
+    // Running again, then the idle card that has applied the run's start ends it.
+    for (const id of f.cardSubs) f.emit({ type: "card_changed", subId: id, card: { ...running, cardSeq: 900_001 } });
+    await tick(1);
+    idle(900_002, 1_000_000);
+    await tick(1);
+    expect(view().streaming).toEqual({});
+    stop();
+  });
   it("prunes transcripts restored from the cache to the 5 newest closed threads", () => {
     const world = demoWorld();
     const ids = Object.keys(world.threads).slice(0, 7);

@@ -261,7 +261,7 @@ describe("running tool items (P3-R, HostFrame item_started)", () => {
     expect(Object.keys(s.threads.t!.running)).toEqual(["c2"]);
     s = run(s, { type: "card_changed", subId: "c1", card: card("t", 3, { status: "running" }) });
     expect(Object.keys(s.threads.t!.running)).toEqual(["c2"]);
-    s = run(s, { type: "card_changed", subId: "c1", card: card("t", 4, { status: "idle" }) });
+    s = run(s, { type: "card_changed", subId: "c1", card: card("t", 4, { status: "idle", appliedSeq: 1 }) });
     expect(s.threads.t!.running).toEqual({});
   });
 });
@@ -595,5 +595,55 @@ describe("botRows", () => {
     expect(botRows(state(queued))[0]!.state).toBe("working");
     const failed = { ...queued, workspace: { mode: "worktree", root: "/r", worktreePath: null, branch: null, baseRef: "HEAD", managed: true, preparation: "failed" } } as ThreadCard;
     expect(botRows(state(failed))[0]!.state).toBe("idle");
+  });
+});
+
+describe("G12 web rules (lane E's review of 8a5139c)", () => {
+  const runStarted = (seq: number, runId: string) => ev(line(seq, "t", { type: "run.started", runId, inputIds: [], generation: seq, engineRef: null }));
+  const append = (itemId: string, offset: number, text: string, extra: Partial<HostFrame> = {}): HostFrame => ({ type: "text_append", subId: "s1", threadId: "t", itemId, offset, text, ...extra } as HostFrame);
+  const completed = (seq: number, runId: string, itemId: string, body: Parameters<typeof item>[4]) =>
+    ev(line(seq, "t", { type: "item.completed", runId, engineLocator: null, item: item("t", runId, itemId, "t", body) }));
+  it("P1-1: once an item has item.completed, no stream frame for it makes a live entry (replace at any offset, snapshot, append), with no resync", () => {
+    let s = run(withSub(), runStarted(1, "r1"), append("c", 0, "building", { streamKind: "command_output" }));
+    s = run(s, completed(2, "r1", "c", { type: "command_execution", input: "make", exitCode: 0 }));
+    expect(s.toolOutput).toEqual({});
+    for (const f of [append("c", 70000, "tail", { streamKind: "command_output", replace: true }), append("c", 0, "building", { streamKind: "command_output" }), append("c", 8, "!")]) {
+      const r = apply(s, f);
+      expect(r.state).toBe(s);
+      expect(r.outgoing).toEqual([]);
+    }
+    // Answer text too: a replace snapshot or an append after the item's item.completed.
+    s = run(s, append("a", 0, "1 2 3"), completed(3, "r1", "a", { type: "assistant_message", messageId: "m", text: "1 2 3", streaming: false }));
+    expect(s.threads.t!.streaming).toEqual({});
+    for (const f of [append("a", 0, "1 2 3 4", { replace: true }), append("a", 5, " 4")]) {
+      const r = apply(s, f);
+      expect(r.state).toBe(s);
+      expect(r.outgoing).toEqual([]);
+    }
+  });
+  it("P1-2: an ended card older than the newest run start leaves that run's live text and rows; one that has applied it clears them", () => {
+    let s = run({ ...withSub(), cardsSubId: "c1" }, runStarted(1, "r1"), ev(line(2, "t", { type: "run.finished", runId: "r1", outcome: "completed" })), runStarted(3, "r2"),
+      append("b", 0, "run 2 text"), { type: "item_started", subId: "s1", threadId: "t", item: item("t", "r2", "x", "t", { type: "command_execution", input: "ls", exitCode: null }) } as HostFrame);
+    // Run 1's idle card arrives late (cards and lines travel apart): it has applied up to seq 2 only.
+    s = run(s, { type: "card_changed", subId: "c1", card: card("t", 7, { status: "idle", appliedSeq: 2 }) });
+    expect(s.threads.t!.streaming).toEqual({ b: "run 2 text" });
+    expect(Object.keys(s.threads.t!.running)).toEqual(["x"]);
+    // The card that has applied run 2's start ends it.
+    s = run(s, { type: "card_changed", subId: "c1", card: card("t", 8, { status: "idle", appliedSeq: 3 }) });
+    expect(s.threads.t!.streaming).toEqual({});
+    expect(s.threads.t!.running).toEqual({});
+  });
+  it("P2: a late run.finished ends only its own run's running rows and leaves the newer run's text and tool output", () => {
+    const startedItem = (runId: string, id: string): HostFrame => ({ type: "item_started", subId: "s1", threadId: "t", item: item("t", runId, id, "t", { type: "command_execution", input: "ls", exitCode: null }) } as HostFrame);
+    let s = run(withSub(), runStarted(1, "r1"), startedItem("r1", "old"), runStarted(3, "r2"), startedItem("r2", "new"),
+      append("b", 0, "run 2 text"), append("o", 0, "out", { streamKind: "command_output" }));
+    s = run(s, ev(line(2, "t", { type: "run.finished", runId: "r1", outcome: "interrupted", reason: "Stopped." })));
+    expect(Object.keys(s.threads.t!.running)).toEqual(["new"]);
+    expect(s.threads.t!.streaming).toEqual({ b: "run 2 text" });
+    expect(s.toolOutput.t?.["o"]).toMatchObject({ text: "out" });
+    s = run(s, ev(line(4, "t", { type: "run.finished", runId: "r2", outcome: "completed" })));
+    expect(s.threads.t!.running).toEqual({});
+    expect(s.threads.t!.streaming).toEqual({});
+    expect(s.toolOutput).toEqual({});
   });
 });
