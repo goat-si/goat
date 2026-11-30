@@ -1192,13 +1192,15 @@ async fn thread(
                         // has read the queue down, and that answer carries the item's snapshot (a
                         // client that repeats resync_item without reading cannot grow the queue).
                         if tx.has_burst_room() && !tx.behind() {
+                            let (base, text) = stream.sendable();
                             send(&full, HostFrame::TextAppend { machine: None,
                                 sub_id: sub.clone(),
                                 thread_id: id.clone(),
                                 item_id,
-                                offset: 0,
+                                offset: base,
                                 stream_kind: wire_kind(stream.kind),
-                                text: stream.text.clone(),
+                                text: text.to_owned(),
+                                replace: true,
                             });
                             tx.burst_done();
                         } else {
@@ -1380,7 +1382,10 @@ struct Coalesce {
 
 /// Text a thread subscription has sent per streaming item, and appends not yet sent: deltas are
 /// coalesced per item (flushed on a short timer, at a size, and before any other frame, so the
-/// client sees them in order), and each item keeps its UTF-16 length as it grows.
+/// client sees them in order), and each item keeps its UTF-16 length as it grows. A
+/// `command_output` item keeps only its tail, as the host does; a subscriber that falls more than
+/// [goat2_contracts::limits::COMMAND_OUTPUT_BEHIND_UTF16] units behind on one gets the tail again
+/// (a `replace` append) instead of the appends (v1 CommandOutputHub.ts).
 #[derive(Default)]
 struct Streams {
     texts: HashMap<ItemId, Stream>,
@@ -1390,11 +1395,38 @@ struct Streams {
 }
 struct Stream {
     kind: goat2_contracts::ContentStreamKind,
+    /// The stream from `base` on (a `command_output` item: its tail).
     text: String,
-    /// UTF-16 code units in `text` (wire offsets count those).
+    /// UTF-16 code units of the whole stream (wire offsets count those).
     units: u64,
+    /// UTF-16 units dropped before `text`.
+    base: u64,
     /// Offset and text of the deltas not sent yet.
     unsent: Option<(u64, String)>,
+    /// Send the tail as a replace append at the next flush instead of `unsent`.
+    replace: bool,
+}
+impl Stream {
+    /// Cut a `command_output` tail back to the limit once it passed the limit plus the slack.
+    fn keep_tail(&mut self) {
+        if self.kind == goat2_contracts::ContentStreamKind::CommandOutput {
+            let max = goat2_contracts::limits::COMMAND_OUTPUT_TAIL_UTF16 as u64;
+            if self.units - self.base > max + crate::util::command_tail_slack() {
+                self.base +=
+                    crate::util::keep_utf16_tail(&mut self.text, self.units - self.base, max);
+            }
+        }
+    }
+
+    /// What a replace sends: at most the limit's tail, with its base.
+    fn sendable(&self) -> (u64, &str) {
+        if self.kind != goat2_contracts::ContentStreamKind::CommandOutput {
+            return (self.base, &self.text);
+        }
+        let max = goat2_contracts::limits::COMMAND_OUTPUT_TAIL_UTF16 as u64;
+        let (cut, dropped) = crate::util::utf16_tail(&self.text, self.units - self.base, max);
+        (self.base + dropped, &self.text[cut..])
+    }
 }
 impl Streams {
     fn load(&mut self, tx: &Tx, sub: &str, id: &ThreadId, items: Vec<StreamingItem>) {
@@ -1406,19 +1438,22 @@ impl Streams {
                     sub_id: sub.into(),
                     thread_id: id.clone(),
                     item_id: item.item_id.clone(),
-                    offset: 0,
+                    offset: item.base,
                     stream_kind: wire_kind(item.stream_kind),
                     text: item.text.clone(),
+                    replace: true,
                 },
             );
-            let units = utf16_len(&item.text);
+            let units = item.base + utf16_len(&item.text);
             self.texts.insert(
                 item.item_id,
                 Stream {
                     kind: item.stream_kind,
                     text: item.text,
                     units,
+                    base: item.base,
                     unsent: None,
+                    replace: false,
                 },
             );
         }
@@ -1436,23 +1471,58 @@ impl Streams {
             kind,
             text: String::new(),
             units: 0,
+            base: 0,
             unsent: None,
+            replace: false,
         });
         if offset == stream.units {
+            let units = utf16_len(&text);
             stream.text.push_str(&text);
-            stream.units += utf16_len(&text);
-            self.pending_bytes += text.len();
-            match &mut stream.unsent {
-                Some((_, unsent)) => unsent.push_str(&text),
-                None => {
-                    stream.unsent = Some((offset, text));
-                    self.pending.push(item_id);
+            stream.units += units;
+            stream.keep_tail();
+            if !stream.replace && stream.unsent.is_none() {
+                self.pending.push(item_id);
+            }
+            if stream.replace {
+                // The tail goes out whole at the next flush.
+            } else {
+                self.pending_bytes += text.len();
+                match &mut stream.unsent {
+                    Some((_, unsent)) => unsent.push_str(&text),
+                    None => stream.unsent = Some((offset, text)),
+                }
+                let behind = stream
+                    .unsent
+                    .as_ref()
+                    .map_or(0, |(at, _)| stream.units - at);
+                if stream.kind == goat2_contracts::ContentStreamKind::CommandOutput
+                    && behind > goat2_contracts::limits::COMMAND_OUTPUT_BEHIND_UTF16 as u64
+                {
+                    if let Some((_, dropped)) = stream.unsent.take() {
+                        self.pending_bytes = self.pending_bytes.saturating_sub(dropped.len());
+                    }
+                    stream.replace = true;
                 }
             }
             true
+        } else if offset < stream.base {
+            // Older than the kept tail: already sent or dropped, if it ends within the stream;
+            // the part that overlaps the kept tail must match it.
+            let end = offset + utf16_len(&text);
+            if end > stream.units {
+                return false;
+            }
+            if end <= stream.base {
+                return true;
+            }
+            let skip = stream.base - offset;
+            let Some(overlap) = utf16_suffix(&text, skip) else {
+                return false;
+            };
+            text_matches_at(&stream.text, 0, overlap)
         } else {
             // Already included in the snapshot.
-            offset < stream.units && text_matches_at(&stream.text, offset, &text)
+            offset < stream.units && text_matches_at(&stream.text, offset - stream.base, &text)
         }
     }
 
@@ -1461,32 +1531,56 @@ impl Streams {
     /// the queue is under half the cap, so a single large delta never resets a client that keeps
     /// up. Over half the cap it goes through the capped sender like any frame, and a client that
     /// stopped reading gets the normal reset (review round 4 P1: large deltas grew the queue
-    /// without bound).
+    /// without bound). A replace sends the item's tail, its first piece marked `replace`.
     fn flush(&mut self, tx: &Tx, full: &Tx, sub: &str, id: &ThreadId) {
         let mut burst = false;
         for item_id in std::mem::take(&mut self.pending) {
-            if let Some(stream) = self.texts.get_mut(&item_id)
-                && let Some((mut offset, text)) = stream.unsent.take()
-            {
-                // In pieces of at most FLUSH_PIECE_BYTES, so no frame is huge.
-                let large = text.len() > FLUSH_PIECE_BYTES && !tx.behind() && tx.has_burst_room();
-                burst |= large;
-                let out = if large { full } else { tx };
-                for piece in pieces(&text, FLUSH_PIECE_BYTES) {
-                    send(
-                        out,
-                        HostFrame::TextAppend {
-                            machine: None,
-                            sub_id: sub.into(),
-                            thread_id: id.clone(),
-                            item_id: item_id.clone(),
-                            offset,
-                            stream_kind: wire_kind(stream.kind),
-                            text: piece.to_owned(),
-                        },
-                    );
-                    offset += utf16_len(piece);
-                }
+            let Some(stream) = self.texts.get_mut(&item_id) else {
+                continue;
+            };
+            let (mut offset, text, mut replace) = if std::mem::take(&mut stream.replace) {
+                let (base, text) = stream.sendable();
+                (base, text.to_owned(), true)
+            } else if let Some((offset, text)) = stream.unsent.take() {
+                (offset, text, false)
+            } else {
+                continue;
+            };
+            // In pieces of at most FLUSH_PIECE_BYTES, so no frame is huge.
+            let large = text.len() > FLUSH_PIECE_BYTES && !tx.behind() && tx.has_burst_room();
+            burst |= large;
+            let out = if large { full } else { tx };
+            for piece in pieces(&text, FLUSH_PIECE_BYTES) {
+                send(
+                    out,
+                    HostFrame::TextAppend {
+                        machine: None,
+                        sub_id: sub.into(),
+                        thread_id: id.clone(),
+                        item_id: item_id.clone(),
+                        offset,
+                        stream_kind: wire_kind(stream.kind),
+                        text: piece.to_owned(),
+                        replace: std::mem::take(&mut replace),
+                    },
+                );
+                offset += utf16_len(piece);
+            }
+            if replace {
+                // An empty tail (the host dropped it): still tell the client where it starts.
+                send(
+                    out,
+                    HostFrame::TextAppend {
+                        machine: None,
+                        sub_id: sub.into(),
+                        thread_id: id.clone(),
+                        item_id: item_id.clone(),
+                        offset,
+                        stream_kind: wire_kind(stream.kind),
+                        text: String::new(),
+                        replace: true,
+                    },
+                );
             }
         }
         self.pending_bytes = 0;
@@ -1519,6 +1613,21 @@ fn pieces(text: &str, max: usize) -> Vec<&str> {
         out.push(rest);
     }
     out
+}
+
+/// `text` without its first `skip` UTF-16 units, if that falls between characters.
+fn utf16_suffix(text: &str, skip: u64) -> Option<&str> {
+    let mut units = 0u64;
+    for (at, c) in text.char_indices() {
+        if units == skip {
+            return Some(&text[at..]);
+        }
+        if units > skip {
+            return None;
+        }
+        units += c.len_utf16() as u64;
+    }
+    (units == skip).then_some("")
 }
 
 fn utf16_len(text: &str) -> u64 {
@@ -1635,6 +1744,7 @@ mod tests {
                 vec![StreamingItem {
                     item_id: ItemId::from("item"),
                     stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
+                    base: 0,
                     text: "hello".into(),
                 }],
             )
@@ -3746,6 +3856,123 @@ mod tests {
         }
         assert_eq!(text, "😀".repeat(100));
         assert!(frames <= 5, "{frames} frames for 100 deltas");
+    }
+
+    /// Item B (v1 CommandOutputHub.ts): the subscription snapshot is a replace append, and a
+    /// subscriber more than COMMAND_OUTPUT_BEHIND_UTF16 behind on a command's output gets the
+    /// command's tail (a replace from its base) instead of every append.
+    #[tokio::test]
+    async fn a_command_far_behind_gets_its_tail_as_a_replace() {
+        let (_dir, host, url) = setup().await;
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
+        )
+        .await;
+        loop {
+            let v = read(&mut ws).await;
+            if v["type"] == "text_append" {
+                assert_eq!(
+                    (v["offset"].as_u64(), v["replace"].as_bool()),
+                    (Some(0), Some(true))
+                );
+                break;
+            }
+        }
+        let kind = goat2_contracts::ContentStreamKind::CommandOutput;
+        host.lines
+            .send(ThreadLive::Text {
+                item_id: ItemId::from("cmd"),
+                stream_kind: kind,
+                offset: 0,
+                text: "start\n".into(),
+            })
+            .unwrap();
+        let v = read(&mut ws).await;
+        assert_eq!(
+            (v["itemId"].as_str(), v["offset"].as_u64()),
+            (Some("cmd"), Some(0))
+        );
+        assert_eq!(v.get("replace"), None, "an ordinary append");
+        // One delta far larger than the far-behind threshold.
+        host.lines
+            .send(ThreadLive::Text {
+                item_id: ItemId::from("cmd"),
+                stream_kind: kind,
+                offset: 6,
+                text: "y".repeat(100_000),
+            })
+            .unwrap();
+        let tail = goat2_contracts::limits::COMMAND_OUTPUT_TAIL_UTF16 as u64;
+        let base = 100_006 - tail;
+        let first = read(&mut ws).await;
+        assert_eq!(first["replace"], true);
+        assert_eq!(first["offset"].as_u64(), Some(base));
+        let mut text = first["text"].as_str().unwrap().to_owned();
+        let mut next = base + text.encode_utf16().count() as u64;
+        while (text.len() as u64) < tail {
+            let v = read(&mut ws).await;
+            assert_eq!(v["type"], "text_append");
+            assert_eq!(v.get("replace"), None);
+            assert_eq!(v["offset"].as_u64(), Some(next));
+            let chunk = v["text"].as_str().unwrap();
+            next += chunk.encode_utf16().count() as u64;
+            text.push_str(chunk);
+        }
+        assert_eq!(text, "y".repeat(tail as usize), "exactly the tail");
+        // Appends continue from the whole stream's length.
+        host.lines
+            .send(ThreadLive::Text {
+                item_id: ItemId::from("cmd"),
+                stream_kind: kind,
+                offset: 100_006,
+                text: "end".into(),
+            })
+            .unwrap();
+        let v = read(&mut ws).await;
+        assert_eq!(
+            (v["offset"].as_u64(), v["text"].as_str()),
+            (Some(100_006), Some("end"))
+        );
+        assert_eq!(v.get("replace"), None);
+        // resync_item answers with the tail from its base (base > 0), sliced to the limit.
+        write(
+            &mut ws,
+            json!({"type":"resync_item","subId":"s","itemId":"cmd"}),
+        )
+        .await;
+        let resync_base = 100_009 - tail;
+        let first = read(&mut ws).await;
+        assert_eq!(first["replace"], true);
+        assert_eq!(first["offset"].as_u64(), Some(resync_base));
+        let mut text = first["text"].as_str().unwrap().to_owned();
+        while (text.encode_utf16().count() as u64) < tail {
+            let v = read(&mut ws).await;
+            assert_eq!(v.get("replace"), None);
+            text.push_str(v["text"].as_str().unwrap());
+        }
+        assert!(text.ends_with("yend") && text.encode_utf16().count() as u64 == tail);
+        // A repeated old delta whose overlap with the kept tail differs is a divergence: the
+        // subscription resumes, which resends the host's snapshot as replace appends (this
+        // fake's snapshot holds only "item").
+        host.lines
+            .send(ThreadLive::Text {
+                item_id: ItemId::from("cmd"),
+                stream_kind: kind,
+                // Starts below the subscription's kept tail (cut at the large delta, base
+                // 100_006 - tail) and overlaps it by two units.
+                offset: 100_006 - tail - 2,
+                text: "zzzz".into(),
+            })
+            .unwrap();
+        let resumed = loop {
+            let v = read(&mut ws).await;
+            if v["type"] == "text_append" {
+                break v;
+            }
+        };
+        assert_eq!(resumed["replace"], true, "{resumed}");
     }
 
     #[tokio::test]

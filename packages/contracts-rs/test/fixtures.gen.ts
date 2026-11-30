@@ -2754,6 +2754,17 @@ export const host_frame__text_append_reasoning = {
   "type": "text_append"
 } satisfies HostFrame;
 
+export const host_frame__text_append_replace_tail = {
+  "itemId": "example",
+  "offset": 70000,
+  "replace": true,
+  "streamKind": "command_output",
+  "subId": "example",
+  "text": "the last lines\n",
+  "threadId": "example",
+  "type": "text_append"
+} satisfies HostFrame;
+
 export const host_frame__thread_caught_up = {
   "cursor": {
     "epoch": "example",

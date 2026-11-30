@@ -72,6 +72,9 @@ pub enum ThreadLive {
 pub struct StreamingItem {
     pub item_id: ItemId,
     pub stream_kind: goat2_contracts::ContentStreamKind,
+    /// UTF-16 units of the stream dropped before `text` (a `command_output` item keeps only its
+    /// tail, [goat2_contracts::limits::COMMAND_OUTPUT_TAIL_UTF16]); 0 for every other kind.
+    pub base: u64,
     pub text: String,
 }
 

@@ -1,0 +1,10 @@
+{
+  "itemId": "example",
+  "offset": 70000,
+  "replace": true,
+  "streamKind": "command_output",
+  "subId": "example",
+  "text": "the last lines\n",
+  "threadId": "example",
+  "type": "text_append"
+}

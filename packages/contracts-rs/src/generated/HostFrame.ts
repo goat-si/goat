@@ -86,7 +86,11 @@ machine?: MachineRef, subId: string, threadId: ThreadId, itemId: ItemId, offset:
 /**
  * Omitted for assistant_text, which is the default.
  */
-streamKind?: ContentStreamKind, text: string, } | { "type": "page",
+streamKind?: ContentStreamKind, text: string,
+/**
+ * See above: present only as `true`.
+ */
+replace?: true, } | { "type": "page",
 /**
  * Forwarded origin; absent for this host.
  */

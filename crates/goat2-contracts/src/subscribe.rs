@@ -2360,9 +2360,28 @@ pub enum HostFrame {
         item: crate::TurnItem,
     },
     /// Append-only streaming text for an unfinished item. Not stored. `offset` counts UTF-16
-    /// code units (JavaScript `string.length`) of text already sent for this item; on
-    /// reconnect the host first sends the whole text so far with offset 0. One append never
+    /// code units (JavaScript `string.length`) into the item's whole stream; one append never
     /// splits a UTF-16 surrogate pair.
+    ///
+    /// `replace: true` (absent otherwise, never `false` or null): drop your copy of this item and
+    /// keep `text` as the stream from `offset` on; the units before `offset` were dropped by the
+    /// host. The host sends one on subscribe and on a resync (the first append for each streaming
+    /// item, after a reconnect or a resumed overflow too), for a `resync_item`, and when a
+    /// subscriber fell too far behind on a `command_output` item. Only `command_output` streams
+    /// get a non-zero `offset` on a replace append (the host keeps their last
+    /// [crate::limits::COMMAND_OUTPUT_TAIL_UTF16] units; offset > 0 means earlier output is not
+    /// shown); every other kind replays from 0. The tail size, the live-command count and the
+    /// far-behind threshold are host limits in limits.rs, not wire rules.
+    ///
+    /// An ordinary append continues the stream: at `offset` == your base + length append it, below
+    /// that skip the units you already hold, above it resync (`resync_item`).
+    ///
+    /// Versions: a client that ignores `replace` reads a replace append with offset > 0 as a gap,
+    /// resyncs, gets the same replace back and loops. So a host sends a replace with offset > 0
+    /// only to a client that understands it: the UI built with that host, or a mesh peer that
+    /// announced support (MeshHello capability). For any other client it re-bases that item: it
+    /// sends the kept tail at offset 0 and subtracts the dropped prefix from that item's later
+    /// offsets, so an older client sees the tail as the whole stream and never resyncs in a loop.
     TextAppend {
         /// Forwarded origin; absent for this host.
         #[serde(
@@ -2385,6 +2404,15 @@ pub enum HostFrame {
         #[ts(optional)]
         stream_kind: Option<ContentStreamKind>,
         text: String,
+        /// See above: present only as `true`.
+        #[serde(
+            default,
+            skip_serializing_if = "crate::serde_util::is_false",
+            deserialize_with = "crate::serde_util::true_when_present"
+        )]
+        #[ts(type = "true", optional)]
+        #[schemars(schema_with = "crate::serde_util::true_schema")]
+        replace: bool,
     },
     /// Answer to [ClientFrame::ReadPage], oldest line first.
     Page {

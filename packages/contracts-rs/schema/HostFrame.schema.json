@@ -10342,7 +10342,7 @@
       "type": "object"
     },
     {
-      "description": "Append-only streaming text for an unfinished item. Not stored. `offset` counts UTF-16\ncode units (JavaScript `string.length`) of text already sent for this item; on\nreconnect the host first sends the whole text so far with offset 0. One append never\nsplits a UTF-16 surrogate pair.",
+      "description": "Append-only streaming text for an unfinished item. Not stored. `offset` counts UTF-16\ncode units (JavaScript `string.length`) into the item's whole stream; one append never\nsplits a UTF-16 surrogate pair.\n\n`replace: true` (absent otherwise, never `false` or null): drop your copy of this item and\nkeep `text` as the stream from `offset` on; the units before `offset` were dropped by the\nhost. The host sends one on subscribe and on a resync (the first append for each streaming\nitem, after a reconnect or a resumed overflow too), for a `resync_item`, and when a\nsubscriber fell too far behind on a `command_output` item. Only `command_output` streams\nget a non-zero `offset` on a replace append (the host keeps their last\n[crate::limits::COMMAND_OUTPUT_TAIL_UTF16] units; offset > 0 means earlier output is not\nshown); every other kind replays from 0. The tail size, the live-command count and the\nfar-behind threshold are host limits in limits.rs, not wire rules.\n\nAn ordinary append continues the stream: at `offset` == your base + length append it, below\nthat skip the units you already hold, above it resync (`resync_item`).\n\nVersions: a client that ignores `replace` reads a replace append with offset > 0 as a gap,\nresyncs, gets the same replace back and loops. So a host sends a replace with offset > 0\nonly to a client that understands it: the UI built with that host, or a mesh peer that\nannounced support (MeshHello capability). For any other client it re-bases that item: it\nsends the kept tail at offset 0 and subtracts the dropped prefix from that item's later\noffsets, so an older client sees the tail as the whole stream and never resyncs in a loop.",
       "properties": {
         "itemId": {
           "$ref": "#/$defs/ItemId"
@@ -10356,6 +10356,10 @@
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
+        },
+        "replace": {
+          "const": true,
+          "description": "See above: present only as `true`."
         },
         "streamKind": {
           "anyOf": [

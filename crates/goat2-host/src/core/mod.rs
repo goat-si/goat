@@ -270,9 +270,79 @@ struct LiveThread {
 struct StreamingText {
     item_id: ItemId,
     kind: ContentStreamKind,
+    /// The stream from `base` on: all of it, except a `command_output` item keeps its last
+    /// [goat2_contracts::limits::COMMAND_OUTPUT_TAIL_UTF16] units (v1 CommandOutputHub.ts).
     text: String,
+    /// UTF-16 units of the whole stream so far: the next append's offset.
+    units: u64,
+    /// UTF-16 units dropped before `text`.
+    base: u64,
+    /// When it was last written, for the live command limit (least recently written loses its
+    /// tail).
+    written: u64,
     after_seq: u64,
     at: String,
+}
+
+/// Orders streaming writes host-wide ([StreamingText::written]).
+static STREAM_WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+impl StreamingText {
+    /// Append `text` and keep a `command_output` item to its tail; returns the offset it went at.
+    fn push(&mut self, text: &str) -> u64 {
+        let offset = self.units;
+        self.text.push_str(text);
+        self.units += utf16_len(text);
+        self.written = STREAM_WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if self.kind == ContentStreamKind::CommandOutput {
+            let max = goat2_contracts::limits::COMMAND_OUTPUT_TAIL_UTF16 as u64;
+            if self.units - self.base > max + crate::util::command_tail_slack() {
+                self.base +=
+                    crate::util::keep_utf16_tail(&mut self.text, self.units - self.base, max);
+            }
+        }
+        offset
+    }
+
+    /// What a snapshot sends: at most the limit's tail, with its base.
+    fn sendable(&self) -> (u64, &str) {
+        if self.kind != ContentStreamKind::CommandOutput {
+            return (self.base, &self.text);
+        }
+        let max = goat2_contracts::limits::COMMAND_OUTPUT_TAIL_UTF16 as u64;
+        let (cut, dropped) = crate::util::utf16_tail(&self.text, self.units - self.base, max);
+        (self.base + dropped, &self.text[cut..])
+    }
+
+    fn holds_command_tail(&self) -> bool {
+        self.kind == ContentStreamKind::CommandOutput && !self.text.is_empty()
+    }
+}
+
+/// At most [goat2_contracts::limits::COMMAND_OUTPUT_LIVE_MAX] streaming `command_output` items
+/// keep a tail host-wide: past it the least recently written one drops its text (its length and
+/// base stay, so later appends keep their offsets and a snapshot starts at its end).
+fn bound_command_tails(live: &mut HashMap<ThreadId, LiveThread>) {
+    loop {
+        let tails = live
+            .values()
+            .flat_map(|t| t.streaming.iter())
+            .filter(|s| s.holds_command_tail())
+            .count();
+        if tails <= goat2_contracts::limits::COMMAND_OUTPUT_LIVE_MAX {
+            return;
+        }
+        let Some(oldest) = live
+            .values_mut()
+            .flat_map(|t| t.streaming.iter_mut())
+            .filter(|s| s.holds_command_tail())
+            .min_by_key(|s| s.written)
+        else {
+            return;
+        };
+        oldest.text.clear();
+        oldest.base = oldest.units;
+    }
 }
 
 pub(crate) struct Inner {
@@ -1153,37 +1223,47 @@ impl Host {
         });
         let mut live = self.inner.live.lock().expect("live");
         let entry = live.entry(id.clone()).or_insert_with(new_live);
-        let (offset, stream_kind) = match entry.streaming.iter_mut().find(|s| &s.item_id == item_id)
-        {
-            Some(StreamingText {
-                kind: first_kind,
-                text: buf,
-                ..
-            }) => {
-                if *first_kind != kind {
-                    tracing::debug!(
-                        ?item_id,
-                        ?first_kind,
-                        ?kind,
-                        "stream kind changed; retaining first kind"
-                    );
+        let (offset, stream_kind, new_tail) =
+            match entry.streaming.iter_mut().find(|s| &s.item_id == item_id) {
+                Some(stream) => {
+                    if stream.kind != kind {
+                        tracing::debug!(
+                            ?item_id,
+                            first_kind = ?stream.kind,
+                            ?kind,
+                            "stream kind changed; retaining first kind"
+                        );
+                    }
+                    let had_tail = stream.holds_command_tail();
+                    let offset = stream.push(text);
+                    (
+                        offset,
+                        stream.kind,
+                        !had_tail && stream.holds_command_tail(),
+                    )
                 }
-                let offset = utf16_len(buf);
-                buf.push_str(text);
-                (offset, *first_kind)
-            }
-            None => {
-                let (after_seq, at) = start.unwrap_or_default();
-                entry.streaming.push(StreamingText {
-                    item_id: item_id.clone(),
-                    kind,
-                    text: text.to_owned(),
-                    after_seq,
-                    at,
-                });
-                (0, kind)
-            }
-        };
+                None => {
+                    let (after_seq, at) = start.unwrap_or_default();
+                    let mut stream = StreamingText {
+                        item_id: item_id.clone(),
+                        kind,
+                        text: String::new(),
+                        units: 0,
+                        base: 0,
+                        written: 0,
+                        after_seq,
+                        at,
+                    };
+                    let offset = stream.push(text);
+                    let new_tail = stream.holds_command_tail();
+                    entry.streaming.push(stream);
+                    (offset, kind, new_tail)
+                }
+            };
+        if new_tail {
+            bound_command_tails(&mut live);
+        }
+        let entry = live.get_mut(id).expect("inserted above");
         let _ = entry.tx.send(ThreadLive::Text {
             item_id: item_id.clone(),
             offset,
@@ -1250,10 +1330,14 @@ impl Host {
         let snapshot = entry
             .streaming
             .iter()
-            .map(|s| StreamingItem {
-                stream_kind: s.kind,
-                item_id: s.item_id.clone(),
-                text: s.text.clone(),
+            .map(|s| {
+                let (base, text) = s.sendable();
+                StreamingItem {
+                    stream_kind: s.kind,
+                    item_id: s.item_id.clone(),
+                    base,
+                    text: text.to_owned(),
+                }
             })
             .collect();
         (entry.tx.subscribe(), snapshot)
@@ -1897,6 +1981,89 @@ fn new_live() -> LiveThread {
         running_items: HashMap::new(),
     }
 }
+
+#[cfg(test)]
+mod command_tail_tests {
+    use super::*;
+    use goat2_contracts::limits::{COMMAND_OUTPUT_LIVE_MAX, COMMAND_OUTPUT_TAIL_UTF16};
+
+    fn stream(item: &str, kind: ContentStreamKind) -> StreamingText {
+        StreamingText {
+            item_id: ItemId::from(item),
+            kind,
+            text: String::new(),
+            units: 0,
+            base: 0,
+            written: 0,
+            after_seq: 0,
+            at: String::new(),
+        }
+    }
+
+    /// A command's output keeps its last 64 Ki units with offsets into the whole stream; other
+    /// kinds keep everything.
+    #[test]
+    fn command_output_keeps_its_tail_with_whole_stream_offsets() {
+        let tail = COMMAND_OUTPUT_TAIL_UTF16 as u64;
+        let mut out = stream("cmd", ContentStreamKind::CommandOutput);
+        let chunk = "x".repeat(10_000);
+        let mut offsets = Vec::new();
+        for _ in 0..10 {
+            offsets.push(out.push(&chunk));
+        }
+        assert_eq!(offsets, (0..10).map(|i| i * 10_000).collect::<Vec<u64>>());
+        assert_eq!(out.units, 100_000);
+        // Stored: cut back to the tail only past the slack, so not on every append.
+        let held = utf16_len(&out.text);
+        assert!(
+            held >= tail && held <= tail + crate::util::command_tail_slack(),
+            "{held}"
+        );
+        assert_eq!(out.base + held, out.units);
+        // Sent: exactly the tail, at its base.
+        let (base, sent) = out.sendable();
+        assert_eq!((base, utf16_len(sent)), (100_000 - tail, tail));
+        let mut text = stream("msg", ContentStreamKind::AssistantText);
+        for _ in 0..10 {
+            text.push(&chunk);
+        }
+        assert_eq!((text.base, utf16_len(&text.text)), (0, 100_000));
+    }
+
+    /// Past the live limit the least recently written command loses its text, keeps its length,
+    /// and a later append still lands at the right offset.
+    #[test]
+    fn past_the_live_limit_the_least_recently_written_tail_goes() {
+        let mut live: HashMap<ThreadId, LiveThread> = HashMap::new();
+        for i in 0..=COMMAND_OUTPUT_LIVE_MAX {
+            let mut thread = new_live();
+            let mut s = stream(&format!("cmd-{i}"), ContentStreamKind::CommandOutput);
+            s.push("output");
+            thread.streaming.push(s);
+            live.insert(ThreadId::from(format!("t{i}").as_str()), thread);
+            bound_command_tails(&mut live);
+        }
+        let kept: Vec<&StreamingText> = live.values().flat_map(|t| t.streaming.iter()).collect();
+        assert_eq!(
+            kept.iter().filter(|s| s.holds_command_tail()).count(),
+            COMMAND_OUTPUT_LIVE_MAX
+        );
+        let first = live
+            .get_mut(&ThreadId::from("t0"))
+            .unwrap()
+            .streaming
+            .first_mut()
+            .unwrap();
+        assert_eq!((first.text.as_str(), first.base, first.units), ("", 6, 6));
+        assert_eq!(
+            first.push("more"),
+            6,
+            "offsets continue after the tail went"
+        );
+        assert_eq!((first.text.as_str(), first.base), ("more", 6));
+    }
+}
+
 #[cfg(test)]
 mod shutdown_tests {
     use super::*;
