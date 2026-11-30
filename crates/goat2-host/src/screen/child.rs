@@ -344,6 +344,22 @@ impl ScreenChild {
         let deadline = tokio::time::Instant::now() + Duration::from_millis(wall_ms);
         let mut readiness: Option<super::app_port::AppReadiness> = None;
         let mut call_budget = CallBudget::default();
+        // The cell's effective reply limits: its own lowering-only request, else the contract
+        // defaults (the request was validated against the ceilings on the way in).
+        let app_limits = {
+            let defaults = super::app_port::AppLimits::default();
+            let read = |key: &str, default: u32| {
+                limits
+                    .get(key)
+                    .and_then(Value::as_u64)
+                    .and_then(|v| u32::try_from(v).ok())
+                    .map_or(default, |v| v.min(default))
+            };
+            super::app_port::AppLimits {
+                tree_bytes: read("treeBytes", defaults.tree_bytes),
+                return_bytes: read("returnBytes", defaults.return_bytes),
+            }
+        };
         // Call ids must strictly increase within a cell. The possibly-landed set is keyed by
         // id, so a reused id could otherwise let a later NotSent result erase an earlier call
         // that may have landed; a reused id is a protocol violation and ends the cell before
@@ -449,6 +465,7 @@ impl ScreenChild {
                                         binding,
                                         deadline,
                                         target_ref: accepted.clone(),
+                                        limits: app_limits,
                                     };
                                     let call_id = ctx.call_id;
                                     landed.lock().unwrap().insert(call_id);
@@ -500,7 +517,17 @@ impl ScreenChild {
                                                     }
                                                 }
                                             }
-                                            json!({"result":{"v":reply.value}})
+                                            // Host backstop (owner ruling): a reply larger than
+                                            // the cell's return limit is refused with a typed
+                                            // error, never truncated; the effect still counts.
+                                            let size = serde_json::to_vec(&reply.value)
+                                                .map_or(usize::MAX, |bytes| bytes.len());
+                                            if size > app_limits.return_bytes as usize {
+                                                let landed = reply.effect.may_have_landed();
+                                                json!({"error":{"code":"reply_too_large","message":"The app engine reply exceeded the cell's return limit.","effectStarted":landed,"safety":{"possibleCommit":landed}}})
+                                            } else {
+                                                json!({"result":{"v":reply.value}})
+                                            }
                                         }
                                         Err(error) => {
                                             json!({"error":{"code":error.code(),"message":error.message(),"nextStep":error.next_step(),"effectStarted":error.effect().may_have_landed(),"safety":{"possibleCommit":error.effect().may_have_landed()}}})
@@ -830,6 +857,11 @@ read reply
             .as_str()
             .unwrap();
         assert!(id.starts_with("target"), "{id}");
+        assert_eq!(
+            calls[1].ctx.limits,
+            super::super::app_port::AppLimits::default(),
+            "no lowered limits: the contract defaults"
+        );
         assert!(
             calls[1].args.get("targetRef").is_none(),
             "targetRef stays out of args"
@@ -868,5 +900,83 @@ read reply
         child.kill().await;
         assert_eq!(group, pid);
         assert!(priority >= 10, "priority was {priority}");
+    }
+
+    /// The engine sees the cell's lowered limits, and a reply larger than the return limit is
+    /// refused with a typed error that keeps whether the call may have acted.
+    #[tokio::test]
+    async fn app_calls_carry_the_cell_limits_and_oversized_replies_are_refused() {
+        use super::super::app_port::{AppLimits, AppMethod, Effect};
+        let record = "printf '%s\\n' \"$reply\" >> \"$0.replies\"\n";
+        let calls = call_line(1, "list_apps", "{}", None)
+            + record
+            + &call_line(2, "launch_app", "{\"name\":\"X\"}", None)
+            + record;
+        let dir = tempfile::tempdir().unwrap();
+        let app = std::sync::Arc::new(super::super::app_port::fake::FakeApp::new());
+        app.reply(
+            AppMethod::ListApps,
+            json!({"apps": "x".repeat(200)}),
+            Effect::NotSent,
+        );
+        app.reply(
+            AppMethod::LaunchApp,
+            json!({"log": "y".repeat(200)}),
+            Effect::Started,
+        );
+        let landed = std::sync::Arc::new(std::sync::Mutex::new(Default::default()));
+        let path = protocol_child(dir.path(), &calls);
+        let mut child = ScreenChild::spawn(&path).await.unwrap();
+        let result = child
+            .run_with_engine(
+                CellRequest {
+                    run_id: "run",
+                    turn_id: "turn",
+                    cell_id: "cell",
+                    code: "",
+                    reset: false,
+                    limits: json!({"returnBytes": 64, "treeBytes": 512}),
+                    wall_ms: 30_000,
+                },
+                "thread",
+                Some(app.clone()),
+                Default::default(),
+                landed.clone(),
+            )
+            .await;
+        assert!(result.is_ok(), "{result:?}");
+        let calls = app.calls();
+        assert_eq!(calls.len(), 2);
+        for call in &calls {
+            assert_eq!(
+                call.ctx.limits,
+                AppLimits {
+                    tree_bytes: 512,
+                    return_bytes: 64
+                }
+            );
+        }
+        // The child has exited after its result line, so the replies file is complete.
+        let replies: Vec<Value> = std::fs::read_to_string(path.with_extension("replies"))
+            .or_else(|_| std::fs::read_to_string(format!("{}.replies", path.display())))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(replies.len(), 2);
+        assert_eq!(
+            replies[0]["error"]["code"], "reply_too_large",
+            "{}",
+            replies[0]
+        );
+        assert_eq!(replies[0]["error"]["effectStarted"], false);
+        assert_eq!(
+            replies[1]["error"]["code"], "reply_too_large",
+            "{}",
+            replies[1]
+        );
+        assert_eq!(replies[1]["error"]["effectStarted"], true);
+        assert!(landed.lock().unwrap().contains(&2));
+        assert!(!landed.lock().unwrap().contains(&1));
     }
 }

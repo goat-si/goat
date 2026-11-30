@@ -150,6 +150,25 @@ pub struct AppBinding {
     pub window_id: u64,
 }
 
+/// The cell's effective limits that shape a reply (the run's request after defaults and
+/// caps). The engine sizes observations and screenshot metadata from them as v1 does
+/// (observationReplyBudget, withScreenshotTiming); the host still refuses a reply value
+/// larger than return_bytes (reply_too_large), so an engine that ignores them fails loudly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AppLimits {
+    pub tree_bytes: u32,
+    pub return_bytes: u32,
+}
+
+impl Default for AppLimits {
+    fn default() -> Self {
+        AppLimits {
+            tree_bytes: goat2_contracts::screen_run::SCREEN_TREE_BYTES,
+            return_bytes: goat2_contracts::screen_run::SCREEN_RETURN_BYTES,
+        }
+    }
+}
+
 /// Who is calling, for which bound window, and until when. One per host call from the cell.
 #[derive(Debug, Clone)]
 pub struct AppCallCtx {
@@ -166,6 +185,8 @@ pub struct AppCallCtx {
     /// generation can be older than the newest the engine returned; the engine decides whether
     /// that is still valid (stale_reference, NotSent).
     pub target_ref: Option<Value>,
+    /// The cell's effective tree and return limits, set on every call.
+    pub limits: AppLimits,
     /// The engine must give up (and report the effect honestly) by this instant.
     pub deadline: tokio::time::Instant,
 }
@@ -416,6 +437,7 @@ mod tests {
                 window_id: 7,
             }),
             target_ref: None,
+            limits: AppLimits::default(),
             deadline: tokio::time::Instant::now() + Duration::from_secs(5),
         }
     }
