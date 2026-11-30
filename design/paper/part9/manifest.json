@@ -176,6 +176,48 @@
    "name": "N1 · 푸시 알림 (needs you → 누르면 Inbox 그 카드)",
    "width": 390,
    "height": 844
+  },
+  {
+   "id": "32YR-0",
+   "name": "E2 · Inbox 비었을 때 (Nothing needs you)",
+   "width": 390,
+   "height": 844
+  },
+  {
+   "id": "3305-0",
+   "name": "E1 · Threads 비었을 때 (첫 스레드 전)",
+   "width": 390,
+   "height": 844
+  },
+  {
+   "id": "3323-0",
+   "name": "E3 · 기기에 못 닿을 때 (캐시 행 · Waiting for Mac Studio)",
+   "width": 390,
+   "height": 844
+  },
+  {
+   "id": "337A-0",
+   "name": "E4 · Inbox 답을 보냈는데 그 기기가 꺼짐 (Waiting for Mac Studio)",
+   "width": 390,
+   "height": 844
+  },
+  {
+   "id": "3394-0",
+   "name": "A3 · 계정 버튼 메뉴 (Pull requests · Usage · Settings)",
+   "width": 390,
+   "height": 844
+  },
+  {
+   "id": "33DT-0",
+   "name": "U1 · Usage (계정 메뉴 → Usage, GOAT 1 features/usage)",
+   "width": 390,
+   "height": 844
+  },
+  {
+   "id": "33H2-0",
+   "name": "U2 · Pull requests (계정 메뉴 → Pull requests, GOAT 1 features/pull-requests)",
+   "width": 390,
+   "height": 844
   }
  ]
 }
