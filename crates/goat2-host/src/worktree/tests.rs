@@ -66,6 +66,7 @@ fn input(cwd: &Path, data: &Path, branch: &str) -> CreateWorktreeInput {
         submodules: None,
         skip_setup_hook: false,
         reuse_existing_branch: false,
+        adopt_existing_checkout: true,
     }
 }
 
@@ -1359,6 +1360,45 @@ mod review_round_4 {
         let tip = sh(&root, &["log", "-1", "--format=%s", "behind"]);
         assert_eq!(tip, "theirs", "the concurrent commit stays on the branch");
         assert_ne!(sh(&root, &["rev-parse", "behind"]), before);
+    }
+
+    #[tokio::test]
+    async fn a_checkout_made_before_the_branch_moves_keeps_its_tip() {
+        // Review on 510f6fb: the branch is moved only once this launch's checkout holds it.
+        let dir = tempfile::tempdir().unwrap();
+        let root = repo(dir.path(), "project");
+        sh(&root, &["branch", "racing"]);
+        let old_tip = sh(&root, &["rev-parse", "racing"]);
+        std::fs::write(root.join("README.md"), "newer\n").unwrap();
+        sh(&root, &["commit", "-q", "-am", "main moves on"]);
+        let theirs = dir.path().join("theirs");
+        let (racer, at) = (root.clone(), theirs.clone());
+        BEFORE_BRANCH_MOVE.lock().unwrap().insert(
+            "racing".into(),
+            Box::new(move || {
+                // another process checks the branch out after GOAT inspected it
+                sh(
+                    &racer,
+                    &["worktree", "add", "-q", at.to_str().unwrap(), "racing"],
+                );
+            }),
+        );
+        let git = Git::default();
+        let (_l, sink) = collect();
+        let mut inp = input(&root, dir.path(), "racing");
+        inp.reuse_existing_branch = true;
+        create_worktree(&git, &inp, &sink).await.unwrap_err();
+        assert_eq!(
+            sh(&root, &["rev-parse", "racing"]),
+            old_tip,
+            "the branch did not move"
+        );
+        assert_eq!(sh(&theirs, &["rev-parse", "HEAD"]), old_tip);
+        assert_eq!(
+            sh(&theirs, &["status", "--porcelain"]),
+            "",
+            "their checkout is intact"
+        );
     }
 
     #[tokio::test]

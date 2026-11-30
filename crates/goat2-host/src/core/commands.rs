@@ -770,12 +770,6 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             workspace_strategy,
             ..
         } => {
-            if workspace_strategy.is_some() {
-                return Err(Refused::passing(
-                    Reason::NotAvailable,
-                    "workspace strategy is not available",
-                ));
-            }
             let main = match &side_chat_of {
                 Some(id) => {
                     if kind != ThreadKind::User || parent.is_some() || bot_id.is_some() {
@@ -883,6 +877,12 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                 },
             )
             .map_err(store_error)?;
+            // P5-W: the workspace is recorded before the first input, so the actor prepares it
+            // before its first run.
+            if let Some(strategy) = workspace_strategy {
+                crate::worktree::wiring::record_workspace(host, &card, strategy)
+                    .map_err(store_error)?;
+            }
             if let Some(parent) = &parent_ref {
                 host.append(
                     &parent.thread_id,
@@ -1440,8 +1440,11 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                 }
             }
         }
+        Command::RetryThread { thread_id, .. } => {
+            ask(host, &thread_id, Msg::RetryPreparation).await?;
+            Ok(thread_value(&thread_id))
+        }
         Command::MarkRead { .. }
-        | Command::RetryThread { .. }
         | Command::ChangeThreadWorkspace { .. }
         | Command::HandoffWorktree { .. } => Err(Refused::passing(
             Reason::NotAvailable,

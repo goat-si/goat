@@ -184,6 +184,14 @@ pub enum Msg {
         event: EngineEvent,
     },
     Tick,
+    /// The workspace preparation task finished (P5-W).
+    Prepared(
+        Result<crate::worktree::prepare::Prepared, crate::worktree::prepare::PreparationFailure>,
+    ),
+    /// The running preparation made its worktree (before the setup script): record it.
+    PreparationCreated(crate::worktree::prepare::CreatedCheckout),
+    /// `retry_thread`: prepare a failed workspace again, without a new message.
+    RetryPreparation(Reply<()>),
     IdleCheck(u64),
     /// [Host::restart_stale_sessions]: stop this thread's engine session if it is idle (no run,
     /// no start in flight) and runs a program that changed since it started, under the idle
@@ -220,6 +228,9 @@ impl std::fmt::Debug for Msg {
             Msg::Started { .. } => "started",
             Msg::Engine { .. } => "engine",
             Msg::Tick => "tick",
+            Msg::Prepared(_) => "prepared",
+            Msg::PreparationCreated(_) => "preparation_created",
+            Msg::RetryPreparation(_) => "retry_preparation",
             Msg::IdleCheck(_) => "idle_check",
             Msg::RestartIfStale(_) => "restart_if_stale",
             Msg::Settled => "settled",
@@ -311,6 +322,8 @@ struct Actor {
     host: Host,
     id: ThreadId,
     parent: Option<ThreadId>,
+    /// A workspace preparation task is running (P5-W).
+    preparing: bool,
     phase: Phase,
     session: Option<Session>,
     /// The task waiting for this thread's run slot; aborting it withdraws the request.
@@ -389,6 +402,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         host,
         id: card.id.clone(),
         parent,
+        preparing: false,
         phase: Phase::Idle,
         session: None,
         permit_wait: None,
@@ -420,6 +434,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         brief_due: None,
     };
     let task = tokio::spawn(async move {
+        actor.settle_interrupted_preparation();
         actor.close_stale_session_signins();
         actor.close_stale_session_work().await;
         while let Some(msg) = rx.recv().await {
@@ -967,6 +982,12 @@ impl Actor {
                 if settled && matches!(self.phase, Phase::Idle) && self.session.is_some() {
                     self.stop_session("settled").await;
                 }
+            }
+            Msg::Prepared(result) => self.on_prepared(result),
+            Msg::PreparationCreated(created) => self.on_preparation_created(&created),
+            Msg::RetryPreparation(reply) => {
+                let result = self.retry_preparation();
+                let _ = reply.send(result);
             }
             Msg::IdleCheck(gen_) => {
                 if gen_ == self.idle_gen
@@ -1708,6 +1729,279 @@ impl Actor {
         }
     }
 
+    /// Whether the workspace keeps the queue from starting: it is being prepared (a task is
+    /// started when none runs) or its preparation failed and waits for Retry.
+    fn preparation_blocks(&mut self) -> bool {
+        let Some(workspace) = self
+            .host
+            .inner
+            .store
+            .card(&self.id)
+            .and_then(|c| c.workspace)
+        else {
+            return false;
+        };
+        match workspace.preparation {
+            Some(goat2_contracts::WorktreePreparation::Preparing) => {
+                if !self.preparing {
+                    self.start_preparation(&workspace);
+                }
+                true
+            }
+            Some(goat2_contracts::WorktreePreparation::Failed) => true,
+            _ => false,
+        }
+    }
+
+    fn on_prepared(
+        &mut self,
+        result: Result<
+            crate::worktree::prepare::Prepared,
+            crate::worktree::prepare::PreparationFailure,
+        >,
+    ) {
+        self.preparing = false;
+        self.host
+            .inner
+            .preparations
+            .lock()
+            .unwrap()
+            .remove(&self.id);
+        let ready = result.is_ok();
+        let Some(card) = self.host.inner.store.card(&self.id) else {
+            return;
+        };
+        let events = crate::worktree::wiring::prepared_events(&self.id, card.workspace, result);
+        // The saved launch goes only once the ready workspace is in the log.
+        if self.append(events).is_some() && ready {
+            crate::worktree::wiring::forget_launch(&self.host.inner.opts.data_dir, &self.id);
+        }
+        self.maybe_start();
+    }
+
+    /// Starts the preparation task. Admission and registration happen under the registry lock
+    /// that shutdown drains after it set `shutting_down`, so a task either is refused here or is
+    /// in the registry shutdown aborts and awaits.
+    fn start_preparation(&mut self, workspace: &goat2_contracts::ThreadWorkspace) {
+        let data_dir = self.host.inner.opts.data_dir.clone();
+        let saved = crate::worktree::wiring::load_launch(&data_dir, &self.id);
+        let strategy = self
+            .host
+            .inner
+            .workspace_strategies
+            .lock()
+            .unwrap()
+            .get(&self.id)
+            .cloned();
+        let extras = self
+            .host
+            .inner
+            .workspace_extras
+            .lock()
+            .unwrap()
+            .get(&self.id)
+            .cloned();
+        let request = match &saved {
+            Err(detail) => Err(crate::worktree::prepare::PreparationFailure {
+                error: format!("This thread's saved worktree launch cannot be read: {detail}"),
+                can_retry: true,
+                reason: goat2_contracts::PreparationFailureReason::InvalidInput,
+                log: None,
+                created: None,
+            }),
+            Ok(saved) => {
+                let saved_ref = saved.as_ref();
+                let request = crate::worktree::wiring::request(
+                    &self.host.inner.opts,
+                    workspace,
+                    strategy.or_else(|| saved_ref.map(|s| s.strategy.clone())),
+                    extras
+                        .or_else(|| saved_ref.map(|s| s.extras.clone()))
+                        .unwrap_or_default(),
+                    saved_ref,
+                );
+                // A thread without a saved launch (started before launches were saved) gets one
+                // now, so this attempt can record its branch and checkout like any other.
+                match request {
+                    Ok(req) if saved.is_none() => crate::worktree::wiring::save_launch(
+                        &data_dir,
+                        &self.id,
+                        &crate::worktree::wiring::StoredLaunch {
+                            strategy: req.strategy.clone(),
+                            extras: req.extras.clone(),
+                            planned_branch: None,
+                            created: None,
+                        },
+                    )
+                    .map(|()| req)
+                    .map_err(|e| {
+                        crate::worktree::prepare::PreparationFailure {
+                            error: format!("Could not save this thread's worktree launch: {e}"),
+                            can_retry: true,
+                            reason: goat2_contracts::PreparationFailureReason::Add,
+                            log: None,
+                            created: None,
+                        }
+                    }),
+                    other => other,
+                }
+            }
+        };
+        let mut registry = self.host.inner.preparations.lock().unwrap();
+        if self.host.is_shutting_down() {
+            return;
+        }
+        self.preparing = true;
+        let tx = self.tx.clone();
+        let id = self.id.clone();
+        let task = tokio::spawn(async move {
+            let result = match request {
+                Ok(request) => {
+                    let created_tx = tx.clone();
+                    let on_progress = move |progress: crate::worktree::prepare::PrepareProgress| {
+                        crate::worktree::wiring::record_progress(&data_dir, &id, &progress)?;
+                        if let crate::worktree::prepare::PrepareProgress::Created(created) =
+                            progress
+                        {
+                            let _ = created_tx.send(Msg::PreparationCreated(created));
+                        }
+                        Ok(())
+                    };
+                    crate::worktree::prepare::prepare_with(
+                        &crate::worktree::git::Git::default(),
+                        &request,
+                        &on_progress,
+                    )
+                    .await
+                }
+                Err(failure) => Err(failure),
+            };
+            let _ = tx.send(Msg::Prepared(result));
+        });
+        registry.insert(self.id.clone(), task);
+    }
+
+    /// Keeps a worktree the running preparation made on the card (still `preparing`), so a
+    /// setup failure, a host stop or a Retry finds it instead of making another.
+    fn on_preparation_created(&mut self, created: &crate::worktree::prepare::CreatedCheckout) {
+        let Some(workspace) = self
+            .host
+            .inner
+            .store
+            .card(&self.id)
+            .and_then(|c| c.workspace)
+            .filter(|w| w.preparation == Some(goat2_contracts::WorktreePreparation::Preparing))
+        else {
+            return;
+        };
+        self.append(vec![crate::worktree::wiring::workspace_changed(
+            crate::worktree::wiring::with_created(workspace, created),
+        )]);
+    }
+
+    /// v1 `thread.retry` (`entries/thread.ts:391`): only a failed workspace preparation is
+    /// retried, without a new message; the queued inputs it held run once it is ready.
+    fn retry_preparation(&mut self) -> Result<(), Refusal> {
+        let workspace = self
+            .host
+            .inner
+            .store
+            .card(&self.id)
+            .and_then(|c| c.workspace)
+            .filter(|w| w.preparation == Some(goat2_contracts::WorktreePreparation::Failed))
+            .ok_or_else(|| {
+                Refusal::new(
+                    Reason::NotAllowed,
+                    "Only a failed workspace preparation can be retried; send a new message instead.",
+                )
+            })?;
+        let mut workspace = workspace;
+        workspace.preparation = Some(goat2_contracts::WorktreePreparation::Preparing);
+        // After a restart the launch comes from its saved file (every option as asked), else
+        // from the card. One guard: the map is never locked twice.
+        let known = self
+            .host
+            .inner
+            .workspace_strategies
+            .lock()
+            .unwrap()
+            .contains_key(&self.id);
+        if !known {
+            // The saved launch has every option as asked; the card stands in for a thread
+            // started before launches were saved. An unreadable launch is reported when the
+            // preparation starts.
+            let saved =
+                crate::worktree::wiring::load_launch(&self.host.inner.opts.data_dir, &self.id)
+                    .ok()
+                    .flatten();
+            let (strategy, extras) = match saved {
+                Some(launch) => (Some(launch.strategy), launch.extras),
+                None => (
+                    crate::worktree::prepare::strategy_of(&workspace),
+                    Default::default(),
+                ),
+            };
+            if extras != crate::worktree::prepare::PrepareExtras::default() {
+                self.host
+                    .inner
+                    .workspace_extras
+                    .lock()
+                    .unwrap()
+                    .insert(self.id.clone(), extras);
+            }
+            if let Some(strategy) = strategy {
+                self.host
+                    .inner
+                    .workspace_strategies
+                    .lock()
+                    .unwrap()
+                    .insert(self.id.clone(), strategy);
+            }
+        }
+        self.append(vec![crate::worktree::wiring::workspace_changed(workspace)]);
+        self.maybe_start();
+        Ok(())
+    }
+
+    /// A card left `preparing` by a host stop shows as a failed preparation with Retry (PRD
+    /// part5/worktree §3: nothing was sent, so it is "not sent yet", never "maybe sent").
+    fn settle_interrupted_preparation(&mut self) {
+        let Some(workspace) = self
+            .host
+            .inner
+            .store
+            .card(&self.id)
+            .and_then(|c| c.workspace)
+        else {
+            return;
+        };
+        if workspace.preparation != Some(goat2_contracts::WorktreePreparation::Preparing)
+            || self
+                .host
+                .inner
+                .workspace_strategies
+                .lock()
+                .unwrap()
+                .contains_key(&self.id)
+        {
+            return;
+        }
+        let events = crate::worktree::wiring::prepared_events(
+            &self.id,
+            Some(workspace),
+            Err(crate::worktree::prepare::PreparationFailure {
+                error:
+                    "GOAT stopped while it was preparing this worktree. Retry prepares it again."
+                        .into(),
+                can_retry: true,
+                reason: goat2_contracts::PreparationFailureReason::Add,
+                log: None,
+                created: None,
+            }),
+        );
+        self.append(events);
+    }
+
     fn maybe_start(&mut self) {
         if !matches!(self.phase, Phase::Idle)
             || self.held
@@ -1720,6 +2014,12 @@ impl Actor {
         let Some(head) = pending.first() else {
             return;
         };
+        // A worktree is prepared before the first run asks for a permit (PRD part5/worktree §3):
+        // nothing is sent until it is ready, and a failed preparation holds the queue until
+        // Retry (never retried by itself).
+        if self.preparation_blocks() {
+            return;
+        }
         if let Some(at) = self.not_before {
             if Instant::now() < at {
                 return;
@@ -1822,7 +2122,7 @@ impl Actor {
         let token = self.host.issue_token(&self.id, pgen);
         let spec = SessionSpec {
             thread_id: self.id.clone(),
-            engine: card.engine.clone(),
+            engine: crate::worktree::wiring::engine_in_workspace(&card),
             resume: if rotate.is_some() {
                 None
             } else {
@@ -3394,6 +3694,13 @@ impl Actor {
             _ => false,
         };
         match &mut self.phase {
+            // Preparing a workspace is work that has not started yet either (v1 ChildNeedsStop
+            // counts preparing): hold, so the input waits once the preparation ends instead of
+            // starting; the preparation itself finishes and records its outcome.
+            Phase::Idle if self.preparing => {
+                self.held = true;
+                None
+            }
             Phase::Idle => None,
             // Not running yet: do not start (v1 ChildNeedsStop.ts:10 counts queued, preparing and
             // starting work). Inputs stay queued under a hold; a late permit or process start is

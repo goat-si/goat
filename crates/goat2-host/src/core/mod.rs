@@ -370,6 +370,15 @@ pub(crate) struct Inner {
     live: Mutex<HashMap<ThreadId, LiveThread>>,
     actors: Mutex<HashMap<ThreadId, mpsc::UnboundedSender<Msg>>>,
     pub runtime: Mutex<HashMap<ThreadId, Runtime>>,
+    /// The workspace strategy each thread was started with (P5-W), for its preparation task.
+    /// Memory only: a card left `preparing` without an entry was interrupted by a host stop.
+    pub workspace_strategies: Mutex<HashMap<ThreadId, goat2_contracts::WorkspaceStrategy>>,
+    /// What a start adds to its strategy that the contract does not carry (a fork's pinned
+    /// snapshot of uncommitted changes). Memory only, like [Self::workspace_strategies].
+    pub workspace_extras: Mutex<HashMap<ThreadId, crate::worktree::prepare::PrepareExtras>>,
+    /// Running workspace preparation tasks (P5-W); shutdown aborts and awaits them, so no git
+    /// or setup process outlives the host. An aborted preparation is settled at the next start.
+    pub preparations: Mutex<HashMap<ThreadId, tokio::task::JoinHandle<()>>>,
     pub tokens: Mutex<HashMap<String, McpGrant>>,
     pub waiters: Mutex<HashMap<ThreadId, Vec<Waiter>>>,
     /// Children started with `mode: wait` by a run, kept until the run ends: Stop or interrupt
@@ -554,6 +563,9 @@ impl Host {
                 cards_tx,
                 live: Mutex::new(HashMap::new()),
                 actors: Mutex::new(HashMap::new()),
+                workspace_strategies: Mutex::new(HashMap::new()),
+                workspace_extras: Mutex::new(HashMap::new()),
+                preparations: Mutex::new(HashMap::new()),
                 runtime: Mutex::new(HashMap::new()),
                 tokens: Mutex::new(HashMap::new()),
                 waiters: Mutex::new(HashMap::new()),
@@ -796,6 +808,22 @@ impl Host {
                 .store(true, std::sync::atomic::Ordering::SeqCst);
             sessions.drain().collect()
         };
+        // Workspace preparations stop with the host: their git and setup children are killed
+        // with the task (cancel-safe runs), and the card stays `preparing` for the next start.
+        let preparations: Vec<_> = self
+            .inner
+            .preparations
+            .lock()
+            .expect("preparations")
+            .drain()
+            .map(|(_, task)| task)
+            .collect();
+        for task in &preparations {
+            task.abort();
+        }
+        for task in preparations {
+            let _ = tokio::time::timeout(ENGINE_SHUTDOWN_BUDGET, task).await;
+        }
         // All engines at once, within one budget; a group whose shutdown did not finish in time is
         // killed (only those: a group that ended cleanly is never signalled again).
         let mut set = tokio::task::JoinSet::new();

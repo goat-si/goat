@@ -73,6 +73,11 @@ pub struct CreateWorktreeInput {
     /// v1 `reuseExistingBranch`: continue a branch an earlier attempt left, when that loses
     /// nothing (no commits the base lacks, no uncommitted changes, checked out only here).
     pub reuse_existing_branch: bool,
+    /// With `reuse_existing_branch`: whether a checkout of the branch that already exists may be
+    /// continued. A thread's preparation says no: it continues only checkouts it recorded as
+    /// made, so a checkout found here (another launch's, or one made in between) is refused,
+    /// and `git worktree add` itself refuses a branch checked out after this check.
+    pub adopt_existing_checkout: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -870,6 +875,8 @@ pub async fn create_worktree(
     };
     let mut existing = None;
     let mut fast_forwarded = false;
+    // (inspected tip, base) of an existing branch to fast-forward in the new checkout.
+    let mut move_after_add: Option<(String, String)> = None;
     if let (Some(branch), Some(state)) = (new_branch, &state) {
         let checked_out_at = state.worktree_path.clone();
         let target = path.to_string_lossy().into_owned();
@@ -898,6 +905,11 @@ pub async fn create_worktree(
         fast_forwarded = state.tip != state.base_sha;
         if let Some(at) = &checked_out_at {
             let at_str = at.to_string_lossy();
+            if !input.adopt_existing_checkout {
+                return Err(conflict(format!(
+                    "is checked out at {at_str}, which GOAT did not make for this launch"
+                )));
+            }
             // A generated folder may have been given a -N suffix by the attempt that left it.
             let same = is_same_worktree_path(&at_str, &target)
                 || is_same_worktree_path(&at_str, &real(&path).to_string_lossy())
@@ -949,29 +961,10 @@ pub async fn create_worktree(
             if fast_forwarded {
                 #[cfg(test)]
                 test_hooks::before_branch_move(branch);
-                // Compare-and-swap against the tip that was inspected, so a commit another process
-                // made since is never lost (v1 force-moves the branch, GitVcsDriverCore.ts:3901-3909).
-                let moved = git
-                    .run(
-                        OP,
-                        cwd,
-                        &[
-                            "update-ref",
-                            "-m",
-                            "goat: continue branch at its base",
-                            &format!("refs/heads/{branch}"),
-                            &state.base_sha,
-                            &state.tip,
-                        ],
-                        GitOptions {
-                            allow_non_zero_exit: true,
-                            ..Default::default()
-                        },
-                    )
-                    .await?;
-                if !moved.success() {
-                    return Err(conflict("changed while GOAT was checking it".into()));
-                }
+                // Moved only once this launch's own checkout holds the branch (below, after
+                // `git worktree add`): moving the ref first could move it under a checkout another
+                // process made in between. v1 force-moves it first (GitVcsDriverCore.ts:3901-3909).
+                move_after_add = Some((state.tip.clone(), state.base_sha.clone()));
             }
             existing = Some(ExistingBranch::Added);
         }
@@ -1151,6 +1144,36 @@ pub async fn create_worktree(
                         },
                     )
                     .await;
+            }
+            if let Some((tip, base)) = &move_after_add {
+                // The checkout holds the branch now, so nothing else can check it out. Its tip must
+                // still be the one inspected (a commit made since is never lost), then it moves
+                // forward to the base, never over an ignored file the base starts tracking.
+                let head = git.stdout(OP, &path, &["rev-parse", "HEAD"]).await?;
+                if head.trim() != tip {
+                    return Err(GitCommandError::new(
+                        OP,
+                        cwd,
+                        GitFailureReason::BranchAlreadyExists,
+                        format!(
+                            "Branch {} changed while GOAT was checking it.",
+                            new_branch.unwrap_or_default()
+                        ),
+                    ));
+                }
+                git.run(
+                    OP,
+                    &path,
+                    &[
+                        "merge",
+                        "--ff-only",
+                        "--no-overwrite-ignore",
+                        "--quiet",
+                        base,
+                    ],
+                    GitOptions::default(),
+                )
+                .await?;
             }
             if creates_branch {
                 let branch = new_branch.unwrap();
