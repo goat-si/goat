@@ -1440,16 +1440,19 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                 }
             }
         }
+        Command::MarkRead { thread_id, seq, .. } => {
+            crate::bot::commands::mark_read(host, &thread_id, seq).map_err(Refused::from)
+        }
         Command::RetryThread { thread_id, .. } => {
             ask(host, &thread_id, Msg::RetryPreparation).await?;
             Ok(thread_value(&thread_id))
         }
-        Command::MarkRead { .. }
-        | Command::ChangeThreadWorkspace { .. }
-        | Command::HandoffWorktree { .. } => Err(Refused::passing(
-            Reason::NotAvailable,
-            "this command is not available in this host build yet",
-        )),
+        Command::ChangeThreadWorkspace { .. } | Command::HandoffWorktree { .. } => {
+            Err(Refused::passing(
+                Reason::NotAvailable,
+                "this command is not available in this host build yet",
+            ))
+        }
         // C5-15 project commands for the UI (lane P5-P), over the projects module on a blocking thread.
         Command::CreateProject { .. }
         | Command::UpdateProject { .. }
@@ -2194,6 +2197,10 @@ impl WsHost for Host {
 
     fn bots(&self) -> Vec<BotProfile> {
         self.inner.bots.lock().expect("bots").clone()
+    }
+
+    fn serve_card(&self, card: ThreadCard) -> ThreadCard {
+        crate::bot::attention::serve(self, card)
     }
 
     fn watch_cards(&self) -> broadcast::Receiver<CardUpdate> {

@@ -2262,3 +2262,83 @@ async fn an_answer_past_the_deadline_is_refused_and_the_ask_expires() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn attention_events_for_new_asks_and_worker_results_with_dedupe_and_settings() {
+    use goat2_contracts::{ChannelAttentionKind, GoatBotAlerts};
+    use goat2_host::bot::alerts;
+    let t = setup().await;
+    let (b, id) = bot(&t);
+    assert_eq!(
+        alerts::alerts_mode(&t.host),
+        GoatBotAlerts::NeedsYou,
+        "v1 default (O-5)"
+    );
+    let mut feed = alerts::watch(&t.host);
+    say(&t, &id, "at-1", "go").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let worker = start_worker(&t, &me, "Do it").await;
+    eventually("worker running", || running(&t, &worker)).await;
+    let wme = caller(&t, &worker).await;
+    let mut ask = decision_args("Ship it?");
+    ask.client_request_id = Some("ship-1".into());
+    t.host.request_ask(&wme, ask.clone()).await;
+    // A retry of the same ask writes no second event.
+    t.host.request_ask(&wme, ask).await;
+    tokio::time::timeout(Duration::from_secs(5), feed.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    let events = alerts::events_after(&t.host, 0);
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].kind, ChannelAttentionKind::Question);
+    assert_eq!(events[0].bot_id, b.bot_id);
+    assert_eq!(events[0].thread_id, worker);
+    assert_eq!(events[0].bot_name, "GOAT");
+    let first = events[0].sequence;
+    // The worker finishes: its report to the bot is a terminal result.
+    t.fake.finish_turn(&worker, "Done.");
+    eventually("finished event", || {
+        alerts::events_after(&t.host, first)
+            .iter()
+            .any(|e| e.kind == ChannelAttentionKind::Finished && e.thread_id == worker)
+    })
+    .await;
+    assert!(
+        alerts::events_after(&t.host, 0)
+            .windows(2)
+            .all(|w| w[0].sequence < w[1].sequence)
+    );
+    let stored = std::fs::read_to_string(t.dir.path().join("attention.jsonl")).unwrap();
+    assert_eq!(
+        stored.lines().count(),
+        alerts::events_after(&t.host, 0).len()
+    );
+    alerts::set_alerts_mode(&t.host, GoatBotAlerts::Off).unwrap();
+    assert_eq!(alerts::alerts_mode(&t.host), GoatBotAlerts::Off);
+}
+
+#[tokio::test]
+async fn unread_follows_the_bots_messages_and_mark_read_survives_a_restart() {
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    let served = |t: &T| t.host.serve_card(t.host.store().card(&id).unwrap());
+    say(&t, &id, "u-1", "hello").await;
+    eventually("running", || running(&t, &id)).await;
+    assert!(!served(&t).unread, "the person's own message is not news");
+    t.fake.finish_turn(&id, "Hi!");
+    eventually("answered", || !notified(&t, &id).is_empty()).await;
+    eventually("unread", || served(&t).unread).await;
+    let last = t.host.store().last_seq(&id).unwrap();
+    command(&t, serde_json::json!({
+        "type": "mark_read", "reqId": "r", "clientRequestId": "mr-1", "threadId": id, "seq": last,
+    })).await.unwrap();
+    assert!(!served(&t).unread);
+    eventually("ui-state written", || {
+        goat2_host::bot::attention::stored_marks(t.dir.path()).get(id.as_str()) == Some(&last)
+    })
+    .await;
+    let t = reopen(t).await;
+    assert!(!t.host.serve_card(t.host.store().card(&id).unwrap()).unread);
+}
