@@ -475,6 +475,24 @@ fn status_for_update_with(
     Ok(report)
 }
 
+fn recovery_commands(dir: &Path, name: &str, old_xml: &str, start: bool) -> String {
+    let encoded = base64::engine::general_purpose::STANDARD.encode(super::task_xml_utf16(old_xml));
+    let path = dir
+        .join("goat2-recovery-task.xml")
+        .to_string_lossy()
+        .replace('\'', "''");
+    let data_dir = dir.to_string_lossy().replace('\'', "''");
+    let name = name.replace('\'', "''");
+    let start_command = if start {
+        format!("\nschtasks.exe /Run /TN '{name}'")
+    } else {
+        String::new()
+    };
+    format!(
+        "Inspect in PowerShell:\ngoat2-host service status --data-dir '{data_dir}'\nschtasks.exe /Query /TN '{name}' /V\nAfter independently confirming the task is owned and no host or task instance is running, recover in PowerShell:\n[IO.File]::WriteAllBytes('{path}', [Convert]::FromBase64String('{encoded}'))\nschtasks.exe /Create /TN '{name}' /XML '{path}' /F{start_command}"
+    )
+}
+
 fn update_with(
     runner: &dyn Manager,
     dir: &Path,
@@ -536,7 +554,56 @@ fn update_with(
         if ctx.xml()?.as_deref() != Some(&old_xml) || ctx.pid()? != Some(pid) {
             return Err("service changed before update; refusing stop".into());
         }
-        ctx.stop_expected(Some(pid))?;
+        if let Err(error) = ctx.stop_expected(Some(pid)) {
+            // A failed request may have stopped the host despite losing its response.
+            // Keep the lock and inspect with a fresh budget before taking any action.
+            ctx.deadline = Instant::now() + Duration::from_secs(180);
+            let inspection = (|| -> Result<bool, String> {
+                if ctx.xml()?.as_deref() != Some(old_xml.as_str()) {
+                    return Err("original task definition changed or disappeared".into());
+                }
+                let report = ctx.report()?;
+                let current_pid = ctx.pid()?;
+                if report["running"] == true
+                    && current_pid == Some(pid)
+                    && report["mainPid"].as_u64() == Some(pid.into())
+                    && report["server"]["version"].as_str() == old_version.as_deref()
+                {
+                    let loaded = runner
+                        .process_executable(pid, ctx.remaining()?.min(Duration::from_secs(10)))?;
+                    if managed_exe(prefix, &loaded, None)? != old_spec.exe
+                        || ctx.pid()? != Some(pid)
+                        || ctx.xml()?.as_deref() != Some(old_xml.as_str())
+                    {
+                        return Err("old service changed during inspection".into());
+                    }
+                    return Ok(false);
+                }
+                if current_pid.is_some() || report["server"]["running"] != false {
+                    return Err(format!("task or host state is ambiguous: {report}"));
+                }
+                ctx.ensure_stopped()?;
+                runner.ensure_host_absent(dir)?;
+                if ctx.xml()?.as_deref() != Some(old_xml.as_str()) {
+                    return Err("original task definition changed during inspection".into());
+                }
+                Ok(true)
+            })();
+            match inspection {
+                Ok(true) => {}
+                Ok(false) => {
+                    return Err(format!(
+                        "service stop failed: {error}; original service is still running; update aborted"
+                    ));
+                }
+                Err(inspect_error) => {
+                    return Err(format!(
+                        "service stop failed: {error}; stop outcome is uncertain: {inspect_error}. {}",
+                        recovery_commands(dir, &ctx.name, &old_xml, true)
+                    ));
+                }
+            }
+        }
         Some(pid)
     } else {
         if report["server"]["running"] != false {
@@ -672,20 +739,9 @@ fn update_with(
                 "update failed: {error}; rolled back to {old_installed_version}; service remains stopped"
             ),
             Err(e) => {
-                let encoded = base64::engine::general_purpose::STANDARD
-                    .encode(super::task_xml_utf16(&old_xml));
-                let recovery_path = dir
-                    .join("goat2-recovery-task.xml")
-                    .to_string_lossy()
-                    .replace('\'', "''");
-                let name = ctx.name.replace('\'', "''");
-                let start_command = if pid.is_some() {
-                    format!("\nschtasks.exe /Run /TN '{name}'")
-                } else {
-                    String::new()
-                };
                 format!(
-                    "update failed: {error}; rollback refused or failed: {e}. After independently confirming the task is owned and no host or task instance is running, recover in PowerShell:\n[IO.File]::WriteAllBytes('{recovery_path}', [Convert]::FromBase64String('{encoded}'))\nschtasks.exe /Create /TN '{name}' /XML '{recovery_path}' /F{start_command}"
+                    "update failed: {error}; rollback refused or failed: {e}. {}",
+                    recovery_commands(dir, &ctx.name, &old_xml, pid.is_some())
                 )
             }
         });
@@ -712,6 +768,10 @@ mod tests {
         create_failures: VecDeque<bool>,
         new_version_override: Option<String>,
         refuse_stop: bool,
+        stop_response_lost: bool,
+        fail_inspection_after_stop: bool,
+        stopped_once: bool,
+        linger_pid_after_stop: bool,
         keep_pid: bool,
         scheduler_running: bool,
         loaded_exe: Option<PathBuf>,
@@ -733,6 +793,9 @@ mod tests {
                 args[0]
             };
             state.calls.push(verb.to_owned());
+            if verb == "pid" && state.stopped_once && state.fail_inspection_after_stop {
+                return Err("scripted inspection failure".into());
+            }
             let text = match verb {
                 "/Query" if args.contains(&"/XML") => match &state.xml {
                     Some(xml) => xml.clone(),
@@ -834,8 +897,16 @@ mod tests {
         fn stop_host(&self, _: &Path, pid: u32, _: Duration) -> Result<Value, String> {
             let mut state = self.0.borrow_mut();
             state.calls.push("graceful-stop".into());
+            state.stopped_once = true;
             if state.refuse_stop {
                 return Err("pid accepted the stop but has not exited before timeout".into());
+            }
+            if state.stop_response_lost {
+                if !state.linger_pid_after_stop {
+                    state.pid = None;
+                }
+                state.host_pid = 0;
+                return Err("scripted lost stop response".into());
             }
             if !state.keep_pid {
                 state.pid = None;
@@ -1093,6 +1164,103 @@ mod tests {
         let run = state.calls.iter().position(|v| v == "/Run").unwrap();
         assert!(stop < create && create < run);
         assert!(!state.calls.iter().any(|v| v == "/End"));
+    }
+
+    #[test]
+    fn update_inspects_a_lost_stop_response_before_replacing() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let (prefix, _, new) = update_fixture(tmp.path(), &fake);
+        fake.0.borrow_mut().stop_response_lost = true;
+        let report = update_with(
+            &fake,
+            tmp.path(),
+            &prefix,
+            &new,
+            "new",
+            "S-1-5-21-123",
+            "S-1-5-21-123",
+        )
+        .unwrap();
+        assert_eq!(report["server"]["version"], "new");
+        assert_eq!(report["mainPid"], 43);
+        assert_eq!(mutations(&fake), ["/Create", "/Run"]);
+    }
+
+    #[test]
+    fn update_reports_uncertain_stop_when_inspection_fails_or_pid_lingers() {
+        for inspection_failure in [true, false] {
+            let tmp = temp();
+            let fake = Fake::default();
+            let (prefix, _, new) = update_fixture(tmp.path(), &fake);
+            let original = fake.0.borrow().xml.clone();
+            {
+                let mut state = fake.0.borrow_mut();
+                state.stop_response_lost = true;
+                state.fail_inspection_after_stop = inspection_failure;
+                state.linger_pid_after_stop = !inspection_failure;
+            }
+            let err = update_with(
+                &fake,
+                tmp.path(),
+                &prefix,
+                &new,
+                "new",
+                "S-1-5-21-123",
+                "S-1-5-21-123",
+            )
+            .unwrap_err();
+            assert!(
+                err.contains("stop outcome is uncertain")
+                    && err.contains("goat2-host service status --data-dir '")
+                    && err.contains("schtasks.exe /Query /TN '")
+                    && err.contains("FromBase64String")
+                    && err.contains("schtasks.exe /Create")
+                    && err.contains("schtasks.exe /Run"),
+                "{err}"
+            );
+            assert_eq!(fake.0.borrow().xml, original);
+            assert!(mutations(&fake).is_empty());
+        }
+    }
+
+    #[test]
+    fn recovery_commands_quote_powershell_arguments() {
+        let commands = recovery_commands(
+            Path::new("C:\\Users\\O'Brien\\goat data"),
+            "task's name",
+            "xml",
+            true,
+        );
+        assert!(
+            commands
+                .contains("goat2-host service status --data-dir 'C:\\Users\\O''Brien\\goat data'")
+        );
+        assert!(commands.contains("schtasks.exe /Query /TN 'task''s name' /V"));
+        assert!(commands.contains("schtasks.exe /Run /TN 'task''s name'"));
+    }
+
+    #[test]
+    fn update_aborts_when_old_service_remains_running_after_stop_error() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let (prefix, _, new) = update_fixture(tmp.path(), &fake);
+        fake.0.borrow_mut().refuse_stop = true;
+        let err = update_with(
+            &fake,
+            tmp.path(),
+            &prefix,
+            &new,
+            "new",
+            "S-1-5-21-123",
+            "S-1-5-21-123",
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("original service is still running; update aborted"),
+            "{err}"
+        );
+        assert!(mutations(&fake).is_empty());
     }
 
     #[test]
