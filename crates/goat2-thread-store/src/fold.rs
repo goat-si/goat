@@ -484,6 +484,10 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
         LogEvent::RunStarted(e) => {
             record_activity(card, &line.at);
             fold.active_run_id = Some(e.run_id.clone());
+            // C5-25: the line's own `at`, copied exactly. `LogLine.at` is unchecked, so a
+            // malformed legacy value leaves the start unknown instead of an invalid IsoDateTime.
+            fold.active_run_started_at = goat2_contracts::serde_util::is_rfc3339(&line.at)
+                .then(|| goat2_contracts::IsoDateTime(line.at.clone()));
             fold.active_run_input_ids = e.input_ids.clone();
             fold.active_run_reached_engine = false;
             // Steers of earlier runs can no longer come back.
@@ -626,6 +630,7 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                     fold.held_inputs[i].inputs.extend(pending);
                 }
                 fold.active_run_id = None;
+                fold.active_run_started_at = None;
                 fold.active_run_reached_engine = false;
                 fold.last_run_outcome = Some(e.outcome.clone());
             }
@@ -691,11 +696,14 @@ pub fn refresh_counts(card: &mut ThreadCard, fold: &Fold) -> bool {
         card.open_resends,
         card.needs_you_at.clone(),
         card.active_run_id.clone(),
+        card.active_run_started_at.clone(),
         card.handoff_pending.clone(),
     );
     // C5-9: the card names the active run (absent when none), from the fold like the counts, so a
     // card cached by an older build is corrected wherever it is loaded.
     card.active_run_id = fold.active_run_id.clone();
+    // C5-25: and when it started (absent when unknown, e.g. a run resumed from an older checkpoint).
+    card.active_run_started_at = fold.active_run_started_at.clone();
     // G16: the card names a pending provider move so the host finds it from the cards at start.
     card.handoff_pending = fold.pending_handoff.as_ref().map(|p| HandoffPending {
         context_handoff_id: p.context_handoff_id.clone(),
@@ -736,6 +744,7 @@ pub fn refresh_counts(card: &mut ThreadCard, fold: &Fold) -> bool {
             card.open_resends,
             card.needs_you_at.clone(),
             card.active_run_id.clone(),
+            card.active_run_started_at.clone(),
             card.handoff_pending.clone(),
         )
 }
