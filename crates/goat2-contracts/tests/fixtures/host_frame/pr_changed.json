@@ -1,0 +1,56 @@
+{
+  "type": "pr_changed",
+  "subId": "s",
+  "pullRequest": {
+    "summary": {
+      "host": "github.com",
+      "repository": "goat-si/goat",
+      "number": 7712,
+      "url": "https://github.com/goat-si/goat/pull/7712",
+      "state": "open",
+      "title": "Example",
+      "headBranch": "goat2_x",
+      "baseBranch": "goat2",
+      "isDraft": false,
+      "updatedAt": "2026-11-29T01:00:00Z",
+      "syncedAt": "2026-11-29T01:00:05Z",
+      "author": {
+        "login": "jun",
+        "name": null,
+        "avatarUrl": null
+      },
+      "additions": 10,
+      "deletions": 2,
+      "changedFiles": 3,
+      "reviewDecision": "review-required",
+      "checksState": "pending",
+      "mergeability": "unknown",
+      "rebaseRequired": false
+    },
+    "body": "body",
+    "headSha": "abc",
+    "reviewers": [
+      {
+        "login": "jun",
+        "name": null,
+        "avatarUrl": null
+      }
+    ],
+    "checks": [
+      {
+        "name": "CI",
+        "status": "success",
+        "description": null,
+        "url": null,
+        "required": true,
+        "placeholder": false
+      }
+    ],
+    "mergeCapabilities": {
+      "merge": true,
+      "squash": false,
+      "rebase": true,
+      "fast-forward": false
+    }
+  }
+}

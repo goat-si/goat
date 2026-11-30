@@ -415,6 +415,9 @@ export class FakeHost implements Transport {
         this.emit({ type: "phones", subId: frame.subId, phones: [...this.phoneList] });
         for (const [pairingId, pairing] of this.phonePairings) this.emit({ type: "phone_pairing", subId: frame.subId, pairingId, ...pairing });
         return;
+      case "subscribe_pull_request":
+        this.emit({ type: "error", subId: frame.subId, code: "not_available", message: "pull requests are not available yet" });
+        return;
       case "resync_item":
       case "pong":
         return;
@@ -602,6 +605,10 @@ export class FakeHost implements Transport {
   private run(frame: Exclude<Extract<ClientFrame, { reqId: string; clientRequestId: string }>, { type: "terminal_open" | "workspace_list_entries" | "workspace_read_file" | "workspace_write_file" | "workspace_asset_url" | "workspace_git_status" }>): Omit<CommandResult, "reqId"> {
     const now = this.opts.now();
     switch (frame.type) {
+      case "forge_providers":
+      case "pr_for_thread":
+      case "pr_get":
+        return this.fail("not_available", "pull requests are not available yet");
       case "fork_thread":
         return this.fail("not_available", "Thread fork is not available in this demo.");
       case "merge_back":

@@ -658,6 +658,13 @@ export const client_frame__edit_queued = {
   "type": "edit_queued"
 } satisfies ClientFrame;
 
+export const client_frame__forge_providers = {
+  "clientRequestId": "c",
+  "projectId": "p",
+  "reqId": "r",
+  "type": "forge_providers"
+} satisfies ClientFrame;
+
 export const client_frame__forget_machine = {
   "clientRequestId": "example",
   "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -874,6 +881,26 @@ export const client_frame__pin_thread_no_key = {
 export const client_frame__pong = {
   "at": "2026-11-28T10:00:00Z",
   "type": "pong"
+} satisfies ClientFrame;
+
+export const client_frame__pr_for_thread = {
+  "clientRequestId": "c",
+  "reqId": "r",
+  "threadId": "t",
+  "type": "pr_for_thread"
+} satisfies ClientFrame;
+
+export const client_frame__pr_get = {
+  "clientRequestId": "c",
+  "fresh": true,
+  "pullRequest": {
+    "host": "github.com",
+    "number": 42,
+    "repository": "example/repo"
+  },
+  "reqId": "r",
+  "threadId": "t",
+  "type": "pr_get"
 } satisfies ClientFrame;
 
 export const client_frame__prepare_acp_registry_agent = {
@@ -1335,6 +1362,17 @@ export const client_frame__subscribe_projects = {
 export const client_frame__subscribe_providers = {
   "subId": "s",
   "type": "subscribe_providers"
+} satisfies ClientFrame;
+
+export const client_frame__subscribe_pull_request = {
+  "pullRequest": {
+    "host": "github.com",
+    "number": 42,
+    "repository": "example/repo"
+  },
+  "subId": "s",
+  "threadId": "t",
+  "type": "subscribe_pull_request"
 } satisfies ClientFrame;
 
 export const client_frame__subscribe_settings = {
@@ -3099,6 +3137,63 @@ export const host_frame__phones = {
 export const host_frame__ping = {
   "at": "2026-11-28T10:00:00Z",
   "type": "ping"
+} satisfies HostFrame;
+
+export const host_frame__pr_changed = {
+  "pullRequest": {
+    "body": "body",
+    "checks": [
+      {
+        "description": null,
+        "name": "CI",
+        "placeholder": false,
+        "required": true,
+        "status": "success",
+        "url": null
+      }
+    ],
+    "headSha": "abc",
+    "mergeCapabilities": {
+      "fast-forward": false,
+      "merge": true,
+      "rebase": true,
+      "squash": false
+    },
+    "reviewers": [
+      {
+        "avatarUrl": null,
+        "login": "jun",
+        "name": null
+      }
+    ],
+    "summary": {
+      "additions": 10,
+      "author": {
+        "avatarUrl": null,
+        "login": "jun",
+        "name": null
+      },
+      "baseBranch": "goat2",
+      "changedFiles": 3,
+      "checksState": "pending",
+      "deletions": 2,
+      "headBranch": "goat2_x",
+      "host": "github.com",
+      "isDraft": false,
+      "mergeability": "unknown",
+      "number": 7712,
+      "rebaseRequired": false,
+      "repository": "goat-si/goat",
+      "reviewDecision": "review-required",
+      "state": "open",
+      "syncedAt": "2026-11-29T01:00:05Z",
+      "title": "Example",
+      "updatedAt": "2026-11-29T01:00:00Z",
+      "url": "https://github.com/goat-si/goat/pull/7712"
+    }
+  },
+  "subId": "s",
+  "type": "pr_changed"
 } satisfies HostFrame;
 
 export const host_frame__projects = {

@@ -6,6 +6,7 @@ import type { BotId } from "./BotId.ts";
 import type { BotProfile } from "./BotProfile.ts";
 import type { ChannelListBotNotesResult } from "./ChannelListBotNotesResult.ts";
 import type { DirectoryBrowse } from "./DirectoryBrowse.ts";
+import type { ForgeProviderStatus } from "./ForgeProviderStatus.ts";
 import type { GlobalSkillsInventory } from "./GlobalSkillsInventory.ts";
 import type { InputId } from "./InputId.ts";
 import type { McpAppCallToolResult } from "./McpAppCallToolResult.ts";
@@ -18,6 +19,8 @@ import type { ProjectCreateResult } from "./ProjectCreateResult.ts";
 import type { ProjectOpened } from "./ProjectOpened.ts";
 import type { ProviderAuthState } from "./ProviderAuthState.ts";
 import type { ProviderInstallState } from "./ProviderInstallState.ts";
+import type { PullRequestDetail } from "./PullRequestDetail.ts";
+import type { PullRequestSummary } from "./PullRequestSummary.ts";
 import type { RequestId } from "./RequestId.ts";
 import type { RunId } from "./RunId.ts";
 import type { StopAgentResult } from "./StopAgentResult.ts";
@@ -35,6 +38,18 @@ import type { WorktreeMcpHandoffResult } from "./WorktreeMcpHandoffResult.ts";
  * `command_result.value`: ids the command created or touched.
  */
 export type CommandValue = {
+/**
+ * Provider statuses for `forge_providers`.
+ */
+forgeProviders?: Array<ForgeProviderStatus>,
+/**
+ * Linked summaries for `pr_for_thread`.
+ */
+pullRequests?: Array<PullRequestSummary>,
+/**
+ * Detail for `pr_get`.
+ */
+pullRequest?: PullRequestDetail,
 /**
  * Result of handoff_worktree.
  */

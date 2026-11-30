@@ -1,0 +1,12 @@
+{
+  "type": "pr_get",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "threadId": "t",
+  "pullRequest": {
+    "host": "github.com",
+    "repository": "example/repo",
+    "number": 42
+  },
+  "fresh": true
+}

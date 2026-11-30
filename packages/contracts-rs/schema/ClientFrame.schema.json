@@ -342,6 +342,31 @@
       ],
       "type": "object"
     },
+    "ClosedPullRequestRef": {
+      "additionalProperties": false,
+      "properties": {
+        "host": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "number": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repository": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "repository",
+        "number"
+      ],
+      "type": "object"
+    },
     "DiffScope": {
       "anyOf": [
         {
@@ -1729,6 +1754,131 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "Frames a client sends: subscriptions, then commands. Every command carries `reqId` (matched by\n`command_result`) and `clientRequestId` (idempotency: the host applies one id once and replays\nits result, refusals included). One exception: a refusal that the host marks as a passing\ncondition where it raises it, and that applied nothing (`not_available` / `unavailable` before\nany effect, the terminal UI hold and wait refusals, `child_budget`), is not replayed, so a\nretry with the same id runs again. A retry with the same id and different arguments is still\n`idempotency_conflict`. `start_thread` with `text` replays a refusal of its own first message,\nbecause the thread already exists by then. `handoff_take_over` and reads such as `list_refs`\nrun again as their frames say. Client-sent `reqId`, `clientRequestId` and `subId` are\nnon-empty and at most 256 UTF-16 units. Command responses echo `reqId`, so this keeps reply\nenvelopes small. JSON Schema counts code points rather than UTF-16 units; serde is\nauthoritative.",
   "oneOf": [
+    {
+      "additionalProperties": false,
+      "description": "Visible PR detail lease, scoped to an authorized thread. Local UI only.",
+      "properties": {
+        "pullRequest": {
+          "$ref": "#/$defs/ClosedPullRequestRef"
+        },
+        "subId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "subscribe_pull_request",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "threadId",
+        "pullRequest"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Provider status for a project. Local UI only.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "forge_providers",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "projectId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Linked PR summaries for one thread. Local UI only.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pr_for_thread",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "One-shot detail read scoped to an authorized thread. Local UI only.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "fresh": {
+          "type": "boolean"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/ClosedPullRequestRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pr_get",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "pullRequest"
+      ],
+      "type": "object"
+    },
     {
       "additionalProperties": false,
       "description": "Open a remote machine. R-D handles remote connections; until then it is unavailable.",

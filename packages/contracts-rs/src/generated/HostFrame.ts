@@ -27,6 +27,7 @@ import type { PhoneCapacity } from "./PhoneCapacity.ts";
 import type { PhonePairingOutcome } from "./PhonePairingOutcome.ts";
 import type { PhoneRow } from "./PhoneRow.ts";
 import type { Project } from "./Project.ts";
+import type { PullRequestDetail } from "./PullRequestDetail.ts";
 import type { RemoteCardsTruncated } from "./RemoteCardsTruncated.ts";
 import type { ResetReason } from "./ResetReason.ts";
 import type { ScreenRelayRequestId } from "./ScreenRelayRequestId.ts";
@@ -48,7 +49,7 @@ import type { TurnItem } from "./TurnItem.ts";
  * would be is replaced by an `error` frame with code `payload_too_large` (a subscription) or a
  * `command_result` error (a command), never sent cut.
  */
-export type HostFrame = { "type": "fleet", subId: string, snapshot: FleetSnapshot, } | { "type": "host_status", subId: string, pressure: HostPressure, disk: HostDiskPressure, admission: HostAdmission,
+export type HostFrame = { "type": "pr_changed", subId: string, pullRequest: PullRequestDetail, } | { "type": "fleet", subId: string, snapshot: FleetSnapshot, } | { "type": "host_status", subId: string, pressure: HostPressure, disk: HostDiskPressure, admission: HostAdmission,
 /**
  * Present when this host serves phones (R-D): R-E's pairing controls stay Planned without it. Absent-only.
  */

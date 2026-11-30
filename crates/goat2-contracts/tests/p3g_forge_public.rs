@@ -29,3 +29,52 @@ fn optional_fields_reject_null_and_required_nullable_fields_cannot_be_omitted() 
     assert!(!validator.is_valid(&value));
     assert!(serde_json::from_value::<PullRequestCheck>(value).is_err());
 }
+
+#[test]
+fn read_frames_are_closed_and_reject_invalid_pr_identity_without_echo() {
+    use goat2_contracts::{ClientFrame, codegen};
+    use serde_json::json;
+    let schema = codegen::schema_value::<ClientFrame>();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let reference = json!({"host":"github.com","repository":"example/repo","number":42});
+    let frames = [
+        json!({"type":"subscribe_pull_request","subId":"s","threadId":"t","pullRequest":reference}),
+        json!({"type":"forge_providers","reqId":"r","clientRequestId":"c","projectId":"p"}),
+        json!({"type":"pr_for_thread","reqId":"r","clientRequestId":"c","threadId":"t"}),
+        json!({"type":"pr_get","reqId":"r","clientRequestId":"c","threadId":"t","pullRequest":reference,"fresh":true}),
+    ];
+    for frame in frames {
+        assert!(validator.is_valid(&frame), "{frame}");
+        let decoded: ClientFrame = serde_json::from_value(frame.clone()).unwrap();
+        assert_eq!(serde_json::to_value(decoded).unwrap(), frame);
+        let mut invalid = frame.clone();
+        invalid["SECRET_SENTINEL"] = json!("SECRET_SENTINEL");
+        assert!(!validator.is_valid(&invalid));
+        let error = serde_json::from_value::<ClientFrame>(invalid)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("invalid client frame") && !error.contains("SECRET_SENTINEL"),
+            "{error}"
+        );
+        if frame.get("pullRequest").is_some() {
+            for bad in [
+                json!({"host":"github.com","repository":"","number":42}),
+                json!({"host":"github.com","repository":"x","number":0}),
+                json!({"host":"github.com","repository":"x","number":"SECRET_SENTINEL"}),
+                json!({"host":"github.com","repository":"x","number":1,"SECRET_SENTINEL":true}),
+            ] {
+                let mut invalid = frame.clone();
+                invalid["pullRequest"] = bad;
+                assert!(!validator.is_valid(&invalid), "{invalid}");
+                let error = serde_json::from_value::<ClientFrame>(invalid)
+                    .unwrap_err()
+                    .to_string();
+                assert!(
+                    error.contains("invalid client frame") && !error.contains("SECRET_SENTINEL"),
+                    "{error}"
+                );
+            }
+        }
+    }
+}

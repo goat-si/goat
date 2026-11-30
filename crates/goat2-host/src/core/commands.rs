@@ -1496,6 +1496,12 @@ fn thread_value(id: &ThreadId) -> CommandValue {
 async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> Executed {
     let store = host.inner.store.clone();
     match frame {
+        Command::ForgeProviders { .. } | Command::PrForThread { .. } | Command::PrGet { .. } => {
+            Err(Refused::passing(
+                Reason::NotAvailable,
+                "pull requests are not available yet",
+            ))
+        }
         Command::ForkThread {
             client_request_id,
             thread_id,
@@ -3739,6 +3745,40 @@ mod dedupe_tests {
     #[tokio::test]
     async fn merge_shutdown_aborts_paused_preparation() {
         merge_test("shutdown").await;
+    }
+
+    #[tokio::test]
+    async fn forge_read_commands_return_fixed_unavailable() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        for value in [
+            serde_json::json!({"type":"forge_providers","reqId":"r","clientRequestId":"a","projectId":"p"}),
+            serde_json::json!({"type":"pr_for_thread","reqId":"r","clientRequestId":"b","threadId":"t"}),
+            serde_json::json!({"type":"pr_get","reqId":"r","clientRequestId":"c","threadId":"t","pullRequest":{"host":"github.com","repository":"a/b","number":1}}),
+        ] {
+            let command = serde_json::from_value(value).unwrap();
+            let error = host.command(command).await.unwrap_err();
+            assert_eq!(
+                error.code,
+                goat2_contracts::AgentSurfaceErrorCode::Unavailable
+            );
+            assert_eq!(error.reason, "not_available");
+            assert_eq!(error.message, "pull requests are not available yet");
+        }
     }
 
     #[tokio::test]

@@ -1,0 +1,10 @@
+{
+  "type": "subscribe_pull_request",
+  "subId": "s",
+  "threadId": "t",
+  "pullRequest": {
+    "host": "github.com",
+    "repository": "example/repo",
+    "number": 42
+  }
+}

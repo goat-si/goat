@@ -1233,6 +1233,16 @@
           "$ref": "#/$defs/DirectoryBrowse",
           "description": "`browse_directory`: the folder listed and its matching child folders (C5-23)."
         },
+        "forgeProviders": {
+          "description": "Provider statuses for `forge_providers`.",
+          "items": {
+            "$ref": "#/$defs/ForgeProviderStatus"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "globalSkills": {
           "anyOf": [
             {
@@ -1344,6 +1354,27 @@
         "projectOpened": {
           "$ref": "#/$defs/ProjectOpened",
           "description": "`open_project_folder`: the folder's project and whether this command created it."
+        },
+        "pullRequest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Detail for `pr_get`."
+        },
+        "pullRequests": {
+          "description": "Linked summaries for `pr_for_thread`.",
+          "items": {
+            "$ref": "#/$defs/PullRequestSummary"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "registryPrepare": {
           "anyOf": [
@@ -2895,6 +2926,79 @@
       },
       "required": [
         "supported"
+      ],
+      "type": "object"
+    },
+    "ForgeAuthStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "authenticated",
+            "unauthenticated",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ForgeDiscoveryStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "available",
+            "missing"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ForgeProviderStatus": {
+      "properties": {
+        "auth": {
+          "$ref": "#/$defs/ProviderAuth"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "executable": {
+          "type": "string"
+        },
+        "installHint": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/ForgeDiscoveryStatus"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "label",
+        "status",
+        "version",
+        "installHint",
+        "detail",
+        "auth"
       ],
       "type": "object"
     },
@@ -4559,6 +4663,28 @@
       ],
       "type": "object"
     },
+    "MergeCapabilities": {
+      "properties": {
+        "fast-forward": {
+          "type": "boolean"
+        },
+        "merge": {
+          "type": "boolean"
+        },
+        "rebase": {
+          "type": "boolean"
+        },
+        "squash": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "merge",
+        "squash",
+        "rebase"
+      ],
+      "type": "object"
+    },
     "MeshHello": {
       "properties": {
         "capabilities": {
@@ -5560,6 +5686,73 @@
         }
       ]
     },
+    "ProviderAccount": {
+      "properties": {
+        "account": {
+          "type": "string"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "authenticated": {
+          "type": "boolean"
+        },
+        "environmentVariable": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "account",
+        "active",
+        "authenticated"
+      ],
+      "type": "object"
+    },
+    "ProviderAuth": {
+      "properties": {
+        "account": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "accounts": {
+          "items": {
+            "$ref": "#/$defs/ProviderAccount"
+          },
+          "type": "array"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "host": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/ForgeAuthStatus"
+        }
+      },
+      "required": [
+        "status",
+        "account",
+        "host",
+        "detail"
+      ],
+      "type": "object"
+    },
     "ProviderAuthInteraction": {
       "description": "v1 `ProviderAuthInteraction`: what the person must do next in a sign-in flow.",
       "oneOf": [
@@ -6510,6 +6703,314 @@
         "providerInstanceId",
         "checkedAt",
         "windows"
+      ],
+      "type": "object"
+    },
+    "PullRequestActor": {
+      "description": "v1 `PullRequestActor`.",
+      "properties": {
+        "avatarUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "isBot": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "login": {
+          "type": "string"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "login"
+      ],
+      "type": "object"
+    },
+    "PullRequestCheck": {
+      "properties": {
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "placeholder": {
+          "type": "boolean"
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "status": {
+          "$ref": "#/$defs/PullRequestCheckStatus"
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "status",
+        "description",
+        "url"
+      ],
+      "type": "object"
+    },
+    "PullRequestCheckStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "pending",
+            "action-required",
+            "success",
+            "failure",
+            "skipped",
+            "neutral",
+            "cancelled"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PullRequestChecksState": {
+      "anyOf": [
+        {
+          "enum": [
+            "passing",
+            "failing",
+            "pending"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PullRequestDetail": {
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "checks": {
+          "items": {
+            "$ref": "#/$defs/PullRequestCheck"
+          },
+          "type": "array"
+        },
+        "headSha": {
+          "type": "string"
+        },
+        "mergeCapabilities": {
+          "$ref": "#/$defs/MergeCapabilities"
+        },
+        "reviewers": {
+          "items": {
+            "$ref": "#/$defs/PullRequestActor"
+          },
+          "type": "array"
+        },
+        "summary": {
+          "$ref": "#/$defs/PullRequestSummary"
+        }
+      },
+      "required": [
+        "summary"
+      ],
+      "type": "object"
+    },
+    "PullRequestMergeability": {
+      "anyOf": [
+        {
+          "enum": [
+            "mergeable",
+            "conflicting",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PullRequestReviewDecision": {
+      "anyOf": [
+        {
+          "enum": [
+            "approved",
+            "changes-requested",
+            "review-required"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PullRequestState": {
+      "anyOf": [
+        {
+          "enum": [
+            "open",
+            "closed",
+            "merged"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PullRequestSummary": {
+      "description": "One pull request as the chip, tab header and list show it: v1 `ThreadPullRequestKey` + url +\n`ThreadPullRequestSnapshot`.",
+      "properties": {
+        "additions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "author": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestActor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "baseBranch": {
+          "type": "string"
+        },
+        "changedFiles": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "checksState": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestChecksState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "deletions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "headBranch": {
+          "type": "string"
+        },
+        "host": {
+          "description": "The forge host, e.g. `github.com`.",
+          "type": "string"
+        },
+        "isDraft": {
+          "type": "boolean"
+        },
+        "mergeability": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestMergeability"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "number": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "rebaseRequired": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "repository": {
+          "description": "`owner/name`.",
+          "type": "string"
+        },
+        "reviewDecision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestReviewDecision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/PullRequestState"
+        },
+        "syncedAt": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "repository",
+        "number",
+        "url",
+        "state",
+        "title",
+        "headBranch",
+        "baseBranch",
+        "isDraft",
+        "syncedAt"
       ],
       "type": "object"
     },
@@ -11110,6 +11611,27 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "Frames the host sends.\n\nNo frame is larger than [crate::limits::HOST_FRAME_MAX_BYTES] serialized (C5-28): a frame that\nwould be is replaced by an `error` frame with code `payload_too_large` (a subscription) or a\n`command_result` error (a command), never sent cut.",
   "oneOf": [
+    {
+      "description": "Latest PR detail for one visible lease; no unrelated project or thread data.",
+      "properties": {
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestDetail"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "pr_changed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "pullRequest"
+      ],
+      "type": "object"
+    },
     {
       "description": "Entire live fleet snapshot, sent on subscribe and whenever it changes; never stored.",
       "properties": {

@@ -532,6 +532,7 @@ async fn connection(socket: WebSocket, app: App) {
                             continue;
                         }
                         match frame {
+                            ClientFrame::SubscribePullRequest { sub_id, .. } => error(&tx,Some(sub_id),None,"not_available","pull requests are not available yet"),
                             ClientFrame::SubscribeCards { include_remote, sub_id, after } => {
                                 if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
                                 let host=app.host.clone(); let tx=tx.for_subscription(); let id=sub_id.clone(); let remote=(include_remote==Some(true)).then_some(app.options.first_remote_wait);
@@ -3356,6 +3357,22 @@ mod tests {
         };
         let msg = msg.unwrap().unwrap();
         serde_json::from_str(msg.to_text().unwrap()).unwrap()
+    }
+    #[tokio::test]
+    async fn pull_request_subscription_is_unavailable_and_bad_input_does_not_echo() {
+        let (_dir, _host, url) = setup().await;
+        let mut ws = connect(&url).await;
+        let mut frame = json!({"type":"subscribe_pull_request","subId":"s","threadId":"t",
+            "pullRequest":{"host":"github.com","repository":"a/b","number":1}});
+        write(&mut ws, frame.clone()).await;
+        let reply = read(&mut ws).await;
+        assert_eq!(reply["subId"], "s");
+        assert_eq!(reply["code"], "not_available");
+        frame["pullRequest"]["SECRET_SENTINEL"] = json!(true);
+        write(&mut ws, frame).await;
+        let reply = read(&mut ws).await;
+        assert_eq!(reply["code"], "bad_frame");
+        assert!(!reply.to_string().contains("SECRET_SENTINEL"));
     }
     #[tokio::test]
     async fn auth_commands_bad_frame_and_page() {

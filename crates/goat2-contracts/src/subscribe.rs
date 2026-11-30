@@ -345,6 +345,56 @@ fn default_include_uncommitted() -> bool {
     rename_all_fields = "camelCase"
 )]
 pub enum ClientFrame {
+    /// Visible PR detail lease, scoped to an authorized thread. Local UI only.
+    #[serde(deserialize_with = "closed_subscribe_pull_request")]
+    #[schemars(extend("additionalProperties" = false))]
+    SubscribePullRequest {
+        #[schemars(length(min = 1, max = 256))]
+        sub_id: String,
+        thread_id: ThreadId,
+        #[schemars(with = "ClosedPullRequestRef")]
+        pull_request: crate::PullRequestRef,
+    },
+    /// Provider status for a project. Local UI only.
+    #[serde(deserialize_with = "closed_forge_providers")]
+    #[schemars(extend("additionalProperties" = false))]
+    ForgeProviders {
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        project_id: crate::ProjectId,
+    },
+    /// Linked PR summaries for one thread. Local UI only.
+    #[serde(deserialize_with = "closed_pr_for_thread")]
+    #[schemars(extend("additionalProperties" = false))]
+    PrForThread {
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
+    },
+    /// One-shot detail read scoped to an authorized thread. Local UI only.
+    #[serde(deserialize_with = "closed_pr_get")]
+    #[schemars(extend("additionalProperties" = false))]
+    PrGet {
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
+        #[schemars(with = "ClosedPullRequestRef")]
+        pull_request: crate::PullRequestRef,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        fresh: Option<bool>,
+    },
     /// Open a remote machine. R-D handles remote connections; until then it is unavailable.
     #[serde(deserialize_with = "closed_open_machine")]
     #[schemars(extend("additionalProperties" = false))]
@@ -2366,7 +2416,16 @@ impl ClientFrame {
     /// The command's `clientRequestId`, the idempotency key. `None` for subscription frames.
     pub fn client_request_id(&self) -> Option<&str> {
         match self {
-            Self::OpenMachine {
+            Self::ForgeProviders {
+                client_request_id, ..
+            }
+            | Self::PrForThread {
+                client_request_id, ..
+            }
+            | Self::PrGet {
+                client_request_id, ..
+            }
+            | Self::OpenMachine {
                 client_request_id, ..
             }
             | Self::SetMachineInterest {
@@ -2617,6 +2676,18 @@ pub enum StartMode {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandValue {
+    /// Provider statuses for `forge_providers`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub forge_providers: Option<Vec<crate::ForgeProviderStatus>>,
+    /// Linked summaries for `pr_for_thread`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pull_requests: Option<Vec<crate::PullRequestSummary>>,
+    /// Detail for `pr_get`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pull_request: Option<Box<crate::PullRequestDetail>>,
     /// Result of handoff_worktree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -2880,6 +2951,11 @@ pub struct CommandError {
 )]
 #[allow(clippy::large_enum_variant)] // Keep the established command_result Rust API.
 pub enum HostFrame {
+    /// Latest PR detail for one visible lease; no unrelated project or thread data.
+    PrChanged {
+        sub_id: String,
+        pull_request: Box<crate::PullRequestDetail>,
+    },
     /// Entire live fleet snapshot, sent on subscribe and whenever it changes; never stored.
     Fleet {
         sub_id: String,
@@ -3555,6 +3631,48 @@ macro_rules! closed_frame {
         }
     };
 }
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ClosedPullRequestRef {
+    #[schemars(length(min = 1))]
+    host: String,
+    #[schemars(length(min = 1))]
+    repository: String,
+    number: std::num::NonZeroU32,
+}
+fn closed_pull_request_ref<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<crate::PullRequestRef, D::Error> {
+    let raw = ClosedPullRequestRef::deserialize(d)
+        .map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    if raw.host.is_empty() || raw.repository.is_empty() {
+        return Err(serde::de::Error::custom("invalid client frame"));
+    }
+    Ok(crate::PullRequestRef {
+        host: raw.host,
+        repository: raw.repository,
+        number: raw.number,
+    })
+}
+closed_frame!(closed_subscribe_pull_request, (String, ThreadId, crate::PullRequestRef), {
+    #[serde(deserialize_with = "client_frame_id")] sub_id: String, thread_id: ThreadId,
+    #[serde(deserialize_with = "closed_pull_request_ref")] pull_request: crate::PullRequestRef
+}, |r: Raw| (r.sub_id, r.thread_id, r.pull_request));
+closed_frame!(closed_forge_providers, (String, String, crate::ProjectId), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String, project_id: crate::ProjectId
+}, |r: Raw| (r.req_id, r.client_request_id, r.project_id));
+closed_frame!(closed_pr_for_thread, (String, String, ThreadId), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
+closed_frame!(closed_pr_get, (String, String, ThreadId, crate::PullRequestRef, Option<bool>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId,
+    #[serde(deserialize_with = "closed_pull_request_ref")] pull_request: crate::PullRequestRef,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] fresh: Option<bool>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.pull_request, r.fresh));
 
 // Commands have a closed nested machine reference even though wire records are open.
 #[derive(JsonSchema)]
