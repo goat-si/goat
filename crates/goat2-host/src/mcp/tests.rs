@@ -19,6 +19,7 @@ struct Fake {
     settles_own: bool,
     gate: tokio::sync::Notify,
     deny_organize: std::sync::atomic::AtomicBool,
+    deny_workspace_write: std::sync::atomic::AtomicBool,
     parent_is_worker: std::sync::atomic::AtomicBool,
     block_organize: std::sync::atomic::AtomicBool,
     organize_started: tokio::sync::Notify,
@@ -57,6 +58,26 @@ impl McpHost for Fake {
     async fn workspace_list(&self, _: &api::Caller, _: api::WorkspaceListArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("workspace.list");
         SurfaceResult::ok(json!({}))
+    }
+    async fn authorize_workspace_write(
+        &self,
+        _: &api::Caller,
+        _: &api::WorkspaceWriteArgs,
+    ) -> Result<(), api::SurfaceError> {
+        if self.deny_workspace_write.load(Ordering::SeqCst) {
+            Err(api::SurfaceError::new(
+                ErrorCode::PermissionDenied,
+                "edit_mode_required",
+                "edit mode required",
+                false,
+            ))
+        } else {
+            Ok(())
+        }
+    }
+    async fn workspace_write(&self, _: &api::Caller, _: api::WorkspaceWriteArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("workspace.write");
+        SurfaceResult::ok(json!({"path":"a", "version":"sha256:example"}))
     }
     async fn workspace_read(&self, _: &api::Caller, _: api::WorkspaceReadArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("workspace.read");
@@ -537,6 +558,9 @@ fn registry_examples_decode() {
                 "workspace.search" => {
                     serde_json::from_value::<api::WorkspaceSearchArgs>(a).map(|_| ())
                 }
+                "workspace.write" => {
+                    serde_json::from_value::<api::WorkspaceWriteArgs>(a).map(|_| ())
+                }
                 "workspace.read" => serde_json::from_value::<api::WorkspaceReadArgs>(a).map(|_| ()),
                 "project.list" => {
                     serde_json::from_value::<goat2_contracts::ProjectListInput>(a).map(|_| ())
@@ -695,6 +719,7 @@ fn registry_schema_fields_match_structs() {
             "thread.start" => fields::<api::ThreadStartArgs>(e),
             "thread.send" => fields::<api::ThreadSendArgs>(e),
             "workspace.list" => fields::<api::WorkspaceListArgs>(e),
+            "workspace.write" => fields::<api::WorkspaceWriteArgs>(e),
             "workspace.read" => fields::<api::WorkspaceReadArgs>(e),
             "workspace.search" => fields::<api::WorkspaceSearchArgs>(e),
             "project.list" => fields::<goat2_contracts::ProjectListInput>(e),
@@ -831,6 +856,10 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "bot.notes_change" => {
                     assert_eq!(result["status"], "ok", "{path}: {result}");
                     assert_eq!(result["value"], json!({}), "{path}: {result}");
+                    assert_eq!(&recorded[before..], &[path]);
+                }
+                "workspace.write" => {
+                    assert_eq!(result["status"], "ok", "{path}: {result}");
                     assert_eq!(&recorded[before..], &[path]);
                 }
                 "html.render" => {
@@ -1537,4 +1566,61 @@ async fn project_create_checks_authority_before_keys_and_replays() {
     .await;
     assert_eq!(conflict["error"]["reason"], "idempotency_mismatch");
     assert_eq!(host.routes.lock().unwrap().as_slice(), &["project.create"]);
+}
+
+#[tokio::test]
+async fn workspace_write_validates_and_authorizes_before_replay() {
+    let (url, host) = serve().await;
+    for args in [
+        json!({"path":"x","contents":"a","expectedVersion":null}),
+        json!({"path":"x","contents":"a","expectedVersion":null,"clientRequestId":""}),
+        json!({"path":"../x","contents":"a","expectedVersion":null,"clientRequestId":"k"}),
+        json!({"path":"x","contents":"a".repeat(32769),"expectedVersion":null,"clientRequestId":"k"}),
+        json!({"path":"x","contents":"a","expectedVersion":null,"clientRequestId":"k","host":null}),
+        json!({"path":"x","contents":"a","clientRequestId":"k"}),
+    ] {
+        let result = call(
+            &url,
+            "parent",
+            "goat_call",
+            json!({"path":"workspace.write","args":args}),
+        )
+        .await;
+        assert_eq!(result["error"]["reason"], "invalid_params", "{result}");
+    }
+    assert_eq!(host.caller_calls.load(Ordering::SeqCst), 0);
+    let args = json!({"path":"x","contents":"a","expectedVersion":null,"clientRequestId":"k"});
+    let first = call(
+        &url,
+        "parent",
+        "goat_call",
+        json!({"path":"workspace.write","args":args}),
+    )
+    .await;
+    assert_eq!(first["status"], "ok");
+    assert_eq!(
+        first,
+        call(
+            &url,
+            "parent",
+            "goat_call",
+            json!({"path":"workspace.write","args":args})
+        )
+        .await
+    );
+    host.deny_workspace_write.store(true, Ordering::SeqCst);
+    assert_eq!(
+        call(
+            &url,
+            "parent",
+            "goat_call",
+            json!({"path":"workspace.write","args":args})
+        )
+        .await["error"]["reason"],
+        "edit_mode_required"
+    );
+    host.deny_workspace_write.store(false, Ordering::SeqCst);
+    assert_eq!(call(&url, "parent", "goat_call", json!({"path":"workspace.write","args":{"path":"x","contents":"b","expectedVersion":null,"clientRequestId":"k"}})).await["error"]["reason"], "idempotency_mismatch");
+    let worker = call(&url, "worker", "goat_call", json!({"path":"workspace.write","args":{"path":"x","contents":"a","expectedVersion":null,"clientRequestId":"worker"}})).await;
+    assert_eq!(worker["status"], "ok");
 }
