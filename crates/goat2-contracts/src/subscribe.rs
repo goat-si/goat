@@ -219,6 +219,20 @@ crate::open_enum! {
     pub enum MachineInterest { Focus => "focus", Visible => "visible", Summary => "summary", }
 }
 
+/// Worktree contents to carry into a fork. Omission includes uncommitted changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ForkWorktreeOptions {
+    /// Whether uncommitted files are carried. Defaults to true.
+    #[serde(default = "default_include_uncommitted")]
+    #[ts(optional, as = "Option<bool>")]
+    pub include_uncommitted: bool,
+}
+
+fn default_include_uncommitted() -> bool {
+    true
+}
+
 /// Frames a client sends: subscriptions, then commands. Every command carries `reqId` (matched by
 /// `command_result`) and `clientRequestId` (idempotency: the host applies one id once and replays
 /// its result, refusals included). One exception: a refusal that the host marks as a passing
@@ -1170,6 +1184,49 @@ pub enum ClientFrame {
         #[schemars(with = "crate::WorkspaceStrategy")]
         workspace_strategy: Option<crate::WorkspaceStrategy>,
     },
+    /// Fork an existing thread. An absent runId selects the latest stable boundary. The
+    /// command_result returns the target in CommandValue.threadId. clientRequestId makes retries
+    /// idempotent; changed arguments with the same key yield idempotency_conflict. Refusals include
+    /// not_available, not_allowed and unknown_outcome.
+    /// After the 30-second native fork deadline, unknown_outcome means the engine may still create
+    /// a native thread late. No GOAT thread exists in that case; a same-key retry forks natively
+    /// again, leaving the earlier engine-side thread orphaned.
+    #[serde(deserialize_with = "closed_fork_thread")]
+    #[schemars(extend("additionalProperties" = false))]
+    ForkThread {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "RunId")]
+        run_id: Option<RunId>,
+        /// At most 200 Unicode scalars; whitespace-only uses the default, otherwise preserved.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "fork_title"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String", length(max = 200))]
+        title: Option<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ForkWorktreeOptions")]
+        worktree: Option<ForkWorktreeOptions>,
+    },
     /// Create a thread, optionally with its first input.
     StartThread {
         #[serde(deserialize_with = "client_frame_id")]
@@ -1725,6 +1782,9 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::StartThread {
+                client_request_id, ..
+            }
+            | Self::ForkThread {
                 client_request_id, ..
             }
             | Self::RetryThread {
@@ -2563,6 +2623,20 @@ fn client_frame_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::
     Ok(id)
 }
 
+pub(crate) fn present_client_frame_id<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<String>, D::Error> {
+    client_frame_id(d).map(Some)
+}
+
+fn fork_title<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let title = String::deserialize(d)?;
+    if title.chars().count() > crate::limits::CARD_TITLE_MAX_CHARS {
+        return Err(serde::de::Error::custom("invalid client frame"));
+    }
+    Ok((!title.trim().is_empty()).then_some(title))
+}
+
 // Variant-level deserializers keep the public enum shape and leave older frames open.
 // Map every parse failure to the same message so rejected input cannot leak into errors.
 macro_rules! closed_frame {
@@ -2623,6 +2697,14 @@ closed_frame!(closed_set_machine_interest, (String, String, crate::MachineRef, M
 closed_frame!(closed_subscribe_fleet, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_subscribe_host_status, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_subscribe_projects, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
+closed_frame!(closed_fork_thread, (String, String, ThreadId, Option<RunId>, Option<String>, Option<ForkWorktreeOptions>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    thread_id: ThreadId,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] run_id: Option<RunId>,
+    #[serde(default, deserialize_with = "fork_title")] title: Option<String>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] worktree: Option<ForkWorktreeOptions>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.run_id, r.title, r.worktree));
 closed_frame!(closed_open_project_folder, (String, String, crate::ProjectText), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, workspace_root: crate::ProjectText
 }, |r: Raw| (r.req_id, r.client_request_id, r.workspace_root));

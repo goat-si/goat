@@ -644,6 +644,11 @@ async fn writes_landing_between_a_decision_and_its_commit() {
         engine: old.engine.clone(),
         follow_up_mode: old.follow_up_mode.clone(),
         side_chat_of: None,
+        forked_from: None,
+        engine_ref: None,
+        workspace: None,
+        client_request_id: None,
+        request_hash: None,
     };
     let remade = store.create(&id, created).unwrap().card;
     assert_eq!(remade.applied_seq, old.applied_seq);

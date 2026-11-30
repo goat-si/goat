@@ -113,6 +113,7 @@ export type * from "./FoldCounters.ts";
 export type * from "./FollowUpMode.ts";
 export type * from "./FollowUpModeKnown.ts";
 export type * from "./FollowUpSupport.ts";
+export type * from "./ForkWorktreeOptions.ts";
 export type * from "./ForkedFrom.ts";
 export type * from "./GitRefName.ts";
 export type * from "./GoatBotAlerts.ts";

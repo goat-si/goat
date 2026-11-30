@@ -7,6 +7,7 @@
 
 pub mod actor;
 pub mod commands;
+pub(crate) mod fork;
 pub mod mcp_ops;
 pub mod sched;
 pub mod settle;

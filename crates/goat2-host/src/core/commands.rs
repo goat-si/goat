@@ -54,7 +54,7 @@ pub(crate) struct Refused {
 impl Refused {
     /// A refusal of a passing condition given before the command wrote or sent anything. Use it
     /// only where both hold (see [passing_refusal] for the sites).
-    fn passing(reason: Reason, message: impl Into<String>) -> Self {
+    pub(super) fn passing(reason: Reason, message: impl Into<String>) -> Self {
         Self {
             error: command_error(reason, message),
             passing: true,
@@ -77,6 +77,12 @@ impl From<CommandError> for Refused {
             error,
             passing: false,
         }
+    }
+}
+
+impl From<Box<CommandError>> for Refused {
+    fn from(error: Box<CommandError>) -> Self {
+        Self::from(*error)
     }
 }
 
@@ -217,6 +223,11 @@ pub(crate) fn create_thread(
             bot_id: t.bot_id,
             parent: t.parent,
             side_chat_of: t.side_chat_of,
+            forked_from: None,
+            engine_ref: None,
+            workspace: None,
+            client_request_id: None,
+            request_hash: None,
             engine: t.engine,
             follow_up_mode,
         },
@@ -343,6 +354,54 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
     }
     let guard = host.inner.command_lock.lock().await;
     let args = dedupe_args(&frame);
+    if matches!(frame, Command::ForkThread { .. }) {
+        // Lock order: command_lock, REFRESH_ADMISSION, then dedupe/in_flight. Refresh never
+        // takes command_lock; the synchronous admission drops its mutex before any await.
+        let admission = fork_admission(host, &key, &args);
+        drop(guard);
+        let answered = match admission {
+            RefreshAdmission::Reply(reply) => return *reply,
+            RefreshAdmission::Wait(mut reply) => {
+                let reply = match reply.wait_for(Option::is_some).await {
+                    Ok(reply) => reply.clone().expect("checked"),
+                    Err(_) => Err(command_error(
+                        Reason::Internal,
+                        "the command did not answer",
+                    )),
+                };
+                return reply.map(|mut value| {
+                    value.deduped = Some(true);
+                    value
+                });
+            }
+            RefreshAdmission::Run(answered) => answered,
+        };
+        let mut finish = FinishInFlight {
+            host,
+            key: &key,
+            answered: Some(answered),
+        };
+        let executed = execute(host, frame, arrived).await;
+        let rerun = passing_refusal(&executed);
+        let reply = executed.map_err(|refused| refused.error);
+        let _guard = host.inner.command_lock.lock().await;
+        {
+            let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
+            if dedupe.len() >= DEDUPE_KEEP {
+                dedupe.clear();
+            }
+            dedupe.insert(
+                key.clone(),
+                DedupeEntry {
+                    args: Some(args),
+                    reply: reply.clone(),
+                    rerun,
+                },
+            );
+        }
+        finish.answer(reply.clone());
+        return reply;
+    }
     let cached = host.inner.dedupe.lock().expect("dedupe").get(&key).cloned();
     if let Some(entry) = cached {
         if entry.args.as_ref().is_some_and(|a| a != &args) {
@@ -510,8 +569,8 @@ fn with_saved_path(reply: CommandReply, frame: &Command) -> CommandReply {
     })
 }
 
-/// Serializes refresh_providers' dedupe check and in-flight registration, so two refreshes with
-/// one clientRequestId never both pass the conflict check (item 3 review r7 P2).
+/// Serializes refresh and fork dedupe checks with in-flight registration. Fork takes the command
+/// lock first; refresh never takes it. Both take dedupe before in_flight under this mutex.
 static REFRESH_ADMISSION: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 enum RefreshAdmission {
@@ -520,11 +579,46 @@ enum RefreshAdmission {
     Run(tokio::sync::watch::Sender<Option<CommandReply>>),
 }
 
+fn fork_admission(host: &Host, key: &str, args: &Value) -> RefreshAdmission {
+    let _admit = REFRESH_ADMISSION.lock().unwrap_or_else(|e| e.into_inner());
+    let cached = host.inner.dedupe.lock().expect("dedupe").get(key).cloned();
+    let mut in_flight = host.inner.in_flight.lock().expect("in flight");
+    let conflict = || {
+        RefreshAdmission::Reply(Box::new(Err(command_error(
+            Reason::IdempotencyConflict,
+            "clientRequestId was already used with different arguments",
+        ))))
+    };
+    match (cached, in_flight.get(key)) {
+        (Some(entry), _) if entry.args.as_ref().is_none_or(|saved| saved != args) => conflict(),
+        (Some(entry), _) if !entry.rerun => {
+            RefreshAdmission::Reply(Box::new(entry.reply.map(|mut value| {
+                value.deduped = Some(true);
+                value
+            })))
+        }
+        (_, Some(running)) if &running.args != args => conflict(),
+        (_, Some(running)) => RefreshAdmission::Wait(running.reply.clone()),
+        _ => {
+            let (answered, reply) = tokio::sync::watch::channel(None);
+            in_flight.insert(
+                key.to_owned(),
+                InFlight {
+                    args: args.clone(),
+                    reply,
+                },
+            );
+            RefreshAdmission::Run(answered)
+        }
+    }
+}
+
 /// refresh_providers with the dedupe rules but never the command lock: a command holding that
 /// lock while it awaits an actor must not push the refresh past its answer bound (item 3 reviews
 /// r3 P1, r5-r7; lane E decision). Its cache and in-flight entries use their own mutexes, so
 /// repeats and conflicts work as for any command; a locked command racing a refresh with the
-/// same clientRequestId can both run (accepted: a refresh is idempotent).
+/// same clientRequestId can both run (accepted: a refresh is idempotent), except for forks,
+/// whose admission also uses REFRESH_ADMISSION.
 #[allow(clippy::result_large_err)]
 async fn refresh_command(
     host: &Host,
@@ -651,6 +745,24 @@ fn thread_value(id: &ThreadId) -> CommandValue {
 async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> Executed {
     let store = host.inner.store.clone();
     match frame {
+        Command::ForkThread {
+            client_request_id,
+            thread_id,
+            run_id,
+            title,
+            worktree,
+            ..
+        } => super::fork::coordinator::fork_thread(
+            host,
+            client_request_id,
+            thread_id,
+            run_id,
+            title,
+            worktree,
+        )
+        .await
+        .map(|id| thread_value(&id))
+        ,
         // Lane P3-F: a Files tab save, on a blocking thread. Only into a workspace a thread here
         // uses (v1 `knownWorkspaces.assertContains`, KnownWorkspaces.ts: a project, a managed
         // worktree or a thread's worktree; GOAT 2 has no project registry yet, so a thread's root or

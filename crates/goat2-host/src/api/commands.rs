@@ -49,6 +49,8 @@ pub enum Reason {
     ProviderNotFound,
     /// The provider's driver is not built into this host.
     DriverUnavailable,
+    /// An external operation may have succeeded, so repeating it is unsafe.
+    UnknownOutcome,
     Internal,
 }
 
@@ -72,6 +74,7 @@ impl Reason {
             Self::RestartRequired => "restart_required",
             Self::ProviderNotFound => "provider_not_found",
             Self::DriverUnavailable => "driver_unavailable",
+            Self::UnknownOutcome => "unknown_outcome",
             Self::Internal => "internal",
         }
     }
@@ -97,6 +100,7 @@ impl Reason {
             Self::RestartRequired | Self::DriverUnavailable => {
                 AgentSurfaceErrorCode::FailedPrecondition
             }
+            Self::UnknownOutcome => AgentSurfaceErrorCode::UnknownOutcome,
             Self::Internal => AgentSurfaceErrorCode::Internal,
         }
     }

@@ -2624,6 +2624,10 @@
     "ForkedFrom": {
       "description": "Origin of a fork (v1 orchestrationV2.ts:447 @ 916b5ccc1b2).",
       "properties": {
+        "epoch": {
+          "$ref": "#/$defs/Epoch",
+          "description": "GOAT 2 addition: the source card epoch at fork time. Absence means unknown; history\nreaders must not match an unknown epoch using only threadId and seq."
+        },
         "runId": {
           "anyOf": [
             {
@@ -7609,11 +7613,23 @@
             }
           ]
         },
+        "clientRequestId": {
+          "description": "Idempotency key retained for retry reconciliation, 1..=256 UTF-16 units; not user content.",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
         "engine": {
           "$ref": "#/$defs/EngineConfig"
         },
+        "engineRef": {
+          "$ref": "#/$defs/EngineRef"
+        },
         "followUpMode": {
           "$ref": "#/$defs/FollowUpMode"
+        },
+        "forkedFrom": {
+          "$ref": "#/$defs/ForkedFrom"
         },
         "kind": {
           "$ref": "#/$defs/ThreadKind"
@@ -7638,6 +7654,11 @@
             }
           ]
         },
+        "requestHash": {
+          "description": "Salted SHA-256 digest of canonical source/run/title/worktree arguments; not user content.",
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
         "sideChatOf": {
           "anyOf": [
             {
@@ -7650,6 +7671,9 @@
         },
         "title": {
           "type": "string"
+        },
+        "workspace": {
+          "$ref": "#/$defs/ThreadWorkspace"
         }
       },
       "required": [

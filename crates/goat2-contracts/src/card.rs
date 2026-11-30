@@ -344,6 +344,16 @@ pub struct ThreadWorkspace {
 #[serde(rename_all = "camelCase")]
 pub struct ForkedFrom {
     pub thread_id: ThreadId,
+    /// GOAT 2 addition: the source card epoch at fork time. Absence means unknown; history
+    /// readers must not match an unknown epoch using only threadId and seq.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Epoch")]
+    pub epoch: Option<Epoch>,
     #[serde(with = "crate::serde_util::safe_u64")]
     #[ts(as = "u64")]
     #[schemars(with = "u64")]

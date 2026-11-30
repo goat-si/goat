@@ -121,6 +121,15 @@ pub struct Resolution {
 }
 
 pub enum Msg {
+    AcquireForkHead {
+        id: String,
+        expected_engine_ref: goat2_contracts::EngineRef,
+        expected_seq: u64,
+        reply: Reply<()>,
+    },
+    ReleaseForkHead {
+        id: String,
+    },
     Input(NewInput, Reply<InputAck>),
     /// A host-internal wake (a lost child result found at restart): queued like a child's
     /// report, also while the session's terminal UI holds the thread, so it is never lost.
@@ -210,6 +219,8 @@ pub enum Msg {
 impl std::fmt::Debug for Msg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Msg::AcquireForkHead { .. } => "acquire_fork_head",
+            Msg::ReleaseForkHead { .. } => "release_fork_head",
             Msg::Input(..) => "input",
             Msg::Wake(..) => "wake",
             Msg::OpenTui(..) => "open_tui",
@@ -237,6 +248,78 @@ impl std::fmt::Debug for Msg {
             Msg::MemoryLimit { .. } => "memory_limit",
         })
     }
+}
+
+/// Keeps source admission paused until the native fork has finished or its caller is cancelled.
+pub(crate) struct ForkHeadGuard {
+    tx: mpsc::UnboundedSender<Msg>,
+    id: String,
+}
+
+impl Drop for ForkHeadGuard {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Msg::ReleaseForkHead {
+            id: self.id.clone(),
+        });
+    }
+}
+
+pub(crate) async fn acquire_fork_head(
+    tx: mpsc::UnboundedSender<Msg>,
+    expected_engine_ref: goat2_contracts::EngineRef,
+    expected_seq: u64,
+) -> Result<ForkHeadGuard, Refusal> {
+    let guard = ForkHeadGuard {
+        tx,
+        id: new_id("fork_hold"),
+    };
+    let (reply, received) = oneshot::channel();
+    guard
+        .tx
+        .send(Msg::AcquireForkHead {
+            id: guard.id.clone(),
+            expected_engine_ref,
+            expected_seq,
+            reply,
+        })
+        .map_err(|_| Refusal::new(Reason::NotAvailable, "source actor unavailable"))?;
+    received
+        .await
+        .map_err(|_| Refusal::new(Reason::NotAvailable, "source actor unavailable"))??;
+    Ok(guard)
+}
+
+fn portable_fork_input(
+    store: &dyn crate::store::ThreadStore,
+    target: &ThreadId,
+    lineage: &goat2_contracts::ForkedFrom,
+) -> Result<Option<crate::engine::EngineInput>, String> {
+    let target_lines =
+        super::fork::source::read_source_lines(store, target).map_err(|err| err.message.clone())?;
+    let created = target_lines
+        .first()
+        .filter(|line| line.seq == 1)
+        .and_then(|line| match &line.event {
+            LogEvent::ThreadCreated(created) => Some(created),
+            _ => None,
+        })
+        .ok_or_else(|| "cannot read fork target creation".to_string())?;
+    if created.engine_ref.is_some()
+        || target_lines
+            .iter()
+            .any(|line| matches!(line.event, LogEvent::RunAccepted(_)))
+    {
+        return Ok(None);
+    }
+    let lines = super::fork::source::read_source_lines(store, &lineage.thread_id)
+        .map_err(|err| err.message.clone())?;
+    let text = super::fork::history::portable_context(store, lineage, &lines, None)
+        .map_err(|err| err.message.clone())?;
+    Ok(Some(crate::engine::EngineInput {
+        input_id: InputId::new(new_id("fork_context")),
+        text,
+        attachments: Vec::new(),
+    }))
 }
 
 enum Phase {
@@ -330,6 +413,8 @@ struct Actor {
     permit_wait: Option<tokio::task::AbortHandle>,
     pgen: u64,
     held: bool,
+    fork_holds: std::collections::HashSet<String>,
+    portable_delivered: bool,
     /// Inputs admitted to start (`input.accepted startsRun`) may still be waiting for their run;
     /// [Actor::withdraw_starts] reads the fold only while this is set.
     starts_admitted: bool,
@@ -408,6 +493,8 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         permit_wait: None,
         pgen: 0,
         held: false,
+        fork_holds: std::collections::HashSet::new(),
+        portable_delivered: false,
         starts_admitted: false,
         start_admitted: false,
         pending_starts: 0,
@@ -623,6 +710,7 @@ impl Actor {
         if !matches!(from, InputSource::User | InputSource::System)
             || matches!(mode, InputMode::Collect)
             || self.held
+            || !self.fork_holds.is_empty()
             || self.is_fenced()
             || self.not_before.is_some_and(|t| Instant::now() < t)
             || self.resend_blocked()
@@ -847,6 +935,41 @@ impl Actor {
             }
             // Only sent after Msg::Delete (handled above for a deleted actor).
             Msg::Forget => {}
+            Msg::AcquireForkHead {
+                id,
+                expected_engine_ref,
+                expected_seq,
+                reply,
+            } => {
+                let valid = matches!(self.phase, Phase::Idle)
+                        && !self.held
+                        && !self.is_fenced()
+                        && !self.resend_blocked()
+                        && self.fork_holds.is_empty()
+                        // Queued input could otherwise advance the native head while it is held.
+                        && self.pending().is_empty()
+                        && self.host.inner.store.card(&self.id).is_some_and(|card| {
+                            card.engine_ref.as_ref() == Some(&expected_engine_ref)
+                        })
+                        && self.host.inner.store.last_seq(&self.id) == Some(expected_seq);
+                if valid {
+                    self.fork_holds.insert(id.clone());
+                    if reply.send(Ok(())).is_err() {
+                        self.fork_holds.remove(&id);
+                        self.maybe_start();
+                    }
+                } else {
+                    let _ = reply.send(Err(Refusal::new(
+                        Reason::NotAvailable,
+                        "source head is busy or changed",
+                    )));
+                }
+            }
+            Msg::ReleaseForkHead { id } => {
+                if self.fork_holds.remove(&id) {
+                    self.maybe_start();
+                }
+            }
             Msg::Input(input, reply) => {
                 let result = match self.check_tui_free().await {
                     Ok(()) => self.accept(input).await,
@@ -2005,6 +2128,7 @@ impl Actor {
     fn maybe_start(&mut self) {
         if !matches!(self.phase, Phase::Idle)
             || self.held
+            || !self.fork_holds.is_empty()
             || self.resend_blocked()
             || self.is_fenced()
         {
@@ -2424,6 +2548,35 @@ impl Actor {
             model_selection: card.engine.model_selection.clone(),
             runtime_mode: card.engine.runtime_mode.clone(),
         };
+        // A completed run proves the engine accepted this fork's context before this start.
+        // Other outcomes may be declines, so retain the log check for those cases.
+        let portable = if !self.portable_delivered
+            && card.latest_run_outcome == Some(goat2_contracts::LatestRunOutcome::Completed)
+        {
+            self.portable_delivered = true;
+            Ok(None)
+        } else if !self.portable_delivered {
+            if let Some(lineage) = card.forked_from.clone() {
+                let store = self.host.inner.store.clone();
+                let target = self.id.clone();
+                match tokio::task::spawn_blocking(move || {
+                    portable_fork_input(store.as_ref(), &target, &lineage)
+                })
+                .await
+                {
+                    Ok(result) => result,
+                    Err(err) => Err(format!("cannot load fork history: {err}")),
+                }
+            } else {
+                self.portable_delivered = true;
+                Ok(None)
+            }
+        } else {
+            Ok(None)
+        };
+        if matches!(portable, Ok(None)) {
+            self.portable_delivered = true;
+        }
         let mut inputs = {
             let host = &self.host;
             engine_inputs(
@@ -2434,6 +2587,9 @@ impl Actor {
             )
             .await
         };
+        if let Ok(Some(input)) = &portable {
+            inputs.insert(0, input.clone());
+        }
         let brief = self.brief_due.take().and_then(|engine_ref| {
             crate::bot::apply_brief(&self.host, &card, &engine_ref, &mut inputs)
                 .map(|b| (engine_ref, b))
@@ -2483,9 +2639,17 @@ impl Actor {
                 })
                 .collect::<Vec<_>>()
         };
-        let result = match &continuation {
-            Some(key) => session.start_continuation(key, inputs, &settings).await,
-            None => session.start_turn(inputs, &settings).await,
+        let portable_failed = portable.is_err();
+        if portable_failed && let Some(key) = &continuation {
+            self.continuations
+                .push((batch[0].input_id.clone(), key.clone()));
+        }
+        let result = match portable {
+            Err(reason) => TurnStartResult::Declined { reason },
+            Ok(_) => match &continuation {
+                Some(key) => session.start_continuation(key, inputs, &settings).await,
+                None => session.start_turn(inputs, &settings).await,
+            },
         };
         // Declined, refused or unknown: the turn never ran for GOAT, so held calls are refused.
         // Accepted alone binds nothing: TurnStarted (or the turn's end) settles the gate.
@@ -2502,7 +2666,9 @@ impl Actor {
                     },
                 })];
                 events.extend(delivered(DeliveryOutcome::Accepted));
-                self.append(events);
+                if self.append(events).is_some() {
+                    self.portable_delivered = true;
+                }
                 self.forget_settled_turn();
                 self.turn_runs.push_back((turn_id.clone(), run_id.clone()));
                 if let Some((_, brief)) = brief {
@@ -2545,7 +2711,7 @@ impl Actor {
                     .await;
                 self.maybe_start();
             }
-            TurnStartResult::Declined { reason } if continuation.is_some() => {
+            TurnStartResult::Declined { reason } if continuation.is_some() && !portable_failed => {
                 if let Some((engine_ref, _)) = brief {
                     self.brief_due = Some(engine_ref);
                 }
@@ -4569,4 +4735,147 @@ fn take_batch(pending: &[QueuedInput]) -> Vec<QueuedInput> {
         .take_while(|q| same(head, q))
         .cloned()
         .collect()
+}
+
+#[cfg(test)]
+mod fork_guard_tests {
+    use super::*;
+    use crate::api::WsHost;
+    use crate::core::HostOptions;
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::stall::StallRecorder;
+    use crate::store::{LaneAStore, ThreadStore};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn fork_guard_cancellation_after_mailbox_insertion_releases_same_hold() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let source = goat2_contracts::EngineRef {
+            driver: goat2_contracts::EngineDriver::Codex,
+            id: "source".into(),
+        };
+        let task = tokio::spawn(acquire_fork_head(tx, source, 7));
+        let (id, reply) = match rx.recv().await.unwrap() {
+            Msg::AcquireForkHead {
+                id,
+                expected_seq,
+                reply,
+                ..
+            } => {
+                assert_eq!(expected_seq, 7);
+                (id, reply)
+            }
+            other => panic!("expected acquire, got {other:?}"),
+        };
+        let mut holds = std::collections::HashSet::new();
+        assert!(holds.insert(id.clone()));
+        task.abort();
+        assert!(task.await.err().unwrap().is_cancelled());
+        assert!(reply.send(Ok(())).is_err());
+        match rx.recv().await.unwrap() {
+            Msg::ReleaseForkHead { id: released } => {
+                assert_eq!(released, id);
+                assert!(holds.remove(&released));
+            }
+            other => panic!("expected release, got {other:?}"),
+        }
+        assert!(holds.is_empty());
+    }
+
+    #[tokio::test]
+    async fn fork_head_failed_reply_releases_real_actor_hold() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let store = Arc::new(store);
+        let source = ThreadId::new("fork-failed-reply-source");
+        let card: goat2_contracts::ThreadCard = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+        ))
+        .unwrap();
+        let engine_ref = goat2_contracts::EngineRef {
+            driver: goat2_contracts::EngineDriver::Codex,
+            id: "fork-failed-reply-native".into(),
+        };
+        store
+            .create(
+                &source,
+                goat2_contracts::ThreadCreated {
+                    kind: goat2_contracts::ThreadKind::User,
+                    title: "source".into(),
+                    project_id: None,
+                    bot_id: None,
+                    parent: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: Some(engine_ref),
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine: card.engine,
+                    follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+                },
+            )
+            .unwrap();
+        let fake = FakeEngine::new(FakeScript::default());
+        let options = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
+        let host = Host::open(
+            options,
+            store,
+            Arc::new(fake.clone()),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+        let actor = host.actor(&source).unwrap();
+        let expected_engine_ref = host.store().card(&source).unwrap().engine_ref.unwrap();
+        let expected_seq = host.store().last_seq(&source).unwrap();
+
+        // Establish that these exact source values pass the actor's acquisition checks.
+        let (reply, received) = oneshot::channel();
+        actor
+            .send(Msg::AcquireForkHead {
+                id: "control-hold".into(),
+                expected_engine_ref: expected_engine_ref.clone(),
+                expected_seq,
+                reply,
+            })
+            .unwrap();
+        received.await.unwrap().unwrap();
+        actor
+            .send(Msg::ReleaseForkHead {
+                id: "control-hold".into(),
+            })
+            .unwrap();
+
+        let (reply, received) = oneshot::channel();
+        drop(received);
+        actor
+            .send(Msg::AcquireForkHead {
+                id: "failed-reply-hold".into(),
+                expected_engine_ref,
+                expected_seq,
+                reply,
+            })
+            .unwrap();
+        host.command(goat2_contracts::ClientFrame::SendInput {
+            req_id: "fork-failed-reply-req".into(),
+            client_request_id: "fork-failed-reply-input".into(),
+            thread_id: source.clone(),
+            text: "start after failed reply".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !fake.turn_attempts().iter().any(|(id, _)| id == &source) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("source must start after failed acquisition reply");
+        host.shutdown().await;
+    }
 }

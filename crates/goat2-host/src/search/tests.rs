@@ -25,6 +25,11 @@ fn created(title: &str, project: Option<&str>) -> ThreadCreated {
         bot_id: None,
         parent: None,
         side_chat_of: None,
+        forked_from: None,
+        engine_ref: None,
+        workspace: None,
+        client_request_id: None,
+        request_hash: None,
         engine: EngineConfig {
             provider_instance_id: "codex".into(),
             model_selection: ModelSelection {

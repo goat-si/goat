@@ -405,6 +405,18 @@
       ],
       "type": "string"
     },
+    "ForkWorktreeOptions": {
+      "additionalProperties": false,
+      "description": "Worktree contents to carry into a fork. Omission includes uncommitted changes.",
+      "properties": {
+        "includeUncommitted": {
+          "default": true,
+          "description": "Whether uncommitted files are carried. Defaults to true.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "GitRefName": {
       "minLength": 1,
       "pattern": "[^\\u0009-\\u000d\\u0020]",
@@ -3280,6 +3292,47 @@
         "threadId",
         "text",
         "mode"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Fork an existing thread. An absent runId selects the latest stable boundary. The\ncommand_result returns the target in CommandValue.threadId. clientRequestId makes retries\nidempotent; changed arguments with the same key yield idempotency_conflict. Refusals include\nnot_available, not_allowed and unknown_outcome.\nAfter the 30-second native fork deadline, unknown_outcome means the engine may still create\na native thread late. No GOAT thread exists in that case; a same-key retry forks natively\nagain, leaving the earlier engine-side thread orphaned.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "runId": {
+          "$ref": "#/$defs/RunId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "title": {
+          "description": "At most 200 Unicode scalars; whitespace-only uses the default, otherwise preserved.",
+          "maxLength": 200,
+          "type": "string"
+        },
+        "type": {
+          "const": "fork_thread",
+          "type": "string"
+        },
+        "worktree": {
+          "$ref": "#/$defs/ForkWorktreeOptions"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId"
       ],
       "type": "object"
     },

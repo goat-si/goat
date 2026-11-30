@@ -120,7 +120,12 @@ struct Shared {
     /// generate_text panics (a driver bug).
     text_panic: bool,
     script: FakeScript,
+    fork_capabilities: Option<goat2_contracts::ProviderCapabilities>,
+    fork_result: Option<Result<EngineRef, EngineError>>,
+    fork_specs: Vec<super::NativeForkSpec>,
+    fork_hold: Option<tokio::sync::watch::Receiver<bool>>,
     calls: Vec<FakeCall>,
+    turn_attempts: Vec<(ThreadId, Vec<String>)>,
     turn_results: HashMap<ThreadId, VecDeque<TurnStartResult>>,
     /// Answers for the next turn starts of any thread with nothing queued for itself.
     next_turn_results: VecDeque<TurnStartResult>,
@@ -209,6 +214,24 @@ pub struct FakeEngine {
 }
 
 impl FakeEngine {
+    pub fn set_fork_capabilities(&self, capabilities: goat2_contracts::ProviderCapabilities) {
+        self.shared.lock().expect("fake").fork_capabilities = Some(capabilities);
+    }
+
+    pub fn set_fork_result(&self, result: Result<EngineRef, EngineError>) {
+        self.shared.lock().expect("fake").fork_result = Some(result);
+    }
+
+    pub fn fork_specs(&self) -> Vec<super::NativeForkSpec> {
+        self.shared.lock().expect("fake").fork_specs.clone()
+    }
+
+    pub fn hold_forks(&self) -> ProbeHold {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        self.shared.lock().expect("fake").fork_hold = Some(rx);
+        ProbeHold(tx)
+    }
+
     pub fn new(script: FakeScript) -> Self {
         let engine = Self::default();
         engine.shared.lock().expect("fake").script = script;
@@ -286,6 +309,11 @@ impl FakeEngine {
 
     pub fn calls(&self) -> Vec<FakeCall> {
         self.shared.lock().expect("fake").calls.clone()
+    }
+
+    /// Texts passed to start_turn, including calls the fake declines.
+    pub fn turn_attempts(&self) -> Vec<(ThreadId, Vec<String>)> {
+        self.shared.lock().expect("fake").turn_attempts.clone()
     }
 
     /// The most concurrent process starts seen.
@@ -753,6 +781,16 @@ impl EngineFactory for FakeEngine {
             .unwrap_or_else(super::codex::codex_capabilities)
     }
 
+    async fn fork(&self, spec: super::NativeForkSpec) -> Result<EngineRef, EngineError> {
+        let (result, hold) = {
+            let mut shared = self.shared.lock().expect("fake");
+            shared.fork_specs.push(spec);
+            (shared.fork_result.clone(), shared.fork_hold.clone())
+        };
+        wait_for_release(hold).await;
+        result.unwrap_or_else(|| Err(EngineError::Unsupported("fork".into())))
+    }
+
     async fn probe(&self) -> Result<goat2_contracts::ProviderProbeResult, EngineError> {
         let (probe, delay, hold) = {
             let mut shared = self.shared.lock().expect("fake");
@@ -980,6 +1018,10 @@ impl EngineSession for FakeSession {
     ) -> TurnStartResult {
         let (result, script, started) = {
             let mut shared = self.engine.shared.lock().expect("fake");
+            shared.turn_attempts.push((
+                self.thread_id.clone(),
+                inputs.iter().map(|input| input.text.clone()).collect(),
+            ));
             let result = shared
                 .turn_results
                 .get_mut(&self.thread_id)

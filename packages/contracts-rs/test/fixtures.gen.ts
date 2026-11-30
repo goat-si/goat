@@ -503,6 +503,13 @@ export const client_frame__edit_queued = {
   "type": "edit_queued"
 } satisfies ClientFrame;
 
+export const client_frame__fork_thread = {
+  "clientRequestId": "fork-request",
+  "reqId": "req-fork",
+  "threadId": "source",
+  "type": "fork_thread"
+} satisfies ClientFrame;
+
 export const client_frame__get_turn_item = {
   "clientRequestId": "c",
   "itemId": "i",

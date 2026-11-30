@@ -37,6 +37,11 @@ fn created() -> ThreadCreated {
         project_id: None,
         bot_id: None,
         side_chat_of: None,
+        forked_from: None,
+        engine_ref: None,
+        workspace: None,
+        client_request_id: None,
+        request_hash: None,
         parent: None,
         engine: EngineConfig {
             provider_instance_id: ProviderInstanceId::new("codex"),

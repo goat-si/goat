@@ -7,6 +7,7 @@ import type { ChatAttachmentInput } from "./ChatAttachmentInput.ts";
 import type { ClosedModelSelection } from "./ClosedModelSelection.ts";
 import type { DiffScope } from "./DiffScope.ts";
 import type { FollowUpModeKnown } from "./FollowUpModeKnown.ts";
+import type { ForkWorktreeOptions } from "./ForkWorktreeOptions.ts";
 import type { GitRefName } from "./GitRefName.ts";
 import type { GoatBotAlertsKnown } from "./GoatBotAlertsKnown.ts";
 import type { InputId } from "./InputId.ts";
@@ -131,7 +132,11 @@ limit?: number, } | { "type": "subscribe_terminal", subId: string, terminalId: s
 /**
  * An absent file answers `exists: false` with empty contents instead of a refusal.
  */
-allowMissing?: boolean, range?: WorkspaceFileRange, } | { "type": "workspace_write_file", reqId: string, clientRequestId: string, cwd: string, relativePath: string, contents: string, expectedVersion?: string, textFormat?: WorkspaceTextFormat, } | { "type": "workspace_asset_url", reqId: string, clientRequestId: string, cwd: string, relativePath: string, } | { "type": "subscribe_workspace", subId: string, cwd: string, directories: Array<string>, } | { "type": "pong", at: string, } | { "type": "send_input", reqId: string, clientRequestId: string, threadId: ThreadId, text: string, mode: InputModeKnown, attachments?: Array<ChatAttachmentInput>, workspaceStrategy?: WorkspaceStrategy, } | { "type": "start_thread", reqId: string, clientRequestId: string, kind: ThreadKindKnown, title?: string, botId?: BotId, parent?: ThreadId, sideChatOf?: ThreadId,
+allowMissing?: boolean, range?: WorkspaceFileRange, } | { "type": "workspace_write_file", reqId: string, clientRequestId: string, cwd: string, relativePath: string, contents: string, expectedVersion?: string, textFormat?: WorkspaceTextFormat, } | { "type": "workspace_asset_url", reqId: string, clientRequestId: string, cwd: string, relativePath: string, } | { "type": "subscribe_workspace", subId: string, cwd: string, directories: Array<string>, } | { "type": "pong", at: string, } | { "type": "send_input", reqId: string, clientRequestId: string, threadId: ThreadId, text: string, mode: InputModeKnown, attachments?: Array<ChatAttachmentInput>, workspaceStrategy?: WorkspaceStrategy, } | { "type": "fork_thread", reqId: string, clientRequestId: string, threadId: ThreadId, runId?: RunId,
+/**
+ * At most 200 Unicode scalars; whitespace-only uses the default, otherwise preserved.
+ */
+title?: string, worktree?: ForkWorktreeOptions, } | { "type": "start_thread", reqId: string, clientRequestId: string, kind: ThreadKindKnown, title?: string, botId?: BotId, parent?: ThreadId, sideChatOf?: ThreadId,
 /**
  * Destination machine; omitted for the local host. If offline, the UI keeps the send
  * queued. It never automatically resends; `clientRequestId` makes execution at most once.

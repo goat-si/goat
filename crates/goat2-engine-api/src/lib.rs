@@ -49,6 +49,18 @@ pub struct SessionSpec {
     pub instance: Option<ProviderTarget>,
 }
 
+/// Arguments for a native fork within the selected provider instance/account.
+#[derive(Debug, Clone)]
+pub struct NativeForkSpec {
+    pub request_id: String,
+    pub source: EngineRef,
+    pub source_turn: Option<EngineTurnRef>,
+    pub target_thread_id: ThreadId,
+    /// Carries the target cwd and model.
+    pub target_engine: EngineConfig,
+    pub target_instance: ProviderTarget,
+}
+
 impl SessionSpec {
     /// How to launch the engine binary. None = the driver's default (its CLI on PATH).
     pub fn launch(&self) -> Option<&LaunchSpec> {
@@ -413,6 +425,13 @@ impl std::fmt::Debug for EngineHandle {
 #[async_trait]
 pub trait EngineFactory: Send + Sync + 'static {
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError>;
+    /// Fork a native thread without starting a session or sending input. `Unsupported` guarantees
+    /// no native thread was created and no turn or input was sent, so fallback is safe. Every
+    /// other error may leave the outcome uncertain.
+    async fn fork(&self, spec: NativeForkSpec) -> Result<EngineRef, EngineError> {
+        let _ = spec;
+        Err(EngineError::Unsupported("fork".into()))
+    }
     /// Prepare the interactive CLI for an already-owned native session, without starting it.
     /// `engine` is the thread's engine settings, so the CLI resumes with the configuration GOAT's
     /// engine runs with. May touch the file system (an instance home): call it off the runtime.

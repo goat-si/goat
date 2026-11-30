@@ -600,3 +600,44 @@ fn an_input_admitted_to_start_is_starting_until_its_run_starts_or_the_host_withd
     assert_eq!(text.matches("\"startsRun\":true").count(), 3, "{text}");
     assert_eq!(text.matches("\"startsRun\":false").count(), 1, "{text}");
 }
+
+#[test]
+fn fork_creation_initializes_card_and_survives_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = open(dir.path());
+    let mut creation = created("fork", "/repo");
+    creation.forked_from = Some(ForkedFrom {
+        thread_id: tid("source"),
+        epoch: Some(Epoch::new("source-epoch")),
+        seq: 3,
+        run_id: Some(RunId::new("run")),
+    });
+    creation.engine_ref = Some(EngineRef {
+        driver: EngineDriver::Codex,
+        id: "native".into(),
+    });
+    creation.workspace = Some(
+        serde_json::from_value(serde_json::json!({
+            "mode":"local", "root":"/repo", "worktreePath":null, "branch":null,
+            "baseRef":null, "managed":false, "preparation":null
+        }))
+        .unwrap(),
+    );
+    creation.client_request_id = Some("request".into());
+    creation.request_hash = Some("a".repeat(64));
+    let card = store
+        .create_thread(Some(tid("fork")), creation.clone())
+        .unwrap();
+    assert_eq!(card.forked_from, creation.forked_from);
+    assert_eq!(card.engine_ref, creation.engine_ref);
+    assert_eq!(card.workspace, creation.workspace);
+    drop(store);
+    let (store, _) = open(dir.path());
+    let card = store.card(&tid("fork")).unwrap().unwrap();
+    assert_eq!(card.forked_from, creation.forked_from);
+    assert_eq!(card.engine_ref, creation.engine_ref);
+    assert_eq!(card.workspace, creation.workspace);
+    let log = log_text(dir.path(), "fork");
+    assert!(log.contains("\"clientRequestId\":\"request\""));
+    assert!(log.contains(&format!("\"requestHash\":\"{}\"", "a".repeat(64))));
+}

@@ -159,6 +159,10 @@
     "ForkedFrom": {
       "description": "Origin of a fork (v1 orchestrationV2.ts:447 @ 916b5ccc1b2).",
       "properties": {
+        "epoch": {
+          "$ref": "#/$defs/Epoch",
+          "description": "GOAT 2 addition: the source card epoch at fork time. Absence means unknown; history\nreaders must not match an unknown epoch using only threadId and seq."
+        },
         "runId": {
           "anyOf": [
             {

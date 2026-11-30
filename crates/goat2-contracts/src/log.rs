@@ -174,8 +174,64 @@ pub struct ThreadCreated {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub side_chat_of: Option<ThreadId>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::ForkedFrom")]
+    pub forked_from: Option<crate::ForkedFrom>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::EngineRef")]
+    pub engine_ref: Option<crate::EngineRef>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::ThreadWorkspace")]
+    pub workspace: Option<crate::ThreadWorkspace>,
+    /// Idempotency key retained for retry reconciliation, 1..=256 UTF-16 units; not user content.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::subscribe::present_client_frame_id"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String", length(min = 1, max = 256))]
+    pub client_request_id: Option<String>,
+    /// Salted SHA-256 digest of canonical source/run/title/worktree arguments; not user content.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_request_hash"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String", regex(pattern = r"^[0-9a-f]{64}$"))]
+    pub request_hash: Option<String>,
     pub engine: EngineConfig,
     pub follow_up_mode: FollowUpMode,
+}
+
+fn present_request_hash<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<String>, D::Error> {
+    let value = String::deserialize(d)?;
+    if value.len() != 64
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(serde::de::Error::custom("invalid request hash"));
+    }
+    Ok(Some(value))
 }
 
 /// `thread.changed`: only the fields that changed are present.
