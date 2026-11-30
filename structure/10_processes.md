@@ -81,3 +81,5 @@ Electron main also runs the built-in browser manager (`apps/desktop/src/preview`
 - Part 3 (P3-G): one `apps/forge-helper` Node process per machine, started by the host on first forge use and restarted on crash (own process group, nice +10); the host passes tokens per request from the secrets module, never in its environment.
 
 - Part 3 (P3-S): `goat2-screen-cell` starts lazily per thread (one active cell, exits after 10 min idle), at most four at once per machine (a fifth waits with a visible reason), own process group, nice +10, watchdog. One `aside mcp` and one ego-browser Node process per machine, started on first use. Electron main attaches to the host `/screen` WebSocket (no second host).
+
+- R-D S13/S14: goat2-host registers Pen service `goat2` with its channel node (release `~/.goat2/pen`, Dev `~/.goat2-dev/pen`) and a loopback delivery listener (16 handshakes, 32 streams per node, 128 total, proof within 3 s); other hosts reach it with `goat2-pen pipe <node> goat2`.

@@ -86,3 +86,5 @@ One registry, still reached through `goat_describe` / `goat_call`. The Part 5 co
 ## Screen run (P3-S, 2026-11-30)
 
 `goat_screen_run {code, reset, title, limits}`: direct, authenticated; the live `ScreenRunResult` goes to the caller only (never logged, never keyed). `HostFrame::ScreenState` drives the engine pill. The UI binds a `ScreenInputBinding` on send/start, persisted with `InputAccepted` / `QueuedInput`. Persisted rows are P3-C's narrow `ScreenCell` item (status, action kind, engine, duration, redacted image refs); thumbnails go to the asset store (P3-F `AssetService`). `/screen` WebSocket: mutual nonce + HMAC bootstrap, per-connection generation, 512 KiB JSON / 64 KiB binary chunks.
+
+Peer path `/mesh/cards` (R-D S13; Pen service `goat2`, WebSocket over the service stream): client frames `subscribe_cards` (`includeRemote` ignored: no two-hop), `unsubscribe`, `pong`; host frames `card_changed` / `card_removed` / `cards_reset` / `cards_caught_up` / `ping` / `error`, byte for byte as the UI; any other client frame = `error bad_frame`. Never mounted on the UI port.
