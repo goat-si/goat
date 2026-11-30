@@ -1331,7 +1331,7 @@ test("the row menu is v1's thread menu: settle flips to un-settle, archive leave
   const row = page.locator('[data-sidebar-row="goat2-local:t-copy"]').first();
   await row.click({ button: "right" });
   // Commands without a host yet are shown, disabled, with the later-update note.
-  await expect(page.getByRole("menuitem", { name: /Delete/ })).toHaveAttribute("aria-disabled", "true");
+  await expect(page.getByRole("menuitem", { name: /Mark unread/ })).toHaveAttribute("aria-disabled", "true");
   await page.getByRole("menuitem", { name: "Settle thread", exact: true }).click();
   await expect.poll(() => received(page, "settle_thread")).toEqual([expect.objectContaining({ threadId: "t-copy" })]);
   await row.click({ button: "right" });
@@ -1661,4 +1661,26 @@ test("Regenerate title in the row menu asks the host and the row takes the new t
   await expect.poll(() => received(page, "regenerate_thread_title")).toEqual([expect.objectContaining({ threadId: "t-copy" })]);
   // The demo host renames to "New conversation" once its generation finishes.
   await expect(page.locator('[data-sidebar-row="goat2-local:t-copy"]').first()).toContainText("New conversation");
+});
+
+test("Delete in the row menu asks v1's question, then the host deletes the thread and its row goes", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await page.getByTestId("sidebar-settled-shelf-toggle").click();
+  const questions: string[] = [];
+  page.on("dialog", (dialog) => { questions.push(dialog.message()); void dialog.accept(); });
+  await page.locator('[data-sidebar-row="goat2-local:t-copy"]').first().click({ button: "right" });
+  await page.getByRole("menuitem", { name: /^Delete/ }).click();
+  await expect.poll(() => received(page, "delete_thread")).toEqual([expect.objectContaining({ threadId: "t-copy" })]);
+  expect(questions).toEqual(['Delete thread "Update onboarding copy"?\nThis permanently clears conversation history for this thread.']);
+  await expect(page.locator('[data-sidebar-row="goat2-local:t-copy"]')).toHaveCount(0);
+});
+
+test("Delete stays when the question is declined", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await page.getByTestId("sidebar-settled-shelf-toggle").click();
+  page.on("dialog", (dialog) => void dialog.dismiss());
+  await page.locator('[data-sidebar-row="goat2-local:t-copy"]').first().click({ button: "right" });
+  await page.getByRole("menuitem", { name: /^Delete/ }).click();
+  await expect(page.locator('[data-sidebar-row="goat2-local:t-copy"]').first()).toBeVisible();
+  expect(await received(page, "delete_thread")).toEqual([]);
 });

@@ -283,6 +283,17 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
       else if (last.outcome === "unchanged") setSidebarError("Title kept: the current title already fits this thread.");
     }
   }, [snap.cards]);
+  // Delete (v1 useThreadActions.ts:945-974 confirmAndDeleteThread): v1's question first, then the host's delete_thread;
+  // the open thread is left when it goes. GOAT 2 has no worktree holders to list in the question yet.
+  const deleteThread = (threadId: string) => {
+    const title = snap.cards[threadId]?.title ?? "this thread";
+    if (!window.confirm(`Delete thread "${title}"?\nThis permanently clears conversation history for this thread.`)) return;
+    setSidebarError(null);
+    void client.command({ type: "delete_thread", threadId }).then((r) => {
+      if (!r.ok) { setSidebarError("Failed to delete thread: " + (r.error?.message ?? "the host did not take this.")); return; }
+      if (ui.threadId === threadId) setUi({ threadId: null });
+    });
+  };
   const sidebar = ui.sidebarOpen ? (
     <P.ThreadSidebarCol
       top={<>
@@ -309,6 +320,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
           onSetAutoSettle={(threadId, enabled) => command({ type: "set_auto_settle", threadId, enabled }, "Could not update auto-settle")}
           onArchive={(threadId) => command({ type: "archive_thread", threadId, archived: true }, "Could not archive")}
           onRegenerateTitle={regenerateTitle}
+          onDelete={deleteThread}
           onError={setSidebarError}
           onMarkRead={markRead} />
       </V1Boundary>}

@@ -112,6 +112,8 @@ export interface ThreadSidebarListProps {
   readonly onArchive: (threadId: string) => void;
   /** The row menu's Regenerate title (host regenerate_thread_title). */
   readonly onRegenerateTitle: (threadId: string) => void;
+  /** The row menu's Delete (asks first, then host delete_thread). */
+  readonly onDelete: (threadId: string) => void;
   /** A menu action that failed on this screen (copy without a clipboard); shown where host refusals show. */
   readonly onError: (message: string) => void;
   /** Marks one thread read (host mark_read, local read mark); false when it could not be marked, so the row returns. */
@@ -428,6 +430,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         setAutoSettle: (enabled) => props.onSetAutoSettle(id, enabled),
         rename: () => setRenaming({ key, title: card.title }),
         regenerateTitle: () => props.onRegenerateTitle(id),
+        delete: () => props.onDelete(id),
         archive: () => props.onArchive(id),
         copy,
       });

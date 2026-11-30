@@ -45,13 +45,13 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
       "archive",
       "delete",
     ]);
-    for (const id of ["pin", "settle", "snooze", "rename", "regenerate-title", "auto-settle", "copy", "archive"]) live(items, id);
+    for (const id of ["pin", "settle", "snooze", "rename", "regenerate-title", "auto-settle", "copy", "archive", "delete"]) live(items, id);
     expect(flat(byId(items, "copy")?.children ?? []).map((item) => item.id)).toEqual(["copy-path", "copy-thread", "copy-thread-id"]);
   });
 
   it("shows actions without a host command disabled with the later-update note, never hidden", () => {
     const { items } = threadMenuItems(card(), NOW);
-    for (const id of ["delete", "mark-unread", "project-settings", "snooze:custom"]) {
+    for (const id of ["mark-unread", "project-settings", "snooze:custom"]) {
       const item = byId(items, id);
       expect(item, id).toBeDefined();
       expect(item?.disabled, id).toBe(true);
@@ -115,7 +115,7 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
     const actions: ThreadMenuActions = {
       pin: rec("pin"), unpin: rec("unpin"), settle: rec("settle"), unsettle: rec("unsettle"), snooze: rec("snooze"),
       unsnooze: rec("unsnooze"), setAutoSettle: rec("setAutoSettle"), rename: rec("rename"), regenerateTitle: rec("regenerateTitle"),
-      archive: rec("archive"), copy: rec("copy"),
+      archive: rec("archive"), delete: rec("delete"), copy: rec("copy"),
     };
     const presets = resolveSnoozePresets(NOW);
     for (const id of ["pin", "unpin", "settle", "unsettle", "unsnooze", "auto-settle:enabled", "auto-settle:disabled", "rename", "regenerate-title", "archive", "copy-path", "copy-thread", "copy-thread-id", "delete", "mark-unread"]) {
@@ -124,7 +124,7 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
     runThreadMenuPick("snooze:" + presets[0]!.id, card(), presets, NOW, actions);
     expect(calls).toEqual([
       ["pin"], ["unpin"], ["settle"], ["unsettle"], ["unsnooze"], ["setAutoSettle", true], ["setAutoSettle", false], ["rename"], ["regenerateTitle"], ["archive"],
-      ["copy", "/w/app", "path"], ["copy", "[Fix the build](goat-thread://v1/thr_1)", "thread link"], ["copy", "thr_1", "thread ID"],
+      ["copy", "/w/app", "path"], ["copy", "[Fix the build](goat-thread://v1/thr_1)", "thread link"], ["copy", "thr_1", "thread ID"], ["delete"],
       ["snooze", presets[0]!.snoozedUntil],
     ]);
   });
