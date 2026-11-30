@@ -239,3 +239,5 @@ Lanes do not edit Paper: if a board is missing a state you need, ask the owner (
 - After each merge into `goat2` that touches host/ui/desktop, the merging lane runs the script (or asks
   lane G) and reports the installed version (`goat2` commit hash shown in the app's About/title).
 
+
+- **UI without a Paper board (owner 2026-11-30):** do not wait for Paper. Build from Paper tokens/colours/window frame + docs/DESIGN.md + GOAT 1 UI code (file:line provenance). See docs/DECISIONS.md.

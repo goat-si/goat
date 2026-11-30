@@ -167,3 +167,5 @@ Host sub-modules are lane E's skeleton: `projects` (P5-P), `worktree` (P5-W), `t
 `workspace` combines `ThreadEnvMode` (`packages/contracts/src/environment.ts:65 @ 916b5ccc1b2`) with `branch` / `worktreePath` (`packages/contracts/src/orchestrationV2.ts:428-429 @ 916b5ccc1b2`) and the Part 5 worktree PRD section 2. The host maintains `engine.cwd = worktreePath ?? root`; expected path/branch checks are later commands (`orchestrationV2.ts:3038-3041 @ 916b5ccc1b2`). `forkedFrom`, settlement and snooze fields retain the v1 names (`orchestrationV2.ts:447,461,464,467-469 @ 916b5ccc1b2`); `titleSource` maps `titleRenamed` to `person` (`orchestrationV2.ts:493,2895 @ 916b5ccc1b2`). The Part 5 thread-actions PRD section 2 and owner decision retain `autoSettleDisabledAt` as a timestamp.
 
 C5-1 remains incomplete until project types, project codegen roots and the requested canonical and negative fixtures are added.
+
+- **UI without a Paper board (owner 2026-11-30):** do not wait for Paper. Build from Paper tokens/colours/window frame + docs/DESIGN.md + GOAT 1 UI code (file:line provenance). See docs/DECISIONS.md.
