@@ -169,6 +169,11 @@ pub async fn run_link<S: CardSource>(
         let mut conn = match opened {
             Ok(conn) => conn,
             Err(_) => {
+                // a replay staged for this attempt is dropped now (review of de97d66fbab, P3 4)
+                feed.apply(|p| {
+                    p.disconnected();
+                    (Vec::new(), ())
+                });
                 stats
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())

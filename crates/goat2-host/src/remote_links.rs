@@ -112,11 +112,18 @@ impl RemoteLinks {
     }
 }
 
-impl Drop for RemoteLinks {
-    fn drop(&mut self) {
-        for link in self.lock().values() {
+impl RemoteLinks {
+    /// Stop every link (host shutdown); each machine leaves with its link (lane E P3 on e48d507bd3).
+    pub fn stop_all(&self) {
+        for (_, link) in std::mem::take(&mut *self.lock()) {
             link.task.abort();
         }
+    }
+}
+
+impl Drop for RemoteLinks {
+    fn drop(&mut self) {
+        self.stop_all();
     }
 }
 

@@ -360,8 +360,9 @@ async fn a_remote_lag_after_live_changes_resends_nothing_and_never_goes_back() {
     assert_eq!(frames[1]["cursor"]["remotes"][0]["cardSeq"], n + 3);
 }
 
-/// Review of 25fac5f8ee1, P2 2: a machine that leaves and rejoins (a new generation) before a cursorless
-/// subscription's first caught_up is simply held as the new one: no reset for the old generation follows.
+/// Reviews of 25fac5f8ee1 (P2 2) and e13fc1e2575 (P2 3): a machine that leaves and rejoins (a new generation)
+/// before a cursorless subscription's first caught_up starts over right after it: one reset (the old generation's
+/// cards go), its current cards, a caught_up; never a reset that wipes cards it does not send again.
 #[tokio::test]
 async fn a_machine_that_leaves_and_rejoins_before_the_first_caught_up_gets_no_stale_reset() {
     let (_dir, host, url) = setup().await;
@@ -378,8 +379,10 @@ async fn a_machine_that_leaves_and_rejoins_before_the_first_caught_up_gets_no_st
     assert_eq!(short(&[read(&mut ws).await]), ["+a/y@1"]);
     sync(&mut slow, &[], 0);
     assert_eq!(short(&until_caught_up(&mut ws).await), ["cards_caught_up"]);
+    let frames = until_caught_up(&mut ws).await;
+    assert_eq!(short(&frames), ["reset a epoch_changed", "+a/y@1", "cards_caught_up"]);
     change(&mut a, "y", 2);
-    assert_eq!(short(&[read(&mut ws).await]), ["+a/y@2"], "no reset for the old generation came first");
+    assert_eq!(short(&[read(&mut ws).await]), ["+a/y@2"]);
 }
 
 /// The test-only overflow trigger (R-D S10, lane D mesh-30): a marked subscription drops its next frame and catches
@@ -397,4 +400,46 @@ async fn the_debug_overflow_trigger_makes_a_subscription_catch_up_in_place() {
     assert!(debug_overflow::trigger() >= 1);
     change(&mut a, "x", 2);
     assert_eq!(short(&until_caught_up(&mut ws).await), ["+a/x@2", "cards_caught_up"]);
+}
+
+/// Review of e13fc1e2575, P2 2: a cursorless subscription whose remote receiver lags before its first caught_up
+/// catches up from what it was already sent: the removal it missed arrives, nothing is sent twice, and no reset goes
+/// out before that first caught_up.
+#[tokio::test]
+async fn a_lag_before_the_first_caught_up_catches_up_without_repeats_or_ghosts() {
+    let (_dir, host, url) = setup().await;
+    let hub = hub(&host);
+    let mut slow = hub.attach(machine("slow")).unwrap();
+    let mut a = hub.attach(machine("a")).unwrap();
+    sync(&mut a, &[("x", 1), ("y", 2)], 2);
+    let mut ws = connect(&url).await;
+    write(&mut ws, json!({"type":"subscribe_cards","subId":"c","includeRemote":true})).await;
+    let first: Vec<Value> = vec![read(&mut ws).await, read(&mut ws).await, read(&mut ws).await];
+    assert_eq!(short(&first), ["+local/t@1", "+a/x@1", "+a/y@2"]);
+    a.apply(|p| (p.removed(ThreadId::from("x"), 3), ()));
+    let n = goat2_mesh::remote::REMOTE_EVENTS_CAPACITY as u64 + 50;
+    for i in 0..n {
+        change(&mut a, "z", 4 + i);
+    }
+    sync(&mut slow, &[], 0);
+    let frames = until_caught_up(&mut ws).await;
+    assert_eq!(
+        short(&frames),
+        ["-a/x@3".to_owned(), format!("+a/z@{}", n + 3), "cards_caught_up".to_owned()]
+    );
+}
+
+/// Condition 5 (review of e13fc1e2575, P2 4): includeRemote false is the old path too, frame for frame.
+#[tokio::test]
+async fn include_remote_false_is_the_old_path() {
+    let (_dir, host, url) = setup().await;
+    let mut ws = connect(&url).await;
+    write(&mut ws, json!({"type":"subscribe_cards","subId":"c"})).await;
+    let before = until_caught_up(&mut ws).await;
+    let hub = hub(&host);
+    let mut m1 = hub.attach(machine("m1")).unwrap();
+    sync(&mut m1, &[("x", 1)], 1);
+    let mut again = connect(&url).await;
+    write(&mut again, json!({"type":"subscribe_cards","subId":"c","includeRemote":false})).await;
+    assert_eq!(until_caught_up(&mut again).await, before);
 }

@@ -220,6 +220,26 @@ impl RemoteCards {
         answer
     }
 
+    /// Every card the host holds of one machine and where that leaves a subscription (no reset decided here): for a
+    /// subscription that must start that machine over. None when the machine is not held.
+    pub fn answer_one(&self, node_id: &str) -> Option<MachineAnswer> {
+        let machines = self.lock();
+        let e = machines.get(node_id)?;
+        Some(MachineAnswer {
+            machine: e.machine.clone(),
+            cursor: RemoteCardCursor {
+                node_id: node_id.to_owned(),
+                epoch: e.cards.generation().clone(),
+                card_seq: e.cards.seq(),
+            },
+            reset: None,
+            changes: every(&e.cards),
+            synced: e.synced,
+            reachable: e.reachable,
+            omitted: e.cards.omitted(),
+        })
+    }
+
     /// Per machine counters, sorted by node id.
     pub fn counters(&self) -> Vec<MachineCounters> {
         self.lock()

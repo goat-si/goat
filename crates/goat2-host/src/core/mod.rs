@@ -858,6 +858,9 @@ impl Host {
     /// Stop every engine process (app quit).
     pub async fn shutdown(&self) {
         let _shutdown = self.inner.shutdown_lock.lock().await;
+        if let Some(links) = self.inner.remote_links.get() {
+            links.stop_all();
+        }
         let sessions: Vec<_> = {
             let mut sessions = self.inner.sessions.lock().expect("sessions");
             self.inner

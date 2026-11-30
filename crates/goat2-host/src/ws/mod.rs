@@ -922,10 +922,16 @@ async fn cards(
             // back), then a caught_up with the same local cursor. The local side is not read again (lane E P2 on
             // 24168a6ca0; review of 25fac5f8ee1, P1).
             r.rx = r.hub.subscribe();
-            let after = client.cursor.clone().map(|mut cursor| {
-                cursor.remotes = r.delivered();
-                cursor
-            });
+            // also before a cursorless subscription's first caught_up (review of e13fc1e2575, P2 2): the local part
+            // is then the last answer's, which only the remote side reads here
+            let after = client
+                .cursor
+                .clone()
+                .or_else(|| r.local.clone())
+                .map(|mut cursor| {
+                    cursor.remotes = r.delivered();
+                    cursor
+                });
             r.answer(&full, &sub_id, after.as_ref());
             if r.waiting.as_ref().is_none_or(|w| w.is_empty()) {
                 r.caught_up(&full, &sub_id, &mut client);
@@ -971,6 +977,9 @@ struct RemoteSide {
     first_deadline: tokio::time::Instant,
     /// Machines that left before that first caught_up; their reset follows it (never before it).
     left_early: Vec<(Arc<MachineRef>, Epoch)>,
+    /// Machines to start over right after that first caught_up (reset, every card, a caught_up): one that rejoined
+    /// under a new generation, or whose entry could not be served, before it (review of e13fc1e2575, P2 2 and 3).
+    restart_after_first: std::collections::BTreeSet<String>,
     later: Option<tokio::time::Instant>,
 }
 
@@ -986,6 +995,7 @@ impl RemoteSide {
             waiting: (!has_cursor).then(HashSet::new),
             first_deadline: tokio::time::Instant::now() + FIRST_REMOTE_CAUGHT_UP_WAIT,
             left_early: Vec::new(),
+            restart_after_first: std::collections::BTreeSet::new(),
             later: None,
         }
     }
@@ -994,19 +1004,37 @@ impl RemoteSide {
     /// cannot be served, then what changed after it (one range read per machine, copied under the hub's lock).
     fn answer(&mut self, tx: &Tx, sub_id: &str, after: Option<&CardCursor>) {
         let answer = self.hub.answer(after.map(|c| c.remotes.as_slice()));
+        let had_entry =
+            |node: &str| after.is_some_and(|c| c.remotes.iter().any(|r| r.node_id == node));
         for (machine, epoch) in answer.gone {
-            send_machine_reset(tx, sub_id, &machine, ResetReason::ThreadMissing, epoch);
+            if self.may_reset {
+                send_machine_reset(tx, sub_id, &machine, ResetReason::ThreadMissing, epoch);
+            } else {
+                self.left_early.push((machine, epoch));
+            }
         }
         if let Some(waiting) = self.waiting.as_mut() {
             waiting.clear();
         }
         self.machines.clear();
         for m in answer.machines {
-            if let Some(reason) = m.reset {
-                send_machine_reset(tx, sub_id, &m.machine, reason, m.cursor.epoch.clone());
-            }
-            for change in &m.changes {
-                send_remote_change(tx, sub_id, &m.machine, change);
+            match m.reset {
+                Some(reason) if self.may_reset => {
+                    send_machine_reset(tx, sub_id, &m.machine, reason, m.cursor.epoch.clone());
+                    for change in &m.changes {
+                        send_remote_change(tx, sub_id, &m.machine, change);
+                    }
+                }
+                // before a cursorless subscription's first caught_up no reset may go out: a machine it already
+                // holds and cannot be served starts over right after that caught_up
+                Some(_) if had_entry(&m.cursor.node_id) => {
+                    self.restart_after_first.insert(m.cursor.node_id.clone());
+                }
+                _ => {
+                    for change in &m.changes {
+                        send_remote_change(tx, sub_id, &m.machine, change);
+                    }
+                }
             }
             if let Some(waiting) = self.waiting.as_mut()
                 && !m.synced
@@ -1210,9 +1238,39 @@ impl RemoteSide {
         // 25fac5f8ee1, P2 2)
         for (machine, epoch) in std::mem::take(&mut self.left_early) {
             if self.machines.contains_key(&machine.node_id) {
+                // rejoined under a new generation: the old generation's cards must go too (review of e13fc1e2575,
+                // P2 3), so that machine starts over
+                self.restart_after_first.insert(machine.node_id.clone());
                 continue;
             }
             send_machine_reset(tx, sub_id, &machine, ResetReason::ThreadMissing, epoch);
+            self.caught_up_soon();
+        }
+        // a start over: the machine's reset, every card it holds (copied under the hub's lock; later changes come
+        // through the receiver above that mark), then a caught_up
+        for node in std::mem::take(&mut self.restart_after_first) {
+            let Some(m) = self.hub.answer_one(&node) else {
+                continue;
+            };
+            send_machine_reset(
+                tx,
+                sub_id,
+                &m.machine,
+                ResetReason::EpochChanged,
+                m.cursor.epoch.clone(),
+            );
+            for change in &m.changes {
+                send_remote_change(tx, sub_id, &m.machine, change);
+            }
+            self.machines.insert(
+                node,
+                RemoteMachine {
+                    generation: m.cursor.epoch,
+                    delivered: m.cursor.card_seq,
+                    omitted: m.omitted,
+                    synced: m.synced,
+                },
+            );
             self.caught_up_soon();
         }
     }
