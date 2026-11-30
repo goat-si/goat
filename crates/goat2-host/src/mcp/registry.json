@@ -984,7 +984,9 @@
     },
     "parameters": {
       "placeholder": "Hint shown in the empty field, such as whsec_..."
-    }
+    },
+    "capability": "none",
+    "capabilityReason": "Asks a person for a secret; the person decides."
   },
   {
     "path": "handoff.withdraw",
@@ -1020,7 +1022,9 @@
       "title": "Withdraw an approval",
       "idempotentHint": true,
       "openWorldHint": false
-    }
+    },
+    "capability": "none",
+    "capabilityReason": "Ends only a request this thread made; it grants nothing."
   },
   {
     "path": "decision.list",
@@ -1157,7 +1161,9 @@
       "decision": "Not accepted from agents (approvals need the person).",
       "reason": "Why, 1 to 2000 characters."
     },
-    "idempotencyReason": "An answered item is no longer open; a repeat is refused with decision_not_found."
+    "idempotencyReason": "An answered item is no longer open; a repeat is refused with decision_not_found.",
+    "capability": "none",
+    "capabilityReason": "Checked against the profile the decision names; approvals need a person or an approve-scoped client."
   },
   {
     "path": "decision.escalate",
@@ -1202,6 +1208,8 @@
       "id": "The item id.",
       "reason": "Why the person must decide, 1 to 2000 characters."
     },
-    "idempotencyReason": "The first escalation of an item is stored with its route; later calls find it recorded and change nothing."
+    "idempotencyReason": "The first escalation of an item is stored with its route; later calls find it recorded and change nothing.",
+    "capability": "none",
+    "capabilityReason": "Restricted to the asking thread's local parent agent; it records a hand-off and grants nothing."
   }
 ]
