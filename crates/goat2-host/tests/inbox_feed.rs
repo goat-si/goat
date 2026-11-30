@@ -705,7 +705,8 @@ async fn the_attention_feed_serves_a_bots_question() {
     let page = tokio::task::spawn_blocking(move || host.attention_after(0))
         .await
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .events;
     let event = page
         .iter()
         .find(|e| e.request_id.as_ref().map(|r| r.as_str()) == Some(handoff.handoff_id.as_str()))
@@ -718,6 +719,7 @@ async fn the_attention_feed_serves_a_bots_question() {
             .await
             .unwrap()
             .unwrap()
+            .events
             .is_empty()
     );
 }

@@ -844,12 +844,12 @@ async fn inbox(
 /// read in spawn_blocking (the host's first read loads its event file); a read that fails ends
 /// the subscription with a store_error for its subId.
 ///
-/// Known limits, accepted by lane E for this slice: the host keeps the newest 500 events for 7
-/// days, so a client that stays behind past that misses the pruned events with no gap marker in
-/// the frame (as v1's cursor walk; the host logs the gap at warn with the subId; lane C follow-up
-/// for a contract signal); and, as for every feed here, frames a replaced or unsubscribed task
-/// had already queued still go out under its subId (lane E follow-up: a per-subscription
-/// generation at the writer), so a client ignores sequences at or below its cursor.
+/// The host keeps the newest 500 events for 7 days; events a client was behind on when they were
+/// pruned are reported on the next frame as `gap {from, to}` (C5-22), measured from the
+/// client's afterSequence (0 included) or its last sent event (a first page without
+/// afterSequence has no gap), and logged at warn. Known limit (lane E follow-up): as for every
+/// feed here, frames a replaced or unsubscribed task had already queued still go out under its
+/// subId, so a client ignores sequences at or below its cursor.
 async fn attention(
     host: Arc<dyn WsHost>,
     mut rx: tokio::sync::watch::Receiver<u64>,
@@ -874,7 +874,7 @@ async fn attention(
             else {
                 // The subscription ends; the client is told, so it never takes the silence for
                 // an idle feed (it may subscribe again from its last sequence).
-                tracing::error!("an attention page read failed; the subscription ends");
+                tracing::error!("an attention read failed; the subscription ends");
                 error(
                     &full,
                     Some(sub_id),
@@ -884,23 +884,41 @@ async fn attention(
                 );
                 return;
             };
-            // Only what follows the last sent event (a page never goes back).
-            let events: Vec<_> = page.into_iter().filter(|e| e.sequence > last).collect();
-            let Some(newest) = events.last().map(|e| e.sequence) else {
+            // C5-22 (C5-29 wording): the store names the lost span right after the position in
+            // the same step as the page (from its recorded lost ranges; numbers that never had an
+            // event are no loss), so the feed only forwards it. A gap counts only from a position
+            // the client has: its afterSequence (0 included) or the last sent event; a first
+            // page without afterSequence asked for every kept event and carries none.
+            let lost = page.gap.filter(|gap| gap.to > last);
+            let gap = lost
+                .filter(|_| cursor)
+                .map(|gap| goat2_contracts::AttentionGap {
+                    from: gap.from.max(last + 1),
+                    to: gap.to,
+                });
+            // Past the lost span either way (also when the gap is not the client's to hear).
+            let floor = lost.map_or(last, |gap| gap.to);
+            // Only what follows the position and the gap (a page never goes back).
+            let events: Vec<_> = page
+                .events
+                .into_iter()
+                .filter(|e| e.sequence > floor)
+                .collect();
+            let Some(newest) = events.last().map(|e| e.sequence).or(lost.map(|g| g.to)) else {
                 break;
             };
-            // Sequences are contiguous, so a jump past the last one this client has means the
-            // host pruned events it never got; the contract has no gap signal yet (lane C
-            // follow-up), so the host at least says so.
-            if let Some(first) = events.first().map(|e| e.sequence)
-                && cursor
-                && first > last + 1
-            {
+            if events.is_empty() && gap.is_none() {
+                // A lost span this subscription has no position for: move past it quietly and
+                // read on, never stall on it.
+                last = newest;
+                continue;
+            }
+            if let Some(gap) = gap {
                 tracing::warn!(
                     sub_id = %sub_id,
-                    after = last,
-                    missed = first - last - 1,
-                    "attention events were pruned before this subscription sent them"
+                    from = gap.from,
+                    to = gap.to,
+                    "attention events were lost before this subscription got them"
                 );
             }
             last = newest;
@@ -910,7 +928,7 @@ async fn attention(
                 HostFrame::Attention {
                     sub_id: sub_id.clone(),
                     events,
-                    gap: None,
+                    gap,
                 },
             );
             tx.burst_done();
@@ -2876,6 +2894,10 @@ mod tests {
         serves_attention: std::sync::atomic::AtomicBool,
         /// [WsHost::attention_after] fails (an unreadable event store in the real host).
         attention_fails: std::sync::atomic::AtomicBool,
+        /// Lost ranges (inclusive) the store recorded, oldest first, as P2-E's store keeps them,
+        /// and how many pages were read.
+        attention_lost: std::sync::Mutex<Vec<(u64, u64)>>,
+        attention_reads: std::sync::atomic::AtomicUsize,
         /// Non-zero: stop_thread answers a thread id of this many bytes starting with
         /// [ANSWER_MARK] (C5-28 frame cap tests); zero: "t".
         answer_bytes: std::sync::atomic::AtomicUsize,
@@ -2994,20 +3016,45 @@ mod tests {
         fn attention_after(
             &self,
             sequence: u64,
-        ) -> Result<Vec<goat2_contracts::ChannelAttentionEvent>, crate::bot::alerts::AlertsError>
-        {
+        ) -> Result<crate::api::AttentionPage, crate::bot::alerts::AlertsError> {
             if self
                 .attention_fails
                 .load(std::sync::atomic::Ordering::SeqCst)
             {
                 return Err(crate::bot::alerts::AlertsError::Read);
             }
-            let page: Vec<_> = self
-                .attention
-                .lock()
-                .unwrap()
+            // As P2-E's store builds a page (alerts::page_of): the next lost range is the gap when
+            // nothing deliverable lies before it; then the kept events after it, up to the
+            // following range. Otherwise the kept events up to the next range, gap next time.
+            let events = self.attention.lock().unwrap();
+            let ranges = self.attention_lost.lock().unwrap();
+            self.attention_reads
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let next = ranges.iter().find(|r| r.1 > sequence).copied();
+            let gap_next = next.filter(|&(start, _)| {
+                start <= sequence + 1
+                    || !events
+                        .iter()
+                        .any(|e| e.sequence > sequence && e.sequence < start)
+            });
+            let (gap, from, until) = match (gap_next, next) {
+                (Some((start, end)), _) => {
+                    let after = ranges.iter().find(|r| r.0 > end).map(|r| r.0);
+                    (
+                        Some(goat2_contracts::AttentionGap {
+                            from: start.max(sequence + 1),
+                            to: end,
+                        }),
+                        end,
+                        after,
+                    )
+                }
+                (None, Some((start, _))) => (None, sequence, Some(start)),
+                (None, None) => (None, sequence, None),
+            };
+            let page: Vec<_> = events
                 .iter()
-                .filter(|e| e.sequence > sequence)
+                .filter(|e| e.sequence > from && until.is_none_or(|u| e.sequence < u))
                 .take(crate::bot::alerts::PAGE_SIZE)
                 .cloned()
                 .collect();
@@ -3015,7 +3062,7 @@ mod tests {
                 self.attention_served
                     .fetch_max(last.sequence, std::sync::atomic::Ordering::SeqCst);
             }
-            Ok(page)
+            Ok(crate::api::AttentionPage { gap, events: page })
         }
         async fn command(&self, command: Command) -> CommandReply {
             if matches!(command, Command::RenameThread { .. }) {
@@ -3107,6 +3154,8 @@ mod tests {
             attention_served: std::sync::atomic::AtomicU64::new(0),
             serves_attention: std::sync::atomic::AtomicBool::new(false),
             attention_fails: std::sync::atomic::AtomicBool::new(false),
+            attention_lost: Default::default(),
+            attention_reads: Default::default(),
             answer_bytes: std::sync::atomic::AtomicUsize::new(0),
             store_override: std::sync::Mutex::new(None),
         });
@@ -5487,6 +5536,8 @@ mod tests {
             attention_served: std::sync::atomic::AtomicU64::new(0),
             serves_attention: std::sync::atomic::AtomicBool::new(false),
             attention_fails: std::sync::atomic::AtomicBool::new(false),
+            attention_lost: Default::default(),
+            attention_reads: Default::default(),
             answer_bytes: std::sync::atomic::AtomicUsize::new(0),
             store_override: std::sync::Mutex::new(None),
         });
@@ -7678,55 +7729,90 @@ mod tests {
         );
     }
 
-    /// Lane E: the host never hides a gap it can see. Events after the client's cursor that were
-    /// pruned (the next kept sequence jumps) are logged at warn with the subId and how many; the
-    /// kept events still go out.
+    /// C5-22: events the host pruned before a subscription got them arrive as `gap {from, to}`
+    /// on the next frame, measured from the client's position (its afterSequence, 0 included, or
+    /// the last sent event): once for a live subscription that fell behind, for a cursor below
+    /// the retention floor, and with no events when every later event aged out; never without a
+    /// position, never when nothing was lost.
     #[tokio::test]
-    async fn an_attention_gap_is_logged_with_its_size() {
-        let (captured, _log) = WarnLog::capture();
+    async fn attention_gaps_report_pruned_events() {
         let (_dir, host, url) = setup().await;
         host.serves_attention
             .store(true, std::sync::atomic::Ordering::SeqCst);
         add_attention(&host, 1, 3, "");
         let mut ws = connect(&url).await;
+        let gap_of = |frame: &Value| -> Option<(u64, u64)> {
+            frame
+                .get("gap")
+                .map(|g| (g["from"].as_u64().unwrap(), g["to"].as_u64().unwrap()))
+        };
+        // No afterSequence: every kept event, no gap.
         write(&mut ws, json!({"type":"subscribe_attention","subId":"att"})).await;
-        assert_eq!(sequences(&read(&mut ws).await), [1, 2, 3]);
-        // 4..=9 were pruned before this subscription could send them.
-        add_attention(&host, 10, 12, "");
-        host.attention
-            .lock()
-            .unwrap()
-            .retain(|e| e.sequence <= 3 || e.sequence >= 10);
+        let first = read(&mut ws).await;
+        assert_eq!((sequences(&first), gap_of(&first)), (vec![1, 2, 3], None));
+        // Nothing pruned: contiguous events, no gap.
+        add_attention(&host, 4, 4, "");
+        let next = read(&mut ws).await;
+        assert_eq!((sequences(&next), gap_of(&next)), (vec![4], None));
+        // 5..=9 pruned (retention drops the oldest first, so 1..=9 go) before this live
+        // subscription got them: exactly one gap, then the kept events, then contiguous events
+        // without a gap.
+        add_attention(&host, 5, 12, "");
+        host.attention.lock().unwrap().retain(|e| e.sequence >= 10);
+        host.attention_lost.lock().unwrap().push((1, 9));
         host.attention_seq.send_replace(12);
-        let frames = attention_frames_before_a_command(&mut ws, "q").await;
+        let frames = attention_frames_before_a_command(&mut ws, "q1").await;
+        let gaps: Vec<_> = frames.iter().filter_map(gap_of).collect();
+        assert_eq!(gaps, [(5, 9)], "{frames:?}");
         let sent: Vec<u64> = frames.iter().flat_map(sequences).collect();
         assert_eq!(sent, [10, 11, 12]);
-        // An explicit afterSequence 0 is a cursor too: the kept events start at 10 here.
+        add_attention(&host, 13, 13, "");
+        let next = read(&mut ws).await;
+        assert_eq!((sequences(&next), gap_of(&next)), (vec![13], None));
+        // Sequences skipped without pruning (a block lost to a failed append or a restart: 14
+        // and 15 were never events) are no gap: the store's oldest kept is the measure.
+        add_attention(&host, 16, 16, "");
+        let next = read(&mut ws).await;
+        assert_eq!((sequences(&next), gap_of(&next)), (vec![16], None));
+        // An explicit cursor below the retention floor (0 included) gets a gap to the oldest kept.
         host.attention.lock().unwrap().retain(|e| e.sequence >= 10);
+        for (sub, after) in [("two", 2u64), ("zero", 0)] {
+            write(
+                &mut ws,
+                json!({"type":"subscribe_attention","subId":sub,"afterSequence":after}),
+            )
+            .await;
+            let frame = read(&mut ws).await;
+            assert_eq!(frame["subId"], sub);
+            assert_eq!(
+                (sequences(&frame), gap_of(&frame)),
+                (vec![10, 11, 12, 13, 16], Some((after + 1, 9)))
+            );
+        }
+        // Every event after the cursor aged out: a gap with no events (up to the newest sequence
+        // ever handed out), and nothing more until a new event.
+        host.attention.lock().unwrap().clear();
+        host.attention_lost.lock().unwrap().push((10, 16));
         write(
             &mut ws,
-            json!({"type":"subscribe_attention","subId":"zero","afterSequence":0}),
+            json!({"type":"subscribe_attention","subId":"aged","afterSequence":12}),
         )
         .await;
-        let zero = read(&mut ws).await;
-        assert_eq!(
-            (&zero["subId"], sequences(&zero)),
-            (&json!("zero"), vec![10, 11, 12])
-        );
-        // Without afterSequence the client asked for every kept event: no gap to report.
-        write(&mut ws, json!({"type":"subscribe_attention","subId":"all"})).await;
-        assert_eq!(sequences(&read(&mut ws).await), [10, 11, 12]);
-        let log = captured.text();
+        let aged = read(&mut ws).await;
+        assert_eq!(aged["subId"], "aged");
+        assert_eq!((sequences(&aged), gap_of(&aged)), (vec![], Some((13, 16))));
+        // Without a cursor an emptied store sends nothing at all.
+        write(
+            &mut ws,
+            json!({"type":"subscribe_attention","subId":"none"}),
+        )
+        .await;
+        let quiet = attention_frames_before_a_command(&mut ws, "q2").await;
         assert!(
-            log.contains("sub_id=zero") && log.contains("missed=9"),
-            "{log}"
-        );
-        assert!(!log.contains("sub_id=all"), "{log}");
-        assert!(
-            log.contains("attention events were pruned")
-                && log.contains("sub_id=att")
-                && log.contains("missed=6"),
-            "{log}"
+            !quiet
+                .iter()
+                .any(|f| f["subId"] == "none" || f["subId"] == "aged"),
+            "{quiet:?}"
         );
     }
 
@@ -7994,5 +8080,192 @@ mod tests {
         assert_eq!(b["type"], "inbox", "{b}");
         assert_ne!(b["part"]["snapshotId"], snapshot);
         assert_eq!(inbox_ids(&b), ["b"]);
+    }
+
+    /// Lane E decision on C5-22: a gap covers only lost events (removed by retention or dropped
+    /// from the store's queue), never numbers a lost reservation block skipped. A client at 1
+    /// whose event 1 aged out while a restart skipped 2..=128 gets no gap, then event 129; a
+    /// client at 1 whose event 2 was dropped from the queue gets gap {2, 2}, then event 3.
+    #[tokio::test]
+    async fn attention_gaps_follow_lost_events_not_skipped_numbers() {
+        let gap_of = |frame: &Value| -> Option<(u64, u64)> {
+            frame
+                .get("gap")
+                .map(|g| (g["from"].as_u64().unwrap(), g["to"].as_u64().unwrap()))
+        };
+        let (_dir, host, url) = setup().await;
+        host.serves_attention
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        add_attention(&host, 1, 1, "");
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"subscribe_attention","subId":"skip"}),
+        )
+        .await;
+        assert_eq!(sequences(&read(&mut ws).await), [1]);
+        // A restart skipped 2..=128 (never events); event 1 aged out; 129 is kept.
+        host.attention.lock().unwrap().clear();
+        host.attention_lost.lock().unwrap().push((1, 1));
+        add_attention(&host, 129, 129, "");
+        let next = read(&mut ws).await;
+        assert_eq!((sequences(&next), gap_of(&next)), (vec![129], None));
+
+        let (_dir2, host2, url2) = setup().await;
+        host2
+            .serves_attention
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        add_attention(&host2, 1, 3, "");
+        // Event 2 was dropped from the store's queue.
+        host2.attention.lock().unwrap().retain(|e| e.sequence != 2);
+        host2.attention_lost.lock().unwrap().push((2, 2));
+        let mut ws2 = connect(&url2).await;
+        write(
+            &mut ws2,
+            json!({"type":"subscribe_attention","subId":"drop","afterSequence":1}),
+        )
+        .await;
+        let frame = read(&mut ws2).await;
+        assert_eq!((sequences(&frame), gap_of(&frame)), (vec![3], Some((2, 2))));
+    }
+
+    /// Review r1 (C5-22): a loss inside what would be one page is reported where it is (the page
+    /// stops before it: events 1, then gap {2, 2} with 3), and a drop after skipped numbers is a
+    /// gap only for the dropped number (1, then 129 with no gap for the skipped 2..=128, then gap
+    /// {130, 130} with 131).
+    #[tokio::test]
+    async fn attention_gaps_sit_where_events_were_lost() {
+        let gap_of = |frame: &Value| -> Option<(u64, u64)> {
+            frame
+                .get("gap")
+                .map(|g| (g["from"].as_u64().unwrap(), g["to"].as_u64().unwrap()))
+        };
+        let (_dir, host, url) = setup().await;
+        host.serves_attention
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        add_attention(&host, 1, 3, "");
+        host.attention.lock().unwrap().retain(|e| e.sequence != 2);
+        host.attention_lost.lock().unwrap().push((2, 2));
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"subscribe_attention","subId":"in","afterSequence":0}),
+        )
+        .await;
+        let first = read(&mut ws).await;
+        assert_eq!((sequences(&first), gap_of(&first)), (vec![1], None));
+        let second = read(&mut ws).await;
+        assert_eq!(
+            (sequences(&second), gap_of(&second)),
+            (vec![3], Some((2, 2)))
+        );
+
+        let (_dir2, host2, url2) = setup().await;
+        host2
+            .serves_attention
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        add_attention(&host2, 1, 1, "");
+        add_attention(&host2, 129, 131, "");
+        host2
+            .attention
+            .lock()
+            .unwrap()
+            .retain(|e| e.sequence != 130);
+        host2.attention_lost.lock().unwrap().push((130, 130));
+        let mut ws2 = connect(&url2).await;
+        write(
+            &mut ws2,
+            json!({"type":"subscribe_attention","subId":"skip","afterSequence":1}),
+        )
+        .await;
+        let first = read(&mut ws2).await;
+        assert_eq!((sequences(&first), gap_of(&first)), (vec![129], None));
+        let second = read(&mut ws2).await;
+        assert_eq!(
+            (sequences(&second), gap_of(&second)),
+            (vec![131], Some((130, 130)))
+        );
+    }
+
+    /// P2-E's page_after (goat2 020a96eccc0): the next lost range is the gap even when only
+    /// never-used numbers lie between (position 5, range 1001..=1002, kept 1003: gap (1001, 1002)
+    /// with [1003]); a page can be a gap with no events, and the feed moves past it (ranges
+    /// 2..=3 and 10..=11, kept 12: gap (2, 3) alone, then gap (10, 11) with [12], each page
+    /// read once).
+    #[tokio::test]
+    async fn attention_gap_only_pages_move_the_position() {
+        let gap_of = |frame: &Value| -> Option<(u64, u64)> {
+            frame
+                .get("gap")
+                .map(|g| (g["from"].as_u64().unwrap(), g["to"].as_u64().unwrap()))
+        };
+        let (_dir, host, url) = setup().await;
+        host.serves_attention
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        add_attention(&host, 1003, 1003, "");
+        host.attention_lost.lock().unwrap().push((1001, 1002));
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"subscribe_attention","subId":"far","afterSequence":5}),
+        )
+        .await;
+        let far = read(&mut ws).await;
+        assert_eq!(
+            (sequences(&far), gap_of(&far)),
+            (vec![1003], Some((1001, 1002)))
+        );
+
+        let (_dir2, host2, url2) = setup().await;
+        host2
+            .serves_attention
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        add_attention(&host2, 12, 12, "");
+        host2
+            .attention_lost
+            .lock()
+            .unwrap()
+            .extend([(2, 3), (10, 11)]);
+        let mut ws2 = connect(&url2).await;
+        write(
+            &mut ws2,
+            json!({"type":"subscribe_attention","subId":"two","afterSequence":1}),
+        )
+        .await;
+        let frames = attention_frames_before_a_command(&mut ws2, "q").await;
+        let seen: Vec<_> = frames.iter().map(|f| (sequences(f), gap_of(f))).collect();
+        assert_eq!(
+            seen,
+            [(vec![], Some((2, 3))), (vec![12], Some((10, 11)))],
+            "{frames:?}"
+        );
+        // Positions 1, 3 and 11 are each read once (the last read finds nothing new).
+        assert_eq!(
+            host2
+                .attention_reads
+                .load(std::sync::atomic::Ordering::SeqCst),
+            3
+        );
+    }
+
+    /// Review (C5-22): a subscription without afterSequence drops the store's gap but still
+    /// moves past it: lost 1, skipped 2..=128, lost 129, kept 130 -> one frame [130], no gap
+    /// (the gap-only first page is skipped, never repeated).
+    #[tokio::test]
+    async fn attention_without_a_cursor_moves_past_a_gap_only_page() {
+        let (_dir, host, url) = setup().await;
+        host.serves_attention
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        add_attention(&host, 130, 130, "");
+        host.attention_lost
+            .lock()
+            .unwrap()
+            .extend([(1, 1), (129, 129)]);
+        let mut ws = connect(&url).await;
+        write(&mut ws, json!({"type":"subscribe_attention","subId":"all"})).await;
+        let frames = attention_frames_before_a_command(&mut ws, "q").await;
+        assert_eq!(frames.len(), 1, "{frames:?}");
+        assert_eq!(sequences(&frames[0]), [130]);
+        assert!(frames[0].get("gap").is_none(), "{}", frames[0]);
     }
 }

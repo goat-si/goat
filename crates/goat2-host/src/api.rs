@@ -217,6 +217,16 @@ pub struct StreamingItem {
     pub text: String,
 }
 
+/// One page of the attention feed (C5-22): the lost span right after the asked position, if any,
+/// then events after it, oldest first. The store builds both in one step from its recorded lost
+/// ranges, so a page carries at most one gap and it comes first (the page stops before the next
+/// lost range).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AttentionPage {
+    pub gap: Option<goat2_contracts::AttentionGap>,
+    pub events: Vec<goat2_contracts::ChannelAttentionEvent>,
+}
+
 /// What the WebSocket module needs from the host.
 #[async_trait]
 pub trait WsHost: Send + Sync + 'static {
@@ -288,14 +298,14 @@ pub trait WsHost: Send + Sync + 'static {
     fn watch_attention(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         None
     }
-    /// One page of attention events after `sequence`, oldest first (empty when caught up). May
-    /// block on disk (call it from spawn_blocking). Err = the event store cannot be read (fixed
-    /// text, retried on the next call).
+    /// One page of the attention feed after `sequence` ([AttentionPage]; empty when caught up).
+    /// May block on disk (call it from spawn_blocking). Err = the event store cannot be read
+    /// (fixed text, retried on the next call).
     fn attention_after(
         &self,
         _sequence: u64,
-    ) -> Result<Vec<goat2_contracts::ChannelAttentionEvent>, crate::bot::alerts::AlertsError> {
-        Ok(Vec::new())
+    ) -> Result<AttentionPage, crate::bot::alerts::AlertsError> {
+        Ok(AttentionPage::default())
     }
     /// The live host status (lane C's host_status frame): pressure, disk and admission. None =
     /// this host serves no host status.

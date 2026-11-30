@@ -3562,8 +3562,16 @@ impl WsHost for Host {
     fn attention_after(
         &self,
         sequence: u64,
-    ) -> Result<Vec<goat2_contracts::ChannelAttentionEvent>, crate::bot::alerts::AlertsError> {
-        crate::bot::alerts::events_after(self, sequence)
+    ) -> Result<crate::api::AttentionPage, crate::bot::alerts::AlertsError> {
+        // P2-E's store decides the page and its gap in one step under its lock, from its
+        // recorded lost ranges (C5-22, C5-29).
+        let page = crate::bot::alerts::page_after(self, sequence)?;
+        Ok(crate::api::AttentionPage {
+            gap: page
+                .gap
+                .map(|(from, to)| goat2_contracts::AttentionGap { from, to }),
+            events: page.events,
+        })
     }
 
     fn host_status(&self) -> Option<crate::api::HostStatusValue> {
