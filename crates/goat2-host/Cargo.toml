@@ -71,6 +71,9 @@ unicode-normalization = "0.1"
 # Files tab (lane P3-F, PRD part3/files.md decision 2): gitignore matching and folder watching.
 ignore = "0.4"
 notify = "8"
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

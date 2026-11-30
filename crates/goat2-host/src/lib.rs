@@ -41,6 +41,7 @@ pub mod stall;
 pub mod store;
 pub mod terminal;
 pub mod thread_actions;
+pub mod update;
 pub mod util;
 pub mod vcs_refs;
 pub mod worktree;
