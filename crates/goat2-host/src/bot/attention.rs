@@ -110,7 +110,10 @@ pub(crate) fn noted(host: &Host, thread: &ThreadId, lines: &[LogLine]) {
     }
 }
 
-/// The card as the UI sees it: `unread` derived from the read mark.
+/// The card as the UI sees it: `unread` derived from the read mark. Memory only once the
+/// thread's newest-news seq is cached; the first serve of a thread may read up to 256 log lines
+/// (never under the attention lock, which is dropped for the scan). Callers holding another lock
+/// (Host::publish_refreshed under the publish-order lock) serve once before taking it.
 pub(crate) fn serve(host: &Host, mut card: ThreadCard) -> ThreadCard {
     let mut a = host.inner.bot.attention.lock().expect("attention");
     load(host, &mut a);

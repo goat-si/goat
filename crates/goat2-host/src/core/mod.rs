@@ -1152,6 +1152,11 @@ impl Host {
     /// under the thread's publish lock and read from the store inside it: a thread deleted
     /// meanwhile publishes nothing, so a refresh never follows its \`CardRemoved\` (lane E).
     pub(crate) fn publish_refreshed(&self, id: &ThreadId) -> bool {
+        // Warm the unread cache first: serve() reads the log only when the thread's newest-news
+        // seq is not cached, and that read must not happen under the publish lock.
+        if let Some(card) = self.inner.store.card(id) {
+            let _ = crate::bot::attention::serve(self, card);
+        }
         let order = self.publish_order(id);
         let _ordered = order.lock().expect("publish order");
         let Some(card) = self.inner.store.card(id) else {
