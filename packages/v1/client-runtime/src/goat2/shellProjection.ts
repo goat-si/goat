@@ -10,8 +10,9 @@ import * as DateTime from "effect/DateTime";
 
 const date = (value: string | null | undefined) => value == null ? null : DateTime.makeUnsafe(value);
 
-// M-B map B/G: these values are display stand-ins, not authoritative history.
-export const STAND_IN_FIELDS = ["createdAt", "latestUserMessageAt", "itemCount", "visibleItemCount", "latestVisibleMessage", "interactionMode", "lineage.rootThreadId", "createdBy", "creationSource", "workspaceRoot", "lastVisitedAt", "markedUnreadCompletionAt"] as const;
+// M-B map B/G: these values are display stand-ins, not authoritative history. createdAt and latestUserMessageAt
+// are real card fields since C5-34 (lane A fold, goat2 80faa5aaa2b); an older card without them uses updatedAt / lastActivityAt.
+export const STAND_IN_FIELDS = ["itemCount", "visibleItemCount", "latestVisibleMessage", "interactionMode", "lineage.rootThreadId", "createdBy", "creationSource", "workspaceRoot", "lastVisitedAt", "markedUnreadCompletionAt"] as const;
 const folderPrefix = "goat2-folder:";
 export const isGoat2FolderProjectId = (id: string): boolean => id.startsWith(folderPrefix);
 const folderId = (card: ThreadCard) => folderPrefix + (card.engine.cwd || "");
