@@ -57,3 +57,29 @@ or write the guide by hand" with a View log link. It never opens a dock request.
 **GOAT 2.** Every PR write from an outside MCP client answers `capability_denied` with "Outside MCP clients
 get PR writes with accounts and client sessions, Part 10" before any reservation, dock request, log entry or
 provider call. UI writes and agent-thread writes are complete.
+
+## F6. A fresh one-shot read does not refresh the cache (P3-G WP3)
+
+**v1.** A summary read that bypasses the cache still records its result as the last good summary for stale
+recovery: `apps/server/src/pullRequest/PullRequestService.ts:2708`.
+
+**GOAT 2.** A fresh read (agent `pr_get` with `fresh`) is independent: it never joins or replaces a shared
+flight and never writes the cache, so an agent's forced read cannot change what a visible surface shows.
+
+## F7. Repository names compare exactly except on GitHub (P3-G WP3)
+
+**v1.** Routing lowercases repository comparisons broadly and accepts canonical and alternate identities:
+`apps/server/src/pullRequest/PullRequestService.ts:643-765`.
+
+**GOAT 2.** A PR is served for a thread only when its host (case-insensitive) and repository match the thread's
+project repository identity; the repository compares case-insensitively on GitHub and exactly elsewhere.
+Alternate identities and v1's broader lowercasing are WP4 parity items, before production activation.
+
+## F8. Invalidations re-read at most once per second per subscription (P3-G WP3)
+
+**v1.** Every invalidation notifies readers, which read again: `apps/server/src/ws.ts:2621-2637`,
+`apps/server/src/pullRequest/PullRequestService.ts:3318-3349`.
+
+**GOAT 2.** An invalidation during a read asks for one more read after it; invalidation-driven reads are at
+most one per second per subscription, so a burst costs at most two reads. The 60 s detail TTL (10 min merged)
+is unchanged.
