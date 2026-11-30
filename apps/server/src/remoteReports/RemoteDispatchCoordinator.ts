@@ -42,7 +42,7 @@ import {
   remoteTaskObservationJson,
   committedTaskResult,
   importRemoteTaskClaim,
-  waitForRemoteTask,
+  waitForTaskDispatch,
   observeRemoteTask,
   replayRemoteTaskCancel,
   requestRemoteTaskCancel,
@@ -314,7 +314,13 @@ const make = Effect.gen(function* () {
             ? observed
             : null;
         const state =
-          won === null ? (next ?? "running") : won.status === "cancelled" ? "cancelled" : "settled";
+          won?.status === "failed" && won.remote?.preparation?.retryableFailure
+            ? "running"
+            : won === null
+              ? (next ?? "running")
+              : won.status === "cancelled"
+                ? "cancelled"
+                : "settled";
         const runStatus = won?.status ?? known?.status ?? r.known_run_status;
         yield* db(
           sql.withTransaction(
@@ -644,25 +650,7 @@ const make = Effect.gen(function* () {
   const observe = Effect.fn("RemoteDispatchCoordinator.observe")(function* (r: Row) {
     if (r.kind === "task")
       return yield* gate(taskHosts, r.host, 32).withPermits(1)(
-        taskEffect(
-          waitForRemoteTask({
-            row: taskRecord(r),
-            reportsSupported: r.reports_supported === 1,
-            readKey: r.read_key,
-            afterSequence: r.report_cursor,
-            knownRun:
-              r.known_run_id === null || r.known_run_status === null
-                ? null
-                : {
-                    runId: r.known_run_id,
-                    status: r.known_run_status,
-                    // Echoed back so an open question releases the wait once, not every call.
-                    pendingRequestIds: r.pending_request_ids ?? [],
-                    // Omitted when unset, so an older remote is not released on every call.
-                    ...(r.observation == null ? {} : { observation: r.observation }),
-                  },
-          }),
-        ),
+        taskEffect(waitForTaskDispatch(r, taskRecord(r))),
       );
     const answer = yield* call(r, "goat_origin_reports_wait", {
       correlationId: r.correlation_id,
@@ -838,6 +826,14 @@ const make = Effect.gen(function* () {
               sql`UPDATE remote_dispatches SET last_error = 'cancel pending: interrupt refused or unavailable' WHERE correlation_id = ${id} AND state = 'running'`,
             ),
           );
+          yield* Effect.sleep(yield* retryDelayMs(backoff));
+          backoff = Math.min(300_000, backoff * 2);
+        } else if (
+          r.kind === "task" &&
+          r.reports_supported === 0 &&
+          answer.success.observedRun?.preparation?.retryableFailure
+        ) {
+          // Unlike reports_wait, thread_wait immediately returns the failed run on every poll.
           yield* Effect.sleep(yield* retryDelayMs(backoff));
           backoff = Math.min(300_000, backoff * 2);
         } else if (waitingForRun) {

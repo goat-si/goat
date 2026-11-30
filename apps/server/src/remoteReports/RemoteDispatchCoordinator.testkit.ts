@@ -66,7 +66,10 @@ export const answer = (
     summary: status === "completed" ? "done" : null,
   },
 });
-export const makeFixture = Effect.fn("test.dispatchFixture")(function* (migrate: boolean) {
+export const makeFixture = Effect.fn("test.dispatchFixture")(function* (
+  migrate: boolean,
+  originTasks?: Pick<Threads.ThreadManagementServiceShape, "dispatch" | "getThreadRecords">,
+) {
   const sql = yield* SqlClient.SqlClient;
   if (migrate) {
     for (const migration of [Migration0062, Migration0063, Migration0065, Migration0068])
@@ -256,6 +259,7 @@ export const makeFixture = Effect.fn("test.dispatchFixture")(function* (migrate:
           }
           return { sequence: receipts.size, storedEvents: [] };
         }),
+      ...originTasks,
     }),
   );
   const layer = Coordinator.layer.pipe(Layer.provide(dependencies));

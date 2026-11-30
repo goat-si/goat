@@ -42,6 +42,7 @@ export function retryRequiredDeliverable(
     child.requestKey !== requiredDeliverableRequestKey(item.id, item.attempt) ||
     !isChannelChildWorkTerminal(child.state) ||
     (item.review !== undefined && item.review.childWorkId !== child.childWorkId) ||
+    (observed?.state === "awaiting_acceptance" && observed.childWorkId === child.childWorkId) ||
     item.review?.decision === "accepted"
   )
     return undefined;

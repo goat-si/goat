@@ -186,6 +186,7 @@ export function threadRun(run: OrchestrationV2Run): OrchestratorMcpThreadRun {
   return {
     runId: run.id,
     ordinal: run.ordinal,
+    ...(run.preparation === undefined ? {} : { preparationGeneration: run.preparation.generation }),
     status: run.status,
     ...(run.terminationCause === undefined ? {} : { terminationCause: run.terminationCause }),
     ...startHoldOf(run),

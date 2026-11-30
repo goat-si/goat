@@ -6,6 +6,7 @@
  * @module remoteThreadObservation
  */
 import {
+  channelWorkerObservationEquals,
   ChannelWorkerObservation,
   type RemoteKnownRun,
   type RemoteObservedRun,
@@ -49,3 +50,46 @@ export const persistThreadObservation = Effect.fn("remoteThreadObservation.persi
     observation = ${encodeObservation(observed.observation)}
     WHERE correlation_id = ${correlationId}`;
 });
+
+const sameRequestIds = (
+  known: ReadonlyArray<string> | undefined,
+  observed: ReadonlyArray<string> | undefined,
+) => known === undefined || known.join("\n") === (observed ?? []).join("\n");
+const sameHolds = (known: RemoteKnownRun["holds"], observed: RemoteObservedRun["holds"]) =>
+  known === undefined ||
+  (known.backgroundTasks === (observed?.backgroundTasks ?? 0) &&
+    known.continuationPending === (observed?.continuationPending ?? false));
+const sameObservation = (
+  known: RemoteKnownRun["observation"],
+  observed: RemoteObservedRun["observation"],
+) => {
+  if (known === undefined || channelWorkerObservationEquals(known, observed)) return true;
+  if (!observed?.needsYou.some((need) => need.handoff !== undefined)) return false;
+  // An older origin echoes the approval kind and time without its durable reference.
+  return channelWorkerObservationEquals(known, {
+    ...observed,
+    needsYou: observed.needsYou.map(({ handoff, ...need }, index) =>
+      handoff !== undefined && known.needsYou[index]?.handoff !== undefined
+        ? { ...need, handoff }
+        : need,
+    ),
+  });
+};
+/**
+ * Whether a read differs from the caller's last view. Questions, holds and the
+ * observation count only when the caller sent them, so an older origin that cannot
+ * echo them back is not released on every call while a question is open.
+ */
+export const observedRunChanged = (
+  known: RemoteKnownRun | null,
+  observed: RemoteObservedRun | null,
+) =>
+  (observed?.runId ?? null) !== (known?.runId ?? null) ||
+  (observed?.status ?? null) !== (known?.status ?? null) ||
+  (known !== null &&
+    observed !== null &&
+    ((known.preparationGeneration !== undefined &&
+      known.preparationGeneration !== observed.preparation?.generation) ||
+      !sameRequestIds(known.pendingRequestIds, observed.pendingRequestIds) ||
+      !sameHolds(known.holds, observed.holds) ||
+      !sameObservation(known.observation, observed.observation)));

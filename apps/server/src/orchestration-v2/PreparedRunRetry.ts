@@ -104,6 +104,10 @@ export const dispatchPreparedRunRetry = Effect.fn("Orchestrator.dispatchPrepared
       payload: {
         ...state.run,
         status: "preparing",
+        preparation: {
+          generation: (state.run.preparation?.generation ?? 0) + 1,
+          retryableFailure: false,
+        },
         terminationCause: undefined,
         completedAt: null,
       },
