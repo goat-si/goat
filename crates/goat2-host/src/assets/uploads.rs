@@ -316,8 +316,10 @@ pub struct AttachmentUploads {
     /// Drafts an input in this process is binding now, by draft id, with that input's key: a
     /// settle from the log (startup, sweep) leaves them alone.
     in_flight: Mutex<HashMap<String, u64>>,
-    /// The next binding attempt id; starts at this run's clock in microseconds so ids never repeat
-    /// across restarts.
+    /// The next binding attempt id; starts at this run's clock in microseconds so ids do not repeat
+    /// across restarts. A clock stepped back across a restart could in theory repeat one; startup
+    /// settles every tentative binding before this run binds anything, so a repeat could only
+    /// meet a binding that settle already handled (lane E check P3).
     next_attempt: std::sync::atomic::AtomicU64,
     /// Tests: refused settles wait here ([Self::hold_settles_for_tests]).
     settle_hold: Mutex<[Option<SettleHold>; 2]>,
@@ -1450,6 +1452,10 @@ impl AttachmentUploads {
         }
         out
     }
+
+    // The test hooks below (failpoints, settle holds, a forced refusal) are compiled into the host
+    // as doc(hidden) methods; each costs one uncontended check when unset. A test-hooks feature can
+    // take them out of release builds later (lane E check P3).
 
     /// Tests only: settles of refused (`written` false) or accepted (true) inputs wait until the
     /// returned hold is released.

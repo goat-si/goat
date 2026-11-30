@@ -1779,7 +1779,158 @@ fn thread_value(id: &ThreadId) -> CommandValue {
     }
 }
 
+/// Runs one command. The arms live in part functions (execute_0 to execute_10), each built in its own frame and
+/// boxed ([execute_part]): a debug build keeps every temporary of a function in its stack frame, so the
+/// single match these arms were (about 860 KiB of frame, measured) pushed 2 MiB test threads near
+/// their limit; now a command pays only its own part's frame. A new Command needs an arm in one
+/// execute_N and the same N in [execute_part], which lists every variant (no wildcard), so a new
+/// variant is a compile error there until it is placed.
 async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> Executed {
+    let part = execute_part(&frame);
+    execute_boxed(part, host, frame, arrived).await
+}
+
+/// The part of [execute] that holds this command's arms.
+fn execute_part(frame: &Command) -> u8 {
+    match frame {
+        Command::ForgetMachine { .. }
+        | Command::ForkThread { .. }
+        | Command::TrustMachine { .. }
+        | Command::WorkspaceWriteFile { .. } => 0,
+        Command::OpenMachine { .. }
+        | Command::SetMachineInterest { .. }
+        | Command::StartThread { .. } => 1,
+        Command::AnswerPhonePairing { .. }
+        | Command::BrowseDirectory { .. }
+        | Command::CancelPhoneInvite { .. }
+        | Command::ComputerUsePermissions { .. }
+        | Command::CreateAttachmentUploadUrl { .. }
+        | Command::CreatePhoneInvite { .. }
+        | Command::GetThreadWorkspaceStatus { .. }
+        | Command::RemovePhones { .. }
+        | Command::RespondWorktreeCleanupPreview { .. }
+        | Command::RestoreThreadWorkspace { .. }
+        | Command::RunStorageCleanup { .. }
+        | Command::TerminalOpenTui { .. } => 2,
+        Command::ResumeQueue { .. }
+        | Command::SendInput { .. }
+        | Command::StopAgents { .. }
+        | Command::StopThread { .. } => 3,
+        Command::ArchiveThread { .. }
+        | Command::DeleteThread { .. }
+        | Command::PinThread { .. }
+        | Command::RegenerateThreadTitle { .. }
+        | Command::ReorderPinnedThread { .. }
+        | Command::ResolveRequest { .. }
+        | Command::SetAutoSettle { .. }
+        | Command::SettleThread { .. }
+        | Command::SnoozeThread { .. }
+        | Command::UnpinThread { .. }
+        | Command::UnsettleThread { .. }
+        | Command::UnsnoozeThread { .. } => 4,
+        Command::CancelQueued { .. }
+        | Command::ChangeThread { .. }
+        | Command::EditQueued { .. }
+        | Command::PromoteToSteer { .. }
+        | Command::RenameThread { .. }
+        | Command::ReorderQueued { .. } => 5,
+        Command::CreateBot { .. }
+        | Command::DeleteProviderInstance { .. }
+        | Command::ListBotNotes { .. }
+        | Command::RefreshProviders { .. }
+        | Command::SetProviderInstance { .. }
+        | Command::UpdateBot { .. }
+        | Command::WriteBotNotes { .. } => 6,
+        Command::AcceptAcpRegistryUrlAuth { .. }
+        | Command::PrepareAcpRegistryAgent { .. }
+        | Command::ProviderAuthCancel { .. }
+        | Command::ProviderAuthLogout { .. }
+        | Command::ProviderAuthRespond { .. }
+        | Command::ProviderAuthStart { .. }
+        | Command::ProviderInstallCancel { .. }
+        | Command::ProviderInstallStart { .. }
+        | Command::SearchAcpRegistry { .. } => 7,
+        Command::ChangeThreadWorkspace { .. }
+        | Command::CreateAssetUrl { .. }
+        | Command::CreateProject { .. }
+        | Command::DeleteProject { .. }
+        | Command::GetTurnItem { .. }
+        | Command::HandoffWorktree { .. }
+        | Command::MarkRead { .. }
+        | Command::OpenProjectFolder { .. }
+        | Command::RetryThread { .. }
+        | Command::UpdateProject { .. } => 8,
+        Command::RemoveMcpServer { .. }
+        | Command::RescanGlobalSkills { .. }
+        | Command::UpdateSettings { .. }
+        | Command::UpsertMcpServer { .. } => 9,
+        Command::RemoveGlobalSkill { .. }
+        | Command::SubscribeFleet { .. }
+        | Command::SubscribePhones { .. }
+        | Command::SubscribeStorageCleanup { .. }
+        | Command::SubscribeProviders { .. }
+        | Command::SubscribeInbox { .. }
+        | Command::SubscribeAttention { .. }
+        | Command::SubscribeSettings { .. }
+        | Command::SubscribeProjects { .. }
+        | Command::SubscribeHostStatus { .. }
+        | Command::AnswerSecretRequest { .. }
+        | Command::McpAppRequest { .. }
+        | Command::SubscribeCards { .. }
+        | Command::SubscribeThread { .. }
+        | Command::Unsubscribe { .. }
+        | Command::ReadPage { .. }
+        | Command::ResyncItem { .. }
+        | Command::VcsDiff { .. }
+        | Command::VcsPatch { .. }
+        | Command::TerminalOpen { .. }
+        | Command::TerminalList { .. }
+        | Command::TerminalClose { .. }
+        | Command::TerminalClear { .. }
+        | Command::TerminalRestart { .. }
+        | Command::ListRefs { .. }
+        | Command::SubscribeTerminal { .. }
+        | Command::TerminalInput { .. }
+        | Command::TerminalResize { .. }
+        | Command::WorkspaceListEntries { .. }
+        | Command::WorkspaceReadFile { .. }
+        | Command::WorkspaceAssetUrl { .. }
+        | Command::WorkspaceGitStatus { .. }
+        | Command::SubscribeWorkspace { .. }
+        | Command::Pong { .. }
+        | Command::MergeBack { .. }
+        | Command::HandoffTakeOver { .. }
+        | Command::DesktopScreenAttach { .. }
+        | Command::ScreenTabReply { .. }
+        | Command::ScreenTabEvent { .. } => 10,
+    }
+}
+
+/// One part of [execute], built in its own frame and boxed.
+#[inline(never)]
+fn execute_boxed<'a>(
+    part: u8,
+    host: &'a Host,
+    frame: Command,
+    arrived: tokio::time::Instant,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Executed> + Send + 'a>> {
+    match part {
+        0 => Box::pin(execute_0(host, frame, arrived)),
+        1 => Box::pin(execute_1(host, frame, arrived)),
+        2 => Box::pin(execute_2(host, frame, arrived)),
+        3 => Box::pin(execute_3(host, frame, arrived)),
+        4 => Box::pin(execute_4(host, frame, arrived)),
+        5 => Box::pin(execute_5(host, frame, arrived)),
+        6 => Box::pin(execute_6(host, frame, arrived)),
+        7 => Box::pin(execute_7(host, frame, arrived)),
+        8 => Box::pin(execute_8(host, frame, arrived)),
+        9 => Box::pin(execute_9(host, frame, arrived)),
+        _ => Box::pin(execute_10(host, frame, arrived)),
+    }
+}
+
+#[allow(unused_variables)]
+async fn execute_0(host: &Host, frame: Command, arrived: tokio::time::Instant) -> Executed {
     let store = host.inner.store.clone();
     match frame {
         Command::ForkThread {
@@ -1893,6 +2044,14 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                 .into()),
             }
         }
+        _ => Err(command_error(Reason::InvalidRequest, "not a command frame").into()),
+    }
+}
+
+#[allow(unused_variables)]
+async fn execute_1(host: &Host, frame: Command, arrived: tokio::time::Instant) -> Executed {
+    let store = host.inner.store.clone();
+    match frame {
         Command::OpenMachine { .. }
         | Command::SetMachineInterest { .. }
         | Command::StartThread {
@@ -1901,215 +2060,6 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             Reason::NotAvailable,
             "remote machines are not available yet",
         )),
-        Command::RunStorageCleanup { .. }
-        | Command::RespondWorktreeCleanupPreview { .. }
-        | Command::GetThreadWorkspaceStatus { .. }
-        | Command::RestoreThreadWorkspace { .. } => Err(Refused::passing(
-            Reason::NotAvailable,
-            "storage cleanup is not available on this host yet",
-        )),
-        // C5-36: a URL to PUT one attachment's bytes to (assets/uploads.rs). The thread's upload
-        // record keeps the answer, so the same key replays it after a restart or once the command
-        // cache let it go, also after the URL expired; other arguments under it are a conflict.
-        Command::CreateAttachmentUploadUrl {
-            client_request_id,
-            thread_id,
-            attachment,
-            ..
-        } => create_attachment_upload_boxed(host, client_request_id, thread_id, attachment).await,
-        // R-D phones: reached only on a host that serves no phones (with phones the command path above makes it)
-        // slice 4's host part serves cancel_phone_invite; until then it passes, so a resend runs again then
-        // C5-38: answered above where crate::cua::status serves it (macOS); elsewhere it passes
-        Command::ComputerUsePermissions { .. } => Err(Refused::passing(
-            Reason::NotAvailable,
-            "computer use permissions are not available on this host",
-        )),
-        Command::CreatePhoneInvite { .. } | Command::CancelPhoneInvite { .. } => {
-            Err(Refused::passing(
-                Reason::NotAvailable,
-                "phones are not available on this host",
-            ))
-        }
-        Command::AnswerPhonePairing {
-            pairing_id, accept, ..
-        } => match host.inner.phones.get() {
-            None => Err(Refused::passing(
-                Reason::NotAvailable,
-                "phones are not available on this host",
-            )),
-            Some(phones) => {
-                use crate::phones::AnswerError;
-                // the phone's 200 names this machine: no accept before its identity is known
-                let answered = if accept && crate::api::WsHost::this_machine(host).is_none() {
-                    Err(AnswerError::NotAvailable)
-                } else {
-                    phones.answer(&pairing_id, accept).await
-                };
-                match answered {
-                    Ok(()) => Ok(CommandValue::default()),
-                    Err(AnswerError::NotFound) => Err(command_error(
-                        Reason::PairingNotFound,
-                        "no such phone pairing waits",
-                    )
-                    .into()),
-                    Err(AnswerError::AlreadyAnswered) => Err(command_error(
-                        Reason::AlreadyAnswered,
-                        "the phone pairing was answered already",
-                    )
-                    .into()),
-                    Err(AnswerError::Full) => Err(command_error(
-                        Reason::PhonesFull,
-                        "this machine lists the most phones it can",
-                    )
-                    .into()),
-                    // nothing changed and the pairing still waits: a resend tries again
-                    Err(AnswerError::NotSaved) => Err(Refused::passing(
-                        Reason::PhonesNotSaved,
-                        "the phone could not be saved; the pairing still waits",
-                    )),
-                    Err(AnswerError::NotAvailable) => Err(Refused::passing(
-                        Reason::NotAvailable,
-                        "this machine's identity is not known yet",
-                    )),
-                }
-            }
-        },
-        // R-D phones slice 3b: fails toward revoking; the save failure is reported after
-        Command::RemovePhones { phone_ids, .. } => match host.inner.phones.get() {
-            None => Err(Refused::passing(
-                Reason::NotAvailable,
-                "phones are not available on this host",
-            )),
-            Some(phones) => match phones.remove(&phone_ids).await {
-                Ok(()) => Ok(CommandValue::default()),
-                Err(crate::phones::RemoveError::NotSaved) => Err(command_error(
-                    Reason::PhonesNotSaved,
-                    "the phones were removed, but the list could not be saved",
-                )
-                .into()),
-                // passing: a resend asks again and gets the node's state then
-                Err(crate::phones::RemoveError::NotRevokedAtNode) => Err(Refused::passing(
-                    Reason::PhonesNotRevokedAtNode,
-                    "the phones were removed here, but the Pen node has not taken the change yet",
-                )),
-            },
-        },
-        // C5-23: served by P3-F's files module on the connection (files/ws.rs, before this command
-        // path); a caller that reaches here without one gets a passing refusal.
-        Command::BrowseDirectory { .. } => Err(Refused::passing(
-            Reason::NotAvailable,
-            "browsing the host's folders is not available in this host build yet",
-        )),
-        Command::TerminalOpenTui {
-            thread_id,
-            cols,
-            rows,
-            ..
-        } => {
-            if let Some(problem) = crate::terminal::ws::grid_problem(cols, rows) {
-                return Err(command_error(Reason::InvalidRequest, problem).into());
-            }
-            let info = ask(host, &thread_id, |reply| Msg::OpenTui((cols, rows), reply)).await?;
-            Ok(CommandValue {
-                thread_id: Some(thread_id),
-                terminal: Some(crate::terminal::ws::summary(info)),
-                ..Default::default()
-            })
-        }
-        Command::SendInput {
-            client_request_id,
-            thread_id,
-            text,
-            mode,
-            attachments,
-            workspace_strategy,
-            ..
-        } => {
-            // P5-W: a strategy on a send chooses the workspace of a thread that has none and
-            // no message yet (v1 message.dispatch defer_start: the workspace is prepared before
-            // the run this message starts, Orchestrator.ts:6321). GOAT 2's workspace belongs to
-            // the thread, so a later send cannot change it (change_thread_workspace does).
-            if let Some(strategy) = workspace_strategy {
-                let card = host
-                    .inner
-                    .store
-                    .card(&thread_id)
-                    .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
-                let has_message = host
-                    .inner
-                    .store
-                    .read_after(&thread_id, 0)
-                    .map_err(store_error)?
-                    .iter()
-                    .any(|l| matches!(l.event, LogEvent::InputAccepted(_)));
-                // A first send refused after its workspace was recorded (a hold, a fence) leaves
-                // the workspace and no message: the same strategy again is that retry.
-                let same_again = !has_message
-                    && card.workspace.is_some()
-                    && match crate::worktree::wiring::load_launch(
-                        &host.inner.opts.data_dir,
-                        &thread_id,
-                    ) {
-                        Ok(Some(launch)) => launch.strategy == strategy,
-                        _ => {
-                            card.workspace
-                                == Some(crate::worktree::prepare::initial_workspace(
-                                    std::path::Path::new(&card.engine.cwd),
-                                    &strategy,
-                                ))
-                        }
-                    };
-                if (has_message || card.workspace.is_some()) && !same_again {
-                    return Err(command_error(
-                        Reason::NotAllowed,
-                        "The workspace is chosen with a thread's first message; this thread already has one.",
-                    )
-                    .into());
-                }
-                if !same_again {
-                    crate::worktree::wiring::record_workspace(host, &card, strategy)
-                        .map_err(store_error)?;
-                }
-            }
-            // C5-36: every attachment is a finished upload of this thread, sent as the host
-            // recorded it, and is recorded as sent before the input line is written, so the
-            // upload sweep never removes a blob a log line names. (A refusal here after the
-            // workspace was recorded is the case the same-strategy retry above covers.)
-            let mut attachments = attachments.unwrap_or_default();
-            let mut bound = (Vec::new(), 0);
-            if let Some(refused) = resolve_attachments_in_place(
-                host,
-                &thread_id,
-                &mut attachments,
-                &mut bound,
-                &client_request_id,
-            ) {
-                return Err(*refused);
-            }
-            let key = (!bound.0.is_empty()).then(|| client_request_id.clone());
-            let reply = send_input(
-                host,
-                &thread_id,
-                NewInput {
-                    caller_run: None,
-                    from: InputSource::User,
-                    kind: None,
-                    source: None,
-                    request_hash: None,
-                    target_boundary: None,
-                    text,
-                    attachments,
-                    mode: Some(mode),
-                    client_request_id,
-                },
-            )
-            .await;
-            // Drafts this input bound are settled with it (C5-36 review r1 P1 on f4a969b03e).
-            if let Some(key) = key {
-                settle_binding(host, &thread_id, &bound, &key, reply.is_ok());
-            }
-            reply
-        }
         Command::StartThread {
             client_request_id,
             kind,
@@ -2312,6 +2262,231 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             // actor (actor.rs accept_with), for this first message and for one sent later.
             reply
         }
+        _ => Err(command_error(Reason::InvalidRequest, "not a command frame").into()),
+    }
+}
+
+#[allow(unused_variables)]
+async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -> Executed {
+    let store = host.inner.store.clone();
+    match frame {
+        Command::RunStorageCleanup { .. }
+        | Command::RespondWorktreeCleanupPreview { .. }
+        | Command::GetThreadWorkspaceStatus { .. }
+        | Command::RestoreThreadWorkspace { .. } => Err(Refused::passing(
+            Reason::NotAvailable,
+            "storage cleanup is not available on this host yet",
+        )),
+        // C5-36: a URL to PUT one attachment's bytes to (assets/uploads.rs). The thread's upload
+        // record keeps the answer, so the same key replays it after a restart or once the command
+        // cache let it go, also after the URL expired; other arguments under it are a conflict.
+        Command::CreateAttachmentUploadUrl {
+            client_request_id,
+            thread_id,
+            attachment,
+            ..
+        } => create_attachment_upload_boxed(host, client_request_id, thread_id, attachment).await,
+        // R-D phones: reached only on a host that serves no phones (with phones the command path above makes it)
+        // slice 4's host part serves cancel_phone_invite; until then it passes, so a resend runs again then
+        // C5-38: answered above where crate::cua::status serves it (macOS); elsewhere it passes
+        Command::ComputerUsePermissions { .. } => Err(Refused::passing(
+            Reason::NotAvailable,
+            "computer use permissions are not available on this host",
+        )),
+        Command::CreatePhoneInvite { .. } | Command::CancelPhoneInvite { .. } => {
+            Err(Refused::passing(
+                Reason::NotAvailable,
+                "phones are not available on this host",
+            ))
+        }
+        Command::AnswerPhonePairing {
+            pairing_id, accept, ..
+        } => match host.inner.phones.get() {
+            None => Err(Refused::passing(
+                Reason::NotAvailable,
+                "phones are not available on this host",
+            )),
+            Some(phones) => {
+                use crate::phones::AnswerError;
+                // the phone's 200 names this machine: no accept before its identity is known
+                let answered = if accept && crate::api::WsHost::this_machine(host).is_none() {
+                    Err(AnswerError::NotAvailable)
+                } else {
+                    phones.answer(&pairing_id, accept).await
+                };
+                match answered {
+                    Ok(()) => Ok(CommandValue::default()),
+                    Err(AnswerError::NotFound) => Err(command_error(
+                        Reason::PairingNotFound,
+                        "no such phone pairing waits",
+                    )
+                    .into()),
+                    Err(AnswerError::AlreadyAnswered) => Err(command_error(
+                        Reason::AlreadyAnswered,
+                        "the phone pairing was answered already",
+                    )
+                    .into()),
+                    Err(AnswerError::Full) => Err(command_error(
+                        Reason::PhonesFull,
+                        "this machine lists the most phones it can",
+                    )
+                    .into()),
+                    // nothing changed and the pairing still waits: a resend tries again
+                    Err(AnswerError::NotSaved) => Err(Refused::passing(
+                        Reason::PhonesNotSaved,
+                        "the phone could not be saved; the pairing still waits",
+                    )),
+                    Err(AnswerError::NotAvailable) => Err(Refused::passing(
+                        Reason::NotAvailable,
+                        "this machine's identity is not known yet",
+                    )),
+                }
+            }
+        },
+        // R-D phones slice 3b: fails toward revoking; the save failure is reported after
+        Command::RemovePhones { phone_ids, .. } => match host.inner.phones.get() {
+            None => Err(Refused::passing(
+                Reason::NotAvailable,
+                "phones are not available on this host",
+            )),
+            Some(phones) => match phones.remove(&phone_ids).await {
+                Ok(()) => Ok(CommandValue::default()),
+                Err(crate::phones::RemoveError::NotSaved) => Err(command_error(
+                    Reason::PhonesNotSaved,
+                    "the phones were removed, but the list could not be saved",
+                )
+                .into()),
+                // passing: a resend asks again and gets the node's state then
+                Err(crate::phones::RemoveError::NotRevokedAtNode) => Err(Refused::passing(
+                    Reason::PhonesNotRevokedAtNode,
+                    "the phones were removed here, but the Pen node has not taken the change yet",
+                )),
+            },
+        },
+        // C5-23: served by P3-F's files module on the connection (files/ws.rs, before this command
+        // path); a caller that reaches here without one gets a passing refusal.
+        Command::BrowseDirectory { .. } => Err(Refused::passing(
+            Reason::NotAvailable,
+            "browsing the host's folders is not available in this host build yet",
+        )),
+        Command::TerminalOpenTui {
+            thread_id,
+            cols,
+            rows,
+            ..
+        } => {
+            if let Some(problem) = crate::terminal::ws::grid_problem(cols, rows) {
+                return Err(command_error(Reason::InvalidRequest, problem).into());
+            }
+            let info = ask(host, &thread_id, |reply| Msg::OpenTui((cols, rows), reply)).await?;
+            Ok(CommandValue {
+                thread_id: Some(thread_id),
+                terminal: Some(crate::terminal::ws::summary(info)),
+                ..Default::default()
+            })
+        }
+        _ => Err(command_error(Reason::InvalidRequest, "not a command frame").into()),
+    }
+}
+
+#[allow(unused_variables)]
+async fn execute_3(host: &Host, frame: Command, arrived: tokio::time::Instant) -> Executed {
+    let store = host.inner.store.clone();
+    match frame {
+        Command::SendInput {
+            client_request_id,
+            thread_id,
+            text,
+            mode,
+            attachments,
+            workspace_strategy,
+            ..
+        } => {
+            // P5-W: a strategy on a send chooses the workspace of a thread that has none and
+            // no message yet (v1 message.dispatch defer_start: the workspace is prepared before
+            // the run this message starts, Orchestrator.ts:6321). GOAT 2's workspace belongs to
+            // the thread, so a later send cannot change it (change_thread_workspace does).
+            if let Some(strategy) = workspace_strategy {
+                let card = host
+                    .inner
+                    .store
+                    .card(&thread_id)
+                    .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
+                let has_message = host
+                    .inner
+                    .store
+                    .read_after(&thread_id, 0)
+                    .map_err(store_error)?
+                    .iter()
+                    .any(|l| matches!(l.event, LogEvent::InputAccepted(_)));
+                // A first send refused after its workspace was recorded (a hold, a fence) leaves
+                // the workspace and no message: the same strategy again is that retry.
+                let same_again = !has_message
+                    && card.workspace.is_some()
+                    && match crate::worktree::wiring::load_launch(
+                        &host.inner.opts.data_dir,
+                        &thread_id,
+                    ) {
+                        Ok(Some(launch)) => launch.strategy == strategy,
+                        _ => {
+                            card.workspace
+                                == Some(crate::worktree::prepare::initial_workspace(
+                                    std::path::Path::new(&card.engine.cwd),
+                                    &strategy,
+                                ))
+                        }
+                    };
+                if (has_message || card.workspace.is_some()) && !same_again {
+                    return Err(command_error(
+                        Reason::NotAllowed,
+                        "The workspace is chosen with a thread's first message; this thread already has one.",
+                    )
+                    .into());
+                }
+                if !same_again {
+                    crate::worktree::wiring::record_workspace(host, &card, strategy)
+                        .map_err(store_error)?;
+                }
+            }
+            // C5-36: every attachment is a finished upload of this thread, sent as the host
+            // recorded it, and is recorded as sent before the input line is written, so the
+            // upload sweep never removes a blob a log line names. (A refusal here after the
+            // workspace was recorded is the case the same-strategy retry above covers.)
+            let mut attachments = attachments.unwrap_or_default();
+            let mut bound = (Vec::new(), 0);
+            if let Some(refused) = resolve_attachments_in_place(
+                host,
+                &thread_id,
+                &mut attachments,
+                &mut bound,
+                &client_request_id,
+            ) {
+                return Err(*refused);
+            }
+            let key = (!bound.0.is_empty()).then(|| client_request_id.clone());
+            let reply = send_input(
+                host,
+                &thread_id,
+                NewInput {
+                    caller_run: None,
+                    from: InputSource::User,
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    target_boundary: None,
+                    text,
+                    attachments,
+                    mode: Some(mode),
+                    client_request_id,
+                },
+            )
+            .await;
+            // Drafts this input bound are settled with it (C5-36 review r1 P1 on f4a969b03e).
+            if let Some(key) = key {
+                settle_binding(host, &thread_id, &bound, &key, reply.is_ok());
+            }
+            reply
+        }
         Command::StopThread { thread_id, .. } => {
             let run_id = ask(host, &thread_id, |tx| Msg::Stop {
                 hold: true,
@@ -2337,6 +2512,14 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             ask(host, &thread_id, Msg::ResumeQueue).await?;
             Ok(thread_value(&thread_id))
         }
+        _ => Err(command_error(Reason::InvalidRequest, "not a command frame").into()),
+    }
+}
+
+#[allow(unused_variables)]
+async fn execute_4(host: &Host, frame: Command, arrived: tokio::time::Instant) -> Executed {
+    let store = host.inner.store.clone();
+    match frame {
         Command::ResolveRequest {
             thread_id,
             request_id,
@@ -2462,6 +2645,14 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             host.regenerate_thread_title(&thread_id).await?;
             Ok(thread_value(&thread_id))
         }
+        _ => Err(command_error(Reason::InvalidRequest, "not a command frame").into()),
+    }
+}
+
+#[allow(unused_variables)]
+async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -> Executed {
+    let store = host.inner.store.clone();
+    match frame {
         Command::RenameThread {
             thread_id, title, ..
         } => change(
@@ -2573,6 +2764,14 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             input_id,
             ..
         } => queue(host, &thread_id, QueueEdit::PromoteToSteer { input_id }).await,
+        _ => Err(command_error(Reason::InvalidRequest, "not a command frame").into()),
+    }
+}
+
+#[allow(unused_variables)]
+async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -> Executed {
+    let store = host.inner.store.clone();
+    match frame {
         Command::CreateBot {
             name,
             purpose,
@@ -2698,6 +2897,14 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
         } => crate::bot::commands::write_bot_notes(host, &bot_id, text, expected_revision)
             .await
             .map_err(Refused::from),
+        _ => Err(command_error(Reason::InvalidRequest, "not a command frame").into()),
+    }
+}
+
+#[allow(unused_variables)]
+async fn execute_7(host: &Host, frame: Command, arrived: tokio::time::Instant) -> Executed {
+    let store = host.inner.store.clone();
+    match frame {
         // Part 2 commands whose host module has not landed yet (provider install, sign-in and
         // ACP registry: lane E slice 2).
         Command::ProviderAuthStart {
@@ -2824,6 +3031,14 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             accepted: Some(accept_url_auth(host, &instance_id, &elicitation_id).await),
             ..Default::default()
         }),
+        _ => Err(command_error(Reason::InvalidRequest, "not a command frame").into()),
+    }
+}
+
+#[allow(unused_variables)]
+async fn execute_8(host: &Host, frame: Command, arrived: tokio::time::Instant) -> Executed {
+    let store = host.inner.store.clone();
+    match frame {
         // C5-27: with runId, that run's item (request_not_found if it has none, never another
         // run's); without it, the newest with the id (older clients).
         Command::GetTurnItem {
@@ -2887,6 +3102,14 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
         | Command::UpdateProject { .. }
         | Command::DeleteProject { .. }
         | Command::OpenProjectFolder { .. } => project_frame(host, &frame).await,
+        _ => Err(command_error(Reason::InvalidRequest, "not a command frame").into()),
+    }
+}
+
+#[allow(unused_variables)]
+async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -> Executed {
+    let store = host.inner.store.clone();
+    match frame {
         // structure/71 I-2: absent fields stay; the change is saved before it is published to
         // subscribe_settings, which carries the new value (the answer has none).
         Command::UpdateSettings {
@@ -3012,6 +3235,14 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                 ..Default::default()
             })
         }
+        _ => Err(command_error(Reason::InvalidRequest, "not a command frame").into()),
+    }
+}
+
+#[allow(unused_variables)]
+async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) -> Executed {
+    let store = host.inner.store.clone();
+    match frame {
         Command::RemoveGlobalSkill { name, .. } => {
             let skills = host.inner.skills.clone();
             let target = name.clone();
@@ -4153,6 +4384,7 @@ fn handoff_take_over(
 
 #[cfg(test)]
 mod dedupe_tests {
+
     use super::*;
 
     /// C5-36 review P1: a start recovered from the log after a restart matches a resend only when
