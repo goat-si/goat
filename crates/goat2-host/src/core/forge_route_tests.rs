@@ -14,6 +14,14 @@ struct Backend(AtomicUsize, std::sync::Mutex<Option<Arc<Gate>>>);
 struct Gate {
     started: tokio::sync::Semaphore,
     release: tokio::sync::Semaphore,
+    dropped: AtomicUsize,
+}
+
+struct ReadDrop(Arc<Gate>);
+impl Drop for ReadDrop {
+    fn drop(&mut self) {
+        self.0.dropped.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 #[async_trait::async_trait]
@@ -25,6 +33,7 @@ impl ForgeBackend for Backend {
         self.0.fetch_add(1, Ordering::SeqCst);
         let gate = self.1.lock().unwrap().clone();
         if let Some(gate) = gate {
+            let _drop = ReadDrop(gate.clone());
             gate.started.add_permits(1);
             gate.release.acquire().await.unwrap().forget();
         }
@@ -99,6 +108,21 @@ async fn fake_reads_are_scoped_and_fresh_reads_bypass_cache() {
     other["id"] = "prj_other".into();
     other["repositoryIdentity"]["canonicalKey"] = "github.com/different/repository".into();
     projects["projects"].as_array_mut().unwrap().push(other);
+    let mut case_project = projects["projects"][0].clone();
+    case_project["id"] = "prj_case".into();
+    case_project["repositoryIdentity"]["canonicalKey"] = "forge.example/Owner/Repo".into();
+    projects["projects"]
+        .as_array_mut()
+        .unwrap()
+        .push(case_project);
+    let mut malformed = projects["projects"][0].clone();
+    malformed["id"] = "prj_malformed".into();
+    malformed["repositoryIdentity"]["canonicalKey"] = "github.com//repo".into();
+    projects["projects"].as_array_mut().unwrap().push(malformed);
+    let mut missing = projects["projects"][0].clone();
+    missing["id"] = "prj_missing".into();
+    missing["repositoryIdentity"] = serde_json::Value::Null;
+    projects["projects"].as_array_mut().unwrap().push(missing);
     std::fs::write(
         dir.path().join("projects.json"),
         serde_json::to_vec(&projects).unwrap(),
@@ -113,6 +137,9 @@ async fn fake_reads_are_scoped_and_fresh_reads_bypass_cache() {
         ("t", "prj_goat"),
         ("other", "prj_mono"),
         ("different", "prj_other"),
+        ("case", "prj_case"),
+        ("malformed", "prj_malformed"),
+        ("missing", "prj_missing"),
     ] {
         store
             .create(
@@ -152,6 +179,65 @@ async fn fake_reads_are_scoped_and_fresh_reads_bypass_cache() {
         }))
         .unwrap()
     };
+    for (thread, project) in [("malformed", "prj_malformed"), ("missing", "prj_missing")] {
+        let err = host
+            .command(command(thread, "goat-si/goat"))
+            .await
+            .unwrap_err();
+        assert_eq!(err.reason, "not_allowed");
+        assert_eq!(err.message, "connect this project to its repository");
+        let providers = serde_json::from_value(serde_json::json!({"type":"forge_providers", "reqId":"invalid", "clientRequestId":format!("invalid-{project}"), "projectId":project})).unwrap();
+        let err = host.command(providers).await.unwrap_err();
+        assert_eq!(err.reason, "not_allowed");
+        assert_eq!(err.message, "connect this project to its repository");
+    }
+    assert_eq!(backend.0.load(Ordering::SeqCst), 0);
+    let no_project = ThreadCreated {
+        kind: ThreadKind::User,
+        title: "test".into(),
+        project_id: None,
+        bot_id: None,
+        parent: None,
+        side_chat_of: None,
+        forked_from: None,
+        engine_ref: None,
+        workspace: None,
+        client_request_id: None,
+        request_hash: None,
+        engine: example.engine.clone(),
+        follow_up_mode: FollowUpMode::Followup,
+    };
+    store
+        .create(&ThreadId::new("no_project"), no_project)
+        .unwrap();
+    assert_eq!(
+        host.command(command("no_project", "goat-si/goat"))
+            .await
+            .unwrap_err()
+            .message,
+        "thread has no project"
+    );
+    let pr_ref = |repository: &str| {
+        serde_json::from_value(
+            serde_json::json!({"host":"FORGE.EXAMPLE", "repository":repository, "number":1}),
+        )
+        .unwrap()
+    };
+    assert!(
+        host.authorize_pull_request(&ThreadId::new("case"), &pr_ref("Owner/Repo"))
+            .is_ok()
+    );
+    assert!(
+        host.authorize_pull_request(&ThreadId::new("case"), &pr_ref("owner/repo"))
+            .is_err()
+    );
+    let archive = serde_json::from_value(serde_json::json!({"type":"archive_thread", "reqId":"archive", "clientRequestId":"archive", "threadId":"case", "archived":true})).unwrap();
+    host.command(archive).await.unwrap();
+    // Archived cards remain accessible; archive is not a revocation policy.
+    assert!(
+        host.authorize_pull_request(&ThreadId::new("case"), &pr_ref("Owner/Repo"))
+            .is_ok()
+    );
     let mismatch = host
         .command(command("different", "goat-si/goat"))
         .await
@@ -217,6 +303,87 @@ async fn fake_reads_are_scoped_and_fresh_reads_bypass_cache() {
     assert_eq!(frame["type"], "pr_changed");
     assert_eq!(frame["pullRequest"]["summary"]["title"], "test");
     assert_eq!(service.visible_surface_count(), 1);
+    for rejected in [
+        serde_json::json!({"type":"subscribe_terminal", "subId":"s", "terminalId":"missing", "cols":0, "rows":24}),
+        serde_json::json!({"type":"subscribe_workspace", "subId":"s", "cwd":"/tmp", "directories":vec![""; goat2_contracts::limits::WORKSPACE_WATCH_DIRS_MAX + 1]}),
+    ] {
+        socket
+            .send(tokio_tungstenite::tungstenite::Message::Text(
+                rejected.to_string().into(),
+            ))
+            .await
+            .unwrap();
+        let reply = tokio::time::timeout(Duration::from_secs(5), socket.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let reply: serde_json::Value = serde_json::from_str(reply.to_text().unwrap()).unwrap();
+        assert_eq!(reply["type"], "error");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while service.visible_surface_count() != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        socket
+            .send(tokio_tungstenite::tungstenite::Message::Text(
+                subscribe.to_string().into(),
+            ))
+            .await
+            .unwrap();
+        let next = tokio::time::timeout(Duration::from_secs(5), socket.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let next: serde_json::Value = serde_json::from_str(next.to_text().unwrap()).unwrap();
+        assert_eq!(next["type"], "pr_changed");
+    }
+    socket
+        .send(tokio_tungstenite::tungstenite::Message::Text(
+            serde_json::json!({"type":"unsubscribe", "subId":"s"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    socket
+        .send(tokio_tungstenite::tungstenite::Message::Text(
+            serde_json::json!({"type":"subscribe_settings", "subId":"unsub_barrier"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let barrier = tokio::time::timeout(Duration::from_secs(5), socket.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let barrier: serde_json::Value = serde_json::from_str(barrier.to_text().unwrap()).unwrap();
+    assert_eq!(barrier["subId"], "unsub_barrier");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while service.visible_surface_count() != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    socket
+        .send(tokio_tungstenite::tungstenite::Message::Text(
+            subscribe.to_string().into(),
+        ))
+        .await
+        .unwrap();
+    let next = tokio::time::timeout(Duration::from_secs(5), socket.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let next: serde_json::Value = serde_json::from_str(next.to_text().unwrap()).unwrap();
+    assert_eq!(next["type"], "pr_changed");
     // A different subscription kind using the same ID must retire the PR feed.
     socket
         .send(tokio_tungstenite::tungstenite::Message::Text(
@@ -329,6 +496,7 @@ async fn fake_reads_are_scoped_and_fresh_reads_bypass_cache() {
     let gate = Arc::new(Gate {
         started: tokio::sync::Semaphore::new(0),
         release: tokio::sync::Semaphore::new(0),
+        dropped: AtomicUsize::new(0),
     });
     *backend.1.lock().unwrap() = Some(gate.clone());
     socket.send(tokio_tungstenite::tungstenite::Message::Text(
@@ -380,9 +548,179 @@ async fn fake_reads_are_scoped_and_fresh_reads_bypass_cache() {
     let barrier: serde_json::Value = serde_json::from_str(barrier.to_text().unwrap()).unwrap();
     assert_eq!(barrier["type"], "settings");
     assert_eq!(barrier["subId"], "barrier");
+    store
+        .create(
+            &ThreadId::new("command_inflight"),
+            ThreadCreated {
+                kind: ThreadKind::User,
+                title: "test".into(),
+                project_id: Some(goat2_contracts::ProjectId::new("prj_goat")),
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                forked_from: None,
+                engine_ref: None,
+                workspace: None,
+                client_request_id: None,
+                request_hash: None,
+                engine: example.engine.clone(),
+                follow_up_mode: FollowUpMode::Followup,
+            },
+        )
+        .unwrap();
+    let gate = Arc::new(Gate {
+        started: tokio::sync::Semaphore::new(0),
+        release: tokio::sync::Semaphore::new(0),
+        dropped: AtomicUsize::new(0),
+    });
+    *backend.1.lock().unwrap() = Some(gate.clone());
+    let command_host = host.clone();
+    let inflight = tokio::spawn(async move {
+        let frame = serde_json::from_value(serde_json::json!({"type":"pr_get", "reqId":"revoked", "clientRequestId":"revoked", "threadId":"command_inflight", "pullRequest":{"host":"github.com", "repository":"goat-si/goat", "number":77}, "fresh":true})).unwrap();
+        command_host.command(frame).await
+    });
+    tokio::time::timeout(Duration::from_secs(5), gate.started.acquire())
+        .await
+        .unwrap()
+        .unwrap()
+        .forget();
+    host.delete_thread(&ThreadId::new("command_inflight"))
+        .await
+        .unwrap();
+    gate.release.add_permits(1);
+    let refusal = tokio::time::timeout(Duration::from_secs(5), inflight)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(refusal.reason, "not_allowed");
+    assert_eq!(
+        refusal.message,
+        "pull request access is no longer available"
+    );
     socket.close(None).await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         while service.visible_surface_count() != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    *backend.1.lock().unwrap() = None;
+    store
+        .create(
+            &ThreadId::new("slots"),
+            ThreadCreated {
+                kind: ThreadKind::User,
+                title: "test".into(),
+                project_id: Some(goat2_contracts::ProjectId::new("prj_goat")),
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                forked_from: None,
+                engine_ref: None,
+                workspace: None,
+                client_request_id: None,
+                request_hash: None,
+                engine: example.engine.clone(),
+                follow_up_mode: FollowUpMode::Followup,
+            },
+        )
+        .unwrap();
+    let (mut full, _) = tokio_tungstenite::connect_async(format!("ws://{address}/ws?token=token"))
+        .await
+        .unwrap();
+    let (mut other, _) = tokio_tungstenite::connect_async(format!("ws://{address}/ws?token=token"))
+        .await
+        .unwrap();
+    for n in 1..=64 {
+        let frame = serde_json::json!({"type":"subscribe_pull_request", "subId":format!("slot{n}"), "threadId":"slots", "pullRequest":{"host":"github.com", "repository":"goat-si/goat", "number":n}});
+        full.send(tokio_tungstenite::tungstenite::Message::Text(
+            frame.to_string().into(),
+        ))
+        .await
+        .unwrap();
+        let reply = tokio::time::timeout(Duration::from_secs(5), full.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let reply: serde_json::Value = serde_json::from_str(reply.to_text().unwrap()).unwrap();
+        assert_eq!(reply["type"], "pr_changed");
+    }
+    assert_eq!(service.visible_surface_count(), 64);
+    let frame = serde_json::json!({"type":"subscribe_pull_request", "subId":"extra", "threadId":"slots", "pullRequest":{"host":"github.com", "repository":"goat-si/goat", "number":65}});
+    other
+        .send(tokio_tungstenite::tungstenite::Message::Text(
+            frame.to_string().into(),
+        ))
+        .await
+        .unwrap();
+    let reply = tokio::time::timeout(Duration::from_secs(5), other.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let reply: serde_json::Value = serde_json::from_str(reply.to_text().unwrap()).unwrap();
+    assert_eq!(reply["code"], "busy");
+    assert_eq!(reply["message"], "pull request surface is unavailable");
+    full.close(None).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while service.visible_surface_count() != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    other
+        .send(tokio_tungstenite::tungstenite::Message::Text(
+            frame.to_string().into(),
+        ))
+        .await
+        .unwrap();
+    let reply = tokio::time::timeout(Duration::from_secs(5), other.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let reply: serde_json::Value = serde_json::from_str(reply.to_text().unwrap()).unwrap();
+    assert_eq!(reply["type"], "pr_changed");
+    assert_eq!(service.visible_surface_count(), 1);
+    other.close(None).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while service.visible_surface_count() != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let gate = Arc::new(Gate {
+        started: tokio::sync::Semaphore::new(0),
+        release: tokio::sync::Semaphore::new(0),
+        dropped: AtomicUsize::new(0),
+    });
+    *backend.1.lock().unwrap() = Some(gate.clone());
+    let (mut pending, _) =
+        tokio_tungstenite::connect_async(format!("ws://{address}/ws?token=token"))
+            .await
+            .unwrap();
+    let frame = serde_json::json!({"type":"subscribe_pull_request", "subId":"pending", "threadId":"slots", "pullRequest":{"host":"github.com", "repository":"goat-si/goat", "number":999}});
+    pending
+        .send(tokio_tungstenite::tungstenite::Message::Text(
+            frame.to_string().into(),
+        ))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), gate.started.acquire())
+        .await
+        .unwrap()
+        .unwrap()
+        .forget();
+    assert_eq!(service.visible_surface_count(), 1);
+    pending.close(None).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while service.visible_surface_count() != 0 || gate.dropped.load(Ordering::SeqCst) != 1 {
             tokio::task::yield_now().await;
         }
     })
@@ -394,6 +732,42 @@ async fn fake_reads_are_scoped_and_fresh_reads_bypass_cache() {
     let unknown = serde_json::from_value(serde_json::json!({"type":"forge_providers", "reqId":"r", "clientRequestId":"k", "projectId":"unknown"})).unwrap();
     assert!(host.command(unknown).await.is_err());
     assert_eq!(backend.0.load(Ordering::SeqCst), calls);
+}
+
+#[test]
+fn malformed_repository_identities_are_refused() {
+    let projects: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../goat2-contracts/tests/fixtures/projects_file/example.json"
+    ))
+    .unwrap();
+    for key in [
+        "github.com",
+        "/owner/repo",
+        "github.com/",
+        "github.com/owner/",
+        "github.com//repo",
+        "github.com/../repo",
+        "github.com/owner/repo extra",
+    ] {
+        let mut value = projects["projects"][0].clone();
+        value["repositoryIdentity"]["canonicalKey"] = key.into();
+        let project: goat2_contracts::Project = serde_json::from_value(value).unwrap();
+        let error = super::commands::forge_repository_identity(&project).unwrap_err();
+        assert_eq!(error.reason, "not_allowed");
+        assert_eq!(error.message, "connect this project to its repository");
+    }
+    let mut value = projects["projects"][0].clone();
+    value["repositoryIdentity"]["canonicalKey"] = "".into();
+    assert!(serde_json::from_value::<goat2_contracts::Project>(value).is_err());
+    let mut value = projects["projects"][0].clone();
+    value["repositoryIdentity"] = serde_json::Value::Null;
+    let project: goat2_contracts::Project = serde_json::from_value(value).unwrap();
+    assert_eq!(
+        super::commands::forge_repository_identity(&project)
+            .unwrap_err()
+            .message,
+        "connect this project to its repository"
+    );
 }
 
 #[tokio::test]

@@ -505,6 +505,27 @@ async fn connection(socket: WebSocket, app: App) {
                         let value: Value = match serde_json::from_str(&text) { Ok(v) => v, Err(e) => { error(&tx,None,None,"bad_frame",bad_frame_message(None,Some(&e))); continue; } };
                         let req_id = value.get("reqId").and_then(Value::as_str).map(str::to_owned);
                         let frame: ClientFrame = match serde_json::from_value(value.clone()) { Ok(f) => f, Err(_) => { error(&tx,None,None,"bad_frame",bad_frame_message(Some(&value),None)); continue; } };
+                        // Workspace subscriptions update their existing watch in place. Every other
+                        // subscribe replaces the old stream even if its own validation refuses it.
+                        let subscription = match &frame {
+                            ClientFrame::SubscribePullRequest { sub_id, .. } | ClientFrame::SubscribeCards { sub_id, .. }
+                            | ClientFrame::SubscribeThread { sub_id, .. } | ClientFrame::SubscribeProviders { sub_id, .. }
+                            | ClientFrame::SubscribeInbox { sub_id, .. } | ClientFrame::SubscribeAttention { sub_id, .. }
+                            | ClientFrame::SubscribeProjects { sub_id, .. } | ClientFrame::SubscribeSettings { sub_id, .. }
+                            | ClientFrame::SubscribeFleet { sub_id, .. } | ClientFrame::SubscribeHostStatus { sub_id, .. }
+                            | ClientFrame::SubscribePhones { sub_id, .. } | ClientFrame::SubscribeTerminal { sub_id, .. }
+                            | ClientFrame::SubscribeWorkspace { sub_id, .. } => Some(sub_id),
+                            _ => None,
+                        };
+                        if let Some(id) = subscription {
+                            let workspace_update = matches!(&frame, ClientFrame::SubscribeWorkspace { .. })
+                                && files_conn.has_live_subscription(id);
+                            if !workspace_update {
+                                files_conn.forget_subscription(id);
+                                providers_subs.lock().expect("providers subs").remove(id);
+                                if let Some((handle, _)) = subs.remove(id) { handle.abort(); }
+                            }
+                        }
                         // Terminal frames (lane P3-T) and workspace frames (lane P3-F) are served by their
                         // modules, outside the command lock.
                         let frame = { let mut spawn_sub = |sub_id: String, handle: JoinHandle<()>| { if let Some((old,_)) = subs.insert(sub_id,(handle,None)) { old.abort(); } };
@@ -533,9 +554,6 @@ async fn connection(socket: WebSocket, app: App) {
                         }
                         match frame {
                             ClientFrame::SubscribePullRequest { sub_id, thread_id, pull_request } => {
-                                // A reused subId replaces its stream as every subscribe does, even when refused.
-                                providers_subs.lock().expect("providers subs").remove(&sub_id);
-                                if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
                                 let Some(forge) = app.host.forge() else { error(&tx,Some(sub_id),None,"not_available","pull requests are not available yet"); continue; };
                                 let request = match app.host.authorize_pull_request(&thread_id, &pull_request) {
                                     Ok(request) => request,

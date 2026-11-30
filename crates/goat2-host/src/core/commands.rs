@@ -976,6 +976,41 @@ pub(crate) async fn handle_merge_back_for(
 }
 
 #[allow(clippy::result_large_err)]
+// RepositoryIdentity has no verification flag. Production forge activation must wait for
+// P5 to verify the current checkout and invalidate identity when its remote changes.
+pub(super) fn forge_repository_identity(
+    project: &goat2_contracts::Project,
+) -> Result<(&str, &str), CommandError> {
+    let refuse = || command_error(Reason::NotAllowed, "connect this project to its repository");
+    let key = project
+        .repository_identity
+        .as_ref()
+        .ok_or_else(refuse)?
+        .canonical_key
+        .as_str();
+    let (host, repository) = key.split_once('/').ok_or_else(refuse)?;
+    let valid_host = !host.is_empty()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+    let valid_path = repository.split('/').count() >= 2
+        && repository.split('/').all(|part| {
+            !part.is_empty()
+                && part != "."
+                && part != ".."
+                && part.chars().all(|c| {
+                    !c.is_whitespace()
+                        && !c.is_control()
+                        && !matches!(c, '\\' | '?' | '#' | ':' | '@')
+                })
+        });
+    if !valid_host || !valid_path {
+        return Err(refuse());
+    }
+    Ok((host, repository))
+}
+
+#[allow(clippy::result_large_err)]
 fn forge_project_request(
     host: &Host,
     project_id: &goat2_contracts::ProjectId,
@@ -987,11 +1022,7 @@ fn forge_project_request(
         .ok()
         .and_then(|projects| projects.get(project_id, false))
         .ok_or_else(|| command_error(Reason::NotAllowed, "project is not available"))?;
-    let (forge_host, repository) = project
-        .repository_identity
-        .as_ref()
-        .and_then(|identity| identity.canonical_key.as_str().split_once('/'))
-        .unwrap_or(("", ""));
+    let (forge_host, repository) = forge_repository_identity(&project)?;
     Ok(crate::forge::PullRequestRef {
         cwd: project.workspace_root.as_str().into(),
         host: forge_host.to_ascii_lowercase(),
@@ -1028,7 +1059,12 @@ async fn forge_read(host: &Host, frame: &Command) -> CommandReply {
                     .map_err(|_| failed())?;
                 forge.read_detail(lease.id()).await.map_err(|_| failed())?
             };
-            if host.authorize_pull_request(thread_id, pull_request)? != request {
+            if host
+                .authorize_pull_request(thread_id, pull_request)
+                .ok()
+                .as_ref()
+                != Some(&request)
+            {
                 return Err(command_error(
                     Reason::NotAllowed,
                     "pull request access is no longer available",
@@ -3558,16 +3594,7 @@ impl WsHost for Host {
             .ok()
             .and_then(|projects| projects.get(&project_id, false))
             .ok_or_else(|| command_error(Reason::NotAllowed, "project is not available"))?;
-        let identity = project.repository_identity.as_ref().ok_or_else(|| {
-            command_error(Reason::NotAllowed, "connect this project to its repository")
-        })?;
-        let key = identity.canonical_key.as_str();
-        let Some((host, repository)) = key.split_once('/') else {
-            return Err(command_error(
-                Reason::NotAllowed,
-                "connect this project to its repository",
-            ));
-        };
+        let (host, repository) = forge_repository_identity(&project)?;
         // DNS hosts are case-insensitive; GitHub repository names are case-insensitive.
         // Other providers keep their repository's case to avoid crossing scopes.
         let same_repository = if host.eq_ignore_ascii_case("github.com") {

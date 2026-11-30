@@ -24,6 +24,16 @@ pub(crate) struct Conn {
     subs: HashMap<String, mpsc::UnboundedSender<(String, Vec<String>)>>,
 }
 
+impl Conn {
+    pub(crate) fn has_live_subscription(&self, id: &str) -> bool {
+        self.subs.get(id).is_some_and(|sender| !sender.is_closed())
+    }
+
+    pub(crate) fn forget_subscription(&mut self, id: &str) {
+        self.subs.remove(id);
+    }
+}
+
 fn send(tx: &Tx, frame: HostFrame) {
     if let Ok(value) = serde_json::to_value(frame) {
         let _ = tx.send(value);
