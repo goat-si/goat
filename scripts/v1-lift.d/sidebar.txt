@@ -3,7 +3,7 @@ apps/web/src/components/sidebar/HistoryNavigationButtons.tsx
 apps/web/src/navigationHistory.ts
 apps/web/src/components/threadSidebarWidth.ts
 # structure/72 thread sidebar (owner 2026-11-29: v1 two-line rows, launch fold, priority ranks, settled shelf, motion)
-apps/web/src/components/sidebar/SidebarThreadRow.tsx
+adapted:apps/web/src/components/sidebar/SidebarThreadRow.tsx 539245bb2e1223b7d19f0d35ab0eb48d1379110117597bfe6e17b7c81261f103  # GOAT 2: two-line row shows the snooze wake label (owner decision:04058a1b)
 apps/web/src/components/sidebar/SidebarLaunchGroup.tsx
 apps/web/src/components/sidebar/settledLaunchShelf.ts
 apps/web/src/components/Sidebar.motion.ts

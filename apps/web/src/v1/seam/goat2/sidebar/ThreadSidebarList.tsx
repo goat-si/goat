@@ -78,6 +78,11 @@ import { runThreadMenuPick, threadMenuItems } from "./threadMenu.ts";
 import "./sidebar.css";
 
 const DND_MODIFIERS = [restrictToVerticalAxis, restrictToFirstScrollableAncestor];
+/** A row's wake time for the Snoozed shelf's order (v1 firstValidTimestampMs: no valid time sorts last). */
+const wakeMs = (thread: Pick<EnvironmentThreadShell, "snoozedUntil">) => {
+  const at = thread.snoozedUntil == null ? Number.NaN : Date.parse(thread.snoozedUntil);
+  return Number.isFinite(at) ? at : Number.POSITIVE_INFINITY;
+};
 /** How long a taken pinned drop holds its order for cards that never carry its keys (review cc-03 P3). */
 const PIN_DROP_SETTLE_MS = 10_000;
 
@@ -122,6 +127,9 @@ export interface ThreadSidebarListProps {
   /** The Threads fold's open state (ui-state, collapsed by default). */
   readonly foldOpen: boolean;
   readonly onFoldOpenChange: (open: boolean) => void;
+  /** The Snoozed shelf's open state (ui-state, collapsed by default, as v1's SNOOZED_SHELF_EXPANDED_KEY). */
+  readonly snoozedOpen: boolean;
+  readonly onSnoozedOpenChange: (open: boolean) => void;
   readonly onOpenThread: (threadId: string) => void;
   /** orderKey null: pin without a key (v1 topOfPinnedRunOrderKey gives none when existing keys are not v1 keys). */
   readonly onPin: (threadId: string, orderKey: string | null) => void;
@@ -400,6 +408,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const pinned: EnvironmentThreadShell[] = [];
   const priority: EnvironmentThreadShell[] = [];
   const threads: EnvironmentThreadShell[] = [];
+  const snoozed: EnvironmentThreadShell[] = [];
   for (const thread of fold.roots) {
     const key = keyOf(thread);
     // The one snooze rule (host/cardSnooze.ts): a thread a newer question or a failure woke is back in its section.
@@ -416,6 +425,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     if (rank !== null) rankOf.set(key, rank);
     if (section === "priority") priority.push(thread);
     else if (section === "pinned") pinned.push(thread);
+    else if (section === "snoozed") snoozed.push(thread);
     else threads.push(thread);
   }
   holds.current = new Map(priority.map((thread) => [keyOf(thread), thread.settledOverride]));
@@ -429,6 +439,10 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       return row === undefined || row.pinOrderKey === orderKey;
     });
   const pinnedRows = pinDrop !== null && !pinDropLanded ? heldPinOrder(sortedPins, pinDrop.order) : sortedPins;
+  // v1 sidebarPartition.ts:239-244: soonest wake first ("what comes back next"); v1 Sidebar.tsx:467-469: a closed shelf
+  // still lists the open thread.
+  const snoozedRows = snoozed.toSorted((a, b) => wakeMs(a) - wakeMs(b));
+  const visibleSnoozed = props.snoozedOpen ? snoozedRows : snoozedRows.filter((thread) => keyOf(thread) === activeRootKey);
   const priorityRows = sortPriorityThreadsForSidebar(priority, rankOf);
   threads.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 
@@ -628,7 +642,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         onDelegatedChildContextMenu={noop}
         isStoppingOpenSubagent={false}
         variant="card"
-        navigationParent={parentKey ?? (section === "settled" ? "shelf:settled" : undefined)}
+        navigationParent={parentKey ?? (section === "settled" || section === "snoozed" ? `shelf:${section}` : undefined)}
         variantAction={variantAction}
         settlementSupported
         snoozeSupported
@@ -670,7 +684,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     );
   };
 
-  const renderedRoots = [...priorityWindow.shown, ...pinnedWindow.shown, ...shelf.rendered];
+  const renderedRoots = [...priorityWindow.shown, ...pinnedWindow.shown, ...visibleSnoozed, ...shelf.rendered];
   const itemsKey = renderedRoots.map(keyOf).join("\n") + (props.foldOpen ? "+" : "-");
   const motion = useRef<ReturnType<typeof createSidebarListMotion> | null>(null);
   // One motion instance for the list's lifetime (a stable ref callback), so each update animates from the last layout.
@@ -842,10 +856,23 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
           ) : null}
           {pinnedWindow.shown.map((thread) => renderRow(thread, "pinned"))}
           {pinnedWindow.hidden > 0 ? <ShowMoreRow id="pinned:more" count={pinnedWindow.next} onClick={() => setPinnedCount((n) => n + SECTION_PAGE_COUNT)} /> : null}
+          {/* v1's Snoozed shelf (Sidebar.tsx:1673-1676, 3225-3238; owner decision:04058a1b): above Threads, soonest
+            wake first, collapsed by default with the open thread always listed; rows keep the two-line look. */}
+          {snoozedRows.length > 0 ? (
+            <SidebarSectionHeader
+              key="snoozed-shelf-header"
+              marker="snoozed-header"
+              className="mt-auto"
+              label="Snoozed"
+              count={snoozedRows.length}
+              toggle={{ expanded: props.snoozedOpen, onToggle: () => props.onSnoozedOpenChange(!props.snoozedOpen) }}
+            />
+          ) : null}
+          {visibleSnoozed.map((thread) => renderRow(thread, "snoozed"))}
           <SidebarSectionHeader
             key="settled-shelf-header"
             marker="settled-header"
-            className="mt-auto"
+            className={snoozedRows.length === 0 ? "mt-auto" : ""}
             label="Threads"
             count={shelf.count}
             toggle={{ expanded: props.foldOpen, onToggle: () => props.onFoldOpenChange(!props.foldOpen) }}

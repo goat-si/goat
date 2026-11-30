@@ -28,6 +28,8 @@ export interface UiState {
   hostReadState?: boolean;
   /** Thread mode's Threads fold (structure/72): collapsed by default, remembered per person (v1 settled shelf). */
   threadsFoldOpen?: boolean;
+  /** Thread mode's Snoozed shelf (owner decision:04058a1b, v1 SNOOZED_SHELF_EXPANDED_KEY): collapsed by default. */
+  snoozedShelfOpen?: boolean;
   /** Settings page path in settings mode (v1 SettingsPath, e.g. "/settings/providers") and its search (?instanceId=). */
   settingsPath?: string | undefined;
   settingsSearch?: Record<string, string> | undefined;

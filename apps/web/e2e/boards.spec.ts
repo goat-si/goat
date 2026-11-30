@@ -1080,6 +1080,34 @@ test("a pinned drop whose key a card never carries lets go of the list after a m
   }, { timeout: 30_000, intervals: [1_000] }).toBe(true);
 });
 
+test("a snoozed thread goes to v1's Snoozed shelf, collapsed by default, its two-line row showing the wake time (owner decision:04058a1b)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await page.getByTestId("sidebar-settled-shelf-toggle").click();
+  const row = page.locator('[data-sidebar-row="goat2-local:t-copy"]');
+  await row.first().click({ button: "right" });
+  await page.getByRole("menuitem", { name: /^Snooze/ }).hover();
+  await page.getByRole("menuitem", { name: /^In 1 hour/ }).click();
+  await expect.poll(async () => (await received(page, "snooze_thread")).length).toBe(1);
+  // v1: the shelf sits above the Threads fold, with its count, collapsed by default.
+  const header = page.getByTestId("sidebar-snoozed-header");
+  await expect(header).toContainText("Snoozed");
+  await expect(header).toContainText("1");
+  const order = await page.locator("[data-testid=sidebar-snoozed-header], [data-testid=sidebar-settled-header]").evaluateAll((els) => els.map((el) => el.getAttribute("data-testid")));
+  expect(order).toEqual(["sidebar-snoozed-header", "sidebar-settled-header"]);
+  await expect(row).toHaveCount(0);
+  // Opened, the row is the two-line card with the clock and v1's wake label in its status slot.
+  await page.getByTestId("sidebar-snoozed-shelf-toggle").click();
+  await expect(row.first()).toHaveAttribute("data-testid", "sidebar-row-card");
+  await page.mouse.move(5, 5);
+  // v1 snoozeWakeLabel: a wake an hour away reads "1h".
+  await expect(row.first()).toContainText("1h");
+  // Wake puts it back in the Threads fold and the shelf goes.
+  await row.first().click({ button: "right" });
+  await page.getByRole("menuitem", { name: /^Wake/ }).click();
+  await expect(header).toHaveCount(0);
+  await expect(row.first()).toBeVisible();
+});
+
 test("thread composer is v1's footer: one model control (picker v2), attachments Planned, runtime mode changes the thread", async ({ page }) => {
   await open(page, "1NEM-1");
   const composer = page.locator("[data-goat2-composer]");
