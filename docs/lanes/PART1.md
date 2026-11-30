@@ -126,7 +126,10 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
      TS/web/desktop unit tests, typecheck and single-crate checks, not whole-workspace Rust builds. macOS-only
      work stays on Macs: the Dev app build on mac-studio, macOS post-merge on macbookpro2. A lane that lives on a
      small machine runs its gate on pen-linux through `ssh pen-linux` in a GOAT-managed worktree there (same
-     script, nothing skipped); the 1-minute-load rule applies there too.
+     script, nothing skipped); the 1-minute-load rule applies there too. pen-linux (and the pen-cc VMs) have no GitHub credentials: gate and merge there only from a worktree of
+     `~/Developer/goat2` (or a GOAT-managed worktree under `~/.goat/worktrees/goat2/`), whose `origin` is the token-free
+     relay `goat2-relay:goat2-relay/goat.git` on lidge (pushes to GitHub first, fast-forward for `goat2`, lease for
+     other refs incl. the merge lock ref). Never add a github.com remote or a key there (owner 2026-11-30).
   6. **Split features ship behind a switch.** When one feature lands in pieces across lanes (host half + web half), the
      first piece ships disabled (a host capability or settings flag) until the last piece lands, so a half feature is
      never what the person sees (G12 lost text because the web half landed alone).
