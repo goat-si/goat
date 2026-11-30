@@ -6,6 +6,13 @@ import type { Mark as ProseMirrorMark, Node as ProseMirrorNode } from "@tiptap/p
 import type { EditorState } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import type { ClientSettings } from "@goat/contracts/settings";
+import { composerFileLinkPath } from "../../../packages/shared/src/composerTrigger.ts";
+import {
+  isMarkdownFileLinkLabel,
+  parseMarkdownFileLink,
+  safeDecodeURIComponent,
+} from "../../../packages/shared/src/markdownLinks.ts";
+import { unescapeReadableLinkLabel } from "./composerChipNodes.tsx";
 
 export type ComposerSendShortcut = ClientSettings["sendShortcut"];
 
@@ -205,26 +212,33 @@ export function serializeComposerDoc(doc: ProseMirrorNode, richText: boolean): s
 }
 
 // Inline markdown tokenizer for converting stored markdown into TipTap JSON inline nodes.
-const INLINE_PATTERN =
-  /(`[^`\n]+`|\*\*[^*\n]+?\*\*|~~[^~\n]+?~~|\*(?!\s)[^*\n]+?(?<!\s)\*)/g;
+const INLINE_CODE_PATTERN = /(`[^`\n]+`)/g;
+const INLINE_EMPHASIS_PATTERN =
+  /(\*\*[^*\n]+?\*\*|~~[^~\n]+?~~|\*(?!\s)[^*\n]+?(?<!\s)\*)/g;
 
-function parseInlineMarkdownToJson(text: string, richText: boolean): JSONContent[] {
+// Inline chip token patterns (never emit or parse `goat-context://` URIs):
+// 1. Markdown links (guarded against `![...]` images): [Thread: <title>](thread:<id>), [basename](relative/path)
+//    Note: ordinary HTTP(S) links `[label](https?://...)` stay editable plain text on Markdown re-hydration.
+// 2. Model mentions: model:<instanceId>/<modelSlug>
+// 3. Skill mentions: $goat:<folder> or message-invocable built-ins ($goat-discipline, $goat-docs) ONLY
+const INLINE_CHIP_PATTERN =
+  /(?<!!)\[((?:\\.|[^\]\n])+?)\]\(([^\s)\n]+)\)|(?:^|[\s(["'])(model:([A-Za-z0-9._-]+)\/([A-Za-z0-9._:@-]+))(?=$|[\s.,;:!?)}\]"'])|(?:^|[\s(["'])(\$(goat:[A-Za-z0-9][A-Za-z0-9._-]*|goat-discipline|goat-docs))(?=$|[\s.,;:!?)}\]"'])/g;
+
+function parseEmphasisToJson(text: string, richText: boolean): JSONContent[] {
   if (text.length === 0) return [];
   if (!richText) {
     return [{ type: "text", text }];
   }
   const nodes: JSONContent[] = [];
   let cursor = 0;
-  INLINE_PATTERN.lastIndex = 0;
+  INLINE_EMPHASIS_PATTERN.lastIndex = 0;
   let match: RegExpExecArray | null;
-  while ((match = INLINE_PATTERN.exec(text)) !== null) {
+  while ((match = INLINE_EMPHASIS_PATTERN.exec(text)) !== null) {
     if (match.index > cursor) {
       nodes.push({ type: "text", text: text.slice(cursor, match.index) });
     }
     const token = match[0];
-    if (token.startsWith("`") && token.endsWith("`")) {
-      nodes.push({ type: "text", text: token.slice(1, -1), marks: [{ type: "code" }] });
-    } else if (token.startsWith("**") && token.endsWith("**")) {
+    if (token.startsWith("**") && token.endsWith("**")) {
       nodes.push({ type: "text", text: token.slice(2, -2), marks: [{ type: "bold" }] });
     } else if (token.startsWith("~~") && token.endsWith("~~")) {
       nodes.push({ type: "text", text: token.slice(2, -2), marks: [{ type: "strike" }] });
@@ -241,25 +255,218 @@ function parseInlineMarkdownToJson(text: string, richText: boolean): JSONContent
   return nodes;
 }
 
-function paragraphNode(text: string, richText: boolean): JSONContent {
-  const content = parseInlineMarkdownToJson(text, richText);
+function tryChipFromMarkdownLink(
+  rawLabel: string,
+  href: string,
+  fullMatch: string,
+): JSONContent | null {
+  if (href.startsWith("goat-context://")) return null;
+  // Thread chip: [Thread: <title>](thread:<id>)
+  if (href.startsWith("thread:") && /^Thread:\s+/.test(rawLabel)) {
+    const rawId = href.slice("thread:".length);
+    if (rawId.length > 0) {
+      const threadId = safeDecodeURIComponent(rawId);
+      const title = unescapeReadableLinkLabel(rawLabel.replace(/^Thread:\s+/, ""));
+      return {
+        type: "composer-thread",
+        attrs: { threadId, title, source: fullMatch },
+      };
+    }
+  }
+  // Ordinary HTTP(S) Markdown links stay editable text on re-hydration rather than hijacking into composer-tab chips.
+  if (/^https?:\/\//i.test(href)) {
+    return null;
+  }
+  // File / folder mention chip: [basename](relative/path)
+  const parsedFile = parseMarkdownFileLink(href);
+  if (parsedFile) {
+    const decodedLabel = unescapeReadableLinkLabel(rawLabel);
+    if (isMarkdownFileLinkLabel(decodedLabel, href)) {
+      const path = composerFileLinkPath(href, parsedFile.path);
+      const pathKind = href.endsWith("/") ? "directory" : "file";
+      return {
+        type: "composer-mention",
+        attrs: { path, pathKind, label: decodedLabel, source: fullMatch },
+      };
+    }
+  }
+  return null;
+}
+
+function parseNonCodeSegment(text: string, richText: boolean, parseChips: boolean): JSONContent[] {
+  if (text.length === 0) return [];
+  if (!parseChips) {
+    return parseEmphasisToJson(text, richText);
+  }
+  const nodes: JSONContent[] = [];
+  let cursor = 0;
+  INLINE_CHIP_PATTERN.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = INLINE_CHIP_PATTERN.exec(text)) !== null) {
+    const full = match[0];
+    const linkLabel = match[1];
+    const linkHref = match[2];
+    const modelSource = match[3];
+    const modelInstanceId = match[4];
+    const modelSlug = match[5];
+    const skillSource = match[6];
+    const skillName = match[7];
+
+    if (linkLabel !== undefined && linkHref !== undefined) {
+      // Never convert Markdown image syntax `![alt](path)` into `!` + chip.
+      if (match.index > 0 && text[match.index - 1] === "!") {
+        continue;
+      }
+      const chip = tryChipFromMarkdownLink(linkLabel, linkHref, full);
+      if (chip) {
+        if (match.index > cursor) {
+          nodes.push(...parseEmphasisToJson(text.slice(cursor, match.index), richText));
+        }
+        nodes.push(chip);
+        cursor = match.index + full.length;
+      }
+      continue;
+    }
+
+    if (modelSource !== undefined && modelInstanceId !== undefined && modelSlug !== undefined) {
+      const tokenOffset = full.length - modelSource.length;
+      const tokenStart = match.index + tokenOffset;
+      if (tokenStart > cursor) {
+        nodes.push(...parseEmphasisToJson(text.slice(cursor, tokenStart), richText));
+      }
+      nodes.push({
+        type: "composer-model",
+        attrs: {
+          instanceId: modelInstanceId,
+          model: modelSlug,
+          label: modelSlug,
+          source: modelSource,
+        },
+      });
+      cursor = tokenStart + modelSource.length;
+      continue;
+    }
+
+    if (skillSource !== undefined && skillName !== undefined) {
+      const tokenOffset = full.length - skillSource.length;
+      const tokenStart = match.index + tokenOffset;
+      if (tokenStart > cursor) {
+        nodes.push(...parseEmphasisToJson(text.slice(cursor, tokenStart), richText));
+      }
+      nodes.push({
+        type: "composer-skill",
+        attrs: {
+          name: skillName,
+          label: skillName,
+          source: skillSource,
+        },
+      });
+      cursor = tokenStart + skillSource.length;
+    }
+  }
+  if (cursor < text.length) {
+    nodes.push(...parseEmphasisToJson(text.slice(cursor), richText));
+  }
+  return nodes;
+}
+
+function parseInlineMarkdownToJson(
+  text: string,
+  richText: boolean,
+  parseChips = false,
+): JSONContent[] {
+  if (text.length === 0) return [];
+  if (!richText && !parseChips) {
+    return [{ type: "text", text }];
+  }
+  const nodes: JSONContent[] = [];
+  let cursor = 0;
+  INLINE_CODE_PATTERN.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = INLINE_CODE_PATTERN.exec(text)) !== null) {
+    if (match.index > cursor) {
+      nodes.push(...parseNonCodeSegment(text.slice(cursor, match.index), richText, parseChips));
+    }
+    const token = match[0];
+    if (richText) {
+      nodes.push({ type: "text", text: token.slice(1, -1), marks: [{ type: "code" }] });
+    } else {
+      // In plain-text mode, preserve inline code spans verbatim without converting contents into chips.
+      nodes.push({ type: "text", text: token });
+    }
+    cursor = match.index + token.length;
+  }
+  if (cursor < text.length) {
+    nodes.push(...parseNonCodeSegment(text.slice(cursor), richText, parseChips));
+  }
+  return nodes;
+}
+
+function paragraphNode(text: string, richText: boolean, parseChips: boolean): JSONContent {
+  const content = parseInlineMarkdownToJson(text, richText, parseChips);
   return content.length > 0 ? { type: "paragraph", content } : { type: "paragraph" };
+}
+
+function plainTextParagraphNode(text: string): JSONContent {
+  return text.length > 0 ? { type: "paragraph", content: [{ type: "text", text }] } : { type: "paragraph" };
+}
+
+export interface ParseMarkdownOptions {
+  /** Parse serialized composer inline chip tokens into TipTap chip nodes (requires COMPOSER_CHIP_EXTENSIONS). */
+  readonly parseChips?: boolean;
 }
 
 /**
  * Parses a Markdown (or plain-text) string into TipTap JSONContent for hydrating the editor
  * from persisted drafts, quote-replies, history recall, or prompt stash restores.
  */
-export function parseMarkdownToTiptapContent(markdown: string, richText: boolean): JSONContent {
+export function parseMarkdownToTiptapContent(
+  markdown: string,
+  richText: boolean,
+  options?: ParseMarkdownOptions,
+): JSONContent {
+  const parseChips = options?.parseChips ?? false;
   const normalized = markdown.replace(/\r\n?/g, "\n");
   if (normalized.length === 0) {
     return { type: "doc", content: [{ type: "paragraph" }] };
   }
   const lines = normalized.split("\n");
   if (!richText) {
+    if (!parseChips) {
+      return {
+        type: "doc",
+        content: lines.map((line) => plainTextParagraphNode(line)),
+      };
+    }
+    // Even in plain-text mode, skip fenced code blocks so code tokens never become inline chips.
+    const plainBlocks: JSONContent[] = [];
+    let idx = 0;
+    while (idx < lines.length) {
+      const line = lines[idx]!;
+      const fenceMatch = /^(`{3,})([\w.+-]*)\s*$/.exec(line);
+      if (fenceMatch) {
+        const fence = fenceMatch[1]!;
+        let closeIndex = -1;
+        for (let j = idx + 1; j < lines.length; j += 1) {
+          if (lines[j]!.trim() === fence) {
+            closeIndex = j;
+            break;
+          }
+        }
+        if (closeIndex !== -1) {
+          for (let k = idx; k <= closeIndex; k += 1) {
+            plainBlocks.push(plainTextParagraphNode(lines[k]!));
+          }
+          idx = closeIndex + 1;
+          continue;
+        }
+      }
+      plainBlocks.push(paragraphNode(line, false, true));
+      idx += 1;
+    }
     return {
       type: "doc",
-      content: lines.map((line) => paragraphNode(line, false)),
+      content: plainBlocks,
     };
   }
 
@@ -304,7 +511,7 @@ export function parseMarkdownToTiptapContent(markdown: string, richText: boolean
     const headingMatch = /^(#{1,6}) (.*)$/.exec(line);
     if (headingMatch) {
       const level = headingMatch[1]!.length;
-      const content = parseInlineMarkdownToJson(headingMatch[2]!, true);
+      const content = parseInlineMarkdownToJson(headingMatch[2]!, true, parseChips);
       blocks.push({
         type: "heading",
         attrs: { level },
@@ -323,7 +530,7 @@ export function parseMarkdownToTiptapContent(markdown: string, richText: boolean
       }
       blocks.push({
         type: "blockquote",
-        content: quoteLines.map((qLine) => paragraphNode(qLine, true)),
+        content: quoteLines.map((qLine) => paragraphNode(qLine, true, parseChips)),
       });
       continue;
     }
@@ -333,7 +540,7 @@ export function parseMarkdownToTiptapContent(markdown: string, richText: boolean
       const items: JSONContent[] = [];
       while (i < lines.length && /^[-*+] /.test(lines[i]!)) {
         const itemText = lines[i]!.replace(/^[-*+] /, "");
-        items.push({ type: "listItem", content: [paragraphNode(itemText, true)] });
+        items.push({ type: "listItem", content: [paragraphNode(itemText, true, parseChips)] });
         i += 1;
       }
       blocks.push({ type: "bulletList", content: items });
@@ -348,14 +555,14 @@ export function parseMarkdownToTiptapContent(markdown: string, richText: boolean
       while (i < lines.length) {
         const m = /^(\d+)\. (.*)$/.exec(lines[i]!);
         if (!m) break;
-        items.push({ type: "listItem", content: [paragraphNode(m[2]!, true)] });
+        items.push({ type: "listItem", content: [paragraphNode(m[2]!, true, parseChips)] });
         i += 1;
       }
       blocks.push({ type: "orderedList", attrs: { start }, content: items });
       continue;
     }
 
-    blocks.push(paragraphNode(line, true));
+    blocks.push(paragraphNode(line, true, parseChips));
     i += 1;
   }
 

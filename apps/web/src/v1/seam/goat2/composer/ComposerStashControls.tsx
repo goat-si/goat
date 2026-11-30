@@ -70,6 +70,8 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) return;
+      // Yield keyboard priority whenever the composer trigger popover (@/#/$//) is open.
+      if (document.querySelector('[data-composer-trigger-menu="true"]')) return;
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();

@@ -151,7 +151,7 @@ function Bolt({ ultra = false, size = 10, color = "currentColor" }: { ultra?: bo
   );
 }
 
-export function ModelChip({ selection, onChange, label, disabled, error, applying, locked = null, variant = "composer" }: {
+export function ModelChip({ selection, onChange, label, disabled, error, applying, locked = null, variant = "composer", openRequestNonce }: {
   selection: Selection;
   /** A model change is waiting for the host: sending waits too, so the chip says why (review 17). */
   applying?: boolean;
@@ -164,10 +164,21 @@ export function ModelChip({ selection, onChange, label, disabled, error, applyin
   locked?: ProviderLock | null;
   /** composer: the compact chip that opens upward; field: the bot settings field that opens below. */
   variant?: "composer" | "field";
+  /** Incrementing nonce that imperatively opens the model picker (e.g. composer `/model` slash command, W5-S2). */
+  openRequestNonce?: number;
 }) {
   const entries = useProviderEntries() ?? [];
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const off = disabled === true || onChange === null;
+  const prevOpenNonceRef = useRef(openRequestNonce ?? 0);
+  useEffect(() => {
+    const next = openRequestNonce ?? 0;
+    if (next !== prevOpenNonceRef.current) {
+      prevOpenNonceRef.current = next;
+      if (next > 0 && !off) setOpen(true);
+    }
+  }, [openRequestNonce, off]);
   useEffect(() => {
     if (!open) return;
     const close = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
@@ -183,7 +194,6 @@ export function ModelChip({ selection, onChange, label, disabled, error, applyin
   const speed = speedOf(model);
   const tier = speed ? speedIndex(selection, model, speed) : 0;
   const tierChoice = speed && tier > 0 ? speed.choices[tier] : undefined;
-  const off = disabled === true || onChange === null;
   const driver = entry?.driver ?? (selection.instanceId.split("-")[0] ?? "codex");
   const composer = variant === "composer";
   const bg = composer ? (open ? "#E8E8E8" : "#F3F3F3") : "#FFFFFF";

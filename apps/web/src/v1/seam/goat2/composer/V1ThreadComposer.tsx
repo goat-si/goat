@@ -27,6 +27,7 @@ export function V1ThreadComposer(props: {
   readonly drawer?: ReactNode;
   readonly stashBadge?: ReactNode;
   readonly stashMenu?: ReactNode;
+  readonly triggerMenu?: ReactNode;
   readonly footerExtra?: ReactNode;
   readonly runtimeMode: string;
   readonly onRuntimeModeChange: ((mode: RuntimeMode) => void) | null;
@@ -47,6 +48,7 @@ export function V1ThreadComposer(props: {
           <ComposerSurface.Host>
             <div className="relative z-10">
               <div className="mx-auto w-full min-w-0 max-w-(--chat-content-max-width)" data-chat-composer-form="true">
+                {props.triggerMenu}
                 {props.banner}
                 {props.stashMenu}
                 <div className="relative">

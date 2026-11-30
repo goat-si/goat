@@ -4,10 +4,15 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef } from "react";
 import type { AnyExtension } from "@tiptap/core";
 import { Fragment, Slice } from "@tiptap/pm/model";
+import { TextSelection } from "@tiptap/pm/state";
 import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { cn, isMacPlatform } from "../../../lib/utils";
 import { useClientSettings } from "../../hooks/useSettings.ts";
+import {
+  COMPOSER_CHIP_EXTENSIONS,
+  type ComposerChipInsertion,
+} from "./composerChipNodes.tsx";
 import {
   isCaretAtVisualEdge,
   isSelectionInMultilineBlock,
@@ -16,6 +21,10 @@ import {
   shouldSubmitComposerOnEnter,
   type ComposerSendShortcut,
 } from "./composerMarkdown.ts";
+import {
+  detectTriggerInEditorState,
+  type EditorTriggerMatch,
+} from "./composerTriggerEngine.ts";
 import {
   createPasteAsTextArm,
   DESKTOP_PASTE_AS_TEXT_EVENT,
@@ -26,6 +35,11 @@ import {
 import { isPromptStashShortcut } from "./promptStashStore.ts";
 import { LargePasteStrip } from "./LargePasteStrip.tsx";
 
+export interface ComposerTriggerEditorEvent {
+  readonly type: "edit" | "caret" | "reset";
+  readonly trigger: EditorTriggerMatch | null;
+}
+
 export interface ComposerEditorHandle {
   readonly focus: () => void;
   readonly focusAtEnd: () => void;
@@ -33,6 +47,13 @@ export interface ComposerEditorHandle {
   readonly getValue: () => string;
   readonly setValue: (markdown: string, options?: { readonly focus?: "start" | "end" | false }) => void;
   readonly isCaretAtVisualEdge: (edge: "start" | "end") => boolean;
+  readonly replaceTriggerWithChip: (trigger: EditorTriggerMatch, chip: ComposerChipInsertion) => void;
+  readonly replaceTriggerWithText: (
+    trigger: EditorTriggerMatch,
+    text: string,
+    options?: { readonly appendSpace?: boolean },
+  ) => void;
+  readonly clearTrigger: (trigger: EditorTriggerMatch) => void;
 }
 
 export interface ComposerPromptEditorProps {
@@ -44,7 +65,9 @@ export interface ComposerPromptEditorProps {
   readonly sendShortcut?: ComposerSendShortcut;
   /** Override client setting for rich text rendering (defaults to useClientSettings().composerRichTextEnabled). */
   readonly richTextEnabled?: boolean;
-  /** Extra TipTap extensions (extensibility hook for W5-S2 @/#/$// inline nodes). */
+  /** Enable W5-S2 inline atom chip nodes (defaults to true). */
+  readonly enableInlineChips?: boolean;
+  /** Extra TipTap extensions (extensibility hook for additional inline nodes). */
   readonly extraExtensions?: ReadonlyArray<AnyExtension>;
   /** Collapsed >= 32KB pasted text chips rendered above the editor surface. */
   readonly largePastes?: ReadonlyArray<LargePasteChip>;
@@ -58,10 +81,15 @@ export interface ComposerPromptEditorProps {
   readonly onExpandLargePaste?: (id: string) => void;
   /** File/image paste hook to keep S24 attachment paste intact. */
   readonly onPasteFiles?: (files: ReadonlyArray<File>) => void;
+  /** W5-S2 trigger lifecycle hook (edit opens/updates, caret only closes, external sync resets). */
+  readonly onTriggerEvent?: (event: ComposerTriggerEditorEvent) => void;
+  /** W5-S2 pre-keydown hook (runs after IME check, BEFORE Enter-to-send & ArrowUp/Down history). */
+  readonly onEditorKeyDown?: (event: KeyboardEvent) => boolean;
 }
 
 function buildExtensions(
   richText: boolean,
+  enableInlineChips: boolean,
   extraExtensions?: ReadonlyArray<AnyExtension>,
 ): AnyExtension[] {
   return [
@@ -88,6 +116,7 @@ function buildExtensions(
             horizontalRule: false,
           }),
     }),
+    ...(enableInlineChips ? COMPOSER_CHIP_EXTENSIONS : []),
     ...(extraExtensions ?? []),
   ];
 }
@@ -99,6 +128,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       placeholder,
       ariaLabel = "Message",
       disabled = false,
+      enableInlineChips = true,
       extraExtensions,
       largePastes = [],
       className,
@@ -110,6 +140,8 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       onRemoveLargePaste,
       onExpandLargePaste,
       onPasteFiles,
+      onTriggerEvent,
+      onEditorKeyDown,
     } = props;
 
     const storedSendShortcut = useClientSettings((s) => s.sendShortcut);
@@ -123,10 +155,21 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
     const lastSerializedRef = useRef(value);
     const syncingExternalRef = useRef(false);
 
+    const extensions = useMemo(
+      () => buildExtensions(richText, enableInlineChips, extraExtensions),
+      [richText, enableInlineChips, extraExtensions],
+    );
+
+    const hasChipExtensions = useMemo(
+      () => extensions.some((ext) => ext.name === "composer-mention"),
+      [extensions],
+    );
+
     const callbacksRef = useRef({
       value,
       disabled,
       richText,
+      hasChipExtensions,
       sendShortcut,
       macPlatform,
       onChange,
@@ -135,11 +178,14 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       onStash,
       onLargePaste,
       onPasteFiles,
+      onTriggerEvent,
+      onEditorKeyDown,
     });
     callbacksRef.current = {
       value,
       disabled,
       richText,
+      hasChipExtensions,
       sendShortcut,
       macPlatform,
       onChange,
@@ -148,18 +194,15 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       onStash,
       onLargePaste,
       onPasteFiles,
+      onTriggerEvent,
+      onEditorKeyDown,
     };
 
-    const extensions = useMemo(
-      () => buildExtensions(richText, extraExtensions),
-      [richText, extraExtensions],
-    );
-
     const initialContent = useMemo(
-      () => parseMarkdownToTiptapContent(value, richText),
-      // Only evaluated when the editor instance mounts or recreates on richText toggle.
+      () => parseMarkdownToTiptapContent(value, richText, { parseChips: hasChipExtensions }),
+      // Only evaluated when the editor instance mounts or recreates on richText/extensions toggle.
       // eslint-disable-next-line react-hooks/exhaustive-deps
-      [richText],
+      [richText, hasChipExtensions],
     );
 
     const editor = useEditor(
@@ -192,13 +235,18 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
               return false;
             }
 
+            // W5-S2 trigger menu keyboard routing runs BEFORE Enter-to-send, ArrowUp/Down history, and Escape stop-turn.
+            if (!cb.disabled && cb.onEditorKeyDown?.(event)) {
+              return true;
+            }
+
             // Cmd+Shift+V (macOS) / Ctrl+Shift+V (non-mac) arms paste-as-plain-text.
             if (isPasteAsPlainTextShortcut(event, cb.macPlatform)) {
               pasteAsTextArmRef.current.arm();
               return false;
             }
 
-            // Mod+S / Alt+S stashes the current draft without opening browser save dialog.
+            // Mod+S stashes the current draft without opening browser save dialog.
             if (isPromptStashShortcut(event, cb.macPlatform)) {
               event.preventDefault();
               event.stopPropagation();
@@ -310,10 +358,23 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
         },
         onUpdate({ editor: updated }) {
           if (syncingExternalRef.current) return;
-          const serialized = serializeComposerDoc(updated.state.doc, callbacksRef.current.richText);
+          const cb = callbacksRef.current;
+          cb.onTriggerEvent?.({
+            type: "edit",
+            trigger: detectTriggerInEditorState(updated.state),
+          });
+          const serialized = serializeComposerDoc(updated.state.doc, cb.richText);
           if (serialized === lastSerializedRef.current) return;
           lastSerializedRef.current = serialized;
-          callbacksRef.current.onChange(serialized);
+          cb.onChange(serialized);
+        },
+        onSelectionUpdate({ editor: updated, transaction }) {
+          if (syncingExternalRef.current) return;
+          if (transaction.docChanged) return;
+          callbacksRef.current.onTriggerEvent?.({
+            type: "caret",
+            trigger: detectTriggerInEditorState(updated.state),
+          });
         },
       },
       [extensions],
@@ -355,13 +416,16 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       }
       syncingExternalRef.current = true;
       try {
-        const nextDoc = parseMarkdownToTiptapContent(value, richText);
+        const nextDoc = parseMarkdownToTiptapContent(value, richText, {
+          parseChips: hasChipExtensions,
+        });
         editor.commands.setContent(nextDoc, { emitUpdate: false });
         lastSerializedRef.current = value;
       } finally {
         syncingExternalRef.current = false;
       }
-    }, [editor, value, richText]);
+      callbacksRef.current.onTriggerEvent?.({ type: "reset", trigger: null });
+    }, [editor, value, richText, hasChipExtensions]);
 
     useImperativeHandle(
       ref,
@@ -374,8 +438,12 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
         },
         insertText: (text: string) => {
           if (!editor || !text) return;
-          editor.commands.focus("end");
-          editor.commands.insertContent(text);
+          const { state } = editor;
+          const endPos = state.doc.content.size - 1;
+          const tr = state.tr.insertText(text, endPos, endPos);
+          tr.setSelection(TextSelection.create(tr.doc, Math.min(tr.doc.content.size, endPos + text.length)));
+          editor.view.dispatch(tr);
+          editor.view.focus();
         },
         getValue: () => {
           if (!editor) return callbacksRef.current.value;
@@ -388,12 +456,15 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
           }
           syncingExternalRef.current = true;
           try {
-            const nextDoc = parseMarkdownToTiptapContent(markdown, callbacksRef.current.richText);
+            const nextDoc = parseMarkdownToTiptapContent(markdown, callbacksRef.current.richText, {
+              parseChips: callbacksRef.current.hasChipExtensions,
+            });
             editor.commands.setContent(nextDoc, { emitUpdate: false });
             lastSerializedRef.current = markdown;
           } finally {
             syncingExternalRef.current = false;
           }
+          callbacksRef.current.onTriggerEvent?.({ type: "reset", trigger: null });
           callbacksRef.current.onChange(markdown);
           if (options?.focus === "end") {
             editor.commands.focus("end");
@@ -404,6 +475,62 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
         isCaretAtVisualEdge: (edge: "start" | "end") => {
           if (!editor) return true;
           return isCaretAtVisualEdge(editor.view, edge);
+        },
+        replaceTriggerWithChip: (trigger: EditorTriggerMatch, chip: ComposerChipInsertion) => {
+          if (!editor) return;
+          const { state } = editor;
+          const nodeType = state.schema.nodes[chip.type];
+          if (!nodeType) return;
+          const maxPos = state.doc.content.size;
+          const from = Math.max(1, Math.min(maxPos, trigger.pmFrom));
+          const to = Math.max(from, Math.min(maxPos, trigger.pmTo));
+          // Swallow one existing trailing space to prevent double spaces.
+          const hasTrailingSpace =
+            to < maxPos && state.doc.textBetween(to, to + 1, "\0", "\0") === " ";
+          const replaceTo = hasTrailingSpace ? to + 1 : to;
+          const chipNode = nodeType.create(chip.attrs);
+          const spaceNode = state.schema.text(" ");
+          const tr = state.tr.replaceWith(from, replaceTo, [chipNode, spaceNode]);
+          const nextCursor = Math.min(tr.doc.content.size, from + chipNode.nodeSize + 1);
+          tr.setSelection(TextSelection.create(tr.doc, nextCursor));
+          editor.view.dispatch(tr);
+          callbacksRef.current.onTriggerEvent?.({ type: "reset", trigger: null });
+          editor.view.focus();
+        },
+        replaceTriggerWithText: (
+          trigger: EditorTriggerMatch,
+          text: string,
+          options?: { readonly appendSpace?: boolean },
+        ) => {
+          if (!editor) return;
+          const { state } = editor;
+          const maxPos = state.doc.content.size;
+          const from = Math.max(1, Math.min(maxPos, trigger.pmFrom));
+          const to = Math.max(from, Math.min(maxPos, trigger.pmTo));
+          const appendSpace = options?.appendSpace ?? true;
+          const hasTrailingSpace =
+            appendSpace && to < maxPos && state.doc.textBetween(to, to + 1, "\0", "\0") === " ";
+          const replaceTo = hasTrailingSpace ? to + 1 : to;
+          const insertion = appendSpace ? `${text} ` : text;
+          const tr = state.tr.insertText(insertion, from, replaceTo);
+          const nextCursor = Math.min(tr.doc.content.size, from + insertion.length);
+          tr.setSelection(TextSelection.create(tr.doc, nextCursor));
+          editor.view.dispatch(tr);
+          callbacksRef.current.onTriggerEvent?.({ type: "reset", trigger: null });
+          editor.view.focus();
+        },
+        clearTrigger: (trigger: EditorTriggerMatch) => {
+          if (!editor) return;
+          const { state } = editor;
+          const maxPos = state.doc.content.size;
+          const from = Math.max(1, Math.min(maxPos, trigger.pmFrom));
+          const to = Math.max(from, Math.min(maxPos, trigger.pmTo));
+          const hasTrailingSpace =
+            to < maxPos && state.doc.textBetween(to, to + 1, "\0", "\0") === " ";
+          const replaceTo = hasTrailingSpace ? to + 1 : to;
+          const tr = state.tr.delete(from, replaceTo);
+          editor.view.dispatch(tr);
+          callbacksRef.current.onTriggerEvent?.({ type: "reset", trigger: null });
         },
       }),
       [editor],

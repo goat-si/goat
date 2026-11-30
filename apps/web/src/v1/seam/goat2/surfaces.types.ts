@@ -447,6 +447,7 @@ export declare const V1ThreadComposer: ComponentType<{
   readonly drawer?: ReactNode;
   readonly stashBadge?: ReactNode;
   readonly stashMenu?: ReactNode;
+  readonly triggerMenu?: ReactNode;
   readonly footerExtra?: ReactNode;
   /** The thread's runtime mode (card.engine.runtimeMode), or the new thread's. */
   readonly runtimeMode: string;
@@ -475,7 +476,45 @@ export interface V1PromptStashEntry {
   readonly largePastes: ReadonlyArray<V1LargePasteChip>;
 }
 
-/** Imperative handle exposed by V1ComposerEditor (TipTap rich composer core, W5-S1). */
+/** Trigger kinds detected in the composer (@/#/$//, W5-S2). */
+export type V1ComposerTriggerKind = "path" | "pull-request" | "slash-command" | "skill";
+
+/** Trigger match anchored in the TipTap editor document (W5-S2). */
+export interface V1ComposerTriggerMatch {
+  readonly kind: V1ComposerTriggerKind;
+  readonly query: string;
+  readonly rangeStart: number;
+  readonly rangeEnd: number;
+  readonly pmFrom: number;
+  readonly pmTo: number;
+  readonly hasTrailingSpace: boolean;
+}
+
+/** Trigger lifecycle event emitted by V1ComposerEditor (W5-S2). */
+export interface V1ComposerTriggerEditorEvent {
+  readonly type: "edit" | "caret" | "reset";
+  readonly trigger: V1ComposerTriggerMatch | null;
+}
+
+/** Inline chip payload accepted by V1ComposerEditorHandle.replaceTriggerWithChip (W5-S2). */
+export type V1ComposerChipInsertion =
+  | { readonly type: "composer-mention"; readonly attrs: { readonly path: string; readonly pathKind: "file" | "directory"; readonly label: string; readonly source: string } }
+  | { readonly type: "composer-skill"; readonly attrs: { readonly name: string; readonly label: string; readonly source: string } }
+  | { readonly type: "composer-model"; readonly attrs: { readonly instanceId: string; readonly model: string; readonly label: string; readonly source: string } }
+  | { readonly type: "composer-tab"; readonly attrs: { readonly tabId: string; readonly title: string; readonly url: string; readonly source: string } }
+  | { readonly type: "composer-thread"; readonly attrs: { readonly threadId: string; readonly title: string; readonly source: string } };
+
+/** Suggestion item rendered by V1ComposerTriggerMenu (W5-S2). */
+export type V1ComposerTriggerItem =
+  | { readonly id: string; readonly kind: "path"; readonly category: "Files & folders"; readonly path: string; readonly pathKind: "file" | "directory"; readonly label: string; readonly description: string }
+  | { readonly id: string; readonly kind: "tab"; readonly category: "Open tabs"; readonly tabId: string; readonly title: string; readonly url: string; readonly label: string; readonly description: string }
+  | { readonly id: string; readonly kind: "thread"; readonly category: "Threads"; readonly threadId: string; readonly title: string; readonly label: string; readonly description: string }
+  | { readonly id: string; readonly kind: "model"; readonly category: "Models"; readonly instanceId: string; readonly model: string; readonly driver: string; readonly label: string; readonly description: string }
+  | { readonly id: string; readonly kind: "skill"; readonly category: "Global skills" | "Built-in skills"; readonly name: string; readonly sourceKind: "global" | "builtin"; readonly label: string; readonly description: string }
+  | { readonly id: string; readonly kind: "slash-command"; readonly category: "Commands"; readonly command: "side" | "model" | "fork"; readonly label: string; readonly description: string }
+  | { readonly id: string; readonly kind: "pull-request"; readonly category: "Pull requests"; readonly number: number; readonly title: string; readonly url: string; readonly state?: "open" | "draft" | "merged" | "closed"; readonly label: string; readonly description: string };
+
+/** Imperative handle exposed by V1ComposerEditor (TipTap rich composer core, W5-S1/W5-S2). */
 export interface V1ComposerEditorHandle {
   readonly focus: () => void;
   readonly focusAtEnd: () => void;
@@ -483,15 +522,19 @@ export interface V1ComposerEditorHandle {
   readonly getValue: () => string;
   readonly setValue: (markdown: string, options?: { readonly focus?: "start" | "end" | false }) => void;
   readonly isCaretAtVisualEdge: (edge: "start" | "end") => boolean;
+  readonly replaceTriggerWithChip: (trigger: V1ComposerTriggerMatch, chip: V1ComposerChipInsertion) => void;
+  readonly replaceTriggerWithText: (trigger: V1ComposerTriggerMatch, text: string, options?: { readonly appendSpace?: boolean }) => void;
+  readonly clearTrigger: (trigger: V1ComposerTriggerMatch) => void;
 }
 
-/** TipTap rich composer editor component (W5-S1). */
+/** TipTap rich composer editor component (W5-S1/W5-S2). */
 export declare const V1ComposerEditor: import("react").ForwardRefExoticComponent<
   {
     readonly value: string;
     readonly placeholder: string;
     readonly ariaLabel?: string;
     readonly disabled?: boolean;
+    readonly enableInlineChips?: boolean;
     readonly largePastes?: ReadonlyArray<V1LargePasteChip>;
     readonly className?: string;
     readonly onChange: (nextValue: string) => void;
@@ -502,8 +545,49 @@ export declare const V1ComposerEditor: import("react").ForwardRefExoticComponent
     readonly onRemoveLargePaste?: (id: string) => void;
     readonly onExpandLargePaste?: (id: string) => void;
     readonly onPasteFiles?: (files: ReadonlyArray<File>) => void;
+    readonly onTriggerEvent?: (event: V1ComposerTriggerEditorEvent) => void;
+    readonly onEditorKeyDown?: (event: KeyboardEvent) => boolean;
   } & import("react").RefAttributes<V1ComposerEditorHandle>
 >;
+
+/** Floating composer trigger popover (@ / # / $ / /, W5-S2). */
+export declare const V1ComposerTriggerMenu: ComponentType<{
+  readonly open: boolean;
+  readonly triggerKind: V1ComposerTriggerKind | null;
+  readonly items: ReadonlyArray<V1ComposerTriggerItem>;
+  readonly highlightedIndex: number;
+  readonly isLoading: boolean;
+  readonly emptyMessage: string;
+  readonly onHighlightIndex: (index: number) => void;
+  readonly onSelect: (item: V1ComposerTriggerItem) => void;
+  readonly onDismiss: () => void;
+  readonly anchorElement?: HTMLElement | null;
+}>;
+
+/** Unified composer trigger orchestration hook (@ / # / $ / /, W5-S2). */
+export declare function useV1ComposerTriggers(input: {
+  readonly cwd: string | null;
+  readonly threadId: string | null;
+  readonly providers?: ReadonlyArray<import("@goat2/contracts-rs").ServerProviderEntry> | null;
+  readonly sideChatAvailable: boolean;
+  readonly canFork: boolean;
+  readonly suspended?: boolean;
+  readonly editorRef: { readonly current: V1ComposerEditorHandle | null };
+  readonly onOpenModelPicker?: () => void;
+  readonly onForkThread?: () => void;
+}): {
+  readonly open: boolean;
+  readonly trigger: V1ComposerTriggerMatch | null;
+  readonly items: ReadonlyArray<V1ComposerTriggerItem>;
+  readonly highlightedIndex: number;
+  readonly setHighlightedIndex: (index: number) => void;
+  readonly isLoading: boolean;
+  readonly emptyMessage: string;
+  readonly onTriggerEvent: (event: V1ComposerTriggerEditorEvent) => void;
+  readonly onEditorKeyDown: (event: KeyboardEvent) => boolean;
+  readonly selectItem: (item: V1ComposerTriggerItem) => void;
+  readonly dismiss: () => void;
+};
 
 /** Prompt Stash badge, drawer menu, and footer stash button (W5-S1). */
 export declare const V1ComposerStashBadge: ComponentType<{

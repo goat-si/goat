@@ -1,0 +1,502 @@
+// Inline TipTap atom chip extensions for GOAT 2's composer (W5-S2):
+// - composer-mention (@ files & folders) -> [basename](relative/path)
+// - composer-skill ($ skills) -> $goat:<folder> or $<builtin-name>
+// - composer-model (@ models) -> model:<instanceId>/<modelSlug>
+// - composer-tab (@ open browser tabs) -> [title](url)
+// - composer-thread (@ threads) -> [Thread: <title>](thread:<id>)
+//
+// Reuses lifted read-only apps/web/src/v1/components/ContextChip.tsx and composerInlineChip.ts.
+// Adapted from GOAT v1 apps/web/src/components/composerMentionNode.tsx and ComposerPromptEditorTiptap.tsx
+// (@916b5ccc1b2, MIT; docs/PROVENANCE.md).
+//
+// CRITICAL SERIALIZATION GUARDRAIL: SendInput carries `text: string` only.
+// These chips NEVER serialize opaque `goat-context://v1/...` URIs.
+import { Extension, Node, type AnyExtension } from "@tiptap/core";
+import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from "@tiptap/react";
+import { ContextChip, ContextChipLabel } from "../../../components/ContextChip.tsx";
+import { SKILL_CHIP_ICON_SVG } from "../../../components/composerInlineChip.ts";
+import {
+  CpuIcon,
+  FileIcon,
+  FolderIcon,
+  GlobeIcon,
+  MessagesSquareIcon,
+} from "../../../components/solar";
+import { serializeComposerFileLink } from "../../../packages/shared/src/composerTrigger.ts";
+import { cn } from "../../../lib/utils";
+
+export const COMPOSER_CHIP_NODE_NAMES = [
+  "composer-mention",
+  "composer-skill",
+  "composer-model",
+  "composer-tab",
+  "composer-thread",
+] as const;
+
+export type ComposerChipNodeName = (typeof COMPOSER_CHIP_NODE_NAMES)[number];
+
+const CHIP_NODE_NAME_SET: ReadonlySet<string> = new Set(COMPOSER_CHIP_NODE_NAMES);
+
+export function isComposerChipNodeName(name: string): name is ComposerChipNodeName {
+  return CHIP_NODE_NAME_SET.has(name);
+}
+
+/** Basename helper that strips trailing slashes so folders display their folder name cleanly. */
+export function basenameForChipPath(path: string): string {
+  const trimmed = path.replace(/[/\\]+$/, "");
+  if (trimmed.length === 0) return path;
+  const sep = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  return sep >= 0 ? trimmed.slice(sep + 1) : trimmed;
+}
+
+/** Escapes brackets/markdown metacharacters in readable Markdown link labels without emitting `goat-context://`. */
+export function escapeReadableLinkLabel(label: string): string {
+  return label
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[\\[\]]/g, (ch) => (ch === "[" ? "&#91;" : ch === "]" ? "&#93;" : "\\\\"));
+}
+
+export function unescapeReadableLinkLabel(label: string): string {
+  return label
+    .replaceAll("&#91;", "[")
+    .replaceAll("&#93;", "]")
+    .replace(/\\([\\[\]*_~&])/g, "$1");
+}
+
+function encodeReadableLinkUrl(url: string): string {
+  return url
+    .trim()
+    .replaceAll(" ", "%20")
+    .replaceAll("(", "%28")
+    .replaceAll(")", "%29");
+}
+
+export interface MentionChipAttrs {
+  readonly path: string;
+  readonly pathKind: "file" | "directory";
+  readonly label: string;
+  readonly source: string;
+}
+
+export interface SkillChipAttrs {
+  readonly name: string;
+  readonly label: string;
+  readonly source: string;
+}
+
+export interface ModelChipAttrs {
+  readonly instanceId: string;
+  readonly model: string;
+  readonly label: string;
+  readonly source: string;
+}
+
+export interface TabChipAttrs {
+  readonly tabId: string;
+  readonly title: string;
+  readonly url: string;
+  readonly source: string;
+}
+
+export interface ThreadChipAttrs {
+  readonly threadId: string;
+  readonly title: string;
+  readonly source: string;
+}
+
+export type ComposerChipInsertion =
+  | { readonly type: "composer-mention"; readonly attrs: MentionChipAttrs }
+  | { readonly type: "composer-skill"; readonly attrs: SkillChipAttrs }
+  | { readonly type: "composer-model"; readonly attrs: ModelChipAttrs }
+  | { readonly type: "composer-tab"; readonly attrs: TabChipAttrs }
+  | { readonly type: "composer-thread"; readonly attrs: ThreadChipAttrs };
+
+export function createMentionChipAttrs(
+  rawPath: string,
+  pathKind: "file" | "directory" = "file",
+): MentionChipAttrs {
+  const normalizedPath = rawPath.replace(/[/\\]+$/, "") || rawPath;
+  const label = basenameForChipPath(normalizedPath);
+  return {
+    path: normalizedPath,
+    pathKind,
+    label,
+    source: serializeComposerFileLink(normalizedPath),
+  };
+}
+
+export function createSkillChipAttrs(name: string, label?: string): SkillChipAttrs {
+  const cleanName = name.startsWith("$") ? name.slice(1) : name;
+  return {
+    name: cleanName,
+    label: label && label.trim().length > 0 ? label.trim() : cleanName,
+    source: `$${cleanName}`,
+  };
+}
+
+export function createModelChipAttrs(
+  instanceId: string,
+  model: string,
+  label?: string,
+): ModelChipAttrs {
+  return {
+    instanceId,
+    model,
+    label: label && label.trim().length > 0 ? label.trim() : model,
+    source: `model:${instanceId}/${model}`,
+  };
+}
+
+export function formatTabChipMarkdown(title: string, url: string): string {
+  const cleanUrl = encodeReadableLinkUrl(url);
+  const displayTitle = title.trim().length > 0 ? title.trim() : url.trim();
+  const safeLabel = escapeReadableLinkLabel(displayTitle || "Tab");
+  return `[${safeLabel}](${cleanUrl})`;
+}
+
+export function createTabChipAttrs(tabId: string, title: string, url: string): TabChipAttrs {
+  const displayTitle = title.trim().length > 0 ? title.trim() : url.trim() || "Browser tab";
+  return {
+    tabId,
+    title: displayTitle,
+    url: url.trim(),
+    source: formatTabChipMarkdown(displayTitle, url),
+  };
+}
+
+export function formatThreadChipMarkdown(threadId: string, title: string): string {
+  const displayTitle = title.trim().length > 0 ? title.trim() : threadId;
+  const safeTitle = escapeReadableLinkLabel(displayTitle);
+  const safeId = encodeURIComponent(threadId.trim());
+  return `[Thread: ${safeTitle}](thread:${safeId})`;
+}
+
+export function createThreadChipAttrs(threadId: string, title: string): ThreadChipAttrs {
+  const displayTitle = title.trim().length > 0 ? title.trim() : threadId;
+  return {
+    threadId: threadId.trim(),
+    title: displayTitle,
+    source: formatThreadChipMarkdown(threadId, displayTitle),
+  };
+}
+
+const CHIP_WRAPPER_CLASS = "inline-flex align-baseline mx-0.5 select-none";
+const CHIP_SELECTED_CLASS = "rounded-xs ring-1 ring-ring";
+
+function ComposerMentionNodeView({ node, selected }: NodeViewProps) {
+  const path = String(node.attrs.path ?? "");
+  const pathKind = node.attrs.pathKind === "directory" ? "directory" : "file";
+  const label = String(node.attrs.label ?? "") || basenameForChipPath(path);
+  const source = String(node.attrs.source ?? "");
+  return (
+    <NodeViewWrapper
+      as="span"
+      contentEditable={false}
+      className={cn(CHIP_WRAPPER_CLASS, selected && CHIP_SELECTED_CLASS)}
+      data-composer-chip="mention"
+      data-composer-chip-source={source}
+    >
+      <ContextChip
+        kind="mention"
+        dir="ltr"
+        title={path}
+        spellCheck={false}
+        data-composer-mention-chip="true"
+      >
+        {pathKind === "directory" ? (
+          <FolderIcon aria-hidden="true" />
+        ) : (
+          <FileIcon aria-hidden="true" />
+        )}
+        <ContextChipLabel>{label}</ContextChipLabel>
+      </ContextChip>
+    </NodeViewWrapper>
+  );
+}
+
+function ComposerSkillNodeView({ node, selected }: NodeViewProps) {
+  const name = String(node.attrs.name ?? "");
+  const label = String(node.attrs.label ?? "") || name;
+  const source = String(node.attrs.source ?? "");
+  return (
+    <NodeViewWrapper
+      as="span"
+      contentEditable={false}
+      className={cn(CHIP_WRAPPER_CLASS, selected && CHIP_SELECTED_CLASS)}
+      data-composer-chip="skill"
+      data-composer-chip-source={source}
+    >
+      <ContextChip
+        kind="skill"
+        dir="ltr"
+        title={source || `$${name}`}
+        spellCheck={false}
+        data-composer-skill-chip="true"
+      >
+        <span
+          aria-hidden="true"
+          className="inline-flex shrink-0 items-center"
+          dangerouslySetInnerHTML={{ __html: SKILL_CHIP_ICON_SVG }}
+        />
+        <ContextChipLabel>{label}</ContextChipLabel>
+      </ContextChip>
+    </NodeViewWrapper>
+  );
+}
+
+function ComposerModelNodeView({ node, selected }: NodeViewProps) {
+  const instanceId = String(node.attrs.instanceId ?? "");
+  const model = String(node.attrs.model ?? "");
+  const label = String(node.attrs.label ?? "") || model;
+  const source = String(node.attrs.source ?? "");
+  return (
+    <NodeViewWrapper
+      as="span"
+      contentEditable={false}
+      className={cn(CHIP_WRAPPER_CLASS, selected && CHIP_SELECTED_CLASS)}
+      data-composer-chip="model"
+      data-composer-chip-source={source}
+    >
+      <ContextChip
+        kind="neutral"
+        dir="ltr"
+        title={source || `model:${instanceId}/${model}`}
+        spellCheck={false}
+        data-composer-model-chip="true"
+      >
+        <CpuIcon aria-hidden="true" />
+        <ContextChipLabel>{label}</ContextChipLabel>
+      </ContextChip>
+    </NodeViewWrapper>
+  );
+}
+
+function ComposerTabNodeView({ node, selected }: NodeViewProps) {
+  const title = String(node.attrs.title ?? "");
+  const url = String(node.attrs.url ?? "");
+  const source = String(node.attrs.source ?? "");
+  return (
+    <NodeViewWrapper
+      as="span"
+      contentEditable={false}
+      className={cn(CHIP_WRAPPER_CLASS, selected && CHIP_SELECTED_CLASS)}
+      data-composer-chip="tab"
+      data-composer-chip-source={source}
+    >
+      <ContextChip
+        kind="neutral"
+        dir="ltr"
+        title={url || title}
+        spellCheck={false}
+        data-composer-tab-chip="true"
+      >
+        <GlobeIcon aria-hidden="true" />
+        <ContextChipLabel>{title || url}</ContextChipLabel>
+      </ContextChip>
+    </NodeViewWrapper>
+  );
+}
+
+function ComposerThreadNodeView({ node, selected }: NodeViewProps) {
+  const threadId = String(node.attrs.threadId ?? "");
+  const title = String(node.attrs.title ?? "") || threadId;
+  const source = String(node.attrs.source ?? "");
+  return (
+    <NodeViewWrapper
+      as="span"
+      contentEditable={false}
+      className={cn(CHIP_WRAPPER_CLASS, selected && CHIP_SELECTED_CLASS)}
+      data-composer-chip="thread"
+      data-composer-chip-source={source}
+    >
+      <ContextChip
+        kind="thread"
+        dir="ltr"
+        title={`Thread: ${title}`}
+        spellCheck={false}
+        data-composer-thread-chip="true"
+      >
+        <MessagesSquareIcon aria-hidden="true" />
+        <ContextChipLabel>{title}</ContextChipLabel>
+      </ContextChip>
+    </NodeViewWrapper>
+  );
+}
+
+export const ComposerMentionExtension = Node.create({
+  name: "composer-mention",
+  group: "inline",
+  inline: true,
+  atom: true,
+  selectable: true,
+  addAttributes() {
+    return {
+      path: { default: "" },
+      pathKind: { default: "file" },
+      label: { default: "" },
+      source: { default: "" },
+    };
+  },
+  parseHTML() {
+    return [{ tag: "span[data-composer-mention]" }];
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ["span", { "data-composer-mention": "", ...HTMLAttributes }];
+  },
+  renderText({ node }) {
+    return String(node.attrs.source ?? "");
+  },
+  addNodeView() {
+    return ReactNodeViewRenderer(ComposerMentionNodeView);
+  },
+});
+
+export const ComposerSkillExtension = Node.create({
+  name: "composer-skill",
+  group: "inline",
+  inline: true,
+  atom: true,
+  selectable: true,
+  addAttributes() {
+    return {
+      name: { default: "" },
+      label: { default: "" },
+      source: { default: "" },
+    };
+  },
+  parseHTML() {
+    return [{ tag: "span[data-composer-skill]" }];
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ["span", { "data-composer-skill": "", ...HTMLAttributes }];
+  },
+  renderText({ node }) {
+    return String(node.attrs.source ?? "");
+  },
+  addNodeView() {
+    return ReactNodeViewRenderer(ComposerSkillNodeView);
+  },
+});
+
+export const ComposerModelExtension = Node.create({
+  name: "composer-model",
+  group: "inline",
+  inline: true,
+  atom: true,
+  selectable: true,
+  addAttributes() {
+    return {
+      instanceId: { default: "" },
+      model: { default: "" },
+      label: { default: "" },
+      source: { default: "" },
+    };
+  },
+  parseHTML() {
+    return [{ tag: "span[data-composer-model]" }];
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ["span", { "data-composer-model": "", ...HTMLAttributes }];
+  },
+  renderText({ node }) {
+    return String(node.attrs.source ?? "");
+  },
+  addNodeView() {
+    return ReactNodeViewRenderer(ComposerModelNodeView);
+  },
+});
+
+export const ComposerTabExtension = Node.create({
+  name: "composer-tab",
+  group: "inline",
+  inline: true,
+  atom: true,
+  selectable: true,
+  addAttributes() {
+    return {
+      tabId: { default: "" },
+      title: { default: "" },
+      url: { default: "" },
+      source: { default: "" },
+    };
+  },
+  parseHTML() {
+    return [{ tag: "span[data-composer-tab]" }];
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ["span", { "data-composer-tab": "", ...HTMLAttributes }];
+  },
+  renderText({ node }) {
+    return String(node.attrs.source ?? "");
+  },
+  addNodeView() {
+    return ReactNodeViewRenderer(ComposerTabNodeView);
+  },
+});
+
+export const ComposerThreadExtension = Node.create({
+  name: "composer-thread",
+  group: "inline",
+  inline: true,
+  atom: true,
+  selectable: true,
+  addAttributes() {
+    return {
+      threadId: { default: "" },
+      title: { default: "" },
+      source: { default: "" },
+    };
+  },
+  parseHTML() {
+    return [{ tag: "span[data-composer-thread]" }];
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ["span", { "data-composer-thread": "", ...HTMLAttributes }];
+  },
+  renderText({ node }) {
+    return String(node.attrs.source ?? "");
+  },
+  addNodeView() {
+    return ReactNodeViewRenderer(ComposerThreadNodeView);
+  },
+});
+
+/** Deletes an adjacent inline composer chip atom cleanly in a single Backspace / Delete keystroke. */
+export const ComposerChipKeymapExtension = Extension.create({
+  name: "composer-chip-keymap",
+  addKeyboardShortcuts() {
+    return {
+      Backspace: ({ editor }) => {
+        const { selection } = editor.state;
+        if (!selection.empty) return false;
+        const { $from } = selection;
+        const before = $from.nodeBefore;
+        if (!before || !isComposerChipNodeName(before.type.name)) return false;
+        const tr = editor.state.tr.delete($from.pos - before.nodeSize, $from.pos);
+        editor.view.dispatch(tr);
+        return true;
+      },
+      Delete: ({ editor }) => {
+        const { selection } = editor.state;
+        if (!selection.empty) return false;
+        const { $from } = selection;
+        const after = $from.nodeAfter;
+        if (!after || !isComposerChipNodeName(after.type.name)) return false;
+        const tr = editor.state.tr.delete($from.pos, $from.pos + after.nodeSize);
+        editor.view.dispatch(tr);
+        return true;
+      },
+    };
+  },
+});
+
+/** All W5-S2 inline chip extensions + single-keystroke Backspace/Delete keymap. */
+export const COMPOSER_CHIP_EXTENSIONS: ReadonlyArray<AnyExtension> = [
+  ComposerMentionExtension,
+  ComposerSkillExtension,
+  ComposerModelExtension,
+  ComposerTabExtension,
+  ComposerThreadExtension,
+  ComposerChipKeymapExtension,
+];
