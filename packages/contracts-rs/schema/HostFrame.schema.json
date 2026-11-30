@@ -3987,6 +3987,45 @@
       ],
       "type": "object"
     },
+    "MeshHello": {
+      "properties": {
+        "capabilities": {
+          "items": {
+            "$ref": "#/$defs/MeshText"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "hostVersion": {
+          "$ref": "#/$defs/MeshText"
+        },
+        "minProtocolVersion": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "protocolVersion": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "minProtocolVersion",
+        "capabilities",
+        "hostVersion"
+      ],
+      "type": "object"
+    },
+    "MeshText": {
+      "maxLength": 256,
+      "minLength": 1,
+      "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029][^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*$",
+      "type": "string"
+    },
     "MessageId": {
       "description": "A chat message id carried by user and assistant TurnItems.",
       "type": "string"
@@ -10219,6 +10258,27 @@
         "type",
         "subId",
         "cursor"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The first frame of every PEER stream (R-D; lane C review 2026-11-30): sent exactly once by the peer router\n(path /mesh/cards over the Pen 2 service stream goat2) before any other frame. Never sent on the UI socket;\na UI client that ever sees one ignores it. `hello` is the sender's protocol range and capabilities: a\nreceiver whose range does not overlap refuses the link (logged), never attaches it partly; capabilities are\nan open set (an unknown flag is kept and ignored, a missing flag means not supported). `machine` is the\nsender's own MachineRef (its R-E device id; `name` is display only, nothing is keyed on it). The receiving\nhost checks it and never takes it on trust: the stream is Pen-proved to the node it dialed, and a device id\nstays bound to the first node it arrived through (the host's disk-only binding table; trust on first use): a device id\nanother node holds, a device id other than the one this node presented before, or a device id that already\nhas a live link (the newer link is refused, both node ids logged) refuses the link, and the fleet shows a\nfleet alert of kind identity. A second mesh_hello, or any frame before it, closes the link; the receiver\nwaits at most [crate::limits::MESH_HELLO_WAIT_SECS] for it. Unknown fields inside are ignored (mesh record,\nR-C3). Every identity refusal is logged with both Pen node ids; cards attach only after the check passes,\nunder the bound device id. The identity alert names the refused Pen node with a fixed name, never the\nhello's machine or name (a refused hello's name is never shown). HostFrame is internally tagged, so a frame\ntype this build does not know fails to decode: the peer client decodes each peer frame as a JSON value first\nand skips an unknown type (logged once per type), so the next additive peer frame does not break an older\nhost (a catch-all variant is a lane C follow-up).",
+      "properties": {
+        "hello": {
+          "$ref": "#/$defs/MeshHello"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef"
+        },
+        "type": {
+          "const": "mesh_hello",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "hello",
+        "machine"
       ],
       "type": "object"
     },

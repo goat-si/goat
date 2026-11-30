@@ -1,0 +1,8 @@
+{
+  "hello": null,
+  "machine": {
+    "name": "Machine A",
+    "nodeId": "machine-a"
+  },
+  "type": "mesh_hello"
+}

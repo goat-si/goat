@@ -44,7 +44,8 @@
             "idle_billing",
             "responsive",
             "storage",
-            "strays"
+            "strays",
+            "identity"
           ],
           "type": "string"
         },

@@ -178,6 +178,7 @@ export type * from "./McpUnavailableHost.ts";
 export type * from "./MemberRole.ts";
 export type * from "./MemoryCapabilities.ts";
 export type * from "./MergeBackSource.ts";
+export type * from "./MeshBinding.ts";
 export type * from "./MeshCache.ts";
 export type * from "./MeshCacheEntry.ts";
 export type * from "./MeshCacheMachine.ts";

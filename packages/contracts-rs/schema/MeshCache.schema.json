@@ -260,6 +260,34 @@
       ],
       "type": "object"
     },
+    "MeshBinding": {
+      "additionalProperties": true,
+      "description": "One device id and the Pen node it arrived through (see [MeshCache::bindings]). Unknown fields are kept.",
+      "properties": {
+        "deviceId": {
+          "description": "The remote's R-E device id (MachineRef.nodeId rules).",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        },
+        "firstSeenAt": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        },
+        "penNodeId": {
+          "description": "The Pen 2 node id (26 lowercase base32 characters).",
+          "pattern": "^[a-z2-7]{26}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "deviceId",
+        "penNodeId",
+        "firstSeenAt"
+      ],
+      "type": "object"
+    },
     "MeshCacheEntry": {
       "additionalProperties": true,
       "description": "One cached machine and its last card and observation time.",
@@ -1139,6 +1167,15 @@
   "additionalProperties": true,
   "description": "Disk-only mesh cache. A forwarding host can show these last-known cards before reconnecting;\nit is never embedded in a frame. Unknown fields are retained when rewritten.",
   "properties": {
+    "bindings": {
+      "description": "Which Pen node each remote device id arrived through (R-D; lane C review 2026-11-30): sorted by\ndeviceId, each deviceId and each penNodeId at most once, at most 1000, absent when empty (null is invalid).\n\nTrust model, in plain words: a host links a remote machine over a Pen stream that Pen proved to come from\none mesh node, and that machine names its own device id in its mesh_hello. The first node a device id\narrives through keeps it (trust on first use): later, a node presenting a device id another node holds, or a\ndevice id other than the one it presented before, is refused (a fleet alert of kind identity says so). This\nstops one member from taking over a device id another node already holds; it does not prove a device id\nthat has never linked. Every refusal is logged with both Pen node ids as well as alerted, and a machine's\ncards attach only after the check passes, under the bound device id. With 1000 bindings a new device id is\nrefused (identity alert); no binding is ever evicted, since eviction would reopen takeover. The authority\ncomes later with the signed membership of R-H / Part 10; the peer\naccess check and this table are the two places it plugs in.\n\nRecovery: a binding is dropped when its Pen node leaves the mesh membership (the same moment the machine's\ncards go), so a reinstalled machine that rejoins binds afresh. A reinstall that keeps its Pen node key but\ngets a new device id (or the reverse) needs the owner's \"forget machine\" command (R-D / lane E, not built\nyet); until it exists that refusal persists.",
+      "items": {
+        "$ref": "#/$defs/MeshBinding"
+      },
+      "maxItems": 1000,
+      "type": "array",
+      "uniqueItems": true
+    },
     "machines": {
       "items": {
         "$ref": "#/$defs/MeshCacheEntry"

@@ -106,6 +106,8 @@ pub const WORKSPACE_FILE_CONTENTS_MAX_BYTES: usize = 1024 * 1024;
 pub const WORKSPACE_FILE_VERSION_MAX_BYTES: usize = 128;
 /// UI connection ping interval.
 pub const PING_INTERVAL_SECS: u64 = 30;
+/// A host linking a peer waits at most this long for the peer stream's first frame, mesh_hello (R-D).
+pub const MESH_HELLO_WAIT_SECS: u64 = 10;
 /// Agent commands run under `nice -n` this value.
 pub const AGENT_NICE: i32 = 10;
 

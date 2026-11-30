@@ -1481,6 +1481,18 @@ export const fleet_alert__example = {
   "tone": "warning"
 } satisfies FleetAlert;
 
+export const fleet_alert__identity = {
+  "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before",
+  "key": "bbbbbbbbbbbbbbbbbbbbbbbbbb:identity",
+  "kind": "identity",
+  "label": "Unknown machine",
+  "machine": {
+    "name": "Unknown machine",
+    "nodeId": "bbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "tone": "destructive"
+} satisfies FleetAlert;
+
 export const fleet_machine__example = {
   "sample": {
     "admission": {
@@ -2463,6 +2475,22 @@ export const host_frame__item_started = {
   "subId": "s",
   "threadId": "t",
   "type": "item_started"
+} satisfies HostFrame;
+
+export const host_frame__mesh_hello = {
+  "hello": {
+    "capabilities": [
+      "text_append_replace"
+    ],
+    "hostVersion": "0.0.0+b17d84ee58d5",
+    "minProtocolVersion": 1,
+    "protocolVersion": 1
+  },
+  "machine": {
+    "name": "Machine A",
+    "nodeId": "machine-a"
+  },
+  "type": "mesh_hello"
 } satisfies HostFrame;
 
 export const host_frame__native_agents = {
@@ -6006,6 +6034,23 @@ export const machine_status__example = {
 } satisfies MachineStatus;
 
 export const mcp_app_request_error_reason__session_stopped = "session-stopped" satisfies McpAppRequestErrorReason;
+
+export const mesh_cache__bindings = {
+  "bindings": [
+    {
+      "deviceId": "device-a",
+      "firstSeenAt": "2026-11-30T00:00:00Z",
+      "penNodeId": "aaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "deviceId": "device-b",
+      "firstSeenAt": "2026-11-30T01:00:00Z",
+      "future": 1,
+      "penNodeId": "bbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  ],
+  "machines": []
+} satisfies MeshCache;
 
 export const mesh_cache__canonical = {
   "future": true,
