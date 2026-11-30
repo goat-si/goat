@@ -190,6 +190,7 @@ fn validate(entries: &[Value]) -> Result<(), String> {
                 // These planned producers name their durable stores in the phase plan. Unlike
                 // ToolAdmission, a domain-owned reconciliation read observes current state.
                 let store = match path {
+                    "handoff.create" => Some("card"),
                     "operation.cancel" => Some("operation_cancel"),
                     "project.delete" | "worktree.remove" | "thread.delete" => Some("approval"),
                     _ => None,
@@ -202,9 +203,16 @@ fn validate(entries: &[Value]) -> Result<(), String> {
                     .get("reconcile")
                     .and_then(Value::as_str)
                     .and_then(|p| paths.get(p));
+                // Handoff's v1 card identity has an optional key and no reconcile read.
+                // Its owning lane permits calls without a key, unlike P5-M's producers.
+                let handoff = path == "handoff.create";
                 if store.is_none_or(|name| !reason.contains(name))
-                    || e["keyRequired"] != true
-                    || reconcile.is_none_or(|read| read["effect"] != "read")
+                    || if handoff {
+                        e.get("keyRequired").is_some() || e.get("reconcile").is_some()
+                    } else {
+                        e["keyRequired"] != true
+                            || reconcile.is_none_or(|read| read["effect"] != "read")
+                    }
                 {
                     return Err(format!("{path}: invalid domain declaration"));
                 }
@@ -226,6 +234,8 @@ fn validate(entries: &[Value]) -> Result<(), String> {
             // Part 5 coding entries this lane adds.
             "html.render" | "bot.notes_change"
                 if mode == Some("key") && e.get("keyRequired").is_none() => {}
+            "handoff.create" if mode == Some("domain") && e.get("keyRequired").is_none() => {}
+            "handoff.withdraw" | "decision.answer" | "decision.escalate" if mode.is_none() => {}
             _ if matches!(mode, Some("key" | "domain")) && e["keyRequired"] == true => (),
             _ => {
                 return Err(format!(

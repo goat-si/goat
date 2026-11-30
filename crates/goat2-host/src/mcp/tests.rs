@@ -278,6 +278,7 @@ impl McpHost for Fake {
         _: &api::Caller,
         a: goat2_contracts::RequestSecretInput,
     ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("handoff.create");
         self.calls.fetch_add(1, Ordering::SeqCst);
         SurfaceResult::NeedsHuman {
             handoff: api::Handoff {
@@ -300,6 +301,7 @@ impl McpHost for Fake {
         _: &api::Caller,
         a: api::HandoffWithdrawArgs,
     ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("handoff.withdraw");
         self.calls.fetch_add(1, Ordering::SeqCst);
         SurfaceResult::ok(json!({
             "handoff": {
@@ -310,6 +312,38 @@ impl McpHost for Fake {
                 "targetPath": "handoff.create",
             }
         }))
+    }
+    async fn decision_list(
+        &self,
+        _: &api::Caller,
+        _: crate::bot::decisions::DecisionListArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("decision.list");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn decision_read(
+        &self,
+        _: &api::Caller,
+        _: crate::bot::decisions::DecisionReadArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("decision.read");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn decision_answer(
+        &self,
+        _: &api::Caller,
+        _: goat2_contracts::DecisionAnswerInput,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("decision.answer");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn decision_escalate(
+        &self,
+        _: &api::Caller,
+        _: goat2_contracts::DecisionEscalateInput,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("decision.escalate");
+        SurfaceResult::ok(json!({}))
     }
     async fn bot_notes_read(&self, _: &api::Caller, _: api::BotNotesReadArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("bot.notes_read");
@@ -528,6 +562,18 @@ fn registry_examples_decode() {
                 "handoff.withdraw" => {
                     serde_json::from_value::<api::HandoffWithdrawArgs>(a).map(|_| ())
                 }
+                "decision.list" => {
+                    serde_json::from_value::<crate::bot::decisions::DecisionListArgs>(a).map(|_| ())
+                }
+                "decision.read" => {
+                    serde_json::from_value::<crate::bot::decisions::DecisionReadArgs>(a).map(|_| ())
+                }
+                "decision.answer" => {
+                    serde_json::from_value::<goat2_contracts::DecisionAnswerInput>(a).map(|_| ())
+                }
+                "decision.escalate" => {
+                    serde_json::from_value::<goat2_contracts::DecisionEscalateInput>(a).map(|_| ())
+                }
                 "bot.notes_read" => serde_json::from_value::<api::BotNotesReadArgs>(a).map(|_| ()),
                 "bot.notes_change" => {
                     serde_json::from_value::<api::BotNotesChangeArgs>(a).map(|_| ())
@@ -668,6 +714,15 @@ fn registry_schema_fields_match_structs() {
             "request.ask" => fields::<api::RequestAskArgs>(e),
             "html.render" => fields::<api::HtmlRenderArgs>(e),
             "handoff.withdraw" => fields::<api::HandoffWithdrawArgs>(e),
+            "decision.list" => fields::<crate::bot::decisions::DecisionListArgs>(e),
+            "decision.read" => fields::<crate::bot::decisions::DecisionReadArgs>(e),
+            "decision.answer" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"]["answers"] = json!({"question": "answer"});
+                full["examples"][0]["args"]["decision"] = json!("accept");
+                fields::<goat2_contracts::DecisionAnswerInput>(&full);
+            }
+            "decision.escalate" => fields::<goat2_contracts::DecisionEscalateInput>(e),
             "handoff.create" => {
                 let full = json!({
                     "kind": "login",
@@ -754,6 +809,10 @@ async fn every_canonical_example_reaches_a_handler() {
                     assert_eq!(&recorded[before..], &["thread.start"]);
                 }
                 "thread.organize"
+                | "decision.list"
+                | "decision.read"
+                | "decision.answer"
+                | "decision.escalate"
                 | "workspace.list"
                 | "workspace.read"
                 | "workspace.search"
@@ -780,6 +839,20 @@ async fn every_canonical_example_reaches_a_handler() {
                         result["value"]["htmlRender"]["title"], example["args"]["title"],
                         "{result}"
                     );
+                    assert_eq!(&recorded[before..], &[path]);
+                }
+                "handoff.create" => {
+                    assert_eq!(result["status"], "needs_human", "{path}: {result}");
+                    assert_eq!(result["handoff"]["title"], example["args"]["label"]);
+                    assert_eq!(&recorded[before..], &[path]);
+                }
+                "handoff.withdraw" => {
+                    assert_eq!(result["status"], "ok", "{path}: {result}");
+                    assert_eq!(
+                        result["value"]["handoff"]["handoffId"],
+                        example["args"]["handoffId"]
+                    );
+                    assert_eq!(result["value"]["handoff"]["state"], "cancelled");
                     assert_eq!(&recorded[before..], &[path]);
                 }
                 _ => panic!("no dispatch expectation for {path}"),
