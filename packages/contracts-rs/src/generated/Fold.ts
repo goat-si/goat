@@ -2,6 +2,7 @@
 import type { FoldCounters } from "./FoldCounters.ts";
 import type { HeldInputs } from "./HeldInputs.ts";
 import type { InputId } from "./InputId.ts";
+import type { IsoDateTime } from "./IsoDateTime.ts";
 import type { NativeAgentSummary } from "./NativeAgentSummary.ts";
 import type { QueuedInput } from "./QueuedInput.ts";
 import type { RequestOpened } from "./RequestOpened.ts";
@@ -44,6 +45,12 @@ export type Fold = {
  * The run between `run.started` and `run.finished`, if any.
  */
 activeRunId: RunId | null,
+/**
+ * The active run's `run.started` `at` (C5-25): set with `activeRunId` and cleared with it
+ * (`run.finished`, restart settlement). Absent-only; null is invalid; checkpoints written
+ * before this field read as absent, which means unknown while a run is active.
+ */
+activeRunStartedAt?: IsoDateTime,
 /**
  * Inputs carried by the active run's `run.started`.
  */

@@ -787,6 +787,10 @@
         }
       ]
     },
+    "IsoDateTime": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+      "type": "string"
+    },
     "ItemId": {
       "description": "A finished item inside a run (TurnItem id).",
       "type": "string"
@@ -2720,6 +2724,10 @@
     "activeRunReachedEngine": {
       "description": "True once `run.accepted`, an `item.completed` or `request.opened` for the active run, or\n`input.delivered {as: turn, outcome: accepted}` for one of its inputs is folded (steer\ndeliveries do not count). Restart settlement: true -> `interrupted`, false -> `unknown`.",
       "type": "boolean"
+    },
+    "activeRunStartedAt": {
+      "$ref": "#/$defs/IsoDateTime",
+      "description": "The active run's `run.started` `at` (C5-25): set with `activeRunId` and cleared with it\n(`run.finished`, restart settlement). Absent-only; null is invalid; checkpoints written\nbefore this field read as absent, which means unknown while a run is active."
     },
     "counters": {
       "$ref": "#/$defs/FoldCounters"

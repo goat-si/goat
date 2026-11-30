@@ -821,6 +821,10 @@
           "description": "True once `run.accepted`, an `item.completed` or `request.opened` for the active run, or\n`input.delivered {as: turn, outcome: accepted}` for one of its inputs is folded (steer\ndeliveries do not count). Restart settlement: true -> `interrupted`, false -> `unknown`.",
           "type": "boolean"
         },
+        "activeRunStartedAt": {
+          "$ref": "#/$defs/IsoDateTime",
+          "description": "The active run's `run.started` `at` (C5-25): set with `activeRunId` and cleared with it\n(`run.finished`, restart settlement). Absent-only; null is invalid; checkpoints written\nbefore this field read as absent, which means unknown while a run is active."
+        },
         "counters": {
           "$ref": "#/$defs/FoldCounters"
         },
@@ -2684,6 +2688,10 @@
         "activeRunId": {
           "$ref": "#/$defs/RunId",
           "description": "Active run for per-row lifecycle, absent-only. A child with status `needs_you` and an\nactive run is still running; `latestRunOutcome` describes only the last finished run.\n\nPopulated by the store since goat2 9c135e0: set from Fold.activeRunId in refresh_counts\n(also when a card is loaded, so cached and old cards are corrected), present while a run is\nactive (including `needs_you` mid-run), cleared by restart settlement. So on a card a\ncurrent host serves, absence means no active run. On a relayed card (`machine` is set)\nabsence is unknown: MeshHello carries no protocol bump or capability for this field, so a\nclient cannot tell whether the originating machine's store sets it.\n\nPersisted in card.json and checkpoints (not wire-only). Once populated, the store\nrecomputes it on every load, so a stale stored value does not survive, and run start\nand end republish the card, so the cards stream carries it."
+        },
+        "activeRunStartedAt": {
+          "$ref": "#/$defs/IsoDateTime",
+          "description": "When the run in `activeRunId` started (C5-25, lane F: the live \"Working 3m\" on lists): the\n`run.started` line's `at`, copied from `Fold.activeRunStartedAt` like `activeRunId`, and\ncleared with it. Absent-only; null is invalid. Absent while a run is active means unknown:\na store before lane A's fold of this field, an active run resumed from a checkpoint written\nbefore it, or a relayed card (as for `activeRunId`). A client then shows plain \"Working\"."
         },
         "appliedSeq": {
           "description": "Last `goat.jsonl` seq folded into this card, at most [crate::limits::MAX_SAFE_WIRE_INTEGER].",

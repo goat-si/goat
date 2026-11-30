@@ -889,6 +889,17 @@ pub struct UserNotified {
 pub struct Fold {
     /// The run between `run.started` and `run.finished`, if any.
     pub active_run_id: Option<RunId>,
+    /// The active run's `run.started` `at` (C5-25): set with `activeRunId` and cleared with it
+    /// (`run.finished`, restart settlement). Absent-only; null is invalid; checkpoints written
+    /// before this field read as absent, which means unknown while a run is active.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::IsoDateTime")]
+    pub active_run_started_at: Option<crate::IsoDateTime>,
     /// Inputs carried by the active run's `run.started`.
     pub active_run_input_ids: Vec<InputId>,
     /// True once `run.accepted`, an `item.completed` or `request.opened` for the active run, or

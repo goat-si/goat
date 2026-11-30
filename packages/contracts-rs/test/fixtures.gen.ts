@@ -66,6 +66,59 @@ export const bot_profile__instructions = {
   "sessionThreadId": "example"
 } satisfies BotProfile;
 
+export const card_file__active_run_started_at = {
+  "card": {
+    "activeRunId": "run-1",
+    "activeRunStartedAt": "2026-11-30T07:30:00Z",
+    "appliedSeq": 1,
+    "archivedAt": null,
+    "botId": null,
+    "cardSeq": 1,
+    "children": {
+      "running": 1,
+      "total": 1
+    },
+    "engine": {
+      "cwd": "example",
+      "modelSelection": {
+        "instanceId": "codex",
+        "model": "example"
+      },
+      "providerInstanceId": "codex",
+      "runtimeMode": "auto"
+    },
+    "engineRef": null,
+    "epoch": "example",
+    "followUpMode": "steer",
+    "id": "example",
+    "kind": "bot",
+    "latestAnswerExcerpt": "example",
+    "needsYou": null,
+    "parent": null,
+    "projectId": null,
+    "status": "running",
+    "title": "example",
+    "updatedAt": "2026-11-28T10:00:00Z"
+  },
+  "fold": {
+    "activeRunId": "run-1",
+    "activeRunInputIds": [],
+    "activeRunReachedEngine": true,
+    "activeRunStartedAt": "2026-11-30T07:30:00Z",
+    "counters": {
+      "inputs": 1,
+      "items": 1,
+      "runs": 1
+    },
+    "heldInputs": [],
+    "lastRunOutcome": null,
+    "openRequests": [],
+    "queuedInputs": [],
+    "runningChildIds": []
+  },
+  "v": 1
+} satisfies CardFile;
+
 export const card_file__example = {
   "card": {
     "appliedSeq": 1,
@@ -7998,6 +8051,40 @@ export const server_provider_entry__usage = {
 
 export const thread_card__active_run = {
   "activeRunId": "run-1",
+  "appliedSeq": 1,
+  "archivedAt": null,
+  "botId": null,
+  "cardSeq": 1,
+  "children": {
+    "running": 1,
+    "total": 1
+  },
+  "engine": {
+    "cwd": "example",
+    "modelSelection": {
+      "instanceId": "codex",
+      "model": "example"
+    },
+    "providerInstanceId": "codex",
+    "runtimeMode": "auto"
+  },
+  "engineRef": null,
+  "epoch": "example",
+  "followUpMode": "steer",
+  "id": "example",
+  "kind": "bot",
+  "latestAnswerExcerpt": "example",
+  "needsYou": null,
+  "parent": null,
+  "projectId": null,
+  "status": "running",
+  "title": "example",
+  "updatedAt": "2026-11-28T10:00:00Z"
+} satisfies ThreadCard;
+
+export const thread_card__active_run_started_at = {
+  "activeRunId": "run-1",
+  "activeRunStartedAt": "2026-11-30T07:30:00Z",
   "appliedSeq": 1,
   "archivedAt": null,
   "botId": null,
