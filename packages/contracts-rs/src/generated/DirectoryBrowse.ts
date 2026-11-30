@@ -11,8 +11,8 @@ export type DirectoryBrowse = {
  */
 parentPath: string,
 /**
- * Child folders (and symlinks to folders) whose names start with the typed prefix, sorted by
- * name with numeric collation; at most [crate::limits::BROWSE_ENTRIES_MAX] (a host rule).
+ * Child folders (and symlinks to folders) whose names start with the typed prefix, in natural
+ * order; at most [crate::limits::BROWSE_ENTRIES_MAX], the first in that order (a host rule).
  */
 entries: Array<DirectoryBrowseEntry>,
 /**

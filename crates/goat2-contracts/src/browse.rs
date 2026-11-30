@@ -13,8 +13,8 @@ use ts_rs::TS;
 pub struct DirectoryBrowse {
     /// The folder listed, absolute, `~` already expanded by the host.
     pub parent_path: String,
-    /// Child folders (and symlinks to folders) whose names start with the typed prefix, sorted by
-    /// name with numeric collation; at most [crate::limits::BROWSE_ENTRIES_MAX] (a host rule).
+    /// Child folders (and symlinks to folders) whose names start with the typed prefix, in natural
+    /// order; at most [crate::limits::BROWSE_ENTRIES_MAX], the first in that order (a host rule).
     pub entries: Vec<DirectoryBrowseEntry>,
     /// `true` when the host left entries out to stay within
     /// [crate::limits::BROWSE_ENTRIES_MAX] (GOAT 2; v1 had no bound). Absent otherwise, never

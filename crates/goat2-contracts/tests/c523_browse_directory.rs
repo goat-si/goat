@@ -91,7 +91,7 @@ fn the_answer_round_trips_and_truncated_is_absent_only() {
 }
 
 #[test]
-fn the_limits_are_v1s() {
+fn the_limits() {
     assert_eq!(goat2_contracts::limits::BROWSE_PATH_MAX_UTF16, 512);
     assert_eq!(goat2_contracts::limits::BROWSE_ENTRIES_MAX, 1000);
 }

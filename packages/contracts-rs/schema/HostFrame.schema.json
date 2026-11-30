@@ -2140,7 +2140,7 @@
       "description": "`command_result.value.directoryBrowse` (v1 `FilesystemBrowseResult`): the folder that was listed\nand its child folders that match the typed prefix.",
       "properties": {
         "entries": {
-          "description": "Child folders (and symlinks to folders) whose names start with the typed prefix, sorted by\nname with numeric collation; at most [crate::limits::BROWSE_ENTRIES_MAX] (a host rule).",
+          "description": "Child folders (and symlinks to folders) whose names start with the typed prefix, in natural\norder; at most [crate::limits::BROWSE_ENTRIES_MAX], the first in that order (a host rule).",
           "items": {
             "$ref": "#/$defs/DirectoryBrowseEntry"
           },

@@ -1103,21 +1103,38 @@ pub enum ClientFrame {
     /// are trimmed (ECMAScript whitespace, as v1 `TrimmedNonEmptyString`), non-empty and at most
     /// [crate::limits::BROWSE_PATH_MAX_UTF16] UTF-16 units (serde is authoritative; the schema's
     /// `maxLength` counts code points before trimming). Answer: `command_result` with
-    /// `directoryBrowse`. The host follows v1 `WorkspaceEntries.browse`: `~` expands to the host's
-    /// home; a relative `partialPath` (`./`, `../`) resolves against `cwd`; a `partialPath` that ends
-    /// in a separator, or is `~`, lists that folder, any other lists its parent filtered by the last
-    /// segment as a case-insensitive name prefix; entries starting with `.` are listed only when the
-    /// path ends in a separator or the prefix starts with `.`; only folders and symlinks to folders
-    /// are listed (a symlink's target is checked with a short timeout and left out if it does not
-    /// answer); a folder the host may not read answers an empty list. Refusals (`code` / `reason`,
-    /// v1 `FilesystemBrowseFailure`): `invalid_request` / `windows_path_unsupported` (a Windows path
-    /// on a host that is not Windows), `failed_precondition` / `current_project_required` (a relative
+    /// `directoryBrowse`.
+    ///
+    /// The host follows v1 `WorkspaceEntries.ts` (`resolveBrowseTarget` :131-155, `browse`
+    /// :245-310): `~`, `~/` and `~\` expand to the host's home, in `partialPath` and in `cwd`
+    /// (not `~user`); `/` and `\` are both separators on every host. A relative `partialPath`
+    /// (`.`, `..`, or starting with `./`, `../`, `.\`, `..\`) resolves against `cwd`; without
+    /// `cwd` it is refused. GOAT 2: so is a bare name such as `foo` without `cwd` (v1 resolved it
+    /// against the server process's folder); with `cwd` it resolves against `cwd`. A `partialPath`
+    /// that ends in a separator, or is `~`, lists that folder; any other lists its parent, keeping
+    /// names that start with the last segment of the resolved path, compared case-insensitively
+    /// (no Unicode normalization: a client filters its own results too). Entries starting with `.`
+    /// are listed only when a folder is listed (separator or `~`) or the prefix starts with `.`.
+    /// Only folders and symlinks to folders are listed: a symlink's target is checked with a 1 s
+    /// timeout, at most 2 checks at once on the whole host, and a link past that limit or that does
+    /// not answer is left out. Entries are sorted by name in natural order (case-insensitive, runs
+    /// of digits compared as numbers; GOAT 2's fixed stand-in for v1's `localeCompare` with
+    /// `numeric: true`). A folder the host may not read (EACCES, EPERM) answers an empty list. At
+    /// most [crate::limits::BROWSE_ENTRIES_MAX] entries are kept, the first in that order, with
+    /// `truncated` set; a client that sees `truncated` while it filters a listed folder itself sends
+    /// the typed name without the trailing separator, so the host does the filtering.
+    ///
+    /// Refusals (`code` / `reason`; v1 `FilesystemBrowseFailure`): `invalid_request` /
+    /// `windows_path_unsupported` (a Windows `partialPath` on a host that is not Windows; `cwd` is
+    /// not checked), `failed_precondition` / `current_project_required` (a relative or bare
     /// `partialPath` without `cwd`), `not_found` / `path_missing` (the folder does not exist; v1's
-    /// `pathMissing` flag), `unavailable` / `read_directory_failed` (any other read failure). A
-    /// message never carries the path. It is a read: the `clientRequestId` is reserved with its
-    /// arguments (another command or other arguments on it are an `idempotency_conflict`), but each
-    /// identical frame reads afresh and is never replayed. A host build that does not serve it yet
-    /// answers `unavailable` / `not_available` (passing: a resend runs again once it does).
+    /// `pathMissing` flag on `read_directory_failed`), `failed_precondition` /
+    /// `read_directory_failed` (any other read failure, as the files module refuses an unreadable
+    /// folder). A message never carries the path. It is a read: the `clientRequestId` is reserved
+    /// with its arguments (another command or other arguments on it are an `idempotency_conflict`),
+    /// but each identical frame reads afresh and is never replayed. A host build that does not
+    /// serve it yet answers `unavailable` / `not_available` (passing: a resend runs again once it
+    /// does).
     #[serde(deserialize_with = "closed_browse_directory")]
     #[schemars(extend("additionalProperties" = false))]
     BrowseDirectory {
