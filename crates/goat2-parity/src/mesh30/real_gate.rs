@@ -2,12 +2,91 @@
 
 use serde::Deserialize;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Dial {
     pub started_ms: u64,
     pub connected_ms: Option<u64>,
     pub failed_ms: Option<u64>,
+    /// The host dial gate's order (goat2 7751d5cb066, goat2-mesh link.rs `DialRecord`): one counter
+    /// for the whole host; a dial holds a slot over [started_seq, released_seq).
+    #[serde(default)]
+    pub started_seq: Option<u64>,
+    #[serde(default)]
+    pub ended_seq: Option<u64>,
+    #[serde(default)]
+    pub released_seq: Option<u64>,
+}
+
+/// The exact most slots held at once from the gate's order, when every dial carries it: `None`
+/// when no dial does (fall back to the millisecond bounds), an error for mixed or impossible order.
+/// A dial without `released_seq` still holds its slot at the end of the history.
+/// `now` (ms): a dial still pending (no `endedSeq`) past the 5 s hold has been released by the
+/// host, but goat2-mesh writes `releasedSeq` only when the open finishes, so such a snapshot can't be
+/// recounted (it would hold a slot the host has freed): an error, never a count.
+pub fn exact_slots<'a>(
+    dials: impl IntoIterator<Item = &'a Dial>,
+    now: u64,
+) -> Option<Result<usize, String>> {
+    let dials: Vec<&Dial> = dials.into_iter().collect();
+    let carries = dials
+        .iter()
+        .filter(|d| d.started_seq.is_some() || d.ended_seq.is_some() || d.released_seq.is_some())
+        .count();
+    if carries == 0 {
+        return None;
+    }
+    let with = dials.iter().filter(|d| d.started_seq.is_some()).count();
+    if with != dials.len() {
+        return Some(Err(format!(
+            "{with} of {} dials carry startedSeq ({carries} carry some gate order)",
+            dials.len()
+        )));
+    }
+    let mut events = Vec::new();
+    for d in &dials {
+        let start = d.started_seq.unwrap_or_default();
+        if d.ended_seq.is_some_and(|e| e <= start) || d.released_seq.is_some_and(|r| r <= start) {
+            return Some(Err(format!(
+                "a dial ends or is released before seq {start}"
+            )));
+        }
+        if d.ended_seq.is_some() && d.released_seq.is_none() {
+            return Some(Err(format!(
+                "the dial started at seq {start} ended but has no releasedSeq"
+            )));
+        }
+        if d.ended_seq.is_none()
+            && d.released_seq.is_none()
+            && d.started_ms.saturating_add(5_000) < now
+        {
+            return Some(Err(format!(
+                "the dial started at seq {start} is pending past the 5 s hold without releasedSeq; recount incomplete"
+            )));
+        }
+        // Releases sort before starts at the same value: the slot is held over [start, release).
+        events.push((start, 1_i64));
+        if let Some(r) = d.released_seq {
+            events.push((r, -1));
+        }
+    }
+    events.sort_unstable();
+    let (mut held, mut most) = (0_i64, 0_i64);
+    for (_, delta) in events {
+        held += delta;
+        most = most.max(held);
+    }
+    Some(Ok(most as usize))
+}
+
+/// The exact check: the host's own maximum and the recount from the gate order, both <= 4.
+pub fn check_exact_dial_limit(reported_max: u64, exact: usize) -> Result<(), String> {
+    if reported_max > 4 || exact > 4 {
+        return Err(format!(
+            "dial limit exceeded (host {reported_max}, gate order {exact})"
+        ));
+    }
+    Ok(())
 }
 
 /// Minimum and maximum overlap consistent with millisecond timestamps.
@@ -83,6 +162,7 @@ mod tests {
             started_ms,
             connected_ms: None,
             failed_ms: None,
+            ..Default::default()
         }
     }
 
@@ -132,7 +212,8 @@ mod tests {
                 &[Dial {
                     started_ms: 5,
                     connected_ms: Some(4),
-                    failed_ms: None
+                    failed_ms: None,
+                    ..Default::default()
                 }],
                 10
             )
@@ -146,6 +227,7 @@ mod tests {
             started_ms: start,
             connected_ms: Some(end),
             failed_ms: None,
+            ..Default::default()
         };
         let zero: Vec<_> = (0..5).map(|_| dial(1, 1)).collect();
         let bounds = dial_overlap(&zero, 30).unwrap();
@@ -168,6 +250,76 @@ mod tests {
                 .unwrap_err()
                 .contains("exceeded")
         );
+    }
+
+    /// goat2 7751d5cb066: with the gate's order on every dial the recount is exact, so a
+    /// millisecond tie no longer makes the result inconclusive.
+    #[test]
+    fn the_gate_order_gives_an_exact_count() {
+        let seq = |start, release: Option<u64>| Dial {
+            started_ms: 1,
+            connected_ms: Some(1),
+            started_seq: Some(start),
+            released_seq: release,
+            ..Default::default()
+        };
+        // Four slots, then a handover: the fifth starts after one is released. Same ms, exact 4.
+        let mut dials: Vec<_> = (0..4).map(|i| seq(i, Some(10 + i))).collect();
+        dials.push(seq(11, Some(20)));
+        assert_eq!(exact_slots(&dials, 100), Some(Ok(4)));
+        assert!(check_exact_dial_limit(4, 4).is_ok());
+        // The fifth starts before any release: 5.
+        dials[4] = seq(5, Some(20));
+        assert_eq!(exact_slots(&dials, 100), Some(Ok(5)));
+        assert!(check_exact_dial_limit(4, 5).is_err());
+        assert!(check_exact_dial_limit(5, 4).is_err());
+        // A pending dial (never released) keeps its slot.
+        let pending: Vec<_> = (0..5).map(|i| seq(i, None)).collect();
+        assert_eq!(exact_slots(&pending, 100), Some(Ok(5)));
+        // Mixed or impossible order is an error, never a count.
+        let mut mixed: Vec<_> = (0..2).map(|i| seq(i, Some(10 + i))).collect();
+        mixed.push(Dial {
+            started_ms: 1,
+            connected_ms: Some(2),
+            ..Default::default()
+        });
+        assert!(matches!(exact_slots(&mixed, 100), Some(Err(_))));
+        assert!(matches!(exact_slots(&[seq(5, Some(5))], 100), Some(Err(_))));
+        // No order at all: the millisecond bounds apply.
+        assert_eq!(exact_slots(&[pending_ms()], 100), None);
+        // Review of 1f76dd6: an end or release without a start is not "no order" (it never falls
+        // back to the millisecond bounds); an end without its release is inconsistent; a dial pending
+        // past the 5 s hold has been released by the host but carries no releasedSeq yet.
+        let release_only = Dial {
+            started_ms: 1,
+            released_seq: Some(3),
+            ..Default::default()
+        };
+        assert!(matches!(exact_slots(&[release_only], 100), Some(Err(_))));
+        let ended_unreleased = Dial {
+            started_ms: 1,
+            started_seq: Some(1),
+            ended_seq: Some(2),
+            ..Default::default()
+        };
+        assert!(matches!(
+            exact_slots(&[ended_unreleased], 100),
+            Some(Err(_))
+        ));
+        let pending_long = Dial {
+            started_ms: 1,
+            started_seq: Some(1),
+            ..Default::default()
+        };
+        assert_eq!(
+            exact_slots(std::slice::from_ref(&pending_long), 5_001),
+            Some(Ok(1))
+        );
+        assert!(matches!(exact_slots(&[pending_long], 5_002), Some(Err(_))));
+    }
+
+    fn pending_ms() -> Dial {
+        pending(1)
     }
 }
 
@@ -237,22 +389,48 @@ pub fn evaluate(
                 return None;
             }
             for dial in history {
-                if dial.get("startedSeq").is_some() || dial.get("endedSeq").is_some() {
-                    return None;
-                }
                 all.push(serde_json::from_value(dial.clone()).ok()?);
             }
         }
         Some(all)
     });
+    // R-D: each machine reports `dials` (total since its link started) beside the last 32 in
+    // `history`. A shorter history has lost its oldest dials, so an overlap among them can't be
+    // recounted: the gate says so and fails rather than recount a partial history.
+    let truncated: Vec<String> = machines
+        .map(|ms| {
+            ms.iter()
+                .filter_map(|m| {
+                    let kept = m.get("history")?.as_array()?.len() as u64;
+                    match m.get("dials").and_then(|v| v.as_u64()) {
+                        Some(total) if total == kept => None,
+                        total => Some(format!(
+                            "{} dials {} history {kept}",
+                            m.get("nodeId").and_then(|v| v.as_str()).unwrap_or("?"),
+                            total.map_or("missing".to_owned(), |t| t.to_string())
+                        )),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let reported = host
         .and_then(|h| h.get("maxDialsInFlight"))
         .and_then(|v| v.as_u64());
     let overlap = histories.as_ref().and_then(|d| dial_overlap(d, now).ok());
-    let dial_result = reported
-        .zip(overlap)
-        .ok_or_else(|| "missing dial history or host maximum".to_owned())
-        .and_then(|(max, bounds)| check_dial_limit(max, bounds));
+    let exact = histories.as_deref().and_then(|d| exact_slots(d, now));
+    let dial_result = match (reported, &exact) {
+        _ if !truncated.is_empty() => Err(format!(
+            "dial history incomplete, can't recount: {}",
+            truncated.join(", ")
+        )),
+        (None, _) => Err("missing host maximum".to_owned()),
+        (Some(max), Some(Ok(n))) => check_exact_dial_limit(max, *n),
+        (Some(_), Some(Err(e))) => Err(e.clone()),
+        (Some(max), None) => overlap
+            .ok_or_else(|| "missing dial history".to_owned())
+            .and_then(|bounds| check_dial_limit(max, bounds)),
+    };
     let dial_ok = valid_machines && dial_result.is_ok();
     let events = remotes
         .and_then(|v| v.get("events"))
@@ -316,7 +494,7 @@ pub fn evaluate(
     Evaluation {
         pass: gates.iter().all(|g| g.pass),
         gates,
-        numbers: serde_json::json!({"hostMaxDialsInFlight": reported, "dialOverlapLower": overlap.map(|b| b.lower), "dialOverlapUpper": overlap.map(|b| b.upper), "cardsPerMachine": counts, "remoteCards": remote_cards, "localCards": local_cards, "unstampedRemoteCards": unstamped_remote}),
+        numbers: serde_json::json!({"hostMaxDialsInFlight": reported, "dialSlotsExact": exact.as_ref().and_then(|r| r.as_ref().ok()), "dialOverlapLower": overlap.map(|b| b.lower), "dialOverlapUpper": overlap.map(|b| b.upper), "cardsPerMachine": counts, "remoteCards": remote_cards, "localCards": local_cards, "unstampedRemoteCards": unstamped_remote}),
     }
 }
 
@@ -337,7 +515,7 @@ mod evaluation_tests {
         };
         for n in 1..=30 {
             let id = format!("mesh30-machine-{n:02}");
-            machines.push(json!({"nodeId": id, "synced": true, "history": [{"startedMs": 1, "connectedMs": 2, "failedMs": null}]}));
+            machines.push(json!({"nodeId": id, "synced": true, "dials": 1, "history": [{"startedMs": 1, "connectedMs": 2, "failedMs": null}]}));
             events.push(json!({"nodeId": id, "kind": "subscribe", "after": null}));
             for j in 0..if n <= 10 { 334 } else { 333 } {
                 obs.cards
@@ -354,6 +532,93 @@ mod evaluation_tests {
             json!({"events": events}),
             obs,
         )
+    }
+
+    /// goat2 7751d5cb066 adds startedSeq/endedSeq/releasedSeq to every dial: the gate counts from
+    /// them exactly. Before, a history carrying them was refused, so every real run failed.
+    #[test]
+    fn a_history_with_the_gate_order_is_counted_exactly() {
+        let (mut host, remotes, obs) = inputs();
+        // All 30 dials at the same millisecond (inconclusive by time), but the order shows
+        // at most 4 slots held: each dial is released before the 5th after it starts.
+        for (i, m) in host["machines"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .enumerate()
+        {
+            let s = (i as u64) * 3;
+            m["history"][0] = json!({"startedMs": 1, "connectedMs": 1, "failedMs": null,
+                "startedSeq": s, "endedSeq": s + 1, "releasedSeq": s + 2});
+        }
+        let result = evaluate(Some(&host), Some(&remotes), &obs, 100);
+        assert!(result.pass, "{:?}", result.gates);
+        assert_eq!(result.numbers["dialSlotsExact"], 1);
+        // Five slots held at once by the order fails, whatever the times say.
+        for (i, m) in host["machines"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .enumerate()
+        {
+            m["history"][0]["startedSeq"] = json!(i as u64);
+            m["history"][0]["endedSeq"] = json!(100 + i as u64);
+            m["history"][0]["releasedSeq"] = json!(200 + i as u64);
+        }
+        let gate = |r: &super::super::gate::Evaluation| {
+            r.gates
+                .iter()
+                .find(|g| g.name == "dial limit")
+                .unwrap()
+                .pass
+        };
+        assert!(!gate(&evaluate(Some(&host), Some(&remotes), &obs, 100)));
+        // One dial without the order beside the others: refused, never counted.
+        host["machines"][0]["history"][0]
+            .as_object_mut()
+            .unwrap()
+            .retain(|k, _| !k.ends_with("Seq"));
+        assert!(!gate(&evaluate(Some(&host), Some(&remotes), &obs, 100)));
+        // Every dial with endedSeq/releasedSeq but no startedSeq: refused, not the millisecond
+        // fallback (review of 1f76dd6).
+        // Non-overlapping times, so the millisecond fallback alone would pass these.
+        for (i, m) in host["machines"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .enumerate()
+        {
+            let h = m["history"][0].as_object_mut().unwrap();
+            h.insert("startedMs".into(), json!(i * 2 + 1));
+            h.insert("connectedMs".into(), json!(i * 2 + 2));
+            h.remove("startedSeq");
+            h.insert("endedSeq".into(), json!(5));
+            h.insert("releasedSeq".into(), json!(6));
+        }
+        assert!(!gate(&evaluate(Some(&host), Some(&remotes), &obs, 100)));
+    }
+
+    /// R-D: history keeps the last 32 dials, `dials` counts them all. A machine whose history
+    /// is shorter than its count can't be recounted, so the gate fails instead of trusting it.
+    #[test]
+    fn a_truncated_dial_history_is_not_recounted() {
+        let (mut host, remotes, obs) = inputs();
+        let gate = |h: &Value| {
+            evaluate(Some(h), Some(&remotes), &obs, 100)
+                .gates
+                .into_iter()
+                .find(|g| g.name == "dial limit")
+                .unwrap()
+        };
+        assert!(gate(&host).pass);
+        host["machines"][3]["dials"] = json!(40);
+        let g = gate(&host);
+        assert!(!g.pass && g.detail.contains("incomplete"), "{}", g.detail);
+        host["machines"][3].as_object_mut().unwrap().remove("dials");
+        assert!(
+            !gate(&host).pass,
+            "a missing dial count is not a complete history"
+        );
     }
 
     #[test]

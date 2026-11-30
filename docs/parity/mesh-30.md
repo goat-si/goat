@@ -246,10 +246,24 @@ drain and sends `cards_reset {too_far_behind}` plus every card on the same socke
 ### Phase 2 slice A1: how to run
 
 With the R-D mesh host changes present, run
-`scripts/mesh-30.sh --host real --observer-only --work DIR --out DIR` using a fresh work directory.
+`scripts/mesh-30.sh --host real --observer-only --work DIR --out DIR` (`DIR/run` is replaced on each run).
 The observer checks 30 synced remotes, 10,000 stamped cards, live churn, resets, dial limits and
 fresh subscriptions; `RESULT.md` and `RESULT.json` contain the results. This does not run the
 renderer or reconnect scenarios.
+
+The dial limit (at most 4 dials in flight, perf.md #14 invariant 3) needs both the host's own `maxDialsInFlight` <= 4
+and an independent recount from `GET /debug/mesh` history. Since goat2 7751d5cb066 every dial carries the host dial
+gate's order (`startedSeq`, `endedSeq`, `releasedSeq` from one counter); a dial holds a slot over
+`[startedSeq, releasedSeq)` (no `releasedSeq` yet: still held), and the recount is exact. A history where only some
+dials carry `startedSeq` (or any dial carries `endedSeq`/`releasedSeq` without it), a release or end at or before its
+start, or an end without its release fails. A dial still pending past the 5 s hold has been released by the host, but
+goat2-mesh writes `releasedSeq` only when the open finishes, so such a snapshot is reported as an incomplete recount
+(a failure, never a count). Without any order (an older host) the recount falls back
+to millisecond bounds: ends first at equal times gives the lower bound, starts first and zero-length dials the upper;
+it passes only when the upper bound is <= 4 and is reported inconclusive, never passed, when only the lower bound is.
+The host keeps the last 32 dials per machine beside `dials`, the total since its link started: a machine whose
+history is shorter than `dials` (or has no `dials`) has lost dials the recount can't see, so the gate fails as
+"dial history incomplete". Slice A2's reconnect phases read `/debug/mesh` once per phase for that reason.
 
 The same runner, `scripts/mesh-30.sh`, will drive the real goat2-host with 30 fake remote machines behind it, so
 that host-side invariant 6 (`goat2-design/prd-src/perf.md:145-147`) is measured in real code: reconnects to the
