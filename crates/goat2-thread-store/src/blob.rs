@@ -109,10 +109,11 @@ const LINE_START_BYTES: usize = 4096;
 /// `CommandOutputHub.ts` `persistedCommandOutput`: the end of a command's output is where it
 /// failed): [TOOL_OUTPUT_EARLIER_MARKER] first, inside the cap, then the tail from a character
 /// boundary, after the first newline within [LINE_START_BYTES] when there is one. A text that fits
-/// stays as it is (a sealed output, or a tail an engine already kept the same way).
-fn tail_capped(text: String) -> String {
+/// stays as it is (a sealed output, or a tail an engine already kept the same way). The flag says
+/// whether it cut.
+fn tail_capped(text: String) -> (String, bool) {
     if text.len() <= TOOL_OUTPUT_BLOB_MAX_BYTES {
-        return text;
+        return (text, false);
     }
     let budget = TOOL_OUTPUT_BLOB_MAX_BYTES - TOOL_OUTPUT_EARLIER_MARKER.len();
     let mut start = text.len() - budget;
@@ -127,45 +128,135 @@ fn tail_capped(text: String) -> String {
     {
         start += at + 1;
     }
-    format!("{TOOL_OUTPUT_EARLIER_MARKER}{}", &text[start..])
+    (
+        format!("{TOOL_OUTPUT_EARLIER_MARKER}{}", &text[start..]),
+        true,
+    )
 }
 
-/// A command's kept output: the whole output through the shared ruleset (goat2-secret-redaction),
-/// so every rule sees all of its context, then cut to its end ([tail_capped]); redaction runs
-/// before the cut, so the cut never leaves part of a secret. None (not kept) over
-/// [TOOL_OUTPUT_READ_MAX_BYTES]: nothing is kept from text the rules did not read (review P0: a
-/// quoted secret read only in part was never matched). Sealing a sealed output returns it unchanged.
-pub fn seal_command_output(output: &str) -> Option<String> {
+/// A command's kept output and whether it was cut: the whole output through the shared ruleset
+/// (goat2-secret-redaction), so every rule sees all of its context, then cut to its end
+/// ([tail_capped]); redaction runs before the cut, so the cut never leaves part of a secret. None
+/// (not kept) over [TOOL_OUTPUT_READ_MAX_BYTES]: nothing is kept from text the rules did not read
+/// (review P0: a quoted secret read only in part was never matched). It borrows the output, which
+/// stays as it came (the host keeps a cut one's original for its reseal). Sealing a sealed output
+/// returns it unchanged.
+pub fn seal_command_text(output: &str) -> Option<(String, bool)> {
     if output.len() > TOOL_OUTPUT_READ_MAX_BYTES {
         return None;
     }
     Some(tail_capped(goat2_secret_redaction::redact_text(output)))
 }
 
-/// A dynamic tool's kept output, as one JSON text: every string (keys included) through the
-/// shared ruleset and every value under a key that names a credential replaced whole, as the
-/// Codex driver redacts tool arguments (`goat2-engine-codex` `output.rs` `redact_credentials`).
-/// The compact JSON when it fits in [TOOL_OUTPUT_BLOB_MAX_BYTES]; otherwise a JSON string capped
-/// with the marker: a string output's start, or the start of any other value's JSON text (v1
-/// `WireProjection.ts` `boundDynamicValue` cut a string as text and any other value as its JSON),
-/// so the blob always parses. None (not kept) when its strings and keys hold more than
-/// [TOOL_OUTPUT_READ_MAX_BYTES]. Sealing a sealed output returns it unchanged.
-pub fn seal_dynamic_output(mut output: Value) -> Option<String> {
+/// [seal_command_text] without the flag.
+pub fn seal_command_output(output: &str) -> Option<String> {
+    seal_command_text(output).map(|(kept, _)| kept)
+}
+
+/// A dynamic tool's kept output as a value: every string (keys included) through the shared
+/// ruleset and every value under a key that names a credential replaced whole, as the Codex driver
+/// redacts tool arguments (`goat2-engine-codex` `output.rs` `redact_credentials`). The redacted
+/// value when its compact JSON fits in [TOOL_OUTPUT_BLOB_MAX_BYTES]; otherwise a string capped with
+/// the marker: a string output's start, or the start of any other value's JSON text (v1
+/// `WireProjection.ts` `boundDynamicValue` cut a string as text and any other value as its JSON).
+/// None (not kept) when its strings and keys hold more than [TOOL_OUTPUT_READ_MAX_BYTES]. It
+/// consumes the value and redacts its strings in place: no copy of the output is made, and the JSON
+/// text is never built whole (its size is counted, and only a cut builds its first 256 KiB).
+/// Sealing a sealed output returns it unchanged.
+pub fn seal_dynamic_value(mut output: Value) -> Option<Value> {
     let mut left = TOOL_OUTPUT_READ_MAX_BYTES;
     if !text_within(&output, &mut left) {
         return None;
     }
     redact_value(&mut output);
-    let json = output.to_string();
-    if json.len() <= TOOL_OUTPUT_BLOB_MAX_BYTES {
-        return Some(json);
+    Some(fit_value(output).0)
+}
+
+/// [seal_dynamic_value] from a borrowed output, which stays as it came, and whether it was cut:
+/// the host keeps a cut output's original for its reseal. The redacted copy is built string by
+/// string from the original (each string is new text after redaction anyway), never cloned first.
+pub fn seal_dynamic_copy(output: &Value) -> Option<(Value, bool)> {
+    let mut left = TOOL_OUTPUT_READ_MAX_BYTES;
+    if !text_within(output, &mut left) {
+        return None;
+    }
+    Some(fit_value(redacted_copy(output)))
+}
+
+/// A dynamic tool's kept output as the blob's JSON text (at most [TOOL_OUTPUT_BLOB_MAX_BYTES]).
+pub fn seal_dynamic_output(output: Value) -> Option<String> {
+    seal_dynamic_value(output).map(|kept| kept.to_string())
+}
+
+/// The redacted value as it is when its compact JSON fits the cap, else cut to a string; the flag
+/// says whether it cut.
+fn fit_value(redacted: Value) -> (Value, bool) {
+    if json_fits(&redacted, TOOL_OUTPUT_BLOB_MAX_BYTES) {
+        return (redacted, false);
     }
     // A string is cut as text (v1 boundDynamicValue cut a string directly); any other value as
-    // its JSON text.
-    Some(match &output {
-        Value::String(s) => cut_as_json_string(s),
-        _ => cut_as_json_string(&json),
-    })
+    // its JSON text, of which only the start that can be kept is built.
+    let start = match &redacted {
+        Value::String(s) => cut_string(s),
+        other => cut_string(&json_start(other, TOOL_OUTPUT_BLOB_MAX_BYTES)),
+    };
+    (Value::String(start), true)
+}
+
+/// A writer that counts what it is given and, when it keeps bytes, keeps at most `limit`; it
+/// fails once more than `limit` arrived, which stops the serializer there.
+struct Bounded {
+    limit: usize,
+    seen: usize,
+    kept: Option<Vec<u8>>,
+}
+
+impl Write for Bounded {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let room = self.limit - self.seen.min(self.limit);
+        if let Some(kept) = &mut self.kept {
+            kept.extend_from_slice(&bytes[..bytes.len().min(room)]);
+        }
+        self.seen += bytes.len();
+        if self.seen > self.limit {
+            return Err(std::io::Error::other("over the bound"));
+        }
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Whether the value's compact JSON is at most `limit` bytes, counted without building it.
+fn json_fits(value: &Value, limit: usize) -> bool {
+    let mut counter = Bounded {
+        limit,
+        seen: 0,
+        kept: None,
+    };
+    serde_json::to_writer(&mut counter, value).is_ok()
+}
+
+/// The first `limit` bytes (or fewer, on a character boundary) of the value's compact JSON,
+/// without building the rest.
+fn json_start(value: &Value, limit: usize) -> String {
+    let mut prefix = Bounded {
+        limit,
+        seen: 0,
+        kept: Some(Vec::with_capacity(limit)),
+    };
+    let _ = serde_json::to_writer(&mut prefix, value);
+    let bytes = prefix.kept.unwrap_or_default();
+    match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(e) => {
+            let valid = e.utf8_error().valid_up_to();
+            let mut bytes = e.into_bytes();
+            bytes.truncate(valid);
+            String::from_utf8(bytes).expect("valid up to here")
+        }
+    }
 }
 
 /// Whether the value's strings and keys hold at most `left` bytes (what is left is updated).
@@ -189,11 +280,11 @@ fn text_within(value: &Value, left: &mut usize) -> bool {
     }
 }
 
-/// The start of `text` and the marker, as one JSON string of at most
+/// The start of `text` and the marker, as a string whose JSON encoding takes at most
 /// [TOOL_OUTPUT_BLOB_MAX_BYTES]. The cut is measured in the string's encoded width (an escaped
 /// quote takes two bytes, a control character six), so it fits in one pass whatever the text
 /// holds (lane A review P1: a cut measured in raw bytes underflowed on a run of quotes).
-fn cut_as_json_string(text: &str) -> String {
+fn cut_string(text: &str) -> String {
     let marker = escaped_width(TOOL_OUTPUT_TRUNCATED_MARKER);
     let budget = TOOL_OUTPUT_BLOB_MAX_BYTES - 2 - marker;
     let mut used = 0;
@@ -206,9 +297,16 @@ fn cut_as_json_string(text: &str) -> String {
         used += width;
         end = at + c.len_utf8();
     }
-    let mut start = text[..end].to_owned();
+    let mut start = String::with_capacity(end + TOOL_OUTPUT_TRUNCATED_MARKER.len());
+    start.push_str(&text[..end]);
     start.push_str(TOOL_OUTPUT_TRUNCATED_MARKER);
-    let encoded = Value::String(start).to_string();
+    start
+}
+
+/// [cut_string] as its JSON text.
+#[cfg(test)]
+fn cut_as_json_string(text: &str) -> String {
+    let encoded = Value::String(cut_string(text)).to_string();
     debug_assert!(encoded.len() <= TOOL_OUTPUT_BLOB_MAX_BYTES);
     encoded
 }
@@ -239,9 +337,8 @@ pub fn seal_tool_outputs(events: &mut [LogEvent]) {
 /// Replace a tool item's output with its sealed form, so the costly part (the whole output through
 /// the rules) runs before any lock: callers seal before they append, and [prepare_item], which
 /// seals again under the thread's lock, then reads at most [TOOL_OUTPUT_BLOB_MAX_BYTES] and
-/// changes nothing. An output not kept ([TOOL_OUTPUT_READ_MAX_BYTES]) is removed here
-/// (`outputOmitted: true`). A dynamic tool's sealed JSON too deep to read back keeps its output as
-/// it was; [prepare_item] seals it.
+/// changes nothing. The output is moved out and sealed, never copied first; one not kept
+/// ([TOOL_OUTPUT_READ_MAX_BYTES]) is removed here (`outputOmitted: true`).
 pub fn seal_tool_output(body: &mut TurnItemBody) {
     match body {
         TurnItemBody::CommandExecution {
@@ -249,7 +346,9 @@ pub fn seal_tool_output(body: &mut TurnItemBody) {
             output_omitted,
             ..
         } if output.as_ref().is_some_and(|o| !o.is_empty()) => {
-            *output = output.as_deref().and_then(seal_command_output);
+            let original = output.take().expect("checked above");
+            *output = seal_command_output(&original);
+            drop(original);
             if output.is_none() {
                 *output_omitted = Some(true);
             }
@@ -259,16 +358,9 @@ pub fn seal_tool_output(body: &mut TurnItemBody) {
             output_omitted,
             ..
         } if output.as_ref().is_some_and(|o| !o.is_null()) => {
-            match output.clone().and_then(seal_dynamic_output) {
-                Some(sealed) => {
-                    if let Ok(sealed) = serde_json::from_str(&sealed) {
-                        *output = Some(sealed);
-                    }
-                }
-                None => {
-                    *output = None;
-                    *output_omitted = Some(true);
-                }
+            *output = output.take().and_then(seal_dynamic_value);
+            if output.is_none() {
+                *output_omitted = Some(true);
             }
         }
         _ => {}
@@ -276,10 +368,7 @@ pub fn seal_tool_output(body: &mut TurnItemBody) {
 }
 
 fn redact_string(s: &mut String) {
-    let redacted = goat2_secret_redaction::redact_text(s);
-    if redacted != *s {
-        *s = redacted;
-    }
+    *s = goat2_secret_redaction::redact_text(s);
 }
 
 fn redact_value(value: &mut Value) {
@@ -294,18 +383,45 @@ fn redact_value(value: &mut Value) {
                     redact_value(&mut v);
                 }
                 redact_string(&mut key);
-                // Two keys redacted alike stay two entries (as the Codex driver's insert_apart).
-                if map.contains_key(&key) {
-                    key = (2..)
-                        .map(|n| format!("{key} {n}"))
-                        .find(|k| !map.contains_key(k))
-                        .expect("a free key");
-                }
-                map.insert(key, v);
+                insert_apart(map, key, v);
             }
         }
         _ => {}
     }
+}
+
+/// [redact_value] into a new value, the original left as it is.
+fn redacted_copy(value: &Value) -> Value {
+    match value {
+        Value::String(s) => Value::String(goat2_secret_redaction::redact_text(s)),
+        Value::Array(items) => Value::Array(items.iter().map(redacted_copy).collect()),
+        Value::Object(source) => {
+            let mut map = serde_json::Map::new();
+            for (key, v) in source {
+                let v = if goat2_secret_redaction::is_secret_name(key) && !v.is_null() {
+                    Value::from(goat2_secret_redaction::replacement())
+                } else {
+                    redacted_copy(v)
+                };
+                insert_apart(&mut map, goat2_secret_redaction::redact_text(key), v);
+            }
+            Value::Object(map)
+        }
+        other => other.clone(),
+    }
+}
+
+/// Two keys redacted alike stay two entries (as the Codex driver's insert_apart).
+fn insert_apart(map: &mut serde_json::Map<String, Value>, key: String, value: Value) {
+    let key = if map.contains_key(&key) {
+        (2..)
+            .map(|n| format!("{key} {n}"))
+            .find(|k| !map.contains_key(k))
+            .expect("a free key")
+    } else {
+        key
+    };
+    map.insert(key, value);
 }
 
 /// Write a new blob file under `<thread>/blobs/` (exclusive create, synced) and return its ref.

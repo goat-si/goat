@@ -1525,19 +1525,17 @@ impl Host {
     /// Tool output, before any lock: live MCP secret values removed from the whole output, then
     /// sealed as the store keeps it (the shared ruleset, the 256 KiB cap), so the work under the
     /// thread's publish order and the approval values' publication guard (which another thread's
-    /// append also takes) stays bounded by the kept size. The outputs as they came are kept for
-    /// [Self::reseal_tool_outputs].
+    /// append also takes) stays bounded by the kept size. The originals of outputs the seal
+    /// changed are kept for [Self::reseal_tool_outputs] ([Self::seal_tool_output]).
     fn seal_tool_outputs(&self, events: &mut [LogEvent]) -> SealedToolOutputs {
         let generation = self.inner.approval_values.generation();
         let mut originals = Vec::new();
         for (at, event) in events.iter_mut().enumerate() {
             if let LogEvent::ItemCompleted(done) = event {
                 done.item.redact_screen_tool();
-                if let Some(original) = ToolOutput::of(&done.item.body) {
+                if let Some(original) = self.seal_tool_output(&mut done.item.body) {
                     originals.push((at, original));
                 }
-                actor::redact_tool_output_values(self, &mut done.item.body);
-                goat2_thread_store::seal_tool_output(&mut done.item.body);
             }
         }
         SealedToolOutputs {
@@ -1546,12 +1544,75 @@ impl Host {
         }
     }
 
+    /// Seal one tool item's output in place. The output is moved out of the item, never cloned;
+    /// live MCP secret values are removed into a copy only when one occurs in it; the store's rules
+    /// then seal from that text, borrowed. Returns the original whenever the kept output differs
+    /// from it (cut, or anything redacted): a value registered before the publication guard can
+    /// then have lost a piece to the cut, or been split by an earlier value or a ruleset token
+    /// redacted inside it, and the guarded exact-match pass cannot see a split value; only a reseal
+    /// from the original removes it (review r1 P1). An output the seal left unchanged still holds
+    /// such a value whole for the guarded pass, so its original is dropped here: the common path
+    /// keeps no original and never clones it (the store's redaction still writes the kept text
+    /// anew, and a live value that occurs adds one redacted copy).
+    fn seal_tool_output(&self, body: &mut goat2_contracts::TurnItemBody) -> Option<ToolOutput> {
+        use goat2_contracts::TurnItemBody;
+        let values = &self.inner.approval_values;
+        match body {
+            TurnItemBody::CommandExecution {
+                output,
+                output_omitted,
+                ..
+            } if output.as_ref().is_some_and(|o| !o.is_empty()) => {
+                let original = output.take().expect("checked above");
+                let redacted = values
+                    .occurs_in(&original)
+                    .then(|| values.redact(&original));
+                match goat2_thread_store::seal_command_text(
+                    redacted.as_deref().unwrap_or(&original),
+                ) {
+                    Some((kept, cut)) => {
+                        let changed = cut || kept != original;
+                        *output = Some(kept);
+                        changed.then_some(ToolOutput::Command(original))
+                    }
+                    None => {
+                        *output_omitted = Some(true);
+                        None
+                    }
+                }
+            }
+            TurnItemBody::DynamicTool {
+                output,
+                output_omitted,
+                ..
+            } if output.as_ref().is_some_and(|o| !o.is_null()) => {
+                let original = output.take().expect("checked above");
+                let redacted = actor::json_values_occur(values, &original)
+                    .then(|| actor::json_values_redacted(values, &original));
+                match goat2_thread_store::seal_dynamic_copy(redacted.as_ref().unwrap_or(&original))
+                {
+                    Some((kept, cut)) => {
+                        let changed = cut || kept != original;
+                        *output = Some(kept);
+                        changed.then_some(ToolOutput::Dynamic(original))
+                    }
+                    None => {
+                        *output_omitted = Some(true);
+                        None
+                    }
+                }
+            }
+            _ => None,
+        }
+    }
+
     /// Under the publication guard: when a value became live after [Self::seal_tool_outputs]
-    /// read the registrations, the kept start may end in the head of that value, which the
-    /// guarded exact-match pass cannot see (review P0). Then the outputs are redacted and sealed
-    /// again from the originals, here, under the guard: one full pass over up to
-    /// `TOOL_OUTPUT_READ_MAX_BYTES` (64 MiB, about 0.3 s in release) while other threads' appends
-    /// wait, only when a registration races this append.
+    /// read the registrations, an output the seal changed may keep a piece of that value (at the
+    /// cut, or around an earlier redaction that split it), which the guarded exact-match pass
+    /// cannot see (review P0, r1 P1). Then those outputs are redacted and sealed again from their
+    /// originals, here, under the guard: a full pass over each changed output of the batch (up to
+    /// `TOOL_OUTPUT_READ_MAX_BYTES`, 64 MiB, about 0.3 s in release, each) while other threads'
+    /// appends wait, only when a registration races this append.
     fn reseal_tool_outputs(&self, events: &mut [LogEvent], sealed: SealedToolOutputs) {
         if self.inner.approval_values.generation() == sealed.generation {
             return;
@@ -1559,8 +1620,7 @@ impl Host {
         for (at, original) in sealed.originals {
             if let Some(LogEvent::ItemCompleted(done)) = events.get_mut(at) {
                 original.restore(&mut done.item.body);
-                actor::redact_tool_output_values(self, &mut done.item.body);
-                goat2_thread_store::seal_tool_output(&mut done.item.body);
+                let _ = self.seal_tool_output(&mut done.item.body);
             }
         }
     }
@@ -3162,21 +3222,6 @@ enum ToolOutput {
 }
 
 impl ToolOutput {
-    fn of(body: &goat2_contracts::TurnItemBody) -> Option<Self> {
-        use goat2_contracts::TurnItemBody;
-        match body {
-            TurnItemBody::CommandExecution {
-                output: Some(output),
-                ..
-            } if !output.is_empty() => Some(Self::Command(output.clone())),
-            TurnItemBody::DynamicTool {
-                output: Some(output),
-                ..
-            } if !output.is_null() => Some(Self::Dynamic(output.clone())),
-            _ => None,
-        }
-    }
-
     fn restore(self, body: &mut goat2_contracts::TurnItemBody) {
         use goat2_contracts::TurnItemBody;
         match (self, body) {
@@ -3199,6 +3244,184 @@ mod tool_output_seal_tests {
     use crate::store::LaneAStore;
     use goat2_contracts::limits::{TOOL_OUTPUT_BLOB_MAX_BYTES, TOOL_OUTPUT_EARLIER_MARKER};
     use goat2_contracts::{ItemCompleted, ItemId, TurnItemBody};
+
+    fn test_host(dir: &std::path::Path) -> Host {
+        let store: Arc<dyn crate::store::ThreadStore> = Arc::new(LaneAStore::open(dir).unwrap().0);
+        let opts = HostOptions::new(
+            dir.to_path_buf(),
+            1,
+            "ui-token".into(),
+            dir.display().to_string(),
+        );
+        Host::open(
+            opts,
+            store,
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir).unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn completed(thread: &ThreadId, id: &str, body: TurnItemBody) -> LogEvent {
+        let mut item = crate::engine::fake::assistant_item(thread, &ItemId::new(id), "turn", "x");
+        item.body = body;
+        LogEvent::ItemCompleted(Box::new(ItemCompleted {
+            run_id: "r".into(),
+            item,
+            engine_locator: None,
+            blob: None,
+        }))
+    }
+
+    /// Lane E fix-forward (P2-B cc-02 review P2): the host moves a tool's output out of the item
+    /// and never clones it. The original of an output the seal changed (here: cut) is kept for the
+    /// reseal as the very allocation the engine handed over; an unchanged output keeps none.
+    #[test]
+    fn the_original_is_moved_and_kept_only_for_a_changed_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path());
+        let thread = ThreadId::new("t");
+        let command = "make: line\n".repeat(60_000);
+        let dynamic = "tool text ".repeat(60_000);
+        let (command_at, dynamic_at) = (command.as_ptr(), dynamic.as_ptr());
+        let mut events = vec![
+            completed(
+                &thread,
+                "cmd",
+                TurnItemBody::CommandExecution {
+                    input: "make".into(),
+                    command_actions: None,
+                    output: Some(command),
+                    output_omitted: None,
+                    output_indicates_failure: None,
+                    exit_code: None,
+                },
+            ),
+            completed(
+                &thread,
+                "small",
+                TurnItemBody::CommandExecution {
+                    input: "true".into(),
+                    command_actions: None,
+                    output: Some("ok\n".into()),
+                    output_omitted: None,
+                    output_indicates_failure: None,
+                    exit_code: None,
+                },
+            ),
+            completed(
+                &thread,
+                "dyn",
+                TurnItemBody::DynamicTool {
+                    tool_name: Some("t".into()),
+                    input: serde_json::Value::Null,
+                    output: Some(serde_json::Value::String(dynamic)),
+                    output_omitted: None,
+                    tool_summary: None,
+                    output_meta: None,
+                },
+            ),
+        ];
+        let sealed = host.seal_tool_outputs(&mut events);
+        let kept: Vec<(usize, *const u8)> = sealed
+            .originals
+            .iter()
+            .map(|(at, original)| match original {
+                ToolOutput::Command(text) => (*at, text.as_ptr()),
+                ToolOutput::Dynamic(serde_json::Value::String(text)) => (*at, text.as_ptr()),
+                ToolOutput::Dynamic(other) => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(kept, vec![(0, command_at), (2, dynamic_at)]);
+        for event in &events {
+            let LogEvent::ItemCompleted(done) = event else {
+                unreachable!()
+            };
+            match &done.item.body {
+                TurnItemBody::CommandExecution {
+                    output: Some(o), ..
+                } => assert!(o.len() <= TOOL_OUTPUT_BLOB_MAX_BYTES),
+                TurnItemBody::DynamicTool {
+                    output: Some(v), ..
+                } => assert!(v.to_string().len() <= TOOL_OUTPUT_BLOB_MAX_BYTES),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    /// Review r1 P1 (fix-forward): an output the seal changed without cutting it (an earlier value
+    /// or a ruleset token redacted inside it) can split a value registered after the before-lock
+    /// pass; the guarded exact-match pass cannot see a split value, so the reseal starts from the
+    /// original. Commands, dynamic strings and keys.
+    #[test]
+    fn a_late_value_split_by_an_earlier_redaction_is_resealed() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path());
+        let thread = ThreadId::new("t");
+        let _middle = host.register_approval_value("middle-value-0042").unwrap();
+        let command = |text: &str| TurnItemBody::CommandExecution {
+            input: "cat".into(),
+            command_actions: None,
+            output: Some(text.into()),
+            output_omitted: None,
+            output_indicates_failure: None,
+            exit_code: None,
+        };
+        let dynamic = |value: serde_json::Value| TurnItemBody::DynamicTool {
+            tool_name: Some("t".into()),
+            input: serde_json::Value::Null,
+            output: Some(value),
+            output_omitted: None,
+            tool_summary: None,
+            output_meta: None,
+        };
+        let mut events = vec![
+            completed(
+                &thread,
+                "a",
+                command("out PREFIX-middle-value-0042-SUFFIX end"),
+            ),
+            completed(
+                &thread,
+                "b",
+                command("out LATEPART-Bearer abcdefgh12345678-TAIL end"),
+            ),
+            completed(
+                &thread,
+                "c",
+                dynamic(
+                    serde_json::json!({"PREFIX-middle-value-0042-SUFFIX": "v", "s": "x PREFIX-middle-value-0042-SUFFIX"}),
+                ),
+            ),
+        ];
+        let sealed = host.seal_tool_outputs(&mut events);
+        let _late = host
+            .register_approval_value("PREFIX-middle-value-0042-SUFFIX")
+            .unwrap();
+        let _late_token = host
+            .register_approval_value("LATEPART-Bearer abcdefgh12345678-TAIL")
+            .unwrap();
+        let _publication = host.inner.approval_values.publication();
+        host.reseal_tool_outputs(&mut events, sealed);
+        host.redact_approval_events(&mut events);
+        for event in &events {
+            let LogEvent::ItemCompleted(done) = event else {
+                unreachable!()
+            };
+            let kept = match &done.item.body {
+                TurnItemBody::CommandExecution {
+                    output: Some(o), ..
+                } => o.clone(),
+                TurnItemBody::DynamicTool {
+                    output: Some(v), ..
+                } => v.to_string(),
+                other => panic!("{other:?}"),
+            };
+            for piece in ["PREFIX", "SUFFIX", "LATEPART", "TAIL"] {
+                assert!(!kept.contains(piece), "{piece} kept in {kept}");
+            }
+        }
+    }
 
     const SECRET: &str = "late-registered-mcp-secret-0123456789abcdef";
 

@@ -129,6 +129,57 @@ fn redact_json_values(
     }
 }
 
+/// Whether a live MCP secret value occurs in any string or key of a tool's output.
+pub(super) fn json_values_occur(
+    values: &crate::secrets::approval_values::ApprovalValues,
+    value: &serde_json::Value,
+) -> bool {
+    use serde_json::Value;
+    match value {
+        Value::String(s) => values.occurs_in(s),
+        Value::Array(items) => items.iter().any(|item| json_values_occur(values, item)),
+        Value::Object(map) => map
+            .iter()
+            .any(|(key, v)| values.occurs_in(key) || json_values_occur(values, v)),
+        _ => false,
+    }
+}
+
+/// [redact_json_values] into a new value, the original left as it is (the host keeps a cut
+/// output's original for its reseal).
+pub(super) fn json_values_redacted(
+    values: &crate::secrets::approval_values::ApprovalValues,
+    value: &serde_json::Value,
+) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::String(s) => Value::String(values.redact(s)),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| json_values_redacted(values, item))
+                .collect(),
+        ),
+        Value::Object(source) => {
+            let mut map = serde_json::Map::new();
+            for (key, v) in source {
+                let v = json_values_redacted(values, v);
+                let mut key = values.redact(key);
+                // Two keys redacted alike stay two entries.
+                if map.contains_key(&key) {
+                    key = (2..)
+                        .map(|n| format!("{key} {n}"))
+                        .find(|k| !map.contains_key(k))
+                        .expect("a free key");
+                }
+                map.insert(key, v);
+            }
+            Value::Object(map)
+        }
+        other => other.clone(),
+    }
+}
+
 #[cfg(test)]
 mod screen_driver_tests {
     #[test]

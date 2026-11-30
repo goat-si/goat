@@ -76,6 +76,12 @@ impl ApprovalValues {
         self.publication.read().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// Whether any live value occurs in `input` (no copy is made; [Self::redact] copies the text).
+    pub fn occurs_in(&self, input: &str) -> bool {
+        let values = self.values.lock().unwrap_or_else(|p| p.into_inner());
+        values.keys().any(|value| input.contains(value.as_str()))
+    }
+
     /// Replace longest matching values in one pass; the replacement itself is never re-scanned.
     pub fn redact(&self, input: &str) -> String {
         let values = self.values.lock().unwrap_or_else(|p| p.into_inner());
