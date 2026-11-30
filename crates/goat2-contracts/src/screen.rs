@@ -177,6 +177,15 @@ pub struct EngineDiagnosis {
     pub checked_at: String,
 }
 
+crate::open_enum! {
+    /// Parts of a screen cell result that were truncated or reset.
+    pub enum ScreenRunTruncation {
+    Value => "value",
+    Console => "console",
+    ContextReset => "context_reset",
+    }
+}
+
 /// v1 `ScreenRunResult` (subset) plus the GOAT 2 engine choice.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -197,6 +206,14 @@ pub struct ScreenRunResult {
     #[ts(optional)]
     pub value: Option<serde_json::Value>,
     pub console: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Vec<ScreenRunTruncation>")]
+    pub truncated: Option<Vec<ScreenRunTruncation>>,
     pub availability: Vec<ScreenSurfaceAvailability>,
     /// Set when the cell used a browser tab.
     #[serde(default, skip_serializing_if = "Option::is_none")]

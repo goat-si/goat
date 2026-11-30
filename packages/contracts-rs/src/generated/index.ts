@@ -325,6 +325,7 @@ export type * from "./ScreenRunLimitsInput.ts";
 export type * from "./ScreenRunRequest.ts";
 export type * from "./ScreenRunResult.ts";
 export type * from "./ScreenRunStatus.ts";
+export type * from "./ScreenRunTruncation.ts";
 export type * from "./ScreenSurfaceAvailability.ts";
 export type * from "./ScreenSurfaceKind.ts";
 export type * from "./ScreenSurfaceUnavailableReason.ts";

@@ -26,6 +26,7 @@ pub mod pressure;
 pub mod projects;
 pub mod providers;
 pub mod remote_links;
+pub mod screen;
 pub mod search;
 pub mod secrets;
 pub mod server;

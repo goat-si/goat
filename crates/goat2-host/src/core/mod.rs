@@ -163,6 +163,8 @@ pub struct Runtime {
     pub process_generation: u64,
     pub session_alive: bool,
     pub active_run: Option<RunId>,
+    /// Native turn when the engine has acknowledged it; MCP can also run during start.
+    pub screen_turn_id: Option<String>,
     /// A stop or interrupt has reached the run. Cleared when the run ends or a new run is
     /// published; never cleared for the same run while it is stopping.
     pub stopping: bool,
@@ -423,6 +425,7 @@ pub(crate) struct Inner {
     /// or setup process outlives the host. An aborted preparation is settled at the next start.
     pub preparations: Mutex<HashMap<ThreadId, tokio::task::JoinHandle<()>>>,
     pub tokens: Mutex<HashMap<String, McpGrant>>,
+    pub screen: crate::screen::supervisor::Supervisor,
     pub approval_values: Arc<crate::secrets::approval_values::ApprovalValues>,
     pub waiters: Mutex<HashMap<ThreadId, Vec<Waiter>>>,
     /// Children started with `mode: wait` by a run, kept until the run ends: Stop or interrupt
@@ -696,6 +699,24 @@ impl Host {
                 preparations: Mutex::new(HashMap::new()),
                 runtime: Mutex::new(HashMap::new()),
                 tokens: Mutex::new(HashMap::new()),
+                screen: crate::screen::supervisor::Supervisor::new({
+                    let mut path =
+                        crate::screen::child::helper_path().expect("host executable path");
+                    // Integration-test executables live in target/debug/deps; packaged hosts
+                    // and their helper are siblings.
+                    if path
+                        .parent()
+                        .and_then(|p| p.file_name())
+                        .is_some_and(|n| n == "deps")
+                    {
+                        path = path
+                            .parent()
+                            .and_then(|p| p.parent())
+                            .unwrap()
+                            .join(path.file_name().unwrap());
+                    }
+                    path
+                }),
                 approval_values: Arc::new(
                     crate::secrets::approval_values::ApprovalValues::default(),
                 ),
@@ -1784,6 +1805,7 @@ impl Host {
             rt.session_alive = true;
             rt.process_generation = process_generation;
             rt.active_run = None;
+            rt.screen_turn_id = None;
             rt.stopping = false;
             rt.run_slot = None;
             rt.report = None;
@@ -1801,7 +1823,13 @@ impl Host {
     /// The engine said the turn GOAT started for run_id runs: it becomes the active run. Only
     /// for the waiting gate of this run and process generation; a duplicate or a stray id
     /// changes nothing.
-    pub(crate) fn bind_start_gate(&self, id: &ThreadId, process_generation: u64, run_id: &RunId) {
+    pub(crate) fn bind_start_gate(
+        &self,
+        id: &ThreadId,
+        process_generation: u64,
+        run_id: &RunId,
+        turn_id: &str,
+    ) {
         self.runtime_update(id, |rt| {
             let Some(gate) = rt.start_gate.clone() else {
                 return;
@@ -1819,6 +1847,7 @@ impl Host {
                 rt.last_answer.clear();
             }
             rt.active_run = Some(run_id.clone());
+            rt.screen_turn_id = Some(turn_id.to_owned());
             rt.run_slot = Some(gate.slot.clone());
             gate.state.send_replace(GateState::Bound);
         });
@@ -2531,7 +2560,7 @@ mod start_gate_tests {
             .unwrap();
         host.open_start_gate(&id, &run, 1, permit.slot());
         host.runtime_update(&id, |rt| rt.stopping = true);
-        host.bind_start_gate(&id, 1, &run);
+        host.bind_start_gate(&id, 1, &run, "late-gate-turn");
         let runtime = host.runtime_of(&id).unwrap();
         assert_eq!(runtime.active_run.as_ref(), Some(&run));
         assert!(runtime.stopping, "late TurnStarted cleared Stop");

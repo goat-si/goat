@@ -1391,10 +1391,10 @@ impl McpHost for Host {
     async fn screen_run(
         &self,
         caller: &Caller,
-        _args: goat2_contracts::ScreenRunRequest,
+        args: goat2_contracts::ScreenRunRequest,
         screen_capable: bool,
     ) -> SurfaceResult {
-        let _guard = match self.fence(caller).await {
+        let guard = match self.fence(caller).await {
             Ok(guard) => guard,
             Err(error) => return *error,
         };
@@ -1406,16 +1406,189 @@ impl McpHost for Host {
                 false,
             );
         }
-        let mut error = SurfaceError::new(
-            ErrorCode::Unavailable,
-            "screen_runtime_not_ready",
-            "The screen runtime is not ready; no cell was created or run.",
-            false,
-        );
-        error.details = Some(json!({
-            "nextStep": "Wait for screen runtime support, then make a new request using the current runtime-supplied invocation token."
-        }));
-        error.into()
+        // Invocation tokens require the separate binding/validation implementation. Never
+        // treat a syntactically valid but unvalidated token as authority for a cell.
+        if args.invocation_token.is_some() {
+            return err(
+                ErrorCode::FailedPrecondition,
+                "screen_invocation_token_unvalidated",
+                "Screen invocation tokens cannot be validated by this host yet.",
+            );
+        }
+        let Some(runtime) = self.runtime_of(&caller.thread_id) else {
+            return err(
+                ErrorCode::FailedPrecondition,
+                "no_active_run",
+                "The run has ended.",
+            );
+        };
+        if runtime.stopping {
+            return err(
+                ErrorCode::FailedPrecondition,
+                "screen_stopped",
+                "The run is stopping.",
+            );
+        }
+        // Some engines allow MCP calls before start_turn answers. The run id is a stable,
+        // host-issued fallback until the native turn id becomes available; it is never supplied
+        // by the caller and does not grant authority.
+        let turn_id = runtime
+            .screen_turn_id
+            .clone()
+            .unwrap_or_else(|| caller.run_id.to_string());
+        let ticket = match self.inner.screen.admit(caller.thread_id.as_str()) {
+            Ok(ticket) => ticket,
+            Err(error) => {
+                return err(
+                    ErrorCode::FailedPrecondition,
+                    "screen_pending_limit",
+                    error.to_string(),
+                );
+            }
+        };
+        drop(guard);
+        let cell_id = new_id("cell");
+        let started = std::time::Instant::now();
+        let started_at = crate::util::now_rfc3339();
+        let wall = args
+            .limits
+            .as_ref()
+            .and_then(|l| l.cell_wall_ms)
+            .unwrap_or(goat2_contracts::SCREEN_CELL_WALL_MS);
+        let deadline = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+            .min(u64::MAX as u128) as u64
+            + u64::from(wall);
+        let limits =
+            serde_json::to_value(args.limits.unwrap_or_default()).expect("screen limits serialize");
+        let outcome = self
+            .inner
+            .screen
+            .run(
+                ticket,
+                crate::screen::child::CellRequest {
+                    run_id: caller.run_id.as_str(),
+                    turn_id: &turn_id,
+                    cell_id: &cell_id,
+                    code: &args.code,
+                    reset: args.reset.unwrap_or(false),
+                    limits,
+                    deadline_ms: deadline,
+                },
+            )
+            .await;
+        let (frame, waited, reset) = match outcome {
+            Ok(result) => (result.frame, result.waited, result.context_reset),
+            Err(error) => {
+                let (status, code, message) = match error {
+                    crate::screen::supervisor::SupervisorError::Stopped => {
+                        ("stopped", "stopped", "Screen cell stopped.")
+                    }
+                    crate::screen::supervisor::SupervisorError::Child(
+                        crate::screen::child::ChildError::Deadline,
+                    ) => ("deadline", "deadline", "Screen cell deadline exceeded."),
+                    crate::screen::supervisor::SupervisorError::PendingLimit => (
+                        "failed",
+                        "pending_limit",
+                        "A screen cell is already pending.",
+                    ),
+                    _ => (
+                        "failed",
+                        "runtime_unavailable",
+                        "The screen cell runtime is unavailable.",
+                    ),
+                };
+                (
+                    json!({"status": status, "error": {"code":code, "message":message}, "console": []}),
+                    false,
+                    false,
+                )
+            }
+        };
+        let status = match frame["status"].as_str() {
+            Some("completed") => goat2_contracts::ScreenRunStatus::Completed,
+            Some("stopped") => goat2_contracts::ScreenRunStatus::Stopped,
+            Some("deadline") => goat2_contracts::ScreenRunStatus::Deadline,
+            Some("resource_exhausted" | "output_limit") => {
+                goat2_contracts::ScreenRunStatus::ResourceExhausted
+            }
+            _ => goat2_contracts::ScreenRunStatus::Failed,
+        };
+        let completed_at = crate::util::now_rfc3339();
+        let item = goat2_contracts::TurnItem {
+            id: ItemId::from(cell_id.as_str()),
+            thread_id: caller.thread_id.clone(),
+            run_id: Some(caller.run_id.clone()),
+            provider_thread_id: None,
+            provider_turn_id: runtime.screen_turn_id,
+            native_item_ref: None,
+            parent_item_id: None,
+            ordinal: 0,
+            status: goat2_contracts::TurnItemStatus::Completed,
+            title: None,
+            started_at: Some(started_at),
+            completed_at: Some(completed_at.clone()),
+            updated_at: completed_at,
+            body: goat2_contracts::TurnItemBody::ScreenCell {
+                cell_status: status.clone(),
+                action: goat2_contracts::ScreenCellActionKind::Observe,
+                engine: None,
+                duration_ms: started.elapsed().as_millis().min(u64::MAX as u128) as u64,
+                images: vec![],
+            },
+        };
+        let fence = self.fence_lock(&caller.thread_id);
+        let _guard = fence.lock_owned().await;
+        if let Err(error) = self.append(
+            &caller.thread_id,
+            vec![LogEvent::ItemCompleted(Box::new(
+                goat2_contracts::ItemCompleted {
+                    run_id: caller.run_id.clone(),
+                    item,
+                    engine_locator: None,
+                    blob: None,
+                },
+            ))],
+        ) {
+            return internal(error);
+        }
+        let mut truncated = Vec::new();
+        if frame["valueTruncated"] == true {
+            truncated.push("value");
+        }
+        if frame["consoleTruncated"] == true {
+            truncated.push("console");
+        }
+        if reset {
+            truncated.push("context_reset");
+        }
+        let mut value = json!({"runId":caller.run_id, "turnId":turn_id, "cellId":cell_id,
+            "status":status, "console":frame["console"], "availability":[]});
+        if let Some(result) = frame.get("value") {
+            value["value"] = result.clone();
+        }
+        if !truncated.is_empty() {
+            value["truncated"] = json!(truncated);
+        }
+        if status != goat2_contracts::ScreenRunStatus::Completed {
+            let code = match status {
+                goat2_contracts::ScreenRunStatus::Stopped => "stopped",
+                goat2_contracts::ScreenRunStatus::Deadline => "deadline",
+                goat2_contracts::ScreenRunStatus::ResourceExhausted => "resource_exhausted",
+                _ => frame["error"]["code"]
+                    .as_str()
+                    .unwrap_or("downstream_failure"),
+            };
+            value["error"] = json!({"code":code, "message":frame["error"]["message"],
+                "effectStarted":frame["error"]["effectStarted"].as_bool().unwrap_or(false),
+                "nextStep":frame["error"]["nextStep"].as_str().unwrap_or("Inspect the cell and retry if appropriate."), "cellId":cell_id});
+        }
+        SurfaceResult::Ok {
+            value,
+            meta: waited.then(|| json!({"waitedReason":"Waiting for screen cell capacity."})),
+        }
     }
 
     async fn thread_start(&self, caller: &Caller, args: ThreadStartArgs) -> SurfaceResult {

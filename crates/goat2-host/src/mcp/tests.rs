@@ -854,7 +854,7 @@ async fn screen_direct_and_nested_calls_share_admission_without_a_surface() {
 }
 
 #[tokio::test]
-async fn real_host_screen_not_ready_does_not_record_a_cell_or_key() {
+async fn real_host_unvalidated_token_does_not_record_a_cell_or_key() {
     use crate::{
         core::{Host, HostOptions},
         engine::fake::{FakeEngine, FakeScript},
@@ -898,10 +898,12 @@ async fn real_host_screen_not_ready_does_not_record_a_cell_or_key() {
     )
     .await;
     assert_eq!(direct, nested);
-    assert_eq!(direct["error"]["code"], "unavailable");
-    assert_eq!(direct["error"]["reason"], "screen_runtime_not_ready");
+    assert_eq!(direct["error"]["code"], "failed_precondition");
+    assert_eq!(
+        direct["error"]["reason"],
+        "screen_invocation_token_unvalidated"
+    );
     assert_eq!(direct["error"]["retryable"], false);
-    assert!(direct["error"]["details"]["nextStep"].as_str().is_some());
     assert!(!direct.to_string().contains("CANARY"));
     assert!(!path.join("threads").join(thread.as_str()).exists());
     let db_path = path.join("mcp-keys/mcp-keys.sqlite");
@@ -929,6 +931,12 @@ async fn real_host_screen_not_ready_does_not_record_a_cell_or_key() {
             }
         }
     }
+    host.runtime_update(&thread, |rt| rt.stopping = true);
+    assert_eq!(
+        call(&url, &bearer, "goat_screen_run", json!({"code":"1+1"})).await["error"]["reason"],
+        "screen_stopped"
+    );
+    assert!(!path.join("threads").join(thread.as_str()).exists());
     host.runtime_update(&thread, |rt| rt.active_run = None);
     let result = host
         .screen_run(&caller, serde_json::from_value(args).unwrap(), true)

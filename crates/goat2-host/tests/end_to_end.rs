@@ -155,6 +155,78 @@ async fn ui_and_agent_paths_through_the_real_server() {
         .map(|t| t["name"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(names, vec!["goat_describe", "goat_call", "goat_screen_run"]);
+    let (_, refused) = mcp(&ready.mcp_url, &token, "tools/call", json!({
+        "name":"goat_screen_run", "arguments":{"code":"1+1", "invocationToken":format!("scrnv1_{}", "A".repeat(43))}
+    })).await;
+    assert_eq!(
+        refused["result"]["structuredContent"]["error"]["reason"],
+        "screen_invocation_token_unvalidated",
+        "{refused}"
+    );
+    let (_, cell) = mcp(
+        &ready.mcp_url,
+        &token,
+        "tools/call",
+        json!({
+            "name":"goat_screen_run", "arguments":{"code":"1+1", "title":"private title"}
+        }),
+    )
+    .await;
+    assert_eq!(
+        cell["result"]["structuredContent"]["value"]["value"], 2,
+        "{cell}"
+    );
+    let cell_id = cell["result"]["structuredContent"]["value"]["cellId"]
+        .as_str()
+        .unwrap();
+    let log = std::fs::read_to_string(
+        dir.path()
+            .join("threads")
+            .join(&thread_id)
+            .join("goat.jsonl"),
+    )
+    .unwrap();
+    let rows: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .filter(|line: &Value| line["item"]["id"] == cell_id)
+        .collect();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0]["item"]["title"].is_null());
+    assert!(!log.contains("private title"));
+    let (_, truncated) = mcp(
+        &ready.mcp_url,
+        &token,
+        "tools/call",
+        json!({
+            "name":"goat_screen_run", "arguments":{"code":"'abcdefgh'", "limits":{"returnBytes":2}}
+        }),
+    )
+    .await;
+    assert_eq!(
+        truncated["result"]["structuredContent"]["value"]["status"], "resource_exhausted",
+        "{truncated}"
+    );
+    assert!(
+        truncated["result"]["structuredContent"]["value"]["truncated"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "value")
+    );
+    let (_, failed) = mcp(
+        &ready.mcp_url,
+        &token,
+        "tools/call",
+        json!({
+            "name":"goat_screen_run", "arguments":{"code":"await screen.listTabs()"}
+        }),
+    )
+    .await;
+    assert_eq!(
+        failed["result"]["structuredContent"]["value"]["error"]["code"], "unavailable",
+        "{failed}"
+    );
     let (_, sent) = mcp(&ready.mcp_url, &token, "tools/call", json!({"name":"goat_call","arguments":{"path":"user.send","args":{"kind":"ack","text":"on it"}}})).await;
     assert_eq!(
         sent["result"]["structuredContent"]["status"], "ok",

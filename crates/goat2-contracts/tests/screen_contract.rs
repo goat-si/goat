@@ -1,5 +1,42 @@
-use goat2_contracts::{ScreenRunLimitsInput, ScreenRunRequest, TurnItem, codegen};
+use goat2_contracts::{ScreenRunLimitsInput, ScreenRunRequest, ScreenRunResult, TurnItem, codegen};
 use serde_json::{Value, json};
+
+#[test]
+fn result_truncation_is_optional_open_and_schema_matches() {
+    let validator = jsonschema::validator_for(&codegen::schema_value::<ScreenRunResult>()).unwrap();
+    let base = json!({"runId":"r", "turnId":"t", "cellId":"c", "status":"completed", "console":[], "availability":[]});
+    for (field, valid) in [
+        (None, true),
+        (
+            Some(json!([
+                "value",
+                "console",
+                "context_reset",
+                "future_reason"
+            ])),
+            true,
+        ),
+        (Some(json!([])), true),
+        (Some(Value::Null), false),
+        (Some(json!([1])), false),
+    ] {
+        let mut value = base.clone();
+        if let Some(field) = field {
+            value["truncated"] = field;
+        }
+        let decoded = serde_json::from_value::<ScreenRunResult>(value.clone());
+        assert_eq!(decoded.is_ok(), valid, "serde: {value}");
+        assert_eq!(validator.is_valid(&value), valid, "schema: {value}");
+        if let Ok(result) = decoded {
+            let serialized = serde_json::to_value(result).unwrap();
+            if value.get("truncated").is_some() {
+                assert_eq!(serialized["truncated"], value["truncated"]);
+            } else {
+                assert!(serialized.get("truncated").is_none());
+            }
+        }
+    }
+}
 
 fn parity(value: Value, expected: bool) {
     let schema = codegen::schema_value::<ScreenRunRequest>();

@@ -1105,6 +1105,17 @@ impl Actor {
                 rt.last_answer.clear();
             }
             let bound = active.is_some();
+            if let Some(turn) = match &self.phase {
+                Phase::Running(run) if bound && !run.turn_id.is_empty() => {
+                    Some(run.turn_id.clone())
+                }
+                _ => None,
+            } {
+                rt.screen_turn_id = Some(turn);
+            }
+            if !bound {
+                rt.screen_turn_id = None;
+            }
             rt.active_run = active;
             rt.stopping = stopping;
             rt.run_slot = if bound { run_slot } else { None };
@@ -2791,8 +2802,8 @@ impl Actor {
                     let mut exited = false;
                     while let Some(event) = events.recv().await {
                         exited |= matches!(event, EngineEvent::Exited { .. });
-                        if let EngineEvent::TurnStarted { run_id, .. } = &event {
-                            host.bind_start_gate(&thread, pgen, run_id);
+                        if let EngineEvent::TurnStarted { run_id, turn } = &event {
+                            host.bind_start_gate(&thread, pgen, run_id, &turn.id);
                         }
                         if tx.send(Msg::Engine { pgen, event }).is_err() {
                             return;
@@ -3040,6 +3051,7 @@ impl Actor {
                 rt.busy = true;
                 rt.active_run = Some(run_id.clone());
                 rt.stopping = false;
+                rt.screen_turn_id = None;
                 rt.run_slot = Some(slot);
                 rt.session_alive = true;
                 rt.process_generation = pgen;
@@ -3953,6 +3965,7 @@ impl Actor {
     ) {
         let fence = self.host.fence_lock(&self.id);
         let fenced = fence.lock_owned().await;
+        self.host.inner.screen.cancel(self.id.as_str());
         self.host.runtime_update(&self.id, |rt| {
             if rt.active_run.as_ref() == Some(run_id) {
                 rt.active_run = None;
@@ -3981,6 +3994,7 @@ impl Actor {
         // later ones see the run ended and write nothing.
         let fence = self.host.fence_lock(&self.id);
         let fenced = fence.lock_owned().await;
+        self.host.inner.screen.cancel(self.id.as_str());
         let Phase::Running(run) = std::mem::replace(&mut self.phase, Phase::Idle) else {
             return;
         };
@@ -4348,6 +4362,13 @@ impl Actor {
         self.host.drop_waiters_of(run_id);
     }
 
+    async fn stop_screen(&self) {
+        let fence = self.host.fence_lock(&self.id);
+        let _guard = fence.lock_owned().await;
+        self.host.runtime_update(&self.id, |rt| rt.stopping = true);
+        self.host.inner.screen.cancel(self.id.as_str());
+    }
+
     /// [Host::interrupt_thread] in the actor, one message, so the fence and the interrupt are
     /// atomic against a new run starting. Only a running run (one with a run id) can match.
     async fn interrupt(
@@ -4380,6 +4401,7 @@ impl Actor {
                 children_stopped: Vec::new(),
             };
         }
+        self.stop_screen().await;
         if hold {
             self.set_held(true);
         }
@@ -4413,6 +4435,9 @@ impl Actor {
     }
 
     async fn stop(&mut self, hold: bool) -> Option<RunId> {
+        if matches!(self.phase, Phase::Running(_)) {
+            self.stop_screen().await;
+        }
         // A queued start not begun yet does not happen: its input stays queued.
         self.start_only = None;
         if hold {
@@ -5006,6 +5031,7 @@ impl Actor {
     /// the run phase in memory. No `run.finished` is faked: the store settles the run at the
     /// next start like any run cut off by a crash.
     async fn settle_fenced(&mut self) {
+        self.stop_screen().await;
         if self.session.is_some() {
             self.stop_session("the thread log could not be written")
                 .await;

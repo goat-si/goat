@@ -181,6 +181,21 @@
         }
       ]
     },
+    "ScreenRunTruncation": {
+      "anyOf": [
+        {
+          "enum": [
+            "value",
+            "console",
+            "context_reset"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "ScreenSurfaceAvailability": {
       "description": "v1 `ScreenSurfaceAvailability`.",
       "properties": {
@@ -290,6 +305,12 @@
     },
     "status": {
       "$ref": "#/$defs/ScreenRunStatus"
+    },
+    "truncated": {
+      "items": {
+        "$ref": "#/$defs/ScreenRunTruncation"
+      },
+      "type": "array"
     },
     "turnId": {
       "type": "string"

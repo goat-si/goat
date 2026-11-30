@@ -1,0 +1,9 @@
+{
+  "runId": "run-1",
+  "turnId": "turn-1",
+  "cellId": "cell-4",
+  "status": "completed",
+  "console": [],
+  "truncated": ["value", "console", "context_reset", "future_reason"],
+  "availability": []
+}

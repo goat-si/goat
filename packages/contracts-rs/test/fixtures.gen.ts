@@ -7366,6 +7366,21 @@ export const screen_run_result__null_value = {
   "value": null
 } satisfies ScreenRunResult;
 
+export const screen_run_result__truncated = {
+  "availability": [],
+  "cellId": "cell-4",
+  "console": [],
+  "runId": "run-1",
+  "status": "completed",
+  "truncated": [
+    "value",
+    "console",
+    "context_reset",
+    "future_reason"
+  ],
+  "turnId": "turn-1"
+} satisfies ScreenRunResult;
+
 export const secret_request__file_secret = {
   "delivery": "file",
   "kind": "secret",

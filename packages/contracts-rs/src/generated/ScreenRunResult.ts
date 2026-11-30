@@ -3,6 +3,7 @@ import type { EngineChoice } from "./EngineChoice.ts";
 import type { RunId } from "./RunId.ts";
 import type { ScreenRunError } from "./ScreenRunError.ts";
 import type { ScreenRunStatus } from "./ScreenRunStatus.ts";
+import type { ScreenRunTruncation } from "./ScreenRunTruncation.ts";
 import type { ScreenSurfaceAvailability } from "./ScreenSurfaceAvailability.ts";
 import type { JsonValue } from "./serde_json/JsonValue.ts";
 
@@ -13,7 +14,7 @@ export type ScreenRunResult = { runId: RunId, turnId: string, cellId: string, st
 /**
  * The cell's return value. Absent when the cell returned nothing; an explicit `null` stays.
  */
-value?: JsonValue, console: Array<string>, availability: Array<ScreenSurfaceAvailability>,
+value?: JsonValue, console: Array<string>, truncated?: Array<ScreenRunTruncation>, availability: Array<ScreenSurfaceAvailability>,
 /**
  * Set when the cell used a browser tab.
  */
