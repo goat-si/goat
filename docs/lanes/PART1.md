@@ -119,17 +119,15 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   5. **Host changes are checked on macOS and Linux.** A squash that touches `crates/goat2-host` (or a crate it depends on)
      merged from a Linux machine gets a post-merge `cargo test -p goat2-host` on macbookpro2 within the hour (owner 2026-11-30: mac-studio is reserved for lane G's Dev build gate and its own lanes; its load hit 37-40 on 16 cores from parallel post-merge checks and turned timing tests red). Any Mac gate or check waits while the 1-minute load is above the machine's core count, and from a
      Mac a post-merge run on a Linux lane machine; the merging lane owns any OS-only red it finds (fix forward at once).
-   - **Where heavy work runs (owner 2026-11-30).** Builds and test runs go to the strongest idle machine of the
-     right OS, not to the lane's own machine: Linux full gates (`lane-merge.sh` whole workspace, `cargo test
-     --workspace`), Linux post-merge checks, load/flake loops and Android builds (lidge only) run on **pen-linux**
-     (32 cores, 121 GB, 1.4 TB) first, lidge second. The pen-cc-01..05 VMs (4 cores, 15 GB each) take reviews,
-     TS/web/desktop unit tests, typecheck and single-crate checks, not whole-workspace Rust builds. macOS-only
-     work stays on Macs: the Dev app build on mac-studio, macOS post-merge on macbookpro2. A lane that lives on a
-     small machine runs its gate on pen-linux through `ssh pen-linux` in a GOAT-managed worktree there (same
-     script, nothing skipped); the 1-minute-load rule applies there too. pen-linux (and the pen-cc VMs) have no GitHub credentials: gate and merge there only from a worktree of
-     `~/Developer/goat2` (or a GOAT-managed worktree under `~/.goat/worktrees/goat2/`), whose `origin` is the token-free
-     relay `goat2-relay:goat2-relay/goat.git` on lidge (pushes to GitHub first, fast-forward for `goat2`, lease for
-     other refs incl. the merge lock ref). Never add a github.com remote or a key there (owner 2026-11-30).
+   - **Where heavy work runs (owner 2026-11-30, revised 23:10: pen-linux is retired).** Builds and test runs go to the
+     strongest idle machine of the right OS, not to the lane's own machine: Linux full gates (`lane-merge.sh` whole
+     workspace, `cargo test --workspace`), Linux post-merge checks, load/flake loops and Android builds run on **lidge
+     only**. **pen-linux runs nothing any more** (no lanes, gates, checks or CI); do not ssh work to it. The pen-cc-01..05
+     VMs (4 cores, 15 GB each) take reviews, TS/web/desktop unit tests, typecheck and single-crate checks, not
+     whole-workspace Rust builds. macOS-only work stays on Macs: the Dev app build on mac-studio, macOS post-merge on
+     macbookpro2. Lanes without GitHub credentials (pen-cc VMs) merge from a worktree of `~/Developer/goat2` whose
+     `origin` is the token-free relay `goat2-relay:goat2-relay/goat.git` on lidge; never add a github.com remote or a key
+     there. The 1-minute-load rule applies everywhere.
   6. **Split features ship behind a switch.** When one feature lands in pieces across lanes (host half + web half), the
      first piece ships disabled (a host capability or settings flag) until the last piece lands, so a half feature is
      never what the person sees (G12 lost text because the web half landed alone).

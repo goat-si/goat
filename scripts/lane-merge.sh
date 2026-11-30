@@ -196,7 +196,7 @@ done
 # other lanes landed meanwhile (M-A 5c40cbd96a got a goat2-host reminder for 6 files it never touched).
 if grep -q '^crates/goat2-host/' <<<"$(git diff --name-only HEAD~1 HEAD 2>/dev/null)"; then
   if [ "$(uname)" = Linux ]; then echo "REMINDER: this merge touched goat2-host from Linux: run 'cargo build -p goat2-screen-cell && cargo test -p goat2-host' on macbookpro2 at $(git rev-parse --short HEAD) within the hour (PART1 Fast merge item 5)."
-  else echo "REMINDER: this merge touched goat2-host from macOS: run 'cargo build -p goat2-screen-cell && cargo test -p goat2-host' on pen-linux at $(git rev-parse --short HEAD) within the hour (PART1 Fast merge item 5)."; fi
+  else echo "REMINDER: this merge touched goat2-host from macOS: run 'cargo build -p goat2-screen-cell && cargo test -p goat2-host' on lidge at $(git rev-parse --short HEAD) within the hour (PART1 Fast merge item 5)."; fi
 fi
 echo "MERGED $BR -> goat2 ${PUSHED:0:11}${FAST:+ (fast path: origin moved without overlap, not re-gated)}${DRY:+ [DRY RUN]}"
 
