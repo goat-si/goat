@@ -209,10 +209,9 @@ fn describe(args: &Value) -> SurfaceResult {
 }
 
 mod failure_classes;
-mod key_domains;
+pub(crate) mod key_domains;
 mod operations;
 // Unused on Windows, where keyed outcomes stay memory-only (lane E decision).
-pub(crate) mod key_domains;
 #[cfg_attr(windows, allow(dead_code))]
 pub mod keys;
 use keys::{Keys, now_ms};
