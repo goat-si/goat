@@ -1991,3 +1991,135 @@ fn review6_2_completeness_comes_from_the_same_snapshot_as_the_rows() {
     );
     assert!(result.progress.is_some());
 }
+
+/// A store that stamps every card and line with one time, so every write ties to the millisecond.
+struct Frozen {
+    inner: Arc<dyn ThreadStore>,
+}
+
+const FROZEN_AT: &str = "2026-11-30T00:00:00.000Z";
+
+fn frozen_card(mut card: ThreadCard) -> ThreadCard {
+    card.updated_at = FROZEN_AT.into();
+    card
+}
+
+fn frozen_lines(mut lines: Vec<LogLine>) -> Vec<LogLine> {
+    for line in &mut lines {
+        line.at = FROZEN_AT.into();
+    }
+    lines
+}
+
+fn frozen_appended(mut appended: Appended) -> Appended {
+    appended.lines = frozen_lines(appended.lines);
+    appended.card = frozen_card(appended.card);
+    appended
+}
+
+impl ThreadStore for Frozen {
+    fn index_epoch(&self) -> Epoch {
+        self.inner.index_epoch()
+    }
+    fn create(&self, id: &ThreadId, created: ThreadCreated) -> StoreResult<Appended> {
+        self.inner.create(id, created).map(frozen_appended)
+    }
+    fn append(&self, id: &ThreadId, events: Vec<LogEvent>) -> StoreResult<Appended> {
+        self.inner.append(id, events).map(frozen_appended)
+    }
+    fn card(&self, id: &ThreadId) -> Option<ThreadCard> {
+        self.inner.card(id).map(frozen_card)
+    }
+    fn fold(&self, id: &ThreadId) -> Option<Fold> {
+        self.inner.fold(id)
+    }
+    fn cards(&self) -> Vec<ThreadCard> {
+        self.inner.cards().into_iter().map(frozen_card).collect()
+    }
+    fn cards_after(&self, after: Option<&CardCursor>) -> CardsAfter {
+        let mut cards = self.inner.cards_after(after);
+        cards.cards = cards.cards.into_iter().map(frozen_card).collect();
+        cards
+    }
+    fn subscribe_cards(
+        &self,
+        after: Option<&CardCursor>,
+    ) -> (
+        CardsAfter,
+        std::sync::mpsc::Receiver<crate::store::StoreCardUpdate>,
+    ) {
+        self.inner.subscribe_cards(after)
+    }
+    fn delete(&self, id: &ThreadId) -> StoreResult<()> {
+        self.inner.delete(id)
+    }
+    fn thread_epoch(&self, id: &ThreadId) -> Option<Epoch> {
+        self.inner.thread_epoch(id)
+    }
+    fn last_seq(&self, id: &ThreadId) -> Option<u64> {
+        self.inner.last_seq(id)
+    }
+    fn read_after(&self, id: &ThreadId, after: u64) -> StoreResult<Vec<LogLine>> {
+        self.inner.read_after(id, after).map(frozen_lines)
+    }
+    fn read_page(
+        &self,
+        id: &ThreadId,
+        before: u64,
+        limit: usize,
+    ) -> StoreResult<(Vec<LogLine>, bool)> {
+        let (lines, more) = self.inner.read_page(id, before, limit)?;
+        Ok((frozen_lines(lines), more))
+    }
+    fn read_blob(&self, id: &ThreadId, blob: &BlobRef) -> StoreResult<Vec<u8>> {
+        self.inner.read_blob(id, blob)
+    }
+    fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>> {
+        self.inner.latest_checkpoint_seq(id)
+    }
+    fn latest_run_started(&self, id: &ThreadId) -> StoreResult<Option<goat2_contracts::RunId>> {
+        self.inner.latest_run_started(id)
+    }
+    fn flush(&self) -> StoreResult<()> {
+        self.inner.flush()
+    }
+}
+
+#[test]
+fn threads_and_messages_written_in_the_same_millisecond_keep_their_written_order() {
+    let w = World::new();
+    let frozen: Arc<dyn ThreadStore> = Arc::new(Frozen {
+        inner: w.store().inner().clone(),
+    });
+    let store = SearchingStore::new(frozen.clone(), w.index().clone());
+    // Written in an order that neither the ids nor their reverse give.
+    for (n, id) in ["b", "d", "a", "c"].into_iter().enumerate() {
+        let t = ThreadId::from(id);
+        store.create(&t, created(id, None)).unwrap();
+        let (inp, run) = (format!("in{n}"), format!("r{n}"));
+        store
+            .append(
+                &t,
+                vec![
+                    input(&inp, "a sanderling flock"),
+                    run_started(&run, &[&inp]),
+                    run_finished(&run),
+                ],
+            )
+            .unwrap();
+    }
+    let newest_first = vec!["c", "a", "d", "b"];
+    for _ in 0..3 {
+        assert_eq!(w.find("sanderling"), newest_first, "live appends");
+    }
+    // The backfill writes the same ties in the same order, rowids included.
+    w.index().rebuild(&*frozen).unwrap();
+    for _ in 0..3 {
+        assert_eq!(w.find("sanderling"), newest_first, "after a rebuild");
+    }
+    let rowids: Vec<i64> = ["b", "d", "a", "c"]
+        .iter()
+        .map(|id| w.index().rowids(id)[0])
+        .collect();
+    assert!(rowids.windows(2).all(|p| p[0] < p[1]), "{rowids:?}");
+}

@@ -56,11 +56,9 @@ impl SearchIndex {
                 None => return Ok(empty),
             };
 
-        // Newest first, as goat_thread_list orders; the id breaks the last tie.
-        let rank: HashMap<String, (i64, String)> = order
-            .into_iter()
-            .map(|(ms, id)| (id.clone(), (ms, id)))
-            .collect();
+        // Newest first, as goat_thread_list orders; card seq, then the id, break ties.
+        let rank: HashMap<String, OrderKey> =
+            order.into_iter().map(|key| (key.2.clone(), key)).collect();
         found.sort_by(|a, b| rank[b.thread_id.as_str()].cmp(&rank[a.thread_id.as_str()]));
         let truncated = message_rows_capped || found.len() > MATCH_SCAN_LIMIT;
         found.truncate(MATCH_SCAN_LIMIT);
@@ -79,7 +77,12 @@ impl SearchIndex {
     }
 }
 
-type Found = (Vec<SearchMatch>, Vec<(i64, String)>, bool);
+/// Matches, their thread order keys (updated ms, card seq, id), and whether rows were capped.
+type Found = (Vec<SearchMatch>, Vec<OrderKey>, bool);
+
+/// Newest first: the thread's last update, then its card seq (the store's single counter, so
+/// threads updated in the same millisecond keep the order they were written in), then the id.
+type OrderKey = (i64, i64, String);
 
 /// Message and title matches for a query with a long word (v1 `ThreadSearch.search` hit rules).
 fn word_matches(
@@ -114,10 +117,10 @@ fn word_matches(
     }
     let mut found: Vec<SearchMatch> = Vec::with_capacity(best.len());
     let mut seen: HashSet<String> = HashSet::new();
-    let mut order: Vec<(i64, String)> = Vec::with_capacity(best.len());
+    let mut order: Vec<OrderKey> = Vec::with_capacity(best.len());
     for (id, hit) in best {
         seen.insert(id.clone());
-        order.push((hit.row.thread.updated_ms, id));
+        order.push((hit.row.thread.updated_ms, hit.row.thread.card_seq, id));
         let source = if hit.row.role == "user" {
             ThreadSearchSource::User
         } else {
@@ -138,7 +141,7 @@ fn word_matches(
         let Some(m) = matcher.matches(&title) else {
             continue;
         };
-        order.push((thread.updated_ms, thread.thread_id.clone()));
+        order.push(thread.order_key());
         let snippet = rules::build_search_snippet(&title, m.offset);
         found.push(thread.into_match(ThreadSearchSource::Title, snippet, None, None));
     }
@@ -171,7 +174,7 @@ fn short_title_matches(
         let at = (0..folded.len().saturating_sub(needle.len()) + 1)
             .find(|&i| folded[i..].starts_with(&needle))
             .unwrap_or(0);
-        order.push((thread.updated_ms, thread.thread_id.clone()));
+        order.push(thread.order_key());
         let snippet = rules::build_search_snippet(&title, at);
         found.push(thread.into_match(ThreadSearchSource::Title, snippet, None, None));
     }
@@ -208,9 +211,14 @@ struct ThreadRow {
     updated_at: String,
     updated_ms: i64,
     archived: bool,
+    card_seq: i64,
 }
 
 impl ThreadRow {
+    fn order_key(&self) -> OrderKey {
+        (self.updated_ms, self.card_seq, self.thread_id.clone())
+    }
+
     fn into_match(
         self,
         source: ThreadSearchSource,
@@ -241,8 +249,8 @@ struct MessageRow {
     created_at: String,
 }
 
-const THREAD_COLUMNS: &str =
-    "t.thread_id, t.title, t.project_id, t.status, t.updated_at, t.updated_ms, t.archived";
+const THREAD_COLUMNS: &str = "t.thread_id, t.title, t.project_id, t.status, t.updated_at, \
+     t.updated_ms, t.archived, t.card_seq";
 
 fn thread_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadRow> {
     Ok(ThreadRow {
@@ -253,6 +261,7 @@ fn thread_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadRow> {
         updated_at: r.get(4)?,
         updated_ms: r.get(5)?,
         archived: r.get(6)?,
+        card_seq: r.get(7)?,
     })
 }
 
@@ -384,10 +393,10 @@ fn message_hits(
         .query_map(params_from_iter(params), |r| {
             Ok(MessageRow {
                 thread: thread_row(r)?,
-                message_id: r.get(7)?,
-                role: r.get(8)?,
-                text: r.get(9)?,
-                created_at: r.get(10)?,
+                message_id: r.get(8)?,
+                role: r.get(9)?,
+                text: r.get(10)?,
+                created_at: r.get(11)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
