@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[derive(Default)]
 struct Fake {
     calls: AtomicUsize,
+    caller_calls: AtomicUsize,
     routes: std::sync::Mutex<Vec<&'static str>>,
     /// Some: keyed outcomes are kept under this dir (as the host's data dir).
     dir: Option<std::path::PathBuf>,
@@ -18,12 +19,33 @@ struct Fake {
     settles_own: bool,
     gate: tokio::sync::Notify,
     deny_organize: std::sync::atomic::AtomicBool,
+    parent_is_worker: std::sync::atomic::AtomicBool,
     block_organize: std::sync::atomic::AtomicBool,
     organize_started: tokio::sync::Notify,
     handoffs: std::sync::Mutex<HashMap<String, api::HandoffObservation>>,
 }
 #[async_trait]
 impl McpHost for Fake {
+    async fn authorize_project_create(
+        &self,
+        caller: &api::Caller,
+        _: &api::ProjectCreateArgs,
+    ) -> Result<(), api::SurfaceError> {
+        if caller.kind == ThreadKind::Bot {
+            Ok(())
+        } else {
+            Err(api::SurfaceError::new(
+                ErrorCode::PermissionDenied,
+                "bots_only",
+                "Only bots can create projects",
+                false,
+            ))
+        }
+    }
+    async fn project_create(&self, _: &api::Caller, _: api::ProjectCreateArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("project.create");
+        SurfaceResult::ok(json!({}))
+    }
     async fn workspace_search(
         &self,
         _: &api::Caller,
@@ -78,6 +100,7 @@ impl McpHost for Fake {
         }
     }
     async fn caller(&self, g: &McpGrant) -> Result<api::Caller, api::SurfaceError> {
+        self.caller_calls.fetch_add(1, Ordering::SeqCst);
         if g.thread_id.as_str() == "inactive" {
             return Err(api::SurfaceError::new(
                 ErrorCode::FailedPrecondition,
@@ -89,7 +112,9 @@ impl McpHost for Fake {
         Ok(api::Caller {
             thread_id: g.thread_id.clone(),
             run_id: RunId::from("run"),
-            kind: if g.thread_id.as_str() == "parent" {
+            kind: if g.thread_id.as_str() == "parent"
+                && !self.parent_is_worker.load(Ordering::SeqCst)
+            {
                 ThreadKind::Bot
             } else {
                 ThreadKind::Worker
@@ -485,6 +510,7 @@ fn registry_examples_decode() {
                 "project.read" => {
                     serde_json::from_value::<goat2_contracts::ProjectReadInput>(a).map(|_| ())
                 }
+                "project.create" => serde_json::from_value::<api::ProjectCreateArgs>(a).map(|_| ()),
                 "thread.read" => serde_json::from_value::<api::ThreadReadArgs>(a).map(|_| ()),
                 "thread.list" => serde_json::from_value::<api::ThreadListArgs>(a).map(|_| ()),
                 "thread.wait" => serde_json::from_value::<api::ThreadWaitArgs>(a).map(|_| ()),
@@ -627,6 +653,12 @@ fn registry_schema_fields_match_structs() {
             "workspace.search" => fields::<api::WorkspaceSearchArgs>(e),
             "project.list" => fields::<goat2_contracts::ProjectListInput>(e),
             "project.read" => fields::<goat2_contracts::ProjectReadInput>(e),
+            "project.create" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"]["defaultModelSelection"] =
+                    json!({"instanceId":"codex", "model":"example"});
+                fields::<api::ProjectCreateArgs>(&full);
+            }
             "thread.read" => fields::<api::ThreadReadArgs>(e),
             "thread.list" => fields::<api::ThreadListArgs>(e),
             "thread.wait" => fields::<api::ThreadWaitArgs>(e),
@@ -727,6 +759,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "workspace.search"
                 | "project.list"
                 | "project.read"
+                | "project.create"
                 | "thread.send"
                 | "thread.read"
                 | "thread.list"
@@ -1346,4 +1379,89 @@ async fn workspace_search_bad_args_never_reach_host() {
         assert_eq!(result["error"]["reason"], "invalid_params", "{result}");
         assert_eq!(host.routes.lock().unwrap().len(), before);
     }
+}
+
+#[tokio::test]
+async fn project_create_checks_authority_before_keys_and_replays() {
+    let (url, host) = serve().await;
+    for args in [
+        json!({"title":"one"}),
+        json!({"title":"one","clientRequestId":""}),
+        json!({"title":"one","clientRequestId":"x","host":null}),
+    ] {
+        let result = call(
+            &url,
+            "parent",
+            "goat_call",
+            json!({"path":"project.create", "args":args}),
+        )
+        .await;
+        assert_eq!(result["error"]["reason"], "invalid_params");
+    }
+    assert_eq!(host.caller_calls.load(Ordering::SeqCst), 0);
+    let input = json!({"title":"one","clientRequestId":"x"});
+    let denied = call(
+        &url,
+        "worker",
+        "goat_call",
+        json!({"path":"project.create","args":input}),
+    )
+    .await;
+    assert_eq!(denied["error"]["reason"], "bots_only");
+    assert!(host.routes.lock().unwrap().is_empty());
+    let first = call(
+        &url,
+        "parent",
+        "goat_call",
+        json!({"path":"project.create","args":input}),
+    )
+    .await;
+    assert_eq!(first["status"], "ok");
+    assert_eq!(
+        first,
+        call(
+            &url,
+            "parent",
+            "goat_call",
+            json!({"path":"project.create","args":input})
+        )
+        .await
+    );
+    host.parent_is_worker.store(true, Ordering::SeqCst);
+    let changed_role = call(
+        &url,
+        "parent",
+        "goat_call",
+        json!({"path":"project.create","args":input}),
+    )
+    .await;
+    assert_eq!(changed_role["error"]["reason"], "bots_only");
+    host.parent_is_worker.store(false, Ordering::SeqCst);
+    assert_eq!(
+        first,
+        call(
+            &url,
+            "parent",
+            "goat_call",
+            json!({"path":"project.create","args":input})
+        )
+        .await
+    );
+    let denied_again = call(
+        &url,
+        "worker",
+        "goat_call",
+        json!({"path":"project.create","args":input}),
+    )
+    .await;
+    assert_eq!(denied, denied_again);
+    let conflict = call(
+        &url,
+        "parent",
+        "goat_call",
+        json!({"path":"project.create","args":{"title":"different","clientRequestId":"x"}}),
+    )
+    .await;
+    assert_eq!(conflict["error"]["reason"], "idempotency_mismatch");
+    assert_eq!(host.routes.lock().unwrap().as_slice(), &["project.create"]);
 }
