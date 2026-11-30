@@ -34,6 +34,7 @@ import { ThreadFind } from "./ThreadFind.tsx";
 
 export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly onOpenThread: (threadId: string) => void;
+  readonly parentThreadLink?: { readonly threadId: string; readonly title: string } | null;
   /** Visual variant: "thread" (full coding timeline) or "bot" (calm bot prose presentation). */
   readonly variant?: "thread" | "bot" | undefined;
   /** Rows after the last entry (GOAT 2's outbox: messages not yet confirmed by the host). */
@@ -93,6 +94,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     streamKinds,
     running,
     onOpenThread,
+    parentThreadLink,
     variant = "thread",
     footer,
     history,
@@ -267,6 +269,8 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
             {...(onRetryWorkspacePreparation ? { onRetryWorkspacePreparation: (runId: RunId) => onRetryWorkspacePreparation(runId) } : {})}
             {...(canRunShell ? { onRunShellCommand: runShellCommand } : {})}
             {...(effectiveOpenTurnDiff ? { onOpenTurnDiff: effectiveOpenTurnDiff } : {})}
+            // v1 MessagesTimeline.tsx:1119-1132 @ 916b5ccc1b2 renders the parent divider.
+            parentThreadLink={parentThreadLink ? { threadId: ThreadId.make(parentThreadLink.threadId), title: parentThreadLink.title } : null}
             routeThreadKey={threadKey}
             onOpenThread={(id) => onOpenThread(id)}
             onRollbackCheckpoint={noop}

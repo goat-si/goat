@@ -12,7 +12,7 @@ import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem, WorkspaceBreadcrumbSepara
 import { V1Boundary } from "../V1Boundary";
 import { ProjectAvatar } from "./ProjectAvatar";
 
-export function ThreadHeaderBreadcrumb({ project, title }: { project: string; title: string }) {
+export function ThreadHeaderBreadcrumb({ project, title, parent, onOpenThread }: { project: string; title: string; parent?: { threadId: string; title: string } | null; onOpenThread?: (id: string) => void }) {
   return (
     <V1Boundary data-thread-header="" style={{ display: "flex", flex: "1 1 0%", minWidth: 0 }}>
       <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
@@ -30,6 +30,13 @@ export function ThreadHeaderBreadcrumb({ project, title }: { project: string; ti
               </WorkspaceBreadcrumbSeparator>
             </>
           ) : null}
+          {/* v1 ChatHeader.tsx:373-420 @ 916b5ccc1b2: navigate back through the parent crumb. */}
+          {parent && onOpenThread ? <>
+            <WorkspaceBreadcrumbItem className="min-w-0 shrink">
+              <button type="button" title={parent.title} className="min-w-0 truncate" onClick={() => onOpenThread(parent.threadId)}><WorkspaceBreadcrumbText>{parent.title}</WorkspaceBreadcrumbText></button>
+            </WorkspaceBreadcrumbItem>
+            <WorkspaceBreadcrumbSeparator />
+          </> : null}
           <WorkspaceBreadcrumbItem current className="min-w-10 flex-1">
             <h2 data-thread-header-title="" className="min-w-0" title={title}>
               <WorkspaceBreadcrumbText>{title}</WorkspaceBreadcrumbText>

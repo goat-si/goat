@@ -40,7 +40,7 @@ export declare function prepareThreadShells(cards: Readonly<Record<string, impor
 export declare const RailAccountMenu: ComponentType<{ sections: ReadonlyArray<{ readonly path: string; readonly label: string }>; active: boolean; build: string | null; onOpen: (path: string) => void }>;
 /** Gap G11: the open thread's header breadcrumb (v1 ChatHeader.tsx:330-372, :421): the project middle-truncates within
  * half the row, the title takes the rest and ellipsizes before the window controls. */
-export declare const ThreadHeaderBreadcrumb: ComponentType<{ project: string; title: string }>;
+export declare const ThreadHeaderBreadcrumb: ComponentType<{ project: string; title: string; parent?: { threadId: string; title: string } | null; onOpenThread?: (id: string) => void }>;
 /** Thread-mode title bar controls from v1 (sidebar toggle, back, forward, GOAT logo; seam goat2/ThreadSidebarTopBar.tsx). */
 export declare const ThreadTitlebarControls: ComponentType<{
   readonly sidebarOpen: boolean;
@@ -476,6 +476,7 @@ export declare const V1AgentsDetailsSection: ComponentType<{
 }>;
 export declare function openThreadFindForId(threadId: string): void;
 export declare const V1ThreadTimeline: ComponentType<{
+  parentThreadLink?: { readonly threadId: string; readonly title: string } | null;
   enableFind?: boolean;
   threadId: string;
   lines: ReadonlyArray<import("@goat2/contracts-rs").LogLine>;
