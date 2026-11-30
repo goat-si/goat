@@ -464,15 +464,6 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
             json!({"type":"start_thread","reqId":"start-attached","clientRequestId":"c536-start","kind":"user",
                 "text":"see attached","attachments":[{"type":"file","id":"att-1","name":"notes.txt","mimeType":"text/plain","sizeBytes":12}]}),
         ),
-        // C5-38: computer use permissions pass as not_available until P3-U's handler, also on a resend
-        (
-            "cup",
-            json!({"type":"computer_use_permissions","reqId":"cup","clientRequestId":"c538"}),
-        ),
-        (
-            "cup-same",
-            json!({"type":"computer_use_permissions","reqId":"cup-same","clientRequestId":"c538"}),
-        ),
     ] {
         ws.send(Message::text(frame.to_string())).await.unwrap();
         let res = until(&mut ws, &mut all, |f| {
@@ -480,6 +471,45 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
         })
         .await;
         assert_eq!(res["error"]["reason"], "not_available", "{res}");
+    }
+    // C5-38: computer use permissions. On macOS the host answers (P3-U, crate::cua::status) and a
+    // resend under the same key asks again: a read, never a replay of a cached answer; the key is
+    // reserved, so another command under it conflicts. Elsewhere it passes as not_available.
+    let mut checked = Vec::new();
+    for req in ["cup", "cup-same"] {
+        ws.send(Message::text(
+            json!({"type":"computer_use_permissions","reqId":req,"clientRequestId":"c538"})
+                .to_string(),
+        ))
+        .await
+        .unwrap();
+        let res = until(&mut ws, &mut all, |f| {
+            f["type"] == "command_result" && f["reqId"] == req
+        })
+        .await;
+        if cfg!(target_os = "macos") {
+            let answer = &res["value"]["computerUsePermissions"];
+            assert_eq!(answer["platform"], "macos", "{res}");
+            assert!(answer["state"].is_string(), "{res}");
+            assert!(res["value"]["deduped"].is_null(), "{res}");
+            checked.push(answer["checkedAt"].as_u64().expect("checkedAt"));
+        } else {
+            assert_eq!(res["error"]["reason"], "not_available", "{res}");
+        }
+    }
+    if cfg!(target_os = "macos") {
+        assert!(checked[1] >= checked[0], "{checked:?}");
+        ws.send(Message::text(
+            json!({"type":"create_phone_invite","reqId":"cup-other","clientRequestId":"c538"})
+                .to_string(),
+        ))
+        .await
+        .unwrap();
+        let other = until(&mut ws, &mut all, |f| {
+            f["type"] == "command_result" && f["reqId"] == "cup-other"
+        })
+        .await;
+        assert_eq!(other["error"]["reason"], "idempotency_conflict", "{other}");
     }
     // Cleanup commands pass not_available, including the second use of the same key.
     for (kind, extra) in [

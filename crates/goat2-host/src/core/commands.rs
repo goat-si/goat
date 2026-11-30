@@ -781,6 +781,16 @@ async fn handle_merge_back_inner(
             "storage cleanup is not available on this host yet",
         ));
     }
+    // C5-38: a read (the key is reserved with its arguments as above, and each identical use asks
+    // the driver again, so a grant turned on since is never hidden behind a cached answer).
+    if matches!(frame, Command::ComputerUsePermissions { .. }) && crate::cua::status::serves() {
+        crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
+        let launch = crate::cua::status::launch_for(&host.inner.opts.data_dir);
+        return Ok(CommandValue {
+            computer_use_permissions: Some(crate::cua::status::read(launch).await),
+            ..CommandValue::default()
+        });
+    }
     if matches!(frame, Command::MergeBack { .. }) {
         let guard = host.inner.command_lock.lock().await;
         let (mut receiver, deduped) = {
@@ -1802,10 +1812,10 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
         } => create_attachment_upload_boxed(host, client_request_id, thread_id, attachment).await,
         // R-D phones: reached only on a host that serves no phones (with phones the command path above makes it)
         // slice 4's host part serves cancel_phone_invite; until then it passes, so a resend runs again then
-        // C5-38: P3-U's handler answers computer_use_permissions; until then it passes
+        // C5-38: answered above where crate::cua::status serves it (macOS); elsewhere it passes
         Command::ComputerUsePermissions { .. } => Err(Refused::passing(
             Reason::NotAvailable,
-            "computer use permissions are not available on this host yet",
+            "computer use permissions are not available on this host",
         )),
         Command::CreatePhoneInvite { .. } | Command::CancelPhoneInvite { .. } => {
             Err(Refused::passing(
@@ -3680,6 +3690,9 @@ pub(crate) async fn rebuild_dedupe(host: &Host) {
 impl WsHost for Host {
     fn ui_token(&self) -> String {
         self.inner.opts.ui_token.clone()
+    }
+    fn serves_computer_use_permissions(&self) -> bool {
+        crate::cua::status::serves()
     }
     fn overlaid_threads(&self) -> Vec<ThreadId> {
         self.fenced_threads()

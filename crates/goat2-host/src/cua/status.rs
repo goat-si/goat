@@ -1,0 +1,398 @@
+//! The answer to `computer_use_permissions` (C5-38): Settings > Permissions asks the host
+//! whether computer use can run, and the host asks the driver every time (a read, never cached:
+//! a grant turned on in System Settings shows on the next check).
+//!
+//! The host starts a short-lived driver whose capability manifest allows `check_permissions` and
+//! nothing else, in its own private state dir (the computer use engine's driver keeps its own),
+//! asks it, and stops it. The answer is the same judgement computer use itself makes
+//! ([PermissionStatus::not_ready]): grants count only when the driver runs inside a verified
+//! GOAT app's responsibility chain ([HostTcc]); otherwise the state is `identity_unverified` and
+//! both grants read `unknown` (what the driver saw belongs to another process). Pane URLs and
+//! titles follow v1 apps/desktop/src/permissions/MacPermission.ts:1-19 @ 916b5ccc1b2.
+
+use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use goat2_contracts::{
+    ComputerUseGrant, ComputerUsePane, ComputerUsePanes, ComputerUsePermissions,
+    ComputerUsePlatform, ComputerUseReadiness,
+};
+use serde_json::json;
+
+use super::permissions::grant_steps;
+use super::{CuaDriver, DriverLaunch, HostTcc, Permission, PermissionStatus, manifest};
+
+/// The whole check (driver start, `check_permissions`, stop) gives up after this and answers
+/// `driver_unavailable`; the driver is killed when its future is dropped.
+pub const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// The driver's state dir under the host's data dir, apart from the engine's.
+pub const PROBE_DIR: &str = "cua-permissions";
+
+/// The tools the probe's manifest allows.
+const PROBE_TOOLS: &[&str] = &["check_permissions"];
+
+/// True where this host answers `computer_use_permissions` (`host_status.computerUsePermissions`):
+/// macOS, where crate::cua::permissions can judge the grants. Elsewhere the command stays
+/// `not_available` (passing).
+pub fn serves() -> bool {
+    cfg!(target_os = "macos")
+}
+
+/// What asking the driver gave.
+#[derive(Debug, Clone)]
+pub enum Probe {
+    /// No driver is configured on this host ([super::driver::DRIVER_ENV] unset).
+    NoDriver,
+    /// The driver did not start, did not answer in time, or answered something unreadable.
+    Failed,
+    /// The driver's `check_permissions` answer.
+    Answered(PermissionStatus),
+}
+
+/// The probe driver configured for a host whose data dir is `data_dir` (None: no driver).
+pub fn launch_for(data_dir: &Path) -> Option<DriverLaunch> {
+    DriverLaunch::from_env(data_dir.join(PROBE_DIR))
+}
+
+/// Ask the driver (`launch`, see [launch_for]) and the host's own identity, then answer. One check at a time per process, so
+/// a burst of requests never starts a burst of drivers.
+pub async fn read(launch: Option<DriverLaunch>) -> ComputerUsePermissions {
+    static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let host = host_tcc().await;
+    let probe = match launch {
+        None => Probe::NoDriver,
+        Some(launch) => probe(&launch).await,
+    };
+    answer(&probe, &host, now_ms())
+}
+
+/// The host's responsible process and its verified bundle id, read once per process (codesign
+/// and plutil run with their own deadlines, off the async workers).
+async fn host_tcc() -> HostTcc {
+    static HOST: tokio::sync::OnceCell<HostTcc> = tokio::sync::OnceCell::const_new();
+    HOST.get_or_init(|| async {
+        tokio::task::spawn_blocking(HostTcc::current)
+            .await
+            .unwrap_or(HostTcc::Unknown)
+    })
+    .await
+    .clone()
+}
+
+async fn probe(launch: &DriverLaunch) -> Probe {
+    let text = manifest::capability_manifest(&[], Some(PROBE_TOOLS));
+    let ask = async {
+        let driver = match CuaDriver::start(launch, &text).await {
+            Ok(driver) => driver,
+            Err(error) => {
+                tracing::warn!(target: "goat2_host::cua::status", "permissions check: {error}");
+                return Probe::Failed;
+            }
+        };
+        let reply = driver.call_raw("check_permissions", json!({})).await;
+        driver.shutdown().await;
+        match reply.map(|r| r.structured) {
+            Ok(Some(value)) => match serde_json::from_value(value) {
+                Ok(status) => Probe::Answered(status),
+                Err(error) => {
+                    tracing::warn!(target: "goat2_host::cua::status", "permissions check: unreadable answer: {error}");
+                    Probe::Failed
+                }
+            },
+            Ok(None) => {
+                tracing::warn!(target: "goat2_host::cua::status", "permissions check: no structured answer");
+                Probe::Failed
+            }
+            Err(error) => {
+                tracing::warn!(target: "goat2_host::cua::status", "permissions check: {error}");
+                Probe::Failed
+            }
+        }
+    };
+    match tokio::time::timeout(PROBE_TIMEOUT, ask).await {
+        Ok(probe) => probe,
+        Err(_) => {
+            tracing::warn!(target: "goat2_host::cua::status", "permissions check: no answer within {}s", PROBE_TIMEOUT.as_secs());
+            Probe::Failed
+        }
+    }
+}
+
+/// The app a person grants: the Dev build has its own name and grants.
+pub fn app_name(host: &HostTcc) -> &'static str {
+    match host {
+        HostTcc::Responsible {
+            bundle_id: Some(id),
+            ..
+        } if id == "si.goat.goat2.dev" => "GOAT 2 (Dev)",
+        _ => "GOAT 2",
+    }
+}
+
+/// The answer for one probe (pure, so every state is tested without a driver).
+pub fn answer(probe: &Probe, host: &HostTcc, checked_at: u64) -> ComputerUsePermissions {
+    use ComputerUseGrant::{Granted, Missing, Undetermined};
+    let app = app_name(host);
+    let grant = |on: bool| if on { Granted } else { Missing };
+    let (state, accessibility, screen_recording, next_step) = match probe {
+        Probe::NoDriver => (
+            ComputerUseReadiness::DriverUnavailable,
+            Undetermined,
+            Undetermined,
+            Some(format!(
+                "This build of {app} has no computer use driver. Install a build of {app} that includes computer use, then check again."
+            )),
+        ),
+        Probe::Failed => (
+            ComputerUseReadiness::DriverUnavailable,
+            Undetermined,
+            Undetermined,
+            Some(format!(
+                "The computer use driver in {app} did not answer. Quit and reopen {app}, then check again."
+            )),
+        ),
+        Probe::Answered(status)
+            if *host != HostTcc::NotApplicable && !status.host_attributed(host) =>
+        {
+            (
+                ComputerUseReadiness::IdentityUnverified,
+                Undetermined,
+                Undetermined,
+                Some(format!(
+                    "Computer use is not running under {app}, so its permissions cannot be checked. Open {app} itself (not from a terminal or another app), then check again."
+                )),
+            )
+        }
+        Probe::Answered(status) => {
+            let missing = status.missing();
+            let state = if missing.is_empty() {
+                ComputerUseReadiness::Ready
+            } else {
+                ComputerUseReadiness::PermissionMissing
+            };
+            let next_step = (!missing.is_empty()).then(|| {
+                let mut steps = grant_steps(&missing, app);
+                steps.push("Then check again.".into());
+                steps.join(" ")
+            });
+            (
+                state,
+                grant(status.accessibility),
+                grant(status.screen_recording),
+                next_step,
+            )
+        }
+    };
+    ComputerUsePermissions {
+        platform: platform(),
+        state,
+        accessibility,
+        screen_recording,
+        next_step,
+        panes: panes(),
+        checked_at,
+    }
+}
+
+fn platform() -> ComputerUsePlatform {
+    match std::env::consts::OS {
+        "windows" => ComputerUsePlatform::Windows,
+        "linux" => ComputerUsePlatform::Linux,
+        _ => ComputerUsePlatform::Macos,
+    }
+}
+
+/// v1 MAC_PERMISSION_SETTINGS_URLS / MAC_PERMISSION_TITLES (MacPermission.ts:1-19).
+pub fn panes() -> ComputerUsePanes {
+    let pane = |permission: Permission| ComputerUsePane {
+        url: match permission {
+            Permission::Accessibility => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+            }
+            Permission::ScreenRecording => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+            }
+        }
+        .into(),
+        name: match permission {
+            Permission::Accessibility => "Accessibility",
+            Permission::ScreenRecording => "Screen Recording",
+        }
+        .into(),
+    };
+    ComputerUsePanes {
+        accessibility: pane(Permission::Accessibility),
+        screen_recording: pane(Permission::ScreenRecording),
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn goat(bundle: &str) -> HostTcc {
+        HostTcc::Responsible {
+            pid: 500,
+            bundle_id: Some(bundle.into()),
+        }
+    }
+
+    fn status(
+        accessibility: bool,
+        screen_recording: bool,
+        responsible_pid: u64,
+    ) -> PermissionStatus {
+        serde_json::from_value(json!({
+            "accessibility": accessibility,
+            "screen_recording": screen_recording,
+            "source": {"embedded": true, "attribution": "host", "pid": 900, "responsible_pid": responsible_pid}
+        }))
+        .unwrap()
+    }
+
+    /// Every answer goes through the contract's own write and read checks.
+    fn wire(p: &ComputerUsePermissions) -> Value {
+        let value = serde_json::to_value(p).expect("contract accepts the answer");
+        let back: ComputerUsePermissions = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(&back, p);
+        value
+    }
+
+    #[test]
+    fn granted_in_a_goat_app_is_ready_with_no_next_step() {
+        let p = answer(
+            &Probe::Answered(status(true, true, 500)),
+            &goat("si.goat.goat2.dev"),
+            7,
+        );
+        let v = wire(&p);
+        assert_eq!(v["state"], "ready");
+        assert_eq!(v["accessibility"], "granted");
+        assert_eq!(v["screenRecording"], "granted");
+        assert_eq!(v["nextStep"], Value::Null);
+        assert_eq!(v["checkedAt"], 7);
+        assert_eq!(
+            v["panes"]["accessibility"]["url"],
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        );
+        assert_eq!(
+            v["panes"]["screenRecording"]["url"],
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+        );
+        assert_eq!(v["panes"]["screenRecording"]["name"], "Screen Recording");
+    }
+
+    #[test]
+    fn a_missing_grant_names_the_pane_the_app_and_the_restart() {
+        let p = answer(
+            &Probe::Answered(status(true, false, 500)),
+            &goat("si.goat.goat2.dev"),
+            1,
+        );
+        let v = wire(&p);
+        assert_eq!(v["state"], "permission_missing");
+        assert_eq!(v["accessibility"], "granted");
+        assert_eq!(v["screenRecording"], "missing");
+        let next = v["nextStep"].as_str().unwrap();
+        assert!(
+            next.contains("Screen & System Audio Recording and turn on GOAT 2 (Dev)."),
+            "{next}"
+        );
+        assert!(next.contains("Quit and reopen GOAT 2 (Dev)"), "{next}");
+        assert!(next.ends_with("Then check again."), "{next}");
+        assert!(!next.contains("Accessibility"), "{next}");
+    }
+
+    #[test]
+    fn grants_of_another_responsible_process_are_never_shown() {
+        // The driver reports grants, but they are not provably a GOAT app's: another responsible
+        // pid, a host that could not read its own, or a responsible app that is not GOAT. Both
+        // read unknown, never granted.
+        let terminal = HostTcc::Responsible {
+            pid: 500,
+            bundle_id: Some("com.apple.Terminal".into()),
+        };
+        for (host, responsible) in [
+            (goat("si.goat.goat2"), 77),
+            (HostTcc::Unknown, 500),
+            (terminal, 500),
+        ] {
+            let v = wire(&answer(
+                &Probe::Answered(status(true, true, responsible)),
+                &host,
+                1,
+            ));
+            assert_eq!(v["state"], "identity_unverified", "{host:?}");
+            assert_eq!(v["accessibility"], "unknown");
+            assert_eq!(v["screenRecording"], "unknown");
+            assert!(
+                v["nextStep"]
+                    .as_str()
+                    .unwrap()
+                    .contains("not from a terminal")
+            );
+        }
+    }
+
+    #[test]
+    fn no_driver_or_a_failed_driver_is_driver_unavailable() {
+        for probe in [Probe::NoDriver, Probe::Failed] {
+            let v = wire(&answer(&probe, &goat("si.goat.goat2"), 1));
+            assert_eq!(v["state"], "driver_unavailable");
+            assert_eq!(v["accessibility"], "unknown");
+            assert_eq!(v["screenRecording"], "unknown");
+            assert!(v["nextStep"].as_str().unwrap().contains("GOAT 2"));
+        }
+    }
+
+    #[test]
+    fn the_probe_manifest_allows_check_permissions_only() {
+        let text = manifest::capability_manifest(&[], Some(PROBE_TOOLS));
+        assert!(manifest::manifest_allows_tool(&text, "check_permissions"));
+        for tool in [
+            "click",
+            "type_text",
+            "launch_app",
+            "get_window_state",
+            "screenshot",
+        ] {
+            assert!(!manifest::manifest_allows_tool(&text, tool), "{tool}");
+        }
+        assert_eq!(
+            manifest::manifest_applications(&text).unwrap(),
+            Vec::<String>::new()
+        );
+    }
+
+    #[tokio::test]
+    async fn without_a_driver_the_host_answers_driver_unavailable() {
+        let p = read(None).await;
+        assert_eq!(p.state, ComputerUseReadiness::DriverUnavailable);
+        assert!(p.checked_at > 0);
+        wire(&p);
+    }
+
+    /// The real driver answers the probe (its manifest allows check_permissions alone). From a
+    /// terminal or an agent shell the host is not a GOAT app, so the state is identity_unverified;
+    /// inside GOAT 2 (Dev) it is ready or permission_missing.
+    #[tokio::test]
+    #[ignore = "real macOS driver: needs GOAT2_CUA_DRIVER (scripts/fetch-cua-driver.sh)"]
+    async fn the_real_driver_answers_the_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let launch = launch_for(dir.path()).expect("set GOAT2_CUA_DRIVER");
+        let p = read(Some(launch)).await;
+        eprintln!("{}", serde_json::to_string(&p).unwrap());
+        assert_ne!(p.state, ComputerUseReadiness::DriverUnavailable);
+        wire(&p);
+    }
+}

@@ -312,6 +312,11 @@ pub trait WsHost: Send + Sync + 'static {
     fn host_status(&self) -> Option<HostStatusValue> {
         None
     }
+    /// True when this host answers `computer_use_permissions` (C5-38): sent as
+    /// `host_status.computerUsePermissions`.
+    fn serves_computer_use_permissions(&self) -> bool {
+        false
+    }
     /// Wakes whenever [WsHost::host_status] may have changed.
     fn watch_host_status(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         None

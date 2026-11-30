@@ -1572,8 +1572,8 @@ async fn host_status(
                     keep_awake_while_agents_work: crate::keep_awake::supports_keep_awake(
                         std::env::consts::OS,
                     ),
-                    // C5-38: P3-U's handler sets it where crate::cua::permissions answers.
-                    computer_use_permissions: false,
+                    // C5-38: where the host answers computer_use_permissions (crate::cua::status).
+                    computer_use_permissions: host.serves_computer_use_permissions(),
                 },
             );
             last = Some(value);

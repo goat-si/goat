@@ -393,6 +393,14 @@ pub fn not_ready_error(missing: &[Permission], app_name: &str) -> SurfaceError {
 /// What a person does, in order. macOS applies a new Screen Recording grant only after the app
 /// restarts.
 pub fn next_step(missing: &[Permission], app_name: &str) -> String {
+    let mut steps = grant_steps(missing, app_name);
+    steps.push("Then make a new request.".into());
+    steps.join(" ")
+}
+
+/// The steps that turn the `missing` grants on for `app_name` (one per pane, then the restart
+/// Screen Recording needs), without the closing step.
+pub fn grant_steps(missing: &[Permission], app_name: &str) -> Vec<String> {
     let mut steps: Vec<String> = missing
         .iter()
         .map(|p| {
@@ -407,8 +415,7 @@ pub fn next_step(missing: &[Permission], app_name: &str) -> String {
             "Quit and reopen {app_name} so macOS applies Screen Recording."
         ));
     }
-    steps.push("Then make a new request.".into());
-    steps.join(" ")
+    steps
 }
 
 #[cfg(test)]

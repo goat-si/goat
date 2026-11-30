@@ -16,6 +16,7 @@ pub mod leases;
 pub mod manifest;
 pub mod permissions;
 pub mod pin;
+pub mod status;
 
 pub use driver::{CuaDriver, CuaError, DriverLaunch, ToolReply};
 pub use permissions::{HostTcc, Permission, PermissionStatus};
