@@ -63,6 +63,7 @@ def relay_counts(relay, remote, members, observed, cutoff_wall, host_start_wall=
     remote = [e for e in remote if e['at'] <= cutoff_wall]
     ids = set(members.values())
     msgs = [e for e in relay if e['ev'] == 'msg']
+    sessions = relay_sessions(msgs)
     per_member = {str(i): sum(e['node'] == node for e in msgs) for i, node in members.items()}
     mesh = [e for e in relay if e['ev'] == 'session_open' and e.get('from') == observed and e.get('to') in ids]
     services = [e for e in relay if e['ev'] == 'service_open' and e.get('from') == observed and e.get('to') in ids and e.get('name') == 'goat2']
@@ -79,10 +80,38 @@ def relay_counts(relay, remote, members, observed, cutoff_wall, host_start_wall=
             bounds[str(index)] = {'messagesUpperBound': sum(e['node'] == node and start <= e['ts_ms'] <= end for e in msgs),
                                   'startRelayMs': start, 'endRelayMs': end,
                                   'label': 'all member-node messages from host start to caught-up; upper bound, not round trips'}
+    pairs_by_member = {str(i): sum(v['clientToNodeTransitions'] for (n, sid), v in sessions.items() if n == node and sid != 0) for i, node in members.items()}
     return {'relayMessages': len(msgs), 'relayMessagesPerMember': per_member,
+            'sessionMessages': [{'node': n, 'sid': sid, **v} for (n, sid), v in sorted(sessions.items())],
+            'relayPairsPerMember': pairs_by_member,
+            'relayPairsTotal': sum(v['clientToNodeTransitions'] for (n, sid), v in sessions.items() if sid != 0),
             'meshSessionsOpenedByObserved': len(mesh), 'serviceStreamsOpenedByObserved': len(services),
             'sessionRefusalsUnattributed': sum(e['ev'] == 'session_refused' for e in relay),
             'socketOpens': sum(e['ev'] == 'socket_open' for e in relay),
             'serviceStreamsClosedByObserved': len(closed), 'serviceCloseResults': result,
-            'dialWindowBoundsPerMember': bounds, 'perSessionRequestAnswerPairs': None,
-            'note': 'Per-session pairs not measured: message events omit socket/session ID and frame type.'}
+            'dialWindowBoundsPerMember': bounds,
+            'note': 'Pairs count client-to-node data direction transitions within each (node, sid); sid 0 is separate. Includes all sessions, including Pen mesh sync.'}
+
+
+def relay_sessions(messages):
+    """Group wire messages by node and SID; retain auth/text in SID zero."""
+    sessions = {}
+    for e in messages:
+        if 'sid' not in e or 'kind' not in e:
+            raise ValueError('relaytest must provide sid and kind on every message')
+        key = (e['node'], e['sid'])
+        s = sessions.setdefault(key, {'messages': 0, 'kinds': {}, 'directionChanges': 0,
+                                      'clientToNodeTransitions': 0, 'nodeToClientTransitions': 0,
+                                      '_last': None})
+        s['messages'] += 1
+        s['kinds'][e['kind']] = s['kinds'].get(e['kind'], 0) + 1
+        if e['sid'] and e['kind'] in ('data', 'open'):
+            role = e['role']
+            if s['_last'] is not None and s['_last'] != role:
+                s['directionChanges'] += 1
+                direction = 'clientToNodeTransitions' if s['_last'] == 'client' else 'nodeToClientTransitions'
+                s[direction] += 1
+            s['_last'] = role
+    for s in sessions.values():
+        del s['_last']
+    return sessions

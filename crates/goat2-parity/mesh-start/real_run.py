@@ -161,7 +161,7 @@ def run_real(work, out, peers, binaries, pen_only=False, enforce_zero=False):
                     result['memberExchanges'][str(index)] = {'helloUnixMs': hello['at'], 'subscribeUnixMs': subscribe['at'],
                         'caughtUpUnixMs': caught['at'], 'caughtUpFromHostStartMs': caught['at'] - start_wall}
 
-            result['roundTrips'] = {'perRelaySession': 'NOT MEASURED: relay msg events omit session IDs and frame types',
+            result['roundTrips'] = {'perRelaySession': 'client-to-node transitions between data/open events grouped by node and sid; not protocol-decoded semantic pairs',
                 'remoteExchange': 'mesh_hello then subscribe_cards and cards_caught_up; one observed application request/response',
                 'transportHandshake': 'NOT MEASURED: encrypted session and transport handshakes lack attributable message events'}
             (out / 'RESULT.json').write_text(json.dumps(result, indent=2) + '\n')
