@@ -160,6 +160,7 @@ impl McpHost for Fake {
         SurfaceResult::ok(json!({}))
     }
     async fn html_render(&self, _: &api::Caller, a: api::HtmlRenderArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("html.render");
         let n = self.calls.fetch_add(1, Ordering::SeqCst);
         SurfaceResult::ok(
             json!({"htmlRender":{"attachmentId":format!("html-{n}"),"title":a.title}}),
@@ -227,6 +228,14 @@ impl McpHost for Fake {
                 "targetPath": "handoff.create",
             }
         }))
+    }
+    async fn bot_notes_read(&self, _: &api::Caller, _: api::BotNotesReadArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("bot.notes_read");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn bot_notes_change(&self, _: &api::Caller, _: api::BotNotesChangeArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("bot.notes_change");
+        SurfaceResult::ok(json!({}))
     }
 }
 impl Fake {
@@ -422,6 +431,10 @@ fn registry_examples_decode() {
                 "handoff.withdraw" => {
                     serde_json::from_value::<api::HandoffWithdrawArgs>(a).map(|_| ())
                 }
+                "bot.notes_read" => serde_json::from_value::<api::BotNotesReadArgs>(a).map(|_| ()),
+                "bot.notes_change" => {
+                    serde_json::from_value::<api::BotNotesChangeArgs>(a).map(|_| ())
+                }
                 "operation.read" => serde_json::from_value::<operations::ReadArgs>(a).map(|_| ()),
                 "operation.wait" => serde_json::from_value::<operations::WaitArgs>(a).map(|_| ()),
                 "operation.cancel" => {
@@ -522,6 +535,8 @@ fn registry_schema_fields_match_structs() {
                     .collect();
                 assert_eq!(actual, expected, "handoff.create");
             }
+            "bot.notes_read" => fields::<api::BotNotesReadArgs>(e),
+            "bot.notes_change" => fields::<api::BotNotesChangeArgs>(e),
             "operation.read" => fields::<operations::ReadArgs>(e),
             "operation.wait" => fields::<operations::WaitArgs>(e),
             "operation.cancel" => fields::<operations::CancelArgs>(e),
@@ -587,9 +602,19 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "thread.stop"
                 | "thread.report_result"
                 | "user.send"
-                | "request.ask" => {
+                | "request.ask"
+                | "bot.notes_read"
+                | "bot.notes_change" => {
                     assert_eq!(result["status"], "ok", "{path}: {result}");
                     assert_eq!(result["value"], json!({}), "{path}: {result}");
+                    assert_eq!(&recorded[before..], &[path]);
+                }
+                "html.render" => {
+                    assert_eq!(result["status"], "ok", "{path}: {result}");
+                    assert_eq!(
+                        result["value"]["htmlRender"]["title"], example["args"]["title"],
+                        "{result}"
+                    );
                     assert_eq!(&recorded[before..], &[path]);
                 }
                 _ => panic!("no dispatch expectation for {path}"),

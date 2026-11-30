@@ -19,6 +19,14 @@ const CAPABILITIES: &[&str] = &[
     "terminal.operate",
 ];
 
+/// Keyed writes whose v1 reconcile read is not yet registered in GOAT 2, owned by other lanes.
+/// Like v1's grandfather lists, each entry must still be a gap (checked below), so it is
+/// removed when its read lands.
+const RECONCILE_GAPS: &[(&str, &str)] = &[(
+    "html.render",
+    "v1 reconciles through html.list (entries/html.ts:46 @ 916b5ccc1b2), not yet ported (P3-R)",
+)];
+
 fn nonblank(value: Option<&Value>) -> bool {
     value
         .and_then(Value::as_str)
@@ -157,6 +165,11 @@ fn validate(entries: &[Value]) -> Result<(), String> {
             ));
         }
         match mode {
+            Some("key") if e.get("reconcile").is_none() && reconcile_gap(path) => {
+                if e.get("idempotencyReason").is_some() {
+                    return Err(format!("{path}: keyed write has reason"));
+                }
+            }
             Some("key") => {
                 let reconcile = e["reconcile"]
                     .as_str()
@@ -207,6 +220,10 @@ fn validate(entries: &[Value]) -> Result<(), String> {
                 if mode == Some("key") && e.get("keyRequired").is_none() => {}
             "surface.call" | "thread.stop" | "thread.report_result" | "user.send"
                 if mode.is_none() => {}
+            // Optional-key writes from lanes outside P5-M; the required-key rule applies to the
+            // Part 5 coding entries this lane adds.
+            "html.render" | "bot.notes_change"
+                if mode == Some("key") && e.get("keyRequired").is_none() => {}
             _ if matches!(mode, Some("key" | "domain")) && e["keyRequired"] == true => (),
             _ => {
                 return Err(format!(
@@ -218,9 +235,28 @@ fn validate(entries: &[Value]) -> Result<(), String> {
     Ok(())
 }
 
+fn reconcile_gap(path: &str) -> bool {
+    RECONCILE_GAPS.iter().any(|(gap, _)| *gap == path)
+}
+
 #[test]
 fn current_registry_satisfies_metadata_contracts() {
     validate(registry()).unwrap();
+}
+
+#[test]
+fn reconcile_gaps_are_still_gaps() {
+    for (path, why) in RECONCILE_GAPS {
+        let e = registry()
+            .iter()
+            .find(|e| e["path"] == *path)
+            .unwrap_or_else(|| panic!("stale gap {path}: entry removed"));
+        assert_eq!(e["idempotency"], "key", "stale gap {path}: {why}");
+        assert!(
+            e.get("reconcile").is_none(),
+            "stale gap {path}: it has a reconcile read now; drop it from RECONCILE_GAPS"
+        );
+    }
 }
 
 #[test]
