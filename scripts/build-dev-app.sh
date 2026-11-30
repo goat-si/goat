@@ -389,6 +389,23 @@ if ! RUST_TEST_THREADS="${RUST_TEST_THREADS:-4}" cargo test --workspace --locked
   exit 1
 fi
 
+# macOS real-watcher check (owner 2026-11-30): the real-FSEvents append test is #[ignore] on macOS by
+# default (FSEvents timing is machine-dependent), so the Dev gate runs it explicitly on its build Mac and a
+# real FSEvents regression still blocks the install. --include-ignored runs it ignored or not, and exactly
+# one test must pass, so a renamed or missing test fails here instead of passing with nothing run.
+FSEVENTS_TEST="files::tests::an_append_to_a_file_in_an_open_folder_is_reported_and_a_read_is_not"
+echo "==> checks: macOS real FSEvents ($FSEVENTS_TEST)"
+FSEVENTS_OUT="$(cargo test --locked -p goat2-host --lib "$FSEVENTS_TEST" -- --exact --include-ignored 2>&1)" || {
+  printf '%s\n' "$FSEVENTS_OUT" | tail -n 30 >&2
+  echo "the macOS real-FSEvents test failed on $BRANCH $COMMIT: not building $APP_NAME" >&2
+  exit 1
+}
+grep -q 'test result: ok. 1 passed' <<<"$FSEVENTS_OUT" || {
+  printf '%s\n' "$FSEVENTS_OUT" | tail -n 10 >&2
+  echo "the macOS real-FSEvents test did not run exactly once ($FSEVENTS_TEST renamed?): not building $APP_NAME" >&2
+  exit 1
+}
+
 echo "==> goat2-host, goat2-acp-mcp-bridge, goat2-screen-cell (cargo build --release)"
 # GOAT2_BUILD_COMMIT stamps `goat2-host version` (host.json "version"), so the app can tell a
 # running service host of another build from its own (lane R-L, PRD /lifecycle).
