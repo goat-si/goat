@@ -168,24 +168,26 @@ fn tool_call(
     }
 }
 
-/// Most output a finished tool item carries, in UTF-8 bytes: the bound the host keeps in the
-/// thread's blobs and answers get_turn_item with (owner data rule 2026-12-01: 256 KiB).
-pub const OUTPUT_KEEP_BYTES: usize = 256 * 1024;
+/// Most output a finished tool item carries, in UTF-8 bytes: the store's read bound (8 MiB). The
+/// store makes the one visible cut at 256 KiB with its marker (owner data rule 2026-12-01, lane E
+/// slice 1): a command keeps its end (v1 CommandOutputHub.ts persistedCommandOutput :85-101), an
+/// MCP or dynamic tool its start (v1 WireProjection.ts truncateDetail :45). This bound only keeps
+/// an engine event from holding unbounded text and is never smaller than the store's.
+pub const OUTPUT_KEEP_BYTES: usize = 8 * 1024 * 1024;
 
-/// A command's output as the finished item carries it: whole up to [OUTPUT_KEEP_BYTES], else
-/// its last part (the end of a command's output says how it ended), after a marker line. Cut only
-/// after redaction (crate::output::scrub_tool_call): a cut through a secret would leave a part of
-/// it no rule recognises (cc-03 review of 39a6663).
+/// A command's output as the finished item carries it: whole up to [OUTPUT_KEEP_BYTES], else its
+/// end (never cut inside a character), the end the store keeps too. Cut only after redaction
+/// (crate::output::scrub_tool_call): a cut through a secret would leave a part of it no rule
+/// recognises (cc-03 review of 39a6663).
 pub fn kept_text(text: &str) -> String {
-    const MARKER: &str = "[earlier output not kept]\n";
     if text.len() <= OUTPUT_KEEP_BYTES {
         return text.to_owned();
     }
-    let mut start = text.len() - (OUTPUT_KEEP_BYTES - MARKER.len());
+    let mut start = text.len() - OUTPUT_KEEP_BYTES;
     while !text.is_char_boundary(start) {
         start += 1;
     }
-    format!("{MARKER}{}", &text[start..])
+    text[start..].to_owned()
 }
 
 /// An MCP or dynamic tool's output (v1's stored shape) when it fits [OUTPUT_KEEP_BYTES] as JSON;

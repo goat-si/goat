@@ -59,19 +59,18 @@ fn a_finished_command_carries_its_output_bounded_to_its_end() {
     );
     assert_eq!(v["output"], "a\nb\n");
     assert!(v.get("outputOmitted").is_none());
-    // Longer than the bound: its end is kept, after a marker, never cut inside a character
-    // (the cut is made after redaction, on the way out: crate::output::scrub_tool_call).
-    let long = format!("{}{}END", "é".repeat(200_000), "x".repeat(10));
+    // Longer than the engine's bound (the store's 8 MiB read bound): its end is kept, never cut
+    // inside a character, as the store keeps a command's end (lane E slice 1, v1
+    // persistedCommandOutput); the cut is made after redaction (crate::output::scrub_tool_call).
+    let bound = goat2_engine_codex::items::OUTPUT_KEEP_BYTES;
+    let long = format!("{}END", "é".repeat(bound / 2 + 10));
     let kept = goat2_engine_codex::items::kept_text(&long);
-    let kept = kept.as_str();
+    assert!(kept.ends_with("éEND"));
     assert!(
-        kept.starts_with("[earlier output not kept]\n"),
+        kept.len() <= bound && kept.len() >= bound - 1,
         "{}",
-        &kept[..40]
+        kept.len()
     );
-    assert!(kept.ends_with("xxxxxxxxxxEND"));
-    assert!(kept.len() <= goat2_engine_codex::items::OUTPUT_KEEP_BYTES);
-    assert!(kept.len() > goat2_engine_codex::items::OUTPUT_KEEP_BYTES - 4);
 }
 #[test]
 fn a_tool_output_too_large_to_keep_whole_is_left_to_codex() {
@@ -83,7 +82,7 @@ fn a_tool_output_too_large_to_keep_whole_is_left_to_codex() {
     assert!(small.get("outputOmitted").is_none());
     let big = project(
         json!({"type":"mcpToolCall","id":"m","server":"s","tool":"t","arguments":{},"status":"completed",
-        "result":{"content":[{"type":"text","text":"z".repeat(300_000)}]}}),
+        "result":{"content":[{"type":"text","text":"z".repeat(goat2_engine_codex::items::OUTPUT_KEEP_BYTES)}]}}),
     );
     assert!(big.get("output").is_none());
     assert_eq!(big["outputOmitted"], true);

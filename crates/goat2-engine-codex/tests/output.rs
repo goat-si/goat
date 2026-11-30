@@ -267,9 +267,12 @@ fn a_finished_commands_kept_output_never_keeps_part_of_a_token_across_the_cut() 
     use goat2_contracts::{TurnItem, TurnItemBody};
     use goat2_engine_codex::items::OUTPUT_KEEP_BYTES;
     for into_token in [1, 10, TOKEN.len() - 1] {
-        // The kept tail (before redaction) would start `into_token` bytes into the token.
-        let tail = "z".repeat(OUTPUT_KEEP_BYTES - 26 - (TOKEN.len() - into_token));
-        let text = format!("{}{TOKEN}{tail}", "a".repeat(5_000));
+        // The kept end (before redaction) would start `into_token` bytes into the token.
+        let text = format!(
+            "{}{TOKEN}{}",
+            "a".repeat(5_000),
+            "z".repeat(OUTPUT_KEEP_BYTES - (TOKEN.len() - into_token))
+        );
         let mut item: TurnItem = serde_json::from_value(serde_json::json!({
             "id": "c", "threadId": "t", "runId": null, "providerThreadId": null, "providerTurnId": null,
             "nativeItemRef": null, "parentItemId": null, "ordinal": 0, "status": "completed",
