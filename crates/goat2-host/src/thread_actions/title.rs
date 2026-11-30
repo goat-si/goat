@@ -114,6 +114,7 @@ impl Host {
             start_title,
             initial: None,
             start_seq,
+            released: Default::default(),
         };
         let task = tokio::spawn(job.run());
         self.track(&task);
@@ -214,6 +215,7 @@ impl Host {
             start_title,
             initial: Some(first_message),
             start_seq,
+            released: Default::default(),
         };
         let task = tokio::spawn(job.run());
         self.track(&task);
@@ -232,6 +234,9 @@ struct Job {
     /// The log position of the request: a title change after it is the person's (or another
     /// writer's) and wins over the generated one.
     start_seq: u64,
+    /// Set when the completion's write took the thread out of the running set, so the exit guard
+    /// leaves alone a newer job's entry.
+    released: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Aborts the task when dropped (the job ended, timed out or was aborted at shutdown), so a
@@ -253,11 +258,19 @@ impl Drop for CancelOnDrop {
     }
 }
 
-/// Takes the thread out of the running set however the job ends (completion, panic, abort).
-struct Running(Host, ThreadId);
+/// Takes the thread out of the running set however the job ends (panic, abort, an unsaved
+/// completion), unless the completion's write already did.
+struct Running(
+    Host,
+    ThreadId,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+);
 
 impl Drop for Running {
     fn drop(&mut self) {
+        if self.2.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
         if let Ok(mut running) = self.0.inner.title_running.lock() {
             running.remove(&self.1);
         }
@@ -266,7 +279,11 @@ impl Drop for Running {
 
 impl Job {
     async fn run(self) {
-        let _running = Running(self.host.clone(), self.id.clone());
+        let _running = Running(
+            self.host.clone(),
+            self.id.clone(),
+            std::sync::Arc::clone(&self.released),
+        );
         let deadline = self.host.inner.opts.title_deadline;
         // Generation runs as its own task, so a panic in it settles as a failure (v1 catches every
         // cause) instead of leaving the request pending.
@@ -383,7 +400,20 @@ impl Job {
                 title_source: renamed.then_some(Some(TitleSource::Auto)),
                 ..Default::default()
             }))];
-            if self.host.append_if(&self.id, &cursor, events)?.is_some() {
+            // The completion and leaving the running set are one step under the set's lock, so a
+            // request that sees the completed card is never refused as still running (P5-K
+            // report); the lock is taken before the write, as a regeneration takes it.
+            let written = {
+                let mut running = self.host.inner.title_running.lock().expect("title jobs");
+                let written = self.host.append_if(&self.id, &cursor, events);
+                if matches!(written, Ok(Some(_))) {
+                    running.remove(&self.id);
+                    self.released
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                written
+            };
+            if written?.is_some() {
                 return Ok(());
             }
         }

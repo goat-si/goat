@@ -138,7 +138,12 @@ fn side_command(args: &[String]) -> Result<bool, Box<dyn std::error::Error>> {
         println!("[]");
         return Ok(true);
     }
-    let Some(at) = args.iter().position(|a| a == "--output-last-message") else {
+    // `codex exec` only (lane D review): an app-server launch never carries both.
+    let Some(at) = args
+        .iter()
+        .position(|a| a == "--output-last-message")
+        .filter(|_| args.iter().any(|a| a == "exec"))
+    else {
         return Ok(false);
     };
     let out = args
