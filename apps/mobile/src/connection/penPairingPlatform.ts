@@ -10,7 +10,9 @@ import { Platform } from "react-native";
 import { secureStore } from "../persistence/namespaced-secure-store";
 import { appAtomRegistry } from "../state/atom-registry";
 import { connectionAtomRuntime } from "./runtime";
-import { createPenPairing, PenPairingBusyError, type PairingView } from "./penPairing";
+import { readPhoneHello } from "@goat/client-runtime/goat2/phone-hello";
+import { createPenPairing, PenPairingBusyError, type PairingView, type PenIdentityTarget } from "./penPairing";
+import { PenSocket } from "./penSocket";
 import type { Goat2PenConnectionTarget } from "@goat/client-runtime/connection";
 
 const registerPen = createRuntimeCommand(connectionAtomRuntime, {
@@ -21,6 +23,19 @@ const registerPen = createRuntimeCommand(connectionAtomRuntime, {
       : Effect.fail(new Error("Pen registration is unavailable"))),
   ),
 });
+
+/** Dials the machine over Pen with its stored key, reads phone_hello and closes; the key never leaves SecureStore and native. */
+async function readMachineIdentity(machine: PenIdentityTarget) {
+  const socket = new PenSocket({
+    nodeId: machine.nodeId, noisePub: machine.noisePub, relays: [...machine.relays],
+    loadNoiseKey: async () => {
+      const key = await SecureStore.getItemAsync(machine.phoneKeyRef);
+      if (key === null) throw new Error("stored Pen key is missing");
+      return key;
+    },
+  });
+  try { return await readPhoneHello(socket); } finally { socket.close(1000, ""); }
+}
 
 /** Call once for a pairing UI controller; views are delivered to the caller. */
 export async function createMobilePenPairing(show: (view: PairingView) => void) {
@@ -41,10 +56,11 @@ export async function createMobilePenPairing(show: (view: PairingView) => void) 
     clock: { now: Date.now, setTimer: (ms, fn) => { const timer = setTimeout(fn, ms); return { cancel: () => clearTimeout(timer) }; } },
     device: { name: Device.deviceName ?? "Phone", platform: Platform.OS, appVersion: Application.nativeApplicationVersion ?? "unknown" },
     show, requestId: Crypto.randomUUID,
+    readIdentity: readMachineIdentity,
   });
 }
 export { PenPairingBusyError };
-export type MobilePenMachines = Pick<Awaited<ReturnType<typeof createMobilePenPairing>>, "completeMachineIdentity" | "noteMachineSession">
+export type MobilePenMachines = Pick<Awaited<ReturnType<typeof createMobilePenPairing>>, "completeMachineIdentity" | "noteMachineSession" | "recoverMachineIdentities">
   & Awaited<ReturnType<typeof createMobilePenPairing>>["machines"];
 let mobilePenMachines: Promise<MobilePenMachines> | undefined;
 /**
@@ -52,12 +68,18 @@ let mobilePenMachines: Promise<MobilePenMachines> | undefined;
  * completion for a machine recovered from a lost 200, and noteMachineSession after the first accepted session. It
  * shares the secure storage, write queues and busy flag with every pairing controller; while a pairing runs,
  * completeMachineIdentity rejects with PenPairingBusyError and the caller retries after it ends.
+ * The first call also asks every machine still saved without its identity (a lost 200) for its phone_hello, once.
  */
 export function getMobilePenMachines(): Promise<MobilePenMachines> {
-  return mobilePenMachines ??= createMobilePenPairing(() => undefined).then((pairing) => ({
-    completeMachineIdentity: pairing.completeMachineIdentity,
-    noteMachineSession: pairing.noteMachineSession,
-    list: pairing.machines.list,
-    load: pairing.machines.load,
-  }), (error: unknown) => { mobilePenMachines = undefined; throw error; });
+  return mobilePenMachines ??= createMobilePenPairing(() => undefined).then((pairing) => {
+    // A machine the host does not answer stays pending (visible as such); a running pairing recovers its own machine.
+    void pairing.recoverMachineIdentities().catch(() => undefined);
+    return {
+      completeMachineIdentity: pairing.completeMachineIdentity,
+      noteMachineSession: pairing.noteMachineSession,
+      recoverMachineIdentities: pairing.recoverMachineIdentities,
+      list: pairing.machines.list,
+      load: pairing.machines.load,
+    };
+  }, (error: unknown) => { mobilePenMachines = undefined; throw error; });
 }

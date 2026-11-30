@@ -124,6 +124,9 @@ function createPairingKeys(storage: SecureItems, phoneKeys: SecureItems, machine
   return { store, ids: () => items.ids(), sweep: (candidates) => write(() => sweep(candidates)) };
 }
 
+export interface PenIdentityTarget { nodeId: string; noisePub: string; relays: readonly string[]; phoneKeyRef: string }
+export interface PenMachineIdentity { environmentId: string; label: string; phoneId: string }
+
 export interface PenPairingOptions {
   native: NativePen;
   /** Pairing records and machines, one item per node. */
@@ -131,6 +134,12 @@ export interface PenPairingOptions {
   /** The Noise private keys under goat.pen.key.<publicKey>, the store native reads a machine's phoneKeyRef from. */
   phoneKeys: SecureItems;
   register(target: Goat2PenConnectionTarget): Promise<void>;
+  /**
+   * Dials the machine with the stored key and reads the host's first frame (phone_hello: environmentId, label,
+   * phoneId), closing the socket after. Fills a machine whose pairing 200 was lost; without it such a machine stays
+   * pending until the host names it.
+   */
+  readIdentity?: (machine: PenIdentityTarget) => Promise<PenMachineIdentity>;
   random: Random;
   clock: Clock;
   device: PairingDeps["device"];
@@ -237,15 +246,46 @@ export function createPenPairing(options: PenPairingOptions) {
     const knownIdentity = identity ?? (retained?.environmentId && retained.label
       ? { environmentId: retained.environmentId, label: retained.label }
       : undefined);
-    if (knownIdentity) await machines.completeMachineIdentity(nodeId, knownIdentity);
-    if (probedKey) await noteSessionIssued({ store: pairingStore }, nodeId, probedKey);
+    // A pairing whose 200 was lost: the probe proved the key, so ask the host for the machine's name directly.
+    const hello = knownIdentity ? undefined : await readIdentity({ nodeId, noisePub: current.server.noisePub, relays, phoneKeyRef });
+    const completed = knownIdentity ?? hello;
+    if (completed) await machines.completeMachineIdentity(nodeId, { environmentId: completed.environmentId, label: completed.label });
+    if (probedKey) await noteSessionIssued({ store: pairingStore }, nodeId, probedKey, hello?.phoneId);
     options.show(view);
     return view;
+  };
+  /** undefined when the host could not be asked (no hook, unreachable, refused or a bad first frame): the machine stays pending. */
+  const readIdentity = async (target: PenIdentityTarget): Promise<PenMachineIdentity | undefined> => {
+    if (!options.readIdentity) return undefined;
+    try { return await options.readIdentity(target); } catch { return undefined; }
   };
   return {
     machines: {
       async list() { try { return await machines.list(); } catch { throw new Error("could not load Pen machines"); } },
       async load(nodeId: string) { try { return await machines.load(nodeId); } catch { throw new Error("could not load Pen machine"); } },
+    },
+    /**
+     * Asks each stored machine that still lacks its identity (saved after a lost 200) for its phone_hello, one at a time,
+     * and completes it. A machine the host does not answer stays pending; the result says which.
+     */
+    async recoverMachineIdentities(): Promise<Array<{ nodeId: string; outcome: "completed" | "pending" }>> {
+      if (pairingBusy.has(options.storage)) throw new PenPairingBusyError();
+      pairingBusy.add(options.storage);
+      try {
+        let pending: Awaited<ReturnType<typeof machines.list>>;
+        try { pending = (await machines.list()).filter((machine) => !machine.environmentId || !machine.label); }
+        catch { throw new Error("could not load Pen machines"); }
+        const results: Array<{ nodeId: string; outcome: "completed" | "pending" }> = [];
+        for (const machine of pending) {
+          const hello = await readIdentity(machine);
+          if (hello) {
+            try { await machines.completeMachineIdentity(machine.nodeId, { environmentId: hello.environmentId, label: hello.label }); }
+            catch { results.push({ nodeId: machine.nodeId, outcome: "pending" }); continue; }
+          }
+          results.push({ nodeId: machine.nodeId, outcome: hello ? "completed" : "pending" });
+        }
+        return results;
+      } finally { pairingBusy.delete(options.storage); }
     },
     async pairingNodeIds() {
       try { return await pairingKeys.ids(); } catch { throw new Error("could not load Pen pairings"); }

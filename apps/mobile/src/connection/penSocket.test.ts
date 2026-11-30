@@ -6,6 +6,7 @@ const native = vi.hoisted(() => ({
   allowedRelays: vi.fn(async () => ["wss://relay.example"]),
 }));
 vi.mock("@goat/mobile-pen-native", () => native);
+import { readPhoneHello } from "@goat/client-runtime/goat2/phone-hello";
 import { PenSocket } from "./penSocket";
 
 function deferred<T>() {
@@ -82,5 +83,15 @@ describe("PenSocket", () => {
     expect(close).toHaveBeenCalledOnce();
     expect(native.openSocket).not.toHaveBeenCalled();
     expect(native.cancelOpen).not.toHaveBeenCalled();
+  });
+it("carries the host's phone_hello to readPhoneHello and leaves the socket open", async () => {
+    const t = setup();
+    const hello = readPhoneHello(t.socket, { timeoutMs: 5000 });
+    await t.started;
+    t.dial.resolve("socket"); await t.opened;
+    t.messages[0]!({ socketId: "socket", text: JSON.stringify({ type: "phone_hello", environmentId: "env-1", label: "Mac", phoneId: "paaaaaaaaaaaaaaaaaaaaaaaaa",
+      hello: { protocolVersion: 1, minProtocolVersion: 1, capabilities: [], hostVersion: "v" } }) });
+    await expect(hello).resolves.toEqual({ environmentId: "env-1", label: "Mac", phoneId: "paaaaaaaaaaaaaaaaaaaaaaaaa" });
+    expect(t.socket.readyState).toBe(1);
   });
 });

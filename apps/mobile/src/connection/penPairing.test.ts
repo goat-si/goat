@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { encodePairQr } from "../../../../packages/v1/pen-protocol/src/client/pairing";
 import { toBase64Url } from "../../../../packages/v1/pen-protocol/src/client/bytes";
-import { createPenPairing, pairingDevice, PenPairingBusyError } from "./penPairing";
+import { createPenPairing, pairingDevice, PenPairingBusyError, type PenPairingOptions } from "./penPairing";
 
 const relay = "wss://relay.example";
 const nodeId = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -12,7 +12,7 @@ const answer = { deviceId: "device-1", environmentId: "env-1", label: "Mac" };
 /** What expo-modules-core gives JS for promise.reject("ERR_PEN_REFUSED", message): a CodedError. */
 const refused = (message = "ERR_PEN_REFUSED: refused") => Object.assign(new Error(message), { code: "ERR_PEN_REFUSED" });
 
-function setup(polls: Array<{status: number; body: string} | Error>, probe?: () => Promise<string>) {
+function setup(polls: Array<{status: number; body: string} | Error>, probe?: () => Promise<string>, extra: Partial<PenPairingOptions> = {}) {
   const values = new Map<string, string>();
   const keys = new Map<string, string>();
   const targets: Array<any> = [];
@@ -43,6 +43,7 @@ function setup(polls: Array<{status: number; body: string} | Error>, probe?: () 
     clock: { now: Date.now, setTimer: (ms, fn) => { const timer = setTimeout(fn, ms); return { cancel: () => clearTimeout(timer) }; } },
     device: { name: "Phone", platform: "ios", appVersion: "1" },
     show: (view) => views.push(view), relays: async () => [relay], requestId: () => `r${++count}`,
+    ...extra,
   });
   return { client, native, keys, targets, views, values, random };
 }
@@ -160,6 +161,30 @@ describe("Pen mobile pairing", () => {
     await s.client.completeMachineIdentity(nodeId, { environmentId: "env-1", label: "Mac" });
     expect(s.targets[0]).toMatchObject({ environmentId: "env-1", label: "Mac" });
     expect(s.native.closeSocket).toHaveBeenCalledWith("socket", 1000, "");
+  });
+
+  it("asks the host for a lost-200 machine's phone_hello after the probe, and registers it", async () => {
+    const readIdentity = vi.fn(async () => ({ environmentId: "env-1", label: "Mac", phoneId: "phone-1" }));
+    const s = setup([new Error("network")], undefined, { readIdentity });
+    expect(await s.client.pair(qr)).toEqual({ tag: "paired", deviceId: null });
+    const machine = await s.client.machines.load(nodeId);
+    expect(readIdentity).toHaveBeenCalledWith({ nodeId, noisePub: machine!.noisePub, relays: [relay], phoneKeyRef: machine!.phoneKeyRef });
+    expect(machine).toMatchObject({ environmentId: "env-1", label: "Mac" });
+    expect(s.targets[0]).toMatchObject({ environmentId: "env-1", label: "Mac", phoneKeyRef: machine!.phoneKeyRef });
+  });
+
+  it("keeps a lost-200 machine pending when the host does not answer, and recovers it later", async () => {
+    const readIdentity = vi.fn<NonNullable<PenPairingOptions["readIdentity"]>>(async () => { throw new Error("closed"); });
+    const s = setup([new Error("network")], undefined, { readIdentity });
+    expect(await s.client.pair(qr)).toEqual({ tag: "paired", deviceId: null });
+    expect(await s.client.machines.load(nodeId)).not.toHaveProperty("environmentId");
+    expect(s.targets).toHaveLength(0);
+    expect(await s.client.recoverMachineIdentities()).toEqual([{ nodeId, outcome: "pending" }]);
+    readIdentity.mockResolvedValueOnce({ environmentId: "env-1", label: "Mac", phoneId: "phone-1" });
+    expect(await s.client.recoverMachineIdentities()).toEqual([{ nodeId, outcome: "completed" }]);
+    expect(s.targets[0]).toMatchObject({ environmentId: "env-1", label: "Mac" });
+    expect(await s.client.recoverMachineIdentities()).toEqual([]);
+    expect(readIdentity).toHaveBeenCalledTimes(3);
   });
 
   it("retries an unissued probe and never passes unlisted relays to native", async () => {
