@@ -59,6 +59,8 @@ export declare const ThreadSidebarList: ComponentType<{
   readonly onOpenThread: (threadId: string) => void;
   readonly onPin: (threadId: string, orderKey: string | null) => void;
   readonly onUnpin: (threadId: string) => void;
+  /** A pinned row's new order key (host reorder_pinned_thread); false when the host refused it. */
+  readonly onReorderPinned: (threadId: string, orderKey: string) => Promise<boolean>;
   readonly onRename: (threadId: string, title: string) => void;
   /** The row menu's thread actions (host settle_thread, unsettle_thread, snooze_thread, unsnooze_thread,
    * set_auto_settle, archive_thread). */

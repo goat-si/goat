@@ -8,16 +8,19 @@
 // SidebarSectionHeader; motion is v1's createSidebarListMotion. Cards become v1 shells in cardShell.ts.
 // Recorded GOAT 2 deltas (structure/72): three blocks only, in the order Pinned, Priority, Threads (v1 lists Priority,
 // Pinned, Active and the Working / Snoozed / Settled shelves); the Pinned label uses v1's "Threads" header markup
-// (Sidebar.tsx:3146-3154; v1 shows "Pinned" only while dragging); the fold is labelled "Threads"; no snooze, settle,
-// drag or multi-select yet; the row's context menu is v1's buildThreadActionMenuItems (threadMenu.ts: pin, settle,
-// snooze with v1's Custom… dialog (P5-U), rename, auto-settle, copy, archive, delete, regenerate title live; mark unread
-// and project settings shown disabled until their host commands land); launch summary dots in GOAT 2 colours
-// (sidebar.css). Rename (double click or the menu) sends rename_thread.
+// (Sidebar.tsx:3146-3154; v1 shows "Pinned" only while dragging); the fold is labelled "Threads"; pinned rows reorder
+// by drag (v1 Sidebar.tsx:1796-1945 "reorder-pinned": SidebarPointerSensor, planPinnedReorder, one reorder_pinned_thread
+// per changed key, the dropped order held until the cards carry it), but no drag into or out of Pinned, no settle or
+// wake by drag, no context drag and no multi-select yet; the row's context menu is v1's buildThreadActionMenuItems
+// (threadMenu.ts: pin, settle, snooze with v1's Custom… dialog (P5-U), rename, auto-settle, copy, archive, delete,
+// regenerate title live; mark unread and project settings shown disabled until their host commands land); launch
+// summary dots in GOAT 2 colours (sidebar.css). Rename (double click or the menu) sends rename_thread.
 import { goat2PerfHook } from "../../../../host/perfHook.ts";
 import { cardSnoozed } from "../../../../host/cardSnooze.ts";
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { DndContext } from "@dnd-kit/core";
-import { SortableContext } from "@dnd-kit/sortable";
+import { DndContext, closestCenter, useSensor, useSensors, type CollisionDetection, type DragEndEvent } from "@dnd-kit/core";
+import { SortableContext, arrayMove, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { restrictToFirstScrollableAncestor, restrictToVerticalAxis } from "@dnd-kit/modifiers";
 import * as Schema from "effect/Schema";
 import { OrchestrationProjectShell, ProviderDriverKind, ProviderInstanceId, isSideChatThread, type ScopedThreadRef } from "@goat/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
@@ -42,7 +45,7 @@ import {
 import { SidebarSearchResultRow, SortableThreadRow, type SidebarProviderEntry } from "../../../components/sidebar/SidebarThreadRow.tsx";
 import { SidebarLaunchGroup } from "../../../components/sidebar/SidebarLaunchGroup.tsx";
 import { useLaunchGroups } from "../../../components/sidebar/useLaunchGroups.ts";
-import { pinOrderKeyBetween, sortPinnedThreadsByOrderKey } from "@goat/client-runtime/state/thread-sort";
+import { pinOrderKeyBetween, planPinnedReorder, sortPinnedThreadsByOrderKey } from "@goat/client-runtime/state/thread-sort";
 import { snoozeWakeLabel, type SnoozePreset } from "@goat/client-runtime/state/thread-settled";
 import { projectSettledLaunchShelf } from "../../../components/sidebar/settledLaunchShelf.ts";
 import { SidebarSectionHeader } from "../../../components/sidebar/SidebarListMarkers.tsx";
@@ -62,6 +65,7 @@ import {
 } from "./ThreadSidebarHeader.tsx";
 import { environmentProjectsOf, rowProjectOf, scopedProjectKeysOf, sidebarProjectGroupsOf, sidebarProjectLookupOf } from "./sidebarProjects.ts";
 import { createSidebarListMotion } from "../../../components/Sidebar.motion.ts";
+import { SIDEBAR_DRAG_DISTANCE, SidebarPointerSensor } from "../../../components/Sidebar.pointer.ts";
 import { ChevronDownIcon } from "../../../components/solar/index.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { cardShell, projectFolderOf, type Goat2SidebarCard } from "./cardShell.ts";
@@ -72,6 +76,21 @@ import { CustomSnoozeDialogHost, requestCustomSnooze } from "../../../components
 import { useClientSettings } from "../../hooks/useSettings.ts";
 import { runThreadMenuPick, threadMenuItems } from "./threadMenu.ts";
 import "./sidebar.css";
+
+const DND_MODIFIERS = [restrictToVerticalAxis, restrictToFirstScrollableAncestor];
+
+/** A pinned drop still being written (v1 optimisticDrop): the shown order and the keys it writes. */
+interface PinDrop {
+  readonly order: ReadonlyArray<string>;
+  readonly assigned: ReadonlyMap<string, string>;
+}
+
+/** The pinned rows in a dropped order; rows the drop did not list (pinned since) keep their place after it. */
+export function heldPinOrder<T extends Pick<EnvironmentThreadShell, "environmentId" | "id">>(rows: ReadonlyArray<T>, order: ReadonlyArray<string>): T[] {
+  const at = new Map(order.map((key, index) => [key, index]));
+  const listed = rows.filter((row) => at.has(keyOf(row))).sort((a, b) => at.get(keyOf(a))! - at.get(keyOf(b))!);
+  return [...listed, ...rows.filter((row) => !at.has(keyOf(row)))];
+}
 
 // v1 Sidebar.tsx:289-290.
 const SETTLED_TAIL_INITIAL_COUNT = 10;
@@ -105,6 +124,8 @@ export interface ThreadSidebarListProps {
   /** orderKey null: pin without a key (v1 topOfPinnedRunOrderKey gives none when existing keys are not v1 keys). */
   readonly onPin: (threadId: string, orderKey: string | null) => void;
   readonly onUnpin: (threadId: string) => void;
+  /** A pinned row's new order key (host reorder_pinned_thread); false when the host refused it. */
+  readonly onReorderPinned: (threadId: string, orderKey: string) => Promise<boolean>;
   readonly onRename: (threadId: string, title: string) => void;
   /** The row menu's thread actions (host settle_thread, unsettle_thread, snooze_thread, unsnooze_thread,
    * set_auto_settle, archive_thread). */
@@ -367,6 +388,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   // release rows (v1 markPriorityRead); a released row that ranks again can be held again.
   const holds = useRef(new Map<string, EnvironmentThreadShell["settledOverride"]>());
   const releasedKeys = useRef(new Set<string>());
+  const [pinDrop, setPinDrop] = useState<PinDrop | null>(null);
   // Rows a read plan released stay released until every read of that plan has settled (their folded children may still
   // rank them while being read); a failed read restores its row through markPriorityRead.
   const releasingKeys = useRef(new Map<string, number>());
@@ -395,7 +417,16 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     else threads.push(thread);
   }
   holds.current = new Map(priority.map((thread) => [keyOf(thread), thread.settledOverride]));
-  const pinnedRows = sortPinnedThreadsByOrderKey(pinned);
+  const sortedPins = sortPinnedThreadsByOrderKey(pinned);
+  // v1 setOptimisticDrop (Sidebar.tsx:1840-1858): a dropped order holds until every written key is on its card (or
+  // the thread left Pinned), and drops back when a write is refused.
+  const pinDropLanded =
+    pinDrop !== null &&
+    [...pinDrop.assigned].every(([key, orderKey]) => {
+      const row = sortedPins.find((thread) => keyOf(thread) === key);
+      return row === undefined || row.pinOrderKey === orderKey;
+    });
+  const pinnedRows = pinDrop !== null && !pinDropLanded ? heldPinOrder(sortedPins, pinDrop.order) : sortedPins;
   const priorityRows = sortPriorityThreadsForSidebar(priority, rankOf);
   threads.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 
@@ -415,6 +446,50 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const [pinnedCount, setPinnedCount] = useState(SECTION_INITIAL_COUNT);
   const priorityWindow = windowRows(priorityRows, priorityCount, SECTION_PAGE_COUNT, keyOf, activeRootKey);
   const pinnedWindow = windowRows(pinnedRows, pinnedCount, SECTION_PAGE_COUNT, keyOf, activeRootKey);
+  useEffect(() => {
+    if (pinDropLanded) setPinDrop(null);
+  }, [pinDropLanded]);
+  // v1 Sidebar.tsx:1479-1492 (pointerSensorOptions without the context drag) and 1428-1431 (modifiers).
+  const finishPinDrag = useCallback((started: boolean) => {
+    if (started) motion.current?.release();
+  }, []);
+  const dndSensors = useSensors(
+    useSensor(SidebarPointerSensor, { distance: SIDEBAR_DRAG_DISTANCE, onAttach: noop, onFinish: finishPinDrag }),
+  );
+  const pinnedSortable = pinnedWindow.shown.map(keyOf);
+  const pinnedSortableSet = new Set(pinnedSortable);
+  // Only another shown pinned row is a target: every other row is a sortable that never drags (GOAT 2 has no drag
+  // into or out of Pinned yet).
+  const pinnedCollision: CollisionDetection = (args) =>
+    closestCenter({ ...args, droppableContainers: args.droppableContainers.filter((c) => pinnedSortableSet.has(String(c.id))) });
+  // v1 handleThreadDragEnd, plan "reorder-pinned" (Sidebar.tsx:1796-1945, planPinnedReorder): the moved row gets a
+  // key between its new neighbours, or the shown pins get spread keys when there is no room; the writes go one by one
+  // and stop at the first refusal.
+  const handlePinnedDragEnd = (event: DragEndEvent) => {
+    const moved = String(event.active.id);
+    const over = event.over === null ? null : String(event.over.id);
+    if (over === null || over === moved || pinDrop !== null) return;
+    const from = pinnedSortable.indexOf(moved);
+    const to = pinnedSortable.indexOf(over);
+    if (from < 0 || to < 0) return;
+    const order = arrayMove(pinnedSortable, from, to);
+    const keysById = new Map(pinnedRows.map((thread) => [keyOf(thread), thread.pinOrderKey ?? null]));
+    const assignments = planPinnedReorder({ orderedIds: order, keysById, movedId: moved });
+    if (assignments.length === 0) return;
+    const threadIdByKey = new Map(pinnedRows.map((thread) => [keyOf(thread), thread.id as string]));
+    const drop: PinDrop = { order, assigned: new Map(assignments.map(({ id, orderKey }) => [id, orderKey])) };
+    setPinDrop(drop);
+    void (async () => {
+      for (const { id, orderKey } of assignments) {
+        const threadId = threadIdByKey.get(id);
+        if (threadId === undefined) continue;
+        if (!(await props.onReorderPinned(threadId, orderKey))) {
+          setPinDrop((current) => (current === drop ? null : current));
+          return;
+        }
+      }
+    })();
+  };
 
   // v1 useLaunchGroups (lifted): expansion remembered across sessions, the open thread's groups opened (and written so
   // they stay open), a collapse on the open thread's path held until the route changes, "+N more" for the session.
@@ -512,6 +587,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       : section === "settled" || thread.settledOverride === "settled"
         ? "unsettle"
         : "settle";
+    // Only top-level pinned rows sort (v1 draggableThreadKeys); a launched child keeps its launcher's place.
+    const reorderablePin = section === "pinned" && parentKey === undefined;
     const snoozeWakeLabelText = isSnoozed && thread.snoozedUntil != null
       ? snoozeWakeLabel(thread.snoozedUntil, { now })
       : null;
@@ -519,12 +596,12 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       <SortableThreadRow
         key={key}
         sortableId={key}
-        sortableDisabled
+        sortableDisabled={!reorderablePin}
         contextDrag={false}
         thread={thread}
         section={isSnoozed ? "snoozed" : section}
-        reorderable={false}
-        dropPending={false}
+        reorderable={reorderablePin}
+        dropPending={pinDrop !== null}
         openSubagent={null}
         childAttention={liftedChildAttention(fold.liftByKey.get(key))}
         launchGroup={
@@ -697,7 +774,13 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     .join("\n");
   return (
     <InThreadSidebar value={true}>
-    <DndContext>
+    <DndContext
+      sensors={dndSensors}
+      collisionDetection={pinnedCollision}
+      modifiers={DND_MODIFIERS}
+      autoScroll={SidebarPointerSensor.autoScrollOptions}
+      onDragEnd={handlePinnedDragEnd}
+    >
       {unreadRules ? <style data-goat2-unread-rows="">{unreadRules}</style> : null}
       {isSearching ? (
         // v1 Sidebar.tsx:2803-2902: the search results replace the list while the person searches.
@@ -732,7 +815,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
           <p role="status" className="px-2 py-6 text-center text-xs text-sidebar-muted-foreground">No threads found</p>
         )
       ) : (
-      <SortableContext items={[]}>
+      <SortableContext items={pinnedSortable} strategy={verticalListSortingStrategy}>
         <ul ref={attachList} role="presentation" data-goat2-thread-list="" className="relative flex flex-1 flex-col gap-px">
           {priorityRows.length > 0 ? (
             <SidebarPriorityHeader

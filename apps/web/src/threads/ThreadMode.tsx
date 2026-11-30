@@ -434,6 +434,14 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
           onOpenThread={open}
           onPin={(threadId, orderKey) => command(orderKey !== null ? { type: "pin_thread", threadId, orderKey } : { type: "pin_thread", threadId }, "Could not pin")}
           onUnpin={(threadId) => command({ type: "unpin_thread", threadId }, "Could not unpin")}
+          onReorderPinned={(threadId, orderKey) => {
+            setSidebarError(null);
+            // v1's toast title for a refused pinned reorder (Sidebar.tsx:1935).
+            return client.command({ type: "reorder_pinned_thread", threadId, orderKey }).then((r) => {
+              if (!r.ok) setSidebarError("Failed to reorder pinned threads: " + (r.error?.message ?? "the host did not take this."));
+              return r.ok;
+            });
+          }}
           onRename={(threadId, title) => command({ type: "rename_thread", threadId, title }, "Could not rename")}
           onSettle={(threadId) => command({ type: "settle_thread", threadId }, "Could not settle")}
           onUnsettle={(threadId) => command({ type: "unsettle_thread", threadId }, "Could not un-settle")}

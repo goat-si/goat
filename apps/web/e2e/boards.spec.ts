@@ -983,6 +983,57 @@ test("a new pin goes on top of Pinned with a v1 order key (v1 topOfPinnedRunOrde
   expect(await pinnedRows()).toEqual(["goat2-local:t-copy2", "goat2-local:t-copy"]);
 });
 
+test("a pinned row drags to a new place in Pinned (v1 reorder-pinned: one reorder_pinned_thread with a key between its neighbours)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: { cardSubs: Set<string>; world: { threads: Record<string, { card: Record<string, unknown> }> }; emit: (f: unknown) => void } }).__goat2Fake;
+    const base = fake.world.threads["t-copy"]!;
+    const card = { ...base.card, id: "t-copy2", title: "Update onboarding copy (second pass)", latestAnswerExcerpt: "", cardSeq: 1 };
+    fake.world.threads["t-copy2"] = { ...base, card };
+    for (const subId of fake.cardSubs) fake.emit({ type: "card_changed", subId, card });
+  });
+  await page.getByTestId("sidebar-settled-shelf-toggle").click();
+  const pinnedRows = () => page.locator('[data-testid=sidebar-pinned-header], [data-testid=sidebar-priority-header], [data-testid=sidebar-settled-header], [data-sidebar-row][data-testid=sidebar-row-card]')
+    .evaluateAll((els) => {
+      const out: string[] = [];
+      let inPinned = false;
+      for (const el of els) {
+        const id = el.getAttribute("data-testid");
+        if (id === "sidebar-pinned-header") { inPinned = true; continue; }
+        if (id === "sidebar-priority-header" || id === "sidebar-settled-header") { inPinned = false; continue; }
+        if (inPinned) out.push(el.getAttribute("data-sidebar-row") ?? "");
+      }
+      return out;
+    });
+  for (const id of ["t-copy", "t-copy2"]) {
+    await page.locator(`[data-sidebar-row="goat2-local:${id}"]`).first().click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Pin thread", exact: true }).click();
+    await expect.poll(pinnedRows).toContain(`goat2-local:${id}`);
+  }
+  expect(await pinnedRows()).toEqual(["goat2-local:t-copy2", "goat2-local:t-copy"]);
+  const [, topKey] = (await received(page, "pin_thread")).map((f) => String(f.orderKey));
+  // The pin just moved the rows with v1's list motion: drag from where they rest, not from mid-animation.
+  const boxes = async () => JSON.stringify(await Promise.all(["t-copy", "t-copy2"].map((id) => page.locator(`[data-sidebar-row="goat2-local:${id}"]`).first().boundingBox())));
+  let last = "";
+  await expect.poll(async () => { const now = await boxes(); const still = now === last; last = now; return still; }, { intervals: [100] }).toBe(true);
+  // Drag the lower pin above the upper one: v1's sensor starts after 6 px of travel.
+  const from = (await page.locator('[data-sidebar-row="goat2-local:t-copy"]').first().boundingBox())!;
+  const to = (await page.locator('[data-sidebar-row="goat2-local:t-copy2"]').first().boundingBox())!;
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2 - 10, { steps: 3 });
+  await page.mouse.move(to.x + to.width / 2, to.y + 2, { steps: 10 });
+  await page.mouse.up();
+  await expect.poll(async () => (await received(page, "reorder_pinned_thread")).length).toBe(1);
+  const [reorder] = await received(page, "reorder_pinned_thread");
+  expect(reorder!.threadId).toBe("t-copy");
+  expect(String(reorder!.orderKey) < topKey!).toBe(true);
+  await expect.poll(pinnedRows).toEqual(["goat2-local:t-copy", "goat2-local:t-copy2"]);
+  // A short press stays a click: no further reorder.
+  await page.locator('[data-sidebar-row="goat2-local:t-copy2"]').first().click();
+  expect(await received(page, "reorder_pinned_thread")).toHaveLength(1);
+});
+
 test("thread composer is v1's footer: one model control (picker v2), attachments Planned, runtime mode changes the thread", async ({ page }) => {
   await open(page, "1NEM-1");
   const composer = page.locator("[data-goat2-composer]");

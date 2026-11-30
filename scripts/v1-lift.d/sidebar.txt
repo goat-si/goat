@@ -7,6 +7,7 @@ apps/web/src/components/sidebar/SidebarThreadRow.tsx
 apps/web/src/components/sidebar/SidebarLaunchGroup.tsx
 apps/web/src/components/sidebar/settledLaunchShelf.ts
 apps/web/src/components/Sidebar.motion.ts
+apps/web/src/components/Sidebar.pointer.ts  # P5-T: v1's pointer sensor for the pinned drag (owner audit at 7c22c93)
 packages/client-runtime/src/state/launchFold.ts
 packages/client-runtime/src/state/threadListPriority.ts
 apps/web/src/components/RelativeTimeLabel.tsx
