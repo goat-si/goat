@@ -25,6 +25,7 @@ import {
   nativeImage,
   nativeTheme,
   powerSaveBlocker,
+  powerMonitor,
   screen,
   session,
   shell,
@@ -32,6 +33,7 @@ import {
   webContents,
 } from "electron";
 import { HostSupervisor, type HostState } from "./hostSupervisor.ts";
+import { installDesktopSystemWake } from "./app/DesktopSystemWake.ts";
 import { QUIT_BUTTONS, quitDialogText, quitPrompt } from "./quitPrompt.ts";
 import { applyEngineHelperEnv } from "./backend/engineHelperEnv.ts";
 import {
@@ -1042,6 +1044,9 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   void app.whenReady().then(() => {
+    installDesktopSystemWake(powerMonitor, Date.now, (event) => {
+      for (const win of BrowserWindow.getAllWindows()) win.webContents.send(IPC_CHANNELS.SYSTEM_WAKE, event);
+    });
     log(`start ${DISPLAY_NAME} ${versionLabel} host=${hostBinary} port=${HOST_PORT} data=${DATA_DIR}`);
     log(`engine helper: ${engineHelperEntry ?? "none (Cursor, OpenCode and Muse are not offered)"}`);
     // v1 DesktopAppIdentity.configure: About shows the app version and the build commit.

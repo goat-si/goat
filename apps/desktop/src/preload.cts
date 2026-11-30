@@ -165,6 +165,17 @@ const preview: DesktopPreviewBridge = Object.freeze({
 
 const trustedDesktopApi = Object.freeze({
   preview,
+  onSystemWake: (listener: (event: { reason: "suspend" | "resume" | "unlock-screen"; asleepMs: number | null }) => void): (() => void) => {
+    const wrapped = (_event: Electron.IpcRendererEvent, payload: unknown) => {
+      if (typeof payload !== "object" || payload === null) return;
+      const { reason, asleepMs } = payload as Record<string, unknown>;
+      if (reason !== "suspend" && reason !== "resume" && reason !== "unlock-screen") return;
+      if (asleepMs !== null && (typeof asleepMs !== "number" || !Number.isFinite(asleepMs) || asleepMs < 0)) return;
+      listener({ reason, asleepMs });
+    };
+    ipcRenderer.on("goat2:system-wake", wrapped);
+    return () => ipcRenderer.removeListener("goat2:system-wake", wrapped);
+  },
   getAvailableEditors: (): Promise<AvailableEditorsSnapshot> =>
     ipcRenderer.invoke("goat2:get-available-editors"),
   openInEditor: (input: OpenInEditorInput): Promise<void> =>

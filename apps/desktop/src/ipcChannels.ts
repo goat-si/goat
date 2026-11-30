@@ -12,4 +12,5 @@ export const IPC_CHANNELS = Object.freeze({
   SET_NOTIFICATION_BADGE: "goat2:set-notification-badge",
   SET_POWER_SAVE_BLOCK: "goat2:set-power-save-block",
   START_FILE_DRAG: "goat2:start-file-drag",
+  SYSTEM_WAKE: "goat2:system-wake",
 } as const);

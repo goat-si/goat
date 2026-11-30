@@ -36,6 +36,7 @@ export interface Goat2DesktopBridge {
   startFileDrag?(path: string): Promise<boolean>;
   setPowerSaveBlock?(key: string, mode: DesktopPowerSaveBlockMode | null): Promise<void>;
   onDeepLink?(listener: (event: DesktopThreadDeepLink) => void): () => void;
+  onSystemWake?(listener: (event: { reason: "suspend" | "resume" | "unlock-screen"; asleepMs: number | null }) => void): () => void;
   onOpenFile?(listener: (filePath: string) => void): () => void;
 }
 

@@ -1,4 +1,8 @@
 // Transport to the host: JSON frames over WebSocket (structure/30_wire.md), or the in-page fake host.
+// Wake policy adapts v1 supervisor.ts:380-400,760-790,1195 and connectedLease.ts:45-70 @ 502ef3875c5.
+// GOAT 2 has no client probe: a host frame within one ping interval plus 3s proves liveness.
+import { PING_INTERVAL_SECS } from "@goat2/contracts-rs";
+import type { DesktopWakeup } from "./desktopWakeups.ts";
 import type { ClientFrame, HostFrame } from "./wire.ts";
 
 export type ConnectionState = "connecting" | "open" | "closed";
@@ -21,6 +25,8 @@ export class WebSocketTransport implements Transport {
   private closed = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
 
+  private probe: ReturnType<typeof setTimeout> | null = null;
+  private suspended = false;
   private readonly url: string;
   private readonly token: string;
 
@@ -38,17 +44,49 @@ export class WebSocketTransport implements Transport {
     this.setState("connecting");
     ws.onopen = () => { this.backoff = 500; this.setState("open"); };
     ws.onmessage = (ev) => {
+      if (this.probe) { clearTimeout(this.probe); this.probe = null; }
       let frame: HostFrame;
       try { frame = JSON.parse(String(ev.data)) as HostFrame; } catch { return; }
       for (const cb of this.frameCbs) cb(frame);
     };
     ws.onclose = () => {
+      if (this.ws !== ws) return;
       this.ws = null;
+      if (this.probe) { clearTimeout(this.probe); this.probe = null; }
       this.setState("closed");
-      if (this.closed) return;
+      if (this.closed || this.suspended) return;
       this.timer = setTimeout(() => this.open(), this.backoff);
       this.backoff = Math.min(this.backoff * 2, 8000);
     };
+  }
+
+  wake(reason: DesktopWakeup) {
+    if (this.closed) return;
+    if (reason === "suspend") {
+      this.suspended = true;
+      if (this.timer) { clearTimeout(this.timer); this.timer = null; }
+      if (this.probe) { clearTimeout(this.probe); this.probe = null; }
+      return;
+    }
+    this.suspended = false;
+    this.backoff = 500;
+    if (this.timer) { clearTimeout(this.timer); this.timer = null; }
+    const ws = this.ws;
+    if (ws?.readyState !== WebSocket.OPEN) {
+      if (ws) { this.ws = null; ws.close(); }
+      this.open();
+      return;
+    }
+    if (this.probe) clearTimeout(this.probe);
+    // The extra 3s is the v1 resume budget.
+    this.probe = setTimeout(() => {
+      this.probe = null;
+      if (this.ws !== ws || this.closed) return;
+      this.ws = null;
+      ws.close();
+      this.setState("closed");
+      this.open();
+    }, PING_INTERVAL_SECS * 1000 + 3_000);
   }
 
   private setState(s: ConnectionState) {
@@ -64,6 +102,7 @@ export class WebSocketTransport implements Transport {
   close() {
     this.closed = true;
     if (this.timer) clearTimeout(this.timer);
+    if (this.probe) clearTimeout(this.probe);
     this.ws?.close();
   }
 }

@@ -2,6 +2,7 @@
 // `?host=&token=` → real host; `?fake=<scene>` → fake host (verification); otherwise, only in the browser
 // prototype, the fake host in demo mode with a visible "Demo" tag.
 import { createContext, useContext, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { desktopWakeups } from "./desktopWakeups.ts";
 import { HostClient, localStorageCache, type HostSnapshot } from "./client.ts";
 import { localStorageOutbox, memoryStorage } from "./outbox.ts";
 import { OfflineTransport, WebSocketTransport } from "./transport.ts";
@@ -13,7 +14,7 @@ import { deriveThread, stoppedThread, streamingEntries, type DerivedThread, type
 export interface Goat2HostConfig { wsUrl: string | null; token: string; build?: { commit: string; branch: string; builtAt: string; dirty?: boolean } }
 declare global { interface Window { goat2Host?: Goat2HostConfig } }
 
-export interface HostContextValue { client: HostClient; now: () => Date; desktop: boolean; build: Goat2HostConfig["build"] | null }
+export interface HostContextValue { transport?: WebSocketTransport; client: HostClient; now: () => Date; desktop: boolean; build: Goat2HostConfig["build"] | null }
 const Ctx = createContext<HostContextValue | null>(null);
 
 export function createHostFromLocation(loc: Location = window.location): HostContextValue {
@@ -28,8 +29,9 @@ export function createHostFromLocation(loc: Location = window.location): HostCon
   if (injected || hostParam) {
     const url = injected?.wsUrl ?? hostParam!;
     const token = injected?.token ?? params.get("token") ?? "";
-    const client = new HostClient(new WebSocketTransport(url, token), { outbox: localStorageOutbox(), cache: localStorageCache(), demo: null });
-    return { client, now: () => new Date(), desktop: injected !== undefined, build: injected?.build ?? null };
+    const transport = new WebSocketTransport(url, token);
+    const client = new HostClient(transport, { outbox: localStorageOutbox(), cache: localStorageCache(), demo: null });
+    return { client, transport, now: () => new Date(), desktop: injected !== undefined, build: injected?.build ?? null };
   }
   const fakeScene = params.get("fake");
   if (fakeScene === null && import.meta.env.VITE_GOAT2_MODE !== "prototype") {
@@ -60,6 +62,11 @@ export function createHostFromLocation(loc: Location = window.location): HostCon
 }
 
 export function HostProvider({ value, children }: { value: HostContextValue; children: ReactNode }) {
+  useEffect(() => {
+    const bridge = window.goat2Desktop;
+    if (!bridge?.onSystemWake || !value.transport) return;
+    return desktopWakeups({ onSystemWake: bridge.onSystemWake.bind(bridge), window, document, nowMs: Date.now }, (reason) => value.transport!.wake(reason));
+  }, [value.transport]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 
