@@ -7,3 +7,4 @@
 pub mod cards;
 pub mod connect;
 pub mod pen;
+pub mod remote;

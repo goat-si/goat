@@ -1082,6 +1082,7 @@ dependencies = [
  "goat2-engine-codex",
  "goat2-engine-sdk",
  "goat2-fleet",
+ "goat2-mesh",
  "goat2-secret-redaction",
  "goat2-thread-store",
  "hmac",

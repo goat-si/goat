@@ -147,6 +147,11 @@ pub trait WsHost: Send + Sync + 'static {
     fn fleet(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {
         None
     }
+    /// Remote machines' cards (R-D): what a `subscribe_cards` with `includeRemote` gets besides the local
+    /// cards. None = this host holds no remote cards (that subscription then gets local cards only).
+    fn remote_cards(&self) -> Option<Arc<goat2_mesh::remote::RemoteCards>> {
+        None
+    }
     /// The providers list as it is now, without subscribing (subscribing starts the initial
     /// probes).
     fn current_providers(&self) -> crate::providers::ProviderList {
