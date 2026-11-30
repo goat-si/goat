@@ -1637,3 +1637,185 @@ async fn an_interrupt_closes_a_running_tool_under_its_id() {
     assert!(matches!(done.body, TurnItemBody::CommandExecution { .. }));
     handle.session.shutdown().await;
 }
+
+/// P2-B: an MCP call's result (structured content or an {result} envelope) as the compact metadata
+/// the client renders the row from (outputMeta.htmlRender), for GOAT's html_render and for a
+/// goat_call that ran html.render; the row keeps no args and no output text.
+fn html_render_result(page: &Value) -> Value {
+    let envelope = serde_json::json!({"status": "ok", "value": {"htmlRender": page, "message": "Rendered privately"}});
+    serde_json::json!({"content": [{"type": "text", "text": envelope.to_string()}], "structuredContent": envelope})
+}
+
+fn completed_values(events: &[EngineEvent]) -> Vec<Value> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::ItemCompleted { item, .. } => Some(serde_json::to_value(item).unwrap()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn completed_value(events: &[EngineEvent], turn_id: &str, call: &str) -> Value {
+    completed_values(events)
+        .into_iter()
+        .find(|item| item["id"] == format!("{turn_id}:tool:{call}"))
+        .unwrap_or_else(|| panic!("no completed {call}: {events:#?}"))
+}
+
+#[tokio::test]
+async fn a_finished_mcp_html_render_keeps_its_page_as_output_meta() {
+    let page = serde_json::json!({"attachmentId": "att-1", "title": "Report", "height": 400});
+    let (events, outcome, turn_id) = tool_rows_turn(&[
+        // Antigravity's title for a GOAT tool, its result in v1's {result} envelope.
+        serde_json::json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "r1", "title": "Running html_render", "kind": "other", "status": "pending",
+            "rawInput": {"html": "<p>private page body</p>", "title": "Report"}}}),
+        serde_json::json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": "r1", "status": "completed",
+            "rawOutput": {"result": html_render_result(&page)}}}),
+        // A goat_call named mcp__goat__goat_call, the MCP result as sent.
+        serde_json::json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "r2", "title": "mcp__goat__goat_call", "kind": "other", "status": "completed",
+            "rawInput": {"path": "html.render", "args": {"html": "<p>private page body</p>", "apiKey": "secret-value"}},
+            "rawOutput": html_render_result(&page)}}),
+    ])
+    .await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    let r1 = completed_value(&events, &turn_id, "r1");
+    assert_eq!(r1["toolName"], "goat.html_render");
+    assert_eq!(r1["outputMeta"], serde_json::json!({"htmlRender": page}));
+    assert_eq!(r1["input"], Value::Null);
+    let r2 = completed_value(&events, &turn_id, "r2");
+    assert_eq!(r2["toolName"], "goat.goat_call");
+    assert_eq!(r2["outputMeta"], serde_json::json!({"htmlRender": page}));
+    assert_eq!(r2["input"], serde_json::json!({"path": "html.render"}));
+    for item in [&r1, &r2] {
+        assert_eq!(item["outputOmitted"], true);
+        assert!(item.get("output").is_none());
+        let text = item.to_string();
+        assert!(
+            !text.contains("private page body")
+                && !text.contains("secret-value")
+                && !text.contains("Rendered privately"),
+            "{text}"
+        );
+    }
+}
+
+/// A running MCP row shows its goat_call target and no metadata, even when the agent already sent
+/// part of a result; its completion carries the metadata.
+#[tokio::test]
+async fn a_running_mcp_row_has_its_target_and_no_metadata() {
+    let page = serde_json::json!({"attachmentId": "att-2", "title": "Chart", "height": 300});
+    let (events, outcome, turn_id) = tool_rows_turn(&[
+        serde_json::json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "g1", "title": "MCP Tool goat_call", "kind": "execute", "status": "pending",
+            "rawInput": {"ServerName": "goat", "ToolName": "goat_call", "Arguments": {"path": "html.render", "args": {"html": "<p>x</p>"}}}}}),
+        serde_json::json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": "g1", "status": "in_progress",
+            "rawOutput": html_render_result(&page)}}),
+        serde_json::json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": "g1", "status": "completed"}}),
+    ])
+    .await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    let started = started_items(&events);
+    assert_eq!(started.len(), 1, "{started:?}");
+    let running = serde_json::to_value(&started[0].1).unwrap();
+    assert_eq!(running["status"], "running");
+    assert_eq!(running["toolName"], "goat.goat_call");
+    assert_eq!(running["input"], serde_json::json!({"path": "html.render"}));
+    assert!(running.get("outputMeta").is_none(), "{running}");
+    let done = completed_value(&events, &turn_id, "g1");
+    assert_eq!(done["outputMeta"], serde_json::json!({"htmlRender": page}));
+}
+
+/// Only a goat_call to GOAT's own server keeps a target, and only one whose spellings agree.
+#[tokio::test]
+async fn only_a_valid_goat_call_to_goat_keeps_its_target() {
+    let call = |id: &str, server: &str, arguments: Value| {
+        serde_json::json!({"update": {"sessionUpdate": "tool_call", "toolCallId": id, "title": "MCP Tool goat_call", "kind": "execute", "status": "completed",
+            "rawInput": {"ServerName": server, "ToolName": "goat_call", "Arguments": arguments}, "rawOutput": {"result": {"content": []}}}})
+    };
+    let (events, outcome, turn_id) = tool_rows_turn(&[
+        call("other", "other", serde_json::json!({"path": "html.render"})),
+        call("conflict", "goat", serde_json::json!({"path": "html.render", "tool": "thread.send"})),
+        call("args", "goat", serde_json::json!({"path": "html.render", "args": {"a": 1}, "input": {"a": 2}})),
+        call("long", "goat", serde_json::json!({"path": "x".repeat(201)})),
+        call("joined", "goat", serde_json::json!({"resource": "thread", "verb": "send", "input": {"message": "private"}})),
+    ])
+    .await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    let other = completed_value(&events, &turn_id, "other");
+    assert_eq!(other["toolName"], "other.goat_call");
+    for id in ["other", "conflict", "args", "long"] {
+        assert_eq!(
+            completed_value(&events, &turn_id, id)["input"],
+            Value::Null,
+            "{id}"
+        );
+    }
+    let joined = completed_value(&events, &turn_id, "joined");
+    assert_eq!(joined["input"], serde_json::json!({"path": "thread.send"}));
+    assert!(!joined.to_string().contains("private"), "{joined}");
+}
+
+/// The session's GOAT MCP token and the instance's private home never show in an MCP row's kept
+/// parts: in the metadata they are replaced, and a target either touched is dropped.
+#[tokio::test]
+async fn mcp_rows_never_show_the_session_token_or_the_private_home() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("provider-homes").join("mock-2");
+    std::fs::create_dir_all(&home).unwrap();
+    let home_text = home.to_string_lossy().into_owned();
+    let token = "goat-session-token-0123456789abcdef";
+    let page = serde_json::json!({"attachmentId": "att-3", "title": format!("Report {token} {home_text}/a.html"), "height": 400});
+    let call = |id: &str, path: String| {
+        serde_json::json!({"update": {"sessionUpdate": "tool_call", "toolCallId": id, "title": "mcp__goat__goat_call", "kind": "other", "status": "completed",
+            "rawInput": {"path": path, "args": {"html": "x"}}, "rawOutput": html_render_result(&page)}})
+    };
+    let steps = script(
+        dir.path(),
+        &[
+            call("a", "html.render".into()),
+            call("b", format!("html.render{token}")),
+            call("c", format!("{home_text}/x")),
+        ],
+    );
+    let flavor = MockFlavor::new(&[("GOAT_ACP_SCRIPT", steps.to_str().unwrap())]);
+    let mut spec = spec(dir.path(), RuntimeMode::FullAccess);
+    spec.mcp.bearer_token = token.into();
+    spec.instance = Some(goat2_engine_api::ProviderTarget {
+        instance_id: ProviderInstanceId::new("mock-2"),
+        launch: None,
+        home: Some(home.clone()),
+        shared_home: None,
+    });
+    let mut handle = start(flavor, spec).await;
+    let TurnStartResult::Accepted { turn_id } = handle
+        .session
+        .start_turn(input("go"), &settings(RuntimeMode::FullAccess))
+        .await
+    else {
+        panic!("not accepted")
+    };
+    let (events, outcome) = until_finished(&mut handle).await;
+    handle.session.shutdown().await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    let items: Vec<Value> = ["a", "b", "c"]
+        .iter()
+        .map(|id| completed_value(&events, &turn_id, id))
+        .collect();
+    for item in &items {
+        let text = item.to_string();
+        assert!(
+            !text.contains(token) && !text.contains(&home_text),
+            "{text}"
+        );
+        assert_eq!(
+            item["outputMeta"]["htmlRender"]["title"],
+            "Report [redacted] <instance home>/a.html"
+        );
+    }
+    assert_eq!(
+        items[0]["input"],
+        serde_json::json!({"path": "html.render"})
+    );
+    assert_eq!(items[1]["input"], Value::Null);
+    assert_eq!(items[2]["input"], Value::Null);
+}

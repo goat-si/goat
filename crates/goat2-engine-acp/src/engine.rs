@@ -376,6 +376,8 @@ struct Shared {
     cwd: String,
     /// The agent program the session launched (v1 Grok runs `grok inspect` with it).
     program: PathBuf,
+    /// The session's GOAT MCP token and the instance's private home, kept out of MCP rows.
+    tool_redaction: Arc<crate::tool_redaction::ToolRedaction>,
 }
 
 impl Drop for Shared {
@@ -2325,6 +2327,7 @@ impl EngineSession for AcpSession {
                 state.ordinal,
             )
             .with_flavor(Arc::clone(&shared.flavor), shared.agent_env.set.clone());
+            let projector = projector.with_redaction(Arc::clone(&shared.tool_redaction));
             state.turn = Some(ActiveTurn {
                 turn_id: turn_id.clone(),
                 projector,
@@ -3139,6 +3142,10 @@ impl AcpEngineFactory {
             deferred_finalize: self.deferred_finalize,
             cwd: spec.engine.cwd.clone(),
             program: launch.program.clone(),
+            tool_redaction: Arc::new(crate::tool_redaction::ToolRedaction::new(
+                &spec.mcp.bearer_token,
+                spec.instance.as_ref().and_then(|i| i.home.as_deref()),
+            )),
         });
 
         let stderr_hook = {

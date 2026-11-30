@@ -720,7 +720,9 @@ async fn effort_rides_on_set_model_and_is_skipped_when_refused() {
 
 /// v1 resolveXAiAcpToolTitle + truncateCommandTitle (xaiAcpExtension.ts:531-557, commandTitle.ts)
 /// and normalizeXAiMcpToolCall on the merged tool state (adapter.ts:2486-2487): a generic title
-/// becomes the cut command, and a `use_tool` call split over three updates is an MCP call.
+/// becomes the cut command, and a `use_tool` call split over three updates is an MCP call. Its
+/// row is named `<server>.<tool>` and keeps no arguments (only a goat_call keeps its target,
+/// crate::mcp_tool, P2-B).
 #[tokio::test]
 async fn command_titles_and_split_mcp_calls_are_normalized() {
     let (events, outcome) = scenario("tools").await;
@@ -735,8 +737,10 @@ async fn command_titles_and_split_mcp_calls_are_normalized() {
     let mcp = native_item(&events, "mcp-1");
     assert_eq!(mcp[0].status, TurnItemStatus::Completed);
     assert!(
-        matches!(&mcp[0].body, TurnItemBody::DynamicTool { input, .. }
-        if *input == json!({"server": "goat", "tool": "thread_read", "arguments": {"id": "t1"}}))
+        matches!(&mcp[0].body, TurnItemBody::DynamicTool { tool_name: Some(name), input, .. }
+        if name == "goat.thread_read" && input.is_null()),
+        "{:?}",
+        mcp[0].body
     );
 }
 

@@ -9,6 +9,7 @@ pub mod flavor;
 pub mod items;
 pub mod mcp;
 pub mod mcp_over_acp;
+pub mod mcp_tool;
 pub mod normalize;
 pub mod policy;
 pub mod probe;
@@ -21,6 +22,7 @@ pub mod subagents;
 #[path = "../tests/support/script.rs"]
 pub(crate) mod test_script;
 pub mod text_generation;
+pub mod tool_redaction;
 pub mod wire;
 
 pub use engine::{

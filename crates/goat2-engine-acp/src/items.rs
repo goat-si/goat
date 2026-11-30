@@ -282,6 +282,19 @@ fn line_counts(old: &str, new: &str) -> Option<(u32, u32)> {
 /// The finished body for a tool call.
 pub fn tool_body(state: &ToolState) -> TurnItemBody {
     let has_output = tool_output_text(state).is_some() || state.raw_output.is_some();
+    // An MCP call is an MCP row whatever its ACP kind (Antigravity's call_mcp_tool is an execute
+    // call; v1 adapter.ts:2756 checks the MCP identity before the kind). It keeps only its
+    // goat_call target and, once finished, the compact metadata of its output (crate::mcp_tool).
+    if let Some(call) = crate::mcp_tool::mcp_call(state) {
+        return TurnItemBody::DynamicTool {
+            tool_name: Some(call.tool_name()),
+            input: crate::mcp_tool::goat_call_target(&call),
+            output: None,
+            output_omitted: has_output.then_some(true),
+            tool_summary: None,
+            output_meta: crate::mcp_tool::output_meta(state),
+        };
+    }
     match item_type_for_kind(state.kind.as_deref()) {
         ToolItemType::CommandExecution => TurnItemBody::CommandExecution {
             input: tool_command(state)
@@ -493,6 +506,8 @@ pub struct TurnProjector {
     /// Ordinals of tools shown running ([EngineEvent::ItemStarted]), kept for their completion
     /// (v1 `context.itemOrdinals` / `resolveItemOrdinal`, adapter.ts:1115-1122).
     tool_ordinals: HashMap<String, u32>,
+    /// The session's GOAT MCP token and private home, kept out of MCP rows.
+    redaction: Arc<crate::tool_redaction::ToolRedaction>,
 }
 
 impl TurnProjector {
@@ -526,7 +541,25 @@ impl TurnProjector {
             chunk_paths: HashMap::new(),
             chunk_paths_overflow: false,
             tool_ordinals: HashMap::new(),
+            redaction: Arc::default(),
         }
+    }
+
+    /// The secrets MCP rows must not show (the credential ruleset applies without them too).
+    pub fn with_redaction(mut self, redaction: Arc<crate::tool_redaction::ToolRedaction>) -> Self {
+        self.redaction = redaction;
+        self
+    }
+
+    /// A tool's body with an MCP row's kept parts through [crate::tool_redaction].
+    fn scrubbed_body(&self, state: &ToolState, body: TurnItemBody) -> TurnItemBody {
+        let mut body = body;
+        if matches!(body, TurnItemBody::DynamicTool { .. })
+            && crate::mcp_tool::mcp_call(state).is_some()
+        {
+            self.redaction.scrub_mcp_body(&mut body);
+        }
+        body
     }
 
     /// Let the flavor normalize tool calls and report background tasks and plan files.
@@ -708,7 +741,7 @@ impl TurnProjector {
         let status = tool_status(&state, turn_end);
         let title = state.title.clone();
         let native_id = Some(state.tool_call_id.clone());
-        let body = tool_body(&state);
+        let body = self.scrubbed_body(&state, tool_body(&state));
         // A tool shown running keeps the ordinal it took then (v1 resolveItemOrdinal).
         let item = match self.tool_ordinals.remove(&state.tool_call_id) {
             Some(ordinal) => self.item_at(
@@ -740,6 +773,7 @@ impl TurnProjector {
         let ordinal = self.take_ordinal();
         self.tool_ordinals
             .insert(state.tool_call_id.clone(), ordinal);
+        let body = self.scrubbed_body(&state, started_tool_body(&state));
         let mut item = self.item_at(
             ordinal,
             self.tool_item_id(&state.tool_call_id),
@@ -747,7 +781,7 @@ impl TurnProjector {
             TurnItemStatus::Running,
             state.title.clone(),
             Some(state.started_ms),
-            started_tool_body(&state),
+            body,
         );
         item.completed_at = None;
         out.push(EngineEvent::ItemStarted {
