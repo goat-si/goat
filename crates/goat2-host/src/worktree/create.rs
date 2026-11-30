@@ -635,14 +635,16 @@ pub async fn inspect_existing_branch(
         )
         .await?;
     // A record whose folder is gone still claims the branch until pruned.
-    git.run(
+    super::admin::run(
+        git,
         OP,
         cwd,
         &["worktree", "prune"],
-        GitOptions {
+        || GitOptions {
             timeout: Some(Duration::from_secs(15)),
             ..Default::default()
         },
+        || async { true },
     )
     .await?;
     let find = |records: Vec<WorktreeRecord>| {
@@ -1103,16 +1105,29 @@ pub async fn create_worktree(
         };
         created.lock_reason = Some(lock_reason.clone());
         let added = async {
-            git.run(
+            // One admin change at a time per repository (admin.rs); a transient race with a git
+            // outside GOAT is retried once when it left no folder behind.
+            super::admin::run(
+                git,
                 OP,
                 cwd,
                 &args,
-                GitOptions {
-                    env,
+                || GitOptions {
+                    env: env.clone(),
                     stall: Some(WORKTREE_ADD_STALL),
                     on_line: Some(log),
                     fallback_detail: Some("git worktree add failed"),
                     ..Default::default()
+                },
+                // Nothing left behind: no folder, and no branch when this add was making it.
+                || async {
+                    !path.exists()
+                        && match (creates_branch, new_branch) {
+                            (true, Some(b)) => read_branch_tip(git, cwd, b)
+                                .await
+                                .is_ok_and(|tip| tip.is_none()),
+                            _ => true,
+                        }
                 },
             )
             .await?;

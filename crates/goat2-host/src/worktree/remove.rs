@@ -42,18 +42,19 @@ pub async fn remove_worktree(
         args.push("--force");
     }
     args.extend(["--", target_str.as_str()]);
-    let result = git
-        .run(
-            OP,
-            cwd,
-            &args,
-            GitOptions {
-                allow_non_zero_exit: true,
-                timeout: Some(WORKTREE_REMOVE_TIMEOUT),
-                ..Default::default()
-            },
-        )
-        .await?;
+    let result = super::admin::run(
+        git,
+        OP,
+        cwd,
+        &args,
+        || GitOptions {
+            allow_non_zero_exit: true,
+            timeout: Some(WORKTREE_REMOVE_TIMEOUT),
+            ..Default::default()
+        },
+        || async { true },
+    )
+    .await?;
     if result.success() {
         if target.exists() {
             match remove_leftover_links(&target) {
@@ -107,15 +108,17 @@ fn remove_leftover_links(target: &Path) -> std::io::Result<bool> {
 
 /// `GitVcsDriverCore.ts:4934-4941`.
 pub async fn prune_worktrees(git: &Git, cwd: &Path) -> Result<(), GitCommandError> {
-    git.run(
+    super::admin::run(
+        git,
         "worktree.prune",
         cwd,
         &["worktree", "prune"],
-        GitOptions {
+        || GitOptions {
             timeout: Some(std::time::Duration::from_secs(15)),
             fallback_detail: Some("git worktree prune failed"),
             ..Default::default()
         },
+        || async { true },
     )
     .await
     .map(|_| ())

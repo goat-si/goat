@@ -92,6 +92,10 @@ pub struct GitOptions<'a> {
     /// An exact stderr line (trailing whitespace aside) looked for before redaction, so a caller
     /// can tell git's messages apart even when redaction would mask a name in them.
     pub stderr_watch: Option<&'a str>,
+    /// Kept until git has exited, also when the run is cancelled: a cancelled run kills git's
+    /// group and lets go of this only once git is gone (a repository's worktree admin lock,
+    /// admin.rs, so the next admin command never overlaps a dying one).
+    pub hold_until_exit: Option<std::sync::Arc<dyn std::any::Any + Send + Sync>>,
 }
 
 #[derive(Debug, Clone)]
@@ -210,6 +214,52 @@ impl Drop for GroupGuard {
     }
 }
 
+/// Owns the git child; dropped before git exited (a cancelled run), it kills git and keeps
+/// [`GitOptions::hold_until_exit`] until git is gone.
+struct ExitGate {
+    child: Option<tokio::process::Child>,
+    hold: Option<std::sync::Arc<dyn std::any::Any + Send + Sync>>,
+    exited: bool,
+}
+
+impl Drop for ExitGate {
+    fn drop(&mut self) {
+        if self.exited {
+            return;
+        }
+        let (Some(mut child), Some(hold)) = (self.child.take(), self.hold.take()) else {
+            return;
+        };
+        let _ = child.start_kill();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                // No time cap: the hold goes only once git is confirmed gone (a git stuck in
+                // uninterruptible I/O keeps its repository's admin commands waiting, never
+                // overlapping). A wait error falls back to watching the process id.
+                let pid = child.id();
+                while child.wait().await.is_err() {
+                    if !process_alive(pid) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                drop(hold);
+            });
+        }
+    }
+}
+
+/// Whether a process id still names a process (zombies included).
+fn process_alive(pid: Option<u32>) -> bool {
+    #[cfg(unix)]
+    if let Some(pid) = pid {
+        // SAFETY: signal 0 only checks that the process exists.
+        return unsafe { libc::kill(pid as libc::pid_t, 0) } == 0;
+    }
+    let _ = pid;
+    false
+}
+
 impl Git {
     pub fn new(program: impl Into<PathBuf>) -> Self {
         Self {
@@ -224,7 +274,7 @@ impl Git {
         operation: &'static str,
         cwd: &Path,
         args: &[S],
-        opts: GitOptions<'_>,
+        mut opts: GitOptions<'_>,
     ) -> Result<GitOutput, GitCommandError> {
         let args: Vec<String> = args.iter().map(|a| a.as_ref().to_string()).collect();
         let command = format!("git {}", args.join(" "));
@@ -262,7 +312,7 @@ impl Git {
         // A program written a moment ago can be "busy" (ETXTBSY) while another thread of this
         // process forks and briefly holds the writer's descriptor: retry a few times.
         let mut attempts = 0u64;
-        let mut child = loop {
+        let spawned = loop {
             match cmd.spawn() {
                 Ok(child) => break child,
                 Err(e) if e.raw_os_error() == Some(ETXTBSY) && attempts < 10 => {
@@ -278,6 +328,12 @@ impl Git {
                 }
             }
         };
+        let mut gate = ExitGate {
+            child: Some(spawned),
+            hold: opts.hold_until_exit.take(),
+            exited: false,
+        };
+        let child = gate.child.as_mut().expect("just spawned");
         let mut guard = GroupGuard::new(child.id());
         if let Some(input) = opts.stdin.clone()
             && let Some(mut stdin) = child.stdin.take()
@@ -354,6 +410,9 @@ impl Git {
                         fail(GitFailureReason::Spawn, format!("Git did not exit: {e}"), None)
                     })?;
                     exited = Some(status);
+                    // Reaped: its process-group id may be reused from now on, so a later
+                    // cancellation must not signal it (what git left running is not GOAT's to stop).
+                    guard.disarm();
                     drain_until = Some(Instant::now() + EXIT_DRAIN);
                 },
                 () = sleep => {
@@ -389,6 +448,7 @@ impl Git {
         // Git exited on its own: whatever it left running is not GOAT's to stop (v1 leaves it too).
         // The pumps go on reading (and dropping) what it writes until it closes the pipes.
         guard.disarm();
+        gate.exited = true;
         drop(pumps);
         drop(rx);
         out.finish(None, &mut state);

@@ -14,6 +14,7 @@
 //! - [`prep_log`]: the bounded, redacted preparation log shown with a failure.
 //! - [`setup_script`]: runs the project's `runOnWorktreeCreate` script in the new worktree.
 
+pub mod admin;
 pub mod attach;
 pub mod create;
 pub mod directory;
