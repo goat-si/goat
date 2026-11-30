@@ -3573,7 +3573,7 @@ impl WsHost for Host {
 
     fn watch_inbox(
         &self,
-    ) -> Option<tokio::sync::watch::Receiver<crate::core::inbox_feed::InboxItems>> {
+    ) -> Option<tokio::sync::watch::Receiver<crate::core::inbox_feed::InboxState>> {
         self.inner.inbox_feed.watch()
     }
 

@@ -144,7 +144,7 @@ export function Catalog({ entries, keptOff, hidden, onAdded }: { entries: Server
     <div data-provider-catalog="" style={{ display: "flex", flexDirection: "column", maxWidth: 760, paddingBlock: 28, paddingInline: 32, width: "100%", boxSizing: "border-box" }}>
       <h1 style={{ margin: 0, ...text(20, INK, 600) }}>Add a provider</h1>
       <div style={{ ...text(13, MUTED), marginTop: 4 }}>Coding agents GOAT can run for you. Ones already on this Mac come first; GOAT installs the rest.</div>
-      <label style={{ alignItems: "center", backgroundColor: "#F3F3F3", borderRadius: 10, display: "flex", flexShrink: 0, gap: 8, height: 36, marginTop: 16, paddingInline: 12 }}>
+      <label style={{ alignItems: "center", backgroundColor: "var(--goat2-input-bg, #F3F3F3)", borderRadius: 10, display: "flex", flexShrink: 0, gap: 8, height: 36, marginTop: 16, paddingInline: 12 }}>
         <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke={FAINT} strokeWidth="2" /><path d="m20 20-3.5-3.5" stroke={FAINT} strokeWidth="2" strokeLinecap="round" /></svg>
         <input aria-label="Search providers and agents" placeholder="Search providers and agents" value={query} onChange={(e) => setQuery(e.target.value)}
           style={{ all: "unset", flex: 1, ...text(13) }} />
@@ -153,8 +153,8 @@ export function Catalog({ entries, keptOff, hidden, onAdded }: { entries: Server
         {FILTERS.map(([id, label]) => (
           <button key={id} type="button" aria-pressed={filter === id} onClick={() => setFilter(id)}
             style={{ all: "unset", boxSizing: "border-box", alignItems: "center", borderRadius: 99, display: "flex", height: 28, paddingInline: 12, cursor: "pointer",
-              ...(filter === id ? { backgroundColor: INK } : { boxShadow: "#DFDFDF 0px 0px 0px 1px inset" }) }}>
-            <span style={text(12, filter === id ? "#FFFFFF" : INK, 500)}>{label}</span>
+              ...(filter === id ? { backgroundColor: INK } : { boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset" }) }}>
+            <span style={text(12, filter === id ? "var(--goat2-primary-ink, #FFFFFF)" : INK, 500)}>{label}</span>
           </button>
         ))}
       </div>
@@ -171,18 +171,18 @@ export function Catalog({ entries, keptOff, hidden, onAdded }: { entries: Server
           <span style={text(12, FAINT)}>for any local agent that speaks ACP</span>
         </div>
         {customOpen ? (
-          <div data-custom-acp-form="" style={{ borderRadius: 10, boxShadow: "#ECECEC 0px 0px 0px 1px inset", display: "flex", flexDirection: "column", gap: 10, padding: 14 }}>
+          <div data-custom-acp-form="" style={{ borderRadius: 10, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", display: "flex", flexDirection: "column", gap: 10, padding: 14 }}>
             <Row label="Display name">
               <input aria-label="Custom agent name" placeholder="My ACP Agent" value={customName} onChange={(e) => setCustomName(e.target.value)} disabled={busy !== null}
-                style={{ all: "unset", boxSizing: "border-box", width: "100%", height: 28, paddingInline: 8, borderRadius: 8, boxShadow: "#DFDFDF 0px 0px 0px 1px inset", ...text(13) }} />
+                style={{ all: "unset", boxSizing: "border-box", width: "100%", height: 28, paddingInline: 8, borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", ...text(13) }} />
             </Row>
             <Row label="Command path">
               <input aria-label="Custom agent command" placeholder="my-agent or /usr/local/bin/my-agent" value={customCommand} onChange={(e) => setCustomCommand(e.target.value)} disabled={busy !== null}
-                style={{ all: "unset", boxSizing: "border-box", width: "100%", height: 28, paddingInline: 8, borderRadius: 8, boxShadow: "#DFDFDF 0px 0px 0px 1px inset", ...text(13) }} />
+                style={{ all: "unset", boxSizing: "border-box", width: "100%", height: 28, paddingInline: 8, borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", ...text(13) }} />
             </Row>
             <Row label="Arguments">
               <input aria-label="Custom agent arguments" placeholder="acp --stdio (optional)" value={customArgs} onChange={(e) => setCustomArgs(e.target.value)} disabled={busy !== null}
-                style={{ all: "unset", boxSizing: "border-box", width: "100%", height: 28, paddingInline: 8, borderRadius: 8, boxShadow: "#DFDFDF 0px 0px 0px 1px inset", ...text(13) }} />
+                style={{ all: "unset", boxSizing: "border-box", width: "100%", height: 28, paddingInline: 8, borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", ...text(13) }} />
             </Row>
             <div style={{ display: "flex", gap: 8 }}>
               <Button primary disabled={busy !== null || !customName.trim() || !customCommand.trim()} onClick={addCustomAgent}>

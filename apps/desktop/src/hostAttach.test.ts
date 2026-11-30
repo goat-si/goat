@@ -639,6 +639,102 @@ test("a spawned host that never wrote its record (stuck before it serves) is end
 // /health) and idle; otherwise it says why and changes nothing.
 const OLD = { FAKE_HOST_VERSION: "0.0.0+old", GOAT2_HOST_OWNER: "app" };
 
+test("app start replaces an idle older host proven to belong to this install", async () => {
+  const dir = tempDir();
+  const old = await outsideHost(dir, { ...OLD, GOAT2_APP_OWNER_ID: "install-a" });
+  const { supervisor, spawned } = await supervised(dir, { expectedVersion: "0.0.0+new", autoReplaceOwnerId: "install-a" }, { FAKE_HOST_VERSION: "0.0.0+new", GOAT2_APP_OWNER_ID: "install-a" });
+  supervisor.start();
+  await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready", 3_000);
+  assert.equal(alive(old.pid!), false);
+  assert.equal(spawned(), 1);
+});
+
+test("app start queues a busy older host and replaces it after the runs finish", async () => {
+  const dir = tempDir();
+  const busyFile = join(dir, "busy");
+  const lifecycleLog = join(dir, "lifecycle-requests");
+  writeFileSync(busyFile, "1");
+  const { old, supervisor, spawned } = await attachedToOld(dir, { GOAT2_APP_OWNER_ID: "install-a", FAKE_HOST_BUSY_FILE: busyFile, FAKE_HOST_LIFECYCLE_LOG: lifecycleLog }, { autoReplaceOwnerId: "install-a", idleRetryMs: 50 });
+  await until(() => supervisor.state.replaceQueued);
+  await until(() => existsSync(lifecycleLog));
+  assert.equal(alive(old.pid!), true);
+  assert.equal(spawned(), 0);
+  writeFileSync(busyFile, "0");
+  await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
+  assert.equal(alive(old.pid!), false);
+  assert.equal(spawned(), 1);
+  assert.equal(supervisor.state.replaceQueued, false);
+});
+
+test("app start never asks an unproven older host to stop", async () => {
+  for (const env of [
+    { GOAT2_HOST_OWNER: "service" },
+    { GOAT2_APP_OWNER_ID: "install-b" },
+    { GOAT2_APP_OWNER_ID: "install-a", FAKE_HOST_OWNER_LOG: "skip" },
+    { GOAT2_APP_OWNER_ID: "install-a", FAKE_HOST_PGID: "0" },
+  ]) {
+    const dir = tempDir();
+    const stopLog = join(dir, "stop-requests");
+    let signals = 0;
+    const { old, supervisor, spawned } = await attachedToOld(dir, { ...env, FAKE_HOST_STOP_IDLE_LOG: stopLog }, {
+      autoReplaceOwnerId: "install-a", idleRetryMs: 50,
+      killGroup: async () => { signals += 1; return true; },
+    });
+    await until(() => !supervisor.state.replaceQueued);
+    assert.equal(supervisor.state.updateNeeded, true);
+    assert.equal(alive(old.pid!), true);
+    assert.equal(existsSync(stopLog), false);
+    assert.equal(signals, 0);
+    assert.equal(spawned(), 0);
+    await supervisor.stop();
+  }
+});
+
+test("app start leaves a same-version host attached", async () => {
+  const dir = tempDir();
+  const stopLog = join(dir, "stop-requests");
+  const old = await outsideHost(dir, { ...OLD, GOAT2_APP_OWNER_ID: "install-a", FAKE_HOST_STOP_IDLE_LOG: stopLog });
+  const { supervisor, spawned } = await supervised(dir, { expectedVersion: OLD.FAKE_HOST_VERSION, autoReplaceOwnerId: "install-a" });
+  supervisor.start();
+  await until(() => supervisor.state.mode === "attached" && supervisor.state.phase === "ready");
+  await pause(200);
+  assert.equal(supervisor.state.updateNeeded, false);
+  assert.equal(supervisor.state.replaceQueued, false);
+  assert.equal(existsSync(stopLog), false);
+  assert.equal(alive(old.pid!), true);
+  assert.equal(spawned(), 0);
+});
+
+test("the menu can cancel an automatically queued replacement", async () => {
+  const dir = tempDir();
+  const busyFile = join(dir, "busy");
+  writeFileSync(busyFile, "1");
+  const { old, supervisor, spawned } = await attachedToOld(dir, { GOAT2_APP_OWNER_ID: "install-a", FAKE_HOST_BUSY_FILE: busyFile }, { autoReplaceOwnerId: "install-a", idleRetryMs: 50 });
+  await until(() => supervisor.state.replaceQueued);
+  supervisor.cancelReplaceWhenIdle();
+  writeFileSync(busyFile, "0");
+  await pause(200);
+  assert.equal(alive(old.pid!), true);
+  assert.equal(spawned(), 0);
+  assert.equal(supervisor.state.replaceQueued, false);
+});
+
+test("stop cancels an automatically queued replacement", async () => {
+  const dir = tempDir();
+  const busyFile = join(dir, "busy");
+  const lifecycleLog = join(dir, "lifecycle-requests");
+  writeFileSync(busyFile, "1");
+  const { old, supervisor, spawned } = await attachedToOld(dir, { GOAT2_APP_OWNER_ID: "install-a", FAKE_HOST_BUSY_FILE: busyFile, FAKE_HOST_LIFECYCLE_LOG: lifecycleLog }, { autoReplaceOwnerId: "install-a", idleRetryMs: 50 });
+  await until(() => supervisor.state.replaceQueued);
+  await until(() => existsSync(lifecycleLog));
+  await supervisor.stop();
+  writeFileSync(busyFile, "0");
+  await pause(200);
+  assert.equal(alive(old.pid!), true);
+  assert.equal(spawned(), 0);
+  assert.equal(supervisor.state.replaceQueued, false);
+});
+
 async function attachedToOld(dir: string, hostEnv: Record<string, string>, extra: Partial<ConstructorParameters<typeof HostSupervisor>[0]> = {}) {
   const old = await outsideHost(dir, { ...OLD, ...hostEnv });
   const s = await supervised(dir, { expectedVersion: "0.0.0+new", ...extra }, { FAKE_HOST_VERSION: "0.0.0+new", GOAT2_APP_OWNER_ID: "install-a" });

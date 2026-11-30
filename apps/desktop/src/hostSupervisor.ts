@@ -4,8 +4,8 @@
 // - One server per machine (PRD /lifecycle, docs/DECISIONS.md 2026-11-29). With `dataDir` set,
 //   start() first reads <dataDir>/host.json (./hostAttach.ts): a live host that answers as itself is
 //   attached (mode "attached"), never killed and never started twice; only none / dead / silent
-//   records lead to a spawn. A live host of another version is attached and shown as needing an
-//   update: the supervisor signals only the host it spawned in this run. A spawned host that finds the
+//   records lead to a spawn. An older host is replaced only with ownership proof and its own idle
+//   decision; otherwise it stays attached and is shown as needing an update. A spawned host that finds the
 //   data dir already served exits 75 (ALREADY_RUNNING_EXIT) and the supervisor looks again
 //   (phase "blocked") instead of counting a crash. While attached, /health is checked every
 //   attachWatchMs (one timer); a host that stops answering is looked up again.
@@ -124,6 +124,8 @@ export interface HostSupervisorOptions {
   readonly dataDir?: string;
   /** Version of the host this app ships (`goat2-host version`); null/absent = do not compare. */
   readonly expectedVersion?: string | null;
+  /** This app install's owner id; replace a mismatched host only when it is proven ours and idle. */
+  readonly autoReplaceOwnerId?: string;
   /** How often an attached host's /health is checked (default 5 s). */
   readonly attachWatchMs?: number;
   /** First wait before looking again after a spawned host found the data dir served (default 1 s). */
@@ -295,9 +297,6 @@ export class HostSupervisor {
         if (probe.kind === "live") {
           const expected = this.#opts.expectedVersion ?? null;
           const mismatch = expected !== null && probe.record.version !== expected;
-          // Another version is used and marked "update needed", never ended: the app signals only
-          // the host it started in this run. (An app-owned host ends with its own app's stdin, so a
-          // live one belongs to a running or detached app whose work must not be cut.)
           this.#looking = false;
           if (probe.record.token === null) {
             // Answers as itself but gives no token: it cannot be used, and it holds the data dir.
@@ -305,6 +304,9 @@ export class HostSupervisor {
             return;
           }
           this.#attach(probe.record, mismatch);
+          if (mismatch && this.#opts.autoReplaceOwnerId && !this.#stopping && this.#state.mode === "attached") {
+            void this.replaceAttachedWhenIdle(this.#opts.autoReplaceOwnerId, false);
+          }
           return;
         }
         if (probe.kind === "legacy") {
@@ -671,7 +673,7 @@ export class HostSupervisor {
    * Replace once no run is in flight ("after the current runs finish"): the proof is repeated every
    * idleRetryMs (default 5 s) while it reports busy. stop() or cancelReplaceWhenIdle() ends the wait.
    */
-  replaceAttachedWhenIdle(ownerId: string): Promise<ReplaceOutcome> {
+  replaceAttachedWhenIdle(ownerId: string, retryRefusal = true): Promise<ReplaceOutcome> {
     this.cancelReplaceWhenIdle();
     return new Promise((resolve) => {
       let refusedOnce = false;
@@ -693,7 +695,7 @@ export class HostSupervisor {
               cancel();
               return;
             }
-            if (!refusedOnce && !this.#stopping) {
+            if (retryRefusal && !refusedOnce && !this.#stopping) {
               // A host on its way out fails the proof before the attached watch notices: look once
               // more before telling the person it cannot be restarted.
               refusedOnce = true;

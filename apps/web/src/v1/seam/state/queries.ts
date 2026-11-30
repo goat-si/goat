@@ -1,13 +1,17 @@
 // Seam (lane F): replaces v1 apps/web/src/state/queries.ts @916b5cc. v1 queries.ts holds the environment query atoms. Lifted code imports
 // this type (copied verbatim) and, since P3-R 2b, useTurnItemDetail for v1's expanded inspector, read through GOAT 2's get_turn_item.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import type { EnvironmentId, OrchestrationV2GetTurnItemResult, ProjectEntry, ThreadId, TurnItemId } from "@goat/contracts";
+import { type EnvironmentId, type IsoDateTime, MessageId, type OrchestrationV2GetTurnItemResult, type ProjectEntry, ProjectId, ThreadId, type TurnItemId } from "@goat/contracts";
+import type { EnvironmentThreadSearchMatch, ThreadSearchScope } from "@goat/client-runtime/state/thread-search";
 import { useEnvironmentQuery } from "../../state/query";
 import { turnItemDetailFamily, turnItemDetailKey } from "../goat2/timeline/hostItems";
 import type { AsyncResult, Atom } from "effect/reactivity";
 import type { VcsListRefsInput, VcsListRefsResult, VcsRef } from "@goat/contracts";
 import { goat2RefsRevision, listGoat2Refs, subscribeGoat2Refs } from "./vcs";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
+import { usePalettePort } from "../goat2/palette/palettePort";
+import { usePaletteRemoteThreadSearch } from "../goat2/palette/search";
 
 // Lane F (new-thread brief, BranchToolbar): v1 usePaginatedBranches (queries.ts:202-282) over the host's list_refs
 // (vcs.ts listGoat2Refs): pages by cursor of VCS_REF_LIST_LIMIT, merged by name as v1 does, the first page refetched
@@ -117,5 +121,57 @@ export function useProjectPathSearch(
     searchedQuery: target.query?.trim() ?? "",
     truncated: false,
     refresh: noRefresh,
+  };
+}
+
+// G20: Bridges v1 CommandPaletteThreadItems's useThreadSearch(environmentIds, query, options) onto GOAT 2's
+// debounced host thread search seam (seam/goat2/palette/search.ts).
+const NO_THREAD_SEARCH_MATCHES: ReadonlyArray<EnvironmentThreadSearchMatch> = [];
+export function useThreadSearch(
+  environmentIds: ReadonlyArray<EnvironmentId>,
+  query: string,
+  _options?: ThreadSearchScope,
+): {
+  readonly matches: ReadonlyArray<EnvironmentThreadSearchMatch>;
+  readonly query: string;
+  readonly isPending: boolean;
+  readonly failed: boolean;
+} {
+  const port = usePalettePort();
+  const trimmed = query.trim();
+  const hasLocalEnv = environmentIds.includes(GOAT2_ENVIRONMENT_ID);
+  const active = hasLocalEnv && trimmed.length >= 2 && port?.searcher !== null && port?.searcher !== undefined;
+  const remote = usePaletteRemoteThreadSearch({
+    query: trimmed,
+    active,
+    connected: port?.connected ?? false,
+    searcher: port?.searcher ?? null,
+  });
+
+  const matches = useMemo<ReadonlyArray<EnvironmentThreadSearchMatch>>(() => {
+    if (!active || remote.matches.length === 0) return NO_THREAD_SEARCH_MATCHES;
+    const out: EnvironmentThreadSearchMatch[] = [];
+    for (const match of remote.matches) {
+      const snippet = (match.snippet ?? "").trim().slice(0, 240);
+      if (!snippet) continue;
+      const source = match.source === "user_message" || match.source === "user" ? "user" : "assistant";
+      out.push({
+        environmentId: GOAT2_ENVIRONMENT_ID,
+        threadId: ThreadId.make(match.threadId),
+        projectId: ProjectId.make(match.projectId ?? "goat2"),
+        source,
+        snippet,
+        messageCreatedAt: ((match.messageCreatedAt ?? match.updatedAt ?? null) as IsoDateTime | null),
+        ...(match.messageId ? { messageId: MessageId.make(match.messageId) } : {}),
+      });
+    }
+    return out;
+  }, [active, remote.matches]);
+
+  return {
+    matches,
+    query: active ? trimmed : "",
+    isPending: active && remote.loading,
+    failed: active && remote.failed,
   };
 }

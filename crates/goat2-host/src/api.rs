@@ -286,11 +286,11 @@ pub trait WsHost: Send + Sync + 'static {
     ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::HostSettings>> {
         None
     }
-    /// The open decision items (`subscribe_inbox`, structure/71 I-1), current list and every
-    /// change; None = this host serves no inbox.
+    /// The open decision items (`subscribe_inbox`, structure/71 I-1), current list (or why it
+    /// could not be read) and every change; None = this host serves no inbox.
     fn watch_inbox(
         &self,
-    ) -> Option<tokio::sync::watch::Receiver<crate::core::inbox_feed::InboxItems>> {
+    ) -> Option<tokio::sync::watch::Receiver<crate::core::inbox_feed::InboxState>> {
         None
     }
     /// The bot attention feed (`subscribe_attention`, structure/71 I-2): wakes with the newest

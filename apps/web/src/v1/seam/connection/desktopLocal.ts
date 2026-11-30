@@ -9,3 +9,11 @@ export function isDesktopLocalConnectionTarget(_target: ConnectionTarget): boole
 export function isWslConnectionTarget(_target: ConnectionTarget): boolean {
   return false;
 }
+
+export function desktopLocalBackendId(_target: ConnectionTarget): string | null {
+  return null;
+}
+
+export function readDesktopPrimaryBootstrap(): { readonly runningDistro?: string | null } | null {
+  return null;
+}

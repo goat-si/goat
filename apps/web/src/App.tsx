@@ -12,6 +12,7 @@ import { Planned, plannedProps } from "./planned/Planned.tsx";
 import { useUi, type UiStore } from "./ui-state/uiState.ts";
 import { bindUiHistory } from "./ui-state/history.ts";
 import { readDomShortcutContext, resolveDailyShortcut, visibleSidebarThreadIds } from "./ui-state/shortcuts.ts";
+import { resolveV1Navigation } from "./ui-state/v1Navigation.ts";
 import { useReadBaselines } from "./threads/useReadBaselines.ts";
 import { clock, duration, shortTime } from "./lib/format.ts";
 import { botChatRows } from "./bot-home/botChatRows.ts";
@@ -30,9 +31,7 @@ import { PlannedSettingsPage } from "./settings/PlannedSettingsPage.tsx";
 import { AppearanceSettingsMain, SETTINGS_APPEARANCE_PATH } from "./settings/AppearanceSettingsPage.tsx";
 import { NotificationsSettingsMain, SETTINGS_NOTIFICATIONS_PATH } from "./settings/NotificationsPage.tsx";
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
-import { closeThreadRightPanelTab, GeneralSettingsScreen, Goat2BrowserHost, installProviderPort, isConfirmDialogActive, onOpenCommandPalette, openCommandPalette, RailAccountMenu, setV1Location, setV1Navigator, SkillsMcpSettingsScreen, toggleThreadDiffPanel, toggleThreadRightPanel, useV1InboxSummary, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1InboxScreen, V1ThreadTimeline } from "@v1/surfaces";
-import { CommandPalette } from "./palette/CommandPalette.tsx";
-import { resolveHostThreadSearcher } from "./palette/search.ts";
+import { closeThreadRightPanelTab, GeneralSettingsScreen, Goat2BrowserHost, installProviderPort, isConfirmDialogActive, openCommandPalette, RailAccountMenu, resolveHostThreadSearcher, setV1Location, setV1Navigator, SkillsMcpSettingsScreen, toggleThreadDiffPanel, toggleThreadRightPanel, usePublishHostProjects, useV1InboxSummary, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1InboxScreen, V1ThreadTimeline } from "@v1/surfaces";
 import { ContextUsageRing } from "./threads/ContextUsageRing.tsx";
 import { deriveStatusBanners, StatusBanners } from "./threads/StatusBanners.tsx";
 import { useProviderUsage } from "./agents/useProviderUsage.ts";
@@ -108,7 +107,9 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const demo = useHostSelector((s) => s.demo, Object.is);
   const client = useClient();
   const { desktop, build, now } = useHostContext();
-  const { projects } = useHostProjects();
+  const { projects, unavailable: projectsUnavailable } = useHostProjects();
+  // Publish host projects at app root so lifted CommandPalette sees them across all modes (bots, threads, fleet, inbox, settings).
+  usePublishHostProjects(projects, projectsUnavailable);
   const hostSearcher = useMemo(() => resolveHostThreadSearcher(client), [client]);
   // The model picker's "Open Providers" and "+" (providers/navigation.ts).
   useEffect(() => {
@@ -116,18 +117,14 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       settingsSearch: target.view ? { view: target.view } : target.instanceId ? { instanceId: target.instanceId } : {} }));
     return () => setProvidersOpener(null);
   }, [setUi]);
-  // Where lifted v1 code navigates (v1 useNavigate / Link): settings paths open Settings, v1's thread route
-  // "/<environmentId>/<threadId>" opens the thread in thread mode.
+  // Where lifted v1 code navigates (v1 useNavigate / Link): settings paths open Settings (bare /settings -> General,
+  // /settings/connections -> Machines), /projects/<key> opens Projects settings, /fleet opens Fleet, /decisions opens
+  // Inbox, and "/<environmentId>/<threadId>" opens the thread (or its bot if it is a bot's home thread).
   useEffect(() => {
     setV1Navigator((to) => {
-      // v1's decision inbox route (DecisionInboxSidebarRow links to it): GOAT 2's inbox mode (gap G6).
-      if (to.pathname === "/decisions") { setUi({ mode: "inbox" }); return; }
-      if (to.pathname.startsWith("/settings")) {
-        setUi({ mode: "settings", settingsPath: to.pathname, settingsSearch: to.search as Record<string, string> });
-        return;
-      }
-      const thread = /^\/[^/]+\/([^/]+)$/.exec(to.pathname);
-      if (thread) setUi({ mode: "threads", threadId: decodeURIComponent(thread[1]!) });
+      const cur = shortcutStateRef.current;
+      const patch = resolveV1Navigation(to, { bots: cur.rows, projects: cur.projects });
+      if (patch) setUi(patch);
     });
   }, [setUi]);
   // Where lifted v1 code reads it is (v1 useLocation): the open settings page, so v1 settings parts (page lead, search
@@ -151,32 +148,11 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const needsCount = rows.filter((r) => railCount(r) > 0).length;
   const [railSearch, setRailSearch] = useState(false);
   const [newBot, setNewBot] = useState(scene === "2PU-1");
-  const [paletteOpen, setPaletteOpen] = useState(false);
-  const [paletteInitialQuery, setPaletteInitialQuery] = useState("");
-  const addProjectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const openPalette = useCallback((initialQuery = "") => {
-    setPaletteInitialQuery(initialQuery);
-    setPaletteOpen(true);
-  }, []);
-  const closePalette = useCallback(() => setPaletteOpen(false), []);
-  useEffect(() => {
-    return () => {
-      if (addProjectTimerRef.current !== null) clearTimeout(addProjectTimerRef.current);
-    };
-  }, []);
-  useEffect(
-    () =>
-      onOpenCommandPalette((detail) => {
-        // Leave P5-U's AddProjectPalette (`open: "add-project"`) untouched.
-        if (detail.open !== undefined) return;
-        openPalette(detail.query ?? "");
-      }),
-    [openPalette],
-  );
+  const openPalette = useCallback(() => openCommandPalette(), []);
 
   const toggleSidebar = useCallback(() => setUi((s) => ({ sidebarOpen: !s.sidebarOpen })), [setUi]);
-  const shortcutStateRef = useRef({ ui, rows, main, bot, cards: hostState.cards });
-  shortcutStateRef.current = { ui, rows, main, bot, cards: hostState.cards };
+  const shortcutStateRef = useRef({ ui, rows, main, bot, cards: hostState.cards, projects });
+  shortcutStateRef.current = { ui, rows, main, bot, cards: hostState.cards, projects };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const cur = shortcutStateRef.current;
@@ -196,10 +172,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       if (!action) return;
       switch (action.type) {
         case "open_command_palette":
-          if (isConfirmDialogActive()) return;
-          e.preventDefault();
-          setPaletteInitialQuery("");
-          setPaletteOpen((open) => !open);
+          // Lifted GOAT 1 CommandPalette owns Cmd+K/Ctrl+K directly; V1CommandPalette's capture-phase guard blocks it over ConfirmDialog.
           return;
         case "toggle_sidebar":
           e.preventDefault();
@@ -339,34 +312,44 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     ? <P.Main chat={<BotChat key={bot.botId} bot={bot} onOpenTask={(id) => setUi({ panelThreadId: id, panelOpen: true })} />} panel={!ui.panelOpen ? null : ui.panelThreadId ? <WorkerPanel threadId={ui.panelThreadId} onBack={() => setUi({ panelThreadId: null })} onOpen={() => setUi((s) => ({ mode: "threads", threadId: s.panelThreadId, panelThreadId: null }))} /> : <Overview bot={bot} scene={scene} onOpenTask={(id) => setUi({ panelThreadId: id })} onEdit={() => setUi({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: bot.botId } })} />} />
     : <P.Main chat={<Disconnected />} panel={null} />;
 
-  const triggerAddProject = useCallback(() => {
-    if (addProjectTimerRef.current !== null) clearTimeout(addProjectTimerRef.current);
-    if (shortcutStateRef.current.ui.mode !== "threads") {
-      setUi({ mode: "threads" });
-    }
-    addProjectTimerRef.current = setTimeout(() => {
-      addProjectTimerRef.current = null;
-      openCommandPalette({ open: "add-project" });
-    }, 0);
-  }, [setUi]);
+  const projectsUnavailableRef = useRef(projectsUnavailable);
+  projectsUnavailableRef.current = projectsUnavailable;
+  const paletteBots = useMemo(
+    () =>
+      rows.map((r) => ({
+        botId: r.botId,
+        name: r.name,
+        purpose: r.purpose,
+        role: r.role,
+        threadId: r.threadId,
+      })),
+    [rows],
+  );
+  const activePaletteThreadId = ui.mode === "threads" ? ui.threadId : null;
+  const activePaletteCwd =
+    activePaletteThreadId ? (hostState.cards[activePaletteThreadId]?.engine.cwd ?? null) : null;
 
   const commandPalette = (
-    <CommandPalette
-      open={paletteOpen}
-      initialQuery={paletteInitialQuery}
-      onClose={closePalette}
-      cards={hostState.cards}
-      projects={projects}
+    <V1CommandPalette
+      browse={async (partialPath, cwd) => {
+        const r = await client.command({ type: "browse_directory", partialPath, ...(cwd ? { cwd } : {}) });
+        return (r.ok ? r.value?.directoryBrowse : undefined) ?? { error: r.error ?? { message: "The host did not take this." } };
+      }}
+      openProjectFolder={async (workspaceRoot) => {
+        const r = await client.command({ type: "open_project_folder", workspaceRoot });
+        const opened = r.ok ? r.value?.projectOpened : undefined;
+        return opened ?? { error: r.error?.message ?? "The host did not take this." };
+      }}
+      cards={() => shortcutStateRef.current.cards}
+      openThread={(threadId) => setUi({ mode: "threads", threadId })}
+      openNewThread={() => setUi({ mode: "threads", threadId: null })}
+      openBot={(botId) => setUi({ mode: "bots", botId, panelThreadId: null })}
+      projectsUnavailable={() => projectsUnavailableRef.current}
+      searcher={hostSearcher}
       connected={connection === "open"}
-      hostSearcher={hostSearcher}
-      now={now}
-      onOpenThread={(threadId) => setUi({ mode: "threads", threadId })}
-      onOpenBot={(botId) => setUi({ mode: "bots", botId, panelThreadId: null })}
-      onSelectProject={(project) =>
-        setUi({ mode: "settings", settingsPath: SETTINGS_PROJECTS_PATH, settingsSearch: { projectId: project.id } })
-      }
-      onNewThread={() => setUi({ mode: "threads", threadId: null })}
-      onToggleSidebar={toggleSidebar}
+      bots={paletteBots}
+      cwd={activePaletteCwd}
+      activeThreadId={activePaletteThreadId}
       onToggleRightPanel={() => {
         if (shortcutStateRef.current.ui.mode === "threads") {
           toggleThreadRightPanel(shortcutStateRef.current.ui.threadId);
@@ -374,21 +357,6 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
           setUi((s) => ({ panelOpen: !s.panelOpen }));
         }
       }}
-      onToggleDiff={() => {
-        const cur = shortcutStateRef.current.ui;
-        if (cur.mode === "threads") {
-          toggleThreadDiffPanel(cur.threadId);
-        } else {
-          setUi({ mode: "threads" });
-          if (cur.threadId) toggleThreadDiffPanel(cur.threadId);
-        }
-      }}
-      onAddProject={triggerAddProject}
-      onOpenInbox={() => setUi({ mode: "inbox" })}
-      onOpenAgents={() => setUi({ mode: "fleet" })}
-      onOpenBots={() => setUi({ mode: "bots", botId: main?.botId ?? "main", panelThreadId: null })}
-      onOpenProviders={() => setUi({ mode: "settings", settingsPath: SETTINGS_PROVIDERS_PATH, settingsSearch: {} })}
-      onOpenSettings={(path) => setUi({ mode: "settings", settingsPath: path, settingsSearch: {} })}
     />
   );
 
@@ -464,7 +432,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
 function Disconnected() {
   const connection = useHostSelector((s) => s.connection, Object.is);
   return (
-    <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13 }}>
+    <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13 }}>
       {connection === "open" ? "Loading bots…" : "Not connected to GOAT host. Messages you send wait here until it connects."}
     </div>
   );
@@ -533,7 +501,7 @@ function BotSidebar({ rows, ui, setUi, onNewBot, onOpenPalette }: { rows: BotRow
           ))}
         </P.PinnedGrid>
       ) : (
-        <div {...(dropOnTiles() as object)} data-pin-slot="" style={{ margin: "2px 0 8px", height: 44, borderRadius: 12, background: "#EDEDED", color: "#8F8F8F", display: "flex", alignItems: "center", justifyContent: "center", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>Drag here to pin</div>
+        <div {...(dropOnTiles() as object)} data-pin-slot="" style={{ margin: "2px 0 8px", height: 44, borderRadius: 12, background: "var(--goat2-input-bg, #EDEDED)", color: "var(--goat2-faint, #8F8F8F)", display: "flex", alignItems: "center", justifyContent: "center", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>Drag here to pin</div>
       ))}
       <div {...(dropOnList as object)} style={{ display: "flex", flexDirection: "column", minHeight: 0, overflow: "auto", flex: 1 }}>
         {needs.length > 0 && <P.SectionHeaderCount label="Needs you" count={needs.length} root={btn(needsOpen ? "Collapse Needs you" : "Expand Needs you", () => setNeedsOpen((v) => !v), { "aria-expanded": needsOpen })} />}
@@ -594,7 +562,7 @@ function RailSearchPopover({ rows, railBots, onAdd, onClose }: { rows: BotRowDat
 function BotSettingsPage({ bot }: { bot: BotRowData | null }) {
   const { change, error, selection } = useThreadModelChange(bot?.threadId ?? null, bot?.card?.engine.modelSelection);
   const locked = useProviderLock(bot?.card);
-  if (!bot) return <div style={{ padding: 32, color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13 }}>Loading bots…</div>;
+  if (!bot) return <div style={{ padding: 32, color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13 }}>Loading bots…</div>;
   return <BotSettingsMain name={bot.name} purpose={bot.purpose || null} selection={selection ?? DEFAULT_SELECTION} onChange={change} error={error} locked={locked} />;
 }
 
@@ -834,9 +802,9 @@ export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id:
       transcript={transcript}
       composer={<>
         <StatusBanners items={statusBanners} maxWidth={700} paddingInline={24} />
-        {dock.error && <div role="alert" style={{ color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, padding: "0 24px 6px", maxWidth: 700, width: "100%", boxSizing: "border-box" }}>{dock.error}</div>}
+        {dock.error && <div role="alert" style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, padding: "0 24px 6px", maxWidth: 700, width: "100%", boxSizing: "border-box" }}>{dock.error}</div>}
         {(error || editing) && (
-          <div role={error ? "alert" : undefined} style={{ color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, padding: "0 24px 6px", maxWidth: 700, width: "100%", boxSizing: "border-box" }}>
+          <div role={error ? "alert" : undefined} style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, padding: "0 24px 6px", maxWidth: 700, width: "100%", boxSizing: "border-box" }}>
             {error ?? <>Editing a queued message · <span {...(btn("Cancel editing", () => { setEditing(null); setDraft(""); }) as object)} style={{ textDecoration: "underline" }}>Cancel</span></>}
           </div>
         )}
@@ -845,7 +813,7 @@ export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id:
           drawer={dock.drawer}
           input={<textarea className="goat2-input" rows={1} value={draft} placeholder={dock.placeholder ?? `Message ${bot.name}`} aria-label={`Message ${bot.name}`} disabled={dock.inputDisabled}
             onChange={(e) => dock.onInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }}
-            style={{ color: "#0D0D0D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 14, lineHeight: "20px" }} />}
+            style={{ color: "var(--goat2-ink, #0D0D0D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 14, lineHeight: "20px" }} />}
           plus={plannedProps("attachments")}
           send={dock.primary ?? stopAndSend}
           picker={<div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}><BotModelPicker bot={bot} />{bot.threadId ? <ContextUsageRing usage={contextUsage} modelName={modelSelection.model} /> : null}</div>}
@@ -856,7 +824,7 @@ export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id:
 }
 
 function TextButton({ label, onClick }: { label: string; onClick: () => void }) {
-  return <span {...(btn(label, onClick) as object)} style={{ color: "#0D0D0D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, lineHeight: "16px", textDecoration: "underline", textUnderlineOffset: 2 }}>{label}</span>;
+  return <span {...(btn(label, onClick) as object)} style={{ color: "var(--goat2-ink, #0D0D0D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, lineHeight: "16px", textDecoration: "underline", textUnderlineOffset: 2 }}>{label}</span>;
 }
 
 function UserBubble({ text }: { text: string }) {

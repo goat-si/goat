@@ -10,6 +10,13 @@
 //! [Host::publish]), and when a card changes a field the inbox can depend on ([Relevant]); card
 //! churn from a streaming run (appliedSeq, excerpt, timestamps, usage) triggers nothing. A list
 //! equal to the last one published is not published again.
+//!
+//! A read that fails ([crate::bot::decisions::InboxError]), the first one at host start
+//! included, publishes the failure in place of a list, never an empty or stale list as the
+//! truth (C5-30; v1 DecisionFeed.ts:120-136): each subscription tells its client once
+//! (`store_error`) and keeps going. The feed reads again after [RETRY] (then every
+//! [RETRY_EVERY] while anyone subscribes), and at once on any change while it is failing, and
+//! publishes the next list it reads.
 
 use std::{
     collections::HashMap,
@@ -34,15 +41,87 @@ use crate::api::CardUpdate;
 /// Changes closer together than this share one recompute.
 pub const COALESCE: Duration = Duration::from_millis(50);
 
-/// The open items, newest first, as [crate::bot::decisions::inbox] orders them.
-pub type InboxItems = Arc<Vec<DecisionItem>>;
+/// Waits before the first reads again after a failed read.
+pub const RETRY: [Duration; 3] = [
+    Duration::from_millis(500),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+];
+/// Wait between later reads while the inbox stays unreadable and someone subscribes.
+pub const RETRY_EVERY: Duration = Duration::from_secs(5);
+
+/// One published inbox: the open items, newest first, as [crate::bot::decisions::inbox] orders
+/// them, and the threads whose items it leaves out because they could not be read (C5-31),
+/// computed once per published list for every subscription.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct InboxList {
+    pub items: Vec<DecisionItem>,
+    pub unreadable: Option<goat2_contracts::InboxUnreadable>,
+}
+
+impl std::ops::Deref for InboxList {
+    type Target = Vec<DecisionItem>;
+    fn deref(&self) -> &Vec<DecisionItem> {
+        &self.items
+    }
+}
+
+/// A list with every thread read.
+impl From<Vec<DecisionItem>> for InboxList {
+    fn from(items: Vec<DecisionItem>) -> Self {
+        Self {
+            items,
+            unreadable: None,
+        }
+    }
+}
+
+impl PartialEq<Vec<DecisionItem>> for InboxList {
+    fn eq(&self, items: &Vec<DecisionItem>) -> bool {
+        self.unreadable.is_none() && self.items == *items
+    }
+}
+
+/// C5-31's `unreadable` for these damaged threads: sorted, each once, the first
+/// [goat2_contracts::limits::INBOX_UNREADABLE_IDS_MAX] of them and how many there are; None for
+/// none.
+pub fn unreadable_of(mut threads: Vec<ThreadId>) -> Option<goat2_contracts::InboxUnreadable> {
+    threads.sort_unstable();
+    threads.dedup();
+    if threads.is_empty() {
+        return None;
+    }
+    let total = u32::try_from(threads.len()).unwrap_or(u32::MAX);
+    threads.truncate(goat2_contracts::limits::INBOX_UNREADABLE_IDS_MAX);
+    Some(goat2_contracts::InboxUnreadable {
+        thread_ids: threads,
+        total,
+    })
+}
+
+/// A published list, shared by every subscription.
+pub type InboxItems = Arc<InboxList>;
+
+/// Why the feed has no list: its last read failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum InboxReadFailed {
+    #[error(transparent)]
+    Read(#[from] crate::bot::decisions::InboxError),
+    #[error("the inbox could not be read")]
+    Failed,
+}
+
+/// What the feed publishes: the open items, or why the last read failed.
+pub type InboxState = Result<InboxItems, InboxReadFailed>;
 
 /// Host state of the feed: the published list once the feed started, how many times it
 /// recomputed the list (a test hook), the wake from appended lines and the recompute in flight.
 #[derive(Debug, Default)]
 pub struct InboxFeed {
-    items: OnceLock<watch::Sender<InboxItems>>,
+    items: OnceLock<watch::Sender<InboxState>>,
     recomputes: AtomicU64,
+    /// Reads that failed so far (a test probe).
+    failed_reads: AtomicU64,
     /// Woken by [Host::publish] for lines that change open requests or a queue ([touches_inbox]).
     poke: watch::Sender<u64>,
     /// The recompute in flight: a blocking job holding a Host clone that reads the store, so
@@ -61,14 +140,20 @@ pub struct InboxFeed {
 }
 
 impl InboxFeed {
-    /// The current list and every change; None until the host started the feed.
-    pub fn watch(&self) -> Option<watch::Receiver<InboxItems>> {
+    /// The current list (or why there is none) and every change; None until the host started
+    /// the feed.
+    pub fn watch(&self) -> Option<watch::Receiver<InboxState>> {
         self.items.get().map(watch::Sender::subscribe)
     }
 
     /// How many times the feed computed the inbox so far (the first one at host start included).
     pub fn recomputes(&self) -> u64 {
         self.recomputes.load(Ordering::SeqCst)
+    }
+
+    /// Tests: reads of the inbox that failed so far.
+    pub fn failed_reads(&self) -> u64 {
+        self.failed_reads.load(Ordering::SeqCst)
     }
 
     /// Lines were appended that can change the inbox without any card field showing it.
@@ -315,7 +400,7 @@ impl Seen {
 /// One recompute: the cards it read (when asked) and the items, or why they could not be read.
 type Computed = (
     Option<(Seen, u64)>,
-    Result<Vec<DecisionItem>, crate::bot::decisions::InboxError>,
+    Result<InboxList, crate::bot::decisions::InboxError>,
 );
 
 fn compute(host: &Host, read_cards: bool) -> Computed {
@@ -333,18 +418,9 @@ fn compute(host: &Host, read_cards: bool) -> Computed {
         let read = host.store().cards_after(None);
         (Seen::from_cards(&read.cards), read.cursor.card_seq)
     });
-    let mut items = match crate::bot::decisions::inbox(host) {
-        Ok(read) => {
-            // Damaged threads cost only their own items (lane E's notice carries them to
-            // clients next).
-            if !read.unreadable.is_empty() {
-                tracing::warn!(
-                    threads = read.unreadable.len(),
-                    "inbox: some threads' decisions cannot be read (damaged log)"
-                );
-            }
-            read.items
-        }
+    // Damaged threads cost only their own items; the list names them (C5-31).
+    let (mut items, unreadable) = match crate::bot::decisions::inbox(host) {
+        Ok(read) => (read.items, unreadable_of(read.unreadable)),
         Err(err) => return (seen, Err(err)),
     };
     // C5-21: the wire copy is clamped to the DecisionItem bounds before the change check (these
@@ -361,7 +437,25 @@ fn compute(host: &Host, read_cards: bool) -> Computed {
         items = items.len(),
         "inbox recomputed"
     );
-    (seen, Ok(items))
+    (seen, Ok(InboxList { items, unreadable }))
+}
+
+/// Logs a change of the damaged threads the published list names (only a change, so a thread
+/// that stays damaged until a restart is not logged at every recompute).
+fn note_unreadable(
+    was: Option<&goat2_contracts::InboxUnreadable>,
+    now: Option<&goat2_contracts::InboxUnreadable>,
+) {
+    if was == now {
+        return;
+    }
+    match now {
+        Some(now) => tracing::warn!(
+            threads = now.total,
+            "inbox: some threads' decisions cannot be read (damaged log)"
+        ),
+        None => tracing::info!("inbox: every thread's decisions can be read again"),
+    }
 }
 
 /// Hook (host start): computes the first list (so the first subscriber reads it at once) and
@@ -375,22 +469,28 @@ pub(crate) async fn start(host: &Host) {
     let mut pokes = host.inner.inbox_feed.poke.subscribe();
     let poked = *pokes.borrow_and_update();
     let h = host.clone();
-    let (seen, items) = match tokio::task::spawn_blocking(move || compute(&h, true)).await {
-        Ok((read, Ok(items))) => (read.unwrap_or_default(), items),
-        // A failed read is said, never shown as an empty inbox's truth: the next change
-        // recomputes (lane E adds bounded retries and the client notice).
-        Ok((_, Err(err))) => {
-            tracing::error!(%err, "the first inbox read failed; the feed starts empty");
-            (Default::default(), Vec::new())
+    let feed = &host.inner.inbox_feed;
+    // A failed first read is published as the failure, never as an empty inbox: the feed reads
+    // again after RETRY, and every subscriber is told until a list is read.
+    let (seen, first) = match tokio::task::spawn_blocking(move || compute(&h, true)).await {
+        Ok((read, Ok(list))) => {
+            note_unreadable(None, list.unreadable.as_ref());
+            (read.unwrap_or_default(), Ok(Arc::new(list)))
+        }
+        Ok((read, Err(err))) => {
+            tracing::error!(%err, "the first inbox read failed; the feed reads again");
+            feed.failed_reads.fetch_add(1, Ordering::SeqCst);
+            (read.unwrap_or_default(), Err(InboxReadFailed::Read(err)))
         }
         Err(err) => {
-            tracing::error!(%err, "the first inbox read failed; the feed starts empty");
-            (Default::default(), Vec::new())
+            tracing::error!(%err, "the first inbox read failed; the feed reads again");
+            feed.failed_reads.fetch_add(1, Ordering::SeqCst);
+            (Default::default(), Err(InboxReadFailed::Failed))
         }
     };
     let (seen, newest) = seen;
-    let (tx, _) = watch::channel(Arc::new(items));
-    let feed = &host.inner.inbox_feed;
+    let failing = first.is_err();
+    let (tx, _) = watch::channel(first);
     feed.probe.lock().unwrap_or_else(|p| p.into_inner()).note(
         true,
         false,
@@ -401,11 +501,20 @@ pub(crate) async fn start(host: &Host) {
         return;
     }
     let h = host.clone();
-    let task = tokio::spawn(async move { run(h, cards, routes, pokes, seen, tx).await });
+    let task = tokio::spawn(async move { run(h, cards, routes, pokes, seen, tx, failing).await });
     host.track(&task);
 }
 
 type Job = tokio::task::JoinHandle<Computed>;
+
+/// When to read again after `failures` failed reads in a row.
+fn retry_after(failures: u32) -> Duration {
+    usize::try_from(failures)
+        .ok()
+        .and_then(|n| n.checked_sub(1))
+        .and_then(|n| RETRY.get(n).copied())
+        .unwrap_or(RETRY_EVERY)
+}
 
 async fn run(
     host: Host,
@@ -413,14 +522,22 @@ async fn run(
     mut routes: watch::Receiver<u64>,
     mut pokes: watch::Receiver<u64>,
     mut seen: Seen,
-    tx: watch::Sender<InboxItems>,
+    tx: watch::Sender<InboxState>,
+    failing: bool,
 ) {
     // A recompute is owed (a change came after the last one started).
     let mut dirty = false;
     // Card updates were lost: the next recompute reads every card for the map.
-    let mut lagged = false;
+    // After a failed first read the map may lack cards: the next read takes every card.
+    let mut lagged = failing;
+    // Failed reads in a row, and the wait before the next read while failing.
+    let mut failures: u32 = u32::from(failing);
+    let mut retry: Option<Pin<Box<tokio::time::Sleep>>> =
+        failing.then(|| Box::pin(tokio::time::sleep(retry_after(1))));
     let mut window: Option<Pin<Box<tokio::time::Sleep>>> = None;
     let mut job: Option<Job> = None;
+    // The recompute in flight reads every card (its read is lost if it fails to finish).
+    let mut job_reads_cards = false;
     // Test probes' progress (the newest relayed cardSeq, pokes and route generation taken in),
     // written with the idle state in one locked step at the end of each turn.
     let feed = &host.inner.inbox_feed;
@@ -431,7 +548,8 @@ async fn run(
                 // The host's card relay fell behind the store and missed cards: as after a lag.
                 Ok(CardUpdate::Reset(_)) => { lagged = true; dirty = true; }
                 Ok(update) => {
-                    dirty |= seen.affects(&update);
+                    // While failing, any change reads again at once.
+                    dirty |= seen.affects(&update) || failures > 0;
                     if let Some(seq) = card_seq(&update) {
                         card_hw = card_hw.max(seq);
                     }
@@ -453,11 +571,22 @@ async fn run(
                 pokes_hw = pokes_hw.max(*pokes.borrow_and_update());
                 dirty = true;
             }
+            () = wait(&mut retry) => {
+                retry = None;
+                // Past the first retries, read only while someone subscribes; any change still
+                // reads at once, and the wait starts again.
+                if failures as usize <= RETRY.len() || tx.receiver_count() > 0 {
+                    dirty = true;
+                } else {
+                    retry = Some(Box::pin(tokio::time::sleep(RETRY_EVERY)));
+                }
+            }
             () = wait(&mut window) => {
                 window = None;
                 // Everything up to now is read by this recompute.
                 dirty = false;
                 let read_cards = std::mem::take(&mut lagged);
+                job_reads_cards = read_cards;
                 let h = host.clone();
                 let handle = tokio::task::spawn_blocking(move || compute(&h, read_cards));
                 *host.inner.inbox_feed.job.lock().expect("inbox job") = Some(handle.abort_handle());
@@ -466,24 +595,53 @@ async fn run(
             done = wait(&mut job) => {
                 job = None;
                 host.inner.inbox_feed.job.lock().expect("inbox job").take();
-                match done {
-                    Ok((_, Err(err))) => {
-                        tracing::error!(%err, "an inbox recompute could not read; the last list stays");
-                    }
-                    Ok((read, Ok(items))) => {
+                let read = match done {
+                    Ok((read, items)) => {
                         if let Some((read, newest)) = read {
                             seen.merge(read);
                             card_hw = card_hw.max(newest);
                         }
+                        items.map_err(InboxReadFailed::Read)
+                    }
+                    Err(err) => {
+                        tracing::error!(%err, "an inbox recompute failed");
+                        // Its card read (if any) is lost with it.
+                        lagged |= job_reads_cards;
+                        Err(InboxReadFailed::Failed)
+                    }
+                };
+                match read {
+                    Ok(items) => {
+                        if failures > 0 {
+                            tracing::info!(failures, "the inbox is readable again");
+                        }
+                        failures = 0;
+                        retry = None;
                         tx.send_if_modified(|current| {
-                            if **current == items {
+                            if current.as_ref().is_ok_and(|current| **current == items) {
                                 return false;
                             }
-                            *current = Arc::new(items);
+                            let was = current.as_ref().ok().and_then(|c| c.unreadable.as_ref());
+                            note_unreadable(was, items.unreadable.as_ref());
+                            *current = Ok(Arc::new(items));
                             true
                         });
                     }
-                    Err(err) => tracing::error!(%err, "an inbox recompute failed"),
+                    Err(err) => {
+                        tracing::error!(%err, failures, "an inbox read failed; the feed reads again");
+                        feed.failed_reads.fetch_add(1, Ordering::SeqCst);
+                        failures = failures.saturating_add(1);
+                        retry = Some(Box::pin(tokio::time::sleep(retry_after(failures))));
+                        // The failure replaces the list once; the same failure again publishes
+                        // nothing.
+                        tx.send_if_modified(|current| {
+                            if *current == Err(err) {
+                                return false;
+                            }
+                            *current = Err(err);
+                            true
+                        });
+                    }
                 }
             }
         }
@@ -521,6 +679,21 @@ async fn wait<F: Future + Unpin>(slot: &mut Option<F>) -> F::Output {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// C5-31: sorted, each once, at most 64 ids, the total counting all; none for none.
+    #[test]
+    fn unreadable_names_the_first_64_sorted_threads_and_counts_all() {
+        assert_eq!(unreadable_of(Vec::new()), None);
+        let mut threads: Vec<ThreadId> = (0..70)
+            .rev()
+            .map(|n| ThreadId::new(format!("t{n:02}")))
+            .collect();
+        threads.push(ThreadId::new("t05"));
+        let unreadable = unreadable_of(threads).unwrap();
+        assert_eq!(unreadable.total, 70);
+        let expected: Vec<ThreadId> = (0..64).map(|n| ThreadId::new(format!("t{n:02}"))).collect();
+        assert_eq!(unreadable.thread_ids, expected);
+    }
     use crate::core::HostOptions;
     use crate::stall::StallRecorder;
 

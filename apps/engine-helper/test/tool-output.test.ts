@@ -44,3 +44,53 @@ test("Muse keeps a command's and a tool's visible output, with a failure's reaso
   const failed = project({ tool: "shell", status: "failed", args: JSON.stringify({ command: "x" }), failureReason: "denied", visibleOutput: "partial" });
   if (failed?.type === "command_execution") assert.equal(failed.output, "denied\npartial"); else assert.fail(failed?.type);
 });
+
+import { outputTail, OUTPUT_TAIL_CHARS } from "../src/items.ts";
+
+test("a cut output never starts inside a surrogate pair and parses as JSON in Rust's sense", () => {
+  const emoji = "\u{1F600}".repeat(OUTPUT_TAIL_CHARS); // two UTF-16 units each, no whitespace
+  const tail = outputTail(emoji + "x");
+  assert.equal(/^[\udc00-\udfff]/.test(tail), false);
+  assert.ok(tail.length <= OUTPUT_TAIL_CHARS);
+  assert.ok(tail.endsWith("x"));
+  assert.equal(JSON.stringify(tail).includes("\\ud"), false);
+  const opencode = projectTool(part("bash", done({ command: "emoji" }, emoji + "x")), "turn", host, "opencode");
+  if (opencode.type !== "command_execution") assert.fail(opencode.type);
+  assert.equal(/^[\udc00-\udfff]/.test(opencode.output!), false);
+  const muse = projectMuseItem({ itemId: "i", kind: "toolCall", tool: "shell", status: "completed", args: "{}", visibleOutput: emoji + "x" }, "turn", "turn:i", "2026-01-01T00:00:00Z", "muse");
+  if (muse?.type !== "command_execution") assert.fail(muse?.type);
+  assert.equal(/^[\udc00-\udfff]/.test(muse.output!), false);
+});
+
+test("a cut output starts after the first whitespace, so a token cut in half is not kept", () => {
+  const text = "sk-proj-SECRETTOKEN1234 " + "line\n".repeat(OUTPUT_TAIL_CHARS / 5);
+  const tail = outputTail("A".repeat(10) + text, text.length - 4);
+  assert.equal(tail.includes("SECRETTOKEN"), false);
+  assert.ok(tail.startsWith("line\n"), JSON.stringify(tail.slice(0, 20)));
+  assert.equal(outputTail("short"), "short");
+});
+
+import { outputHead } from "../src/items.ts";
+
+test("a dynamic tool's long output keeps its start (v1 truncateDetail), commands keep their end", () => {
+  const long = "BEGIN " + "y".repeat(300 * 1024) + " END";
+  const tool = projectTool(part("mcp__docs__lookup", done({}, long)), "turn", host, "opencode");
+  if (tool.type !== "dynamic_tool") assert.fail(tool.type);
+  assert.equal(tool.output, long); // under the 8 MiB bound: passed whole, the store cuts its blob
+  const muse = projectMuseItem({ itemId: "i", kind: "toolCall", tool: "lookup", status: "completed", args: "{}", visibleOutput: long }, "turn", "turn:i", "2026-01-01T00:00:00Z", "muse");
+  if (muse?.type !== "dynamic_tool") assert.fail(muse?.type);
+  assert.equal(muse.output, long);
+  const command = projectTool(part("bash", done({ command: "yes" }, long)), "turn", host, "opencode");
+  if (command.type !== "command_execution") assert.fail(command.type);
+  assert.ok(command.output!.endsWith(" END") && !command.output!.startsWith("BEGIN"));
+});
+
+test("outputHead keeps whole characters and stops before a token cut in half", () => {
+  const emoji = "\u{1F600}".repeat(100);
+  const head = outputHead(emoji, 31); // 7 whole emoji = 28 bytes; a cut through the 8th is dropped
+  assert.equal(head, "\u{1F600}".repeat(7));
+  assert.equal(JSON.stringify(head).includes("\\ud"), false);
+  const cut = outputHead("line one sk-proj-SECRETTOKEN1234", 20);
+  assert.equal(cut, "line one ");
+  assert.equal(outputHead("short", 10), "short");
+});

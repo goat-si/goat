@@ -1,26 +1,8 @@
-// GOAT 2 seam (lane P5-U, gap G4 / standalone S2): Add project. v1's sidebar and new-thread hero ask for it through the
-// command palette bus (Sidebar.tsx:879-882 openCommandPalette({ open: "add-project" }); DraftHeroHeadline), and v1's
-// palette ends an add with addProjectFromPath (CommandPalette.tsx:1870-1975): a folder that already is a project opens
-// its latest unsettled thread, or a new thread in it; a new folder becomes a project (title from the folder name), then
-// a new thread in it; failures show v1's "Failed to add project" toast. GOAT 2's host does the lookup and the create in
-// one command (open_project_folder -> projectOpened {project, created}, lane C C5-15, v1's open-workspace rule).
-// The add-project palette calls addProjectFromFolder after browsing; addProject retains the earlier desktop picker flow.
-import { useEffect, useRef } from "react";
-import { ProjectId } from "@goat/contracts";
-import { scopeProjectRef } from "@goat/client-runtime/environment";
+// GOAT 2 seam (lane P5-U, gap G4 / standalone S2): Add project helpers.
+// v1's CommandPalette ends an add with addProjectFromPath (CommandPalette.tsx:1870-1975): a folder that already is a
+// project opens its latest unsettled thread, or a new thread in it; a new folder becomes a project, then a new thread
+// in it. GOAT 2's host does the lookup and create in one command (open_project_folder -> projectOpened {project, created}).
 import type { Project, ThreadCard } from "@goat2/contracts-rs";
-import { onOpenCommandPalette } from "../../commandPaletteBus";
-import { stackedThreadToast, toastManager } from "../../components/ui/toast";
-import { GOAT2_ENVIRONMENT_ID } from "./environment";
-import { targetNewThread } from "./newThreadDraft";
-
-/** The desktop bridge's folder picker (apps/desktop/src/preload.cts pickFolder), when GOAT 2 runs in its app. */
-function desktopPickFolder(): (() => Promise<string | null>) | undefined {
-  if (typeof window === "undefined") return undefined;
-  const bridge = window.goat2Desktop;
-  const pick = bridge?.pickFolder;
-  return pick ? () => pick.call(bridge) : undefined;
-}
 
 export interface AddProjectDeps {
   /** The desktop folder picker, absent outside GOAT 2 (Dev). Resolves null when the person cancels. */
@@ -85,36 +67,3 @@ export async function addProjectFromFolder(deps: AddProjectDeps, folder: string)
   else deps.newThreadIn(opened.project);
   return true;
 }
-
-
-/** Thread mode's handler for v1's Add project requests (the sidebar header's and the new-thread hero's, both through
- * the command palette bus), with v1's toasts. */
-export function useAddProjectRequests(deps: {
-  readonly openProjectFolder: AddProjectDeps["openProjectFolder"];
-  readonly cards: AddProjectDeps["cards"];
-  readonly openThread: (threadId: string) => void;
-  /** Shows the new-thread draft (after it was targeted at the project). */
-  readonly openNewThread: () => void;
-  /** The host's refusal of the projects feed (useHostProjects().unavailable); null once projects are served. */
-  readonly projectsUnavailable: () => string | null;
-}): void {
-  const latest = useRef(deps);
-  latest.current = deps;
-  useEffect(() => onOpenCommandPalette((detail) => {
-    if (detail.open !== "add-project") return;
-    const d = latest.current;
-    void addProject({
-      pickFolder: desktopPickFolder(),
-      openProjectFolder: d.openProjectFolder,
-      cards: d.cards,
-      projectsUnavailable: d.projectsUnavailable,
-      openThread: d.openThread,
-      newThreadIn: (project) => {
-        targetNewThread(scopeProjectRef(GOAT2_ENVIRONMENT_ID, ProjectId.make(project.id)));
-        d.openNewThread();
-      },
-      toastError: (title, description) => { toastManager.add(stackedThreadToast({ type: "error", title, description })); },
-    });
-  }), []);
-}
-

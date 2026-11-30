@@ -111,9 +111,9 @@ export function ContextUsageRing(props: {
         ? `Context window ${summary.formattedUsedPercentage} used`
         : `Context window ${formatContextTokens(summary.usedTokens)} tokens used`;
 
-  // DESIGN.md tokens: neutral ink (#111113 / #5E5E64 / #DCDCE0); warning state only uses #D83A3A with text label.
-  const trackStroke = summary === null ? "#8A8A90" : "#DCDCE0";
-  const progressStroke = summary?.overloaded ? "#D83A3A" : "#111113";
+  // DESIGN.md tokens: neutral ink / muted / track; warning state only uses #D83A3A with text label.
+  const trackStroke = summary === null ? "var(--goat2-faint, #8A8A90)" : "var(--goat2-ring-track, #DCDCE0)";
+  const progressStroke = summary?.overloaded ? "#D83A3A" : "var(--goat2-ink, #111113)";
 
   return (
     <span
@@ -165,12 +165,12 @@ export function ContextUsageRing(props: {
           role="tooltip"
           data-context-usage-popover=""
           style={{
-            backgroundColor: "#FFFFFF",
-            border: "1px solid #ECECEE",
+            backgroundColor: "var(--goat2-popover, #FFFFFF)",
+            border: "1px solid var(--goat2-border, #ECECEE)",
             borderRadius: 10,
             bottom: "calc(100% + 6px)",
-            boxShadow: "0 8px 24px rgba(0, 0, 0, 0.12)",
-            color: "#111113",
+            boxShadow: "var(--goat2-shadow-popover, 0 8px 24px rgba(0, 0, 0, 0.12))",
+            color: "var(--goat2-ink, #111113)",
             fontFamily: '"SF Pro", system-ui, sans-serif',
             fontSize: 12,
             lineHeight: "18px",
@@ -183,15 +183,15 @@ export function ContextUsageRing(props: {
             whiteSpace: "normal",
           }}
         >
-          <div style={{ color: "#5E5E64", fontSize: 11, marginBottom: 2 }}>Context window</div>
+          <div style={{ color: "var(--goat2-muted, #5E5E64)", fontSize: 11, marginBottom: 2 }}>Context window</div>
           {summary === null ? (
             <div style={{ fontWeight: 500 }}>{unreported}</div>
           ) : summary.maxTokens !== null && summary.formattedUsedPercentage ? (
             <>
-              <div style={{ fontWeight: 600, color: summary.overloaded ? "#D83A3A" : "#111113", fontVariantNumeric: "tabular-nums" }}>
+              <div style={{ fontWeight: 600, color: summary.overloaded ? "#D83A3A" : "var(--goat2-ink, #111113)", fontVariantNumeric: "tabular-nums" }}>
                 {summary.formattedUsedPercentage} used ({summary.formattedRemainingPercentage} left)
               </div>
-              <div style={{ color: "#5E5E64", fontVariantNumeric: "tabular-nums" }}>
+              <div style={{ color: "var(--goat2-muted, #5E5E64)", fontVariantNumeric: "tabular-nums" }}>
                 {formatContextTokens(summary.usedTokens)} / {formatContextTokens(summary.maxTokens)} tokens
               </div>
             </>
@@ -201,19 +201,19 @@ export function ContextUsageRing(props: {
             </div>
           )}
           {summary?.totalProcessedTokens !== null && summary !== null ? (
-            <div style={{ display: "flex", justifyContent: "space-between", gap: 12, marginTop: 6, paddingTop: 6, borderTop: "1px solid #ECECEE", color: "#5E5E64", fontSize: 11, fontVariantNumeric: "tabular-nums" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", gap: 12, marginTop: 6, paddingTop: 6, borderTop: "1px solid var(--goat2-border, #ECECEE)", color: "var(--goat2-muted, #5E5E64)", fontSize: 11, fontVariantNumeric: "tabular-nums" }}>
               <span>Total processed</span>
               <span>{formatContextTokens(summary.totalProcessedTokens)}</span>
             </div>
           ) : null}
           {summary?.costLabel ? (
-            <div style={{ display: "flex", justifyContent: "space-between", gap: 12, marginTop: 2, color: "#5E5E64", fontSize: 11, fontVariantNumeric: "tabular-nums" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", gap: 12, marginTop: 2, color: "var(--goat2-muted, #5E5E64)", fontSize: 11, fontVariantNumeric: "tabular-nums" }}>
               <span>Cost</span>
               <span>{summary.costLabel}</span>
             </div>
           ) : null}
           {summary?.compactsAutomatically ? (
-            <div style={{ marginTop: 6, color: "#8A8A90", fontSize: 11, lineHeight: "15px" }}>
+            <div style={{ marginTop: 6, color: "var(--goat2-faint, #8A8A90)", fontSize: 11, lineHeight: "15px" }}>
               {summary.autoCompactThreshold
                 ? `Compacts automatically around ${summary.autoCompactThreshold.toLocaleString("en-US")} tokens.`
                 : props.modelName

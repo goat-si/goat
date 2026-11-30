@@ -208,18 +208,44 @@ fn insert_apart(
 /// are agent and tool text: they pass the live output rule (the session's GOAT MCP token, the
 /// private home) and the credential ruleset before the item leaves the driver. A target either
 /// changes is dropped (no GOAT tool is named by a secret); metadata either changes is kept only
-/// while it still reads as the contract's type.
+/// while it still reads as the contract's type. A finished command's or tool's output (kept in
+/// the thread's blobs by the host, which applies the credential ruleset to it) passes the live
+/// output rule here, so it reads as it did live and as the expanded view's read_item gives it.
 pub fn scrub_tool_call(item: &mut goat2_contracts::TurnItem, redaction: &OutputRedaction) {
-    let goat2_contracts::TurnItemBody::DynamicTool {
-        input, output_meta, ..
-    } = &mut item.body
-    else {
-        return;
-    };
-    if !input.is_null() && scrub(input, redaction) {
-        *input = serde_json::Value::Null;
+    match &mut item.body {
+        goat2_contracts::TurnItemBody::DynamicTool {
+            input,
+            output,
+            output_omitted,
+            output_meta,
+            ..
+        } => {
+            if !input.is_null() && scrub(input, redaction) {
+                *input = serde_json::Value::Null;
+            }
+            if let Some(mut value) = output.take() {
+                redaction.value_in_place(&mut value);
+                // A replacement can be longer than what it replaced: the bound holds after it.
+                *output = crate::items::kept_json(Some(value));
+                if output.is_none() {
+                    *output_omitted = Some(true);
+                }
+            }
+            scrub_output_meta(output_meta, redaction);
+        }
+        goat2_contracts::TurnItemBody::CommandExecution {
+            output: Some(output),
+            ..
+        } => {
+            // Redacted whole, then cut (crate::items::kept_text): never cut through a secret.
+            let mut value = serde_json::Value::String(std::mem::take(output));
+            redaction.value_in_place(&mut value);
+            if let serde_json::Value::String(text) = value {
+                *output = crate::items::kept_text(&text);
+            }
+        }
+        _ => {}
     }
-    scrub_output_meta(output_meta, redaction);
 }
 
 /// The compact output metadata through the same rules, on every path an item leaves the driver

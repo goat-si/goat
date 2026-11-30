@@ -73,7 +73,8 @@ describe("GOAT 2 shell projection", () => {
     if (updated.kind === "thread.updated") { expect(iso(updated.thread.createdAt)).toBe("2026-11-01T00:00:00.000Z"); expect(iso(updated.thread.latestUserMessageAt)).toBe("2026-11-02T00:00:00.000Z"); }
     expect(removed).toMatchObject({ kind: "thread.removed", location: "archive", threadId: "one", sequence: 5 });
     expect(applyCardRemoved(card("active"))).toMatchObject({ location: "active" });
-    const absent = { ...card("null", { lastActivityAt: later }), latestUserMessageAt: null };
+    // An off-contract null (C5-34 makes the field absent-only) is still tolerated.
+    const absent = { ...card("null", { lastActivityAt: later }), latestUserMessageAt: null } as unknown as ThreadCard;
     expect(projectShellSnapshot([absent], [], "host").threads[0]?.latestUserMessageAt).toBeNull();
   });
 });

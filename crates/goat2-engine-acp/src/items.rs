@@ -216,6 +216,10 @@ pub struct ToolState {
     /// call named, or unknown; None when none did. It only grows (`locations` is what the latest
     /// update says).
     pub changed_paths: Option<ChangedPaths>,
+    /// The driver put output into `content` itself (a background completion or hydration, v1
+    /// setToolOutputText, toolOutputText.ts:113-131 @916b5ccc1b2), so that text is the final
+    /// output even when `rawOutput` holds the start acknowledgement.
+    pub output_put: bool,
 }
 
 impl ToolState {
@@ -377,6 +381,98 @@ pub fn tool_output_text(state: &ToolState) -> Option<String> {
     (!out.trim().is_empty()).then_some(out)
 }
 
+/// Most bytes of a finished tool's output an item carries (owner 2026-12-01 data rule, PART1.md
+/// "Tools: ... PLUS the tool's final output ... capped at 256 KiB"; structure/20_data.md
+/// `blobs/<itemId>-<rand>.txt`). Counted after redaction.
+pub const TOOL_OUTPUT_MAX_BYTES: usize = 256 * 1024;
+/// What starts an output cut to its tail (v1 TOOL_CALL_CONTENT_TRUNCATION_MARKER,
+/// toolOutputText.ts:88 @916b5ccc1b2).
+pub const TOOL_OUTPUT_TRUNCATION_MARKER: &str = "[Earlier output truncated]\n\n";
+
+/// v1 textFromUnknown (toolOutputText.ts:17-63 @916b5ccc1b2): the text of a `rawOutput` of any
+/// shape (string, byte array, list, or the first text-bearing key of a record).
+fn text_from_unknown(value: &Value) -> Option<String> {
+    fn bytes(value: &Value) -> Option<String> {
+        let list = value.as_array().filter(|l| !l.is_empty())?;
+        let bytes: Option<Vec<u8>> = list
+            .iter()
+            .map(|b| b.as_u64().and_then(|b| u8::try_from(b).ok()))
+            .collect();
+        String::from_utf8(bytes?).ok().filter(|t| !t.is_empty())
+    }
+    match value {
+        Value::String(s) => Some(s.clone()),
+        Value::Array(list) => bytes(value).or_else(|| {
+            let parts: Vec<String> = list
+                .iter()
+                .filter_map(text_from_unknown)
+                .filter(|t| !t.is_empty())
+                .collect();
+            (!parts.is_empty()).then(|| parts.join("\n"))
+        }),
+        Value::Object(record) => {
+            for key in [
+                "output_for_prompt",
+                "stdout",
+                "stderr",
+                "output",
+                "combinedOutput",
+                "combined_output",
+                "content",
+                "text",
+                "message",
+            ] {
+                if let Some(text) = record
+                    .get(key)
+                    .and_then(text_from_unknown)
+                    .filter(|t| !t.is_empty())
+                {
+                    return Some(text);
+                }
+            }
+            record
+                .get("Result")
+                .filter(|r| r.is_object())
+                .or_else(|| record.get("result").filter(|r| r.is_object()))
+                .and_then(text_from_unknown)
+        }
+        _ => None,
+    }
+}
+
+/// The final output text of a command or non-MCP tool: v1 persisted `rawOutput ?? content`
+/// through textFromUnknown (adapter.ts:2697-2701 @916b5ccc1b2), and kept background output in
+/// `rawOutput` (toolOutputText.ts:113-131); GOAT 2 puts that output into `content`
+/// ([ToolState::output_put]), so then the content comes first. A `rawOutput` without text (an
+/// exit code alone) falls back to the content.
+pub fn final_output_text(state: &ToolState) -> Option<String> {
+    let raw = || {
+        state
+            .raw_output
+            .as_ref()
+            .and_then(text_from_unknown)
+            .filter(|t| !t.trim().is_empty())
+    };
+    if state.output_put {
+        tool_output_text(state).or_else(raw)
+    } else {
+        raw().or_else(|| tool_output_text(state))
+    }
+}
+
+/// A redacted output cut to [TOOL_OUTPUT_MAX_BYTES]: the marker and the tail (the end of a
+/// command's output is where it failed; v1 retainedToolCallOutputTail keeps the tail too).
+pub fn cap_tool_output(text: String) -> String {
+    if text.len() <= TOOL_OUTPUT_MAX_BYTES {
+        return text;
+    }
+    let mut start = text.len() - (TOOL_OUTPUT_MAX_BYTES - TOOL_OUTPUT_TRUNCATION_MARKER.len());
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    format!("{TOOL_OUTPUT_TRUNCATION_MARKER}{}", &text[start..])
+}
+
 /// Most line pairs [line_counts] compares after the common start and end are set aside.
 const LINE_DIFF_MAX_CELLS: usize = 4_000_000;
 
@@ -417,7 +513,9 @@ fn line_counts(old: &str, new: &str) -> Option<(u32, u32)> {
     Some(((new.len() - common) as u32, (old.len() - common) as u32))
 }
 
-/// The finished body for a tool call.
+/// The finished body for a tool call. It carries the tool's final output as reported (owner
+/// 2026-12-01: the store keeps it in a blob); [TurnProjector] redacts and caps it before it leaves
+/// the driver.
 pub fn tool_body(state: &ToolState) -> TurnItemBody {
     if state.is_screen {
         return TurnItemBody::DynamicTool {
@@ -434,30 +532,40 @@ pub fn tool_body(state: &ToolState) -> TurnItemBody {
     // call; v1 adapter.ts:2756 checks the MCP identity before the kind). It keeps only its
     // goat_call target and, once finished, the compact metadata of its output (crate::mcp_tool).
     if let Some(call) = crate::mcp_tool::mcp_call(state) {
+        let output = state
+            .raw_output
+            .as_ref()
+            .or(state.content.as_ref())
+            .map(crate::mcp_tool::mcp_output)
+            .filter(|v| !v.is_null());
         return TurnItemBody::DynamicTool {
             tool_name: Some(call.tool_name()),
             input: crate::mcp_tool::goat_call_target(&call),
-            output: None,
-            output_omitted: has_output.then_some(true),
+            output_omitted: (output.is_none() && has_output).then_some(true),
+            output,
             tool_summary: None,
             output_meta: crate::mcp_tool::output_meta(state),
         };
     }
     match item_type_for_kind(state.kind.as_deref()) {
-        ToolItemType::CommandExecution => TurnItemBody::CommandExecution {
-            input: tool_command(state)
-                .or_else(|| state.title.clone())
-                .unwrap_or_else(|| "command".to_owned()),
-            command_actions: None,
-            output: None,
-            output_omitted: has_output.then_some(true),
-            output_indicates_failure: (state.status.as_deref() == Some("failed")).then_some(true),
-            exit_code: if state.is_terminal() {
-                command_exit_code(state.raw_output.as_ref())
-            } else {
-                None
-            },
-        },
+        ToolItemType::CommandExecution => {
+            let output = final_output_text(state);
+            TurnItemBody::CommandExecution {
+                input: tool_command(state)
+                    .or_else(|| state.title.clone())
+                    .unwrap_or_else(|| "command".to_owned()),
+                command_actions: None,
+                output_omitted: (output.is_none() && has_output).then_some(true),
+                output,
+                output_indicates_failure: (state.status.as_deref() == Some("failed"))
+                    .then_some(true),
+                exit_code: if state.is_terminal() {
+                    command_exit_code(state.raw_output.as_ref())
+                } else {
+                    None
+                },
+            }
+        }
         ToolItemType::FileChange => {
             let mut additions = 0;
             let mut deletions = 0;
@@ -539,14 +647,20 @@ pub fn tool_body(state: &ToolState) -> TurnItemBody {
                 results: (!results.is_empty()).then_some(results),
             }
         }
-        ToolItemType::DynamicTool => TurnItemBody::DynamicTool {
-            tool_name: state.name.clone().or_else(|| state.title.clone()),
-            input: state.raw_input.clone().unwrap_or_else(|| json!({})),
-            output: None,
-            output_omitted: has_output.then_some(true),
-            tool_summary: None,
-            output_meta: None,
-        },
+        ToolItemType::DynamicTool => {
+            // The text when there is one, else the raw value v1 stored (adapter.ts:1722-1766).
+            let output = final_output_text(state)
+                .map(Value::String)
+                .or_else(|| state.raw_output.clone().filter(|v| !v.is_null()));
+            TurnItemBody::DynamicTool {
+                tool_name: state.name.clone().or_else(|| state.title.clone()),
+                input: state.raw_input.clone().unwrap_or_else(|| json!({})),
+                output_omitted: (output.is_none() && has_output).then_some(true),
+                output,
+                tool_summary: None,
+                output_meta: None,
+            }
+        }
     }
 }
 
@@ -559,7 +673,28 @@ pub fn started_tool_body(state: &ToolState) -> TurnItemBody {
     if let Some(Value::Array(content)) = &mut state.content {
         content.retain(|entry| entry.get("type").and_then(Value::as_str) != Some("content"));
     }
-    tool_body(&state)
+    let mut body = tool_body(&state);
+    // Content left after that (diffs, terminal references) is no output of a running row.
+    match &mut body {
+        TurnItemBody::CommandExecution {
+            output,
+            output_omitted,
+            ..
+        } => {
+            *output = None;
+            *output_omitted = None;
+        }
+        TurnItemBody::DynamicTool {
+            output,
+            output_omitted,
+            ..
+        } => {
+            *output = None;
+            *output_omitted = None;
+        }
+        _ => {}
+    }
+    body
 }
 
 fn tool_status(state: &ToolState, turn_end: Option<TurnItemStatus>) -> TurnItemStatus {
@@ -825,6 +960,7 @@ fn put_tool_output(tool: &mut ToolState, text: &str, append: bool) {
         content.push(json!({"type": "content", "content": {"type": "text", "text": text}}));
     }
     tool.content = Some(Value::Array(content));
+    tool.output_put = true;
 }
 
 /// Turns one prompt's session updates into engine events.
@@ -907,13 +1043,39 @@ impl TurnProjector {
         self
     }
 
-    /// A tool's body with an MCP row's kept parts through [crate::tool_redaction].
+    /// A tool's body with an MCP row's kept parts and any tool's output through
+    /// [crate::tool_redaction]; an output over [TOOL_OUTPUT_MAX_BYTES] (a value by its JSON text)
+    /// becomes the text of its tail.
     fn scrubbed_body(&self, state: &ToolState, body: TurnItemBody) -> TurnItemBody {
         let mut body = body;
         if matches!(body, TurnItemBody::DynamicTool { .. })
             && crate::mcp_tool::mcp_call(state).is_some()
         {
             self.redaction.scrub_mcp_body(&mut body);
+        }
+        match &mut body {
+            TurnItemBody::CommandExecution { output, .. } => {
+                if let Some(text) = output.take() {
+                    *output = Some(cap_tool_output(self.redaction.scrub_output_text(&text)));
+                }
+            }
+            TurnItemBody::DynamicTool { output, .. } => {
+                if let Some(mut value) = output.take() {
+                    self.redaction.scrub_output_value(&mut value);
+                    *output = Some(match value {
+                        Value::String(text) => Value::String(cap_tool_output(text)),
+                        other => {
+                            let text = other.to_string();
+                            if text.len() <= TOOL_OUTPUT_MAX_BYTES {
+                                other
+                            } else {
+                                Value::String(cap_tool_output(text))
+                            }
+                        }
+                    });
+                }
+            }
+            _ => {}
         }
         body
     }
@@ -1788,13 +1950,16 @@ mod tests {
         match &completed[1].body {
             TurnItemBody::CommandExecution {
                 input,
+                output,
                 exit_code,
                 output_omitted,
                 ..
             } => {
                 assert_eq!(input, "ls -la");
                 assert_eq!(*exit_code, Some(0));
-                assert_eq!(*output_omitted, Some(true));
+                // Owner 2026-12-01: the final output is kept (the store moves it to a blob).
+                assert_eq!(output.as_deref(), Some("a"));
+                assert_eq!(*output_omitted, None);
             }
             other => panic!("{other:?}"),
         }
@@ -2413,5 +2578,200 @@ mod tests {
         ] {
             assert!(!unfinished(text), "{text:?}");
         }
+    }
+
+    /// The ItemStarted and ItemCompleted items of one projector run.
+    fn started_and_completed(out: &[EngineEvent]) -> (Vec<TurnItem>, Vec<TurnItem>) {
+        let mut started = Vec::new();
+        let mut completed = Vec::new();
+        for event in out {
+            match event {
+                EngineEvent::ItemStarted { item, .. } => started.push(item.as_ref().clone()),
+                EngineEvent::ItemCompleted { item, .. } => completed.push(item.as_ref().clone()),
+                _ => {}
+            }
+        }
+        (started, completed)
+    }
+
+    /// Owner 2026-12-01 (PART1.md data rule): a finished command's final output reaches
+    /// ItemCompleted; the running row keeps carrying none.
+    #[test]
+    fn command_output_reaches_completion_and_running_row_has_none() {
+        let mut p = projector();
+        let mut out = Vec::new();
+        p.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "make", "kind": "execute", "status": "in_progress", "rawInput": {"command": "make"},
+            "content": [{"type": "content", "content": {"type": "text", "text": "PARTIAL_LINE"}}]}), &mut out);
+        p.apply(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed",
+            "content": [{"type": "content", "content": {"type": "text", "text": "built ok\nFINAL_LINE"}}], "rawOutput": {"exitCode": 0}}), &mut out);
+        let (started, completed) = started_and_completed(&out);
+        assert_eq!(started.len(), 1);
+        assert!(
+            matches!(
+                &started[0].body,
+                TurnItemBody::CommandExecution {
+                    output: None,
+                    output_omitted: None,
+                    ..
+                }
+            ),
+            "{:?}",
+            started[0].body
+        );
+        assert!(
+            !serde_json::to_string(&started[0])
+                .unwrap()
+                .contains("PARTIAL_LINE")
+        );
+        assert_eq!(completed.len(), 1);
+        match &completed[0].body {
+            TurnItemBody::CommandExecution {
+                output,
+                output_omitted,
+                exit_code,
+                ..
+            } => {
+                assert_eq!(output.as_deref(), Some("built ok\nFINAL_LINE"));
+                assert_eq!(*output_omitted, None);
+                assert_eq!(*exit_code, Some(0));
+            }
+            other => panic!("{other:?}"),
+        }
+        // Grok's Bash shape: the text sits in rawOutput only (v1 textFromUnknown).
+        let mut p = projector();
+        let mut out = Vec::new();
+        p.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "g1", "kind": "execute", "status": "completed", "rawInput": {"command": "false"},
+            "rawOutput": {"type": "bash", "exitCode": 1, "output": "boom"}}), &mut out);
+        let (_, completed) = started_and_completed(&out);
+        assert!(
+            matches!(&completed[0].body,
+            TurnItemBody::CommandExecution { output: Some(o), .. } if o == "boom"),
+            "{:?}",
+            completed[0].body
+        );
+    }
+
+    /// A DynamicTool's and an MCP call's result are kept; the MCP row keeps its target-only input.
+    #[test]
+    fn dynamic_and_mcp_tool_results_are_kept() {
+        let mut p = projector();
+        let mut out = Vec::new();
+        p.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "d1", "title": "lookup", "status": "completed",
+            "rawInput": {"q": "x"}, "rawOutput": "DYNAMIC_RESULT"}), &mut out);
+        p.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "m1", "status": "completed",
+            "rawInput": {"ServerName": "goat", "ToolName": "goat_call", "Arguments": {"path": "memory.recall", "args": {"query": "ARG_CANARY"}}},
+            "rawOutput": {"result": {"content": [{"type": "text", "text": "MCP_RESULT"}]}}}), &mut out);
+        let (_, completed) = started_and_completed(&out);
+        assert_eq!(completed.len(), 2);
+        assert!(
+            matches!(&completed[0].body,
+            TurnItemBody::DynamicTool { output: Some(Value::String(o)), output_omitted: None, .. } if o == "DYNAMIC_RESULT"),
+            "{:?}",
+            completed[0].body
+        );
+        match &completed[1].body {
+            TurnItemBody::DynamicTool {
+                input,
+                output,
+                output_omitted,
+                ..
+            } => {
+                assert_eq!(input, &json!({"path": "memory.recall"}));
+                assert_eq!(
+                    output.as_ref(),
+                    Some(&json!([{"type": "text", "text": "MCP_RESULT"}]))
+                );
+                assert_eq!(*output_omitted, None);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(
+            !serde_json::to_string(&completed[1])
+                .unwrap()
+                .contains("ARG_CANARY")
+        );
+    }
+
+    /// The session's GOAT MCP token, the instance home and credential rules are applied to output.
+    #[test]
+    fn tool_output_is_redacted() {
+        let redaction = crate::tool_redaction::ToolRedaction::new(
+            "goat-mcp-TOKEN-1234",
+            Some(std::path::Path::new("/nonexistent/instance-home")),
+        );
+        let mut p = projector().with_redaction(Arc::new(redaction));
+        let mut out = Vec::new();
+        p.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "kind": "execute", "status": "completed", "rawInput": {"command": "env"},
+            "content": [{"type": "content", "content": {"type": "text",
+                "text": "t=goat-mcp-TOKEN-1234 at /nonexistent/instance-home/.config\nAuthorization: Bearer abc.def.ghi"}}]}), &mut out);
+        p.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "m1", "status": "completed",
+            "rawInput": {"ServerName": "goat", "ToolName": "goat_call", "Arguments": {"path": "memory.recall"}},
+            "rawOutput": {"result": {"structuredContent": {"apiKey": "VALUE_CANARY", "note": "goat-mcp-TOKEN-1234"}}}}), &mut out);
+        let (_, completed) = started_and_completed(&out);
+        let json = serde_json::to_string(&completed).unwrap();
+        for leak in [
+            "goat-mcp-TOKEN-1234",
+            "/nonexistent/instance-home",
+            "abc.def.ghi",
+            "VALUE_CANARY",
+        ] {
+            assert!(!json.contains(leak), "{leak} in {json}");
+        }
+        match &completed[0].body {
+            TurnItemBody::CommandExecution {
+                output: Some(o), ..
+            } => {
+                assert!(o.contains("t=[redacted] at <instance home>/.config"), "{o}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Output over 256 KiB (after redaction) keeps the marker and its tail, within the cap.
+    #[test]
+    fn oversized_tool_output_is_capped_to_its_tail() {
+        let big = format!("HEAD_CANARY{}é TAIL_END", "x".repeat(300 * 1024));
+        let mut p = projector();
+        let mut out = Vec::new();
+        p.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "kind": "execute", "status": "completed", "rawInput": {"command": "cat"},
+            "rawOutput": {"stdout": big}}), &mut out);
+        p.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "d1", "title": "dump", "status": "completed",
+            "rawOutput": {"rows": vec!["y".repeat(1024); 300], "end": "TAIL_END"}}), &mut out);
+        let (_, completed) = started_and_completed(&out);
+        let texts: Vec<String> = completed
+            .iter()
+            .map(|item| match &item.body {
+                TurnItemBody::CommandExecution {
+                    output: Some(o), ..
+                } => o.clone(),
+                TurnItemBody::DynamicTool {
+                    output: Some(Value::String(o)),
+                    ..
+                } => o.clone(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(texts.len(), 2);
+        for text in texts {
+            assert!(text.len() <= TOOL_OUTPUT_MAX_BYTES, "{}", text.len());
+            assert!(text.starts_with(TOOL_OUTPUT_TRUNCATION_MARKER));
+            assert!(!text.contains("HEAD_CANARY"));
+            assert!(text.contains("TAIL_END"));
+        }
+    }
+
+    /// v1 kept a monitor's hydrated output as its output (setToolOutputText); here the output the
+    /// driver put wins over the start acknowledgement in rawOutput, which otherwise comes first.
+    #[test]
+    fn final_output_prefers_raw_output_unless_the_driver_put_output() {
+        let mut tool = ToolState::default();
+        tool.merge(&json!({"rawOutput": {"text": "Monitor started (task a)"},
+            "content": [{"type": "content", "content": {"type": "text", "text": "streamed"}}]}));
+        assert_eq!(
+            final_output_text(&tool).as_deref(),
+            Some("Monitor started (task a)")
+        );
+        put_tool_output(&mut tool, "HYDRATED", false);
+        assert_eq!(final_output_text(&tool).as_deref(), Some("HYDRATED"));
     }
 }

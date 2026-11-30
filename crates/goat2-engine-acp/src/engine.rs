@@ -696,9 +696,23 @@ impl Shared {
         let Some(update) = params.get("update") else {
             return;
         };
-        // Updates of other sessions are the agent's subagents (v1 adapter.ts:3817-3879).
-        let child = text_field(params, "sessionId")
-            .filter(|session| self.session_id.get().is_some_and(|own| own != session));
+        // Updates of other sessions are the agent's subagents (v1 adapter.ts:3817-3879). Some
+        // runtimes (e.g. `agy_acp_server 1.5.20`) emit child tool updates on the root `sessionId`
+        // with `<childUuid>:<callId>` as `toolCallId`; route those through `child_update` too.
+        let session = text_field(params, "sessionId");
+        let child = session
+            .as_deref()
+            .filter(|s| self.session_id.get().is_some_and(|own| own != s))
+            .map(str::to_owned)
+            .or_else(|| {
+                let own = self.session_id.get().map(String::as_str)?;
+                if session.as_deref() != Some(own) {
+                    return None;
+                }
+                self.flavor
+                    .subagent_tool_session(update)
+                    .filter(|child_session| !child_session.eq_ignore_ascii_case(own))
+            });
         // v1 adapter.ts:3880-3899: a frame of the agent's own wake turn after the prompt answered.
         // With background work still running it waits for a continuation run (which GOAT 2 does not
         // start); otherwise the turn finishes now. Either way it is not part of this turn.
@@ -1550,6 +1564,7 @@ impl Shared {
             state.subagents.release_held_tools(&mut turn.projector);
             turn.projector.finish(tool_status, &mut out);
             state.subagents.turn_settled(
+                self.flavor.as_ref(),
                 turn_id,
                 matches!(outcome, TurnOutcome::Done),
                 preserve_runtime,

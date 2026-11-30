@@ -206,6 +206,8 @@ impl World {
                     status,
                     active_run_id: None,
                     active_run_started_at: None,
+                    created_at: None,
+                    latest_user_message_at: None,
                     needs_you: needs_you.then(|| NeedsYou {
                         kind: RequestKind::Question,
                         summary: format!("Machine {:02} asks a question", m + 1),

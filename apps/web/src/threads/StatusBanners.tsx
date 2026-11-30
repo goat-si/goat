@@ -180,11 +180,11 @@ export function StatusBanners(props: {
           data-thread-fenced={item.kind === "fenced" ? "" : undefined}
           style={{
             alignItems: "flex-start",
-            backgroundColor: "#F7F7F8",
-            border: "1px solid #ECECEE",
+            backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)",
+            border: "1px solid var(--goat2-border, #ECECEE)",
             borderRadius: 8,
             boxSizing: "border-box",
-            color: "#111113",
+            color: "var(--goat2-ink, #111113)",
             display: "flex",
             fontFamily: '"SF Pro", system-ui, sans-serif',
             fontSize: 12,
@@ -196,7 +196,7 @@ export function StatusBanners(props: {
           <span
             aria-hidden="true"
             style={{
-              backgroundColor: item.urgent ? "#D83A3A" : "#5E5E64",
+              backgroundColor: item.urgent ? "#D83A3A" : "var(--goat2-muted, #5E5E64)",
               borderRadius: "50%",
               flexShrink: 0,
               height: 6,
@@ -206,7 +206,7 @@ export function StatusBanners(props: {
           />
           <span style={{ minWidth: 0, flex: 1 }}>
             <strong style={{ fontWeight: 600, marginRight: 6 }}>{item.label}</strong>
-            <span style={{ color: "#5E5E64" }}>{item.detail}</span>
+            <span style={{ color: "var(--goat2-muted, #5E5E64)" }}>{item.detail}</span>
           </span>
         </div>
       ))}

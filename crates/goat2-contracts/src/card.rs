@@ -528,6 +528,41 @@ pub struct ThreadCard {
     #[ts(optional)]
     #[schemars(with = "crate::IsoDateTime")]
     pub active_run_started_at: Option<crate::IsoDateTime>,
+    /// When the thread was created (C5-34, M-B for the mobile list's ordering fallback and side
+    /// chats; v1 thread shell `createdAt`, orchestrationV2.ts:2052 @916b5ccc1b2): the
+    /// `thread.created` line's `at`, set once by the store's fold and never changed.
+    /// Absent-only; null is invalid. Absent means unknown, and may stay so: a thread whose card
+    /// was folded before lane A's fold of this field is not backfilled (the store keeps a valid
+    /// `card.json` and folds only the lines after it, and a compacted log replays from its
+    /// checkpoint), and neither is a `thread.created` line whose `at` is not a valid timestamp
+    /// or a card relayed from an older host. A client then falls back to `lastActivityAt` or
+    /// `updatedAt`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::IsoDateTime")]
+    pub created_at: Option<crate::IsoDateTime>,
+    /// When the person's side of the thread last changed (C5-34, M-B; v1 `latestUserMessageAt`,
+    /// orchestrationV2.ts:2035 @916b5ccc1b2, the `updated_at` of the newest user-role message,
+    /// ProjectionShellThreadRows.ts:288-296, which counted wakes and agent messages too and moved
+    /// when a queued message was edited): the `at` of the newest `input.accepted` line from any
+    /// source (the person, a child's result or the system) or `input.changed` line that replaces
+    /// a queued input's text. Cancelling or delivering an input does not move it. Absent-only; null
+    /// is invalid. Absent means no input yet, or unknown on a card folded before lane A's fold of
+    /// this field (not backfilled, as for `createdAt`) or relayed from an older host. v1 left out
+    /// its idle-compaction message; v1's person-only `latestUserAuthoredMessageAt` has no GOAT 2
+    /// field.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::IsoDateTime")]
+    pub latest_user_message_at: Option<crate::IsoDateTime>,
     /// Start of the last answer, at most [CARD_EXCERPT_MAX_CHARS] characters (v1
     /// `latestAnswerExcerpt`).
     pub latest_answer_excerpt: String,

@@ -31,6 +31,11 @@ export function readEnvironmentScope(environmentId: EnvironmentId, scope: AuthEn
   return grants(environmentId, scope);
 }
 
+/** G20 (lifted CommandPalette): GOAT 2's local host is never proxied through a v1 Hub. */
+export function readEnvironmentProxiedByHub(_environmentId: EnvironmentId): boolean {
+  return false;
+}
+
 export function useEnvironmentsWithScope(
   environments: ReadonlyArray<{ readonly environmentId: EnvironmentId }>,
   scope: AuthEnvironmentScope,

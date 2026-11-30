@@ -1,0 +1,91 @@
+// GOAT 2 seam (G20): Host port connecting lifted GOAT 1 CommandPalette (@916b5ccc1b2) to live GOAT 2 host state.
+// Follows the same install/subscribe pattern as providerPort.ts and inbox/source.ts.
+import type { DirectoryBrowse, Project, ThreadCard } from "@goat2/contracts-rs";
+import { useSyncExternalStore } from "react";
+import type { HostThreadSearcher } from "./search.ts";
+
+export interface PaletteBotEntry {
+  readonly botId: string;
+  readonly name: string;
+  readonly purpose: string;
+  readonly role: string;
+  readonly threadId: string | null;
+}
+
+export interface PaletteHostPort {
+  readonly browse: (
+    partialPath: string,
+    cwd?: string,
+  ) => Promise<DirectoryBrowse | { readonly error: { readonly code?: string; readonly reason?: string; readonly message: string } }>;
+  readonly openProjectFolder: (
+    workspaceRoot: string,
+  ) => Promise<{ readonly project: Project; readonly created: boolean } | { readonly error: string }>;
+  readonly cards: () => Readonly<Record<string, ThreadCard>>;
+  readonly openThread: (threadId: string) => void;
+  readonly openNewThread: () => void;
+  readonly openBot: (botId: string) => void;
+  readonly projectsUnavailable: () => string | null;
+  readonly searcher: HostThreadSearcher | null;
+  readonly connected: boolean;
+  readonly bots: ReadonlyArray<PaletteBotEntry>;
+  readonly cwd?: string | null;
+  readonly activeThreadId?: string | null;
+  readonly onToggleRightPanel?: () => void;
+}
+
+export interface CreatedProjectAlias {
+  readonly project: Project;
+  readonly created: boolean;
+}
+
+let installedPort: PaletteHostPort | null = null;
+let portGeneration = 0;
+const listeners = new Set<() => void>();
+const createdProjectAliases = new Map<string, CreatedProjectAlias>();
+
+function emit(): void {
+  for (const listener of listeners) listener();
+}
+
+export function installPalettePort(port: PaletteHostPort | null): void {
+  if (installedPort === port) return;
+  installedPort = port;
+  portGeneration += 1;
+  emit();
+}
+
+export function currentPalettePort(): PaletteHostPort | null {
+  return installedPort;
+}
+
+export function palettePortGeneration(): number {
+  return portGeneration;
+}
+
+export function subscribePalettePort(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function usePalettePort(): PaletteHostPort | null {
+  return useSyncExternalStore(subscribePalettePort, currentPalettePort, () => null);
+}
+
+/** Records a client-generated v1 projectId against the host's open_project_folder reply so
+ * CommandPalette's immediate handleNewThread(scopeProjectRef(env, projectId)) targets the real host project. */
+export function recordCreatedProjectAlias(clientProjectId: string, alias: CreatedProjectAlias): void {
+  createdProjectAliases.set(clientProjectId, alias);
+}
+
+export function consumeCreatedProjectAlias(clientProjectId: string): CreatedProjectAlias | null {
+  const hit = createdProjectAliases.get(clientProjectId) ?? null;
+  if (hit !== null) createdProjectAliases.delete(clientProjectId);
+  return hit;
+}
+
+export function clearPalettePortStateForTests(): void {
+  createdProjectAliases.clear();
+  installPalettePort(null);
+}

@@ -4056,7 +4056,7 @@
       "type": "object"
     },
     {
-      "description": "Watch exactly these open folders of a workspace (lane P3-F). Sending it again with the same\n`subId` replaces the set; `unsubscribe` (or closing the connection) drops every watch. At most\n[crate::limits::WORKSPACE_WATCH_DIRS_MAX] folders. The host answers `workspace_watching` once\nthe new folders are watched, then `workspace_changed` when a folder's listing may differ or a\nfile directly in it was written (its contents and git status; metadata-only changes are not\nreported).",
+      "description": "Watch exactly these open folders of a workspace (lane P3-F). Sending it again with the same\n`subId` replaces the set; `unsubscribe` (or closing the connection) drops every watch. At most\n[crate::limits::WORKSPACE_WATCH_DIRS_MAX] folders. The host answers `workspace_watching` once\nthe new folders are watched, then `workspace_changed` when a folder's listing may differ or a\nfile directly in it was written (its contents and git status; metadata-only changes are not\nreported). A repeated `subscribe_workspace` with the same `subId` changes the set of the same\nsubscription (`workspace_watching` confirms only the newly added folders), so frames already\nqueued for the earlier set can still arrive after the change, for example a\n`workspace_changed` for a folder no longer in the set; the client ignores a\n`workspace_changed` for a folder it no longer watches (C5-33).",
       "properties": {
         "cwd": {
           "type": "string"

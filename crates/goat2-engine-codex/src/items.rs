@@ -140,30 +140,61 @@ fn command_actions(actions: &[Value]) -> Vec<CommandAction> {
 }
 
 // v1: apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts:318-348, except the input:
-// GOAT 2 keeps a tool call as name, summary and engine locator only (docs/lanes/PART1.md fixed
+// GOAT 2 keeps a tool call as name, summary and engine locator (docs/lanes/PART1.md fixed
 // decisions; goat2-contracts ItemCompleted). Arguments and prompts stay in Codex's own record,
 // reachable through the locator, and are never stored; the one exception is the target a
-// goat_call names ([goat_call_target]). Of the output only its compact metadata stays
-// (`output_meta`, v1 compactDynamicToolOutput), so html-render and McpApp rows survive.
+// goat_call names ([goat_call_target]). The finished call carries its output ([kept_json]) and
+// its compact metadata (`output_meta`, v1 compactDynamicToolOutput): the host writes the output
+// to the thread's blobs and keeps the metadata in the log (owner data rule 2026-12-01).
 fn dynamic(name: String, summary: Option<String>, completed: bool) -> TurnItemBody {
-    tool_call(name, Value::Null, summary, None, completed)
+    tool_call(name, Value::Null, summary, None, None, completed)
 }
 
 fn tool_call(
     name: String,
     input: Value,
     summary: Option<String>,
+    output: Option<Value>,
     output_meta: Option<Box<goat2_contracts::CompactToolOutput>>,
     completed: bool,
 ) -> TurnItemBody {
     TurnItemBody::DynamicTool {
         tool_name: Some(name),
         input,
-        output: None,
-        output_omitted: completed.then_some(true),
+        output_omitted: (completed && output.is_none()).then_some(true),
+        output,
         tool_summary: summary,
         output_meta,
     }
+}
+
+/// Most output a finished tool item carries, in UTF-8 bytes: the store's read bound (8 MiB). The
+/// store makes the one visible cut at 256 KiB with its marker (owner data rule 2026-12-01, lane E
+/// slice 1): a command keeps its end (v1 CommandOutputHub.ts persistedCommandOutput :85-101), an
+/// MCP or dynamic tool its start (v1 WireProjection.ts truncateDetail :45). This bound only keeps
+/// an engine event from holding unbounded text and is never smaller than the store's.
+pub const OUTPUT_KEEP_BYTES: usize = 8 * 1024 * 1024;
+
+/// A command's output as the finished item carries it: whole up to [OUTPUT_KEEP_BYTES], else its
+/// end (never cut inside a character), the end the store keeps too. Cut only after redaction
+/// (crate::output::scrub_tool_call): a cut through a secret would leave a part of it no rule
+/// recognises (cc-03 review of 39a6663).
+pub fn kept_text(text: &str) -> String {
+    if text.len() <= OUTPUT_KEEP_BYTES {
+        return text.to_owned();
+    }
+    let mut start = text.len() - OUTPUT_KEEP_BYTES;
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    text[start..].to_owned()
+}
+
+/// An MCP or dynamic tool's output (v1's stored shape) when it fits [OUTPUT_KEEP_BYTES] as JSON;
+/// a larger one (images, long results) is not cut, which would break it, and stays readable from
+/// Codex through read_item.
+pub fn kept_json(output: Option<Value>) -> Option<Value> {
+    output.filter(|v| serde_json::to_string(v).is_ok_and(|s| s.len() <= OUTPUT_KEEP_BYTES))
 }
 
 /// The GOAT tool a goat_call to GOAT's own server ran, as `path`: v1's fold of the call's
@@ -184,11 +215,19 @@ fn goat_call_target(server: &str, tool: &str, arguments: &Value) -> Value {
     goat2_contracts::goat_call_target(arguments)
 }
 
-/// The compact metadata of the output v1 stored for a finished MCP or dynamic tool call
-/// (Adapters/CodexToolOutput.ts, [crate::detail::tool_output]).
-fn output_meta(stored: Value) -> Option<Box<goat2_contracts::CompactToolOutput>> {
-    let output = crate::detail::tool_output(&stored)?;
-    goat2_contracts::tool_output::compact_tool_output(Some(&output))
+/// The output v1 stored for a finished MCP or dynamic tool call (Adapters/CodexToolOutput.ts,
+/// [crate::detail::tool_output]) as the item carries it ([kept_json]), and its compact metadata.
+type ToolOutput = (
+    Option<Value>,
+    Option<Box<goat2_contracts::CompactToolOutput>>,
+);
+
+fn output_meta(stored: Value) -> ToolOutput {
+    let Some(output) = crate::detail::tool_output(&stored) else {
+        return (None, None);
+    };
+    let meta = goat2_contracts::tool_output::compact_tool_output(Some(&output));
+    (kept_json(Some(output)), meta)
 }
 
 // v1: apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts:4301-4844
@@ -196,8 +235,10 @@ pub fn completed_item(item: &ThreadItem, ctx: &ItemContext<'_>) -> Option<TurnIt
     project(item, ctx, true)
 }
 
-/// Project the engine's full record only for an explicit detail read. The regular event
-/// projection deliberately omits these fields so they do not enter the thread log.
+/// Project the engine's full record for an explicit detail read: the whole command line, a
+/// tool's arguments, the change set as a patch and the output without the [OUTPUT_KEEP_BYTES]
+/// cut. The regular event projection carries only the bounded output, which the host keeps in
+/// the thread's blobs; the rest never enters the thread log.
 pub fn read_item(
     item: &ThreadItem,
     raw: &Value,
@@ -309,17 +350,22 @@ fn project(item: &ThreadItem, ctx: &ItemContext<'_>, completed: bool) -> Option<
             command_actions: actions,
             exit_code,
             status: s,
+            aggregated_output,
             ..
         } => {
             if completed {
                 status = item_status(s.as_deref());
             }
+            let output = aggregated_output
+                .as_deref()
+                .filter(|_| completed)
+                .map(str::to_owned);
             TurnItemBody::CommandExecution {
                 // The command line is the call's summary, bounded (see [summary_line]).
                 input: summary_line(command),
                 command_actions: Some(command_actions(actions)),
-                output: None,
-                output_omitted: completed.then_some(true),
+                output_omitted: (completed && output.is_none()).then_some(true),
+                output,
                 output_indicates_failure: None,
                 exit_code: *exit_code,
             }
@@ -391,19 +437,20 @@ fn project(item: &ThreadItem, ctx: &ItemContext<'_>, completed: bool) -> Option<
             if completed {
                 status = item_status(s.as_deref());
             }
-            let meta = if completed {
+            let (output, meta) = if completed {
                 output_meta(json!({
                     "type": "mcpToolCall",
                     "result": result,
                     "error": error.as_ref().map(|e| json!({"message": e.message})),
                 }))
             } else {
-                None
+                (None, None)
             };
             tool_call(
                 format!("{server}.{tool}"),
                 goat_call_target(server, tool, arguments),
                 None,
+                output,
                 meta,
                 completed,
             )
@@ -425,16 +472,16 @@ fn project(item: &ThreadItem, ctx: &ItemContext<'_>, completed: bool) -> Option<
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map_or_else(|| tool.clone(), |ns| format!("{ns}.{tool}"));
-            let meta = if completed {
+            let (output, meta) = if completed {
                 output_meta(json!({
                     "type": "dynamicToolCall",
                     "contentItems": content_items,
                     "success": success,
                 }))
             } else {
-                None
+                (None, None)
             };
-            tool_call(name, Value::Null, None, meta, completed)
+            tool_call(name, Value::Null, None, output, meta, completed)
         }
         ThreadItem::ImageView { path, .. } if completed => {
             // The viewed path is the call's one-line summary.

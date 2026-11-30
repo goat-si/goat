@@ -19,13 +19,13 @@ import type { Goat2FleetView } from "./fleetAdapter";
 
 const MONO = '"Geist Mono", ui-monospace, monospace';
 const SANS = '"SF Pro", system-ui, sans-serif';
-const INK = "#0D0D0D";
-const DIM = "#6B7780";
-const RULE = "#E6EBEF";
+const INK = "var(--goat2-ink, #0D0D0D)";
+const DIM = "var(--goat2-muted, #6B7780)";
+const RULE = "var(--goat2-analysis-rule, #E6EBEF)";
 const ACCENT = "#0A84D6";
-/** The board's light tones per v1 heat tier (normal, warm, hot, burning). */
+/** The board's tones per v1 heat tier (normal, warm, hot, burning). */
 const TIER: Record<FleetHeatTier, string> = { normal: ACCENT, warm: "#D97706", hot: "#EA580C", burning: "#DC2626" };
-const NEEDS_YOU = "#0169CC";
+const NEEDS_YOU = "var(--goat2-accent-blue, #0169CC)";
 
 const label = (size = 10): CSSProperties => ({ boxSizing: "border-box", color: DIM, fontFamily: MONO, fontSize: size, letterSpacing: "0.12em", lineHeight: "14px", whiteSpace: "pre" });
 const mono = (color: string, size = 12): CSSProperties => ({ boxSizing: "border-box", color, fontFamily: MONO, fontSize: size, lineHeight: "16px", whiteSpace: "pre" });
@@ -46,7 +46,7 @@ function Stat(props: { readonly dot: string; readonly name: string; readonly val
       <div style={{ alignItems: "center", boxSizing: "border-box", display: "flex", gap: 10 }}>
         <div style={{ backgroundColor: props.dot, borderRadius: 4, flexShrink: 0, height: 7, width: 7 }} />
         <div style={{ ...label(11), color: INK }}>{props.name}</div>
-        <div style={{ borderTop: "1px dotted #C9D3DA", flexGrow: 1, height: 0, marginTop: 2 }} />
+        <div style={{ borderTop: "1px dotted var(--goat2-analysis-dotted, #C9D3DA)", flexGrow: 1, height: 0, marginTop: 2 }} />
         <div style={{ boxSizing: "border-box", color: INK, fontFamily: MONO, fontSize: 34, fontWeight: 600, lineHeight: "36px" }}>{props.value}</div>
       </div>
       {props.line === undefined ? null : <div style={{ paddingLeft: 17, color: DIM, fontFamily: SANS, fontSize: 11, lineHeight: "15px" }}>{props.line}</div>}
@@ -77,8 +77,8 @@ export function FleetAnalysis(props: { readonly view: Goat2FleetView; readonly l
   return (
     <div data-fleet-analysis="" role="tabpanel" id="fleet-analysis-panel" aria-labelledby="fleet-tab-analysis"
       style={{ boxSizing: "border-box", display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0, position: "relative",
-        background: "linear-gradient(rgba(10, 132, 214, 0.06) 1px, rgba(0, 0, 0, 0) 1px) 0% 0% / 28px 28px, linear-gradient(90deg, rgba(10, 132, 214, 0.06) 1px, rgba(0, 0, 0, 0) 1px) 0% 0% / 28px 28px, radial-gradient(circle at 55% 40%, rgba(10, 132, 214, 0.05), rgba(0, 0, 0, 0) 55%) 0% 0% / 100% 100% rgb(255, 255, 255)" }}>
-      <header style={{ alignItems: "center", backgroundColor: "#FAFBFCF2", boxShadow: `${RULE} 0px -1px 0px inset`, boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 20, height: 60, paddingInline: 28 }}>
+        background: "var(--goat2-analysis-bg)" }}>
+      <header style={{ alignItems: "center", backgroundColor: "var(--goat2-analysis-header, #FAFBFCF2)", boxShadow: `${RULE} 0px -1px 0px inset`, boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 20, height: 60, paddingInline: 28 }}>
         <div style={{ alignItems: "center", display: "flex", gap: 10 }}>
           <div style={{ backgroundColor: ACCENT, borderRadius: 4, height: 7, width: 7 }} />
           <h1 style={{ margin: 0, color: INK, fontFamily: SANS, fontSize: 18, fontWeight: 600, lineHeight: "22px" }}>Fleet</h1>
@@ -141,7 +141,7 @@ export function FleetAnalysis(props: { readonly view: Goat2FleetView; readonly l
                       </div>
                     </div>
                     <svg width="100" height="24" viewBox="0 0 100 24" aria-hidden style={{ flexShrink: 0 }}>
-                      <line x1="0" y1="20.5" x2="100" y2="20.5" stroke="#C9D3DA" strokeDasharray="2 3" />
+                      <line x1="0" y1="20.5" x2="100" y2="20.5" stroke="var(--goat2-analysis-dotted, #C9D3DA)" strokeDasharray="2 3" />
                       <path d={sparklinePath(samples.map((s) => s.cpu), 100, 24, 100)} fill="none" stroke={cpuColor} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
                     </svg>
                     <div style={{ ...mono(cpuColor), flexShrink: 0, textAlign: "right", width: 40 }}>{cpu === null ? "—" : `${cpu}%`}</div>

@@ -4,13 +4,15 @@
 // Lane F: useThreadShell answers a GOAT 2 card's shell (G6), except inside the thread sidebar.
 import { type EnvironmentId, type ProjectId, type ProviderInstanceId, type RepositoryIdentity, type ScopedProjectRef, type ScopedThreadRef, type ServerConfig, ThreadId } from "@goat/contracts";
 import type { EnvironmentProject, EnvironmentThread, EnvironmentThreadShell } from "@goat/client-runtime/state/models";
-import { GOAT2_SCRATCH_ROOT, useListedProjects } from "../goat2/newThreadDraft";
+import { GOAT2_SCRATCH_ROOT, listedProjects, useListedProjects } from "../goat2/newThreadDraft";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
-import { useContext, useMemo } from "react";
-import { useHostSelector } from "../../../host/HostProvider.tsx";
+import { useContext, useMemo, useSyncExternalStore } from "react";
+import { useHostSelector, useOptionalHostClient } from "../../../host/HostProvider.tsx";
+import type { ThreadCard } from "@goat2/contracts-rs";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
 import { cardShell } from "../goat2/sidebar/cardShell";
 import { InThreadSidebar } from "../goat2/sidebar/inThreadSidebar";
+import { usePalettePort } from "../goat2/palette/palettePort";
 
 export function useThreadRefs(): ReadonlyArray<ScopedThreadRef> {
   const cards = useHostSelector((snapshot) => snapshot.state.cards, Object.is);
@@ -41,8 +43,38 @@ export function useProjects(): ReadonlyArray<EnvironmentProject> {
   return useListedProjects();
 }
 
+const EMPTY_CARDS: Readonly<Record<string, ThreadCard>> = {};
+const NO_SUBSCRIBE = () => () => {};
+const READ_EMPTY_CARDS = () => EMPTY_CARDS;
+
+/** G20: All non-bot thread shells from HostState.cards (or installed PaletteHostPort in standalone tests),
+ * mapped through cardShell so lifted CommandPaletteThreadItems & CommandPaletteLookups search all local threads. */
 export function useThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
-  return [];
+  const client = useOptionalHostClient();
+  const palettePort = usePalettePort();
+  const hostCards = useSyncExternalStore(
+    client ? client.subscribe : NO_SUBSCRIBE,
+    client ? () => client.getSnapshot().state.cards : READ_EMPTY_CARDS,
+    READ_EMPTY_CARDS,
+  );
+  const cards = client ? hostCards : (palettePort?.cards() ?? EMPTY_CARDS);
+  return useMemo(() => {
+    const out: EnvironmentThreadShell[] = [];
+    for (const card of Object.values(cards)) {
+      if (card.kind === "bot") continue;
+      const shell = cardShell(card, cards);
+      if (shell !== null) out.push(shell);
+    }
+    return out;
+  }, [cards]);
+}
+
+export async function waitForProject(
+  ref: ScopedProjectRef,
+  _timeoutMs?: number,
+): Promise<EnvironmentProject | null> {
+  if (ref.environmentId !== GOAT2_ENVIRONMENT_ID) return null;
+  return listedProjects().find((project) => project.id === ref.projectId) ?? null;
 }
 
 /** P3-W (lifted RightPanelTab.tsx reads an environment's pull request capabilities). GOAT 2's one config (below) reports

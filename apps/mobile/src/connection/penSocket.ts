@@ -19,6 +19,8 @@ const requestPrefix = `${Date.now().toString(36)}-${Math.random().toString(36).s
 
 export class PenSocket implements Socket.WebSocketLike {
   readyState = 0;
+  /** The native error that failed this socket (e.g. a CodedError with code ERR_PEN_REFUSED for a 4401 at dial). */
+  failure: unknown;
   private readonly requestId = `${requestPrefix}-${++nextRequest}`;
   private readonly listeners = new Map<EventType, Set<{ listener: Listener; once: boolean }>>();
   private socketId: string | undefined;
@@ -96,6 +98,7 @@ export class PenSocket implements Socket.WebSocketLike {
 
   private fail(error: unknown): void {
     if (this.readyState === 3) return;
+    this.failure ??= error;
     this.dispatch("error", Object.assign(new Error(String(error)), { type: "error" }));
     this.finish(1006, "", false);
   }

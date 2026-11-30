@@ -13,15 +13,15 @@ import type { CommandResult } from "../host/wire.ts";
 import { SECURITY_RED } from "../fleet/machineActions.tsx";
 
 const FONT = '"SF Pro", system-ui, sans-serif';
-const INK = "#0D0D0D";
-const MUTED = "#5D5D5D";
-const FAINT = "#8F8F8F";
+const INK = "var(--goat2-ink, #0D0D0D)";
+const MUTED = "var(--goat2-muted, #5D5D5D)";
+const FAINT = "var(--goat2-faint, #8F8F8F)";
 const t = (size: number, line: number, color: string, weight?: number): CSSProperties => ({
   boxSizing: "border-box", color, fontFamily: FONT, fontSize: size, lineHeight: `${line}px`,
   ...(weight === undefined ? {} : { fontWeight: weight, fontVariationSettings: `"wght" ${weight}` }),
 });
 const BUTTON: CSSProperties = { all: "unset", alignItems: "center", borderRadius: 8, boxSizing: "border-box", cursor: "pointer", display: "flex", flexShrink: 0, gap: 6, height: 30, paddingInline: 12 };
-const FRAMED: CSSProperties = { ...BUTTON, boxShadow: "#DFDFDF 0px 0px 0px 1px inset" };
+const FRAMED: CSSProperties = { ...BUTTON, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset" };
 
 export function usePhonesFeed(): PhonesFeed {
   const client = useClient();
@@ -62,7 +62,7 @@ function Phone() {
 
 function Waiting({ pairing, busy, onAnswer }: { readonly pairing: PhonePairing; readonly busy: boolean; readonly onAnswer: (accept: boolean) => void }) {
   return (
-    <div data-phone-pairing={pairing.pairingId} style={{ alignItems: "center", borderBottom: "1px solid #F0F0F0", display: "flex", gap: 12, paddingBlock: 12, paddingInline: 14 }}>
+    <div data-phone-pairing={pairing.pairingId} style={{ alignItems: "center", borderBottom: "1px solid var(--goat2-line, #F0F0F0)", display: "flex", gap: 12, paddingBlock: 12, paddingInline: 14 }}>
       <Phone />
       <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 2, minWidth: 0 }}>
         <div style={t(13, 18, INK, 500)}>{`${pairing.name} wants to connect`}</div>
@@ -154,9 +154,9 @@ export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
           </button>
         </div>
       </div>
-      <div style={{ borderRadius: 12, boxShadow: "#ECECEC 0px 0px 0px 1px inset", display: "flex", flexDirection: "column", overflow: "clip" }}>
+      <div style={{ borderRadius: 12, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", display: "flex", flexDirection: "column", overflow: "clip" }}>
         {invite !== null && left !== null ? (
-          <div data-phone-invite="" style={{ alignItems: "center", borderBottom: "1px solid #F0F0F0", display: "flex", gap: 16, padding: 14 }}>
+          <div data-phone-invite="" style={{ alignItems: "center", borderBottom: "1px solid var(--goat2-line, #F0F0F0)", display: "flex", gap: 16, padding: 14 }}>
             <V1QRCodeSvg value={invite.qr} size={148} level="M" marginSize={1} title="Pairing QR code" />
             <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 4 }}>
               <div style={t(13, 18, INK, 500)}>Scan with GOAT on your phone</div>
@@ -171,7 +171,7 @@ export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
             onAnswer={(accept) => void run(pairing.pairingId, () => client.command({ type: "answer_phone_pairing", pairingId: pairing.pairingId, accept }))} />
         ))}
         {phones.map((phone) => (
-          <div key={phone.id} data-phone={phone.id} style={{ alignItems: "center", borderBottom: "1px solid #F0F0F0", display: "flex", gap: 12, paddingBlock: 12, paddingInline: 14 }}>
+          <div key={phone.id} data-phone={phone.id} style={{ alignItems: "center", borderBottom: "1px solid var(--goat2-line, #F0F0F0)", display: "flex", gap: 12, paddingBlock: 12, paddingInline: 14 }}>
             <Phone />
             <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 2, minWidth: 0 }}>
               <div style={{ ...t(13, 18, INK, 500), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{phone.name}</div>

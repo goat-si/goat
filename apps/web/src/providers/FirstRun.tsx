@@ -20,9 +20,9 @@ export function FirstRun({ entries, keptOff, hidden, onAdded, onBrowse }: { entr
         A provider is a coding agent GOAT runs for you, like Codex or Claude. {found.length > 0 ? "We found these on this Mac." : notChecked ? "GOAT checks whether one is installed when you add it." : "We didn\u2019t find one on this Mac yet."}
       </div>
       {found.length > 0 ? (
-        <div style={{ marginTop: 24, width: 556, borderRadius: 10, boxShadow: "#ECECEC 0px 0px 0px 1px inset", display: "flex", flexDirection: "column" }}>
+        <div style={{ marginTop: 24, width: 556, borderRadius: 10, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", display: "flex", flexDirection: "column" }}>
           {found.map((e, n) => (
-            <div key={e.instanceId} style={{ alignItems: "center", display: "flex", gap: 12, padding: "14px 16px", ...(n > 0 ? { borderTop: "1px solid #F0F0F0" } : {}) }}>
+            <div key={e.instanceId} style={{ alignItems: "center", display: "flex", gap: 12, padding: "14px 16px", ...(n > 0 ? { borderTop: "1px solid var(--goat2-line, #F0F0F0)" } : {}) }}>
               <Logo icon={iconOf(e)} tile={32} />
               <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 2 }}>
                 <div style={text(14, INK, 600)}>{titleParts(e).name}</div>

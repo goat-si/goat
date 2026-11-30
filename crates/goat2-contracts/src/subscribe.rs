@@ -1529,7 +1529,11 @@ pub enum ClientFrame {
     /// [crate::limits::WORKSPACE_WATCH_DIRS_MAX] folders. The host answers `workspace_watching` once
     /// the new folders are watched, then `workspace_changed` when a folder's listing may differ or a
     /// file directly in it was written (its contents and git status; metadata-only changes are not
-    /// reported).
+    /// reported). A repeated `subscribe_workspace` with the same `subId` changes the set of the same
+    /// subscription (`workspace_watching` confirms only the newly added folders), so frames already
+    /// queued for the earlier set can still arrive after the change, for example a
+    /// `workspace_changed` for a folder no longer in the set; the client ignores a
+    /// `workspace_changed` for a folder it no longer watches (C5-33).
     SubscribeWorkspace {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
@@ -3092,8 +3096,9 @@ pub enum HostFrame {
     /// snapshot belongs to its subscription: the client drops it on such an error, on
     /// `unsubscribe`, on an `error` frame for that `subId` and when the connection drops. After a
     /// host error it unsubscribes and subscribes again; subscribing again always uses a new `subId`
-    /// (frames the old subscription had already queued still arrive under the old one and are
-    /// ignored). A host that cannot send a part (for example its send queue for that subscription
+    /// (a host writes no frame of a subscription once it is unsubscribed or replaced; a client still
+    /// ignores any frame under the old `subId`, which an older host may send, C5-33). A host that
+    /// cannot send a part (for example its send queue for that subscription
     /// is full) ends the subscription with an `error` frame for that `subId`; it never skips a part.
     /// A host may send a list that fits in one frame (its own outgoing message limit) whole or as
     /// one part (`index` 0, `last: true`), and never sends a truncated list.
@@ -3112,9 +3117,9 @@ pub enum HostFrame {
         /// by a whole list or by the `last` part of a split snapshot; on a whole list or a completed
         /// snapshot, absence means the host reported no unreadable thread. A non-last part carrying it
         /// is a host error (C5-20's procedure: drop the snapshot, subscribe again with a new `subId`).
-        /// The client shows that `total` threads couldn't be read. Until lane E's host slice fills it,
-        /// goat2-host never sends it and its inbox may still leave out a damaged thread silently, so
-        /// absence proves a complete list only from that slice on. Absent-only; null is invalid.
+        /// The client shows that `total` threads couldn't be read. goat2-host fills it from goat2
+        /// ca59cd03b0 on (lane E), so absence means every thread was read; an older host never sends
+        /// it and may leave out a damaged thread silently. Absent-only; null is invalid.
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",

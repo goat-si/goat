@@ -8,6 +8,7 @@ import * as Option from "effect/Option";
 import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../goat2/environment";
 import { serverEnvironment, type Goat2ServerConfig } from "./server";
 import { hostHttpBase } from "../goat2/timeline/assetUrl.ts";
+import { usePalettePort } from "../goat2/palette/palettePort";
 
 export interface EnvironmentPresentation {
   readonly environmentId: EnvironmentId;
@@ -25,20 +26,33 @@ const ENTRY: ConnectionCatalogEntry = {
   enabled: true,
 };
 
-function presentation(serverConfig: Goat2ServerConfig | null): EnvironmentPresentation {
+function presentation(
+  serverConfig: Goat2ServerConfig | null,
+  connectedOverride: boolean | null,
+): EnvironmentPresentation {
+  const phase =
+    connectedOverride !== null
+      ? connectedOverride
+        ? "connected"
+        : "offline"
+      : serverConfig
+        ? "connected"
+        : "connecting";
   return {
     environmentId: GOAT2_ENVIRONMENT_ID,
     label: GOAT2_ENVIRONMENT_LABEL,
     displayUrl: null,
     relayManaged: false,
     entry: ENTRY,
-    connection: { phase: serverConfig ? "connected" : "connecting", error: null, traceId: null },
+    connection: { phase, error: null, traceId: null },
     serverConfig,
   };
 }
 
 function useLocal(): EnvironmentPresentation {
-  return presentation(useAtomValue(serverEnvironment.configValueAtom(GOAT2_ENVIRONMENT_ID)));
+  const serverConfig = useAtomValue(serverEnvironment.configValueAtom(GOAT2_ENVIRONMENT_ID));
+  const palettePort = usePalettePort();
+  return presentation(serverConfig, palettePort === null ? null : palettePort.connected);
 }
 
 export function useEnvironments() {

@@ -216,7 +216,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
         editorProps: {
           attributes: {
             class: cn(
-              "composer-tiptap goat2-input block max-h-52 min-h-[44px] w-full overflow-y-auto whitespace-pre-wrap break-words bg-transparent text-[14px] leading-[22px] text-[#0D0D0D] focus:outline-none",
+              "composer-tiptap goat2-input block max-h-52 min-h-[44px] w-full overflow-y-auto whitespace-pre-wrap break-words bg-transparent text-[14px] leading-[22px] text-foreground focus:outline-none",
               className,
             ),
             role: "textbox",
@@ -557,7 +557,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
             <span
               aria-hidden="true"
               data-composer-placeholder="true"
-              className="pointer-events-none absolute top-0 left-0 select-none truncate right-0 text-[14px] leading-[22px] text-[#5D5D5D]"
+              className="pointer-events-none absolute top-0 left-0 select-none truncate right-0 text-[14px] leading-[22px] text-muted-foreground"
             >
               {placeholder}
             </span>
