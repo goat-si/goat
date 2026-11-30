@@ -98,7 +98,8 @@ pub enum PlacementAnswer {
 }
 
 /// Peer-only frames. The sender is taken from the authenticated Pen session, never this frame.
-/// Target rows are keyed by `(lineageId, key)`. The placer deadline is 30 seconds; the target
+/// Target rows are keyed by the PlacementKey under the target's own control lineage.
+/// The placer deadline is 30 seconds; the target
 /// waits about 20 seconds to join before answering Pending. Deadline or stream loss becomes
 /// placer-local NoAnswer, never a refusal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
@@ -113,8 +114,6 @@ pub enum PeerFrame {
         #[serde(deserialize_with = "crate::subscribe::client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
         req_id: String,
-        /// The control record's lineage identifier.
-        lineage_id: String,
         key: PlacementKey,
         /// The control record's payload_json, carried byte for byte as a JSON string.
         /// Serde enforces the byte bound; JSON Schema maxLength counts Unicode code points.

@@ -4,15 +4,12 @@ import type { PlacementKey } from "./PlacementKey.ts";
 
 /**
  * Peer-only frames. The sender is taken from the authenticated Pen session, never this frame.
- * Target rows are keyed by `(lineageId, key)`. The placer deadline is 30 seconds; the target
+ * Target rows are keyed by the PlacementKey under the target's own control lineage.
+ * The placer deadline is 30 seconds; the target
  * waits about 20 seconds to join before answering Pending. Deadline or stream loss becomes
  * placer-local NoAnswer, never a refusal.
  */
-export type PeerFrame = { "type": "placement_start", reqId: string,
-/**
- * The control record's lineage identifier.
- */
-lineageId: string, key: PlacementKey,
+export type PeerFrame = { "type": "placement_start", reqId: string, key: PlacementKey,
 /**
  * The control record's payload_json, carried byte for byte as a JSON string.
  * Serde enforces the byte bound; JSON Schema maxLength counts Unicode code points.

@@ -178,17 +178,13 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Peer-only frames. The sender is taken from the authenticated Pen session, never this frame.\nTarget rows are keyed by `(lineageId, key)`. The placer deadline is 30 seconds; the target\nwaits about 20 seconds to join before answering Pending. Deadline or stream loss becomes\nplacer-local NoAnswer, never a refusal.",
+  "description": "Peer-only frames. The sender is taken from the authenticated Pen session, never this frame.\nTarget rows are keyed by the PlacementKey under the target's own control lineage.\nThe placer deadline is 30 seconds; the target\nwaits about 20 seconds to join before answering Pending. Deadline or stream loss becomes\nplacer-local NoAnswer, never a refusal.",
   "oneOf": [
     {
       "additionalProperties": false,
       "properties": {
         "key": {
           "$ref": "#/$defs/PlacementKey"
-        },
-        "lineageId": {
-          "description": "The control record's lineage identifier.",
-          "type": "string"
         },
         "payloadJson": {
           "description": "The control record's payload_json, carried byte for byte as a JSON string.\nSerde enforces the byte bound; JSON Schema maxLength counts Unicode code points.",
@@ -208,7 +204,6 @@
       "required": [
         "type",
         "reqId",
-        "lineageId",
         "key",
         "payloadJson"
       ],

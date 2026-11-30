@@ -7364,7 +7364,6 @@ export const peer_frame__start = {
     "issuedAtMs": 123456,
     "ownerKey": "owner-1"
   },
-  "lineageId": "lineage-1",
   "payloadJson": "{ \"text\": \"hello\\nworld\" }",
   "reqId": "request-1",
   "type": "placement_start"

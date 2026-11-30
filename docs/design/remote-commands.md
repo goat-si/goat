@@ -13,11 +13,14 @@ return `not_available` behind a switch.
 `start_thread{machine}` uses R-H placement. The placer checks the target's `placement.start/1`
 MeshHello capability before PlacementResolve; if absent, return local `not_available`. An existing
 attempt stays pinned to its target if that target loses the capability. For each attempt, send
-`placement_start` on the Pen peer stream with a request ID, control lineage ID, placement key and
+`placement_start` on the Pen peer stream with a request ID, placement key and
 the control record's `payload_json` byte for byte as a JSON string. The sender's identity comes
-from the Pen session, never the frame. Target rows are keyed by `(lineageId, key)`.
+from the Pen session, never the frame. Target rows are keyed by the PlacementKey under the target's
+own control lineage.
 
-The target's `admit_and_start` hook owns lineage, visibility and digest checks. Record or payload
+The target's `admit_and_start` hook takes the key, placer node ID from the session, payload bytes
+and start operation. It reads the lineage locally and owns lineage, visibility and digest checks.
+Record or payload
 digest mismatch is `conflicting`; if the control view cannot yet see the attempt, return `pending`.
 The target joins for about 20 seconds before returning pending; the placer deadline is 30 seconds.
 Deadline or stream loss is placer-local `NoAnswer`, never a refusal. Other answers represent a

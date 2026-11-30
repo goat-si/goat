@@ -2,7 +2,7 @@ use goat2_contracts::{ClientFrame, PeerFrame, PlacementAnswer, codegen, limits};
 use serde_json::{Value, json};
 
 fn start() -> Value {
-    json!({"type":"placement_start", "reqId":"r", "lineageId":"l", "key":
+    json!({"type":"placement_start", "reqId":"r", "key":
         {"ownerKey":"owner", "attempt":1, "issuedAtMs":2, "fence":3}, "payloadJson":" {\"a\": 1} "})
 }
 
@@ -21,6 +21,9 @@ fn peer_frames_are_closed_and_not_client_frames() {
         }
         assert!(serde_json::from_value::<PeerFrame>(bad).is_err());
     }
+    let mut bad = original.clone();
+    bad["lineageId"] = json!("sender-claimed");
+    assert!(serde_json::from_value::<PeerFrame>(bad).is_err());
     let mut bad = original.clone();
     bad["reqId"] = json!("");
     assert!(serde_json::from_value::<PeerFrame>(bad).is_err());
