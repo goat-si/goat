@@ -762,6 +762,9 @@ impl<'de> Deserialize<'de> for FleetSummary {
     }
 }
 
+/// Peer supports placed remote starts on the Pen stream.
+pub const MESH_CAP_PLACEMENT_START: &str = "placement.start/1";
+
 #[derive(Debug, Clone, PartialEq, Eq, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MeshHello {

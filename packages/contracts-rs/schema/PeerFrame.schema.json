@@ -1,0 +1,242 @@
+{
+  "$defs": {
+    "PlacementAdmitRefusal": {
+      "description": "Maps to fleet `AdmitRefusal` by variant name.",
+      "enum": [
+        "expired",
+        "future",
+        "placer_bound"
+      ],
+      "type": "string"
+    },
+    "PlacementAnswer": {
+      "description": "Wire mapping from fleet `TargetAnswer`: Started, NotStarted, Conflicting and Pending map\nfield for field; Refused(refusal) maps to Refused { kind }, and StoreUnavailable(reason) to\nStoreUnavailable { reason }. ResourceExhausted is a peer-stream limit, not a fleet answer.\nFleet's NoAnswer is placer-local and has no wire representation.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "runId": {
+              "type": "string"
+            },
+            "threadId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "threadId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "reason": {
+              "type": "string"
+            },
+            "refused": {
+              "$ref": "#/$defs/PlacementFencedRefusal"
+            },
+            "threadId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "not_started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/PlacementAdmitRefusal"
+            },
+            "type": {
+              "const": "refused",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The control record or payload digest differs from the request.",
+          "properties": {
+            "type": {
+              "const": "conflicting",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The target's control view cannot yet see the attempt.",
+          "properties": {
+            "type": {
+              "const": "pending",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "reason": {
+              "type": "string"
+            },
+            "type": {
+              "const": "store_unavailable",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The peer stream's in-flight bound has been reached.",
+          "properties": {
+            "type": {
+              "const": "resource_exhausted",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PlacementFencedRefusal": {
+      "description": "Maps to fleet `FencedRefusal` by variant name.",
+      "enum": [
+        "full",
+        "cordoned"
+      ],
+      "type": "string"
+    },
+    "PlacementKey": {
+      "additionalProperties": false,
+      "description": "Wire counterpart of `goat2_fleet::admission::PlacementKey`, field for field.",
+      "properties": {
+        "attempt": {
+          "description": "Integers are bounded by the wire-safe JavaScript integer limit.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "fence": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "issuedAtMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ownerKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ownerKey",
+        "attempt",
+        "issuedAtMs",
+        "fence"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Peer-only frames. The sender is taken from the authenticated Pen session, never this frame.\nTarget rows are keyed by `(lineageId, key)`. The placer deadline is 30 seconds; the target\nwaits about 20 seconds to join before answering Pending. Deadline or stream loss becomes\nplacer-local NoAnswer, never a refusal.",
+  "oneOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/PlacementKey"
+        },
+        "lineageId": {
+          "description": "The control record's lineage identifier.",
+          "type": "string"
+        },
+        "payloadJson": {
+          "description": "The control record's payload_json, carried byte for byte as a JSON string.\nSerde enforces the byte bound; JSON Schema maxLength counts Unicode code points.",
+          "maxLength": 8388608,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "placement_start",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "lineageId",
+        "key",
+        "payloadJson"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "answer": {
+          "$ref": "#/$defs/PlacementAnswer"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "placement_answer",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "answer"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "PeerFrame"
+}
