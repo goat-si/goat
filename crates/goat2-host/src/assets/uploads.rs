@@ -53,9 +53,26 @@ pub const PARTIAL_UPLOAD_MAX_AGE_MS: u64 = 60 * 60 * 1000;
 pub const SWEEP_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
 const UPLOADS_DIR: &str = "uploads";
+/// Draft uploads (minted without a thread, C5-36 slice 2) live in \`<dataDir>/attachment-uploads/\`
+/// with the same record, part and blob layout as a thread's. Inside this module that area is named
+/// by this id, which no thread folder can have (a thread folder never starts with a dot), so the
+/// URL token, the record lock and the sweep treat it like one more folder.
+const DRAFT: &str = ".draft";
+const DRAFTS_DIR: &str = "attachment-uploads";
+/// A draft's record outlives its binding or sweep this long, so its key still replays; then it
+/// goes, which keeps the host-wide draft record small.
+pub const DRAFT_RECORD_KEEP_MS: u64 = 7 * PENDING_ATTACHMENT_MAX_AGE_MS;
 const RECORD_FILE: &str = "uploads.json";
 const BLOB_DIR: &str = "blobs";
 const PART_SUFFIX: &str = ".part";
+
+fn draft_id() -> ThreadId {
+    ThreadId::from(DRAFT)
+}
+
+fn is_draft(id: &ThreadId) -> bool {
+    id.as_str() == DRAFT
+}
 
 /// Milliseconds since the Unix epoch; tests inject their own.
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
@@ -100,6 +117,48 @@ struct Upload {
     /// answer stay, so a resend still replays (an expired URL) or conflicts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     swept_at: Option<u64>,
+    /// A draft upload: the thread it is bound to for good, once the input that bound it is in
+    /// that thread's log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bound_to: Option<ThreadId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bound_at: Option<u64>,
+    /// A draft upload an input is binding: final once that input's line is in the thread's log,
+    /// undone when it is not ([AttachmentUploads::settle_binding]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    binding: Option<Binding>,
+}
+
+/// A tentative binding: the thread and the input (its clientRequestId) that names the draft.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct Binding {
+    thread: ThreadId,
+    key: String,
+    at: u64,
+    /// This binding attempt (unique per process run, [AttachmentUploads::next_attempt]): a settle
+    /// acts only on its own attempt, so a refused input's late settle never undoes a same-key
+    /// retry that took the binding over (lane E check of 3c5853abc6..c9a4fefa1c).
+    #[serde(default)]
+    attempt: u64,
+}
+
+/// Where a binding can stop (tests: [AttachmentUploads::fail_binding_for_tests]).
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BindStep {
+    AfterMark,
+    AfterLink,
+    AfterIndex,
+    AfterRecord,
+    BeforeFinalize,
+}
+
+enum BindFailed {
+    /// Stop as a crash would: nothing undone.
+    Crashed,
+    /// A storage error: undo now.
+    Undo,
 }
 
 impl Upload {
@@ -209,11 +268,24 @@ pub enum ResolveError {
     /// A blob or any other field other than the host's record of that thread's upload.
     #[error("an attachment does not match its upload")]
     Mismatch,
+    /// A draft upload another thread's input bound already (C5-36: any other thread is refused).
+    #[error("an attachment belongs to another thread")]
+    OtherThread,
     /// No finished upload of that id on that thread.
     #[error("an attachment was not uploaded to this thread")]
     NotUploaded,
     #[error("the attachments could not be read")]
     Storage,
+}
+
+/// An input's attachments as the host recorded them, and the drafts this resolve bound to the
+/// thread (to settle once the input is accepted or refused: [AttachmentUploads::settle_binding]).
+#[derive(Debug, Default)]
+pub struct Resolved {
+    pub attachments: Vec<ChatAttachment>,
+    pub bound: Vec<String>,
+    /// The binding attempt of `bound` (0 when nothing was bound).
+    pub attempt: u64,
 }
 
 /// What one sweep removed.
@@ -226,6 +298,7 @@ pub struct SweepReport {
 /// The host's attachment uploads: records, the PUT and send-time resolution.
 pub struct AttachmentUploads {
     threads_dir: PathBuf,
+    drafts_dir: PathBuf,
     assets: Arc<AssetService>,
     clock: Clock,
     /// One lock per thread for its record (never held while bytes stream).
@@ -236,8 +309,22 @@ pub struct AttachmentUploads {
     active_parts: Arc<Mutex<HashSet<PathBuf>>>,
     /// One publish at a time per thread (review r2 P1 on 063401871b): the copy fallback's
     /// "nothing there yet, then move in" and its undo must not interleave with another upload's
-    /// publish. Held only for the publish step, never while bytes stream.
+    /// publish. Held only for the publish step, never while bytes stream. In-process only, which
+    /// is enough because one host serves a data folder (the second-host refusal, core/mod.rs); an
+    /// entry goes when its last publish ends.
     publish_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// Drafts an input in this process is binding now, by draft id, with that input's key: a
+    /// settle from the log (startup, sweep) leaves them alone.
+    in_flight: Mutex<HashMap<String, u64>>,
+    /// The next binding attempt id; starts at this run's clock in microseconds so ids never repeat
+    /// across restarts.
+    next_attempt: std::sync::atomic::AtomicU64,
+    /// Tests: refused settles wait here ([Self::hold_settles_for_tests]).
+    settle_hold: Mutex<[Option<SettleHold>; 2]>,
+    /// Tests: refuse the next input once its drafts are bound ([Self::refuse_next_bound_input_for_tests]).
+    refuse_next: std::sync::atomic::AtomicBool,
+    /// Tests: where a binding stops ([Self::fail_binding_for_tests]).
+    bind_failpoint: Mutex<Option<(BindStep, bool)>>,
     /// Tests: publish by copy as on a file system without hard links.
     force_copy: std::sync::atomic::AtomicBool,
     /// Tests: copies about to be moved in wait (at most a second) for a second one there.
@@ -246,6 +333,44 @@ pub struct AttachmentUploads {
 
 /// Tests: how many copies reached the move, and a wake for the ones waiting there.
 type Rendezvous = (Mutex<usize>, std::sync::Condvar);
+
+/// Tests: a gate refused settles wait at ([AttachmentUploads::hold_settles_for_tests]).
+#[doc(hidden)]
+#[derive(Clone, Default)]
+pub struct SettleHold(Arc<(Mutex<HoldState>, std::sync::Condvar)>);
+
+/// (released, waiting, finished).
+type HoldState = (bool, usize, usize);
+
+impl SettleHold {
+    /// Settles waiting at the gate now.
+    pub fn waiting(&self) -> usize {
+        self.0.0.lock().expect("hold").1
+    }
+
+    /// Settles that passed the gate and finished.
+    pub fn done(&self) -> usize {
+        self.0.0.lock().expect("hold").2
+    }
+
+    pub fn release(&self) {
+        self.0.0.lock().expect("hold").0 = true;
+        self.0.1.notify_all();
+    }
+
+    fn wait(&self) {
+        let mut state = self.0.0.lock().expect("hold");
+        state.1 += 1;
+        while !state.0 {
+            state = self.0.1.wait(state).expect("hold");
+        }
+        state.1 -= 1;
+    }
+
+    fn finished(&self) {
+        self.0.0.lock().expect("hold").2 += 1;
+    }
+}
 
 /// A part file being written, removed (file and entry) when dropped, published or not.
 struct PartFile(PathBuf, Arc<Mutex<HashSet<PathBuf>>>);
@@ -369,8 +494,12 @@ fn file_sha256(path: &Path) -> std::io::Result<(u64, String)> {
 
 impl AttachmentUploads {
     pub fn new(threads_dir: PathBuf, assets: Arc<AssetService>, clock: Clock) -> Self {
+        let drafts_dir = threads_dir
+            .parent()
+            .map_or_else(|| PathBuf::from(DRAFTS_DIR), |d| d.join(DRAFTS_DIR));
         Self {
             threads_dir,
+            drafts_dir,
             assets,
             clock,
             locks: Mutex::new(HashMap::new()),
@@ -378,6 +507,15 @@ impl AttachmentUploads {
             active_parts: Arc::default(),
             publish_locks: Mutex::new(HashMap::new()),
             force_copy: std::sync::atomic::AtomicBool::new(false),
+            in_flight: Mutex::new(HashMap::new()),
+            next_attempt: std::sync::atomic::AtomicU64::new(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(1, |d| d.as_micros() as u64),
+            ),
+            settle_hold: Mutex::new([None, None]),
+            refuse_next: std::sync::atomic::AtomicBool::new(false),
+            bind_failpoint: Mutex::new(None),
             copy_rendezvous: Mutex::new(None),
         }
     }
@@ -430,7 +568,11 @@ impl AttachmentUploads {
 
     /// The thread folder, only when it is a plain existing folder.
     fn thread_dir(&self, thread_id: &ThreadId) -> Option<PathBuf> {
-        let dir = thread_folder(&self.threads_dir, thread_id)?;
+        let dir = if is_draft(thread_id) {
+            self.drafts_dir.clone()
+        } else {
+            thread_folder(&self.threads_dir, thread_id)?
+        };
         std::fs::symlink_metadata(&dir)
             .is_ok_and(|m| m.is_dir())
             .then_some(dir)
@@ -498,15 +640,31 @@ impl AttachmentUploads {
 
     /// `create_attachment_upload_url`: a new upload, or the same answer again for a
     /// `clientRequestId` this thread already made one for (also after the URL expired).
+    /// Without a thread, a draft upload in the host's draft area, bound later by the first input
+    /// that names it.
     pub fn create(
         &self,
-        thread_id: &ThreadId,
+        thread_id: Option<&ThreadId>,
         client_request_id: &str,
         request: AttachmentUploadRequest,
     ) -> Result<AttachmentUploadUrl, CreateError> {
-        let thread_dir = self
-            .thread_dir(thread_id)
-            .ok_or(CreateError::ThreadNotFound)?;
+        let draft = draft_id();
+        let thread_id = match thread_id {
+            Some(id) => id,
+            None => {
+                match std::fs::create_dir(&self.drafts_dir) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(_) => return Err(CreateError::Storage),
+                }
+                &draft
+            }
+        };
+        let thread_dir = self.thread_dir(thread_id).ok_or(if is_draft(thread_id) {
+            CreateError::Storage
+        } else {
+            CreateError::ThreadNotFound
+        })?;
         let lock = self.thread_lock(thread_id);
         let _guard = lock.lock().expect("upload record");
         let mut record = Self::read_record(&thread_dir).map_err(|_| CreateError::Storage)?;
@@ -560,6 +718,9 @@ impl AttachmentUploads {
             uploaded_at: None,
             sent_at: None,
             swept_at: None,
+            bound_to: None,
+            bound_at: None,
+            binding: None,
         };
         let answer = upload.answer(thread_id, &attachment_id);
         record.v = 1;
@@ -578,7 +739,12 @@ impl AttachmentUploads {
         let upload = record
             .uploads
             .get(&attachment_id)
-            .filter(|u| same_secret(&u.token, &secret) && u.swept_at.is_none())
+            .filter(|u| {
+                same_secret(&u.token, &secret)
+                    && u.swept_at.is_none()
+                    && u.bound_to.is_none()
+                    && u.binding.is_none()
+            })
             .ok_or(UploadError::NotFound)?;
         if upload.expires_at <= self.now() {
             return Err(UploadError::NotFound);
@@ -691,15 +857,35 @@ impl AttachmentUploads {
         part: &PartFile,
         digest: &str,
     ) -> Result<ChatAttachment, UploadError> {
-        let thread_dir = self.thread_dir(thread_id).ok_or(UploadError::NotFound)?;
+        let key = thread_id.as_str().to_string();
         let publishing = self
             .publish_locks
             .lock()
             .expect("publish locks")
-            .entry(thread_id.as_str().to_string())
+            .entry(key.clone())
             .or_default()
             .clone();
-        let _publishing = publishing.lock().expect("publish");
+        let published = {
+            let _publishing = publishing.lock().expect("publish");
+            self.publish_one(thread_id, attachment_id, upload, part, digest)
+        };
+        // The map keeps no entry for a thread nothing publishes to (review r2 check P3).
+        let mut locks = self.publish_locks.lock().expect("publish locks");
+        if Arc::strong_count(&publishing) == 2 {
+            locks.remove(&key);
+        }
+        published
+    }
+
+    fn publish_one(
+        &self,
+        thread_id: &ThreadId,
+        attachment_id: &str,
+        upload: &Upload,
+        part: &PartFile,
+        digest: &str,
+    ) -> Result<ChatAttachment, UploadError> {
+        let thread_dir = self.thread_dir(thread_id).ok_or(UploadError::NotFound)?;
         let name = Self::blob_name(attachment_id, upload);
         let blobs = thread_dir.join(BLOB_DIR);
         match std::fs::create_dir(&blobs) {
@@ -743,25 +929,29 @@ impl AttachmentUploads {
             }
             e
         };
-        self.assets
-            .adopt_thread_blob(
-                thread_id,
-                attachment_id,
-                Self::index_mime(&upload.mime_type),
-                &blob,
-                digest,
-            )
-            .map_err(|e| {
-                undo(match e {
-                    super::AssetError::Conflict => UploadError::Conflict,
-                    super::AssetError::NotFound => UploadError::NotFound,
-                    _ => UploadError::Storage,
-                })
-            })?;
+        // A draft has no asset index until a thread binds it.
+        let indexed = !is_draft(thread_id);
+        if indexed {
+            self.assets
+                .adopt_thread_blob(
+                    thread_id,
+                    attachment_id,
+                    Self::index_mime(&upload.mime_type),
+                    &blob,
+                    digest,
+                )
+                .map_err(|e| {
+                    undo(match e {
+                        super::AssetError::Conflict => UploadError::Conflict,
+                        super::AssetError::NotFound => UploadError::NotFound,
+                        _ => UploadError::Storage,
+                    })
+                })?;
+        }
         let lock = self.thread_lock(thread_id);
         let _guard = lock.lock().expect("upload record");
         let forget = |e: UploadError| {
-            if created {
+            if created && indexed {
                 self.assets
                     .forget_thread_blob(thread_id, attachment_id, &blob);
             }
@@ -770,11 +960,12 @@ impl AttachmentUploads {
         let mut record =
             Self::read_record(&thread_dir).map_err(|_| forget(UploadError::Storage))?;
         // Swept while the bytes streamed: nothing to publish into.
-        let Some(kept) = record
-            .uploads
-            .get_mut(attachment_id)
-            .filter(|u| u.token == upload.token && u.swept_at.is_none())
-        else {
+        let Some(kept) = record.uploads.get_mut(attachment_id).filter(|u| {
+            u.token == upload.token
+                && u.swept_at.is_none()
+                && u.bound_to.is_none()
+                && u.binding.is_none()
+        }) else {
             return Err(forget(UploadError::NotFound));
         };
         match &kept.sha256 {
@@ -792,18 +983,26 @@ impl AttachmentUploads {
         }
     }
 
-    /// `send_input`'s attachments as the host recorded them for this thread. Each must be a
-    /// finished upload of this thread, named as its PUT answered it (the `blob` may be left
-    /// out). With `mark`, each is recorded as sent before this returns, so the sweep keeps it.
-    /// An upload may be sent again in later inputs: the record and blob stay with the thread.
+    /// `send_input`'s and `start_thread`'s attachments as the host recorded them. Each must be a
+    /// finished upload of this thread, or a draft upload no other thread holds (finally or
+    /// tentatively), named as its PUT answered it (the `blob` may be left out), with its bytes
+    /// still there. Without a thread (a `start_thread` checked before its thread exists) only free
+    /// drafts qualify, and nothing is marked. With `mark` (and the input's `key`, its
+    /// clientRequestId), own uploads are recorded as sent and each draft is bound to this thread
+    /// tentatively, for this input: the draft record first, then the bytes into the thread's
+    /// blobs, its asset index and its record. The binding is final only once that input's line is
+    /// in the thread's log ([Self::settle_binding]); a draft tentatively bound to this thread by
+    /// an earlier input (a retry, or a resend after a refusal or a crash) is taken over by this
+    /// one. Never reads the log, so it can run under the host's command lock.
     pub fn resolve_for_send(
         &self,
-        thread_id: &ThreadId,
+        thread_id: Option<&ThreadId>,
         sent: &[ChatAttachment],
         mark: bool,
-    ) -> Result<Vec<ChatAttachment>, ResolveError> {
+        key: Option<&str>,
+    ) -> Result<Resolved, ResolveError> {
         if sent.is_empty() {
-            return Ok(Vec::new());
+            return Ok(Resolved::default());
         }
         if sent.len() > ATTACHMENTS_PER_INPUT_MAX {
             return Err(ResolveError::TooMany);
@@ -827,26 +1026,82 @@ impl AttachmentUploads {
         if image_bytes > ATTACHMENT_IMAGE_BYTES_PER_INPUT_MAX {
             return Err(ResolveError::ImagesTooLarge);
         }
-        let thread_dir = self
-            .thread_dir(thread_id)
-            .ok_or(ResolveError::NotUploaded)?;
-        let lock = self.thread_lock(thread_id);
-        let _guard = lock.lock().expect("upload record");
-        let mut record = Self::read_record(&thread_dir).map_err(|_| ResolveError::Storage)?;
+        let draft = draft_id();
+        // Lock order: the draft area, then the thread (nothing takes two threads' locks).
+        let draft_lock = self.thread_lock(&draft);
+        let _draft_guard = draft_lock.lock().expect("upload record");
+        let thread_lock = thread_id.map(|t| self.thread_lock(t));
+        let _thread_guard = thread_lock
+            .as_ref()
+            .map(|l| l.lock().expect("upload record"));
+        let thread_dir = match thread_id {
+            Some(t) => Some(self.thread_dir(t).ok_or(ResolveError::NotUploaded)?),
+            None => None,
+        };
+        let mut record = match &thread_dir {
+            Some(dir) => Self::read_record(dir).map_err(|_| ResolveError::Storage)?,
+            None => Record::default(),
+        };
+        let drafts_dir = self.thread_dir(&draft);
+        let mut drafts: Option<Record> = None;
+        let mine = |t: &ThreadId| Some(t) == thread_id;
         let mut out = Vec::with_capacity(sent.len());
+        let mut to_bind: Vec<String> = Vec::new();
         for given in sent {
-            let host = record
-                .uploads
-                .get(&given.id)
-                .and_then(|u| u.attachment(&given.id))
-                .ok_or(ResolveError::NotUploaded)?;
+            let own = record.uploads.get(&given.id);
+            // A thread's own upload, minted for it (a draft's entry carries no key or token).
+            let minted_here =
+                own.is_some_and(|u| !u.client_request_id.is_empty() || !u.token.is_empty());
+            let (host, dir) = if let (true, Some(dir)) = (minted_here, &thread_dir) {
+                let host = own
+                    .and_then(|u| u.attachment(&given.id))
+                    .ok_or(ResolveError::NotUploaded)?;
+                (host, dir.clone())
+            } else {
+                let Some(drafts_dir) = &drafts_dir else {
+                    return Err(ResolveError::NotUploaded);
+                };
+                if drafts.is_none() {
+                    drafts =
+                        Some(Self::read_record(drafts_dir).map_err(|_| ResolveError::Storage)?);
+                }
+                let upload = drafts
+                    .as_ref()
+                    .and_then(|r| r.uploads.get(&given.id))
+                    .ok_or(ResolveError::NotUploaded)?;
+                match (&upload.bound_to, &upload.binding) {
+                    // Finally bound to another thread, or tentatively to another input's thread
+                    // (refused until that binding is settled and frees it).
+                    (Some(bound), _) if !mine(bound) => return Err(ResolveError::OtherThread),
+                    (_, Some(binding)) if !mine(&binding.thread) => {
+                        return Err(ResolveError::OtherThread);
+                    }
+                    // This thread's for good: its own entry.
+                    (Some(_), None) => {
+                        let (Some(host), Some(dir)) =
+                            (own.and_then(|u| u.attachment(&given.id)), &thread_dir)
+                        else {
+                            return Err(ResolveError::NotUploaded);
+                        };
+                        (host, dir.clone())
+                    }
+                    // Free, or tentatively this thread's: bound (again) by this input.
+                    _ => {
+                        let host = upload
+                            .attachment(&given.id)
+                            .ok_or(ResolveError::NotUploaded)?;
+                        to_bind.push(given.id.clone());
+                        (host, drafts_dir.clone())
+                    }
+                }
+            };
             // The bytes must still be there, a plain file of the recorded size (v1
             // AttachmentClaims.ts:141-157), or the input would name bytes no engine can read.
             let present = host.blob.as_ref().is_some_and(|b| {
                 b.path
                     .strip_prefix("blobs/")
                     .filter(|n| valid_blob_file(n))
-                    .and_then(|n| std::fs::symlink_metadata(thread_dir.join(BLOB_DIR).join(n)).ok())
+                    .and_then(|n| std::fs::symlink_metadata(dir.join(BLOB_DIR).join(n)).ok())
                     .is_some_and(|m| m.is_file() && m.len() == b.size_bytes)
             });
             if !present {
@@ -865,22 +1120,400 @@ impl AttachmentUploads {
             }
             out.push(host);
         }
-        if mark {
-            let now = self.now();
-            let mut changed = false;
-            for given in sent {
-                if let Some(upload) = record.uploads.get_mut(&given.id)
-                    && upload.sent_at.is_none()
-                {
-                    upload.sent_at = Some(now);
-                    changed = true;
+        let (true, Some(thread_id), Some(thread_dir), Some(key)) =
+            (mark, thread_id, &thread_dir, key)
+        else {
+            return Ok(Resolved {
+                attachments: out,
+                ..Resolved::default()
+            });
+        };
+        let now = self.now();
+        let attempt = self
+            .next_attempt
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if let (false, Some(drafts_dir), Some(drafts)) =
+            (to_bind.is_empty(), &drafts_dir, drafts.as_mut())
+        {
+            {
+                let mut in_flight = self.in_flight.lock().expect("in flight");
+                for id in &to_bind {
+                    in_flight.insert(id.clone(), attempt);
                 }
             }
-            if changed {
-                Self::write_record(&thread_dir, &record).map_err(|_| ResolveError::Storage)?;
+            match self.bind(
+                thread_id,
+                thread_dir,
+                drafts_dir,
+                drafts,
+                &mut record,
+                &to_bind,
+                key,
+                attempt,
+                now,
+            ) {
+                Ok(()) => {}
+                Err(BindFailed::Crashed) => return Err(ResolveError::Storage),
+                Err(BindFailed::Undo) => {
+                    // A storage error before the input: undone at once (the draft is free again).
+                    self.undo_binding(thread_id, thread_dir, drafts_dir, &to_bind, key, attempt);
+                    let mut in_flight = self.in_flight.lock().expect("in flight");
+                    for id in &to_bind {
+                        in_flight.remove(id);
+                    }
+                    return Err(ResolveError::Storage);
+                }
             }
         }
-        Ok(out)
+        let mut changed = false;
+        for given in sent {
+            if let Some(upload) = record.uploads.get_mut(&given.id)
+                && upload.sent_at.is_none()
+            {
+                upload.sent_at = Some(now);
+                changed = true;
+            }
+        }
+        if changed {
+            Self::write_record(thread_dir, &record).map_err(|_| ResolveError::Storage)?;
+        }
+        Ok(Resolved {
+            attachments: out,
+            bound: to_bind,
+            attempt,
+        })
+    }
+
+    /// Steps of a binding, for [Self::fail_binding_for_tests].
+    fn failpoint(&self, step: BindStep) -> Result<(), BindFailed> {
+        match *self.bind_failpoint.lock().expect("failpoint") {
+            Some((at, crash)) if at == step => Err(if crash {
+                BindFailed::Crashed
+            } else {
+                BindFailed::Undo
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    /// The tentative binding of [Self::resolve_for_send]: the draft record (binding), then each
+    /// draft's bytes into the thread's blobs under the same name (same blob ref), its asset
+    /// index, and the thread record (sent; the token and key stay with the draft).
+    #[allow(clippy::too_many_arguments)]
+    fn bind(
+        &self,
+        thread_id: &ThreadId,
+        thread_dir: &Path,
+        drafts_dir: &Path,
+        drafts: &mut Record,
+        record: &mut Record,
+        to_bind: &[String],
+        key: &str,
+        attempt: u64,
+        now: u64,
+    ) -> Result<(), BindFailed> {
+        for id in to_bind {
+            if let Some(upload) = drafts.uploads.get_mut(id) {
+                upload.binding = Some(Binding {
+                    thread: thread_id.clone(),
+                    key: key.to_string(),
+                    at: now,
+                    attempt,
+                });
+            }
+        }
+        Self::write_record(drafts_dir, drafts).map_err(|_| BindFailed::Undo)?;
+        self.failpoint(BindStep::AfterMark)?;
+        for id in to_bind {
+            let Some(upload) = drafts.uploads.get(id).cloned() else {
+                return Err(BindFailed::Undo);
+            };
+            let (Some(blob), Some(digest)) = (upload.blob.clone(), upload.sha256.clone()) else {
+                return Err(BindFailed::Undo);
+            };
+            let name = Self::blob_name(id, &upload);
+            Self::link_blob(
+                &drafts_dir.join(BLOB_DIR).join(&name),
+                thread_dir,
+                &name,
+                &digest,
+            )
+            .map_err(|_| BindFailed::Undo)?;
+            self.failpoint(BindStep::AfterLink)?;
+            self.assets
+                .adopt_thread_blob(
+                    thread_id,
+                    id,
+                    Self::index_mime(&upload.mime_type),
+                    &blob,
+                    &digest,
+                )
+                .map_err(|_| BindFailed::Undo)?;
+            self.failpoint(BindStep::AfterIndex)?;
+            let mut entry = upload;
+            entry.client_request_id.clear();
+            entry.token.clear();
+            entry.bound_to = None;
+            entry.bound_at = None;
+            entry.binding = None;
+            entry.sent_at = Some(now);
+            record.uploads.insert(id.clone(), entry);
+        }
+        Self::write_record(thread_dir, record).map_err(|_| BindFailed::Undo)?;
+        self.failpoint(BindStep::AfterRecord)
+    }
+
+    /// Undo a tentative binding of these drafts to this thread for this input: the thread's
+    /// entries (only those a binding made), their asset index entries and linked blobs, then the
+    /// drafts' binding (only while it is still this input's). Each step is a no-op once done, so a
+    /// crash part way is finished by the next settle.
+    fn undo_binding(
+        &self,
+        thread_id: &ThreadId,
+        thread_dir: &Path,
+        drafts_dir: &Path,
+        ids: &[String],
+        key: &str,
+        attempt: u64,
+    ) {
+        let Ok(mut drafts) = Self::read_record(drafts_dir) else {
+            return;
+        };
+        let ours: Vec<&String> = ids
+            .iter()
+            .filter(|id| {
+                drafts.uploads.get(*id).is_some_and(|u| {
+                    u.bound_to.is_none()
+                        && u.binding.as_ref().is_some_and(|b| {
+                            &b.thread == thread_id && b.key == key && b.attempt == attempt
+                        })
+                })
+            })
+            .collect();
+        if ours.is_empty() {
+            return;
+        }
+        let Ok(mut record) = Self::read_record(thread_dir) else {
+            return;
+        };
+        let mut undone = Vec::new();
+        for id in &ours {
+            if let Some(entry) = record.uploads.get(*id)
+                && entry.client_request_id.is_empty()
+                && entry.token.is_empty()
+                && let Some(entry) = record.uploads.remove(*id)
+            {
+                undone.push(((*id).clone(), entry));
+            }
+        }
+        if !undone.is_empty() && Self::write_record(thread_dir, &record).is_err() {
+            return;
+        }
+        for id in &ours {
+            let Some(upload) = drafts.uploads.get(*id) else {
+                continue;
+            };
+            let name = Self::blob_name(id, upload);
+            if let Some(blob) = &upload.blob {
+                self.assets.forget_thread_blob(thread_id, id, blob);
+            }
+            if valid_blob_file(&name) {
+                let _ = std::fs::remove_file(thread_dir.join(BLOB_DIR).join(name));
+            }
+        }
+        for id in ours {
+            if let Some(upload) = drafts.uploads.get_mut(id) {
+                upload.binding = None;
+            }
+        }
+        let _ = Self::write_record(drafts_dir, &drafts);
+    }
+
+    /// Settle the drafts the input `key` bound to this thread (`bound` from
+    /// [Self::resolve_for_send]), given whether that input's line is in the thread's log (the
+    /// caller reads it, never under the host's command lock): written, the binding is final and
+    /// the draft area's copy goes; not written, the binding is undone, so the draft is free (v1
+    /// releaseClaimedAttachments, AttachmentClaims.ts:52-75). A draft another input has taken
+    /// over since is left alone.
+    pub fn settle_binding(
+        &self,
+        thread_id: &ThreadId,
+        bound: &[String],
+        key: &str,
+        attempt: u64,
+        written: bool,
+    ) {
+        if bound.is_empty() {
+            return;
+        }
+        let draft = draft_id();
+        let hold = self.settle_hold.lock().expect("hold")[usize::from(written)].clone();
+        if let Some(hold) = &hold {
+            hold.wait();
+        }
+        let settle = || {
+            let draft_lock = self.thread_lock(&draft);
+            let _draft_guard = draft_lock.lock().expect("upload record");
+            let Some(drafts_dir) = self.thread_dir(&draft) else {
+                return;
+            };
+            if written {
+                if self.failpoint(BindStep::BeforeFinalize).is_err() {
+                    return;
+                }
+                let Ok(mut drafts) = Self::read_record(&drafts_dir) else {
+                    return;
+                };
+                let now = self.now();
+                let mut finished = Vec::new();
+                for id in bound {
+                    if let Some(upload) = drafts.uploads.get_mut(id)
+                        && upload.binding.as_ref().is_some_and(|b| {
+                            &b.thread == thread_id && b.key == key && b.attempt == attempt
+                        })
+                    {
+                        upload.binding = None;
+                        upload.bound_to = Some(thread_id.clone());
+                        upload.bound_at = Some(now);
+                        finished.push((id.clone(), Self::blob_name(id, upload)));
+                    }
+                }
+                if finished.is_empty() || Self::write_record(&drafts_dir, &drafts).is_err() {
+                    return;
+                }
+                for (_, name) in finished {
+                    if valid_blob_file(&name) {
+                        let _ = std::fs::remove_file(drafts_dir.join(BLOB_DIR).join(name));
+                    }
+                }
+                return;
+            }
+            let thread_lock = self.thread_lock(thread_id);
+            let _thread_guard = thread_lock.lock().expect("upload record");
+            if let Some(thread_dir) = self.thread_dir(thread_id) {
+                self.undo_binding(thread_id, &thread_dir, &drafts_dir, bound, key, attempt);
+            }
+        };
+        settle();
+        {
+            let mut in_flight = self.in_flight.lock().expect("in flight");
+            for id in bound {
+                if in_flight.get(id).is_some_and(|a| *a == attempt) {
+                    in_flight.remove(id);
+                }
+            }
+        }
+        if let Some(hold) = hold {
+            hold.finished();
+        }
+    }
+
+    /// Tentative bindings no input in this process is binding now (left by a crash, or by a
+    /// refused input whose settle has not run), at least `older_than_ms` old: (thread, input key,
+    /// draft ids), for the caller to settle from the thread's log.
+    pub fn tentative_bindings(
+        &self,
+        older_than_ms: Option<u64>,
+    ) -> Vec<(ThreadId, String, u64, Vec<String>)> {
+        let draft = draft_id();
+        let draft_lock = self.thread_lock(&draft);
+        let _draft_guard = draft_lock.lock().expect("upload record");
+        let Some(record) = self
+            .thread_dir(&draft)
+            .and_then(|d| Self::read_record(&d).ok())
+        else {
+            return Vec::new();
+        };
+        let now = self.now();
+        let in_flight = self.in_flight.lock().expect("in flight").clone();
+        let mut out: Vec<(ThreadId, String, u64, Vec<String>)> = Vec::new();
+        for (id, upload) in &record.uploads {
+            let Some(binding) = &upload.binding else {
+                continue;
+            };
+            if in_flight.contains_key(id)
+                || older_than_ms.is_some_and(|age| now.saturating_sub(binding.at) < age)
+            {
+                continue;
+            }
+            match out.iter_mut().find(|(t, k, a, _)| {
+                t == &binding.thread && k == &binding.key && *a == binding.attempt
+            }) {
+                Some((_, _, _, ids)) => ids.push(id.clone()),
+                None => out.push((
+                    binding.thread.clone(),
+                    binding.key.clone(),
+                    binding.attempt,
+                    vec![id.clone()],
+                )),
+            }
+        }
+        out
+    }
+
+    /// Tests only: settles of refused (`written` false) or accepted (true) inputs wait until the
+    /// returned hold is released.
+    #[doc(hidden)]
+    pub fn hold_settles_for_tests(&self, written: bool) -> SettleHold {
+        let hold = SettleHold::default();
+        self.settle_hold.lock().expect("hold")[usize::from(written)] = Some(hold.clone());
+        hold
+    }
+
+    /// Tests only: the next input that binds drafts is refused (passing, so the same key runs
+    /// again) right after the binding, as an engine or actor refusal would.
+    #[doc(hidden)]
+    pub fn refuse_next_bound_input_for_tests(&self) {
+        self.refuse_next
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(crate) fn take_refusal_for_tests(&self) -> bool {
+        self.refuse_next
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Tests only: make the next bindings stop at `step`, as a crash would there (`crash`: nothing
+    /// undone, as if the process died) or as a storage error would (undone at once).
+    #[doc(hidden)]
+    pub fn fail_binding_for_tests(&self, step: Option<(BindStep, bool)>) {
+        *self.bind_failpoint.lock().expect("failpoint") = step;
+    }
+
+    /// A draft's bytes into a thread's blobs under the same name, without replacing anything: a
+    /// hard link, else an exclusive copy; a file already there (a binding a crash cut short) must
+    /// hold these very bytes.
+    fn link_blob(
+        from: &Path,
+        thread_dir: &Path,
+        name: &str,
+        digest: &str,
+    ) -> Result<(), ResolveError> {
+        let blobs = thread_dir.join(BLOB_DIR);
+        match std::fs::create_dir(&blobs) {
+            Ok(()) => sync_dir(thread_dir).map_err(|_| ResolveError::Storage)?,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => return Err(ResolveError::Storage),
+        }
+        if !std::fs::symlink_metadata(&blobs).is_ok_and(|m| m.is_dir()) || !valid_blob_file(name) {
+            return Err(ResolveError::Storage);
+        }
+        let to = blobs.join(name);
+        let created = match std::fs::hard_link(from, &to) {
+            Ok(()) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
+            Err(_) => {
+                copy_exclusive(from, &blobs, &to, &|| {}).map_err(|_| ResolveError::Storage)?
+            }
+        };
+        if !created {
+            let same = std::fs::symlink_metadata(&to).is_ok_and(|m| m.is_file())
+                && file_sha256(&to).is_ok_and(|(_, d)| d == digest);
+            if !same {
+                return Err(ResolveError::Storage);
+            }
+        }
+        sync_dir(&blobs).map_err(|_| ResolveError::Storage)
     }
 
     /// Remove uploads no input named once [PENDING_ATTACHMENT_MAX_AGE_MS] passed (record, blob
@@ -906,6 +1539,9 @@ impl AttachmentUploads {
             report.uploads += swept.uploads;
             report.parts += swept.parts;
         }
+        let swept = self.sweep_thread(&draft_id());
+        report.uploads += swept.uploads;
+        report.parts += swept.parts;
         report
     }
 
@@ -921,7 +1557,57 @@ impl AttachmentUploads {
         let blobs_real = std::fs::symlink_metadata(&blobs).is_ok_and(|m| m.is_dir());
         if let Ok(mut record) = Self::read_record(&thread_dir) {
             let mut swept = Vec::new();
+            // A bound draft is finished once its thread's record holds it (the binding wrote it
+            // last) and its own copy is gone; a swept one once its copy is gone.
+            let thread_holds = |id: &str, bound: &ThreadId| -> bool {
+                let Some(dir) = self.thread_dir(bound) else {
+                    return false;
+                };
+                // Lock order: the draft area (held here), then the thread.
+                let lock = self.thread_lock(bound);
+                let _guard = lock.lock().expect("upload record");
+                Self::read_record(&dir)
+                    .is_ok_and(|r| r.uploads.get(id).is_some_and(|u| u.blob.is_some()))
+            };
+            let copy_gone = |id: &str, upload: &Upload| {
+                std::fs::symlink_metadata(blobs.join(Self::blob_name(id, upload))).is_err()
+            };
+            let before = record.uploads.len();
+            if is_draft(thread_id) {
+                // A draft's record goes a while after it was bound or swept (DRAFT_RECORD_KEEP_MS),
+                // and only once nothing is left to finish (review r1 P2 on f4a969b03e).
+                record.uploads.retain(|id, u| {
+                    let old = u
+                        .bound_at
+                        .or(u.swept_at)
+                        .is_some_and(|at| now.saturating_sub(at) >= DRAFT_RECORD_KEEP_MS);
+                    let done = u.binding.is_none()
+                        && copy_gone(id, u)
+                        && (u.swept_at.is_some()
+                            || u.bound_to.as_ref().is_some_and(|t| thread_holds(id, t)));
+                    !(old && done)
+                });
+            }
+            let pruned = record.uploads.len() != before;
             for (id, upload) in record.uploads.iter_mut() {
+                // A bound draft's copy, once its thread's record holds the upload and the input
+                // that bound it is long settled ([Self::settle_binding] removes it at once when
+                // that input was accepted; review r1 P1 on f4a969b03e: never before the thread
+                // has it, or an interrupted binding could not be finished).
+                // A binding still tentative keeps everything until it is settled.
+                if upload.binding.is_some() {
+                    continue;
+                }
+                if let Some(bound) = upload.bound_to.clone() {
+                    let name = Self::blob_name(id, upload);
+                    let settled = upload
+                        .bound_at
+                        .is_some_and(|at| now.saturating_sub(at) >= PARTIAL_UPLOAD_MAX_AGE_MS);
+                    if settled && blobs_real && valid_blob_file(&name) && thread_holds(id, &bound) {
+                        let _ = std::fs::remove_file(blobs.join(&name));
+                    }
+                    continue;
+                }
                 // A tombstone whose cleanup a crash or a failed removal cut short: again (review
                 // r2 P2 on 063401871b). Both steps are no-ops once done.
                 if upload.swept_at.is_some() {
@@ -956,7 +1642,7 @@ impl AttachmentUploads {
                 swept.push((id.clone(), name, blob));
             }
             // The record first: a blob is removed only once nothing can resolve it.
-            if !swept.is_empty() && Self::write_record(&thread_dir, &record).is_ok() {
+            if (pruned || !swept.is_empty()) && Self::write_record(&thread_dir, &record).is_ok() {
                 for (id, name, blob) in swept {
                     self.assets.forget_thread_blob(thread_id, &id, &blob);
                     if blobs_real && valid_blob_file(&name) {

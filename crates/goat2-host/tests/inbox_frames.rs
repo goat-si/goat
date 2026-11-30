@@ -458,12 +458,6 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
             "cancel-same",
             json!({"type":"cancel_phone_invite","reqId":"cancel-same","clientRequestId":"rd-cancel","inviteId":"0Fh_z1uKAGoODu_-"}),
         ),
-        // C5-36: attachments on a new thread pass as not_available until lane E's draft-upload slice
-        (
-            "start-attached",
-            json!({"type":"start_thread","reqId":"start-attached","clientRequestId":"c536-start","kind":"user",
-                "text":"see attached","attachments":[{"type":"file","id":"att-1","name":"notes.txt","mimeType":"text/plain","sizeBytes":12}]}),
-        ),
     ] {
         ws.send(Message::text(frame.to_string())).await.unwrap();
         let res = until(&mut ws, &mut all, |f| {
@@ -472,6 +466,16 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
         .await;
         assert_eq!(res["error"]["reason"], "not_available", "{res}");
     }
+    // C5-36: a first message's attachments must be uploads (tests/attachment_upload.rs): an id
+    // nothing uploaded is attachment_not_uploaded, checked before any thread is made
+    let frame = json!({"type":"start_thread","reqId":"start-attached","clientRequestId":"c536-start","kind":"user",
+        "text":"see attached","attachments":[{"type":"file","id":"att-1","name":"notes.txt","mimeType":"text/plain","sizeBytes":12}]});
+    ws.send(Message::text(frame.to_string())).await.unwrap();
+    let res = until(&mut ws, &mut all, |f| {
+        f["type"] == "command_result" && f["reqId"] == "start-attached"
+    })
+    .await;
+    assert_eq!(res["error"]["reason"], "attachment_not_uploaded", "{res}");
     // C5-38: computer use permissions. On macOS the host answers (P3-U, crate::cua::status) and a
     // resend under the same key asks again: a read, never a replay of a cached answer; the key is
     // reserved, so another command under it conflicts. Elsewhere it passes as not_available.

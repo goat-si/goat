@@ -80,9 +80,12 @@ impl DedupeEntry {
                     ..
                 } => {
                     rebuilt.first_input
-                        && text.as_deref() == Some(rebuilt.text.as_str())
+                        && text.as_deref().unwrap_or("") == rebuilt.text.as_str()
                         && *project_id == rebuilt.project_id
-                        && attachments.as_deref().unwrap_or(&[]) == rebuilt.attachments.as_slice()
+                        && same_sent_attachments(
+                            attachments.as_deref().unwrap_or(&[]),
+                            &rebuilt.attachments,
+                        )
                 }
                 _ => false,
             };
@@ -405,9 +408,9 @@ fn create_attachment_upload_boxed(
     ))
 }
 
-/// create_attachment_upload_url (C5-36). The thread's upload record keeps the answer, so the same
-/// key replays it after a restart or once the command cache let it go, also after the URL
-/// expired; other arguments under it are a conflict.
+/// create_attachment_upload_url (C5-36). The thread's upload record (the draft area's, without a
+/// thread) keeps the answer, so the same key replays it after a restart or once the command cache
+/// let it go, also after the URL expired; other arguments under it are a conflict.
 async fn create_attachment_upload(
     host: &Host,
     client_request_id: String,
@@ -415,20 +418,15 @@ async fn create_attachment_upload(
     attachment: goat2_contracts::AttachmentUploadRequest,
 ) -> Result<CommandValue, Refused> {
     use crate::assets::uploads::CreateError;
-    // A new-thread draft upload (no thread yet) is lane E's next slice; until then it passes, so
-    // a resend runs again.
-    let Some(thread_id) = thread_id else {
-        return Err(Refused::passing(
-            Reason::NotAvailable,
-            "uploads for a new thread are not available on this host yet",
-        ));
-    };
-    if host.inner.store.card(&thread_id).is_none() {
+    // Without a thread: a new-thread draft, bound by the first input that names it.
+    if let Some(thread_id) = &thread_id
+        && host.inner.store.card(thread_id).is_none()
+    {
         return Err(command_error(Reason::ThreadNotFound, "thread not found").into());
     }
     let uploads = host.inner.uploads.clone();
     let made = tokio::task::spawn_blocking(move || {
-        uploads.create(&thread_id, &client_request_id, attachment)
+        uploads.create(thread_id.as_ref(), &client_request_id, attachment)
     })
     .await
     .map_err(|_| command_error(Reason::Internal, "the upload could not be prepared"))?;
@@ -453,10 +451,6 @@ async fn create_attachment_upload(
     }
 }
 
-/// send_input's attachments resolved from the host's upload record of the thread (C5-36,
-/// assets/uploads.rs): `invalid_request` for v1's per-send limits or an attachment other than
-/// its upload, `not_found` / `attachment_not_uploaded` for an id with no finished upload there.
-/// With `mark`, each is recorded as sent.
 /// [resolve_attachments] for send_input, marking them sent, in its own frame (\`#[inline(never)]\`,
 /// a boxed refusal): [execute]'s debug poll frame keeps every arm's temporaries, and a merge test
 /// runs it on a 2 MiB stack.
@@ -465,33 +459,154 @@ fn resolve_attachments_in_place(
     host: &Host,
     thread_id: &ThreadId,
     attachments: &mut Vec<ChatAttachment>,
+    bound: &mut (Vec<String>, u64),
+    key: &str,
 ) -> Option<Box<Refused>> {
-    match resolve_attachments(host, thread_id, std::mem::take(attachments), true) {
+    match resolve_attachments(
+        host,
+        Some(thread_id),
+        std::mem::take(attachments),
+        true,
+        Some(key),
+    ) {
         Ok(resolved) => {
-            *attachments = resolved;
+            *attachments = resolved.attachments;
+            *bound = (resolved.bound, resolved.attempt);
+            // Tests: an input refused (passing) right after its drafts were bound.
+            if !bound.0.is_empty() && host.inner.uploads.take_refusal_for_tests() {
+                settle_binding(host, thread_id, bound, key, false);
+                bound.0.clear();
+                return Some(Box::new(Refused::passing(
+                    Reason::NotAvailable,
+                    "refused for a test",
+                )));
+            }
             None
         }
         Err(refused) => Some(Box::new(refused)),
     }
 }
 
+/// After the input that bound drafts answered (C5-36): accepted, its line is in the log, so the
+/// bindings are final at once; refused, a task settles them off the command lock from whether
+/// the input's line was written ([input_written]): not written, they are undone and the drafts
+/// free; written (a refusal after the append), final.
+#[inline(never)]
+fn settle_binding(
+    host: &Host,
+    thread_id: &ThreadId,
+    bound: &(Vec<String>, u64),
+    client_request_id: &str,
+    accepted: bool,
+) {
+    let (bound, attempt) = (&bound.0, bound.1);
+    if bound.is_empty() {
+        return;
+    }
+    if accepted {
+        host.inner
+            .uploads
+            .settle_binding(thread_id, bound, client_request_id, attempt, true);
+        return;
+    }
+    let owned = host.clone();
+    let thread_id = thread_id.clone();
+    let bound = bound.to_vec();
+    let key = client_request_id.to_string();
+    let task = tokio::spawn(async move {
+        let _ = tokio::task::spawn_blocking(move || {
+            let written = input_written(&owned, &thread_id, &key);
+            owned
+                .inner
+                .uploads
+                .settle_binding(&thread_id, &bound, &key, attempt, written);
+        })
+        .await;
+    });
+    host.track(&task);
+}
+
+/// Whether the input with this clientRequestId is in the thread's log: the command cache first
+/// (an answered input), the log only on a miss. Never call it under the command lock.
+pub(crate) fn input_written(host: &Host, thread_id: &ThreadId, key: &str) -> bool {
+    let cached = host.inner.dedupe.lock().expect("dedupe").get(key);
+    if let Some(entry) = cached
+        && let Ok(value) = &entry.reply
+        && value.thread_id.as_ref() == Some(thread_id)
+        && value.input_id.is_some()
+    {
+        return true;
+    }
+    match host.inner.store.read_after(thread_id, 0) {
+        Ok(lines) => lines
+            .iter()
+            .any(|l| matches!(&l.event, LogEvent::InputAccepted(i) if i.client_request_id == key)),
+        // Unreadable: kept bound (never bound twice; the thread can still send it).
+        Err(error) => {
+            tracing::warn!(thread = %thread_id, %error, "draft binding settled without reading the thread log");
+            true
+        }
+    }
+}
+
+/// Tentative draft bindings left by a crash or a refused input (none in flight in this process),
+/// at least `older_than_ms` old, settled from the thread logs (startup: any age; the sweep: an
+/// hour). Off the command lock.
+pub(crate) async fn settle_tentative_bindings(host: &Host, older_than_ms: Option<u64>) {
+    let uploads = host.inner.uploads.clone();
+    let pending = tokio::task::spawn_blocking(move || uploads.tentative_bindings(older_than_ms))
+        .await
+        .unwrap_or_default();
+    for (thread_id, key, attempt, ids) in pending {
+        let host = host.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            // A thread that is gone has no line: the binding is undone.
+            let written = host.inner.store.card(&thread_id).is_some()
+                && input_written(&host, &thread_id, &key);
+            host.inner
+                .uploads
+                .settle_binding(&thread_id, &ids, &key, attempt, written);
+        })
+        .await;
+    }
+}
+
+/// start_thread's attachments checked before its thread exists: each must be a draft upload no
+/// thread bound yet (C5-36). Its own frame, as [resolve_attachments_in_place].
+#[inline(never)]
+fn check_draft_attachments(host: &Host, attachments: &[ChatAttachment]) -> Option<Box<Refused>> {
+    resolve_attachments(host, None, attachments.to_vec(), false, None)
+        .err()
+        .map(Box::new)
+}
+
+/// An input's attachments resolved from the host's upload records (C5-36, assets/uploads.rs):
+/// `invalid_request` for the per-input limits, an attachment other than its upload or a draft
+/// another thread bound; `not_found` / `attachment_not_uploaded` for an id with no finished
+/// upload there. With `mark`, each is recorded as sent and each draft bound to the thread.
 /// Synchronous, as this arm's other store reads are: one small record read and, with `mark`,
 /// one synced write. An await here grew [execute]'s debug future past a merge test's 2 MiB stack.
 #[allow(clippy::result_large_err)]
 fn resolve_attachments(
     host: &Host,
-    thread_id: &ThreadId,
+    thread_id: Option<&ThreadId>,
     sent: Vec<ChatAttachment>,
     mark: bool,
-) -> Result<Vec<ChatAttachment>, Refused> {
+    key: Option<&str>,
+) -> Result<crate::assets::uploads::Resolved, Refused> {
     use crate::assets::uploads::ResolveError;
     if sent.is_empty() {
-        return Ok(sent);
+        return Ok(Default::default());
     }
-    if host.inner.store.card(thread_id).is_none() {
+    if let Some(thread_id) = thread_id
+        && host.inner.store.card(thread_id).is_none()
+    {
         return Err(command_error(Reason::ThreadNotFound, "thread not found").into());
     }
-    let resolved = host.inner.uploads.resolve_for_send(thread_id, &sent, mark);
+    let resolved = host
+        .inner
+        .uploads
+        .resolve_for_send(thread_id, &sent, mark, key);
     resolved.map_err(|e| match e {
         ResolveError::NotUploaded => {
             command_error(Reason::AttachmentNotUploaded, e.to_string()).into()
@@ -500,7 +615,8 @@ fn resolve_attachments(
         ResolveError::TooMany
         | ResolveError::ImagesTooLarge
         | ResolveError::Duplicate
-        | ResolveError::Mismatch => command_error(Reason::InvalidRequest, e.to_string()).into(),
+        | ResolveError::Mismatch
+        | ResolveError::OtherThread => command_error(Reason::InvalidRequest, e.to_string()).into(),
     })
 }
 
@@ -1785,15 +1901,6 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             Reason::NotAvailable,
             "remote machines are not available yet",
         )),
-        // C5-36: lane E's upload slice serves attachments on a new thread's first message; until
-        // then they are refused (passing) rather than dropped.
-        Command::StartThread {
-            attachments: Some(files),
-            ..
-        } if !files.is_empty() => Err(Refused::passing(
-            Reason::NotAvailable,
-            "attachments on a new thread are not available on this host yet",
-        )),
         Command::RunStorageCleanup { .. }
         | Command::RespondWorktreeCleanupPreview { .. }
         | Command::GetThreadWorkspaceStatus { .. }
@@ -1969,11 +2076,18 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             // upload sweep never removes a blob a log line names. (A refusal here after the
             // workspace was recorded is the case the same-strategy retry above covers.)
             let mut attachments = attachments.unwrap_or_default();
-            if let Some(refused) = resolve_attachments_in_place(host, &thread_id, &mut attachments)
-            {
+            let mut bound = (Vec::new(), 0);
+            if let Some(refused) = resolve_attachments_in_place(
+                host,
+                &thread_id,
+                &mut attachments,
+                &mut bound,
+                &client_request_id,
+            ) {
                 return Err(*refused);
             }
-            send_input(
+            let key = (!bound.0.is_empty()).then(|| client_request_id.clone());
+            let reply = send_input(
                 host,
                 &thread_id,
                 NewInput {
@@ -1989,7 +2103,12 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                     client_request_id,
                 },
             )
-            .await
+            .await;
+            // Drafts this input bound are settled with it (C5-36 review r1 P1 on f4a969b03e).
+            if let Some(key) = key {
+                settle_binding(host, &thread_id, &bound, &key, reply.is_ok());
+            }
+            reply
         }
         Command::StartThread {
             client_request_id,
@@ -2004,8 +2123,15 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             text,
             workspace_strategy,
             project_id,
+            attachments,
             ..
         } => {
+            // C5-36: the first message's attachments are draft uploads no thread bound yet,
+            // checked before the thread is made; bound to it right before its first input.
+            let mut attachments = attachments.unwrap_or_default();
+            if let Some(refused) = check_draft_attachments(host, &attachments) {
+                return Err(*refused);
+            }
             // C5-22: a thread in a project (v1 thread.create projectId): unknown -> project_not_found,
             // archived -> project_archived; it starts in the project's folder unless `cwd` is given.
             let project = match &project_id {
@@ -2132,7 +2258,26 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             if let Some(parent) = &parent_ref {
                 record_child_started(host, parent, &card.id, text.clone().unwrap_or_default())?;
             }
-            let reply = match text.filter(|t| !t.trim().is_empty()) {
+            // A first message is its text, its attachments or both.
+            let text = match text {
+                Some(text) if !text.trim().is_empty() || !attachments.is_empty() => Some(text),
+                None if !attachments.is_empty() => Some(String::new()),
+                _ => None,
+            };
+            let mut bound = (Vec::new(), 0);
+            if text.is_some()
+                && let Some(refused) = resolve_attachments_in_place(
+                    host,
+                    &card.id,
+                    &mut attachments,
+                    &mut bound,
+                    &client_request_id,
+                )
+            {
+                return Err(Refused::cached(*refused));
+            }
+            let key = (!bound.0.is_empty()).then(|| client_request_id.clone());
+            let reply = match text {
                 // The thread exists (and a child's start is in its parent's log) before this
                 // send, so any refusal of it is replayed: a repeat must not start another thread
                 // (P3-T review P2: a new actor checks the terminal UI hold first).
@@ -2147,7 +2292,7 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                         request_hash: None,
                         target_boundary: None,
                         text,
-                        attachments: Vec::new(),
+                        attachments,
                         mode: None,
                         client_request_id,
                     },
@@ -2156,6 +2301,11 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                 .map_err(Refused::cached),
                 None => Ok(thread_value(&card.id)),
             };
+            // Drafts this first input bound are settled with it (C5-36 review r1 P1 on
+            // f4a969b03e): a refused start leaves its drafts free for the next one.
+            if let Some(key) = key {
+                settle_binding(host, &card.id, &bound, &key, reply.is_ok());
+            }
             // The child slot stays reserved until its first input made it busy.
             drop(reservation);
             // P5-T: the first message's automatic title is requested in its own append by the

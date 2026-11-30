@@ -2343,8 +2343,20 @@ impl Host {
         self.inner.uploads.clone()
     }
 
-    /// One pending upload sweep now (the periodic task runs the same).
+    /// One pending upload sweep now (the periodic task runs the same): first the draft bindings
+    /// an hour old that no input here is making, settled from their thread logs, then the sweep.
     pub async fn sweep_attachment_uploads(&self) -> crate::assets::uploads::SweepReport {
+        self.sweep_attachment_uploads_settling(Some(
+            crate::assets::uploads::PARTIAL_UPLOAD_MAX_AGE_MS,
+        ))
+        .await
+    }
+
+    async fn sweep_attachment_uploads_settling(
+        &self,
+        older_than_ms: Option<u64>,
+    ) -> crate::assets::uploads::SweepReport {
+        commands::settle_tentative_bindings(self, older_than_ms).await;
         let uploads = self.inner.uploads.clone();
         tokio::task::spawn_blocking(move || uploads.sweep())
             .await
@@ -2358,9 +2370,13 @@ impl Host {
         let task = tokio::spawn(async move {
             let mut tick = tokio::time::interval(crate::assets::uploads::SWEEP_INTERVAL);
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            // At startup every draft binding left by the last run is settled, whatever its age
+            // (nothing of this process is binding yet).
+            let mut older_than_ms = None;
             loop {
                 tick.tick().await;
-                let swept = host.sweep_attachment_uploads().await;
+                let swept = host.sweep_attachment_uploads_settling(older_than_ms).await;
+                older_than_ms = Some(crate::assets::uploads::PARTIAL_UPLOAD_MAX_AGE_MS);
                 if swept != crate::assets::uploads::SweepReport::default() {
                     tracing::info!(
                         uploads = swept.uploads,
