@@ -555,3 +555,87 @@ async fn side_conversation_reads_live_messages_but_logs_the_typed_input() {
     assert!(!raw.contains("<parent_thread>"));
     assert_eq!(count(&t, &main, "child.reported"), 0);
 }
+
+/// An ACP agent relaunched on its resumed session numbers its turns from 1 again, so the parent's
+/// answer in progress can reuse the id of an answer an earlier run completed: the side chat
+/// still quotes it as being written (owner P1, duplicate item ids across runs).
+#[tokio::test]
+async fn a_live_answer_reusing_an_earlier_runs_item_id_is_still_quoted() {
+    let t = setup(manual()).await;
+    let main = start_user_thread(&t, "main", None).await;
+    let side = start_side(&t, &main, "side")
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let (mut main_log, _) = t.host.watch_thread(&main);
+    let (mut side_log, _) = t.host.watch_thread(&side);
+    let reused = ItemId::new("acp-turn-s1-1:assistant:1");
+
+    send(&t, &main, "main-1", "First request", InputMode::Followup).await;
+    line(&mut main_log, "input.delivered").await;
+    let turn_id = t.fake.active_turn(&main).unwrap();
+    assert!(t.fake.emit(
+        &main,
+        EngineEvent::ItemCompleted {
+            turn_id: turn_id.clone(),
+            item: Box::new(assistant_item(&main, &reused, &turn_id, "FIRST ANSWER")),
+            locator: None
+        }
+    ));
+    assert!(t.fake.emit(
+        &main,
+        EngineEvent::TurnFinished {
+            turn_id,
+            outcome: goat2_host::engine::TurnOutcome::Done
+        }
+    ));
+    line(&mut main_log, "run.finished").await;
+
+    send(&t, &main, "main-2", "Second request", InputMode::Followup).await;
+    line(&mut main_log, "input.delivered").await;
+    let turn_id = t.fake.active_turn(&main).unwrap();
+    assert!(t.fake.content_delta(
+        &main,
+        reused.clone(),
+        ContentStreamKind::AssistantText,
+        "SECOND ANSWER",
+    ));
+    // A later item: once its line is published the actor has taken the delta.
+    assert!(t.fake.emit(
+        &main,
+        EngineEvent::ItemCompleted {
+            turn_id: turn_id.clone(),
+            item: Box::new(assistant_item(&main, &ItemId::new("marker"), &turn_id, "")),
+            locator: None
+        }
+    ));
+    line(&mut main_log, "item.completed").await;
+
+    send(
+        &t,
+        &side,
+        "side-start",
+        "What is it doing?",
+        InputMode::Followup,
+    )
+    .await;
+    line(&mut side_log, "input.delivered").await;
+    let first = t
+        .fake
+        .calls()
+        .into_iter()
+        .find_map(|call| match call {
+            FakeCall::Turn {
+                thread_id, texts, ..
+            } if thread_id == side => Some(texts),
+            _ => None,
+        })
+        .unwrap();
+    assert!(first[0].contains("] FIRST ANSWER\n"), "{}", first[0]);
+    assert!(
+        first[0].contains(" (still writing)] SECOND ANSWER\n"),
+        "{}",
+        first[0]
+    );
+}

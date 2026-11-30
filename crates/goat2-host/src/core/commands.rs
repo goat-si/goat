@@ -7,8 +7,9 @@ use async_trait::async_trait;
 use goat2_contracts::limits::BLOB_THRESHOLD_BYTES;
 use goat2_contracts::{
     BotId, BotProfile, BotRole, ChatAttachment, ChildStarted, EngineConfig, FollowUpMode,
-    InputSource, ItemId, LogEvent, ModelSelection, ParentRef, ProviderInstanceId, RuntimeMode,
-    ThreadCard, ThreadChanged, ThreadCreated, ThreadId, ThreadKind, ThreadStatus, TurnItemBody,
+    InputSource, ItemId, LogEvent, ModelSelection, ParentRef, ProviderInstanceId, RunId,
+    RuntimeMode, ThreadCard, ThreadChanged, ThreadCreated, ThreadId, ThreadKind, ThreadStatus,
+    TurnItemBody,
 };
 use serde_json::Value;
 use tokio::sync::{broadcast, oneshot};
@@ -2320,17 +2321,14 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             accepted: Some(accept_url_auth(host, &instance_id, &elicitation_id).await),
             ..Default::default()
         }),
-        // C5-27: lane E's host slice answers a run-addressed read; until then a passing refusal,
-        // never the newest item under another run.
+        // C5-27: with runId, that run's item (request_not_found if it has none, never another
+        // run's); without it, the newest with the id (older clients).
         Command::GetTurnItem {
-            run_id: Some(_), ..
-        } => Err(Refused::passing(
-            Reason::NotAvailable,
-            "reading a turn item by run is not available in this host build yet",
-        )),
-        Command::GetTurnItem {
-            thread_id, item_id, ..
-        } => get_turn_item(host, &thread_id, &item_id)
+            thread_id,
+            item_id,
+            run_id,
+            ..
+        } => get_turn_item(host, &thread_id, &item_id, run_id.as_ref())
             .await
             .map_err(Into::into),
         // P3-R asset service: a URL for one of the thread's kept files (html-render, McpApp).
@@ -2594,7 +2592,16 @@ fn bound_value(value: &mut Value, max: usize) -> usize {
     text.len()
 }
 
-async fn get_turn_item(host: &Host, thread: &ThreadId, id: &ItemId) -> CommandReply {
+/// The item's completed line, its body restored from a blob and, for omitted tool output, re-read
+/// from the engine through that line's own locator. Item ids can repeat across runs (an ACP agent
+/// relaunched on its resumed session numbers its turns from 1 again), so with `run` only that
+/// run's line matches; without it the newest line with the id does (the answer before runId).
+async fn get_turn_item(
+    host: &Host,
+    thread: &ThreadId,
+    id: &ItemId,
+    run: Option<&RunId>,
+) -> CommandReply {
     let store = &host.inner.store;
     let head = store
         .last_seq(thread)
@@ -2607,7 +2614,11 @@ async fn get_turn_item(host: &Host, thread: &ThreadId, id: &ItemId) -> CommandRe
             .read_page_cursor(thread, before, 200)
             .map_err(store_error)?;
         if let Some(item) = lines.into_iter().rev().find_map(|line| match line.event {
-            LogEvent::ItemCompleted(item) if item.item.id == *id => Some(*item),
+            LogEvent::ItemCompleted(item)
+                if item.item.id == *id && run.is_none_or(|run| item.run_id == *run) =>
+            {
+                Some(*item)
+            }
             _ => None,
         }) {
             break item;

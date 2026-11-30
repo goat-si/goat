@@ -179,14 +179,7 @@ impl<'a> Ctx<'a> {
     fn item(&self, r: &RequestOpened, limit: Option<&RuntimeMode>) -> DecisionItem {
         let (host, card) = (self.host, self.card);
         let at = self.opened_at(r);
-        let body = r.item_id.as_ref().and_then(|item| {
-            self.lines.iter().rev().find_map(|l| match &l.event {
-                LogEvent::ItemCompleted(done) if &done.item.id == item => {
-                    Some(done.item.body.clone())
-                }
-                _ => None,
-            })
-        });
+        let body = request_item(&self.lines, r).map(|done| done.item.body.clone());
         let (questions, approval, context) = match body {
             Some(TurnItemBody::UserInputRequest { questions, .. }) => {
                 let context = questions
@@ -268,6 +261,37 @@ impl<'a> Ctx<'a> {
             // C5-21: clamped only where an item leaves the host (decision.list / decision.read
             // here, the inbox feed in core): answers are checked against the full item.
             truncated: false,
+        }
+    }
+}
+
+/// The waiting item a request points at (its question or approval card). Item ids can repeat
+/// across runs (an ACP agent relaunched on its resumed session numbers its turns from 1 again,
+/// goat2-engine-acp engine.rs turn ids), so a run's request takes the item of its own run, and a
+/// thread-level request (runId null) the newest with that id written at or before its
+/// request.opened: the host writes a request's item in the same append, just before the request
+/// (actor.rs engine requests, mcp_ops.rs agent asks).
+fn request_item<'l>(
+    lines: &'l [goat2_contracts::LogLine],
+    r: &RequestOpened,
+) -> Option<&'l goat2_contracts::ItemCompleted> {
+    let item = r.item_id.as_ref()?;
+    let completions = |lines: &'l [goat2_contracts::LogLine]| {
+        lines.iter().rev().filter_map(move |l| match &l.event {
+            LogEvent::ItemCompleted(done) if &done.item.id == item => Some(done.as_ref()),
+            _ => None,
+        })
+    };
+    match &r.run_id {
+        Some(run) => completions(lines).find(|done| &done.run_id == run),
+        None => {
+            let end = lines
+                .iter()
+                .position(|l| {
+                    matches!(&l.event, LogEvent::RequestOpened(o) if o.request_id == r.request_id)
+                })
+                .map_or(lines.len(), |at| at + 1);
+            completions(&lines[..end]).next()
         }
     }
 }
@@ -572,5 +596,76 @@ mod tests {
         );
         assert_eq!(parse_id("decision:thr_1:"), None);
         assert_eq!(parse_id("other:thr_1:x"), None);
+    }
+
+    fn line(seq: u64, event: LogEvent) -> goat2_contracts::LogLine {
+        goat2_contracts::LogLine::new(seq, "2026-11-30T00:00:00Z", event)
+    }
+
+    fn done(run: &str, item: &str, text: &str) -> LogEvent {
+        LogEvent::ItemCompleted(Box::new(goat2_contracts::ItemCompleted {
+            run_id: run.into(),
+            item: crate::engine::fake::assistant_item(
+                &ThreadId::new("thr"),
+                &item.into(),
+                "turn",
+                text,
+            ),
+            engine_locator: None,
+            blob: None,
+        }))
+    }
+
+    fn opened(request: &str, run: Option<&str>, item: &str) -> RequestOpened {
+        RequestOpened {
+            opened_at: None,
+            request_id: request.into(),
+            run_id: run.map(Into::into),
+            item_id: Some(item.into()),
+            kind: RequestKind::Approval,
+            summary: String::new(),
+            context: None,
+            options: None,
+            recommended: None,
+            item: None,
+            origin: None,
+            expires_at: None,
+            secret: None,
+            handoff: None,
+        }
+    }
+
+    fn text_of(found: Option<&goat2_contracts::ItemCompleted>) -> Option<&str> {
+        match &found?.item.body {
+            TurnItemBody::AssistantMessage { text, .. } => Some(text),
+            _ => None,
+        }
+    }
+
+    /// Item ids repeat across runs (an ACP agent relaunched on its session numbers its turns from
+    /// 1 again): a run's request takes its own run's item, a thread-level one the newest at or
+    /// before its request.opened; neither takes a later run's item with the same id.
+    #[test]
+    fn a_request_takes_its_own_item_when_ids_repeat() {
+        let run_1 = opened("req-1", Some("run-1"), "x");
+        let thread_level = opened("req-t", None, "x");
+        let lines = vec![
+            line(1, done("run-1", "x", "first")),
+            line(2, LogEvent::RequestOpened(run_1.clone())),
+            line(3, done("run-2", "x", "second")),
+            line(4, LogEvent::RequestOpened(thread_level.clone())),
+            line(5, done("run-3", "x", "third")),
+        ];
+        assert_eq!(text_of(request_item(&lines, &run_1)), Some("first"));
+        assert_eq!(text_of(request_item(&lines, &thread_level)), Some("second"));
+        // A run without that item has none (never another run's).
+        assert_eq!(
+            text_of(request_item(&lines, &opened("req-9", Some("run-9"), "x"))),
+            None
+        );
+        assert_eq!(
+            text_of(request_item(&lines, &opened("req-1", Some("run-1"), "y"))),
+            None
+        );
     }
 }

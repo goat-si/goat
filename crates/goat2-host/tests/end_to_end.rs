@@ -944,3 +944,215 @@ async fn stop_then_reload_keeps_the_cut_off_answer() {
     );
     drop(running);
 }
+
+/// Every frame read so far, and the first one matching `pred`.
+async fn until_all(
+    ws: &mut (impl StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin),
+    all: &mut Vec<Value>,
+    pred: impl Fn(&Value) -> bool,
+) -> Value {
+    let (found, seen) = until(ws, pred).await;
+    all.extend(seen);
+    all.push(found.clone());
+    found
+}
+
+/// An ACP agent relaunched on its resumed session numbers its turns from 1 again, so a later run
+/// streams under an item id an earlier run used (owner P1, duplicate item ids across runs). Run 1
+/// is cut off by Stop, run 2 completes, run 3 is still streaming: on one live subscription each
+/// run's text starts fresh at offset 0 and holds only that run's text, and a reconnect's snapshot
+/// and resync_item (live and reconnected) carry only run 3's text.
+#[tokio::test]
+async fn a_reused_item_id_streams_fresh_in_each_run() {
+    use goat2_host::engine::{EngineEvent, TurnOutcome, fake::assistant_item};
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let cfg = HostConfig {
+        data_dir: dir.path().to_path_buf(),
+        port: 0,
+        ui_token: Some("ui-secret".into()),
+        engine: EngineChoice::Fake,
+        codex_bin: None,
+        claude_bin: None,
+        grok_bin: None,
+        fx_bin: None,
+        antigravity_bin: None,
+        exit_on_stdin_close: false,
+        owner: Default::default(),
+        owner_id: None,
+    };
+    let running = goat2_host::server::start_with_engine(cfg, Some(Arc::new(fake.clone())))
+        .await
+        .unwrap();
+    let ws_url = format!("{}?token=ui-secret", running.ready.ws_url);
+    let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+    let mut all = Vec::new();
+    ws.send(Message::text(json!({
+        "type":"start_thread","reqId":"r1","clientRequestId":"c1","kind":"user","title":"reuse",
+        "modelSelection":{"instanceId":"codex","model":"m"},"runtimeMode":"full-access","cwd":"/tmp","text":"one"
+    }).to_string())).await.unwrap();
+    let result = until_all(&mut ws, &mut all, |f| {
+        f["type"] == "command_result" && f["reqId"] == "r1"
+    })
+    .await;
+    let thread_id = result["value"]["threadId"].as_str().unwrap().to_owned();
+    let tid = goat2_contracts::ThreadId::from(thread_id.as_str());
+    ws.send(Message::text(
+        json!({"type":"subscribe_thread","subId":"live","threadId":thread_id}).to_string(),
+    ))
+    .await
+    .unwrap();
+    until_all(&mut ws, &mut all, |f| {
+        f["type"] == "thread_caught_up" && f["subId"] == "live"
+    })
+    .await;
+
+    let reused = goat2_contracts::ItemId::from("acp-turn-s-1:assistant:1");
+    let runs = ["ONE-a ONE-b", "TWO-a TWO-b", "THREE-a THREE-b"];
+    for (n, text) in runs.iter().enumerate() {
+        if n > 0 {
+            let key = format!("send-{n}");
+            ws.send(Message::text(
+                json!({
+                    "type":"send_input","reqId":key,"clientRequestId":key,"threadId":thread_id,
+                    "text":"again","mode":"followup"
+                })
+                .to_string(),
+            ))
+            .await
+            .unwrap();
+        }
+        while fake.active_turn(&tid).is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let turn = fake.active_turn(&tid).unwrap();
+        let (head, tail) = text.split_at(text.find(' ').unwrap() + 1);
+        for part in [head, tail] {
+            assert!(fake.content_delta(
+                &tid,
+                reused.clone(),
+                goat2_contracts::ContentStreamKind::AssistantText,
+                part
+            ));
+        }
+        // Appends may batch deltas: wait for the one that reaches the end of this run's text.
+        until_all(&mut ws, &mut all, |f| {
+            f["type"] == "text_append"
+                && f["subId"] == "live"
+                && f["itemId"] == reused.as_str()
+                && f["offset"].as_u64().unwrap() + f["text"].as_str().unwrap().len() as u64
+                    == text.len() as u64
+                && f["text"].as_str().unwrap().ends_with(tail)
+        })
+        .await;
+        match n {
+            0 => {
+                ws.send(Message::text(
+                    json!({"type":"stop_thread","reqId":"s1","clientRequestId":"s1","threadId":thread_id})
+                        .to_string(),
+                ))
+                .await
+                .unwrap();
+            }
+            1 => {
+                assert!(fake.emit(
+                    &tid,
+                    EngineEvent::ItemCompleted {
+                        turn_id: turn.clone(),
+                        item: Box::new(assistant_item(&tid, &reused, &turn, text)),
+                        locator: None,
+                    }
+                ));
+                assert!(fake.emit(
+                    &tid,
+                    EngineEvent::TurnFinished {
+                        turn_id: turn,
+                        outcome: TurnOutcome::Done,
+                    }
+                ));
+            }
+            _ => continue,
+        }
+        until_all(&mut ws, &mut all, |f| {
+            f["type"] == "thread_event" && f["line"]["type"] == "run.finished"
+        })
+        .await;
+    }
+
+    // The live subscription: per run (counted by run.started lines), the item's appends rebuild
+    // exactly that run's text from offset 0.
+    let mut texts: Vec<String> = Vec::new();
+    for f in all.iter().filter(|f| f["subId"] == "live") {
+        if f["type"] == "thread_event" && f["line"]["type"] == "run.started" {
+            texts.push(String::new());
+        } else if f["type"] == "text_append" && f["itemId"] == reused.as_str() {
+            let current = texts.last_mut().expect("an append inside a run");
+            let offset = f["offset"].as_u64().unwrap() as usize;
+            if f["replace"] == true {
+                current.truncate(offset.min(current.len()));
+            }
+            assert_eq!(
+                offset,
+                current.len(),
+                "append continues this run's text: {f}"
+            );
+            current.push_str(f["text"].as_str().unwrap());
+        }
+    }
+    assert_eq!(texts, runs, "{all:#?}");
+
+    // resync_item on the live subscription: run 3's text only.
+    ws.send(Message::text(
+        json!({"type":"resync_item","subId":"live","itemId":reused.as_str()}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let (resync, _) = until(&mut ws, |f| {
+        f["type"] == "text_append" && f["subId"] == "live" && f["replace"] == true
+    })
+    .await;
+    assert_eq!(resync["text"], runs[2], "{resync}");
+    assert_eq!(resync["offset"], 0, "{resync}");
+
+    // A reconnect: the snapshot, then resync_item, carry only run 3's text.
+    let (mut again, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+    again
+        .send(Message::text(
+            json!({"type":"subscribe_thread","subId":"re","threadId":thread_id}).to_string(),
+        ))
+        .await
+        .unwrap();
+    let mut frames = Vec::new();
+    until_all(&mut again, &mut frames, |f| {
+        f["type"] == "thread_caught_up" && f["subId"] == "re"
+    })
+    .await;
+    again
+        .send(Message::text(
+            json!({"type":"resync_item","subId":"re","itemId":reused.as_str()}).to_string(),
+        ))
+        .await
+        .unwrap();
+    // The snapshot (before or after thread_caught_up) and the resync answer: two whole appends.
+    let appends = |frames: &[Value]| -> Vec<Value> {
+        frames
+            .iter()
+            .filter(|f| f["type"] == "text_append" && f["itemId"] == reused.as_str())
+            .cloned()
+            .collect()
+    };
+    while appends(&frames).len() < 2 {
+        let frame = next_json(&mut again).await;
+        frames.push(frame);
+    }
+    for append in appends(&frames) {
+        assert_eq!(append["subId"], "re", "{append}");
+        assert_eq!(append["text"], runs[2], "{frames:#?}");
+        assert_eq!(append["offset"], 0, "{append}");
+        assert_eq!(append["replace"], true, "{append}");
+    }
+    drop(running);
+}

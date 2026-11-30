@@ -528,3 +528,66 @@ async fn a_completed_item_with_no_live_entry_never_streams_on_a_late_delta() {
         "the completed item streams again"
     );
 }
+
+/// An ACP agent relaunched on its resumed session numbers its turns from 1 again (engine-acp
+/// turn ids `acp-turn-<session>-<n>`), so after an engine exit cut an item off, a later session
+/// can reuse that turn and item id. The later run's own item is stored; the cut-off record of the
+/// dead session does not drop it as a late copy (owner P1, duplicate item ids across runs).
+#[tokio::test]
+async fn a_later_session_reusing_a_cut_off_item_id_keeps_its_own_item() {
+    let t = setup(manual()).await;
+    let (turn, item) = ("acp-turn-s-2", "acp-turn-s-2:assistant:1");
+    t.fake.push_next_turn_result(TurnStartResult::Accepted {
+        turn_id: turn.into(),
+    });
+    let (id, first_turn) = streamed(
+        &t,
+        "reuse-cut",
+        item,
+        ContentStreamKind::AssistantText,
+        &["FIRST ", "RUN"],
+    )
+    .await;
+    assert_eq!(first_turn, turn);
+    assert!(t.fake.crash(&id, "agent exited"));
+    eventually("run 1 ended", || count(&t, &id, "run.finished") == 1).await;
+    assert_eq!(
+        items(&events(&t, &id), item).len(),
+        1,
+        "run 1's cut-off text"
+    );
+
+    // The relaunched agent: a new engine session, the same turn id, the same item id.
+    t.fake.push_turn_result(
+        &id,
+        TurnStartResult::Accepted {
+            turn_id: turn.into(),
+        },
+    );
+    send(&t, &id, "reuse-cut-2", "again", InputMode::Followup).await;
+    eventually("running again", || running(&t, &id)).await;
+    assert_eq!(t.fake.active_turn(&id).as_deref(), Some(turn));
+    t.fake.emit(
+        &id,
+        EngineEvent::ItemCompleted {
+            turn_id: turn.into(),
+            item: Box::new(assistant_item(&id, &ItemId::new(item), turn, "SECOND RUN")),
+            locator: None,
+        },
+    );
+    t.fake.emit(
+        &id,
+        EngineEvent::TurnFinished {
+            turn_id: turn.into(),
+            outcome: TurnOutcome::Done,
+        },
+    );
+    eventually("run 2 ended", || count(&t, &id, "run.finished") == 2).await;
+    let kept = items(&events(&t, &id), item);
+    assert_eq!(kept.len(), 2, "run 2's item stored: {kept:#?}");
+    assert!(matches!(&kept[0].body,
+        TurnItemBody::AssistantMessage { text, .. } if text == "FIRST RUN"));
+    assert!(matches!(&kept[1].body,
+        TurnItemBody::AssistantMessage { text, .. } if text == "SECOND RUN"));
+    assert_ne!(kept[0].run_id, kept[1].run_id);
+}

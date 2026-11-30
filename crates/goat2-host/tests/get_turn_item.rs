@@ -68,10 +68,14 @@ impl Fixture {
     }
 
     fn item(&self, id: &str, body: TurnItemBody) -> TurnItem {
+        self.item_in("run-1", id, body)
+    }
+
+    fn item_in(&self, run: &str, id: &str, body: TurnItemBody) -> TurnItem {
         TurnItem {
             id: id.into(),
             thread_id: self.thread.clone(),
-            run_id: Some("run-1".into()),
+            run_id: Some(run.into()),
             provider_thread_id: None,
             provider_turn_id: None,
             native_item_ref: None,
@@ -87,12 +91,16 @@ impl Fixture {
     }
 
     fn append(&self, item: TurnItem, locator: Option<EngineItemLocator>) {
+        self.append_in("run-1", item, locator);
+    }
+
+    fn append_in(&self, run: &str, item: TurnItem, locator: Option<EngineItemLocator>) {
         self.host
             .store()
             .append(
                 &self.thread,
                 vec![LogEvent::ItemCompleted(Box::new(ItemCompleted {
-                    run_id: "run-1".into(),
+                    run_id: run.into(),
                     item,
                     engine_locator: locator,
                     blob: None,
@@ -113,13 +121,22 @@ impl Fixture {
         id: &str,
         key: &str,
     ) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError> {
+        self.get_in(id, None, key).await
+    }
+
+    async fn get_in(
+        &self,
+        id: &str,
+        run: Option<&str>,
+        key: &str,
+    ) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError> {
         self.host
             .command(ClientFrame::GetTurnItem {
-                req_id: format!("get-{id}"),
+                req_id: format!("get-{key}"),
                 client_request_id: key.into(),
                 thread_id: self.thread.clone(),
                 item_id: id.into(),
-                run_id: None,
+                run_id: run.map(Into::into),
             })
             .await
     }
@@ -420,31 +437,120 @@ async fn arguments_and_output_share_the_detail_budget() {
     );
 }
 
-/// C5-27: until the host addresses an item by run, a runId read is refused (passing
-/// not_available), never answered with the newest item under another run.
+/// C5-27, owner P1: ACP item ids repeat across runs (the agent relaunched on its resumed session
+/// numbers its turns from 1 again; Jun's Dev thread had one id in 7 runs). With runId the read
+/// returns that run's item, never another run's; without it the newest, as before.
 #[tokio::test]
-async fn a_run_addressed_read_is_refused_until_the_host_serves_it() {
+async fn a_run_addressed_read_returns_that_runs_item() {
     let f = Fixture::new().await;
-    f.append(
-        f.item(
-            "dup",
-            TurnItemBody::Reasoning {
-                text: "x".into(),
-                streaming: false,
-            },
-        ),
-        None,
-    );
-    let err = f
-        .host
-        .command(ClientFrame::GetTurnItem {
-            req_id: "get-run".into(),
-            client_request_id: "get-run".into(),
-            thread_id: f.thread.clone(),
-            item_id: "dup".into(),
-            run_id: Some("run-other".into()),
-        })
+    let body = |text: &str| TurnItemBody::Reasoning {
+        text: text.into(),
+        streaming: false,
+    };
+    let mut items = Vec::new();
+    for (run, text) in [("run-1", "first"), ("run-2", "second"), ("run-3", "third")] {
+        let item = f.item_in(run, "acp-turn-s-2:assistant:2", body(text));
+        f.append_in(run, item.clone(), None);
+        items.push(item);
+    }
+    // Another item after them, so the newest match is not simply the last line.
+    f.append(f.item("other", body("other")), None);
+    for (n, run) in ["run-1", "run-2", "run-3"].into_iter().enumerate() {
+        let got = f
+            .get_in("acp-turn-s-2:assistant:2", Some(run), &format!("k{n}"))
+            .await;
+        assert_eq!(got.unwrap().turn_item.as_ref(), Some(&items[n]), "{run}");
+    }
+    let newest = f.get_in("acp-turn-s-2:assistant:2", None, "k-none").await;
+    assert_eq!(newest.unwrap().turn_item.as_ref(), Some(&items[2]));
+    let missing = f
+        .get_in("acp-turn-s-2:assistant:2", Some("run-other"), "k-other")
         .await
         .unwrap_err();
-    assert_eq!(err.reason, "not_available");
+    assert_eq!(missing.reason, "request_not_found");
+    // An item the run does not have: not found, although other runs have it.
+    let missing = f
+        .get_in("other", Some("run-2"), "k-other-2")
+        .await
+        .unwrap_err();
+    assert_eq!(missing.reason, "request_not_found");
+}
+
+/// The engine is asked with the matched run's own locator: expanding an older run's row re-reads
+/// that run's tool output, never a later run's under the same item id.
+#[tokio::test]
+async fn a_run_addressed_read_asks_the_engine_with_that_runs_locator() {
+    let f = Fixture::new().await;
+    // A message starts the thread's engine session.
+    f.host
+        .command(ClientFrame::SendInput {
+            req_id: "go".into(),
+            client_request_id: "go".into(),
+            thread_id: f.thread.clone(),
+            text: "go".into(),
+            mode: goat2_contracts::InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+    let omitted = |input: &str| -> TurnItemBody {
+        serde_json::from_value(serde_json::json!({
+            "type": "command_execution", "input": input, "outputOmitted": true
+        }))
+        .unwrap()
+    };
+    let full = |output: &str| -> TurnItemBody {
+        serde_json::from_value(serde_json::json!({
+            "type": "command_execution", "input": "engine", "output": output
+        }))
+        .unwrap()
+    };
+    let id = "acp-turn-s-1:tool:1";
+    for (run, turn) in [("run-1", "turn-a"), ("run-2", "turn-b")] {
+        let item = f.item_in(run, id, omitted(&format!("logged {run}")));
+        f.append_in(
+            run,
+            item,
+            Some(EngineItemLocator {
+                turn_id: turn.into(),
+                item_id: format!("native-{turn}"),
+            }),
+        );
+        f.fake.set_read_item(
+            turn,
+            &format!("native-{turn}"),
+            f.item_in(run, id, full(&format!("output of {run}"))),
+        );
+    }
+    let output = |item: TurnItem| match item.body {
+        TurnItemBody::CommandExecution {
+            input,
+            output: Some(output),
+            ..
+        } => (input, output),
+        body => panic!("command output, got {body:?}"),
+    };
+    for (n, (run, expected)) in [
+        (Some("run-1"), ("logged run-1", "output of run-1")),
+        (Some("run-2"), ("logged run-2", "output of run-2")),
+        (None, ("logged run-2", "output of run-2")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // The session may still be starting: retry until it answers.
+        let mut got = None;
+        for attempt in 0..100 {
+            match f.get_in(id, run, &format!("k{n}-{attempt}")).await {
+                Ok(v) => {
+                    got = v.turn_item;
+                    break;
+                }
+                Err(_) => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
+            }
+        }
+        let (input, out) = output(got.expect("read through the live session"));
+        assert_eq!((input.as_str(), out.as_str()), expected, "{run:?}");
+    }
 }

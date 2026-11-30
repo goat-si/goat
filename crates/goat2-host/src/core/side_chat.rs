@@ -199,7 +199,10 @@ fn read_parent(
                     }
                 }
                 LogEvent::ItemCompleted(item) => {
-                    if !live.is_empty() {
+                    // Only the active run's items: the live answers are its own, and an earlier
+                    // run may have completed an item with the same id (an ACP agent relaunched on
+                    // its resumed session numbers its turns from 1 again).
+                    if !live.is_empty() && fold.active_run_id.as_ref() == Some(&item.run_id) {
                         completed.insert(item.item.id.clone());
                     }
                     let is_plan_run = plan_run == Some(&item.run_id);

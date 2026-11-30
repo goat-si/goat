@@ -4272,8 +4272,15 @@ impl Actor {
             // text is still kept (as interrupted: the item never completed), and the gap shows.
             tracing::warn!(thread = %self.id, run = %run.run_id, items = cut.len(), "a completed run left streamed items without item.completed");
         }
-        self.cut_items
-            .extend(cut.iter().map(|c| (c.item.id.clone(), run.turn_id.clone())));
+        // Only while the run's turn is still tracked (the rule of [Actor::cut_items]): an engine
+        // that exited took its turns with it (drop_session emptied turn_runs before this finish),
+        // so none of its late items can come, and its next session may reuse the ids (an ACP
+        // agent relaunched on its resumed session numbers its turns from 1 again). A kept entry
+        // would drop that later run's own item as "already stored".
+        if self.turn_runs.iter().any(|(turn, _)| *turn == run.turn_id) {
+            self.cut_items
+                .extend(cut.iter().map(|c| (c.item.id.clone(), run.turn_id.clone())));
+        }
         // A bot run stopped mid-answer reports the cut answer, not the previous one (the run's
         // report reads last_answer below): the last cut assistant message, as a completed one
         // would have set it.

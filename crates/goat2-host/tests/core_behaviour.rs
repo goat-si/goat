@@ -5,6 +5,8 @@
 mod cut_stream;
 #[path = "core_behaviour/queued_start.rs"]
 mod queued_start;
+#[path = "core_behaviour/reused_item_ids.rs"]
+mod reused_item_ids;
 #[path = "core_behaviour/send_idle.rs"]
 mod send_idle;
 #[path = "core_behaviour/side_chat.rs"]
