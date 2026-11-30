@@ -447,7 +447,7 @@ async fn a_bot_reads_and_changes_its_notes_through_mcp() {
         .bot_notes_change(&me, change("Open PRs as drafts", None, "k1"))
         .await;
     assert!(
-        matches!(&saved, SurfaceResult::Ok { value } if value["saved"] == true),
+        matches!(&saved, SurfaceResult::Ok { value, .. } if value["saved"] == true),
         "{saved:?}"
     );
     let again = t
@@ -455,7 +455,7 @@ async fn a_bot_reads_and_changes_its_notes_through_mcp() {
         .bot_notes_change(&me, change("Open PRs as drafts", None, "k1"))
         .await;
     assert!(
-        matches!(&again, SurfaceResult::Ok { value } if value["saved"] == false && value["reason"] == "already_saved")
+        matches!(&again, SurfaceResult::Ok { value, .. } if value["saved"] == false && value["reason"] == "already_saved")
     );
     let fixed = t
         .host
@@ -469,14 +469,14 @@ async fn a_bot_reads_and_changes_its_notes_through_mcp() {
         )
         .await;
     assert!(
-        matches!(&fixed, SurfaceResult::Ok { value } if value["correction"] == "replaced"),
+        matches!(&fixed, SurfaceResult::Ok { value, .. } if value["correction"] == "replaced"),
         "{fixed:?}"
     );
     let read = t
         .host
         .bot_notes_read(&me, goat2_host::api::BotNotesReadArgs { query: None })
         .await;
-    let SurfaceResult::Ok { value } = read else {
+    let SurfaceResult::Ok { value, .. } = read else {
         panic!("{read:?}")
     };
     let standing = value["standing"].as_str().unwrap();
@@ -723,7 +723,7 @@ async fn a_worker_the_bot_starts_gets_the_v1_worker_brief() {
             },
         )
         .await;
-    let SurfaceResult::Ok { value } = started else {
+    let SurfaceResult::Ok { value, .. } = started else {
         panic!("{started:?}")
     };
     let worker = ThreadId::new(value["started"]["childThreadId"].as_str().unwrap());
@@ -1042,7 +1042,7 @@ async fn a_worker_brief_declined_before_a_restart_is_sent_with_the_resend() {
             },
         )
         .await;
-    let SurfaceResult::Ok { value } = started else {
+    let SurfaceResult::Ok { value, .. } = started else {
         panic!("{started:?}")
     };
     let worker = ThreadId::new(value["started"]["childThreadId"].as_str().unwrap());
@@ -1444,14 +1444,14 @@ async fn a_correction_without_a_request_key_still_replaces_the_note() {
         )
         .await;
     assert!(
-        matches!(&fixed, SurfaceResult::Ok { value } if value["correction"] == "replaced"),
+        matches!(&fixed, SurfaceResult::Ok { value, .. } if value["correction"] == "replaced"),
         "{fixed:?}"
     );
     let read = t
         .host
         .bot_notes_read(&me, goat2_host::api::BotNotesReadArgs { query: None })
         .await;
-    let SurfaceResult::Ok { value } = read else {
+    let SurfaceResult::Ok { value, .. } = read else {
         panic!("{read:?}")
     };
     let standing = value["standing"].as_str().unwrap();

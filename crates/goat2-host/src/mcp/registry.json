@@ -559,6 +559,8 @@
     "summary": "Render HTML",
     "description": "Show a finished HTML page (chart, table, diagram, mockup) inline in this thread, above your final reply; call it before writing that reply, and do not announce or restate the page there. Viewport-based heights are refused; let content set the height. Retry with the same clientRequestId to avoid publishing another page.",
     "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Renders into the calling thread only.",
     "requires": "thread",
     "inputSchema": {
       "type": "object",
@@ -653,6 +655,8 @@
     "summary": "Change your bot notes",
     "description": "From a bot session, save a note a person's message asked for, or correct an earlier one with replaces. Retry with the same clientRequestId to save it once.",
     "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Changes only the notes of the bot behind the calling thread.",
     "requires": "thread",
     "inputSchema": {
       "type": "object",
@@ -700,6 +704,6 @@
       "clientRequestId": "Saves the note once across retries."
     },
     "idempotency": "key",
-    "idempotencyReason": "A note saved with a clientRequestId is saved once."
+    "reconcile": "bot.notes_read"
   }
 ]
