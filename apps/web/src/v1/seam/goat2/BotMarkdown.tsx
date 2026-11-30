@@ -6,6 +6,7 @@ import { shouldPreserveAssistantLineBreaks } from "@goat/shared/markdownPipeline
 import ChatMarkdown from "../../components/ChatMarkdown";
 import { MESSAGE_HEADING_LEVEL } from "../../components/chat/TimelineRowParts";
 import { V1Boundary } from "../V1Boundary";
+import { GOAT2_ENVIRONMENT_ID } from "./environment";
 
 export function V1BotMarkdown(props: { readonly text: string; readonly streaming?: boolean; readonly streamingId?: string }) {
   return (
@@ -14,6 +15,7 @@ export function V1BotMarkdown(props: { readonly text: string; readonly streaming
         text={props.text}
         renderInsights
         cwd={undefined}
+        environmentId={GOAT2_ENVIRONMENT_ID}
         isStreaming={props.streaming === true}
         streamingId={props.streamingId}
         lineBreaks={shouldPreserveAssistantLineBreaks(props.text)}

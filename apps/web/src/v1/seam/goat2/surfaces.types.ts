@@ -510,6 +510,25 @@ export declare const V1ThreadTimeline: ComponentType<{
   onRunShellCommand?: ((command: string) => void) | undefined;
   /** Override turn diff opener (defaults to opening the right-panel Diff surface when cwd is present). */
   onOpenTurnDiff?: ((runId: string, filePath?: string) => void) | undefined;
+  /** G25-5: subagent entries projected for this thread so `conversation://<uuid>` links can match & open them. */
+  conversationSubagents?: ReadonlyArray<{
+    readonly key: string;
+    readonly origin?: string | null | undefined;
+    readonly parentThreadId?: string | null | undefined;
+    readonly driver?: string | null | undefined;
+    readonly itemId?: string | null | undefined;
+    readonly childThreadId?: string | null | undefined;
+    readonly childSessionId?: string | null | undefined;
+    readonly subagentId?: string | null | undefined;
+    readonly title?: string | null | undefined;
+    readonly task?: string | null | undefined;
+    readonly summary?: string | null | undefined;
+    readonly progress?: string | null | undefined;
+    readonly canOpen?: boolean | undefined;
+    readonly canOpenDetail?: boolean | undefined;
+  }> | undefined;
+  /** G25-5: opens this thread's right-panel Agents tab (optionally selecting a specific subagent key). */
+  onOpenAgentsPanel?: ((selectedAgentKey?: string) => void) | undefined;
 }>;
 
 /** One open request as the dock reads it: a request.opened line (with its time). */

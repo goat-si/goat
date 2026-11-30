@@ -3,5 +3,6 @@
   "@tanstack/react-router": "apps/web/src/v1/seam/npm/tanstack-react-router.tsx",
   "vite-plus/test": "apps/web/src/v1/seam/npm/vite-plus-test.ts",
   "@goat/shared/markdownPipeline": "apps/web/src/v1/seam/packages/shared/src/markdownPipeline.ts",
+  "@goat/shared/threadLinks": "apps/web/src/v1/seam/packages/shared/src/threadLinks.ts",
   "@goat/client-runtime/clock": "apps/web/src/v1/seam/packages/client-runtime/src/clock.ts"
 }

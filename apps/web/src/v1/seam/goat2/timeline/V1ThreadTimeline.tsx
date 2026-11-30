@@ -26,7 +26,16 @@ import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { runProjectScriptInDrawer, setProjectScriptRunError } from "../terminal/projectScriptRun.ts";
 import { installTimelineHost } from "./hostItems.ts";
-import { TimelineThreadContext, TimelineWorkspaceContext } from "./threadContext.ts";
+import {
+  extractConversationSubagents,
+  type ConversationSubagentCandidate,
+} from "./conversationLinks.ts";
+import {
+  TimelineConversationLinkContext,
+  TimelineThreadContext,
+  TimelineWorkspaceContext,
+  type TimelineConversationLinkContextValue,
+} from "./threadContext.ts";
 import { projectGoat2Lines, withStreaming, type Goat2RunSummary, type Goat2ThreadInput } from "./projectThread.ts";
 import { deriveTurnDiffSummaries } from "./turnDiffSummaries.ts";
 import { ScrollToEndButton } from "./TimelineOverlays.tsx";
@@ -60,6 +69,10 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly onRunShellCommand?: ((command: string) => void) | undefined;
   /** Override turn diff opener (defaults to opening the right-panel Diff surface when cwd is present). */
   readonly onOpenTurnDiff?: ((runId: string, filePath?: string) => void) | undefined;
+  /** G25-5: subagent entries projected for this thread so `conversation://<uuid>` links can match & open them. */
+  readonly conversationSubagents?: ReadonlyArray<ConversationSubagentCandidate> | undefined;
+  /** G25-5: opens this thread's right-panel Agents tab (optionally selecting a specific subagent key). */
+  readonly onOpenAgentsPanel?: ((selectedAgentKey?: string) => void) | undefined;
   readonly enableFind?: boolean;
 }
 
@@ -106,6 +119,8 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     onRetryWorkspacePreparation,
     onRunShellCommand,
     onOpenTurnDiff: onOpenTurnDiffProp,
+    conversationSubagents,
+    onOpenAgentsPanel,
     rowsFilter,
     enableFind = false,
   } = props;
@@ -242,10 +257,24 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     : undefined;
   const undecodable = projected.undecodable.length;
 
+  const mergedConversationSubagents = useMemo(
+    () => extractConversationSubagents(lines, running, conversationSubagents),
+    [lines, running, conversationSubagents],
+  );
+  const conversationLinkContext = useMemo<TimelineConversationLinkContextValue>(
+    () => ({
+      subagents: mergedConversationSubagents,
+      onOpenThread,
+      ...(onOpenAgentsPanel ? { onOpenAgentsPanel } : {}),
+    }),
+    [mergedConversationSubagents, onOpenThread, onOpenAgentsPanel],
+  );
+
   return (
-    // P3-R / Wave 2C: rows that load a thread's kept files or workspace assets read threadId + cwd here.
+    // P3-R / Wave 2C / G25-5: rows that load a thread's kept files, workspace assets, or conversation:// links read context here.
     <TimelineThreadContext.Provider value={threadId}>
       <TimelineWorkspaceContext.Provider value={cwd ?? null}>
+        <TimelineConversationLinkContext.Provider value={conversationLinkContext}>
         <ComposerHandleContext.Provider value={composerHandleRef}>
         <div
           ref={rootRef}
@@ -316,6 +345,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
           ) : null}
         </div>
         </ComposerHandleContext.Provider>
+        </TimelineConversationLinkContext.Provider>
       </TimelineWorkspaceContext.Provider>
     </TimelineThreadContext.Provider>
   );

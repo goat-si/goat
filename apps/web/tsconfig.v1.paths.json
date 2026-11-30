@@ -570,7 +570,7 @@
         "./src/v1/packages/shared/src/threadLaunchState.ts"
       ],
       "@goat/shared/threadLinks": [
-        "./src/v1/packages/shared/src/threadLinks.ts"
+        "./src/v1/seam/packages/shared/src/threadLinks.ts"
       ],
       "@goat/shared/threadPullRequests": [
         "./src/v1/packages/shared/src/threadPullRequests.ts"

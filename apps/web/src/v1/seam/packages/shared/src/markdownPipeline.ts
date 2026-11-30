@@ -9,10 +9,14 @@
 //    reconfigures their remark-gfm entry the way v1's CHAT_USER_MARKDOWN_REMARK_PLUGINS does for user messages
 //    (markdownPipeline.ts:306-311). Korean answers write ranges with '~' ('1만~2만 줄, 3~4일'), and v1's GFM default struck
 //    the text between two of them; ~~double~~ still strikes.
+// 3. G25-5: Antigravity `conversation://<uuid>` links are normalized (lowercase scheme + UUID) and allowed through
+//    rehype-sanitize while non-UUID `conversation:...` links are stripped before sanitization.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
+import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import type { Pluggable, PluggableList } from "unified";
 import * as v1 from "../../../../packages/shared/src/markdownPipeline.ts";
+import { CONVERSATION_LINK_HREF_PREFIX, CONVERSATION_LINK_PROTOCOL, parseConversationLinkHref } from "./threadLinks.ts";
 
 export * from "../../../../packages/shared/src/markdownPipeline.ts";
 
@@ -28,3 +32,62 @@ export const CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS: PluggableList = [
   ...v1.CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS,
   NO_SINGLE_TILDE,
 ];
+
+interface HastNodeLike {
+  readonly type?: string;
+  readonly tagName?: string;
+  properties?: Record<string, unknown>;
+  readonly children?: ReadonlyArray<HastNodeLike>;
+}
+
+const CONVERSATION_SCHEME_RE = /^[\u0000-\u0020]*conversation:/i;
+
+function rehypeNormalizeConversationLinks() {
+  return (tree: HastNodeLike) => {
+    const visit = (node: HastNodeLike) => {
+      if (node.type === "element" && node.tagName === "a") {
+        const href = node.properties?.href;
+        if (typeof href === "string" && CONVERSATION_SCHEME_RE.test(href)) {
+          const conversationId = parseConversationLinkHref(href.trim());
+          node.properties = {
+            ...node.properties,
+            href: conversationId !== null ? `${CONVERSATION_LINK_HREF_PREFIX}${conversationId}` : undefined,
+          };
+        }
+      }
+      node.children?.forEach(visit);
+    };
+    visit(tree);
+  };
+}
+
+function withConversationLinkSanitizer(plugins: PluggableList): PluggableList {
+  const out: PluggableList = [];
+  for (const entry of plugins) {
+    if (Array.isArray(entry) && entry[0] === rehypeSanitize && entry[1] && typeof entry[1] === "object") {
+      const schema = entry[1] as {
+        readonly protocols?: { readonly href?: ReadonlyArray<string>; readonly [key: string]: unknown };
+        readonly [key: string]: unknown;
+      };
+      const hrefProtocols = schema.protocols?.href ?? [];
+      out.push(rehypeNormalizeConversationLinks);
+      out.push([
+        rehypeSanitize,
+        {
+          ...schema,
+          protocols: {
+            ...schema.protocols,
+            href: hrefProtocols.includes(CONVERSATION_LINK_PROTOCOL)
+              ? hrefProtocols
+              : [...hrefProtocols, CONVERSATION_LINK_PROTOCOL],
+          },
+        },
+      ]);
+    } else {
+      out.push(entry);
+    }
+  }
+  return out;
+}
+
+export const CHAT_MARKDOWN_REHYPE_PLUGINS: PluggableList = withConversationLinkSanitizer(v1.CHAT_MARKDOWN_REHYPE_PLUGINS);
