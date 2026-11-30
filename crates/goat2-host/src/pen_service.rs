@@ -62,6 +62,8 @@ pub struct MeshParts {
     pub alerts: Arc<crate::pen_links::IdentityAlerts>,
     /// Where the current run's member links live (forget_machine reads it).
     pub current: Arc<std::sync::Mutex<Option<Arc<crate::pen_links::PenLinks>>>>,
+    /// This machine's phones: every registration gets their list (service.clients), R-D phones slice 3b.
+    pub phones: Arc<crate::phones::Phones>,
 }
 
 /// Runs the service until the returned task is aborted (host shutdown).
@@ -119,6 +121,11 @@ async fn session(
     let mut registration: Registration = register(node, SERVICE, listener.port, &key)
         .await
         .map_err(|e| e.to_string())?;
+    // the events stay with this run; the registration is shared with the phone list, which sends its ops on it
+    let mut events = std::mem::replace(&mut registration.events, mpsc::channel(1).1);
+    let registration = Arc::new(registration);
+    mesh.phones.attach(registration.clone()).await;
+    let _phones = DetachOnDrop(mesh.phones.clone());
     tracing::info!(mesh = %first.mesh, node = %first.self_id, "pen service goat2 registered");
     let (peers, peer_rx) = mpsc::channel(128);
     let server = tokio::spawn(serve_peers(
@@ -162,7 +169,7 @@ async fn session(
                     links.sync(&snapshot.members);
                 }
             }
-            event = registration.events.recv() => match event {
+            event = events.recv() => match event {
                 // this host makes no service invite yet (R-D phones slice 3b), so invite events cannot come
                 Some(RegistrationEvent::Line(_))
                 | Some(RegistrationEvent::InviteExhausted { .. })
@@ -182,6 +189,14 @@ struct ClearOnDrop(Arc<std::sync::Mutex<Option<Arc<crate::pen_links::PenLinks>>>
 impl Drop for ClearOnDrop {
     fn drop(&mut self) {
         self.0.lock().unwrap_or_else(|p| p.into_inner()).take();
+    }
+}
+
+struct DetachOnDrop(Arc<crate::phones::Phones>);
+
+impl Drop for DetachOnDrop {
+    fn drop(&mut self) {
+        self.0.detach();
     }
 }
 

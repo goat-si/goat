@@ -329,7 +329,8 @@ pub async fn register(
     register_on(stream, name, port, key).await
 }
 
-pub(crate) async fn register_on<S>(
+/// [register] over any stream that reaches a node control socket (tests use an in-memory one).
+pub async fn register_on<S>(
     stream: S,
     name: &str,
     port: u16,

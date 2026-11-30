@@ -1545,12 +1545,27 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             "remote machines are not available yet",
         )),
         // R-D phones: passing until this host serves phones (slices 3-4), so a resend runs again then
-        Command::CreatePhoneInvite { .. }
-        | Command::AnswerPhonePairing { .. }
-        | Command::RemovePhones { .. } => Err(Refused::passing(
-            Reason::NotAvailable,
-            "phones are not available on this host yet",
-        )),
+        Command::CreatePhoneInvite { .. } | Command::AnswerPhonePairing { .. } => {
+            Err(Refused::passing(
+                Reason::NotAvailable,
+                "phones are not available on this host yet",
+            ))
+        }
+        // R-D phones slice 3b: fails toward revoking; the save failure is reported after
+        Command::RemovePhones { phone_ids, .. } => match host.inner.phones.get() {
+            None => Err(Refused::passing(
+                Reason::NotAvailable,
+                "phones are not available on this host",
+            )),
+            Some(phones) => match phones.remove(&phone_ids).await {
+                Ok(()) => Ok(CommandValue::default()),
+                Err(crate::phones::RemoveError::NotSaved) => Err(command_error(
+                    Reason::PhonesNotSaved,
+                    "the phones were removed, but the list could not be saved",
+                )
+                .into()),
+            },
+        },
         // C5-23: served by P3-F's files module on the connection (files/ws.rs, before this command
         // path); a caller that reaches here without one gets a passing refusal.
         Command::BrowseDirectory { .. } => Err(Refused::passing(
@@ -3471,6 +3486,10 @@ impl WsHost for Host {
 
     fn overflow_trigger(&self) -> Option<Arc<crate::ws::OverflowTrigger>> {
         self.inner.overflow_trigger.get().cloned()
+    }
+
+    fn phones(&self) -> Option<Arc<crate::phones::Phones>> {
+        self.inner.phones.get().cloned()
     }
 
     fn fleet(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {

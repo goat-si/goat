@@ -454,6 +454,8 @@ pub(crate) struct Inner {
     pub overflow_trigger: OnceLock<Arc<crate::ws::OverflowTrigger>>,
     /// The current Pen service run's member links (R-D S16): set while a run is in a mesh.
     pub pen_links: Arc<std::sync::Mutex<Option<Arc<crate::pen_links::PenLinks>>>>,
+    /// This machine's paired phones (R-D phones slice 3b): set by the server from the data folder.
+    pub phones: OnceLock<Arc<crate::phones::Phones>>,
     /// Identity alerts (refused mesh hellos), host memory only (R-D S16).
     pub identity_alerts: Arc<crate::pen_links::IdentityAlerts>,
     pub stall: StallRecorder,
@@ -736,6 +738,7 @@ impl Host {
                 pen_service: OnceLock::new(),
                 overflow_trigger: OnceLock::new(),
                 pen_links: Arc::default(),
+                phones: OnceLock::new(),
                 identity_alerts: Arc::default(),
                 machine: OnceLock::new(),
                 opts,

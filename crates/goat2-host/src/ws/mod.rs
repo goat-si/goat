@@ -590,7 +590,16 @@ async fn connection(socket: WebSocket, app: App) {
                                 }
                             }
                             // R-D phones: the feed exists once this host serves phones (slices 3-4)
-                            ClientFrame::SubscribePhones { sub_id } => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
+                            ClientFrame::SubscribePhones { sub_id } => {
+                                if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
+                                match app.host.phones() {
+                                    Some(phones) => {
+                                        let tx=tx.clone(); let id=sub_id.clone();
+                                        let handle=tokio::spawn(async move { phones_feed(phones,tx,id).await }); subs.insert(sub_id,(handle,None));
+                                    }
+                                    None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
+                                }
+                            }
                             _ => error(&tx,None,None,"bad_frame","unsupported frame"),
                         }
                     }
@@ -1077,6 +1086,25 @@ async fn host_status(
             );
             last = Some(value);
         }
+        if rx.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// This machine's phones (R-D phones slice 3b): the whole list on subscribe and on every change. Local UI socket only
+/// (the peer router refuses the frame; the phone router never allows it).
+async fn phones_feed(phones: Arc<crate::phones::Phones>, tx: Tx, sub_id: String) {
+    let mut rx = phones.subscribe();
+    loop {
+        let rows = rx.borrow_and_update().clone();
+        send(
+            &tx,
+            HostFrame::Phones {
+                sub_id: sub_id.clone(),
+                phones: rows,
+            },
+        );
         if rx.changed().await.is_err() {
             return;
         }

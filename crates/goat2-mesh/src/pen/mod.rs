@@ -13,7 +13,7 @@ mod snapshot;
 
 pub use control::{
     ControlError, InviteWas, OpError, Registration, RegistrationEvent, ReportError, TrafficReport,
-    connect, register, report_traffic,
+    connect, register, register_on, report_traffic,
 };
 pub use dial::{OpenError, READY_DEADLINE, ServiceStream, ServiceTarget, open_service};
 pub use home::{NodeError, PenChannel, PenNode};

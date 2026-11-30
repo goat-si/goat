@@ -441,7 +441,7 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
             "trust-same",
             json!({"type":"trust_machine","reqId":"trust-same","clientRequestId":"rd-trust","penNodeId":"bbbbbbbbbbbbbbbbbbbbbbbbbb","deviceId":"device-a"}),
         ),
-        // R-D phones: passing until this host serves phones, the same on a resend
+        // R-D phones: invite and answer pass until slice 3b serves them, the same on a resend
         (
             "invite",
             json!({"type":"create_phone_invite","reqId":"invite","clientRequestId":"rd-invite"}),
@@ -458,14 +458,6 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
             "answer-same",
             json!({"type":"answer_phone_pairing","reqId":"answer-same","clientRequestId":"rd-answer","pairingId":"cccccccccccccccccccccccccc","accept":true}),
         ),
-        (
-            "remove",
-            json!({"type":"remove_phones","reqId":"remove","clientRequestId":"rd-remove","phoneIds":["aaaaaaaaaaaaaaaaaaaaaaaaaa"]}),
-        ),
-        (
-            "remove-same",
-            json!({"type":"remove_phones","reqId":"remove-same","clientRequestId":"rd-remove","phoneIds":["aaaaaaaaaaaaaaaaaaaaaaaaaa"]}),
-        ),
     ] {
         ws.send(Message::text(frame.to_string())).await.unwrap();
         let res = until(&mut ws, &mut all, |f| {
@@ -474,6 +466,26 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
         .await;
         assert_eq!(res["error"]["reason"], "not_available", "{res}");
     }
+    // R-D phones slice 3b: this host keeps a phone list, so remove_phones is served (an id not listed is ignored)
+    // and a resend with the same clientRequestId gets the same answer.
+    for req in ["remove", "remove-same"] {
+        let frame = json!({"type":"remove_phones","reqId":req,"clientRequestId":"rd-remove","phoneIds":["aaaaaaaaaaaaaaaaaaaaaaaaaa"]});
+        ws.send(Message::text(frame.to_string())).await.unwrap();
+        let res = until(&mut ws, &mut all, |f| {
+            f["type"] == "command_result" && f["reqId"] == req
+        })
+        .await;
+        assert_eq!(res["ok"], true, "{res}");
+    }
+    // and the local UI's phone feed: the whole list (none on a fresh host)
+    ws.send(Message::text(
+        json!({"type":"subscribe_phones","subId":"phones"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let phones = until(&mut ws, &mut all, |f| f["type"] == "phones").await;
+    assert_eq!(phones["subId"], "phones");
+    assert_eq!(phones["phones"], json!([]));
 
     // Lane E's inbox feed: the host's open items at once (none on a fresh host).
     ws.send(Message::text(

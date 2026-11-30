@@ -64,6 +64,16 @@ pub enum Reason {
     MachineNotFound,
     /// A remote machine's identity changed since the person saw it (trust_machine, R-D).
     IdentityChanged,
+    /// remove_phones revoked, but the phone list could not be saved (R-D).
+    PhonesNotSaved,
+    /// This machine lists the most phones it can (8, R-D).
+    PhonesFull,
+    /// A phone pairing was answered already (R-D).
+    AlreadyAnswered,
+    /// No phone pairing of that id waits (R-D).
+    PairingNotFound,
+    /// create_phone_invite resent with the same clientRequestId (R-D; never a replay of the QR).
+    InviteAlreadyCreated,
     /// An external operation may have succeeded, so repeating it is unsafe.
     UnknownOutcome,
     /// A provider move whose context handoff has not settled yet (G16, C5-24): a second move
@@ -100,6 +110,11 @@ impl Reason {
             Self::DriverUnavailable => "driver_unavailable",
             Self::MachineNotFound => "machine_not_found",
             Self::IdentityChanged => "identity_changed",
+            Self::PhonesNotSaved => "phones_not_saved",
+            Self::PhonesFull => "phones_full",
+            Self::AlreadyAnswered => "already_answered",
+            Self::PairingNotFound => "pairing_not_found",
+            Self::InviteAlreadyCreated => "invite_already_created",
             Self::UnknownOutcome => "unknown_outcome",
             Self::HandoffPending => "handoff_pending",
             Self::Internal => "internal",
@@ -118,7 +133,8 @@ impl Reason {
             | Self::ProviderNotFound
             | Self::McpServerNotFound
             | Self::SkillNotFound
-            | Self::MachineNotFound => AgentSurfaceErrorCode::NotFound,
+            | Self::MachineNotFound
+            | Self::PairingNotFound => AgentSurfaceErrorCode::NotFound,
             Self::NotAllowed => AgentSurfaceErrorCode::PermissionDenied,
             Self::SteerRefused | Self::RunNotFound | Self::NoActiveRun => {
                 AgentSurfaceErrorCode::FailedPrecondition
@@ -129,15 +145,17 @@ impl Reason {
             | Self::StaleRun
             | Self::NotesChanged
             | Self::IdentityChanged
-            | Self::HandoffPending => AgentSurfaceErrorCode::Conflict,
-            Self::ChildBudget => AgentSurfaceErrorCode::ResourceExhausted,
+            | Self::HandoffPending
+            | Self::AlreadyAnswered
+            | Self::InviteAlreadyCreated => AgentSurfaceErrorCode::Conflict,
+            Self::ChildBudget | Self::PhonesFull => AgentSurfaceErrorCode::ResourceExhausted,
             Self::PayloadTooLarge | Self::InvalidRequest => AgentSurfaceErrorCode::InvalidRequest,
             Self::NotAvailable => AgentSurfaceErrorCode::Unavailable,
             Self::RestartRequired | Self::DriverUnavailable => {
                 AgentSurfaceErrorCode::FailedPrecondition
             }
             Self::UnknownOutcome => AgentSurfaceErrorCode::UnknownOutcome,
-            Self::Internal => AgentSurfaceErrorCode::Internal,
+            Self::Internal | Self::PhonesNotSaved => AgentSurfaceErrorCode::Internal,
         }
     }
 
