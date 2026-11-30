@@ -4756,6 +4756,15 @@ mod tests {
             .status()
             .unwrap();
         assert!(init.success());
+        // Hermetic: the machine's global excludes must not hide a.txt (lane G 2026-11-30).
+        std::fs::write(root.join(".git/no-global-excludes"), b"").unwrap();
+        let config = std::process::Command::new("git")
+            .args(["config", "core.excludesFile"])
+            .arg(root.join(".git/no-global-excludes"))
+            .current_dir(&root)
+            .status()
+            .unwrap();
+        assert!(config.success());
         write(
             &mut ws,
             json!({"type":"workspace_git_status","reqId":"g2","clientRequestId":"k6","cwd":cwd}),

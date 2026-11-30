@@ -27,6 +27,21 @@ fn git(dir: &Path, args: &[&str]) -> bool {
         .current_dir(dir)
         .output()
         .is_ok_and(|o| o.status.success())
+        && (args.first() != Some(&"init") || args.contains(&"--bare") || no_global_excludes(dir))
+}
+
+/// Hermetic fixtures: a repository-local empty excludes file overrides the machine's global one
+/// (~/.config/git/ignore or core.excludesFile), which would otherwise hide fixture files on a Mac
+/// whose global ignore lists, say, *.png (lane G 2026-11-30).
+fn no_global_excludes(repo: &Path) -> bool {
+    let empty = repo.join(".git/no-global-excludes");
+    std::fs::write(&empty, b"").is_ok()
+        && Command::new("git")
+            .args(["config", "core.excludesFile"])
+            .arg(&empty)
+            .current_dir(repo)
+            .status()
+            .is_ok_and(|s| s.success())
 }
 
 fn has_git() -> bool {
@@ -94,6 +109,19 @@ mod search_tests {
         assert!(
             std::process::Command::new("git")
                 .args(["init", "-q"])
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success()
+        );
+        // Hermetic: the machine's global excludes (~/.config/git/ignore, core.excludesFile) must not
+        // hide fixture files; a repository-local empty excludes file overrides them (a Mac whose
+        // global ignore lists *.png failed imageOnly, lane G 2026-11-30).
+        std::fs::write(root.join(".git/no-global-excludes"), b"").unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .args(["config", "core.excludesFile"])
+                .arg(root.join(".git/no-global-excludes"))
                 .current_dir(&root)
                 .status()
                 .unwrap()
@@ -1802,7 +1830,8 @@ mod file_io_tests {
             results
                 .iter()
                 .filter(|r| r.is_err())
-                .all(|r| *r.as_ref().unwrap_err() == FileFailure::ChangedOnDisk)
+                .all(|r| *r.as_ref().unwrap_err() == FileFailure::ChangedOnDisk),
+            "every loser is told the file now exists: {results:?}"
         );
         assert_eq!(
             std::fs::read_to_string(Path::new(&cwd).join("race.txt")).unwrap(),
@@ -1814,6 +1843,39 @@ mod file_io_tests {
             .filter(|e| e.file_name().to_string_lossy().starts_with(".goat."))
             .collect();
         assert!(left.is_empty(), "no staging file is left behind");
+    }
+
+    /// P5-S load proof: a create whose target appears between the failed resolve and the dangling-link
+    /// check (another create publishing it) is told the file exists (changed_on_disk), never
+    /// operation_failed; a real dangling link is still refused.
+    #[test]
+    fn a_target_published_mid_resolve_is_changed_on_disk_and_a_dangling_link_still_fails() {
+        let (_d, cwd) = ws();
+        let target = Path::new(&cwd).join("mid.txt");
+        let hook_target = target.clone();
+        file_io::AFTER_MISSING.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |candidate: &Path| {
+                if candidate == hook_target && !hook_target.exists() {
+                    std::fs::write(&hook_target, "winner").unwrap();
+                }
+            }));
+        });
+        let raced = file_io::create(&cwd, "mid.txt", "loser", None);
+        file_io::AFTER_MISSING.with(|hook| *hook.borrow_mut() = None);
+        assert_eq!(raced.unwrap_err(), FileFailure::ChangedOnDisk);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "winner");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(
+                Path::new(&cwd).join("nowhere"),
+                Path::new(&cwd).join("dangling.txt"),
+            )
+            .unwrap();
+            assert_eq!(
+                file_io::create(&cwd, "dangling.txt", "x", None).unwrap_err(),
+                FileFailure::OperationFailed
+            );
+        }
     }
 
     #[test]

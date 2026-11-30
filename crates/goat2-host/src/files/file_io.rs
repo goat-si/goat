@@ -845,6 +845,16 @@ struct WriteTarget {
     real_target: PathBuf,
 }
 
+// Test seam: runs on the resolving thread between a failed resolve and the look that tells a missing
+// entry from a dangling link, so a test can publish the entry in exactly that window.
+#[cfg(test)]
+pub(crate) type MissingHook = Box<dyn Fn(&Path)>;
+#[cfg(test)]
+thread_local! {
+    pub(crate) static AFTER_MISSING: std::cell::RefCell<Option<MissingHook>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// v1 `resolveWriteTarget` (:571-650): workspace-relative only; existing ancestors resolved, a
 /// dangling link refused; outside the workspace or inside a Git folder (resolved or as named) is
 /// refused.
@@ -870,7 +880,30 @@ fn resolve_write_target(cwd: &str, requested: &str) -> Outcome<WriteTarget> {
                 break;
             }
             // Only a missing entry is skipped; one that exists but cannot resolve is a dangling link.
-            Err(e) if not_found(&e) && fs::symlink_metadata(&candidate).is_err() => {}
+            // An entry that appeared after the failed resolve (another save publishing it, P5-S load
+            // proof) is resolved once more rather than refused as a dangling link.
+            Err(e) if not_found(&e) => {
+                #[cfg(test)]
+                AFTER_MISSING.with(|hook| {
+                    if let Some(hook) = hook.borrow().as_ref() {
+                        hook(&candidate);
+                    }
+                });
+                match fs::symlink_metadata(&candidate) {
+                    Err(_) => {}
+                    Ok(_) => match fs::canonicalize(&candidate) {
+                        Ok(real) => {
+                            real_target =
+                                Some(segments[depth..].iter().fold(real, |p, s| p.join(s)));
+                            break;
+                        }
+                        // Gone again: missing after all.
+                        Err(again)
+                            if not_found(&again) && fs::symlink_metadata(&candidate).is_err() => {}
+                        Err(_) => return failed(e),
+                    },
+                }
+            }
             Err(e) => return failed(e),
         }
     }

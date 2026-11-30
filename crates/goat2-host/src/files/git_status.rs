@@ -217,6 +217,18 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success(), "git {args:?}");
+        // Hermetic: the machine's global excludes must not hide fixture files (lane G 2026-11-30).
+        if args.first() == Some(&"init") && !args.contains(&"--bare") {
+            let empty = dir.join(".git/no-global-excludes");
+            std::fs::write(&empty, b"").unwrap();
+            let status = Command::new("git")
+                .args(["config", "core.excludesFile"])
+                .arg(&empty)
+                .current_dir(dir)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
     }
 
     #[test]
