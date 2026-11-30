@@ -1,8 +1,8 @@
 # GOAT 2
 
-Bot-first, lightweight rewrite of [GOAT](https://github.com/goat-si/goat). Not clean-room: code is
-lifted from goat origin/dev and tracked in [docs/PROVENANCE.md](docs/PROVENANCE.md). GOAT itself is
-an MIT fork of T3 Code; `LICENSE` and `NOTICE` are carried over unchanged.
+Bot-first, lightweight rewrite of [GOAT](https://github.com/goat-si/goat). Code lifted from goat
+origin/dev is tracked in [docs/PROVENANCE.md](docs/PROVENANCE.md). GOAT 2 includes MIT-licensed
+code from T3 Code (see [NOTICE](NOTICE) and [LICENSES/T3-Code-MIT.txt](LICENSES/T3-Code-MIT.txt)).
 
 - People see bots first; worker threads fold under each bot and open the existing coding view.
 - Every run carries a **runtime stamp**: which CLI (and its version at run start), model, machine,

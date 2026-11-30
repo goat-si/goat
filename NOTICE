@@ -1,7 +1,14 @@
-GOAT
-Copyright (c) 2026 T3 Tools Inc.
+GOAT 2
 Copyright (c) 2026 goat-si contributors
 Licensed under the MIT License (see LICENSE).
+
+Third-party notices:
+
+T3 Code — https://github.com/pingdotgg/t3code
+  Selected UI and shared runtime modules under apps/web/src/v1/, packages/v1/, and other files
+  tracked in docs/PROVENANCE.md include MIT-licensed code derived from T3 Code.
+  MIT License, Copyright (c) 2026 T3 Tools Inc.
+  Full license text: LICENSES/T3-Code-MIT.txt, apps/web/src/v1/LICENSE, packages/v1/LICENSE.
 
 Pen (packages/pen-protocol, infra/pen-relay, apps/pen) contains material derived from the projects below.
 

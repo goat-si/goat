@@ -21,12 +21,13 @@ It is identical at the lift script pin `916b5ccc1b2`. The GOAT 2 provider adapte
 | `apps/mobile/src/features/threads/thread-list-v2-items.tsx` (card status slot) | same file @ `916b5ccc1b2`; status presentation from `apps/web/src/components/sidebar/SidebarThreadRow.tsx:1288-1345` @ `916b5ccc1b2` | deliberate v1 delta (docs/DECISIONS.md, Jun 2026-11-30 20:55): the status is icon-only like v1 desktop (spinner for working, the status icon otherwise); the visible label stays only for Approval and Input; the 'Working'/'Waiting' text and its live `ThreadListV2Duration` are dropped (the component stays, unused by the row); the row's accessibility label keeps the full status text; pin, queued and Woke unchanged |
 
 All lifted code comes from `goat-si/goat` at origin/dev `437f5b9d38daac712b48ece6965b056be2345277` (2026-11-28), read with
-`git show origin/dev:<path>`. GOAT is MIT, forked from T3 Code; see `LICENSE` / `NOTICE`.
+`git show origin/dev:<path>`. GOAT 2 is MIT-licensed and includes MIT-licensed code from T3 Code
+(see `NOTICE` and `LICENSES/T3-Code-MIT.txt`).
 
 | GOAT 2 path | Source path (goat origin/dev) | How |
 |---|---|---|
-| LICENSE | LICENSE | verbatim |
-| NOTICE | NOTICE | verbatim |
+| LICENSE | — | MIT License (`Copyright (c) 2026 goat-si contributors`); T3 Code MIT text preserved in `LICENSES/T3-Code-MIT.txt`, `apps/web/src/v1/LICENSE`, and `packages/v1/LICENSE` |
+| NOTICE | NOTICE | Updated third-party notices: T3 Code scoped to `apps/web/src/v1/`, `packages/v1/`, and tracked lifted files |
 | .gitignore | .gitignore | verbatim |
 | tsconfig.base.json | tsconfig.base.json | compilerOptions verbatim; @effect/language-service plugin removed |
 | packages/contracts/src/baseSchemas.ts | packages/contracts/src/baseSchemas.ts | verbatim |
