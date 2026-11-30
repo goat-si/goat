@@ -2268,3 +2268,7 @@ without a persisted execution result to unknown. No existing request-id history 
 | MCP `thread.organize` | `packages/contracts/src/agentSurface/entries/thread.ts:884` @ `916b5ccc1b2` | GOAT 2 enforces caller kind and own/child ownership; `threads.launch` is metadata only until runtime capability profiles exist for agent callers. This is broader than v1 for callers v1 would deny `threads.launch`. |
 
 | `crates/goat2-host/src/mcp/catalog/workspace.json` (`workspace.search`) | `packages/contracts/src/agentSurface/entries/workspace.ts:35` and `apps/server/src/mcp/AgentWorkspaceMcpService.ts:159` @ `916b5ccc1b2`; `packages/contracts/src/agentWorkspace.ts` | v1 name search and own/child/own-project authorization. Owner-approved P3-F expansion adds `kind: content`, content options, and the P3-F `matches` result shape; name mode retains `entries` and `truncated`. GOAT 2 has no filesystem grant or Agent tools policy. |
+
+| GOAT 2 path | v1 source | How |
+|---|---|---|
+| `crates/goat2-host/src/mcp/catalog/project.json`, `core/mcp_ops.rs` | `packages/contracts/src/agentSurface/entries/project.ts:45` and `apps/server/src/mcp/toolkits/project/handlers.ts:153` @ `916b5ccc1b2` | Project create reuses `projects/frames.rs`; requires a key, permits bots only, is local only, and title-only creation is unavailable yet. The downstream key is namespaced by caller. |
