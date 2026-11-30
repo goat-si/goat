@@ -191,7 +191,24 @@ echo "MERGED $BR -> goat2 ${PUSHED:0:11}${FAST:+ (fast path: origin moved withou
 if [ -n "$FAST" ] && [ -z "$SKIP" ]; then
   echo "post-push compile check on ${PUSHED:0:11}"
   BASE=$NEW; post_scope=$(rust_scope)
-  if ! { { [ -z "$post_scope" ] || cargo check --workspace --all-targets; } && pnpm -r typecheck; }; then
+  # A red here used to show only the log's tail, which under load can be kache's "process didn't exit
+  # successfully" with the real error cut off (P5-W, cd5cdc5dd96). Keep each check's full output in a log and
+  # print its first errors before the tail (owner 2026-11-30).
+  POSTLOG="/tmp/goat2-postpush-${PUSHED:0:11}"
+  post_red() {  # $1 = log file, the rest = grep arguments that pick its first errors
+    echo "---- first errors ($1) ----"
+    grep "${@:2}" "$1" || echo "(no error lines matched; see the tail)"
+    echo "---- tail ($1) ----"
+    tail -n 20 "$1"
+  }
+  POST_RED=""
+  # tee keeps the live output; pipefail (set at the top) makes the pipeline fail when the check does.
+  if [ -n "$post_scope" ] && ! cargo check --workspace --all-targets 2>&1 | tee "$POSTLOG.cargo.log"; then
+    post_red "$POSTLOG.cargo.log" -m 20 -A 8 '^error'; POST_RED=1
+  elif ! pnpm -r typecheck 2>&1 | tee "$POSTLOG.typecheck.log"; then
+    post_red "$POSTLOG.typecheck.log" -m 40 'error TS'; POST_RED=1
+  fi
+  if [ -n "$POST_RED" ]; then
     echo "POST-PUSH CHECK RED: goat2 ${PUSHED:0:11} is broken by this merge. Fix forward NOW (top priority) and tell the owner."
     exit 2
   fi
