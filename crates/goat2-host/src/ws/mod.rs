@@ -5384,6 +5384,23 @@ mod tests {
             "{:?}",
             core.log()
         );
+
+        // terminal_restart: v1's grid bounds, then the same terminal under a new id.
+        write(&mut ws, json!({"type":"terminal_open","reqId":"o2","clientRequestId":"k7","threadId":"t","cols":80,"rows":24})).await;
+        let id = read_until(&mut ws, result("o2")).await["value"]["terminal"]["terminalId"].clone();
+        write(&mut ws, json!({"type":"terminal_restart","reqId":"r0","clientRequestId":"k8","terminalId":id,"cols":0,"rows":24})).await;
+        assert_eq!(
+            read_until(&mut ws, result("r0")).await["error"]["reason"],
+            "invalid_request"
+        );
+        write(&mut ws, json!({"type":"terminal_restart","reqId":"r1","clientRequestId":"k9","terminalId":id,"cols":100,"rows":30})).await;
+        let restarted = read_until(&mut ws, result("r1")).await;
+        let terminal = &restarted["value"]["terminal"];
+        assert_ne!(terminal["terminalId"], id, "{restarted}");
+        assert_eq!(
+            (terminal["cwd"].clone(), terminal["cols"].clone()),
+            (json!("/tmp"), json!(100))
+        );
     }
 
     async fn open_and_watch(ws: &mut Socket) -> String {
@@ -7044,6 +7061,7 @@ mod tests {
             host.store.create(&ThreadId::from(id), thread).unwrap();
         }
         let mut ws = connect(&url).await;
+        let mut ids = Vec::new();
         for thread in ["w", "l", "t"] {
             write(&mut ws, json!({"type":"terminal_open","reqId":thread,"clientRequestId":thread,"threadId":thread,"cols":80,"rows":24})).await;
             let opened = read_until(&mut ws, |f| {
@@ -7051,20 +7069,30 @@ mod tests {
             })
             .await;
             assert_eq!(opened["ok"], true, "{opened}");
+            ids.push(opened["value"]["terminal"]["terminalId"].clone());
         }
+        // terminal_restart runs the terminal again with its thread's environment, as terminal_open.
+        write(&mut ws, json!({"type":"terminal_restart","reqId":"r","clientRequestId":"r","terminalId":ids[0],"cols":80,"rows":24})).await;
+        let restarted = read_until(&mut ws, |f| {
+            f["type"] == "command_result" && f["reqId"] == "r"
+        })
+        .await;
+        assert_eq!(restarted["ok"], true, "{restarted}");
+        let worktree_env = json!({
+            "GOAT_PROJECT_ROOT": root,
+            "GOAT_WORKTREE_PATH": worktree,
+            "T3CODE_PROJECT_ROOT": root,
+            "T3CODE_WORKTREE_PATH": worktree,
+        });
         assert_eq!(
             core.run_envs(),
             vec![
-                json!({
-                    "GOAT_PROJECT_ROOT": root,
-                    "GOAT_WORKTREE_PATH": worktree,
-                    "T3CODE_PROJECT_ROOT": root,
-                    "T3CODE_WORKTREE_PATH": worktree,
-                }),
+                worktree_env.clone(),
                 json!({"GOAT_PROJECT_ROOT": root, "T3CODE_PROJECT_ROOT": root}),
                 json!({}),
+                worktree_env,
             ],
-            "worktree thread, local project thread, thread without a workspace"
+            "worktree thread, local project thread, thread without a workspace, restarted worktree terminal"
         );
     }
 

@@ -28,6 +28,8 @@ struct FakeState {
     tui_runs: Vec<TuiRun>,
     /// The `env` of every `terminal.run`, in call order.
     run_envs: Vec<Value>,
+    /// Answer every `terminal.run` with an error (a core that cannot start a program).
+    fail_runs: bool,
     /// How many `terminal.list` calls were answered.
     lists: Option<Arc<tokio::sync::watch::Sender<usize>>>,
     /// Holds the reply to the next `terminal.get`: tells the first sender once it is held and sends
@@ -102,6 +104,11 @@ impl FakeCore {
     /// The `env` each `terminal.run` asked for, in call order.
     pub fn run_envs(&self) -> Vec<Value> {
         self.state.lock().unwrap().run_envs.clone()
+    }
+
+    /// From now on every `terminal.run` fails.
+    pub fn fail_runs(&self) {
+        self.state.lock().unwrap().fail_runs = true;
     }
 
     /// The count of answered `terminal.list` calls; each answer is fixed when it is counted.
@@ -278,6 +285,10 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
             let find =
                 |st: &FakeState, a: &str| st.terminals.iter().position(|t| t["address"] == a);
             match method {
+                "terminal.run" if st.fail_runs => {
+                    st.log.push("run refused".into());
+                    error(&id, "spawn_failed", "cannot start".into())
+                }
                 "terminal.run" => {
                     st.tui_runs.extend(tui_run);
                     st.run_envs.push(params["env"].clone());

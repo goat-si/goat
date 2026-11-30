@@ -3534,6 +3534,49 @@
       "type": "object"
     },
     {
+      "description": "Restart a terminal this GOAT owns (v1 `terminal.restart`): its program ends and starts again in\nthe same folder with the same arguments at `cols`x`rows`, with empty history. herdr-core never\nreuses a terminal id, so the restarted terminal has a new `terminalId`; views of the old one get\n`terminal_exited` `killed`. Answer: `command_result` with `terminal`. Deduped by\n`clientRequestId` like `terminal_open`. A session's terminal hand-off is refused.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cols": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "rows": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "terminalId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "terminal_restart",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "terminalId",
+        "cols",
+        "rows"
+      ],
+      "type": "object"
+    },
+    {
       "additionalProperties": false,
       "description": "List a folder's Git branches and remote-tracking refs (v1 `vcs.listRefs`; the fields after\nthe ids are v1 `VcsListRefsInput`, git.ts:146-157 @ 916b5ccc1b2). Answer: `command_result`\nwith `listRefs`. A folder outside any Git repository, or one that does not exist, answers\n`isRepo: false` with no refs. A read: every frame is answered afresh, never replayed.",
       "properties": {

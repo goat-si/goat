@@ -648,8 +648,19 @@ export class FakeHost implements Transport {
         return this.terminals.close(frame.terminalId) ? this.ok({ accepted: true })
           : this.unavailable("terminal_not_found", "not_found", "No such terminal.");
       case "terminal_clear":
+        // goat2-host clear: accepted for a terminal it owns, live or ended; one it removed (closed or restarted) or never
+        // had is herdr-core's not_found, answered invalid_request.
         return this.terminals.clear(frame.terminalId) ? this.ok({ accepted: true })
-          : this.unavailable("terminal_not_found", "not_found", "No such terminal.");
+          : this.fail("invalid_request", `no terminal ${frame.terminalId}`);
+      case "terminal_restart": {
+        if (!frame.cols || !frame.rows) return this.fail("invalid_request", "cols and rows must be at least 1");
+        if ([...this.tuiTerminals.values()].includes(frame.terminalId)) {
+          return this.fail("not_allowed", `terminal ${frame.terminalId} is a session's terminal hand-off; close it and open the session again`);
+        }
+        const terminal = this.terminals.restart(frame.terminalId, frame.cols, frame.rows);
+        return terminal ? this.ok({ threadId: terminal.threadId, terminal })
+          : this.fail("invalid_request", `no terminal ${frame.terminalId}`);
+      }
       case "list_refs": {
         const { reqId: _reqId, clientRequestId: _clientRequestId, type: _type, ...input } = frame;
         if (!frame.cwd.startsWith("/")) return this.fail("invalid_request", "cwd must be an absolute path");

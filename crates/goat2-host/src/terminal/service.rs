@@ -93,6 +93,12 @@ pub enum TerminalError {
     IdempotencyConflict,
     #[error("could not {0} the session's terminal hand-off")]
     Tui(&'static str),
+    #[error("terminal {0} is a session's terminal hand-off; close it and open the session again")]
+    NotRestartable(String),
+    /// A restart closed the old terminal (ended and removed) and then could not start it again:
+    /// retrying the restart cannot help (the old id is gone), so the person opens a new terminal.
+    #[error("terminal {0} was closed, but it could not start again ({1}); open a new terminal")]
+    RestartFailed(String, Box<TerminalError>),
     #[error(transparent)]
     Core(#[from] HcError),
 }
@@ -438,11 +444,8 @@ pub struct TerminalService {
 }
 
 /// One `open_once` request: clientRequestId, its arguments, the answer once it is in.
-type OpenRecord = (
-    String,
-    String,
-    Arc<tokio::sync::OnceCell<Result<TerminalInfo, TerminalError>>>,
-);
+type OpenRecord = (String, String, OpenCell);
+type OpenCell = Arc<tokio::sync::OnceCell<Result<TerminalInfo, TerminalError>>>;
 
 #[derive(Default)]
 struct OpenOptions {
@@ -718,26 +721,7 @@ impl TerminalService {
         rows: u16,
     ) -> Result<(TerminalInfo, bool), TerminalError> {
         let args = serde_json::to_string(&json!([thread_id, cwd, argv, cols, rows])).expect("json");
-        // One cell per request: a repeat waits for the first open, other requests run alongside.
-        let mut repeat = true;
-        let cell = {
-            let mut opens = self.opens.lock().expect("opens");
-            match opens.iter().find(|(k, _, _)| k == client_request_id) {
-                Some((_, first_args, _)) if *first_args != args => {
-                    return Err(TerminalError::IdempotencyConflict);
-                }
-                Some((_, _, cell)) => cell.clone(),
-                None => {
-                    repeat = false;
-                    if opens.len() >= 256 {
-                        opens.pop_front();
-                    }
-                    let cell = Arc::new(tokio::sync::OnceCell::new());
-                    opens.push_back((client_request_id.to_string(), args, cell.clone()));
-                    cell
-                }
-            }
-        };
+        let (cell, repeat) = self.request_cell(client_request_id, args)?;
         let result = cell
             .get_or_init(|| async {
                 check_cwd(cwd).await?;
@@ -756,6 +740,96 @@ impl TerminalService {
             .await
             .clone();
         result.map(|info| (info, repeat))
+    }
+
+    /// One cell per clientRequestId (open and restart share them): a repeat with the same arguments
+    /// waits for the first and gets `true`, other arguments are a conflict; other requests run alongside.
+    fn request_cell(
+        &self,
+        client_request_id: &str,
+        args: String,
+    ) -> Result<(OpenCell, bool), TerminalError> {
+        let mut opens = self.opens.lock().expect("opens");
+        match opens.iter().find(|(k, _, _)| k == client_request_id) {
+            Some((_, first_args, _)) if *first_args != args => {
+                Err(TerminalError::IdempotencyConflict)
+            }
+            Some((_, _, cell)) => Ok((cell.clone(), true)),
+            None => {
+                if opens.len() >= 256 {
+                    opens.pop_front();
+                }
+                let cell = Arc::new(tokio::sync::OnceCell::new());
+                opens.push_back((client_request_id.to_string(), args, cell.clone()));
+                Ok((cell, false))
+            }
+        }
+    }
+
+    /// [`Self::restart`] once per `client_request_id`, as [`Self::open_once`]. As there, the
+    /// environment (`env_for`, from the terminal's thread) is not part of the request's identity.
+    pub async fn restart_once(
+        &self,
+        client_request_id: &str,
+        address: &str,
+        cols: u16,
+        rows: u16,
+        env_for: impl FnOnce(&str) -> BTreeMap<String, String>,
+    ) -> Result<(TerminalInfo, bool), TerminalError> {
+        let args = serde_json::to_string(&json!(["restart", address, cols, rows])).expect("json");
+        let (cell, repeat) = self.request_cell(client_request_id, args)?;
+        let result = cell
+            .get_or_init(|| self.restart(address, cols, rows, env_for))
+            .await
+            .clone();
+        result.map(|info| (info, repeat))
+    }
+
+    /// v1 `terminal.restart` (Manager.ts:2794-2884 @ 916b5ccc1b2): checks the folder (v1
+    /// assertValidCwd, :2803), ends the program of a terminal this host owns, live or ended, and starts
+    /// it again in the same folder with the same arguments and labels at `cols`x`rows`, with empty
+    /// history (v1 clears it, :2863). herdr-core cannot respawn a terminal in place and never reuses an
+    /// address, so the old terminal is removed (as `close`) and the new one has a new address; views
+    /// of the old one get its `killed` end. A session's terminal hand-off is refused: its CLI
+    /// arguments went through a one-time relay. `env_for` gets the terminal's thread and returns
+    /// the environment of the new run (the drawer's project variables, as `terminal_open` sets them).
+    pub async fn restart(
+        &self,
+        address: &str,
+        cols: u16,
+        rows: u16,
+        env_for: impl FnOnce(&str) -> BTreeMap<String, String>,
+    ) -> Result<TerminalInfo, TerminalError> {
+        check_address(address)?;
+        let client = self.client().await?;
+        let record = client
+            .call("terminal.get", json!({"terminal": address}))
+            .await?;
+        let info = match self.owner.info(&record) {
+            Some(info) if info.address == address => info,
+            _ => return Err(TerminalError::NotOwned(address.to_string())),
+        };
+        if tui_record(&record) {
+            return Err(TerminalError::NotRestartable(address.to_string()));
+        }
+        check_cwd(&info.cwd).await?;
+        self.close(address).await?;
+        // Every label is copied, GOAT's own owner labels (thread, data folder) included on purpose:
+        // the new terminal belongs to the same thread and GOAT, and open_with sets them again anyway.
+        let labels = record["labels"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+            .collect();
+        let options = OpenOptions {
+            argv: info.argv,
+            labels,
+            env: env_for(&info.thread_id),
+        };
+        self.open_with(&info.thread_id, &info.cwd, (cols, rows), options)
+            .await
+            .map_err(|e| TerminalError::RestartFailed(address.to_string(), Box::new(e)))
     }
 
     /// This host's terminals for a thread, live and finished.

@@ -1429,6 +1429,15 @@ export const client_frame__terminal_resize = {
   "type": "terminal_resize"
 } satisfies ClientFrame;
 
+export const client_frame__terminal_restart = {
+  "clientRequestId": "example",
+  "cols": 120,
+  "reqId": "example",
+  "rows": 30,
+  "terminalId": "t7",
+  "type": "terminal_restart"
+} satisfies ClientFrame;
+
 export const client_frame__trust_machine = {
   "clientRequestId": "example",
   "deviceId": "5d1c2a64-3f0e-4c8e-9a52-1b2c3d4e5f60",

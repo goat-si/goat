@@ -62,6 +62,7 @@ All rows below are "ported to Rust" (serde + ts-rs + schemars); field names and 
 | `card.rs`, `log.rs` (events, Fold), `subscribe.rs` (frames, cursors), `limits.rs` | goat-si/goat2-design `prd-src/part1/{model,storage,runtime}.md`, goat2 `structure/` | New for GOAT 2. |
 | `subscribe.rs` `terminal_open_tui` | `docs/DECISIONS.md` Execution and CLI runner, `docs/lanes/PART3.md` P3-T | New for GOAT 2. Additive command with the existing `command_result.value.terminal` shape. |
 | `subscribe.rs` `terminal_clear` | v1 `packages/contracts/src/terminal.ts:241-242` (`TerminalClearInput`), `:359-362` (`cleared` event), `apps/server/src/terminal/Manager.ts:2762-2789` | Adapted. Ids and `terminalId` as `terminal_close` (no `threadId`: core addresses are never reused); v1's `cleared` event is the existing `terminal_output` with `reset` and empty `data`. Answer `accepted`. |
+| `subscribe.rs` `terminal_restart` | v1 `packages/contracts/src/terminal.ts:244-254` (`TerminalRestartInput`), `:364-368` (`restarted` event), `apps/server/src/terminal/Manager.ts:2794-2884` | Adapted. Ids, `terminalId`, `cols`/`rows` as v1; `cwd`, `worktreePath`, `env` and `providerInstanceId` are not taken: the host restarts the terminal as herdr-core recorded it. A new `terminalId` (core ids are never reused) in the existing `command_result.value.terminal` shape replaces v1's same-id `restarted` snapshot. |
 
 ## Provider and bot runtime wire (v1 916b5ccc1b2)
 

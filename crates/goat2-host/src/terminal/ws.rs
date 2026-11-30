@@ -150,8 +150,12 @@ pub(crate) fn summary(info: TerminalInfo) -> TerminalSummary {
 }
 
 fn command_err(e: TerminalError) -> CommandError {
-    let reason = match &e {
-        TerminalError::NotOwned(_) => Reason::NotAllowed,
+    command_error(reason(&e), e.to_string())
+}
+
+fn reason(e: &TerminalError) -> Reason {
+    match e {
+        TerminalError::NotOwned(_) | TerminalError::NotRestartable(_) => Reason::NotAllowed,
         TerminalError::IdempotencyConflict => Reason::IdempotencyConflict,
         TerminalError::BadAddress(_) | TerminalError::NotAttached(_) | TerminalError::Ended(_) => {
             Reason::InvalidRequest
@@ -164,8 +168,9 @@ fn command_err(e: TerminalError) -> CommandError {
             Reason::InvalidRequest
         }
         TerminalError::Core(_) | TerminalError::Tui(_) => Reason::Internal,
-    };
-    command_error(reason, e.to_string())
+        // The rerun's own reason; the message says the old terminal is gone.
+        TerminalError::RestartFailed(_, cause) => reason(cause),
+    }
 }
 
 /// Handles a terminal frame; any other frame comes back untouched.
@@ -182,6 +187,7 @@ pub(crate) fn handle(
             | ClientFrame::TerminalList { .. }
             | ClientFrame::TerminalClose { .. }
             | ClientFrame::TerminalClear { .. }
+            | ClientFrame::TerminalRestart { .. }
             | ClientFrame::SubscribeTerminal { .. }
             | ClientFrame::TerminalInput { .. }
             | ClientFrame::TerminalResize { .. }
@@ -274,6 +280,33 @@ pub(crate) fn handle(
             terminal_id,
             ..
         } => accept(tx, req_id, async move { service.clear(&terminal_id).await }),
+        ClientFrame::TerminalRestart {
+            req_id,
+            client_request_id,
+            terminal_id,
+            cols,
+            rows,
+        } => {
+            let (host, tx) = (host.clone(), tx.clone());
+            tokio::spawn(async move {
+                let reply = restart(
+                    &*host,
+                    &service,
+                    &client_request_id,
+                    &terminal_id,
+                    cols,
+                    rows,
+                )
+                .await;
+                send(
+                    &tx,
+                    match reply {
+                        Ok(value) => HostFrame::command_ok(req_id, value),
+                        Err(e) => HostFrame::command_err(req_id, e),
+                    },
+                );
+            });
+        }
         ClientFrame::SubscribeTerminal {
             sub_id,
             terminal_id,
@@ -359,9 +392,62 @@ fn frame_req_id(frame: &ClientFrame) -> Option<String> {
         ClientFrame::TerminalOpen { req_id, .. }
         | ClientFrame::TerminalList { req_id, .. }
         | ClientFrame::TerminalClose { req_id, .. }
-        | ClientFrame::TerminalClear { req_id, .. } => Some(req_id.clone()),
+        | ClientFrame::TerminalClear { req_id, .. }
+        | ClientFrame::TerminalRestart { req_id, .. } => Some(req_id.clone()),
         _ => None,
     }
+}
+
+/// `terminal_restart`: the checks of `terminal_open`, then the restarted terminal (a new id) with
+/// the environment `terminal_open` gives its thread.
+async fn restart(
+    host: &dyn WsHost,
+    service: &TerminalService,
+    client_request_id: &str,
+    terminal_id: &str,
+    cols: u16,
+    rows: u16,
+) -> Result<CommandValue, CommandError> {
+    if client_request_id.is_empty() {
+        return Err(command_error(
+            Reason::InvalidRequest,
+            "clientRequestId is empty",
+        ));
+    }
+    if let Some(problem) = grid_problem(cols, rows) {
+        return Err(command_error(Reason::InvalidRequest, problem));
+    }
+    let (info, deduped) = service
+        .restart_once(client_request_id, terminal_id, cols, rows, |thread_id| {
+            let card = host.store().card(&ThreadId::from(thread_id));
+            workspace_env(card.and_then(|card| card.workspace))
+        })
+        .await
+        .map_err(command_err)?;
+    Ok(CommandValue {
+        thread_id: Some(ThreadId::from(info.thread_id.clone())),
+        terminal: Some(summary(info)),
+        deduped: deduped.then_some(true),
+        ..Default::default()
+    })
+}
+
+/// v1 projectScriptRuntimeEnv on every drawer terminal (useThreadTerminalActions.ts:110), from the
+/// thread's workspace: root is v1's project.workspaceRoot, worktreePath v1's worktreePath. Empty for a
+/// thread without a workspace.
+fn workspace_env(
+    workspace: Option<goat2_contracts::ThreadWorkspace>,
+) -> std::collections::BTreeMap<String, String> {
+    workspace
+        .map(|w| {
+            crate::worktree::setup_script::project_script_runtime_env(
+                std::path::Path::new(&w.root),
+                w.worktree_path.as_deref().map(std::path::Path::new),
+            )
+            .into_iter()
+            .collect()
+        })
+        .unwrap_or_default()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -389,19 +475,7 @@ async fn open(
         .card(thread_id)
         .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
     let cwd = cwd.unwrap_or(card.engine.cwd);
-    // v1 projectScriptRuntimeEnv on every drawer terminal (useThreadTerminalActions.ts:110), from the
-    // thread's workspace: root is v1's project.workspaceRoot, worktreePath v1's worktreePath.
-    let env = card
-        .workspace
-        .map(|w| {
-            crate::worktree::setup_script::project_script_runtime_env(
-                std::path::Path::new(&w.root),
-                w.worktree_path.as_deref().map(std::path::Path::new),
-            )
-            .into_iter()
-            .collect()
-        })
-        .unwrap_or_default();
+    let env = workspace_env(card.workspace);
     let (info, deduped) = service
         .open_once(
             client_request_id,
