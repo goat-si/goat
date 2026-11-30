@@ -29,8 +29,10 @@ Proposal, modelled on `agent_cursor` (30_wire.md): ephemeral frames on `subscrib
   `Idle | Loading{url,title} | Success{url,title} | LoadFailed{url,title,code,description,download?{id,fileName}}`),
   `canGoBack`, `canGoForward`, `viewport?`, `zoomFactor?`, `runtime: "server" | "desktop"`,
   `automationOwner?`, `updatedAt`. `failed` carries the new `LoadFailed` in `tab` instead of v1's flat fields.
-- URLs and titles: P3-B already scrubs URLs it puts in logs; the same scrub should apply here (phone mirrors are
-  in the PRD secrets rule, part3/lanes.md:41). Open question for P3-B/P3-V.
+- URLs and titles: P3-B (2026-11-30) proposes no scrub on these person-facing frames (v1 parity: the phone showed
+  full URLs, and scrubbing query values breaks the address row and navigation), on two conditions: the frames are
+  never written to logs or `goat.jsonl`, and the agent-facing paths (observe/logs, scrubbed and masked) stay
+  separate. P3-V owns the final call under the PRD secrets rule (part3/lanes.md:41); asked.
 - Not needed by the phone and left out: `colorScheme`, `profileId`, `reveal*`, `serverRendered` (always true
   for `runtime: "server"`).
 - Desktop tabs can later use the same frames with `runtime: "desktop"` (the later slice above); this also gives the
@@ -65,6 +67,9 @@ stream is already authenticated, so v1's `resolveDeviceHubAccess` step goes away
 - Agent Stop is not on this socket: it is the thread's interrupt command (already on the wire).
 
 ## Asks
+
+Status 2026-11-30: P3-B agrees with sections 1 and 2 as written; browser-helper (lift of v1 `ServerBrowser*`)
+starts after its I4 slice, with viewer attach + tab events as its first slices (branch `goat2_browser`).
 
 - Lane C: the two frames and `BrowserTab` in `goat2-contracts` (ts-rs into `packages/contracts-rs`).
 - P3-B: browser-helper viewer attach with the v1 message set, tab change events with `(epoch, revision)`, and the
