@@ -21,22 +21,14 @@ export interface DesktopOpenInEditorPayload {
   readonly reveal?: boolean;
 }
 
-interface Goat2DesktopShellBridge {
-  readonly platform?: string;
-  readonly getAvailableEditors?: () => Promise<{
-    readonly editors: ReadonlyArray<string>;
-    readonly revealKind: FileManagerRevealKind | null;
-  }>;
-  readonly openInEditor?: (input: DesktopOpenInEditorPayload) => Promise<void>;
-  readonly revealInFinder?: (path: string) => Promise<void>;
-}
+type Goat2DesktopShellBridge = import("../../../env.d.ts").Goat2DesktopBridge;
 
 const VALID_EDITOR_IDS = new Set<string>(EDITORS.map((editor) => editor.id));
 const EMPTY_SNAPSHOT: DesktopAvailableEditorsSnapshot = { editors: [], revealKind: null };
 
 function readDesktopShellBridge(): Goat2DesktopShellBridge | null {
   if (typeof window === "undefined") return null;
-  const bridge = (window as { goat2Desktop?: Goat2DesktopShellBridge }).goat2Desktop;
+  const bridge = window.goat2Desktop;
   return bridge ?? null;
 }
 

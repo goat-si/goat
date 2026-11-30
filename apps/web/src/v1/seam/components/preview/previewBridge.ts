@@ -111,7 +111,7 @@ export type PreviewBridge = Omit<Goat2PreviewBridge, "captureScreenshot" | "reco
 
 export function readGoat2PreviewBridge(): Goat2PreviewBridge | null {
   if (typeof window === "undefined") return null;
-  return (window as { goat2Desktop?: { preview?: Goat2PreviewBridge } }).goat2Desktop?.preview ?? null;
+  return (window.goat2Desktop?.preview as unknown as Goat2PreviewBridge | undefined) ?? null;
 }
 
 const decodeCaptureFailure = Schema.decodeUnknownOption(PreviewCaptureFailure);

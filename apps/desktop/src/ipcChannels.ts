@@ -1,0 +1,15 @@
+export const IPC_CHANNELS = Object.freeze({
+  DEEP_LINK: "goat2:deep-link",
+  DEEP_LINK_READY: "goat2:deep-link-ready",
+  GET_AVAILABLE_EDITORS: "goat2:get-available-editors",
+  HOST_INFO: "goat2:host-info",
+  OPEN_FILE: "goat2:open-file",
+  OPEN_FILE_READY: "goat2:open-file-ready",
+  OPEN_IN_EDITOR: "goat2:open-in-editor",
+  PICK_FOLDER: "goat2:pick-folder",
+  REVEAL_IN_FINDER: "goat2:reveal-in-finder",
+  REVEAL_WINDOW: "goat2:reveal-window",
+  SET_NOTIFICATION_BADGE: "goat2:set-notification-badge",
+  SET_POWER_SAVE_BLOCK: "goat2:set-power-save-block",
+  START_FILE_DRAG: "goat2:start-file-drag",
+} as const);

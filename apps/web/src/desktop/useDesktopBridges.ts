@@ -7,41 +7,10 @@ import { useEffect, useRef } from "react";
 import type { ThreadCard } from "../host/wire.ts";
 import type { UiState } from "../ui-state/uiState.ts";
 
-export interface DesktopThreadDeepLink {
-  readonly kind: "thread";
-  readonly threadId: string;
-  readonly url: string;
-}
-
-export type PowerSaveBlockMode = "prevent-app-suspension" | "prevent-display-sleep";
-
-export interface DesktopAvailableEditorsSnapshot {
-  readonly editors: ReadonlyArray<string>;
-  readonly revealKind: "finder" | "file-explorer" | "files" | null;
-}
-
-export interface DesktopOpenInEditorInput {
-  readonly path: string;
-  readonly editor: string;
-  readonly line?: number;
-  readonly col?: number;
-  readonly projectRoot?: string;
-  readonly reveal?: boolean;
-}
-
-export interface Goat2DesktopBridge {
-  readonly platform?: string;
-  readonly revealWindow?: () => Promise<void>;
-  readonly getAvailableEditors?: () => Promise<DesktopAvailableEditorsSnapshot>;
-  readonly openInEditor?: (input: DesktopOpenInEditorInput) => Promise<void>;
-  readonly revealInFinder?: (path: string) => Promise<void>;
-  readonly pickFolder?: (options?: { readonly initialPath?: string }) => Promise<string | null>;
-  readonly getPathForFile?: (file: File) => string;
-  readonly startFileDrag?: (path: string) => Promise<boolean>;
-  readonly setPowerSaveBlock?: (key: string, mode: PowerSaveBlockMode | null) => Promise<void>;
-  readonly onDeepLink?: (listener: (event: DesktopThreadDeepLink) => void) => () => void;
-  readonly onOpenFile?: (listener: (filePath: string) => void) => () => void;
-}
+import type { Goat2DesktopBridge as DesktopBridge, DesktopPowerSaveBlockMode } from "../env.d.ts";
+export type { DesktopThreadDeepLink } from "../env.d.ts";
+export type Goat2DesktopBridge = Partial<DesktopBridge>;
+export type PowerSaveBlockMode = DesktopPowerSaveBlockMode;
 
 export const ACTIVE_LOCAL_RUNS_POWER_KEY = "goat2:active-local-runs";
 
@@ -52,7 +21,7 @@ const MAX_THREAD_ID_LENGTH = 256;
 
 export function readGoat2DesktopBridge(): Goat2DesktopBridge | null {
   if (typeof window === "undefined") return null;
-  const bridge = (window as { goat2Desktop?: Goat2DesktopBridge }).goat2Desktop;
+  const bridge = window.goat2Desktop;
   return bridge ?? null;
 }
 

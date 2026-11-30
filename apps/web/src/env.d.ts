@@ -23,21 +23,26 @@ export interface DesktopThreadDeepLink {
   readonly url: string;
 }
 
-declare module "./notifications/badge.ts" {
-  interface Goat2Desktop {
-    getAvailableEditors?(): Promise<DesktopAvailableEditorsSnapshot>;
-    openInEditor?(input: DesktopOpenInEditorInput): Promise<void>;
-    revealInFinder?(path: string): Promise<void>;
-    pickFolder?(options?: { readonly initialPath?: string }): Promise<string | null>;
-    getPathForFile?(file: File): string;
-    startFileDrag?(path: string): Promise<boolean>;
-    setPowerSaveBlock?(key: string, mode: DesktopPowerSaveBlockMode | null): Promise<void>;
-    onDeepLink?(listener: (event: DesktopThreadDeepLink) => void): () => void;
-    onOpenFile?(listener: (filePath: string) => void): () => void;
-  }
+export interface Goat2DesktopBridge {
+  readonly platform: string;
+  revealWindow(): Promise<void>;
+  setNotificationBadge(badge: { count: number; image: string | null }): Promise<void>;
+  readonly preview?: import("../../desktop/src/preview/previewContracts.ts").DesktopPreviewBridge;
+  getAvailableEditors?(): Promise<DesktopAvailableEditorsSnapshot>;
+  openInEditor?(input: DesktopOpenInEditorInput): Promise<void>;
+  revealInFinder?(path: string): Promise<void>;
+  pickFolder?(options?: { readonly initialPath?: string }): Promise<string | null>;
+  getPathForFile?(file: File): string;
+  startFileDrag?(path: string): Promise<boolean>;
+  setPowerSaveBlock?(key: string, mode: DesktopPowerSaveBlockMode | null): Promise<void>;
+  onDeepLink?(listener: (event: DesktopThreadDeepLink) => void): () => void;
+  onOpenFile?(listener: (filePath: string) => void): () => void;
 }
 
 declare global {
+  interface Window {
+    goat2Desktop?: Goat2DesktopBridge;
+  }
   interface ImportMetaEnv {
     readonly VITE_GOAT2_MODE?: string;
     readonly VITE_GOAT2_COMMIT?: string;

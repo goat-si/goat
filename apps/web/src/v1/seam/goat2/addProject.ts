@@ -19,7 +19,7 @@ import { targetNewThread } from "./newThreadDraft";
 /** The desktop bridge's folder picker (apps/desktop/src/preload.cts pickFolder), when GOAT 2 runs in its app. */
 function desktopPickFolder(): (() => Promise<string | null>) | undefined {
   if (typeof window === "undefined") return undefined;
-  const bridge = (window as unknown as { goat2Desktop?: { pickFolder?: () => Promise<string | null> } }).goat2Desktop;
+  const bridge = window.goat2Desktop;
   const pick = bridge?.pickFolder;
   return pick ? () => pick.call(bridge) : undefined;
 }

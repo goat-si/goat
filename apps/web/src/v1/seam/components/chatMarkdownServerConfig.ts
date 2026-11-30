@@ -24,7 +24,7 @@ const NO_MARKDOWN_EDITORS: ReadonlyArray<EditorId> = [];
 
 function detectPlatformOs(): ExecutionEnvironmentPlatformOs {
   if (typeof window !== "undefined") {
-    const desktopPlatform = (window as { goat2Desktop?: { readonly platform?: string } }).goat2Desktop?.platform;
+    const desktopPlatform = window.goat2Desktop?.platform;
     if (desktopPlatform === "darwin") return "darwin";
     if (desktopPlatform === "win32") return "windows";
     if (desktopPlatform === "linux") return "linux";

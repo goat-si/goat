@@ -2,17 +2,6 @@
 // ported for GOAT 2's desktop bridge (window.goat2Desktop, apps/desktop/src/preload.cts): Windows gets a drawn PNG overlay,
 // macOS and Linux the count; in a browser the favicon carries it. GOAT 2 shows the inbox count (PRD part6/health.md 알림:
 // "배지 숫자 = 인박스 숫자"), v1 showed its unseen notifications.
-export interface Goat2Desktop {
-  readonly platform: string;
-  revealWindow(): Promise<void>;
-  setNotificationBadge(badge: { count: number; image: string | null }): Promise<void>;
-}
-declare global {
-  interface Window {
-    goat2Desktop?: Goat2Desktop;
-  }
-}
-
 let originalFavicon: HTMLLinkElement | undefined;
 let badgeFavicon: HTMLLinkElement | undefined;
 let shown: number | null = null;

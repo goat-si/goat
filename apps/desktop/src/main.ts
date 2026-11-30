@@ -1,3 +1,4 @@
+import { IPC_CHANNELS } from "./ipcChannels.ts";
 // GOAT 2 Electron shell (structure/10_processes.md): main owns windows only. It attaches to this
 // machine's running goat2-host (host.json, one server per machine: PRD /lifecycle) or starts one as
 // a separate process group, restarts it on crash, and ends it with its whole group on quit when the
@@ -704,7 +705,7 @@ function createWindow(): BrowserWindow {
   return win;
 }
 
-ipcMain.on("goat2:host-info", (event) => {
+ipcMain.on(IPC_CHANNELS.HOST_INFO, (event) => {
   const frame = event.senderFrame;
   if (frame === null || frame.parent !== null || !isAppUrl(frame.url)) {
     log(`refused host info to ${frame?.url ?? "unknown frame"}`);
@@ -748,7 +749,7 @@ installPreviewEventForwarding(previewManager, (channel, ...args) => {
 });
 // A notification click brings the window forward (v1 desktopBridge.revealWindow, ipc/methods/window.ts:399-414 @
 // 916b5ccc1b2: only the asking window).
-ipcMain.handle("goat2:reveal-window", (event) => {
+ipcMain.handle(IPC_CHANNELS.REVEAL_WINDOW, (event) => {
   if (!trustedInvoke(event)) return;
   const win = BrowserWindow.fromWebContents(event.sender);
   if (win && !win.isDestroyed()) reveal(win);
@@ -757,7 +758,7 @@ ipcMain.handle("goat2:reveal-window", (event) => {
 // the badge count elsewhere). GOAT 2 shows the inbox count (PRD part6/health.md 알림 "배지 숫자 = 인박스 숫자"), so it is
 // not cleared while a window has focus as v1's unseen-notification count was.
 const BADGE_IMAGE = /^data:image\/png;base64,[a-z0-9+/]+={0,2}$/i;
-ipcMain.handle("goat2:set-notification-badge", (event, badge: unknown) => {
+ipcMain.handle(IPC_CHANNELS.SET_NOTIFICATION_BADGE, (event, badge: unknown) => {
   if (!trustedInvoke(event)) return;
   const { count, image } = (typeof badge === "object" && badge !== null ? badge : {}) as { count?: unknown; image?: unknown };
   if (typeof count !== "number" || !Number.isInteger(count) || count < 0 || count > 2_147_483_647) return;
@@ -801,37 +802,37 @@ function trackRendererLifecycle(contents: Electron.WebContents): void {
 function flushPendingDeepLinks(contents: Electron.WebContents): void {
   if (contents.isDestroyed() || !isAppUrl(contents.getURL()) || !deepLinkReadyContents.has(contents)) return;
   for (const link of pendingDeepLinks.splice(0)) {
-    contents.send("goat2:deep-link", link);
+    contents.send(IPC_CHANNELS.DEEP_LINK, link);
   }
 }
 
 function flushPendingOpenFiles(contents: Electron.WebContents): void {
   if (contents.isDestroyed() || !isAppUrl(contents.getURL()) || !openFileReadyContents.has(contents)) return;
   for (const filePath of pendingOpenFiles.splice(0)) {
-    contents.send("goat2:open-file", filePath);
+    contents.send(IPC_CHANNELS.OPEN_FILE, filePath);
   }
 }
 
-ipcMain.on("goat2:deep-link-ready", (event) => {
+ipcMain.on(IPC_CHANNELS.DEEP_LINK_READY, (event) => {
   if (!trustedInvoke(event)) return;
   trackRendererLifecycle(event.sender);
   deepLinkReadyContents.add(event.sender);
   flushPendingDeepLinks(event.sender);
 });
 
-ipcMain.on("goat2:open-file-ready", (event) => {
+ipcMain.on(IPC_CHANNELS.OPEN_FILE_READY, (event) => {
   if (!trustedInvoke(event)) return;
   trackRendererLifecycle(event.sender);
   openFileReadyContents.add(event.sender);
   flushPendingOpenFiles(event.sender);
 });
 
-ipcMain.handle("goat2:get-available-editors", async (event) => {
+ipcMain.handle(IPC_CHANNELS.GET_AVAILABLE_EDITORS, async (event) => {
   if (!trustedInvoke(event)) throw new Error("Untrusted IPC sender.");
   return externalLauncher.getAvailableEditors();
 });
 
-ipcMain.handle("goat2:open-in-editor", async (event, payload: unknown) => {
+ipcMain.handle(IPC_CHANNELS.OPEN_IN_EDITOR, async (event, payload: unknown) => {
   if (!trustedInvoke(event)) throw new Error("Untrusted IPC sender.");
   if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
     throw new Error("Invalid open-in-editor payload.");
@@ -867,7 +868,7 @@ ipcMain.handle("goat2:open-in-editor", async (event, payload: unknown) => {
   });
 });
 
-ipcMain.handle("goat2:reveal-in-finder", async (event, payload: unknown) => {
+ipcMain.handle(IPC_CHANNELS.REVEAL_IN_FINDER, async (event, payload: unknown) => {
   if (!trustedInvoke(event)) throw new Error("Untrusted IPC sender.");
   const rawPath =
     typeof payload === "string"
@@ -880,7 +881,7 @@ ipcMain.handle("goat2:reveal-in-finder", async (event, payload: unknown) => {
 });
 
 let pickFolderInFlight = false;
-ipcMain.handle("goat2:pick-folder", async (event, options: unknown) => {
+ipcMain.handle(IPC_CHANNELS.PICK_FOLDER, async (event, options: unknown) => {
   if (!trustedInvoke(event) || pickFolderInFlight) return null;
   pickFolderInFlight = true;
   try {
@@ -914,7 +915,7 @@ ipcMain.handle("goat2:pick-folder", async (event, options: unknown) => {
   }
 });
 
-ipcMain.handle("goat2:start-file-drag", async (event, payload: unknown) => {
+ipcMain.handle(IPC_CHANNELS.START_FILE_DRAG, async (event, payload: unknown) => {
   if (!trustedInvoke(event)) return false;
   const sender = event.sender;
   const frame = sender.mainFrame;
@@ -939,7 +940,7 @@ ipcMain.handle("goat2:start-file-drag", async (event, payload: unknown) => {
   });
 });
 
-ipcMain.handle("goat2:set-power-save-block", (event, payload: unknown) => {
+ipcMain.handle(IPC_CHANNELS.SET_POWER_SAVE_BLOCK, (event, payload: unknown) => {
   if (!trustedInvoke(event)) return;
   if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return;
   const record = payload as Record<string, unknown>;
@@ -959,7 +960,7 @@ function deliverThreadDeepLink(link: DesktopThreadDeepLink): void {
     reveal(existingWin);
   }
   if (win !== undefined && !win.isDestroyed() && isAppUrl(win.webContents.getURL()) && deepLinkReadyContents.has(win.webContents)) {
-    win.webContents.send("goat2:deep-link", link);
+    win.webContents.send(IPC_CHANNELS.DEEP_LINK, link);
     return;
   }
   if (pendingDeepLinks.length >= MAX_QUEUED_EVENTS) pendingDeepLinks.shift();
@@ -975,7 +976,7 @@ function deliverOpenFile(rawPath: string): boolean {
     reveal(existingWin);
   }
   if (win !== undefined && !win.isDestroyed() && isAppUrl(win.webContents.getURL()) && openFileReadyContents.has(win.webContents)) {
-    win.webContents.send("goat2:open-file", validPath);
+    win.webContents.send(IPC_CHANNELS.OPEN_FILE, validPath);
     return true;
   }
   if (pendingOpenFiles.length >= MAX_QUEUED_EVENTS) pendingOpenFiles.shift();
