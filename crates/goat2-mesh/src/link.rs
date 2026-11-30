@@ -86,6 +86,12 @@ pub struct DialRecord {
     pub failed_ms: Option<u64>,
     /// The remote cursor this attempt subscribed from (none: a full replay).
     pub cursor: Option<(Epoch, u64)>,
+    /// The dial gate's order (one counter for the whole host, [DialGate::tick]): the slot granted, the dial connected
+    /// or failed, the slot back (on connect or failure, or by the 5 s hold while the open was still pending). A dial
+    /// holds a slot from started_seq up to released_seq, so "at most 4 in flight" can be recounted exactly.
+    pub started_seq: u64,
+    pub ended_seq: Option<u64>,
+    pub released_seq: Option<u64>,
 }
 
 /// What `/debug/mesh` reports for one link.
@@ -146,6 +152,7 @@ pub async fn run_link<S: CardSource>(
         first = false;
         tokio::time::sleep(wait).await;
         let slot = gate.admit(rank).await;
+        let (started_seq, released) = (slot.granted(), slot.released());
         let after = feed.apply(|p| {
             let after = p.resume_from();
             if after.is_none() {
@@ -161,11 +168,22 @@ pub async fn run_link<S: CardSource>(
                 connected_ms: None,
                 failed_ms: None,
                 cursor: after.clone(),
+                started_seq,
+                ended_seq: None,
+                released_seq: None,
             });
         let opened = tokio::time::timeout(OPEN_TIMEOUT, source.open(after))
             .await
             .unwrap_or(Err(LinkError::Timeout));
+        let ended_seq = gate.tick();
         drop(slot);
+        {
+            let mut s = stats.lock().unwrap_or_else(|p| p.into_inner());
+            let last = s.last();
+            last.ended_seq = Some(ended_seq);
+            last.released_seq =
+                Some(released.load(std::sync::atomic::Ordering::Acquire)).filter(|r| *r > 0);
+        }
         let mut conn = match opened {
             Ok(conn) => conn,
             Err(_) => {

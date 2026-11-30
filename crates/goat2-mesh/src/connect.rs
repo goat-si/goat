@@ -6,7 +6,7 @@
 //! invariant 3) is these two together: every remote retries after its own jittered delay and then waits for a slot.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -63,6 +63,9 @@ struct GateState {
     next_waiter: u64,
     in_flight: usize,
     max_in_flight: usize,
+    /// One counter for every grant, release and [DialGate::tick], under this lock: the order /debug/mesh reports, so
+    /// "at most 4 in flight" can be recounted exactly (lane D, mesh-30 phase 2).
+    order: u64,
 }
 
 impl Default for DialGate {
@@ -80,6 +83,7 @@ impl DialGate {
                 next_waiter: 0,
                 in_flight: 0,
                 max_in_flight: 0,
+                order: 0,
             })),
             hold,
         }
@@ -137,32 +141,49 @@ impl DialGate {
         self.state.lock().expect("dial gate").in_flight
     }
 
+    /// The next value of the gate's order counter (a dial's connect or failure, for /debug/mesh).
+    pub fn tick(&self) -> u64 {
+        let mut s = self.state.lock().expect("dial gate");
+        s.order += 1;
+        s.order
+    }
+
     fn grant(&self) -> DialSlot {
-        {
+        let granted = {
             let mut s = self.state.lock().expect("dial gate");
             s.in_flight += 1;
             s.max_in_flight = s.max_in_flight.max(s.in_flight);
-        }
+            s.order += 1;
+            s.order
+        };
         let freed = Arc::new(AtomicBool::new(false));
+        let released = Arc::new(AtomicU64::new(0));
         // The hold limit: a remote that never answers delays the queue by 5 s at most (establishmentGate.ts:96-103).
         // The deadline is fixed now: the timer task may first run later than the grant.
-        let (gate, flag) = (self.clone(), freed.clone());
+        let (gate, flag, at) = (self.clone(), freed.clone(), released.clone());
         let deadline = tokio::time::Instant::now() + self.hold;
         tokio::spawn(async move {
             tokio::time::sleep_until(deadline).await;
             if !flag.swap(true, Ordering::AcqRel) {
-                gate.free();
+                gate.free(&at);
             }
         });
         DialSlot {
             gate: self.clone(),
             freed,
+            granted,
+            released,
         }
     }
 
     /// One slot back: straight to the next live waiter, or to the pool when nobody waits.
-    fn free(&self) {
-        self.state.lock().expect("dial gate").in_flight -= 1;
+    fn free(&self, released: &AtomicU64) {
+        {
+            let mut s = self.state.lock().expect("dial gate");
+            s.in_flight -= 1;
+            s.order += 1;
+            released.store(s.order, Ordering::Release);
+        }
         loop {
             let next = {
                 let mut s = self.state.lock().expect("dial gate");
@@ -209,12 +230,26 @@ impl Drop for Queued<'_> {
 pub struct DialSlot {
     gate: DialGate,
     freed: Arc<AtomicBool>,
+    granted: u64,
+    released: Arc<AtomicU64>,
+}
+
+impl DialSlot {
+    /// The gate's order when this slot was granted.
+    pub fn granted(&self) -> u64 {
+        self.granted
+    }
+
+    /// Where the gate's order will show this slot's release (0 until it is released: on drop, or by the 5 s hold).
+    pub fn released(&self) -> Arc<AtomicU64> {
+        self.released.clone()
+    }
 }
 
 impl Drop for DialSlot {
     fn drop(&mut self) {
         if !self.freed.swap(true, Ordering::AcqRel) {
-            self.gate.free();
+            self.gate.free(&self.released);
         }
     }
 }

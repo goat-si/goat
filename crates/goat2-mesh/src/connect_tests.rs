@@ -261,3 +261,32 @@ async fn a_slot_that_expired_before_its_waiter_ran_is_not_used() {
     drop(slot);
     assert_eq!(gate.in_flight(), 0);
 }
+
+/// One order for grants, releases and ticks (lane D, mesh-30 phase 2): a slot's release, by drop or by the 5 s hold,
+/// lands on the same counter as the grants around it, so slots in flight can be recounted exactly.
+#[tokio::test(start_paused = true)]
+async fn grants_releases_and_ticks_share_one_order() {
+    let gate = DialGate::new(2, Duration::from_secs(5));
+    let a = gate.admit(DialRank::Direct).await;
+    let b = gate.admit(DialRank::Direct).await;
+    assert!(a.granted() < b.granted());
+    let (a_released, b_released) = (a.released(), b.released());
+    assert_eq!(a_released.load(Ordering::SeqCst), 0, "not released yet");
+    let tick = gate.tick();
+    assert!(tick > b.granted());
+    drop(a);
+    let at = a_released.load(Ordering::SeqCst);
+    assert!(at > tick);
+    // b is still held when the 5 s hold frees its slot: the release still gets its place in the order
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let bt = b_released.load(Ordering::SeqCst);
+    assert!(bt > at, "{bt} after {at}");
+    let c = gate.admit(DialRank::Direct).await;
+    assert!(c.granted() > bt);
+    drop(b);
+    assert_eq!(
+        b_released.load(Ordering::SeqCst),
+        bt,
+        "a slot is released once"
+    );
+}

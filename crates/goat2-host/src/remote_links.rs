@@ -423,6 +423,9 @@ async fn debug_mesh(
                 "connected": stats.connected,
                 "history": stats.history.iter().map(|d| serde_json::json!({
                     "startedMs": d.started_ms,
+                    "startedSeq": d.started_seq,
+                    "endedSeq": d.ended_seq,
+                    "releasedSeq": d.released_seq,
                     "connectedMs": d.connected_ms,
                     "failedMs": d.failed_ms,
                     "cursor": d.cursor.as_ref().map(|(epoch, seq)| serde_json::json!({"epoch": epoch, "cardSeq": seq})),

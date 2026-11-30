@@ -216,6 +216,13 @@ async fn the_mesh_debug_routes_report_links_and_remove_one() {
             > 0
     );
     assert!(mesh["maxDialsInFlight"].as_u64().unwrap() <= 4);
+    // the gate's order: granted, then connected, then the slot back
+    let d = &mesh["machines"][0]["history"][0];
+    let order = |k: &str| d[k].as_u64().unwrap_or_else(|| panic!("{k}: {d}"));
+    assert!(
+        order("startedSeq") < order("endedSeq") && order("endedSeq") < order("releasedSeq"),
+        "{d}"
+    );
     let remove = |node: &'static str| {
         http.post(format!("{base}/debug/mesh/remove"))
             .bearer_auth("ui")
