@@ -716,7 +716,7 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
     // The model must be one an enabled provider lists now (startableSelection); otherwise say why and keep the text.
     const startable = startableSelection(newSelection, providerEntries, providersRefused);
     if (!startable.ok) { setError(startable.reason); return; }
-    const r = await run({ type: "start_thread", kind: "user", title: text.slice(0, 80), modelSelection: selectionToSend(startable.selection, providerEntries ?? []), runtimeMode: newRuntimeMode, text, ...(newTarget.cwd ? { cwd: newTarget.cwd } : {}), ...(newTarget.workspaceStrategy ? { workspaceStrategy: newTarget.workspaceStrategy } : {}) });
+    const r = await run({ type: "start_thread", kind: "user", title: text.slice(0, 80), modelSelection: selectionToSend(startable.selection, providerEntries ?? []), runtimeMode: newRuntimeMode, text, ...(newTarget.cwd ? { cwd: newTarget.cwd } : {}), ...(newTarget.projectId ? { projectId: newTarget.projectId } : {}), ...(newTarget.workspaceStrategy ? { workspaceStrategy: newTarget.workspaceStrategy } : {}) });
     // The person may have opened another thread while this one was being created.
     if (r.ok && r.value?.threadId) resetNewThreadWorkspace();
     if (r.ok && r.value?.threadId && mounted.current) { setDraft(""); replaceNextPlace(); onStarted(r.value.threadId); }

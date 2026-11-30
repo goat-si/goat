@@ -105,6 +105,8 @@ export declare function usePublishHostProjects(projects: ReadonlyArray<import("@
 /** The new thread's start: the chosen project's folder (undefined without a project), its title and its default model. */
 export declare function useNewThreadTarget(): {
   readonly cwd: string | undefined;
+  /** start_thread's projectId (C5-22): the chosen host project; undefined for "No project". */
+  readonly projectId: string | undefined;
   readonly projectTitle: string;
   readonly modelSelection: { readonly instanceId: string; readonly model: string; readonly options?: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }> } | null;
   /** The project and its default model by value: changes only when either really changes. */

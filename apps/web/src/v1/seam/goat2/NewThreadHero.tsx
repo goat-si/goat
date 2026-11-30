@@ -12,7 +12,7 @@ import { DraftHeroHeadline } from "../../components/chat/DraftHeroHeadline";
 import type { DraftId } from "../composerDraftStore";
 import { V1Boundary } from "../V1Boundary";
 import type { WorkspaceStrategy } from "@goat2/contracts-rs";
-import { GOAT2_NEW_THREAD_DRAFT_ID, newThreadCwd, newThreadDefaultModel, newThreadProject, newThreadWorkspaceStrategy, setGoat2HostProjects, useNewThreadDraft } from "./newThreadDraft";
+import { GOAT2_NEW_THREAD_DRAFT_ID, GOAT2_SCRATCH_PROJECT_ID, newThreadCwd, newThreadDefaultModel, newThreadProject, newThreadWorkspaceStrategy, setGoat2HostProjects, useNewThreadDraft } from "./newThreadDraft";
 
 export function NewThreadHero() {
   const draft = useNewThreadDraft();
@@ -36,9 +36,10 @@ export function usePublishHostProjects(projects: ReadonlyArray<WireProject>, una
 /** The new thread's start: the chosen project's folder (none without a project), its title and its default model;
  * modelKey names the project and its default by value, so a re-sent projects frame (new objects, same values) does not
  * look like a new default and never overwrites a model the person picked. */
-export function useNewThreadTarget(): { readonly cwd: string | undefined; readonly projectTitle: string; readonly modelSelection: ModelSelection | null; readonly modelKey: string; readonly workspaceStrategy: WorkspaceStrategy | undefined } {
+export function useNewThreadTarget(): { readonly cwd: string | undefined; readonly projectId: string | undefined; readonly projectTitle: string; readonly modelSelection: ModelSelection | null; readonly modelKey: string; readonly workspaceStrategy: WorkspaceStrategy | undefined } {
   const draft = useNewThreadDraft();
   const project = newThreadProject(draft);
   const modelSelection = newThreadDefaultModel(draft);
-  return { cwd: newThreadCwd(draft), projectTitle: project.title, modelSelection, modelKey: project.id + "\n" + JSON.stringify(modelSelection), workspaceStrategy: newThreadWorkspaceStrategy(draft) };
+  // start_thread projectId (C5-22, P5-W goat2 0f9c7ad; v1 thread.create projectId): a host project, never "No project".
+  return { cwd: newThreadCwd(draft), projectId: project.id === GOAT2_SCRATCH_PROJECT_ID ? undefined : project.id, projectTitle: project.title, modelSelection, modelKey: project.id + "\n" + JSON.stringify(modelSelection), workspaceStrategy: newThreadWorkspaceStrategy(draft) };
 }

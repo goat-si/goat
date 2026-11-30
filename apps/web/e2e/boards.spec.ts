@@ -1241,6 +1241,7 @@ test("new thread is v1's draft hero: no project, a chosen project as start_threa
   await page.getByLabel("Message", { exact: true }).press("Enter");
   await expect.poll(() => received(page, "start_thread")).toHaveLength(1);
   expect((await received(page, "start_thread"))[0]!.cwd).toBeUndefined();
+  expect((await received(page, "start_thread"))[0]!.projectId).toBeUndefined();
   // With projects: the newest is the default ("What should we build in <project>?"); choosing one makes its folder the
   // thread's cwd and applies its default model.
   await page.evaluate(() => {
@@ -1265,10 +1266,13 @@ test("new thread is v1's draft hero: no project, a chosen project as start_threa
   await expect(page.getByRole("button", { name: "New thread model: gpt-6.1-terra" })).toBeVisible();
   // Re-send the same projects with only the chosen project's title changed, so the re-send is observable on screen.
   await page.evaluate(() => {
-    const fake = (window as unknown as { __goat2Fake: { projectSubs: Set<string>; emit: (f: unknown) => void } }).__goat2Fake;
+    const fake = (window as unknown as { __goat2Fake: { projectSubs: Set<string>; emit: (f: unknown) => void; world: { projects?: unknown[] } } }).__goat2Fake;
     const at = "2026-11-29T00:00:00Z";
     const p = (id: string, title: string, updatedAt: string, defaultModelSelection: unknown) => ({ id, title, workspaceRoot: "/Users/you/" + id, defaultModelSelection, scripts: [], createdAt: at, updatedAt, deletedAt: null });
-    for (const subId of fake.projectSubs) fake.emit({ type: "projects", subId, projects: [p("api-server", "api-server", "2026-11-29T01:00:00Z", { instanceId: "codex", model: "gpt-6.1-terra" }), p("web-dashboard", "web-dashboard (renamed)", "2026-11-29T00:30:00Z", { instanceId: "codex", model: "gpt-6-luna" })] });
+    const projects = [p("api-server", "api-server", "2026-11-29T01:00:00Z", { instanceId: "codex", model: "gpt-6.1-terra" }), p("web-dashboard", "web-dashboard (renamed)", "2026-11-29T00:30:00Z", { instanceId: "codex", model: "gpt-6-luna" })];
+    // The demo host knows them too, so start_thread's projectId is a project it has (it refuses an unknown one).
+    fake.world.projects = projects;
+    for (const subId of fake.projectSubs) fake.emit({ type: "projects", subId, projects });
   });
   await expect(hero.locator("[data-draft-project-trigger]")).toContainText("web-dashboard (renamed)");
   await expect(page.getByRole("button", { name: "New thread model: gpt-6.1-terra" })).toBeVisible();
@@ -1277,7 +1281,10 @@ test("new thread is v1's draft hero: no project, a chosen project as start_threa
   await page.getByLabel("Message", { exact: true }).fill("second");
   await page.getByLabel("Message", { exact: true }).press("Enter");
   await expect.poll(() => received(page, "start_thread")).toHaveLength(2);
-  expect((await received(page, "start_thread"))[1]).toMatchObject({ cwd: "/Users/you/web-dashboard", modelSelection: { instanceId: "codex", model: "gpt-6-luna" } });
+  // start_thread names the project (C5-22, P5-W goat2 0f9c7ad), so the host records it on the thread.
+  expect((await received(page, "start_thread"))[1]).toMatchObject({ cwd: "/Users/you/web-dashboard", projectId: "web-dashboard", modelSelection: { instanceId: "codex", model: "gpt-6-luna" } });
+  await expect.poll(() => page.evaluate(() => Object.values((window as unknown as { __goat2Fake: { world: { threads: Record<string, { card: { title: string; projectId: string | null } }> } } }).__goat2Fake.world.threads)
+    .filter((t) => t.card.title === "second").map((t) => t.card.projectId))).toEqual(["web-dashboard"]);
   // "Add project" (v1 opens its command palette): in a browser without GOAT 2's desktop folder picker, v1's toast says so
   // (e2e/add-project.spec.ts drives the picker).
   await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
@@ -1292,6 +1299,7 @@ test("new thread is v1's draft hero: no project, a chosen project as start_threa
   await page.getByLabel("Message", { exact: true }).press("Enter");
   await expect.poll(() => received(page, "start_thread")).toHaveLength(3);
   expect((await received(page, "start_thread"))[2]!.cwd).toBeUndefined();
+  expect((await received(page, "start_thread"))[2]!.projectId).toBeUndefined();
 });
 
 test("new thread has v1's BranchToolbar and details card: New worktree goes out as a worktree strategy and the host makes the worktree (P5-W), refs and scripts answer from the host (owner brief 2026-11-29)", async ({ page }) => {

@@ -804,7 +804,12 @@ export class FakeHost implements Transport {
         if (main?.archivedAt) return this.fail("not_allowed", "Unarchive the main thread before opening a new side chat.");
         const modelSelection = frame.modelSelection ?? main?.engine.modelSelection;
         if (!modelSelection) return this.fail("invalid_request", "modelSelection is required");
-        const card = blankCard(id, frame.kind, frame.title ?? (main ? `Side chat: ${main.title}` : "New thread"), now, { botId: frame.botId ?? null, parent: frame.parent ? { threadId: frame.parent, byItemId: "user" } : null, model: modelSelection.model, cwd: frame.cwd ?? main?.engine.cwd ?? "~" });
+        // C5-22 / P5-W (goat2 0f9c7ad): the project the thread belongs to; its folder unless a cwd is given.
+        const project = frame.projectId === undefined ? undefined : this.liveProjects().find((p) => p.id === frame.projectId);
+        if (frame.projectId !== undefined && project === undefined) return { type: "command_result", ok: false, error: { code: "not_found", reason: "project_not_found", message: "No such project.", retryable: false } };
+        if (project?.archivedAt) return { type: "command_result", ok: false, error: { code: "failed_precondition", reason: "project_archived", message: "This project is archived.", retryable: false } };
+        const card = blankCard(id, frame.kind, frame.title ?? (main ? `Side chat: ${main.title}` : "New thread"), now, { botId: frame.botId ?? null, parent: frame.parent ? { threadId: frame.parent, byItemId: "user" } : null, model: modelSelection.model, cwd: frame.cwd ?? project?.workspaceRoot ?? main?.engine.cwd ?? "~" });
+        if (project) card.projectId = project.id;
         if (main) card.sideChatOf = main.id;
         card.engine = { ...card.engine, providerInstanceId: modelSelection.instanceId, modelSelection, runtimeMode: frame.runtimeMode ?? main?.engine.runtimeMode ?? card.engine.runtimeMode };
         if (frame.workspaceStrategy !== undefined) {
@@ -814,7 +819,7 @@ export class FakeHost implements Transport {
         }
         const t: FakeThread = { card, lines: [] };
         this.world.threads[id] = t;
-        this.append(t, { type: "thread.created", kind: frame.kind, title: card.title, projectId: null, botId: card.botId, parent: card.parent, ...(main ? { sideChatOf: main.id } : {}), engine: card.engine, followUpMode: card.followUpMode });
+        this.append(t, { type: "thread.created", kind: frame.kind, title: card.title, projectId: project?.id ?? null, botId: card.botId, parent: card.parent, ...(main ? { sideChatOf: main.id } : {}), engine: card.engine, followUpMode: card.followUpMode });
         if (frame.text) {
           const inputId = `in-${frame.clientRequestId}`;
           this.append(t, { type: "input.accepted", inputId, from: { kind: "user" }, mode: "followup", text: frame.text, clientRequestId: frame.clientRequestId });

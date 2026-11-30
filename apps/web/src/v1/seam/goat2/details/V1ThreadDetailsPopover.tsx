@@ -32,10 +32,10 @@ const noop = () => {};
 const refused = async (): Promise<ProjectScriptActionResult> => AsyncResult.failure(Cause.fail(new Error(GOAT2_SCRIPTS_UNAVAILABLE)));
 
 /**
- * The host project a started thread works in, by its folder. start_thread has no project field (a project is its folder,
- * newThreadDraft.ts), so cards come without projectId: the thread's project is the host project whose folder is the
- * thread's cwd or holds it (the deepest one). None means v1's "No project". v1 reads thread.projectId instead
- * (ThreadDetailsPanel.tsx:90-100). Limit: a worktree outside its project's folder matches no project.
+ * The host project a started thread works in, by its folder, for a card without projectId (threads started before
+ * start_thread carried projectId, C5-22 / P5-W goat2 0f9c7ad; a card with one uses it, as v1 reads thread.projectId,
+ * ThreadDetailsPanel.tsx:90-100): the host project whose folder is the thread's cwd or holds it (the deepest one). None
+ * means v1's "No project". Limit: a worktree outside its project's folder matches no project.
  */
 export function projectOfFolder(cwd: string, projects: ReadonlyArray<EnvironmentProject>): EnvironmentProject | null {
   if (cwd === "") return null;
