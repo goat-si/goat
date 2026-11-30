@@ -1758,21 +1758,25 @@ test("Regenerate title in the row menu asks the host and the row takes the new t
 test("Delete in the row menu asks v1's question, then the host deletes the thread and its row goes", async ({ page }) => {
   await open(page, "1NEM-1");
   await page.getByTestId("sidebar-settled-shelf-toggle").click();
-  const questions: string[] = [];
-  page.on("dialog", (dialog) => { questions.push(dialog.message()); void dialog.accept(); });
   await page.locator('[data-sidebar-row="goat2-local:t-copy"]').first().click({ button: "right" });
   await page.getByRole("menuitem", { name: /^Delete/ }).click();
+  // v1's question in GOAT 2's in-app confirm (ConfirmDialogHost: the question line is the title).
+  const question = page.getByRole("alertdialog");
+  await expect(question.getByRole("heading")).toHaveText('Delete thread "Update onboarding copy"?');
+  await expect(question).toContainText("This permanently clears conversation history for this thread.");
+  expect(await received(page, "delete_thread")).toEqual([]);
+  await question.getByRole("button", { name: "Confirm" }).click();
   await expect.poll(() => received(page, "delete_thread")).toEqual([expect.objectContaining({ threadId: "t-copy" })]);
-  expect(questions).toEqual(['Delete thread "Update onboarding copy"?\nThis permanently clears conversation history for this thread.']);
   await expect(page.locator('[data-sidebar-row="goat2-local:t-copy"]')).toHaveCount(0);
 });
 
 test("Delete stays when the question is declined", async ({ page }) => {
   await open(page, "1NEM-1");
   await page.getByTestId("sidebar-settled-shelf-toggle").click();
-  page.on("dialog", (dialog) => void dialog.dismiss());
   await page.locator('[data-sidebar-row="goat2-local:t-copy"]').first().click({ button: "right" });
   await page.getByRole("menuitem", { name: /^Delete/ }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByRole("alertdialog")).toHaveCount(0);
   await expect(page.locator('[data-sidebar-row="goat2-local:t-copy"]').first()).toBeVisible();
   expect(await received(page, "delete_thread")).toEqual([]);
 });
@@ -1782,12 +1786,12 @@ test("a delete answered late leaves whatever thread the person opened meanwhile"
   await page.clock.setFixedTime(new Date(2026, 10, 28, 15, 41, 0));
   await page.goto("/?fake=1NEM-1&latency=600");
   await page.getByTestId("sidebar-settled-shelf-toggle").click();
-  page.on("dialog", (dialog) => void dialog.accept());
   const copy = page.locator('[data-sidebar-row="goat2-local:t-copy"]').first();
   await copy.click();
   await expect(page.locator("[data-timeline]").first()).toHaveAttribute("data-timeline", "t-copy");
   await copy.click({ button: "right" });
   await page.getByRole("menuitem", { name: /^Delete/ }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Confirm" }).click();
   // While the host has not answered yet, the person opens another thread.
   const other = page.locator('[data-sidebar-row="goat2-local:t-mem"]').first();
   await other.click();
