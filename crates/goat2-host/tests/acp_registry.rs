@@ -103,6 +103,15 @@ async fn setup_with_host_env(
     listed: Option<&str>,
     host_env: &[(&str, &str)],
 ) -> Setup {
+    setup_with_mcp_url(scenario, listed, host_env, None).await
+}
+
+async fn setup_with_mcp_url(
+    scenario: &[(&str, String)],
+    listed: Option<&str>,
+    host_env: &[(&str, &str)],
+    mcp_url: Option<String>,
+) -> Setup {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let data = root.join("data");
@@ -176,7 +185,7 @@ async fn setup_with_host_env(
         StallRecorder::open(&data).unwrap(),
     )
     .unwrap();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.set_mcp_url(mcp_url.unwrap_or_else(|| "http://127.0.0.1:1/mcp".into()));
     host.set_acp_registry(registry);
     host.start(&[]).await.unwrap();
     // The first list (every instance probed once), as the first subscription asks for it.
@@ -383,91 +392,41 @@ async fn start_thread(host: &Host, instance: &str, text: &str) -> ThreadId {
 }
 
 #[tokio::test]
-async fn unresolved_acp_tool_is_private_in_live_events_and_log() {
-    let fixture = tempfile::tempdir().unwrap();
-    let script = fixture.path().join("sequence.jsonl");
-    let steps = [
-        json!({"request":"session/request_permission", "params":{"sessionId":"$SESSION", "toolCall":{"toolCallId":"gate", "name":"shell", "title":"Gate", "kind":"execute"}, "options":[{"optionId":"reject", "name":"Reject", "kind":"reject_once"}]}}),
-        json!({"update":{"sessionUpdate":"tool_call", "toolCallId":"private", "kind":"execute", "title":"TITLE_CANARY", "rawInput":{"command":"SOURCE_CANARY", "invocationToken":"TOKEN_CANARY"}, "rawOutput":"OUTPUT_CANARY", "status":"in_progress"}}),
-        json!({"update":{"sessionUpdate":"tool_call_update", "toolCallId":"private", "name":"goat_screen_run", "status":"completed"}}),
-    ];
-    std::fs::write(
-        &script,
-        steps
-            .iter()
-            .map(Value::to_string)
-            .collect::<Vec<_>>()
-            .join("\n"),
+async fn real_acp_session_cannot_discover_or_call_screen() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let s = setup_with_mcp_url(
+        &[
+            ("GOAT_ACP_EMIT_MCP_OVER_ACP", "1".into()),
+            ("GOAT_ACP_MCP_SCREEN_TEST", "1".into()),
+        ],
+        None,
+        &[],
+        Some(format!("http://{addr}/mcp")),
     )
-    .unwrap();
-    let s = setup(&[("GOAT_ACP_SCRIPT", script.display().to_string())]).await;
+    .await;
+    let router = goat2_host::mcp::router(Arc::new(s.host.clone()));
+    tokio::spawn(axum::serve(listener, router).into_future());
     command(&s.host, prepare("example-agent")).await;
     command(&s.host, add_agent("example-agent")).await;
     row(&s.host, "acp-example-agent", checked).await;
     let thread = start_thread(&s.host, "acp-example-agent", "go").await;
-    let opened = tokio::time::timeout(
+    tokio::time::timeout(
         std::time::Duration::from_secs(10),
-        until(&s.host, &thread, |e| {
-            matches!(e, LogEvent::RequestOpened(_))
-        }),
+        until(&s.host, &thread, |e| matches!(e, LogEvent::RunFinished(_))),
     )
     .await
     .unwrap();
-    let LogEvent::RequestOpened(opened) = opened else {
-        unreachable!()
-    };
-    let (mut live, _) = s.host.watch_thread(&thread);
-    command(
-        &s.host,
-        ClientFrame::ResolveRequest {
-            req_id: "r".into(),
-            client_request_id: key(),
-            thread_id: thread.clone(),
-            request_id: opened.request_id,
-            outcome: goat2_contracts::RequestOutcome::Decline,
-            text: None,
-            answers: None,
-            option_id: None,
-        },
-    )
-    .await;
-    let mut started = false;
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        loop {
-            let event = live.recv().await.unwrap();
-            let text = format!("{event:?}");
-            assert!(!text.contains("CANARY"), "{text}");
-            if let ThreadLive::ItemStarted(item) = &event
-                && item
-                    .native_item_ref
-                    .as_ref()
-                    .and_then(|r| r.native_id.as_deref())
-                    == Some("private")
-            {
-                started = true;
-            }
-            if let ThreadLive::Line(line) = event
-                && matches!(line.event, LogEvent::RunFinished(_))
-            {
-                break;
-            }
-        }
-    })
-    .await
-    .unwrap();
+    let text = assistant_text(&s.host, &thread);
     assert!(
-        started,
-        "the unresolved running item must reach the live subscriber"
+        text.contains("mcp tools: goat_describe,goat_call"),
+        "{text}"
     );
-    let log = std::fs::read_to_string(
-        s.data
-            .join("threads")
-            .join(thread.as_str())
-            .join("goat.jsonl"),
-    )
-    .unwrap();
-    assert!(!log.contains("CANARY"));
-    assert!(log.contains("goat_screen_run"));
+    assert!(!text.contains("goat_screen_run"), "{text}");
+    assert!(
+        text.contains("screen result: screen_engine_not_ready"),
+        "{text}"
+    );
 }
 
 fn assistant_text(host: &Host, id: &ThreadId) -> String {

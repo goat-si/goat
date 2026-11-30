@@ -215,11 +215,9 @@ async fn devin_child_session_updates_reach_the_subagent() {
     let (events, outcome) = turn(&mut handle, RuntimeMode::FullAccess).await;
     assert_eq!(outcome, TurnOutcome::Done);
     let updates = subagent_updates(&events);
-    let public_id = updates[0].0.clone();
-    assert!(public_id.ends_with(":unidentified-0"));
     assert!(
         updates.contains(&(
-            public_id.clone(),
+            "child-1".into(),
             TurnItemStatus::Running,
             Some("child says hi".into())
         )),
@@ -227,15 +225,15 @@ async fn devin_child_session_updates_reach_the_subagent() {
     );
     assert!(
         updates.contains(&(
-            public_id.clone(),
+            "child-1".into(),
             TurnItemStatus::Running,
-            Some("Tool".into())
+            Some("grep".into())
         )),
         "{updates:?}"
     );
-    let item = subagent_item(&events, &public_id);
+    let item = subagent_item(&events, "child-1");
     assert_eq!(item.status, TurnItemStatus::Completed);
-    assert_eq!(item.title.as_deref(), Some("Subagent"));
+    assert_eq!(item.title.as_deref(), Some("Explorer"));
     match item.body {
         TurnItemBody::Subagent {
             prompt,
@@ -245,9 +243,9 @@ async fn devin_child_session_updates_reach_the_subagent() {
             provider_instance_id,
             ..
         } => {
-            assert_eq!(prompt, "Subagent");
-            assert_eq!(result.as_deref(), Some("child says hi"));
-            assert_eq!(progress, None);
+            assert_eq!(prompt, "look around");
+            assert_eq!(result.as_deref(), Some("done looking"));
+            assert_eq!(progress.as_deref(), Some("child says hi"));
             assert_eq!(driver, "acpRegistry");
             assert_eq!(provider_instance_id, "registry");
         }
@@ -258,7 +256,7 @@ async fn devin_child_session_updates_reach_the_subagent() {
         !all.iter().any(|i| i.id.as_str().ends_with(":tool:spawn-1")),
         "the launch is the subagent"
     );
-    assert!(all.iter().any(|i| i.title.as_deref() == Some("Tool")));
+    assert!(all.iter().any(|i| i.title.as_deref() == Some("read_file")));
     // The child's chunk is not the root's answer.
     assert_eq!(answer_text(&events), "hello from mock");
     let init = read_log(&log);
@@ -317,11 +315,9 @@ async fn copilot_background_agent_is_routed_and_finished_by_the_raw_feed() {
     let (events, outcome) = turn(&mut handle, RuntimeMode::FullAccess).await;
     assert_eq!(outcome, TurnOutcome::Done);
     let updates = subagent_updates(&events);
-    let public_id = updates[0].0.clone();
-    assert!(public_id.ends_with(":unidentified-0"));
     assert!(
         updates.contains(&(
-            public_id.clone(),
+            "task-1".into(),
             TurnItemStatus::Running,
             Some("scanning".into())
         )),
@@ -333,11 +329,11 @@ async fn copilot_background_agent_is_routed_and_finished_by_the_raw_feed() {
         .position(|u| u.1 == TurnItemStatus::Completed)
         .unwrap();
     assert_eq!(updates[first_terminal - 1].1, TurnItemStatus::Running);
-    let item = subagent_item(&events, &public_id);
+    let item = subagent_item(&events, "task-1");
     assert_eq!(item.status, TurnItemStatus::Completed);
     match item.body {
         TurnItemBody::Subagent { prompt, result, .. } => {
-            assert_eq!(prompt, "Subagent");
+            assert_eq!(prompt, "map the repo");
             assert_eq!(result.as_deref(), Some("scanning"));
         }
         other => panic!("{other:?}"),

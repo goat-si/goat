@@ -27,6 +27,133 @@ struct T {
     _dir: Option<tempfile::TempDir>,
 }
 
+struct TestSecretLedger(std::sync::Mutex<goat2_contracts::SecretRequest>);
+
+#[tokio::test]
+async fn unbound_p3v_answers_are_refused_before_publication() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "p3v-unavailable", None).await;
+    let error = t
+        .host
+        .command(ClientFrame::AnswerSecretRequest {
+            req_id: "request".into(),
+            client_request_id: "p3v-answer".into(),
+            thread_id: id.clone(),
+            request_id: "p3v-secret".into(),
+            answer: goat2_contracts::SecretRequestAnswer::Save {
+                secret: "P3V_SECRET_CANARY".into(),
+            },
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.message, "secret answers are not available yet");
+    assert!(!format!("{error:?}").contains("P3V_SECRET_CANARY"));
+    assert!(
+        !serde_json::to_string(&events(&t, &id))
+            .unwrap()
+            .contains("P3V_SECRET_CANARY")
+    );
+}
+
+#[async_trait::async_trait]
+impl goat2_host::secrets::SecretRequestLedger for TestSecretLedger {
+    async fn load(
+        &self,
+        _: &ThreadId,
+        _: &goat2_contracts::RequestId,
+    ) -> Result<Option<goat2_host::secrets::LedgerRequest>, goat2_host::secrets::LedgerError> {
+        Ok(Some(goat2_host::secrets::LedgerRequest {
+            request: self.0.lock().unwrap().clone(),
+            asker_active: true,
+        }))
+    }
+    async fn scope(&self, _: &ThreadId) -> Result<String, goat2_host::secrets::LedgerError> {
+        Ok("test-scope".into())
+    }
+    async fn record(
+        &self,
+        _: &ThreadId,
+        request: &goat2_contracts::SecretRequest,
+    ) -> Result<(), goat2_host::secrets::LedgerError> {
+        *self.0.lock().unwrap() = request.clone();
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn standalone_p3v_value_is_an_explicit_approval_scrubbing_residual() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "p3v-approval", Some("go")).await;
+    eventually("running", || running(&t, &id)).await;
+    let secret_id: goat2_contracts::RequestId = "p3v-request".into();
+    let request = goat2_contracts::SecretRequest {
+        request_id: secret_id.clone(),
+        kind: goat2_contracts::SecretRequestKind::Secret,
+        label: "test".into(),
+        reason: "test".into(),
+        placeholder: None,
+        delivery: None,
+        status: goat2_contracts::SecretRequestStatus::Pending,
+        site_origin: None,
+        requested_by: id.clone(),
+        device: None,
+    };
+    let secret_dir = t._dir.as_ref().unwrap().path().join("p3v-secret-fixture");
+    let store = Arc::new(goat2_host::secrets::FileSecretStore::open(secret_dir).unwrap());
+    let service = goat2_host::secrets::SecretRequests::new(
+        store,
+        Arc::new(TestSecretLedger(std::sync::Mutex::new(request))),
+        None,
+        goat2_host::secrets::system_clock(),
+    )
+    .unwrap();
+    service
+        .answer(goat2_contracts::SecretRequestAnswerInput {
+            thread_id: id.clone(),
+            request_id: secret_id,
+            answer: goat2_contracts::SecretRequestAnswer::Save {
+                secret: "P3V_SECRET_CANARY".into(),
+            },
+        })
+        .await
+        .unwrap();
+    let (mut live, _) = t.host.watch_thread(&id);
+    t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::RequestOpened {
+            turn_id: t.fake.active_turn(&id).unwrap(),
+            key: "p3v-approval".into(),
+            item_id: None,
+            kind: RequestKind::Approval,
+            summary: "Run P3V_SECRET_CANARY".into(),
+            item: None,
+        },
+    );
+    let live_leak = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut leaked = false;
+        loop {
+            let event = live.recv().await.unwrap();
+            leaked |= format!("{event:?}").contains("P3V_SECRET_CANARY");
+            if let goat2_host::api::ThreadLive::Line(line) = event
+                && matches!(line.event, LogEvent::RequestOpened(_))
+            {
+                break leaked;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let stored_leak = serde_json::to_string(&events(&t, &id))
+        .unwrap()
+        .contains("P3V_SECRET_CANARY");
+    // Accepted owner decision: a separately constructed P3-V service is not host-held.
+    // Keep this visible until that service is actually bound to the host registry.
+    assert!(
+        live_leak && stored_leak,
+        "residual changed: live={live_leak}, stored={stored_leak}"
+    );
+}
+
 fn opts(dir: &std::path::Path, generation: u64) -> HostOptions {
     HostOptions {
         idle_stop: Duration::from_secs(30),
@@ -2532,6 +2659,74 @@ async fn an_ended_subagent_whose_item_never_comes_stops_holding_after_the_grace(
 }
 
 #[tokio::test]
+async fn registered_values_are_removed_from_live_and_stored_approvals() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "redact-approval", Some("go")).await;
+    eventually("running", || running(&t, &id)).await;
+    let turn = t.fake.active_turn(&id).unwrap();
+    let host = t.host.clone();
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let registrar = std::thread::spawn(move || {
+        let _token = host
+            .register_screen_invocation_token("TOKEN_CANARY".into())
+            .unwrap();
+        let _secret = host.register_approval_value("SECRET_CANARY").unwrap();
+        ready_tx.send(()).unwrap();
+        release_rx.recv().unwrap();
+    });
+    ready_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    let mut item =
+        goat2_host::engine::fake::assistant_item(&id, &"approval-item".into(), &turn, "unused");
+    item.title = Some("Title TOKEN_CANARY".into());
+    item.body = goat2_contracts::TurnItemBody::ApprovalRequest {
+        request_id: "approval-native".into(),
+        request_kind: goat2_contracts::ProviderRequestKind::Command,
+        prompt: Some("echo SECRET_CANARY".into()),
+        reason: Some("reason TOKEN_CANARY".into()),
+        options: Some(vec![goat2_contracts::ApprovalOption {
+            decision: goat2_contracts::ApprovalDecision::Accept,
+            label: "allow SECRET_CANARY".into(),
+            warning: Some("warning TOKEN_CANARY".into()),
+        }]),
+    };
+    let (mut live, _) = t.host.watch_thread(&id);
+    assert!(t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::RequestOpened {
+            turn_id: turn,
+            key: "approval-key".into(),
+            item_id: None,
+            kind: RequestKind::Approval,
+            summary: "Run TOKEN_CANARY and SECRET_CANARY".into(),
+            item: Some(Box::new(item)),
+        }
+    ));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let event = live.recv().await.unwrap();
+            let text = format!("{event:?}");
+            assert!(
+                !text.contains("TOKEN_CANARY") && !text.contains("SECRET_CANARY"),
+                "{text}"
+            );
+            if let goat2_host::api::ThreadLive::Line(line) = event
+                && matches!(line.event, LogEvent::RequestOpened(_))
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let log = serde_json::to_string(&events(&t, &id)).unwrap();
+    assert!(log.contains("[REDACTED]"));
+    assert!(!log.contains("TOKEN_CANARY") && !log.contains("SECRET_CANARY"));
+    release_tx.send(()).unwrap();
+    registrar.join().unwrap();
+}
+
+#[tokio::test]
 async fn a_failed_approval_answer_never_returns_the_engine_text() {
     let t = setup(manual()).await;
     let id = start_user_thread(&t, "approval-fail", Some("go")).await;
@@ -4979,6 +5174,61 @@ async fn idle_with_session(t: &T, key: &str) -> ThreadId {
     })
     .await;
     id
+}
+
+#[tokio::test]
+async fn registered_values_are_removed_from_runless_approval_text() {
+    let t = setup(manual()).await;
+    let id = idle_with_session(&t, "redact-runless").await;
+    let guard = t
+        .host
+        .register_approval_value("RUNLESS_SECRET_CANARY")
+        .unwrap();
+    let (mut live, _) = t.host.watch_thread(&id);
+    t.fake.emit(
+        &id,
+        session_request("runless-key", "Run RUNLESS_SECRET_CANARY"),
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let event = live.recv().await.unwrap();
+            assert!(!format!("{event:?}").contains("RUNLESS_SECRET_CANARY"));
+            if let goat2_host::api::ThreadLive::Line(line) = event
+                && matches!(line.event, LogEvent::RequestOpened(_))
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let log = serde_json::to_string(&events(&t, &id)).unwrap();
+    assert!(log.contains("[REDACTED]"));
+    assert!(!log.contains("RUNLESS_SECRET_CANARY"));
+    drop(guard);
+}
+
+#[tokio::test]
+async fn approval_is_not_blocked_when_a_registered_value_overlaps_the_marker() {
+    let t = setup(manual()).await;
+    let id = idle_with_session(&t, "approval-short-value").await;
+    let _guard = t.host.register_approval_value("E").unwrap();
+    t.fake
+        .emit(&id, session_request("short-value", "Execute E"));
+    eventually("approval remains available", || {
+        open_requests(&t, &id).len() == 1
+    })
+    .await;
+    let requests = open_requests(&t, &id);
+    assert!(!requests[0].summary.contains('E'));
+    let _bracket = t.host.register_approval_value("[").unwrap();
+    let _square = t.host.register_approval_value("■").unwrap();
+    let _circle = t.host.register_approval_value("●").unwrap();
+    t.fake.emit(&id, session_request("all-markers", "■"));
+    eventually("approval remains available with no safe marker", || {
+        open_requests(&t, &id).len() == 2
+    })
+    .await;
 }
 
 #[tokio::test]

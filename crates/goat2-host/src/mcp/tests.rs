@@ -17,10 +17,11 @@ impl McpHost for Fake {
     }
     fn grant(&self, token: &str) -> Option<McpGrant> {
         match token {
-            "good" | "inactive" | "stale-host" | "stale-process" => Some(McpGrant {
+            "good" | "untrusted" | "inactive" | "stale-host" | "stale-process" => Some(McpGrant {
                 thread_id: ThreadId::from(token),
                 process_generation: 1,
                 host_generation: 1,
+                screen_capable: token != "untrusted",
             }),
             _ => None,
         }
@@ -50,6 +51,7 @@ impl McpHost for Fake {
             thread_id: g.thread_id.clone(),
             run_id: RunId::from("run"),
             kind: ThreadKind::Worker,
+            screen_capable: g.screen_capable,
         })
     }
     async fn screen_run(
@@ -256,6 +258,68 @@ async fn http_surface_auth_and_dispatch() {
 }
 
 #[tokio::test]
+async fn untrusted_engine_cannot_discover_or_call_screen_run() {
+    let (url, host) = serve().await;
+    let list = rpc(&url, "untrusted", "tools/list", json!({})).await;
+    let names: Vec<_> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["goat_describe", "goat_call"]);
+    let search = call(
+        &url,
+        "untrusted",
+        "goat_describe",
+        json!({"query":"screen.run"}),
+    )
+    .await;
+    assert!(
+        search["value"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["path"] != "screen.run")
+    );
+    for (name, args) in [
+        ("goat_describe", json!({"paths":["screen.run"]})),
+        (
+            "goat_call",
+            json!({"path":"surface.describe", "args":{"query":"screen.run"}}),
+        ),
+    ] {
+        let result = call(&url, "untrusted", name, args).await;
+        assert!(
+            result["value"]["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|e| e["path"] != "screen.run")
+        );
+    }
+    for (name, args) in [
+        ("goat_screen_run", json!({"code":"return 1"})),
+        (
+            "goat_screen_run",
+            json!({"code":"SOURCE_CANARY", "invocationToken":"invalid"}),
+        ),
+        (
+            "goat_call",
+            json!({"path":"screen.run", "args":{"code":"return 1"}}),
+        ),
+        (
+            "goat_call",
+            json!({"path":"surface.call", "args":{"path":"screen.run", "args":{"code":"return 1"}}}),
+        ),
+    ] {
+        let result = call(&url, "untrusted", name, args).await;
+        assert_eq!(result["error"]["reason"], "screen_engine_not_ready");
+    }
+    assert!(host.screen_calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn screen_direct_and_nested_calls_share_admission_without_a_surface() {
     let (url, host) = serve().await;
     let args = json!({
@@ -373,7 +437,7 @@ async fn real_host_screen_not_ready_does_not_record_a_cell_or_key() {
         rt.session_alive = true;
         rt.active_run = Some(run.clone());
     });
-    let bearer = host.issue_token(&thread, 3);
+    let bearer = host.issue_token(&thread, 3, true);
     let grant = host.grant(&bearer).unwrap();
     let caller = host.caller(&grant).await.unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

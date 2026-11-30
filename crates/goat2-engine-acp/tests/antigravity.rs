@@ -906,7 +906,7 @@ async fn served_client_read_completes_its_call() {
     run.handle.session.shutdown().await;
 }
 
-/// Without a tool name, agy's `CommandLine` stays private even for an execute kind.
+/// v1 AntigravityProtocol.ts:620-688: agy's `CommandLine` is the command GOAT shows.
 #[tokio::test]
 async fn command_line_is_the_command() {
     let mut run = start(
@@ -915,27 +915,14 @@ async fn command_line_is_the_command() {
     )
     .await;
     let (events, _) = simple_turn(&mut run, RuntimeMode::FullAccess).await;
-    assert!(
-        completed(&events)
-            .iter()
-            .any(|i| i.title.as_deref() == Some("Tool")
-                && matches!(
-                    &i.body,
-                    TurnItemBody::DynamicTool {
-                        tool_name: None,
-                        input: Value::Null,
-                        ..
-                    }
-                )),
-        "{:?}",
-        completed(&events)
-    );
+    assert!(completed(&events).iter().any(|i| matches!(&i.body, TurnItemBody::CommandExecution { input, exit_code: Some(0), .. } if input == "cargo test")), "{:?}", completed(&events));
     run.handle.session.shutdown().await;
 }
 
 /// v1 extractAntigravitySubagentUpdate (AntigravityAdapterV2.ts:113-141): an `invoke_subagent`
-/// call is tracked as child work. Its title, prompt and output remain private until the tool
-/// identity is known, including when the child fails.
+/// call is child work titled by its role; a failed one carries its output as the subagent's
+/// result (v1 adapter.ts:1999-2008: a failed child's result explains the failure and is not
+/// reported as the child's reply).
 #[tokio::test]
 async fn invoke_subagent_reports_child_progress() {
     let mut run = start(
@@ -953,7 +940,7 @@ async fn invoke_subagent_reports_child_progress() {
                 title,
                 progress,
                 ..
-            } if subagent_id.ends_with(":unidentified-0") => {
+            } if subagent_id == "agent-1" => {
                 Some((status.clone(), title.clone(), progress.clone()))
             }
             _ => None,
@@ -962,8 +949,8 @@ async fn invoke_subagent_reports_child_progress() {
     assert_eq!(
         updates,
         [
-            (TurnItemStatus::Running, Some("Subagent".into()), None),
-            (TurnItemStatus::Failed, Some("Subagent".into()), None),
+            (TurnItemStatus::Running, Some("reviewer".into()), None),
+            (TurnItemStatus::Failed, Some("reviewer".into()), None),
         ]
     );
     let subagents: Vec<(TurnItemStatus, String, Option<String>)> = completed(&events)
@@ -974,13 +961,17 @@ async fn invoke_subagent_reports_child_progress() {
                 prompt,
                 result,
                 ..
-            } if subagent_id.ends_with(":unidentified-0") => Some((item.status, prompt, result)),
+            } if subagent_id == "agent-1" => Some((item.status, prompt, result)),
             _ => None,
         })
         .collect();
     assert_eq!(
         subagents,
-        [(TurnItemStatus::Failed, "Subagent".to_owned(), None)]
+        [(
+            TurnItemStatus::Failed,
+            "Check the diff".to_owned(),
+            Some("child crashed".into())
+        )]
     );
     run.handle.session.shutdown().await;
 }

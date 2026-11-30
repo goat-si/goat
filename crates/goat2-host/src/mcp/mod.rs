@@ -53,28 +53,29 @@ fn version() -> String {
     }
     format!("{h:08x}")
 }
-fn nearest(name: &str) -> Vec<&'static str> {
+fn nearest(name: &str, screen_capable: bool) -> Vec<&'static str> {
     let first = name.split(['.', '_']).next().unwrap_or("");
     registry()
         .iter()
         .filter_map(|e| e["path"].as_str())
+        .filter(|p| screen_capable || *p != "screen.run")
         .filter(|p| !first.is_empty() && p.contains(first))
         .take(3)
         .collect()
 }
-fn describe(args: &Value) -> SurfaceResult {
+fn describe(args: &Value, screen_capable: bool) -> SurfaceResult {
     let entries = registry();
     if let Some(paths) = args.get("paths").and_then(Value::as_array) {
         let mut found = Vec::new();
         let mut missing = Vec::new();
         for p in paths {
             if let Some(s) = p.as_str() {
-                if let Some(e) = entry(s) {
+                if let Some(e) = entry(s).filter(|e| screen_capable || e["path"] != "screen.run") {
                     if !found.contains(e) {
                         found.push(e.clone());
                     }
                 } else {
-                    missing.push(json!({"path":s,"nearest":nearest(s)}));
+                    missing.push(json!({"path":s,"nearest":nearest(s, screen_capable)}));
                 }
             }
         }
@@ -84,6 +85,9 @@ fn describe(args: &Value) -> SurfaceResult {
         let words: Vec<_> = q.split_whitespace().map(str::to_lowercase).collect();
         let mut matches = Vec::new();
         for e in entries {
+            if !screen_capable && e["path"] == "screen.run" {
+                continue;
+            }
             if let Some(resource) = args.get("path").and_then(Value::as_str)
                 && e["path"]
                     .as_str()
@@ -176,12 +180,15 @@ fn describe(args: &Value) -> SurfaceResult {
         return SurfaceResult::ok(result);
     }
     if let Some(path) = args.get("path").and_then(Value::as_str) {
-        if let Some(e) = entry(path) {
+        if let Some(e) = entry(path).filter(|e| screen_capable || e["path"] != "screen.run") {
             return SurfaceResult::ok(json!({"depth":"path","entry":e}));
         }
         let selected: Vec<_> = entries
             .iter()
             .filter(|e| {
+                if !screen_capable && e["path"] == "screen.run" {
+                    return false;
+                }
                 e["path"]
                     .as_str()
                     .is_some_and(|p| p.split('.').next() == Some(path))
@@ -191,6 +198,9 @@ fn describe(args: &Value) -> SurfaceResult {
     }
     let mut resources: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for e in entries {
+        if !screen_capable && e["path"] == "screen.run" {
+            continue;
+        }
         if let Some((r, v)) = e["path"].as_str().and_then(|s| s.split_once('.')) {
             resources.entry(r).or_default().push(v);
         }
@@ -417,6 +427,7 @@ async fn dispatch(
     path: &str,
     args: Value,
     e: &Value,
+    screen_capable: bool,
 ) -> SurfaceResult {
     match path {
         "screen.run" => {
@@ -484,7 +495,7 @@ async fn dispatch(
             }
             host.request_ask(caller, a).await
         }
-        "surface.describe" => describe(&args),
+        "surface.describe" => describe(&args, screen_capable),
         _ => SurfaceResult::err(
             ErrorCode::InvalidRequest,
             "unknown_path",
@@ -504,6 +515,17 @@ impl Service {
             );
         };
         let path = e["path"].as_str().unwrap_or("");
+        if path == "screen.run" && !grant.screen_capable {
+            if let Err(error) = self.host.caller(&grant).await {
+                return error.into();
+            }
+            return SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "screen_engine_not_ready",
+                "This engine cannot run screen cells yet.",
+                false,
+            );
+        }
         // Decode before reserving: invalid calls must never hold a key.
         let valid = match path {
             "screen.run" => {
@@ -650,7 +672,15 @@ impl Service {
                     return;
                 }
                 let held_args = args.clone();
-                let result = dispatch(svc.host.as_ref(), &caller, &path, args, e).await;
+                let result = dispatch(
+                    svc.host.as_ref(),
+                    &caller,
+                    &path,
+                    args,
+                    e,
+                    grant.screen_capable,
+                )
+                .await;
                 let settle = settlement(&result);
                 let release = settle == Settle::Release;
                 // Settled durably before anyone hears the outcome, so a retry after a restart
@@ -704,7 +734,15 @@ impl Service {
                 }
             }
         }
-        dispatch(self.host.as_ref(), &caller, path, args, e).await
+        dispatch(
+            self.host.as_ref(),
+            &caller,
+            path,
+            args,
+            e,
+            grant.screen_capable,
+        )
+        .await
     }
 }
 impl ServerHandler for Service {
@@ -718,10 +756,16 @@ impl ServerHandler for Service {
     async fn list_tools(
         &self,
         _: Option<PaginatedRequestParams>,
-        _: RequestContext<RoleServer>,
+        ctx: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
+        let screen_capable = ctx
+            .extensions
+            .get::<axum::http::request::Parts>()
+            .and_then(|p| p.extensions.get::<McpGrant>())
+            .is_some_and(|g| g.screen_capable);
         let tools = registry()
             .iter()
+            .filter(|e| screen_capable || e["path"] != "screen.run")
             .filter(|e| {
                 matches!(
                     e["name"].as_str(),
@@ -753,7 +797,7 @@ impl ServerHandler for Service {
         let result = match req.name.as_ref() {
             "goat_screen_run" => self.call(grant, "screen.run", args).await,
             "goat_describe" => match self.host.caller(&grant).await {
-                Ok(_) => describe(&args),
+                Ok(_) => describe(&args, grant.screen_capable),
                 Err(e) => e.into(),
             },
             "goat_call" => {

@@ -45,8 +45,64 @@ use crate::engine::{
     EngineError, EngineEvent, EngineHandle, EngineSession, McpEndpoint, ProgramStatus,
     RequestAnswer, SessionSpec, SteerResult, TurnOutcome, TurnSettings, TurnStartResult,
 };
+
 use crate::terminal::TerminalInfo;
 use crate::util::new_id;
+
+fn screen_capable_driver(driver: &str) -> bool {
+    matches!(driver, "codex" | "claudeAgent")
+}
+
+pub(super) fn redact_approval_item(host: &Host, item: &mut goat2_contracts::TurnItem) {
+    let TurnItemBody::ApprovalRequest {
+        prompt,
+        reason,
+        options,
+        ..
+    } = &mut item.body
+    else {
+        return;
+    };
+    let values = &host.inner.approval_values;
+    if let Some(title) = &mut item.title {
+        *title = values.redact(title);
+    }
+    if let Some(prompt) = prompt {
+        *prompt = values.redact(prompt);
+    }
+    if let Some(reason) = reason {
+        *reason = values.redact(reason);
+    }
+    if let Some(options) = options {
+        for option in options {
+            option.label = values.redact(&option.label);
+            if let Some(warning) = &mut option.warning {
+                *warning = values.redact(warning);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod screen_driver_tests {
+    #[test]
+    fn only_engines_with_trustworthy_approval_identity_get_screen() {
+        for driver in ["codex", "claudeAgent"] {
+            assert!(super::screen_capable_driver(driver));
+        }
+        for driver in [
+            "antigravity",
+            "grok",
+            "fx",
+            "acpRegistry",
+            "pi",
+            "muse",
+            "unknown",
+        ] {
+            assert!(!super::screen_capable_driver(driver));
+        }
+    }
+}
 
 /// A new input for a thread.
 #[derive(Debug, Clone)]
@@ -964,7 +1020,7 @@ impl Actor {
                 "The thread's working directory is unavailable.",
             ));
         }
-        let (factory, target) = self
+        let (factory, target, _) = self
             .host
             .inner
             .providers
@@ -1421,8 +1477,16 @@ impl Actor {
         let item = item.map(|mut item| {
             item.thread_id = self.id.clone();
             item.run_id = None;
+            if kind == RequestKind::Approval {
+                redact_approval_item(&self.host, &mut item);
+            }
             item
         });
+        let summary = if kind == RequestKind::Approval {
+            self.host.inner.approval_values.redact(&summary)
+        } else {
+            summary
+        };
         let mut opened = RequestOpened {
             opened_at: None,
             request_id: request_id.clone(),
@@ -1602,14 +1666,13 @@ impl Actor {
         };
         self.pgen += 1;
         let pgen = self.pgen;
-        let token = self.host.issue_token(&self.id, pgen);
         let spec = SessionSpec {
             thread_id: self.id.clone(),
             engine: card.engine.clone(),
             resume: card.engine_ref.clone(),
             mcp: McpEndpoint {
                 url: self.host.inner.mcp_url.get().cloned().unwrap_or_default(),
-                bearer_token: token,
+                bearer_token: String::new(),
             },
             host_generation: self.host.inner.opts.host_generation,
             process_generation: pgen,
@@ -1651,8 +1714,10 @@ impl Actor {
             let usage_epoch = host.inner.providers.usage_epoch(&instance);
             // The thread's provider instance picks the driver (the factory registry).
             let result = match host.inner.providers.factory_for_start(&instance) {
-                Ok((factory, target)) => {
+                Ok((factory, target, driver)) => {
                     let mut spec = spec;
+                    spec.mcp.bearer_token =
+                        host.issue_token(&spec.thread_id, pgen, screen_capable_driver(&driver));
                     spec.instance = Some(target);
                     factory.start(spec).await.map_err(|e| start_failure(&e))
                 }
@@ -2124,6 +2189,7 @@ impl Actor {
                     item.run_id = Some(run.run_id.clone());
                     item.thread_id = self.id.clone();
                     item.redact_screen_tool();
+                    redact_approval_item(&self.host, &mut item);
                     self.host.item_started(&self.id, item);
                 }
             }
@@ -2164,6 +2230,7 @@ impl Actor {
                 item.run_id = Some(run_id.clone());
                 item.thread_id = self.id.clone();
                 item.redact_screen_tool();
+                redact_approval_item(&self.host, &mut item);
                 let item_id = item.id.clone();
                 if active
                     && let TurnItemBody::AssistantMessage { phase, text, .. } = &item.body
@@ -2189,6 +2256,17 @@ impl Actor {
                 summary,
                 item,
             } => {
+                let summary = if kind == RequestKind::Approval {
+                    self.host.inner.approval_values.redact(&summary)
+                } else {
+                    summary
+                };
+                let mut item = item;
+                if kind == RequestKind::Approval
+                    && let Some(item) = &mut item
+                {
+                    redact_approval_item(&self.host, item);
+                }
                 // An in-turn request belongs to the turn it names. One for a turn that is not
                 // running (late, or none runs) is declined so the engine does not wait on a
                 // request nobody can see; runless requests come as SessionRequestOpened.

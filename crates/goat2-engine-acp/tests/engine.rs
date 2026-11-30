@@ -246,15 +246,7 @@ async fn one_turn_streams_and_finishes() {
         "before tool|after toolhello from mock"
     );
     let bodies = completed(&events);
-    assert!(bodies.iter().any(|b| matches!(
-        b,
-        TurnItemBody::DynamicTool {
-            tool_name: None,
-            input: Value::Null,
-            output: None,
-            ..
-        }
-    )));
+    assert!(bodies.iter().any(|b| matches!(b, TurnItemBody::CommandExecution { input, exit_code: Some(0), .. } if input == "echo hello")));
     assert!(
         bodies
             .iter()
@@ -295,7 +287,7 @@ async fn permission_is_asked_and_answered() {
         } = next(&mut handle).await
         {
             assert_eq!(kind, RequestKind::Approval);
-            assert_eq!(summary, "Tool");
+            assert_eq!(summary, "`cat server/package.json`");
             match item.as_ref().map(|i| &i.body) {
                 Some(TurnItemBody::ApprovalRequest {
                     options: Some(options),
@@ -327,61 +319,21 @@ async fn permission_is_asked_and_answered() {
 }
 
 #[tokio::test]
-async fn unresolved_tool_updates_do_not_expose_screen_payloads() {
+async fn replacing_proxy_route_alias_never_reuses_the_old_route() {
     let dir = tempfile::tempdir().unwrap();
-    for kind in [
-        "execute", "edit", "delete", "move", "search", "fetch", "read", "other",
+    for (old, new) in [
+        ("arguments", "args"),
+        ("args", "arguments"),
+        ("Arguments", "args"),
+        ("tool_input", "arguments"),
     ] {
-        for ending in ["late", "completed", "turn_end"] {
-            let script = dir.path().join("unresolved.jsonl");
-            let mut updates = vec![serde_json::json!({"update":{
-                "sessionUpdate":"tool_call", "toolCallId":"pending", "kind":kind,
-                "title":"TITLE_CANARY", "rawInput":{"code":"SOURCE_CANARY", "invocationToken":"TOKEN_CANARY", "command":"SOURCE_CANARY", "query":"SOURCE_CANARY", "padding":"x".repeat(100_000)},
-                "rawOutput":"OUTPUT_CANARY", "content":[{"type":"diff", "path":"PATH_CANARY", "newText":"SOURCE_CANARY"}], "status":"in_progress"
-            }})];
-            if ending == "late" {
-                updates.push(serde_json::json!({"update":{"sessionUpdate":"tool_call_update", "toolCallId":"pending", "name":"goat_screen_run", "status":"completed"}}));
-            } else if ending == "completed" {
-                updates.push(serde_json::json!({"update":{"sessionUpdate":"tool_call_update", "toolCallId":"pending", "status":"completed"}}));
-            }
-            std::fs::write(
-                &script,
-                updates
-                    .iter()
-                    .map(Value::to_string)
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            )
-            .unwrap();
-            let flavor = MockFlavor::new(&[("GOAT_ACP_SCRIPT", script.to_str().unwrap())]);
-            let mut handle = start(flavor, spec(dir.path(), RuntimeMode::ApprovalRequired)).await;
-            handle
-                .session
-                .start_turn(input("go"), &settings(RuntimeMode::ApprovalRequired))
-                .await;
-            let (events, outcome) = until_finished(&mut handle).await;
-            assert_eq!(outcome, TurnOutcome::Done);
-            let serialized = format!("{events:?}");
-            assert!(
-                !serialized.contains("CANARY"),
-                "{kind} {ending}: {serialized}"
-            );
-            handle.session.shutdown().await;
-        }
-    }
-}
-
-#[tokio::test]
-async fn split_proxy_identity_is_private_until_resolved() {
-    let dir = tempfile::tempdir().unwrap();
-    for screen in [true, false] {
-        let script = dir.path().join("split-proxy.jsonl");
-        let route = if screen { "screen.run" } else { "thread.read" };
+        let script = dir.path().join("proxy-alias.jsonl");
+        let before =
+            serde_json::json!({"server":"goat", "tool":"goat_call", old:{"path":"thread.read"}});
+        let after = serde_json::json!({new:{"path":"screen.run"}, "command":"SOURCE_CANARY", "invocationToken":"TOKEN_CANARY"});
         let updates = [
-            serde_json::json!({"update":{"sessionUpdate":"tool_call", "toolCallId":"split", "name":"use_tool", "kind":"execute", "title":"TITLE_CANARY", "rawInput":{"command":"SOURCE_CANARY", "invocationToken":"TOKEN_CANARY"}, "status":"in_progress"}}),
-            serde_json::json!({"update":{"sessionUpdate":"tool_call_update", "toolCallId":"split", "rawInput":{"server":"goat"}, "rawOutput":"OUTPUT_CANARY"}}),
-            serde_json::json!({"update":{"sessionUpdate":"tool_call_update", "toolCallId":"split", "rawInput":{"tool":"goat_call"}}}),
-            serde_json::json!({"update":{"sessionUpdate":"tool_call_update", "toolCallId":"split", "rawInput":{"arguments":{"path":route}}, "title":"resolved", "status":"completed"}}),
+            serde_json::json!({"update":{"sessionUpdate":"tool_call", "toolCallId":"proxy", "name":"use_tool", "kind":"execute", "title":"safe", "rawInput":before, "status":"in_progress"}}),
+            serde_json::json!({"update":{"sessionUpdate":"tool_call_update", "toolCallId":"proxy", "title":"TITLE_CANARY", "rawInput":after, "status":"completed"}}),
         ];
         std::fs::write(
             &script,
@@ -403,102 +355,12 @@ async fn split_proxy_identity_is_private_until_resolved() {
             .await;
         let (events, outcome) = until_finished(&mut handle).await;
         assert_eq!(outcome, TurnOutcome::Done);
-        let started = events
-            .iter()
-            .find_map(|e| match e {
-                EngineEvent::ItemStarted { item, .. }
-                    if item
-                        .native_item_ref
-                        .as_ref()
-                        .and_then(|r| r.native_id.as_deref())
-                        == Some("split") =>
-                {
-                    Some(item)
-                }
-                _ => None,
-            })
-            .unwrap();
-        assert!(!format!("{started:?}").contains("CANARY"));
-        let completed = events
-            .iter()
-            .find_map(|e| match e {
-                EngineEvent::ItemCompleted { item, .. }
-                    if item
-                        .native_item_ref
-                        .as_ref()
-                        .and_then(|r| r.native_id.as_deref())
-                        == Some("split") =>
-                {
-                    Some(item)
-                }
-                _ => None,
-            })
-            .unwrap();
-        if screen {
-            assert!(!format!("{completed:?}").contains("CANARY"));
-            assert!(
-                matches!(&completed.body, TurnItemBody::DynamicTool { tool_name: Some(name), input: Value::Null, .. } if name == "goat_screen_run")
-            );
-        } else {
-            assert!(
-                matches!(&completed.body, TurnItemBody::CommandExecution { input, .. } if input == "resolved")
-            );
-        }
+        assert!(
+            !format!("{events:?}").contains("CANARY"),
+            "{old} -> {new}: {events:?}"
+        );
         handle.session.shutdown().await;
     }
-}
-
-#[tokio::test]
-async fn unresolved_permission_before_screen_identity_is_private() {
-    let dir = tempfile::tempdir().unwrap();
-    let script = dir.path().join("unresolved-permission.jsonl");
-    let updates = [
-        serde_json::json!({"update":{"sessionUpdate":"tool_call", "toolCallId":"pending", "title":"TITLE_CANARY", "kind":"execute", "rawInput":{"command":"SOURCE_CANARY", "invocationToken":"TOKEN_CANARY"}, "status":"in_progress"}}),
-        serde_json::json!({"request":"session/request_permission", "params":{"sessionId":"$SESSION", "toolCall":{"toolCallId":"pending", "title":"PERMISSION_CANARY", "kind":"execute"}, "options":[{"optionId":"reject", "name":"Reject", "kind":"reject_once"}]}}),
-        serde_json::json!({"update":{"sessionUpdate":"tool_call_update", "toolCallId":"pending", "name":"goat_screen_run", "status":"completed"}}),
-    ];
-    std::fs::write(
-        &script,
-        updates
-            .iter()
-            .map(Value::to_string)
-            .collect::<Vec<_>>()
-            .join("\n"),
-    )
-    .unwrap();
-    let mut handle = start(
-        MockFlavor::new(&[("GOAT_ACP_SCRIPT", script.to_str().unwrap())]),
-        spec(dir.path(), RuntimeMode::ApprovalRequired),
-    )
-    .await;
-    handle
-        .session
-        .start_turn(input("go"), &settings(RuntimeMode::ApprovalRequired))
-        .await;
-    loop {
-        let event = next(&mut handle).await;
-        assert!(!format!("{event:?}").contains("CANARY"), "{event:?}");
-        if let EngineEvent::RequestOpened { key, summary, .. } = event {
-            assert_eq!(summary, "Tool");
-            handle
-                .session
-                .answer_request(
-                    &key,
-                    RequestAnswer {
-                        outcome: RequestOutcome::Decline,
-                        text: None,
-                        answers: None,
-                    },
-                )
-                .await
-                .unwrap();
-            break;
-        }
-    }
-    let (events, outcome) = until_finished(&mut handle).await;
-    assert_eq!(outcome, TurnOutcome::Done);
-    assert!(!format!("{events:?}").contains("CANARY"));
-    handle.session.shutdown().await;
 }
 
 #[tokio::test]
@@ -844,14 +706,7 @@ async fn interrupt_cancels_the_prompt() {
     assert_eq!(outcome, TurnOutcome::Interrupted);
     let tool_status = events.iter().find_map(|e| match e {
         EngineEvent::ItemCompleted { item, .. }
-            if matches!(
-                item.body,
-                TurnItemBody::DynamicTool {
-                    tool_name: None,
-                    input: Value::Null,
-                    ..
-                }
-            ) =>
+            if matches!(item.body, TurnItemBody::CommandExecution { .. }) =>
         {
             Some(item.status.clone())
         }
@@ -1873,7 +1728,7 @@ async fn tool_rows_turn(steps: &[Value]) -> (Vec<EngineEvent>, TurnOutcome, Stri
 /// shows as a running item, and its completion supersedes it with the same id, kind and place.
 #[tokio::test]
 async fn a_running_tool_starts_then_completes_under_the_same_id() {
-    let (events, outcome, turn_id) = tool_rows_turn(&[serde_json::json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "run-1", "name": "shell", "title": "Terminal", "kind": "execute", "status": "pending", "rawInput": {"command": ["echo", "hi"]}}}),
+    let (events, outcome, turn_id) = tool_rows_turn(&[serde_json::json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "run-1", "title": "Terminal", "kind": "execute", "status": "pending", "rawInput": {"command": ["echo", "hi"]}}}),
         serde_json::json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": "run-1", "status": "in_progress"}}),
         serde_json::json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": "run-1", "status": "completed", "rawOutput": {"exitCode": 0, "stdout": "hi"}}}),
     ])
@@ -1913,7 +1768,7 @@ async fn a_running_tool_starts_then_completes_under_the_same_id() {
 #[tokio::test]
 async fn a_tool_first_seen_completed_only_completes() {
     let (events, outcome, turn_id) = tool_rows_turn(&[serde_json::json!({"update": {
-        "sessionUpdate": "tool_call", "toolCallId": "done-1", "name": "shell", "title": "Terminal", "kind": "execute",
+        "sessionUpdate": "tool_call", "toolCallId": "done-1", "title": "Terminal", "kind": "execute",
         "status": "completed", "rawInput": {"command": "true"}, "rawOutput": {"exitCode": 0}}})])
     .await;
     assert_eq!(outcome, TurnOutcome::Done);
@@ -1927,7 +1782,7 @@ async fn a_tool_first_seen_completed_only_completes() {
 /// started item carries no output even when the updates streamed some.
 #[tokio::test]
 async fn repeated_in_progress_updates_start_a_tool_once() {
-    let (events, outcome, turn_id) = tool_rows_turn(&[serde_json::json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "dyn-1", "name": "lookup", "title": "Lookup", "kind": "other", "rawInput": {"q": "x"}}}),
+    let (events, outcome, turn_id) = tool_rows_turn(&[serde_json::json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "dyn-1", "title": "Lookup", "kind": "other", "rawInput": {"q": "x"}}}),
         serde_json::json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": "dyn-1", "status": "in_progress", "content": [{"type": "content", "content": {"type": "text", "text": "partial"}}]}}),
         serde_json::json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": "dyn-1", "status": "in_progress"}}),
         serde_json::json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": "dyn-1", "status": "in_progress"}}),
@@ -1969,7 +1824,7 @@ async fn an_interrupt_closes_a_running_tool_under_its_id() {
     let steps = script(
         dir.path(),
         &[
-            serde_json::json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "long-1", "name": "shell", "title": "sleep 40", "kind": "execute", "status": "in_progress", "rawInput": {"command": "sleep 40"}}}),
+            serde_json::json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "long-1", "title": "sleep 40", "kind": "execute", "status": "in_progress", "rawInput": {"command": "sleep 40"}}}),
             serde_json::json!({"hang": true}),
         ],
     );

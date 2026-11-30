@@ -1642,6 +1642,7 @@ fn caller(t: &T, id: &ThreadId) -> goat2_host::api::Caller {
         thread_id: id.clone(),
         run_id: active_run(t, id),
         kind: ThreadKind::User,
+        screen_capable: true,
     }
 }
 

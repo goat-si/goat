@@ -247,6 +247,7 @@ impl McpHost for Host {
             thread_id: grant.thread_id.clone(),
             run_id,
             kind: rt.kind.unwrap_or(ThreadKind::User),
+            screen_capable: grant.screen_capable,
         })
     }
 
@@ -259,6 +260,14 @@ impl McpHost for Host {
             Ok(guard) => guard,
             Err(error) => return *error,
         };
+        if !caller.screen_capable {
+            return SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "screen_engine_not_ready",
+                "This engine cannot run screen cells yet.",
+                false,
+            );
+        }
         let mut error = SurfaceError::new(
             ErrorCode::Unavailable,
             "screen_runtime_not_ready",

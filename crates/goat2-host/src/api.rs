@@ -200,6 +200,8 @@ pub struct McpGrant {
     pub thread_id: ThreadId,
     pub process_generation: u64,
     pub host_generation: u64,
+    /// Bound when this process starts; only drivers with trustworthy approval identity may run cells.
+    pub screen_capable: bool,
 }
 
 /// The caller of an MCP tool: the run active in the token's thread at call time.
@@ -209,6 +211,7 @@ pub struct Caller {
     pub thread_id: ThreadId,
     pub run_id: RunId,
     pub kind: ThreadKind,
+    pub screen_capable: bool,
 }
 
 /// `thread.start` / `goat_thread_start`.

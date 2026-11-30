@@ -458,7 +458,7 @@ impl Providers {
     pub fn factory_for_start(
         &self,
         instance_id: &str,
-    ) -> Result<(Arc<dyn EngineFactory>, ProviderTarget), String> {
+    ) -> Result<(Arc<dyn EngineFactory>, ProviderTarget, String), String> {
         let instance = {
             let state = self.state.lock().expect("providers");
             state
@@ -477,7 +477,7 @@ impl Providers {
             .factory_of(&instance)
             .ok_or_else(|| format!("this host has no {} driver", instance.driver))?;
         // Folder work outside the providers lock.
-        Ok((factory, self.target_of(&instance)?))
+        Ok((factory, self.target_of(&instance)?, instance.driver))
     }
 
     /// Refuse an instance id no listed instance has (before any probe starts).

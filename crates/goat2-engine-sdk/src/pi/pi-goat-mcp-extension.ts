@@ -784,8 +784,10 @@ export default async function goatMcpExtension(pi: ExtensionAPI) {
       cuaOpen = open;
     }
     const withComputerUse = computerUse && cuaOpen && (await readCuaSkill());
-    const withScreenCode = await readTurnSkill("screenCode", SCREEN_CODE_SKILL_ENV);
-    const withBrowser = await readTurnSkill("browser", BROWSER_TOOLS_ENV);
+    // Never advertise a screen-cell workflow when this engine's MCP grant hides it.
+    const screenAvailable = catalog.some((tool) => tool.name === "goat_screen_run");
+    const withScreenCode = screenAvailable && await readTurnSkill("screenCode", SCREEN_CODE_SKILL_ENV);
+    const withBrowser = screenAvailable && await readTurnSkill("browser", BROWSER_TOOLS_ENV);
     const screenCodePath = withScreenCode ? await readScreenCodePath() : undefined;
     const screenCodeInstructions = SCREEN_CODE_INSTRUCTIONS + (screenCodePath ? " Read the screen-code skill at " + screenCodePath + " before the first cell." : "");
     const sections = event.systemPromptOptions?.sections;

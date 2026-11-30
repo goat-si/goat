@@ -94,8 +94,6 @@ pub struct ToolState {
     pub locations: Option<Value>,
     pub meta: Option<Value>,
     pub name: Option<String>,
-    /// Only routing fields, accumulated across partial ACP updates (never source or output).
-    pub identity_input: Option<Value>,
     /// Once identified, later partial updates cannot change a screen call into another kind.
     pub is_screen: bool,
     pub started_ms: i64,
@@ -106,90 +104,17 @@ pub struct ToolState {
 }
 
 impl ToolState {
-    /// Provider titles and kinds are display data, not tool identity. Until a name is
-    /// available they must not escape through any of the kind-specific projections.
-    pub fn identity_unresolved(&self) -> bool {
-        let proxy_title = self.title.as_deref().filter(|title| {
-            matches!(
-                *title,
-                "use_tool"
-                    | "call_mcp_tool"
-                    | "goat_call"
-                    | "mcp__goat__goat_call"
-                    | "mcp_goat_goat_call"
-            )
-        });
-        let Some(name) = self.name.as_deref().or(proxy_title) else {
-            return true;
-        };
-        let name = name.trim().to_ascii_lowercase();
-        if matches!(
-            name.as_str(),
-            "" | "tool"
-                | "tool call"
-                | "tool_call"
-                | "mcp"
-                | "mcp tool"
-                | "mcp_tool"
-                | "unknown"
-                | "unknown tool"
-        ) {
-            return true;
-        }
-        if matches!(
-            name.as_str(),
-            "goat_call" | "mcp__goat__goat_call" | "mcp_goat_goat_call"
-        ) {
-            return !resolved_dispatch_route(self.identity_input.as_ref());
-        }
-        if matches!(name.as_str(), "use_tool" | "call_mcp_tool") {
-            let input = self.identity_input.as_ref();
-            let qualified = input
-                .and_then(|v| v.get("tool_name"))
-                .and_then(Value::as_str)
-                .is_some_and(|s| {
-                    s.split_once("__")
-                        .is_some_and(|(a, b)| !a.is_empty() && !b.is_empty())
-                });
-            let server = input
-                .and_then(|v| v.get("server").or_else(|| v.get("ServerName")))
-                .and_then(Value::as_str);
-            let tool = input
-                .and_then(|v| v.get("tool").or_else(|| v.get("ToolName")))
-                .and_then(Value::as_str);
-            let qualified_name = input
-                .and_then(|v| v.get("tool_name"))
-                .and_then(Value::as_str);
-            let dispatch = tool == Some("goat_call") || qualified_name == Some("goat__goat_call");
-            if dispatch && server.is_none_or(|s| s == "goat") {
-                let args = input.and_then(|v| {
-                    v.get("arguments")
-                        .or_else(|| v.get("Arguments"))
-                        .or_else(|| v.get("args"))
-                        .or_else(|| v.get("tool_input"))
-                });
-                return !resolved_dispatch_route(args);
-            }
-            return !(qualified
-                || server.is_some_and(|s| !s.is_empty()) && tool.is_some_and(|s| !s.is_empty()));
-        }
-        false
-    }
-
-    pub fn private_projection(&self) -> bool {
-        self.is_screen || self.identity_unresolved()
-    }
-
     /// Merge one `tool_call` / `tool_call_update` payload. ACP v2 clears a field set to null.
     pub fn merge(&mut self, update: &Value) {
         // A generic proxy often arrives before its input. Do not permanently classify it
         // until the route is known; direct screen names still match this non-screen sentinel.
         let absent_input = json!({"server":"other", "tool":"other", "path":"thread.read"});
+        let input = update
+            .get("rawInput")
+            .filter(|v| !v.is_null())
+            .unwrap_or(&absent_input);
         self.is_screen |= ["name", "title"].iter().any(|key| {
-            goat2_contracts::is_screen_tool_call(
-                update.get(key).and_then(Value::as_str),
-                &absent_input,
-            )
+            goat2_contracts::is_screen_tool_call(update.get(key).and_then(Value::as_str), input)
         });
         fn set_str(slot: &mut Option<String>, update: &Value, key: &str) {
             match update.get(key) {
@@ -209,19 +134,15 @@ impl ToolState {
         set_str(&mut self.kind, update, "kind");
         set_str(&mut self.status, update, "status");
         set_str(&mut self.name, update, "name");
-        if let Some(input) = update.get("rawInput").filter(|v| !v.is_null()) {
-            merge_identity(&mut self.identity_input, input);
-        }
         set_value(&mut self.raw_input, update, "rawInput");
         set_value(&mut self.raw_output, update, "rawOutput");
         set_value(&mut self.content, update, "content");
         set_value(&mut self.locations, update, "locations");
         set_value(&mut self.meta, update, "_meta");
-        let input = self.identity_input.as_ref().unwrap_or(&absent_input);
-        self.is_screen |= !self.identity_unresolved()
-            && [self.name.as_deref(), self.title.as_deref()]
-                .into_iter()
-                .any(|name| goat2_contracts::is_screen_tool_call(name, input));
+        let input = self.raw_input.as_ref().unwrap_or(&absent_input);
+        self.is_screen |= [self.name.as_deref(), self.title.as_deref()]
+            .into_iter()
+            .any(|name| goat2_contracts::is_screen_tool_call(name, input));
         // v1 runtimeModel.ts:932,982 (final review finding 2): auto-accept reads all of them.
         self.changed_paths = merge_changed_paths(
             self.changed_paths.take(),
@@ -249,72 +170,6 @@ impl ToolState {
             map.insert("locations".into(), v.clone());
         }
         Value::Object(map)
-    }
-}
-
-fn merge_identity(slot: &mut Option<Value>, input: &Value) {
-    if let Some(text) = input.as_str() {
-        if let Ok(value) = serde_json::from_str::<Value>(text) {
-            merge_identity(slot, &value);
-        }
-        return;
-    }
-    let Some(input) = input.as_object() else {
-        return;
-    };
-    let existing = slot.get_or_insert_with(|| json!({}));
-    let Some(existing) = existing.as_object_mut() else {
-        return;
-    };
-    for key in [
-        "server",
-        "ServerName",
-        "tool",
-        "ToolName",
-        "tool_name",
-        "path",
-    ] {
-        if let Some(value) = input.get(key).and_then(Value::as_str) {
-            let alias = match key {
-                "server" => Some("ServerName"),
-                "ServerName" => Some("server"),
-                "tool" => Some("ToolName"),
-                "ToolName" => Some("tool"),
-                _ => None,
-            };
-            if let Some(alias) = alias {
-                existing.remove(alias);
-            }
-            // Overlong identity strings cannot identify a route; do not keep source-sized data.
-            if value.len() <= 1024 {
-                existing.insert(key.into(), json!(value));
-            } else {
-                existing.remove(key);
-            }
-        }
-    }
-    for key in ["args", "arguments", "Arguments", "tool_input"] {
-        if let Some(value) = input.get(key) {
-            let mut child = existing.remove(key);
-            merge_identity(&mut child, value);
-            if let Some(child) = child {
-                existing.insert(key.into(), child);
-            }
-        }
-    }
-}
-
-fn resolved_dispatch_route(input: Option<&Value>) -> bool {
-    let Some(input) = input else { return false };
-    if let Some(text) = input.as_str() {
-        return serde_json::from_str::<Value>(text)
-            .ok()
-            .is_some_and(|v| resolved_dispatch_route(Some(&v)));
-    }
-    match input.get("path").and_then(Value::as_str) {
-        Some("surface.call" | "goat_call") => resolved_dispatch_route(input.get("args")),
-        Some(path) => !path.is_empty(),
-        None => false,
     }
 }
 
@@ -442,9 +297,9 @@ fn line_counts(old: &str, new: &str) -> Option<(u32, u32)> {
 
 /// The finished body for a tool call.
 pub fn tool_body(state: &ToolState) -> TurnItemBody {
-    if state.private_projection() {
+    if state.is_screen {
         return TurnItemBody::DynamicTool {
-            tool_name: state.is_screen.then(|| "goat_screen_run".into()),
+            tool_name: Some("goat_screen_run".into()),
             input: Value::Null,
             output: None,
             output_omitted: None,
@@ -655,7 +510,6 @@ pub struct TurnProjector {
     awaiting_hydration: HashSet<String>,
     /// v1 `lastCapturedProposedPlan` for this turn: (item id, plan id, ordinal, markdown).
     proposed: Option<(ItemId, PlanId, u32, String)>,
-    withheld_plan: bool,
     /// Paths content chunks named for calls this turn has no update of (v1 `trackChunkPaths`).
     chunk_paths: HashMap<String, ChangedPaths>,
     /// More calls than that map holds had such chunks: every call's paths are unknown.
@@ -693,7 +547,6 @@ impl TurnProjector {
             ended_tasks: HashSet::new(),
             awaiting_hydration: HashSet::new(),
             proposed: None,
-            withheld_plan: false,
             chunk_paths: HashMap::new(),
             chunk_paths_overflow: false,
             tool_ordinals: HashMap::new(),
@@ -879,8 +732,6 @@ impl TurnProjector {
         let status = tool_status(&state, turn_end);
         let title = if state.is_screen {
             Some("Screen tool".into())
-        } else if state.identity_unresolved() {
-            Some("Tool".into())
         } else {
             state.title.clone()
         };
@@ -924,8 +775,6 @@ impl TurnProjector {
             TurnItemStatus::Running,
             if state.is_screen {
                 Some("Screen tool".into())
-            } else if state.identity_unresolved() {
-                Some("Tool".into())
             } else {
                 state.title.clone()
             },
@@ -1166,10 +1015,6 @@ impl TurnProjector {
         self.proposed
             .as_ref()
             .map(|(_, _, _, markdown)| markdown.clone())
-            .or_else(|| {
-                self.withheld_plan
-                    .then(|| "Plan withheld until the tool identity is known.".to_owned())
-            })
     }
 
     /// v1 `hydratedRegisteredMonitor` (adapter.ts:2558-2621): the tool call reports on a background
@@ -1222,11 +1067,7 @@ impl TurnProjector {
         if let Some(markdown) = flavor.proposed_plan_markdown(&tool, &self.launch_env)
             && !markdown.is_empty()
         {
-            if tool.identity_unresolved() {
-                self.withheld_plan = true;
-            } else {
-                self.proposed_plan(markdown, out);
-            }
+            self.proposed_plan(markdown, out);
         }
         if let Some(task_id) = flavor.background_task_id(&tool) {
             if !self
@@ -1248,11 +1089,7 @@ impl TurnProjector {
             if let Some(target) = self.background_tool_index(&completion.task_id)
                 && self.tools[target].tool_call_id != tool.tool_call_id
             {
-                let mut projected = completion.clone();
-                if tool.identity_unresolved() {
-                    projected.append_output = Arc::from("");
-                }
-                self.hydrate_background_tool(target, &projected, out);
+                self.hydrate_background_tool(target, &completion, out);
             }
         }
         if tool.is_terminal() {
@@ -1464,7 +1301,7 @@ mod tests {
         let mut out = Vec::new();
         p.apply(&json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Hel"}}), &mut out);
         p.apply(&json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "lo"}}), &mut out);
-        p.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "name": "shell", "title": "ls", "kind": "execute", "status": "pending", "rawInput": {"command": ["ls", "-la"]}}), &mut out);
+        p.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "ls", "kind": "execute", "status": "pending", "rawInput": {"command": ["ls", "-la"]}}), &mut out);
         p.apply(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed", "rawOutput": {"exitCode": 0, "stdout": "a"}}), &mut out);
         p.finish(TurnItemStatus::Interrupted, &mut out);
         let completed: Vec<&TurnItem> = out
@@ -1548,7 +1385,7 @@ mod tests {
     fn open_tools_take_turn_end_status_and_plan_is_written() {
         let mut p = projector();
         let mut out = Vec::new();
-        p.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "e1", "name": "edit_file", "title": "Edit a.rs", "kind": "edit", "content": [{"type": "diff", "path": "/w/a.rs", "oldText": "a\nb", "newText": "a\nc\nd"}]}), &mut out);
+        p.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "e1", "title": "Edit a.rs", "kind": "edit", "content": [{"type": "diff", "path": "/w/a.rs", "oldText": "a\nb", "newText": "a\nc\nd"}]}), &mut out);
         p.apply(&json!({"sessionUpdate": "plan", "entries": [{"content": "Do it", "status": "in_progress", "priority": "high"}]}), &mut out);
         p.finish(TurnItemStatus::Interrupted, &mut out);
         let items: Vec<&TurnItem> = out
@@ -1587,7 +1424,6 @@ mod tests {
     fn reordered_lines_count_as_changes() {
         let edit = |old: &str, new: &str| ToolState {
             tool_call_id: "e".into(),
-            name: Some("edit_file".into()),
             kind: Some("edit".into()),
             status: Some("completed".into()),
             content: Some(

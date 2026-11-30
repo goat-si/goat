@@ -5,7 +5,7 @@ use goat2_contracts::{
     ProviderOptionSelectionValue, RequestKind, RequestOutcome, RuntimeMode, TurnItem, TurnItemBody,
     TurnItemStatus,
 };
-use goat2_engine_acp::{AcpEngineFactory, agents::grok::Grok};
+use goat2_engine_acp::{AcpEngineFactory, agents::grok::Grok, agents::grok_tools};
 use goat2_engine_api::{
     EngineEvent, EngineFactory, EngineHandle, EngineInput, LaunchSpec, McpEndpoint, RequestAnswer,
     SessionSpec, TurnOutcome, TurnSettings, TurnStartResult,
@@ -368,8 +368,8 @@ async fn spawn_ack_and_hydration_finish_the_subagent() {
                 title,
                 ..
             } => {
-                assert!(subagent_id.ends_with(":unidentified-0"));
-                assert_eq!(title.as_deref(), Some("Subagent"));
+                assert_eq!(subagent_id, "spawn-1");
+                assert_eq!(title.as_deref(), Some("File counter"));
                 Some(status.clone())
             }
             _ => None,
@@ -387,10 +387,14 @@ async fn spawn_ack_and_hydration_finish_the_subagent() {
     );
     assert_eq!(
         subagent_items(&events),
-        [(TurnItemStatus::Completed, "Subagent".to_string(), None)]
+        [(
+            TurnItemStatus::Completed,
+            "Count the files".to_string(),
+            Some("42 files".to_string())
+        )]
     );
     assert!(native_item(&events, "poll-1").is_empty());
-    assert_eq!(subagent_items(&events).len(), 1);
+    assert_eq!(native_item(&events, "spawn-1").len(), 1);
 }
 
 /// v1 registerXAiSubagentFinished (xaiAcpExtension.ts:487-524) with deferFinalizeForBackgroundWork
@@ -409,7 +413,7 @@ async fn subagent_finished_notification_ends_the_deferred_turn() {
         subagent_items(&events),
         [(
             TurnItemStatus::Completed,
-            "Subagent".to_string(),
+            "Count the files".to_string(),
             Some("done counting".to_string())
         )]
     );
@@ -422,7 +426,11 @@ async fn subagent_end_notice_in_user_text_finishes_the_subagent() {
     assert_eq!(outcome, TurnOutcome::Done);
     assert_eq!(
         subagent_items(&events),
-        [(TurnItemStatus::Completed, "Subagent".to_string(), None)]
+        [(
+            TurnItemStatus::Completed,
+            "Count the files".to_string(),
+            None
+        )]
     );
 }
 
@@ -441,14 +449,9 @@ async fn background_command_holds_the_turn_until_the_task_completes() {
     let tool = native_item(&events, "bg-1");
     assert_eq!(tool.len(), 1);
     assert_eq!(tool[0].status, TurnItemStatus::Completed);
-    assert!(matches!(
-        &tool[0].body,
-        TurnItemBody::DynamicTool {
-            tool_name: None,
-            input: Value::Null,
-            ..
-        }
-    ));
+    assert!(
+        matches!(&tool[0].body, TurnItemBody::CommandExecution { input, .. } if input == "npm run build")
+    );
 }
 
 /// v1 isXAiTaskCompletedWakeNotification (xaiAcpExtension.ts:78-87) at adapter.ts:3882-3899: once
@@ -484,7 +487,7 @@ async fn monitors_hold_the_turn_unless_persistent() {
     assert!(answer_text(&events).contains("after answer"));
     let monitor = native_item(&events, "monitor-1");
     assert_eq!(monitor[0].status, TurnItemStatus::Completed);
-    assert_eq!(monitor[0].title.as_deref(), Some("Tool"));
+    assert_eq!(monitor[0].title.as_deref(), Some("Monitor: watch build"));
 
     let (events, outcome) = scenario("monitor-persistent").await;
     assert_eq!(outcome, TurnOutcome::Done);
@@ -576,8 +579,8 @@ async fn interrupt_after_the_answer_keeps_grok_running() {
 }
 
 /// v1 extractGrokPlanMarkdownFromToolCallData (xaiAcpExtension.ts:1037-1086) feeding
-/// lastProposedPlanMarkdown (adapter.ts:1252-1258): an unidentified write withholds its plan
-/// from the exit_plan_mode fallback and explains why.
+/// lastProposedPlanMarkdown (adapter.ts:1252-1258): Grok's session plan file is the proposed plan
+/// and the exit_plan_mode fallback, captured once.
 #[tokio::test]
 async fn plan_file_is_the_exit_plan_fallback() {
     let (events, outcome) = scenario("plan-file").await;
@@ -589,7 +592,7 @@ async fn plan_file_is_the_exit_plan_fallback() {
             _ => None,
         })
         .collect();
-    assert_eq!(plans, ["Plan withheld until the tool identity is known."]);
+    assert_eq!(plans, ["# File plan\n\n- step one"]);
     assert!(answer_text(&events).contains(r#""outcome":"abandoned""#));
     assert_eq!(native_item(&events, "write-plan").len(), 1);
 }
@@ -717,21 +720,18 @@ async fn effort_rides_on_set_model_and_is_skipped_when_refused() {
 
 /// v1 resolveXAiAcpToolTitle + truncateCommandTitle (xaiAcpExtension.ts:531-557, commandTitle.ts)
 /// and normalizeXAiMcpToolCall on the merged tool state (adapter.ts:2486-2487): a generic title
-/// remains private without identity, and a `use_tool` call split over three updates is an MCP call.
+/// becomes the cut command, and a `use_tool` call split over three updates is an MCP call.
 #[tokio::test]
 async fn command_titles_and_split_mcp_calls_are_normalized() {
     let (events, outcome) = scenario("tools").await;
     assert_eq!(outcome, TurnOutcome::Done);
+    let command = format!("echo {}", "a".repeat(100));
     let long = native_item(&events, "long-1");
-    assert_eq!(long[0].title.as_deref(), Some("Tool"));
-    assert!(matches!(
-        &long[0].body,
-        TurnItemBody::DynamicTool {
-            tool_name: None,
-            input: Value::Null,
-            ..
-        }
-    ));
+    assert_eq!(
+        long[0].title,
+        Some(grok_tools::truncate_command_title(&command))
+    );
+    assert!(long[0].title.as_deref().unwrap().ends_with("..."));
     let mcp = native_item(&events, "mcp-1");
     assert_eq!(mcp[0].status, TurnItemStatus::Completed);
     assert!(
