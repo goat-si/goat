@@ -170,6 +170,8 @@ pub struct ThreadCreated {
     pub title: String,
     pub project_id: Option<ProjectId>,
     pub bot_id: Option<BotId>,
+    /// For forks, `forkedFrom` records lineage for merge-back; `parent` controls child admission,
+    /// the child budget and a bot parent's worker brief.
     pub parent: Option<ParentRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

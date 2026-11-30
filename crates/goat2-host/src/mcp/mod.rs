@@ -442,8 +442,7 @@ async fn dispatch(
             }
             host.thread_start(caller, a).await
         }
-        // Not reachable until thread.fork is registered again: P5-K's fork must first be able to
-        // make the caller's own child under child admission (lane E P1). Kept with its tests.
+        // Registration of thread.fork remains pending P5-M. Kept with its tests.
         "thread.fork" => {
             host.thread_fork(caller, decode!(args, e, api::ThreadForkArgs))
                 .await

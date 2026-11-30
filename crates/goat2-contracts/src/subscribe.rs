@@ -1241,6 +1241,11 @@ pub enum ClientFrame {
     /// command_result returns the target in CommandValue.threadId. clientRequestId makes retries
     /// idempotent; changed arguments with the same key yield idempotency_conflict. Refusals include
     /// not_available, not_allowed and unknown_outcome.
+    /// When parent is set, the fork is created as that thread's child with the same admission as
+    /// thread.start children. This can also refuse with thread_not_found, child_budget or
+    /// not_allowed (including the worker/depth limit). Reusing clientRequestId with a different,
+    /// added or removed parent yields idempotency_conflict. Absent parent creates a top-level fork.
+    /// A missing source also yields thread_not_found, including for a top-level fork.
     /// After the 30-second native fork deadline, unknown_outcome means the engine may still create
     /// a native thread late. No GOAT thread exists in that case; a same-key retry forks natively
     /// again, leaving the earlier engine-side thread orphaned.
@@ -1254,6 +1259,14 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "fork_parent"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1, max = 256))]
+        parent: Option<ThreadId>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -2841,6 +2854,10 @@ fn merge_thread_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ThreadId, D
     client_frame_id(d).map(ThreadId)
 }
 
+fn fork_parent<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<ThreadId>, D::Error> {
+    merge_thread_id(d).map(Some)
+}
+
 fn merge_run_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<RunId>, D::Error> {
     client_frame_id(d).map(|id| Some(RunId(id)))
 }
@@ -2913,14 +2930,15 @@ closed_frame!(closed_set_machine_interest, (String, String, crate::MachineRef, M
 closed_frame!(closed_subscribe_fleet, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_subscribe_host_status, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_subscribe_projects, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
-closed_frame!(closed_fork_thread, (String, String, ThreadId, Option<RunId>, Option<String>, Option<ForkWorktreeOptions>), {
+closed_frame!(closed_fork_thread, (String, String, ThreadId, Option<ThreadId>, Option<RunId>, Option<String>, Option<ForkWorktreeOptions>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     thread_id: ThreadId,
+    #[serde(default, deserialize_with = "fork_parent")] parent: Option<ThreadId>,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] run_id: Option<RunId>,
     #[serde(default, deserialize_with = "fork_title")] title: Option<String>,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] worktree: Option<ForkWorktreeOptions>
-}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.run_id, r.title, r.worktree));
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.parent, r.run_id, r.title, r.worktree));
 closed_frame!(closed_merge_back, (String, String, ThreadId, ThreadId, Option<RunId>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,

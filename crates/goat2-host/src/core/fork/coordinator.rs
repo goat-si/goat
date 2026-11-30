@@ -1,8 +1,8 @@
 //! Coordinate local fork creation and durable request reconciliation.
 
 use goat2_contracts::{
-    FollowUpMode, ForkWorktreeOptions, GitRefName, LogEvent, RunId, ThreadCreated, ThreadId,
-    ThreadKind, WorkspaceStrategy,
+    FollowUpMode, ForkWorktreeOptions, GitRefName, LogEvent, RunId, RuntimeMode, ThreadCreated,
+    ThreadId, ThreadKind, WorkspaceStrategy,
 };
 use sha2::{Digest, Sha256};
 
@@ -21,22 +21,71 @@ fn hash(bytes: &[u8]) -> String {
         .collect()
 }
 
+fn capped_mode(source: &RuntimeMode, parent: &RuntimeMode) -> RuntimeMode {
+    let mode = if crate::bot::routing::rank(source).unwrap_or(0)
+        <= crate::bot::routing::rank(parent).unwrap_or(0)
+    {
+        source
+    } else {
+        parent
+    };
+    crate::core::commands::start_runtime_mode(None, Some(mode))
+}
+
+async fn repair_parent(
+    host: &Host,
+    parent: &goat2_contracts::ParentRef,
+    target_id: &ThreadId,
+) -> Result<(), Refused> {
+    let store = host.inner.store.clone();
+    let parent_id = parent.thread_id.clone();
+    let read = tokio::task::spawn_blocking(move || store.read_after(&parent_id, 0))
+        .await
+        .map_err(|err| {
+            Refused::fork_reconcile(*command_error(
+                Reason::Internal,
+                format!("cannot read parent log: {err}"),
+            ))
+        })?;
+    let lines = match read {
+        Ok(lines) => lines,
+        Err(crate::store::StoreError::ThreadMissing(_)) => return Ok(()),
+        Err(err) => {
+            return Err(Refused::fork_reconcile(*command_error(
+                Reason::Internal,
+                format!("cannot read parent log: {err}"),
+            )));
+        }
+    };
+    if !lines.iter().any(|line| matches!(&line.event, LogEvent::ChildStarted(started) if &started.child_thread_id == target_id))
+        && let Err(error) = crate::core::commands::record_child_started(host, parent, target_id, String::new())
+        && error.reason != Reason::ThreadNotFound.as_str()
+    {
+        return Err(Refused::fork_reconcile(*error));
+    }
+    Ok(())
+}
+
 pub(crate) async fn fork_thread(
     host: &Host,
     request_id: String,
     source_id: ThreadId,
+    parent: Option<ThreadId>,
     run_id: Option<RunId>,
     title: Option<String>,
     worktree: Option<ForkWorktreeOptions>,
 ) -> Result<ThreadId, Refused> {
     let target_id = ThreadId::new(format!("thr_fork_{}", &hash(request_id.as_bytes())[..24]));
-    let arguments = serde_json::json!({
+    let mut arguments = serde_json::json!({
         "domain": "fork_thread",
         "source": &source_id,
         "run": &run_id,
         "title": &title,
         "worktree": &worktree,
     });
+    if let Some(parent) = &parent {
+        arguments["parent"] = serde_json::json!(parent);
+    }
     // The initial key-store open may block. Windows and other hosts without durable private
     // storage refuse the command; a memory-only digest cannot reconcile after restart.
     let key_host = host.clone();
@@ -83,12 +132,12 @@ pub(crate) async fn fork_thread(
         )
     })?;
     if let Some(line) = existing {
-        if line.as_ref().is_some_and(|line| {
-            line.seq == 1
-                && matches!(&line.event, LogEvent::ThreadCreated(created)
-            if created.client_request_id.as_deref() == Some(request_id.as_str())
-                && created.request_hash.as_deref() == Some(request_hash.as_str()))
-        }) {
+        if let Some(line) = line
+            && line.seq == 1
+            && let LogEvent::ThreadCreated(created) = line.event
+            && created.client_request_id.as_deref() == Some(request_id.as_str())
+            && created.request_hash.as_deref() == Some(request_hash.as_str())
+        {
             if worktree.is_some() {
                 let card = host
                     .inner
@@ -105,6 +154,9 @@ pub(crate) async fn fork_thread(
                     return Err(command_error(Reason::NotAvailable, "This fork's saved worktree launch is missing; its uncommitted changes cannot be recovered.").into());
                 }
             }
+            if let Some(parent) = &created.parent {
+                repair_parent(host, parent, &target_id).await?;
+            }
             return Ok(target_id);
         }
         return Err(command_error(
@@ -115,7 +167,7 @@ pub(crate) async fn fork_thread(
     }
     let saved = crate::worktree::wiring::load_launch(&host.inner.opts.data_dir, &target_id)
         .map_err(|_| command_error(Reason::Internal, "cannot read saved fork launch"))?;
-    if let Some(launch) = saved {
+    if let Some(launch) = &saved {
         let admission = launch.fork_admission.as_ref().ok_or_else(|| {
             command_error(
                 Reason::IdempotencyConflict,
@@ -131,6 +183,20 @@ pub(crate) async fn fork_thread(
             )
             .into());
         }
+    }
+    let child = match parent {
+        Some(parent) => Some(crate::core::commands::admit_child(
+            host,
+            parent,
+            &request_id,
+        )?),
+        None => None,
+    };
+    if let Some(launch) = saved {
+        let admission = launch
+            .fork_admission
+            .as_ref()
+            .expect("validated saved admission");
         let created = host
             .create(&target_id, admission.created.clone())
             .map_err(|_| command_error(Reason::Internal, "cannot restore fork card"))?;
@@ -141,6 +207,9 @@ pub(crate) async fn fork_thread(
             launch.extras,
         )
         .map_err(|_| Refused::passing(Reason::Internal, "cannot record fork workspace"))?;
+        if let Some(parent) = &admission.created.parent {
+            repair_parent(host, parent, &target_id).await?;
+        }
         return Ok(target_id);
     }
     let store = host.inner.store.clone();
@@ -166,6 +235,13 @@ pub(crate) async fn fork_thread(
             "side-chat forks are not available",
         ));
     };
+    let mut target_engine = card.engine.clone();
+    if let Some((_, parent_card, _)) = &child {
+        target_engine.runtime_mode = capped_mode(
+            &target_engine.runtime_mode,
+            &parent_card.engine.runtime_mode,
+        );
+    }
     let mut snapshot = None;
     let mut snapshot_repository = None;
     let fork_workspace = if let Some(options) = &worktree {
@@ -275,7 +351,7 @@ pub(crate) async fn fork_thread(
                     point.engine_turn_ref.clone()
                 },
                 target_thread_id: target_id.clone(),
-                target_engine: card.engine.clone(),
+                target_engine: target_engine.clone(),
                 target_instance,
             }),
         )
@@ -349,18 +425,24 @@ pub(crate) async fn fork_thread(
         card.workspace.clone()
     };
     let thread_created = ThreadCreated {
-        kind: ThreadKind::User,
+        kind: if child.is_some() {
+            ThreadKind::Worker
+        } else {
+            ThreadKind::User
+        },
         title: title.unwrap_or_else(|| format!("{} fork", card.title)),
         project_id: card.project_id,
-        bot_id: None,
-        parent: None,
+        bot_id: child
+            .as_ref()
+            .and_then(|(_, parent, _)| parent.bot_id.clone()),
+        parent: child.as_ref().map(|(parent, _, _)| parent.clone()),
         side_chat_of: None,
         forked_from: Some(point.forked_from),
         engine_ref,
         workspace: initial_workspace,
         client_request_id: Some(request_id),
         request_hash: Some(request_hash),
-        engine: card.engine,
+        engine: target_engine,
         follow_up_mode: FollowUpMode::Steer,
     };
     if let Some(strategy) = &fork_workspace {
@@ -413,6 +495,10 @@ pub(crate) async fn fork_thread(
                 format!("cannot record fork workspace: {e}"),
             )
         })?;
+    }
+    if let Some((parent, _, _)) = &child {
+        crate::core::commands::record_child_started(host, parent, &target_id, String::new())
+            .map_err(|error| Refused::fork_reconcile(*error))?;
     }
     Ok(target_id)
 }

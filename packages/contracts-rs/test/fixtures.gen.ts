@@ -517,6 +517,14 @@ export const client_frame__fork_thread = {
   "type": "fork_thread"
 } satisfies ClientFrame;
 
+export const client_frame__fork_with_parent = {
+  "clientRequestId": "c",
+  "parent": "parent-thread",
+  "reqId": "r",
+  "threadId": "source",
+  "type": "fork_thread"
+} satisfies ClientFrame;
+
 export const client_frame__get_turn_item = {
   "clientRequestId": "c",
   "itemId": "i",
@@ -9548,6 +9556,22 @@ export const invalid__client_frame__fork_clientRequestId_257 = {
   "worktree": {}
 } as const;
 
+export const invalid__client_frame__fork_empty_parent = {
+  "clientRequestId": "c",
+  "parent": "",
+  "reqId": "r",
+  "threadId": "source",
+  "type": "fork_thread"
+} as const;
+
+export const invalid__client_frame__fork_null_parent = {
+  "clientRequestId": "c",
+  "parent": null,
+  "reqId": "r",
+  "threadId": "source",
+  "type": "fork_thread"
+} as const;
+
 export const invalid__client_frame__fork_null_runId = {
   "clientRequestId": "c",
   "reqId": "r",
@@ -9572,6 +9596,14 @@ export const invalid__client_frame__fork_null_worktree = {
   "threadId": "source",
   "type": "fork_thread",
   "worktree": null
+} as const;
+
+export const invalid__client_frame__fork_parent_257 = {
+  "clientRequestId": "c",
+  "parent": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "reqId": "r",
+  "threadId": "source",
+  "type": "fork_thread"
 } as const;
 
 export const invalid__client_frame__fork_reqId_257 = {

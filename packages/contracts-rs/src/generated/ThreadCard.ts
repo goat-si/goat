@@ -56,7 +56,12 @@ title: string,
 /**
  * Card index column for lookups by project.
  */
-projectId: ProjectId | null, botId: BotId | null, parent: ParentRef | null,
+projectId: ProjectId | null, botId: BotId | null,
+/**
+ * For forks, `forkedFrom` records lineage for merge-back; `parent` controls child admission,
+ * the child budget and a bot parent's worker brief.
+ */
+parent: ParentRef | null,
 /**
  * The main thread for a side chat (v1 `sideChatOf`).
  */

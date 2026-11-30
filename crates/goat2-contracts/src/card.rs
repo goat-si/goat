@@ -110,6 +110,8 @@ crate::open_enum! {
 }
 
 /// Parent link, written on the child (`parent: {threadId, byItemId}`).
+/// For forks, `forkedFrom` records lineage for merge-back; `parent` controls child admission,
+/// the child budget and a bot parent's worker brief.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ParentRef {
@@ -463,6 +465,8 @@ pub struct ThreadCard {
     /// Card index column for lookups by project.
     pub project_id: Option<ProjectId>,
     pub bot_id: Option<BotId>,
+    /// For forks, `forkedFrom` records lineage for merge-back; `parent` controls child admission,
+    /// the child budget and a bot parent's worker brief.
     pub parent: Option<ParentRef>,
     /// The main thread for a side chat (v1 `sideChatOf`).
     #[serde(default, skip_serializing_if = "Option::is_none")]

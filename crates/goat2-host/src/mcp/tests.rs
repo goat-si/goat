@@ -2046,7 +2046,7 @@ async fn workspace_write_validates_and_authorizes_before_replay() {
 async fn fork_and_merge_authorize_before_dispatch_on_every_call() {
     let dir = tempfile::tempdir().unwrap();
     let (url, host) = serve_with(Some(dir.path().to_path_buf())).await;
-    // thread.fork stays unregistered until P5-K's fork can make the caller's own child under
+    // thread.fork remains unregistered pending P5-M, even though forks can now be children under
     // child admission (lane E P1: a parentless agent fork escapes the child budget and depth).
     let fork = call(
         &url,

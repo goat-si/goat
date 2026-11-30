@@ -184,15 +184,31 @@ const DEDUPE_KEEP: usize = 4096;
 pub(crate) struct Refused {
     error: CommandError,
     passing: bool,
+    reconcile_fork: bool,
 }
 
 impl Refused {
+    /// A fork exists, but its parent notification needs reconciliation on retry.
+    pub(super) fn fork_reconcile(error: CommandError) -> Self {
+        tracing::warn!(detail = %error.message, "fork parent reconciliation failed");
+        let mut outcome = command_error(
+            Reason::UnknownOutcome,
+            "the fork effect may exist; retry with the same key to reconcile",
+        );
+        outcome.retryable = true;
+        Self {
+            error: outcome,
+            passing: false,
+            reconcile_fork: true,
+        }
+    }
     /// A refusal of a passing condition given before the command wrote or sent anything. Use it
     /// only where both hold (see [passing_refusal] for the sites).
     pub(super) fn passing(reason: Reason, message: impl Into<String>) -> Self {
         Self {
             error: command_error(reason, message),
             passing: true,
+            reconcile_fork: false,
         }
     }
 
@@ -200,6 +216,7 @@ impl Refused {
     fn cached(self) -> Self {
         Self {
             passing: false,
+            reconcile_fork: false,
             ..self
         }
     }
@@ -211,6 +228,7 @@ impl From<CommandError> for Refused {
         Self {
             error,
             passing: false,
+            reconcile_fork: false,
         }
     }
 }
@@ -221,12 +239,19 @@ impl From<Box<CommandError>> for Refused {
     }
 }
 
+impl From<Box<Refused>> for Refused {
+    fn from(error: Box<Refused>) -> Self {
+        *error
+    }
+}
+
 /// An actor's refusal keeps its mark ([Refusal::passing]).
 impl From<Refusal> for Refused {
     fn from(r: Refusal) -> Self {
         Self {
             error: command_error(r.code, r.message),
             passing: r.passing,
+            reconcile_fork: false,
         }
     }
 }
@@ -307,6 +332,57 @@ fn store_error(e: StoreError) -> crate::api::CommandError {
         }
         other => command_error(Reason::Internal, other.to_string()),
     }
+}
+
+pub(super) fn admit_child(
+    host: &Host,
+    parent: ThreadId,
+    request_id: &str,
+) -> Result<(ParentRef, ThreadCard, super::ChildReservation), Box<Refused>> {
+    let card = host.inner.store.card(&parent).ok_or_else(|| {
+        Box::new(Refused::from(command_error(
+            Reason::ThreadNotFound,
+            "parent not found",
+        )))
+    })?;
+    if card.kind == ThreadKind::Worker {
+        return Err(Box::new(Refused::from(command_error(
+            Reason::NotAllowed,
+            "a worker cannot have children (depth 1)",
+        ))));
+    }
+    let reservation = host.reserve_child(&parent).ok_or_else(|| {
+        Box::new(Refused::passing(
+            Reason::ChildBudget,
+            "the parent already runs 4 children",
+        ))
+    })?;
+    Ok((
+        ParentRef {
+            thread_id: parent,
+            by_item_id: ItemId::new(format!("ui:{request_id}")),
+        },
+        card,
+        reservation,
+    ))
+}
+
+pub(super) fn record_child_started(
+    host: &Host,
+    parent: &ParentRef,
+    child: &ThreadId,
+    task: String,
+) -> Result<(), Box<CommandError>> {
+    host.append(
+        &parent.thread_id,
+        vec![LogEvent::ChildStarted(ChildStarted {
+            child_thread_id: child.clone(),
+            task,
+            by_item_id: parent.by_item_id.clone(),
+        })],
+    )
+    .map_err(|error| Box::new(store_error(error)))?;
+    Ok(())
 }
 
 /// Ask an actor and wait for its answer.
@@ -612,7 +688,8 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
             unknown_on_drop: false,
         };
         let executed = execute(host, frame, arrived).await;
-        let rerun = passing_refusal(&executed);
+        let rerun = passing_refusal(&executed)
+            || matches!(&executed, Err(refused) if refused.reconcile_fork);
         let reply = executed.map_err(|refused| refused.error);
         let _guard = host.inner.command_lock.lock().await;
         {
@@ -1313,6 +1390,7 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
         Command::ForkThread {
             client_request_id,
             thread_id,
+            parent,
             run_id,
             title,
             worktree,
@@ -1321,6 +1399,7 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             host,
             client_request_id,
             thread_id,
+            parent,
             run_id,
             title,
             worktree,
@@ -1569,28 +1648,11 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             let mut parent_mode = main.map(|card| card.engine.runtime_mode);
             let parent_ref = match (kind.clone(), parent) {
                 (ThreadKind::Worker, Some(parent)) => {
-                    let parent_card = store
-                        .card(&parent)
-                        .ok_or_else(|| command_error(Reason::ThreadNotFound, "parent not found"))?;
-                    if parent_card.kind == ThreadKind::Worker {
-                        return Err(command_error(
-                            Reason::NotAllowed,
-                            "a worker cannot have children (depth 1)",
-                        )
-                        .into());
-                    }
+                    let (parent_ref, parent_card, guard) =
+                        admit_child(host, parent, &client_request_id)?;
                     parent_mode = Some(parent_card.engine.runtime_mode.clone());
-                    reservation = host.reserve_child(&parent);
-                    if reservation.is_none() {
-                        return Err(Refused::passing(
-                            Reason::ChildBudget,
-                            "the parent already runs 4 children",
-                        ));
-                    }
-                    Some(ParentRef {
-                        thread_id: parent,
-                        by_item_id: ItemId::new(format!("ui:{client_request_id}")),
-                    })
+                    reservation = Some(guard);
+                    Some(parent_ref)
                 }
                 (ThreadKind::Worker, None) => {
                     return Err(command_error(
@@ -1625,15 +1687,7 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                     .map_err(store_error)?;
             }
             if let Some(parent) = &parent_ref {
-                host.append(
-                    &parent.thread_id,
-                    vec![LogEvent::ChildStarted(ChildStarted {
-                        child_thread_id: card.id.clone(),
-                        task: text.clone().unwrap_or_default(),
-                        by_item_id: parent.by_item_id.clone(),
-                    })],
-                )
-                .map_err(store_error)?;
+                record_child_started(host, parent, &card.id, text.clone().unwrap_or_default())?;
             }
             let reply = match text.filter(|t| !t.trim().is_empty()) {
                 // The thread exists (and a child's start is in its parent's log) before this
@@ -3615,6 +3669,15 @@ mod dedupe_tests {
         }
         let Err(hold) = &rerun[0] else { unreachable!() };
         assert_eq!(hold.error, command_error(Reason::NotAllowed, TUI_HOLDS));
+    }
+
+    #[test]
+    fn fork_reconciliation_is_not_a_passing_refusal() {
+        let refusal = Refused::fork_reconcile(command_error(Reason::Internal, "append failed"));
+        assert!(!passing_refusal(&Err(refusal.clone())));
+        assert!(refusal.reconcile_fork);
+        assert_eq!(refusal.error.reason, "unknown_outcome");
+        assert!(refusal.error.retryable);
     }
 
     #[test]

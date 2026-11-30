@@ -1878,6 +1878,7 @@ impl McpHost for Host {
             req_id: "mcp".into(),
             client_request_id: mcp_command_key(caller, "thread.fork", &args.client_request_id),
             thread_id: args.thread_id.unwrap_or_else(|| caller.thread_id.clone()),
+            parent: Some(caller.thread_id.clone()),
             run_id: args.run_id,
             title: args.title,
             worktree: args.worktree,
