@@ -26,6 +26,8 @@ use std::{
 use tokio::sync::{Mutex, watch};
 
 mod catalog;
+#[allow(dead_code)] // Integration with workspace MCP handlers is pending.
+pub(crate) mod workspace_path;
 fn registry() -> &'static Vec<Value> {
     static VALUE: OnceLock<Vec<Value>> = OnceLock::new();
     VALUE.get_or_init(|| catalog::load(catalog::SOURCES).expect("valid embedded registry"))
