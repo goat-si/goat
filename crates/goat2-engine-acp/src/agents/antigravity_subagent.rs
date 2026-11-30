@@ -7,7 +7,10 @@
 //! (`swarm` `add` launches). Transcripts and children still at work read the runtime's profile
 //! database in v1 and are not carried.
 
+use std::sync::LazyLock;
+
 use goat2_contracts::TurnItemStatus;
+use regex::Regex;
 use serde_json::Value;
 
 use super::antigravity_protocol::bound_text;
@@ -242,14 +245,119 @@ pub fn describe_launches(launches: &[ChildLaunch]) -> (String, String) {
     }
 }
 
-fn output_field(tool: &ToolState, key: &str) -> Option<String> {
-    tool.raw_output
-        .as_ref()?
-        .get(key)?
+static CONVERSATION_ID_FIELD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#""(?:conversationId|conversation_id)"\s*:\s*"([^"\s]+)""#)
+        .expect("conversation id pattern")
+});
+
+fn trimmed_nonempty(value: Option<&Value>) -> Option<String> {
+    value?
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
+}
+
+fn output_field(tool: &ToolState, key: &str) -> Option<String> {
+    trimmed_nonempty(tool.raw_output.as_ref()?.get(key))
+}
+
+fn conversation_id_from_text(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(parsed) = serde_json::from_str::<Value>(trimmed)
+        && !parsed.is_string()
+        && let Some(id) = conversation_id_from_value(&parsed)
+    {
+        return Some(id);
+    }
+    // `agy_acp_server 1.5.20` wraps the JSON object in text, e.g.:
+    // `Created the following subagent:\n{\n  "conversationId": "<uuid>", ...}`.
+    for (start, _) in trimmed.match_indices('{').take(16) {
+        if let Some(Ok(parsed)) = serde_json::Deserializer::from_str(&trimmed[start..])
+            .into_iter::<Value>()
+            .next()
+            && !parsed.is_string()
+            && let Some(id) = conversation_id_from_value(&parsed)
+        {
+            return Some(id);
+        }
+    }
+    // Fallback when output truncation cut off the closing brace of the JSON payload.
+    CONVERSATION_ID_FIELD
+        .captures(trimmed)
+        .and_then(|caps| caps.get(1))
+        .map(|m| m.as_str().trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn conversation_id_from_value(value: &Value) -> Option<String> {
+    match value {
+        Value::Object(map) => trimmed_nonempty(map.get("conversation_id"))
+            .or_else(|| trimmed_nonempty(map.get("conversationId")))
+            .or_else(|| {
+                ["content", "text", "output"]
+                    .into_iter()
+                    .find_map(|key| map.get(key).and_then(conversation_id_from_value))
+            }),
+        Value::Array(items) => items.iter().find_map(conversation_id_from_value),
+        Value::String(text) => conversation_id_from_text(text),
+        _ => None,
+    }
+}
+
+/// Extract child session id from both snake_case `conversation_id` (`swarm`) and camelCase
+/// `conversationId` (`agy_acp_server 1.5.20` `invoke_subagent` `rawOutput` object/string or
+/// `content` text blocks). Hyphenated UUIDs are normalized to ASCII lowercase so `by_child` /
+/// `pending_child` lookups match regardless of hex casing.
+fn child_session_id(tool: &ToolState) -> Option<String> {
+    tool.raw_output
+        .as_ref()
+        .and_then(conversation_id_from_value)
+        .or_else(|| tool.content.as_ref().and_then(conversation_id_from_value))
+        .map(|id| {
+            if is_hyphenated_uuid(&id) {
+                id.to_ascii_lowercase()
+            } else {
+                id
+            }
+        })
+}
+
+fn is_hyphenated_uuid(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    for (index, &byte) in bytes.iter().enumerate() {
+        let is_dash = matches!(index, 8 | 13 | 18 | 23);
+        if is_dash {
+            if byte != b'-' {
+                return false;
+            }
+        } else if !byte.is_ascii_hexdigit() {
+            return false;
+        }
+    }
+    true
+}
+
+/// `agy_acp_server 1.5.20` emits child subagent `tool_call` / `tool_call_update` notifications on
+/// the root `sessionId` with `toolCallId` formatted as `<childUuid>:<callId>`. Returns the
+/// normalized lowercase UUID when matched.
+pub fn subagent_tool_session(update: &Value) -> Option<String> {
+    if !matches!(
+        update.get("sessionUpdate").and_then(Value::as_str),
+        Some("tool_call" | "tool_call_update")
+    ) {
+        return None;
+    }
+    let tool_call_id = update.get("toolCallId").and_then(Value::as_str)?;
+    let (prefix, rest) = tool_call_id.split_once(':')?;
+    (!rest.is_empty() && is_hyphenated_uuid(prefix)).then(|| prefix.to_ascii_lowercase())
 }
 
 /// v1 `antigravitySwarmAddModel` (AntigravitySwarmProtocol.ts:245-255).
@@ -294,7 +402,7 @@ pub fn subagent_update(tool: &ToolState) -> Option<SubagentUpdate> {
     let output = subagent_output(tool);
     Some(SubagentUpdate {
         native_task_id: tool.tool_call_id.clone(),
-        child_session_id: output_field(tool, "conversation_id"),
+        child_session_id: child_session_id(tool),
         prompt: launch
             .as_ref()
             .map(|(_, prompt)| prompt.clone())
@@ -400,5 +508,141 @@ mod tests {
         let update = subagent_update(&failed).unwrap();
         assert_eq!(update.status, TurnItemStatus::Failed);
         assert_eq!(update.result.as_deref(), Some("child crashed"));
+    }
+
+    #[test]
+    fn extracts_camel_case_conversation_id_across_output_shapes() {
+        let uuid = "f35081eb-9caf-4a72-97e3-0b8a33c7f023";
+
+        // 1. Direct camelCase JSON object in rawOutput.
+        let mut direct = tool("Run invoke_subagent", json!({"Role": "r", "Prompt": "p"}));
+        direct.status = Some("completed".into());
+        direct.raw_output = Some(json!({"conversationId": uuid}));
+        assert_eq!(
+            subagent_update(&direct)
+                .unwrap()
+                .child_session_id
+                .as_deref(),
+            Some(uuid)
+        );
+
+        // 2. Prefixed text with embedded JSON in rawOutput string (agy_acp_server 1.5.20 shape).
+        let mut prefixed = tool("Run invoke_subagent", json!({"Role": "r", "Prompt": "p"}));
+        prefixed.status = Some("completed".into());
+        prefixed.raw_output = Some(json!(format!(
+            "Created the following subagent:\n{{\n  \"conversationId\": \"{uuid}\",\n  \"role\": \"r\"\n}}"
+        )));
+        assert_eq!(
+            subagent_update(&prefixed)
+                .unwrap()
+                .child_session_id
+                .as_deref(),
+            Some(uuid)
+        );
+
+        // 3. ACP content text block with embedded JSON.
+        let mut in_content = tool("Run invoke_subagent", json!({"Role": "r", "Prompt": "p"}));
+        in_content.status = Some("completed".into());
+        in_content.content = Some(json!([{
+            "type": "content",
+            "content": {
+                "type": "text",
+                "text": format!("Created the following subagent:\n{{\"conversationId\": \"{uuid}\"}}")
+            }
+        }]));
+        assert_eq!(
+            subagent_update(&in_content)
+                .unwrap()
+                .child_session_id
+                .as_deref(),
+            Some(uuid)
+        );
+
+        // 4. Truncated JSON fallback (closing brace cut off).
+        let mut truncated = tool("Run invoke_subagent", json!({"Role": "r", "Prompt": "p"}));
+        truncated.status = Some("completed".into());
+        truncated.raw_output = Some(json!(format!(
+            "Created:\n{{\"conversationId\": \"{uuid}\", \"extra\": \"cut"
+        )));
+        assert_eq!(
+            subagent_update(&truncated)
+                .unwrap()
+                .child_session_id
+                .as_deref(),
+            Some(uuid)
+        );
+    }
+
+    #[test]
+    fn subagent_tool_session_extracts_valid_uuid_prefix_only() {
+        let uuid = "bccf2ef6-9caf-4a72-97e3-0b8a33c7f023";
+        assert_eq!(
+            subagent_tool_session(&json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": format!("{uuid}:call_4300933386409000854")
+            }))
+            .as_deref(),
+            Some(uuid)
+        );
+        assert_eq!(
+            subagent_tool_session(&json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "BCCF2EF6-9CAF-4A72-97E3-0B8A33C7F023:call_1"
+            }))
+            .as_deref(),
+            Some(uuid)
+        );
+        assert_eq!(
+            subagent_tool_session(&json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call_4300933386409000854"
+            })),
+            None
+        );
+        assert_eq!(
+            subagent_tool_session(&json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": format!("{uuid}:")
+            })),
+            None
+        );
+        assert_eq!(
+            subagent_tool_session(&json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "not-a-valid-uuid:call_1"
+            })),
+            None
+        );
+        assert_eq!(
+            subagent_tool_session(&json!({
+                "sessionUpdate": "agent_message_chunk",
+                "toolCallId": format!("{uuid}:call_1")
+            })),
+            None
+        );
+    }
+
+    #[test]
+    fn mixed_case_uuids_normalize_to_lowercase() {
+        let upper = "F35081EB-9CAF-4A72-97E3-0B8A33C7F023";
+        let lower = "f35081eb-9caf-4a72-97e3-0b8a33c7f023";
+        let mut dispatched = tool("Run invoke_subagent", json!({"Role": "r", "Prompt": "p"}));
+        dispatched.status = Some("completed".into());
+        dispatched.raw_output = Some(json!({"conversationId": upper}));
+        assert_eq!(
+            subagent_update(&dispatched)
+                .unwrap()
+                .child_session_id
+                .as_deref(),
+            Some(lower)
+        );
+        assert_eq!(
+            subagent_tool_session(&json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": format!("{upper}:call_1")
+            }))
+            .as_deref(),
+            Some(lower)
+        );
     }
 }

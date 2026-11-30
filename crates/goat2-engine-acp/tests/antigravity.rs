@@ -1265,3 +1265,208 @@ async fn ask_question_form_shows_each_question() {
     );
     run.handle.session.shutdown().await;
 }
+
+/// Multi-subagent Antigravity 1.5.20 flow:
+/// - Parallel `invoke_subagent` calls emit live `ItemStarted` (`status: Running`, `completed_at: None`)
+///   without spamming duplicate `ItemStarted` when `status: "completed"` returns `conversationId`.
+/// - Child `<childUuid>:call_...` tool updates arriving on the root `sessionId` route to the
+///   matching subagent's live `progress` (re-emitting `ItemStarted`) and NEVER bleed into parent
+///   `CommandExecution` / `DynamicTool` / `TodoList` items.
+/// - `<unknownChildUuid>:call_...` on the root `sessionId` never bleeds into the parent timeline.
+/// - Unprefixed parent `call_...` tool calls still project normally on the parent timeline.
+/// - On turn completion, remaining running subagents transition to `TurnItemStatus::Completed` and
+///   emit `ItemCompleted` (`completed_at: Some(...)`).
+#[tokio::test]
+async fn multi_subagent_flow_routes_child_tools_and_completes_on_turn_completion() {
+    let dir = tempfile::tempdir().unwrap();
+    let script_path = dir.path().join("agy-subagents.jsonl");
+    let child_a = "f35081eb-9caf-4a72-97e3-0b8a33c7f023";
+    let child_b = "bccf2ef6-9caf-4a72-97e3-0b8a33c7f023";
+    let child_c = "12345678-9abc-4def-8012-3456789abcde";
+    let unknown_child = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+
+    let steps = [
+        // 3 parallel invoke_subagent calls.
+        json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "call_inv_a", "title": "Run invoke_subagent", "kind": "other", "status": "in_progress",
+            "rawInput": {"Role": "codebase-researcher", "Prompt": "Inspect scripts"}}}),
+        json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "call_inv_b", "title": "Run invoke_subagent", "kind": "other", "status": "in_progress",
+            "rawInput": {"Role": "test-runner", "Prompt": "Run checks"}}}),
+        json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "call_inv_c", "title": "Run invoke_subagent", "kind": "other", "status": "in_progress",
+            "rawInput": {"Role": "doc-auditor", "Prompt": "Audit docs"}}}),
+        // Early child tool arrives BEFORE call_inv_c's completed output reveals child_c's UUID.
+        json!({"update": {"sessionUpdate": "tool_call", "toolCallId": format!("{child_c}:call_early"), "title": "rg TODO docs/", "kind": "execute", "status": "in_progress"}}),
+        // Dispatched outputs carry camelCase conversationId (rawOutput string & content block).
+        json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": "call_inv_a", "status": "completed",
+            "rawOutput": format!("Created the following subagent:\n{{\n  \"conversationId\": \"{child_a}\"\n}}")}}),
+        json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": "call_inv_b", "status": "completed",
+            "rawOutput": {"conversationId": child_b.to_ascii_uppercase()}}}),
+        json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": "call_inv_c", "status": "completed",
+            "content": [{"type": "content", "content": {"type": "text", "text": format!("Created the following subagent:\n{{\"conversationId\": \"{child_c}\"}}")}}]}}),
+        // Child A runs a shell command on root sessionId with `<child_a>:call_...` toolCallId.
+        json!({"update": {"sessionUpdate": "tool_call", "toolCallId": format!("{child_a}:call_4300933386409000854"), "title": "Running run_command", "kind": "execute", "status": "in_progress",
+            "rawInput": {"CommandLine": "ls -la .../scripts"}}}),
+        json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": format!("{child_a}:call_4300933386409000854"), "status": "completed",
+            "rawOutput": {"exitCode": 0, "combinedOutput": "ok\n"}}}),
+        // Child B runs a tool and also emits an update_steps call (must not clobber parent plan).
+        json!({"update": {"sessionUpdate": "tool_call", "toolCallId": format!("{child_b}:call_9001"), "title": "cargo test -p foo", "kind": "execute", "status": "in_progress"}}),
+        json!({"update": {"sessionUpdate": "tool_call", "toolCallId": format!("{child_b}:call_9002"), "title": "Run update_steps", "kind": "other", "status": "in_progress",
+            "rawInput": {"steps": [{"title": "Child internal step", "status": "in_progress"}]}}}),
+        // Unknown child UUID tool call on root sessionId -> must not bleed into parent timeline.
+        json!({"update": {"sessionUpdate": "tool_call", "toolCallId": format!("{unknown_child}:call_ghost"), "title": "run_command", "kind": "execute", "status": "in_progress",
+            "rawInput": {"CommandLine": "echo ghost-should-not-bleed"}}}),
+        json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": format!("{unknown_child}:call_ghost"), "status": "completed",
+            "rawOutput": {"exitCode": 0, "combinedOutput": "ghost\n"}}}),
+        // Normal unprefixed parent command -> MUST still project on parent timeline.
+        json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "call_parent_cmd", "title": "run_command", "status": "pending",
+            "rawInput": {"CommandLine": "echo parent-ok"}}}),
+        json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": "call_parent_cmd", "status": "completed",
+            "rawOutput": {"exitCode": 0, "combinedOutput": "parent-ok\n"}}}),
+    ];
+    let body = steps
+        .iter()
+        .map(|s| s.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(&script_path, body).unwrap();
+
+    let mut run = start(
+        &[("GOAT_ACP_SCRIPT", script_path.to_str().unwrap())],
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    let (events, outcome) = simple_turn(&mut run, RuntimeMode::FullAccess).await;
+    assert_eq!(outcome, TurnOutcome::Done);
+
+    // 1. Live ItemStarted emitted for all 3 subagents, with completed_at: None and progress updates.
+    let started_subagents: Vec<(String, TurnItemStatus, Option<String>, Option<String>)> = events
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::ItemStarted { item, .. } => match &item.body {
+                TurnItemBody::Subagent {
+                    subagent_id,
+                    progress,
+                    ..
+                } => {
+                    assert!(
+                        item.completed_at.is_none(),
+                        "live ItemStarted must have completed_at = None"
+                    );
+                    Some((
+                        subagent_id.clone(),
+                        item.status.clone(),
+                        item.title.clone(),
+                        progress.clone(),
+                    ))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert!(
+        started_subagents.contains(&(
+            "call_inv_a".into(),
+            TurnItemStatus::Running,
+            Some("codebase-researcher".into()),
+            None,
+        )),
+        "{started_subagents:?}"
+    );
+    assert!(
+        started_subagents.contains(&(
+            "call_inv_a".into(),
+            TurnItemStatus::Running,
+            Some("codebase-researcher".into()),
+            Some("ls -la .../scripts".into()),
+        )),
+        "{started_subagents:?}"
+    );
+    assert!(
+        started_subagents.contains(&(
+            "call_inv_b".into(),
+            TurnItemStatus::Running,
+            Some("test-runner".into()),
+            Some("cargo test -p foo".into()),
+        )),
+        "{started_subagents:?}"
+    );
+    assert!(
+        started_subagents.contains(&(
+            "call_inv_c".into(),
+            TurnItemStatus::Running,
+            Some("doc-auditor".into()),
+            Some("rg TODO docs/".into()),
+        )),
+        "{started_subagents:?}"
+    );
+    // Count of ItemStarted for call_inv_a: initial (None) + ls -la .../scripts (no duplicate on dispatch).
+    assert_eq!(
+        started_subagents
+            .iter()
+            .filter(|(id, _, _, _)| id == "call_inv_a")
+            .count(),
+        2,
+        "{started_subagents:?}"
+    );
+
+    // 2. Parent timeline contains ONLY the unprefixed parent command, ZERO child commands or child plans.
+    let finished = completed(&events);
+    let commands: Vec<String> = finished
+        .iter()
+        .filter_map(|item| match &item.body {
+            TurnItemBody::CommandExecution { input, .. } => Some(input.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(commands, vec!["echo parent-ok".to_owned()]);
+    assert!(
+        !finished.iter().any(|item| matches!(
+            &item.body,
+            TurnItemBody::TodoList { steps, .. }
+                if steps.iter().any(|step| step.text.contains("Child internal step"))
+        )),
+        "child update_steps must not clobber parent plan: {finished:?}"
+    );
+
+    // 3. On turn completion, all 3 subagents transition to Completed and emit ItemCompleted.
+    let finished_subagents: Vec<(String, TurnItemStatus, Option<String>, bool)> = finished
+        .iter()
+        .filter_map(|item| match &item.body {
+            TurnItemBody::Subagent {
+                subagent_id,
+                progress,
+                ..
+            } => Some((
+                subagent_id.clone(),
+                item.status.clone(),
+                progress.clone(),
+                item.completed_at.is_some(),
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        finished_subagents,
+        vec![
+            (
+                "call_inv_a".into(),
+                TurnItemStatus::Completed,
+                Some("ls -la .../scripts".into()),
+                true,
+            ),
+            (
+                "call_inv_b".into(),
+                TurnItemStatus::Completed,
+                Some("Run update_steps".into()),
+                true,
+            ),
+            (
+                "call_inv_c".into(),
+                TurnItemStatus::Completed,
+                Some("rg TODO docs/".into()),
+                true,
+            ),
+        ]
+    );
+    run.handle.session.shutdown().await;
+}

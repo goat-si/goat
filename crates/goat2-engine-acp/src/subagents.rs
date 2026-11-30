@@ -78,6 +78,16 @@ pub fn tool_json(tool: &ToolState) -> Value {
     Value::Object(map)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LiveSubagentSnapshot {
+    subagent_id: String,
+    status: TurnItemStatus,
+    title: Option<String>,
+    prompt: String,
+    progress: Option<String>,
+    model: Option<String>,
+}
+
 #[derive(Debug)]
 struct Subagent {
     native_task_id: String,
@@ -91,11 +101,16 @@ struct Subagent {
     /// Reply text by child message id (v1 `assistantMessages`), and the latest one.
     messages: HashMap<String, String>,
     assistant_text: String,
+    /// Latest live progress line (the child's newest reply text or tool label).
+    live_progress: Option<String>,
     child_tools: HashMap<String, ToolState>,
     ordinal: u32,
     started_ms: i64,
     /// The terminal status last written as an item (v1 `terminalStatusProjected`).
     written: Option<TurnItemStatus>,
+    /// Last live `ItemStarted` payload emitted for this subagent, so visible changes re-emit
+    /// without spamming identical `ItemStarted` events.
+    last_live: Option<LiveSubagentSnapshot>,
     /// Its turn was interrupted while the agent kept it running (v1 settled soft interrupt): the
     /// item was written as interrupted, and later reports update its status without writing it
     /// again (v1 carryover with `projectsLateTerminals: false`, adapter.ts:4640-4670, 6544-6556).
@@ -139,6 +154,50 @@ pub struct SubagentTracker {
 
 fn nonempty(text: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
+}
+
+fn is_generic_child_tool_label(label: &str) -> bool {
+    matches!(
+        label,
+        "Tool"
+            | "execute"
+            | "read"
+            | "edit"
+            | "search"
+            | "other"
+            | "run_command"
+            | "Running run_command"
+            | "Run run_command"
+            | "Run command"
+    )
+}
+
+fn child_tool_label(tool: &ToolState) -> String {
+    if tool.is_screen {
+        return "Screen tool".into();
+    }
+    let command = tool
+        .raw_input
+        .as_ref()
+        .and_then(|input| input.get("command"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|c| !c.is_empty());
+    if let Some(command) = command
+        && tool.title.as_deref().is_none_or(|t| {
+            t.eq_ignore_ascii_case("run_command")
+                || t.eq_ignore_ascii_case("Running run_command")
+                || t.eq_ignore_ascii_case("Run run_command")
+                || t.eq_ignore_ascii_case("Run command")
+        })
+    {
+        return command.to_owned();
+    }
+    tool.title
+        .clone()
+        .or_else(|| command.map(str::to_owned))
+        .or_else(|| tool.kind.clone())
+        .unwrap_or_else(|| "Tool".into())
 }
 
 impl SubagentTracker {
@@ -294,16 +353,29 @@ impl SubagentTracker {
                     result: None,
                     messages: HashMap::new(),
                     assistant_text: String::new(),
+                    live_progress: None,
                     child_tools: HashMap::new(),
                     ordinal,
                     started_ms: now_ms(),
                     written: None,
+                    last_live: None,
                     quiet: false,
                 });
                 self.subagents.len() - 1
             }
         };
         let subagent = &mut self.subagents[index];
+        if let Some(title) = update
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+        {
+            subagent.title = Some(title.to_owned());
+        }
+        if !update.prompt.trim().is_empty() {
+            subagent.prompt = update.prompt.clone();
+        }
         if let Some(model) = update
             .model
             .as_deref()
@@ -335,7 +407,8 @@ impl SubagentTracker {
         if let Some(child) = &child
             && self.subagents[index].child_session_id.is_none()
         {
-            stashed = self.bind(index, child).map(|state| (child.clone(), state));
+            let (state, _) = self.bind(index, child, flavor);
+            stashed = state.map(|state| (child.clone(), state));
         }
         self.publish(index, turn, out);
         if let Some((child, (status, result))) = stashed {
@@ -355,46 +428,134 @@ impl SubagentTracker {
         });
     }
 
-    /// Bind a child session; replays what it sent before (v1 :1957-1991). Returns a stashed state.
-    fn bind(&mut self, index: usize, child: &str) -> Option<(TurnItemStatus, Option<String>)> {
+    /// Bind a child session; replays what it sent before (v1 :1957-1991). Returns any stashed
+    /// child state and whether replayed frames updated visible progress.
+    fn bind(
+        &mut self,
+        index: usize,
+        child: &str,
+        flavor: &dyn AcpFlavor,
+    ) -> (Option<(TurnItemStatus, Option<String>)>, bool) {
         self.subagents[index].child_session_id = Some(child.to_owned());
+        let mut had_progress = false;
         for update in self.pending_child.remove(child).unwrap_or_default() {
-            self.child_message(index, &update);
+            match update.get("sessionUpdate").and_then(Value::as_str) {
+                Some("agent_message_chunk" | "agent_message")
+                    if self.child_message(index, &update).is_some() =>
+                {
+                    had_progress = true;
+                }
+                Some("tool_call" | "tool_call_update") => {
+                    if let Some(label) = self.record_child_tool(index, flavor, &update) {
+                        self.subagents[index].live_progress = nonempty(&label);
+                        had_progress = true;
+                    }
+                }
+                _ => {}
+            }
         }
-        self.child_states.remove(child)
+        (self.child_states.remove(child), had_progress)
+    }
+
+    fn record_child_tool(
+        &mut self,
+        index: usize,
+        flavor: &dyn AcpFlavor,
+        update: &Value,
+    ) -> Option<String> {
+        let id = text_field(update, "toolCallId")?;
+        let subagent = &mut self.subagents[index];
+        let is_new = !subagent.child_tools.contains_key(&id);
+        let prev_label = subagent.child_tools.get(&id).map(child_tool_label);
+        let tool = subagent
+            .child_tools
+            .entry(id.clone())
+            .or_insert_with(|| ToolState {
+                tool_call_id: id,
+                started_ms: now_ms(),
+                ..ToolState::default()
+            });
+        tool.merge(update);
+        let normalized = flavor.normalize_tool_call(tool.clone());
+        let label = child_tool_label(&normalized);
+        if is_new
+            || (prev_label.as_deref() != Some(label.as_str())
+                && prev_label
+                    .as_deref()
+                    .is_some_and(is_generic_child_tool_label))
+        {
+            Some(label)
+        } else {
+            None
+        }
+    }
+
+    fn emit_live(&mut self, index: usize, turn: &Option<TurnRef<'_>>, out: &mut Vec<EngineEvent>) {
+        let Some(active) = turn.as_ref() else {
+            return;
+        };
+        let subagent = &self.subagents[index];
+        if is_terminal(subagent.status.clone()) || active.turn_id != subagent.owner_turn_id {
+            return;
+        }
+        let progress = subagent
+            .live_progress
+            .clone()
+            .or_else(|| nonempty(&subagent.assistant_text));
+        let snapshot = LiveSubagentSnapshot {
+            subagent_id: subagent.native_task_id.clone(),
+            status: subagent.status.clone(),
+            title: subagent.title.clone(),
+            prompt: subagent.prompt.clone(),
+            progress,
+            model: subagent.model.clone(),
+        };
+        if subagent.last_live.as_ref() == Some(&snapshot) {
+            return;
+        }
+        let item = self.item(subagent, false);
+        out.push(EngineEvent::ItemStarted {
+            turn_id: subagent.owner_turn_id.clone(),
+            item: Box::new(item),
+        });
+        self.subagents[index].last_live = Some(snapshot);
     }
 
     fn publish(&mut self, index: usize, turn: &Option<TurnRef<'_>>, out: &mut Vec<EngineEvent>) {
         let active = turn.as_ref().map(|t| t.turn_id.to_owned());
         let subagent = &self.subagents[index];
+        let progress =
+            nonempty(&subagent.assistant_text).or_else(|| subagent.live_progress.clone());
         out.push(EngineEvent::SubagentUpdate {
             turn_id: active.filter(|t| *t == subagent.owner_turn_id),
             subagent_id: subagent.native_task_id.clone(),
             status: subagent.status.clone(),
             title: subagent.title.clone(),
-            progress: nonempty(&subagent.assistant_text),
+            progress,
         });
-        if is_terminal(subagent.status.clone())
-            && subagent.written != Some(subagent.status.clone())
-            && !subagent.quiet
-        {
-            let item = self.item(subagent);
-            out.push(EngineEvent::ItemCompleted {
-                turn_id: subagent.owner_turn_id.clone(),
-                item: Box::new(item),
-                locator: None,
-            });
-            self.subagents[index].written = Some(self.subagents[index].status.clone());
+        if is_terminal(subagent.status.clone()) {
+            if subagent.written != Some(subagent.status.clone()) && !subagent.quiet {
+                let item = self.item(subagent, true);
+                out.push(EngineEvent::ItemCompleted {
+                    turn_id: subagent.owner_turn_id.clone(),
+                    item: Box::new(item),
+                    locator: None,
+                });
+                self.subagents[index].written = Some(self.subagents[index].status.clone());
+            }
+        } else {
+            self.emit_live(index, turn, out);
         }
     }
 
     fn progress(
-        &self,
+        &mut self,
         index: usize,
         progress: String,
         turn: &Option<TurnRef<'_>>,
         out: &mut Vec<EngineEvent>,
     ) {
+        self.subagents[index].live_progress = nonempty(&progress);
         let subagent = &self.subagents[index];
         let active = turn.as_ref().map(|t| t.turn_id.to_owned());
         out.push(EngineEvent::SubagentUpdate {
@@ -404,10 +565,21 @@ impl SubagentTracker {
             title: subagent.title.clone(),
             progress: Some(progress),
         });
+        self.emit_live(index, turn, out);
     }
 
-    fn item(&self, subagent: &Subagent) -> TurnItem {
+    fn item(&self, subagent: &Subagent, completed: bool) -> TurnItem {
         let now = now_ms();
+        let progress = if completed {
+            nonempty(&subagent.assistant_text)
+                .or_else(|| subagent.live_progress.clone())
+                .filter(|text| subagent.result.as_deref() != Some(text.as_str()))
+        } else {
+            subagent
+                .live_progress
+                .clone()
+                .or_else(|| nonempty(&subagent.assistant_text))
+        };
         TurnItem {
             id: ItemId::new(format!(
                 "{}:subagent:{}",
@@ -429,7 +601,7 @@ impl SubagentTracker {
             status: subagent.status.clone(),
             title: subagent.title.clone(),
             started_at: Some(rfc3339_ms(subagent.started_ms)),
-            completed_at: Some(rfc3339_ms(now)),
+            completed_at: completed.then(|| rfc3339_ms(now)),
             updated_at: rfc3339_ms(now),
             body: TurnItemBody::Subagent {
                 subagent_id: subagent.native_task_id.clone(),
@@ -438,8 +610,7 @@ impl SubagentTracker {
                 provider_instance_id: self.provider_instance_id.clone(),
                 child_thread_id: None,
                 prompt: subagent.prompt.clone(),
-                progress: nonempty(&subagent.assistant_text)
-                    .filter(|text| subagent.result.as_deref() != Some(text.as_str())),
+                progress,
                 result: subagent.result.clone(),
             },
         }
@@ -468,6 +639,7 @@ impl SubagentTracker {
             }
             _ => return None,
         }
+        subagent.live_progress = nonempty(&subagent.assistant_text);
         Some(subagent.assistant_text.clone())
     }
 
@@ -522,6 +694,15 @@ impl SubagentTracker {
         match kind {
             "tool_call" | "tool_call_update" => {
                 let Some(index) = index else {
+                    if turn.is_some()
+                        && (self.pending_child.contains_key(session)
+                            || self.pending_child.len() < MAX_PENDING_CHILDREN)
+                    {
+                        let buffered = self.pending_child.entry(session.to_owned()).or_default();
+                        if buffered.len() < MAX_PENDING_PER_CHILD {
+                            buffered.push(update.clone());
+                        }
+                    }
                     return;
                 };
                 let Some(id) = text_field(update, "toolCallId") else {
@@ -529,6 +710,7 @@ impl SubagentTracker {
                 };
                 let subagent = &mut self.subagents[index];
                 let is_new = !subagent.child_tools.contains_key(&id);
+                let prev_label = subagent.child_tools.get(&id).map(child_tool_label);
                 let tool = subagent
                     .child_tools
                     .entry(id.clone())
@@ -552,16 +734,12 @@ impl SubagentTracker {
                     }
                     return;
                 }
-                if turn.is_some() && is_new {
-                    let label = if normalized.is_screen {
-                        "Screen tool".into()
-                    } else {
-                        normalized
-                            .title
-                            .clone()
-                            .or(normalized.kind.clone())
-                            .unwrap_or_else(|| "Tool".into())
-                    };
+                let label = child_tool_label(&normalized);
+                let upgraded = prev_label.as_deref() != Some(label.as_str())
+                    && prev_label
+                        .as_deref()
+                        .is_some_and(is_generic_child_tool_label);
+                if turn.is_some() && (is_new || upgraded) {
                     self.progress(index, label, turn, out);
                 }
             }
@@ -669,7 +847,11 @@ impl SubagentTracker {
                     .position(|s| s.native_task_id == delegation_id);
                 match owner {
                     Some(index) if self.subagents[index].child_session_id.is_none() => {
-                        if let Some((status, result)) = self.bind(index, &child_session_id) {
+                        let (state, had_progress) = self.bind(index, &child_session_id, flavor);
+                        if had_progress {
+                            self.emit_live(index, turn, out);
+                        }
+                        if let Some((status, result)) = state {
                             self.child_state(flavor, &child_session_id, status, result, turn, out);
                         }
                     }
@@ -766,13 +948,31 @@ impl SubagentTracker {
     /// their status.
     pub fn turn_settled(
         &mut self,
+        flavor: &dyn AcpFlavor,
         turn_id: &str,
         completed: bool,
         kept_running: bool,
         out: &mut Vec<EngineEvent>,
     ) {
         if completed {
+            // v1 `subagentsIdleOnTurnCompletion` (`AntigravityAdapterV2.ts:257`,
+            // `adapter.ts:6394-6407`): flavors whose subagents do not emit explicit completion
+            // frames settle remaining running subagents to `Completed` when their turn finishes
+            // so host, thread-store, and web UI all observe a terminal status and prune state.
+            if flavor.subagents_complete_on_turn_completion() {
+                for index in 0..self.subagents.len() {
+                    if self.subagents[index].owner_turn_id == turn_id
+                        && !is_terminal(self.subagents[index].status.clone())
+                    {
+                        self.subagents[index].status = TurnItemStatus::Completed;
+                        self.publish(index, &None, out);
+                    }
+                }
+            }
             self.prune();
+            if self.subagents.is_empty() || flavor.subagents_complete_on_turn_completion() {
+                self.pending_child.clear();
+            }
             return;
         }
         if kept_running {
@@ -781,7 +981,7 @@ impl SubagentTracker {
                 if subagent.owner_turn_id != turn_id || is_terminal(subagent.status.clone()) {
                     continue;
                 }
-                let mut item = self.item(subagent);
+                let mut item = self.item(subagent, true);
                 item.status = TurnItemStatus::Interrupted;
                 out.push(EngineEvent::ItemCompleted {
                     turn_id: turn_id.to_owned(),
@@ -792,10 +992,16 @@ impl SubagentTracker {
                 self.subagents[index].quiet = true;
             }
             self.prune();
+            if self.subagents.is_empty() {
+                self.pending_child.clear();
+            }
             return;
         }
         self.interrupt_where(|s| s.owner_turn_id == turn_id, out);
         self.prune();
+        if self.subagents.is_empty() {
+            self.pending_child.clear();
+        }
     }
 
     /// The agent process ended: every subagent still running is interrupted.
@@ -892,7 +1098,24 @@ mod tests {
             ToolRoute::Handled
         );
         assert!(
-            matches!(&out[..], [EngineEvent::SubagentUpdate { subagent_id, status: TurnItemStatus::Running, turn_id: Some(t), .. }] if subagent_id == "toolu_1" && t == "turn-1")
+            matches!(
+                &out[..],
+                [
+                    EngineEvent::SubagentUpdate {
+                        subagent_id,
+                        status: TurnItemStatus::Running,
+                        turn_id: Some(t),
+                        ..
+                    },
+                    EngineEvent::ItemStarted { turn_id, item }
+                ] if subagent_id == "toolu_1"
+                    && t == "turn-1"
+                    && turn_id == "turn-1"
+                    && item.status == TurnItemStatus::Running
+                    && item.completed_at.is_none()
+                    && matches!(&item.body, TurnItemBody::Subagent { subagent_id, .. } if subagent_id == "toolu_1")
+            ),
+            "{out:?}"
         );
         // The child replies before its delegation names it: buffered, then replayed on binding.
         let reply = json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "found 2 bugs"}});
@@ -959,7 +1182,7 @@ mod tests {
             projector.tool("task-1").is_none(),
             "the launch never becomes a tool"
         );
-        tracker.turn_settled("turn-1", true, false, &mut out);
+        tracker.turn_settled(&flavor, "turn-1", true, false, &mut out);
         assert!(
             out.is_empty(),
             "a completed turn leaves background agents running"
@@ -1028,7 +1251,7 @@ mod tests {
             tracker.root_tool(&flavor, false, &launch("task-3"), &mut turn, &mut out);
         }
         out.clear();
-        tracker.turn_settled("turn-2", false, false, &mut out);
+        tracker.turn_settled(&flavor, "turn-2", false, false, &mut out);
         let written = subagent_items(&out);
         assert_eq!(written.len(), 1);
         assert_eq!(
@@ -1070,7 +1293,7 @@ mod tests {
         }
         assert!(tracker.blocks_turn("turn-1"));
         out.clear();
-        tracker.turn_settled("turn-1", false, true, &mut out);
+        tracker.turn_settled(&flavor, "turn-1", false, true, &mut out);
         let written = subagent_items(&out);
         assert_eq!(written.len(), 1);
         assert_eq!(written[0].1.status, TurnItemStatus::Interrupted);
@@ -1116,7 +1339,7 @@ mod tests {
             tracker.root_tool(flavor, false, &start, &mut turn, out);
         }
         tracker.release_held_tools(&mut projector);
-        tracker.turn_settled("turn-1", completed, false, out);
+        tracker.turn_settled(flavor, "turn-1", completed, false, out);
     }
 
     /// P3-R running tool rows: a held provisional tool (v1 adapter.ts:2519-2526 projects nothing
@@ -1267,7 +1490,7 @@ mod tests {
             let event = flavor.extract_subagent_session_event(&delegation).unwrap();
             tracker.session_event(&flavor, event, &mut turn, &mut out);
         }
-        tracker.turn_settled("turn-1", true, false, &mut out);
+        tracker.turn_settled(&flavor, "turn-1", true, false, &mut out);
         out.clear();
         let reply = json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "found 2 bugs"}});
         tracker.child_update(&flavor, true, "child-s", &reply, &mut None, &mut out);
@@ -1279,5 +1502,377 @@ mod tests {
         assert_eq!(written[0].0, "turn-1");
         assert_eq!(written[0].1.status, TurnItemStatus::Completed);
         assert_eq!(result_of(&written[0].1).as_deref(), Some("found 2 bugs"));
+    }
+
+    fn started_subagent_items(out: &[EngineEvent]) -> Vec<(String, TurnItem)> {
+        out.iter()
+            .filter_map(|e| match e {
+                EngineEvent::ItemStarted { turn_id, item }
+                    if matches!(item.body, TurnItemBody::Subagent { .. }) =>
+                {
+                    Some((turn_id.clone(), (**item).clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn progress_of(item: &TurnItem) -> Option<String> {
+        match &item.body {
+            TurnItemBody::Subagent { progress, .. } => progress.clone(),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn antigravity_subagents_emit_live_item_started_deduped_and_complete_on_turn_completion() {
+        let flavor = crate::agents::antigravity::Antigravity::default();
+        assert!(flavor.subagents_complete_on_turn_completion());
+        let mut tracker = SubagentTracker::default();
+        tracker.configure(ThreadId::new("thread-1"), "antigravity", "antigravity");
+        tracker.set_session("root");
+        let mut projector = TurnProjector::new(
+            ThreadId::new("thread-1"),
+            "antigravity",
+            "root",
+            "turn-1",
+            0,
+        );
+        let mut out = Vec::new();
+        let child_uuid = "f35081eb-9caf-4a72-97e3-0b8a33c7f023";
+        {
+            let mut turn = Some(TurnRef {
+                turn_id: "turn-1",
+                projector: &mut projector,
+            });
+            let launch = json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call_sub_1",
+                "title": "Run invoke_subagent",
+                "kind": "other",
+                "status": "in_progress",
+                "rawInput": {"Role": "researcher", "Prompt": "Inspect scripts"}
+            });
+            assert_eq!(
+                tracker.root_tool(&flavor, false, &launch, &mut turn, &mut out),
+                ToolRoute::Handled
+            );
+            let started = started_subagent_items(&out);
+            assert_eq!(started.len(), 1);
+            assert_eq!(started[0].0, "turn-1");
+            assert_eq!(started[0].1.status, TurnItemStatus::Running);
+            assert!(started[0].1.completed_at.is_none());
+            assert_eq!(started[0].1.title.as_deref(), Some("researcher"));
+            assert_eq!(progress_of(&started[0].1), None);
+
+            // Dispatch completes with camelCase conversationId, same visible fields -> no duplicate ItemStarted!
+            let dispatched = json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call_sub_1",
+                "status": "completed",
+                "rawOutput": format!(
+                    "Created the following subagent:\n{{\n  \"conversationId\": \"{child_uuid}\"\n}}"
+                )
+            });
+            assert_eq!(
+                tracker.root_tool(&flavor, false, &dispatched, &mut turn, &mut out),
+                ToolRoute::Handled
+            );
+            assert_eq!(
+                started_subagent_items(&out).len(),
+                1,
+                "identical running snapshot must not spam duplicate ItemStarted"
+            );
+            assert!(subagent_items(&out).is_empty());
+
+            // Child tool update updates live progress and re-emits ItemStarted.
+            let child_cmd = json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": format!("{child_uuid}:call_child_1"),
+                "title": "run_command",
+                "kind": "execute",
+                "status": "in_progress",
+                "rawInput": {"command": "ls -la .../scripts"}
+            });
+            tracker.child_update(&flavor, false, child_uuid, &child_cmd, &mut turn, &mut out);
+            let started = started_subagent_items(&out);
+            assert_eq!(started.len(), 2);
+            assert_eq!(
+                progress_of(&started[1].1).as_deref(),
+                Some("ls -la .../scripts")
+            );
+            assert!(started[1].1.completed_at.is_none());
+            assert_eq!(started[1].1.id, started[0].1.id);
+
+            // Duplicate tool_call_update with unchanged label does not spam ItemStarted.
+            let child_done = json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": format!("{child_uuid}:call_child_1"),
+                "status": "completed"
+            });
+            tracker.child_update(&flavor, false, child_uuid, &child_done, &mut turn, &mut out);
+            assert_eq!(started_subagent_items(&out).len(), 2);
+        }
+
+        // Turn completion transitions remaining Antigravity running subagents to Completed and writes ItemCompleted.
+        out.clear();
+        tracker.turn_settled(&flavor, "turn-1", true, false, &mut out);
+        assert!(matches!(
+            &out[0],
+            EngineEvent::SubagentUpdate {
+                subagent_id,
+                status: TurnItemStatus::Completed,
+                ..
+            } if subagent_id == "call_sub_1"
+        ));
+        let written = subagent_items(&out);
+        assert_eq!(written.len(), 1);
+        assert_eq!(written[0].0, "turn-1");
+        assert_eq!(written[0].1.status, TurnItemStatus::Completed);
+        assert!(written[0].1.completed_at.is_some());
+        assert_eq!(
+            progress_of(&written[0].1).as_deref(),
+            Some("ls -la .../scripts")
+        );
+        assert!(
+            tracker.subagents.is_empty(),
+            "settled Completed subagents must be pruned"
+        );
+
+        // Non-Done turn settlement still marks remaining Antigravity running subagents Interrupted.
+        let mut projector_2 = TurnProjector::new(
+            ThreadId::new("thread-1"),
+            "antigravity",
+            "root",
+            "turn-2",
+            2,
+        );
+        out.clear();
+        {
+            let mut turn = Some(TurnRef {
+                turn_id: "turn-2",
+                projector: &mut projector_2,
+            });
+            let launch = json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call_sub_2",
+                "title": "Run invoke_subagent",
+                "kind": "other",
+                "status": "in_progress",
+                "rawInput": {"Role": "reviewer", "Prompt": "Check diff"}
+            });
+            assert_eq!(
+                tracker.root_tool(&flavor, false, &launch, &mut turn, &mut out),
+                ToolRoute::Handled
+            );
+        }
+        out.clear();
+        tracker.turn_settled(&flavor, "turn-2", false, false, &mut out);
+        let written = subagent_items(&out);
+        assert_eq!(written.len(), 1);
+        assert_eq!(written[0].0, "turn-2");
+        assert_eq!(written[0].1.status, TurnItemStatus::Interrupted);
+        assert!(tracker.subagents.is_empty());
+    }
+
+    #[test]
+    fn early_child_tool_is_buffered_until_conversation_id_binds() {
+        let flavor = crate::agents::antigravity::Antigravity::default();
+        let mut tracker = SubagentTracker::default();
+        tracker.configure(ThreadId::new("thread-1"), "antigravity", "antigravity");
+        tracker.set_session("root");
+        let mut projector = TurnProjector::new(
+            ThreadId::new("thread-1"),
+            "antigravity",
+            "root",
+            "turn-1",
+            0,
+        );
+        let mut out = Vec::new();
+        let child_uuid_upper = "BCCF2EF6-9CAF-4A72-97E3-0B8A33C7F023";
+        let child_uuid_lower = "bccf2ef6-9caf-4a72-97e3-0b8a33c7f023";
+        {
+            let mut turn = Some(TurnRef {
+                turn_id: "turn-1",
+                projector: &mut projector,
+            });
+            let launch = json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call_early_1",
+                "title": "Run invoke_subagent",
+                "kind": "other",
+                "status": "in_progress",
+                "rawInput": {"Role": "explorer", "Prompt": "List files"}
+            });
+            assert_eq!(
+                tracker.root_tool(&flavor, false, &launch, &mut turn, &mut out),
+                ToolRoute::Handled
+            );
+            // Child tool arrives before invoke_subagent completes, with uppercase UUID normalized
+            // via `subagent_tool_session`.
+            let early_tool = json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": format!("{child_uuid_upper}:call_99"),
+                "title": "ls -la .../scripts",
+                "kind": "execute",
+                "status": "in_progress"
+            });
+            let child_session = flavor.subagent_tool_session(&early_tool).unwrap();
+            assert_eq!(child_session, child_uuid_lower);
+            tracker.child_update(
+                &flavor,
+                false,
+                &child_session,
+                &early_tool,
+                &mut turn,
+                &mut out,
+            );
+            assert_eq!(started_subagent_items(&out).len(), 1);
+
+            // Unknown child tool never produces any event.
+            let unknown_uuid = "11111111-2222-3333-4444-555555555555";
+            let unknown_tool = json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": format!("{unknown_uuid}:call_ghost"),
+                "title": "echo ghost",
+                "kind": "execute",
+                "status": "in_progress"
+            });
+            tracker.child_update(
+                &flavor,
+                false,
+                unknown_uuid,
+                &unknown_tool,
+                &mut turn,
+                &mut out,
+            );
+            assert_eq!(started_subagent_items(&out).len(), 1);
+
+            // Now invoke_subagent completes with mixed-case conversationId -> matches lowercase
+            // pending_child entry and replays buffered child tool!
+            let dispatched = json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call_early_1",
+                "status": "completed",
+                "content": [{
+                    "type": "content",
+                    "content": {
+                        "type": "text",
+                        "text": format!("Created the following subagent:\n{{\"conversationId\": \"{child_uuid_upper}\"}}")
+                    }
+                }]
+            });
+            assert_eq!(
+                tracker.root_tool(&flavor, false, &dispatched, &mut turn, &mut out),
+                ToolRoute::Handled
+            );
+            let started = started_subagent_items(&out);
+            assert_eq!(started.len(), 2);
+            assert_eq!(
+                progress_of(&started[1].1).as_deref(),
+                Some("ls -la .../scripts")
+            );
+        }
+        out.clear();
+        tracker.turn_settled(&flavor, "turn-1", true, false, &mut out);
+        let written = subagent_items(&out);
+        assert_eq!(written.len(), 1);
+        assert_eq!(written[0].1.status, TurnItemStatus::Completed);
+        assert_eq!(
+            progress_of(&written[0].1).as_deref(),
+            Some("ls -la .../scripts")
+        );
+        assert!(
+            tracker.pending_child.is_empty(),
+            "unclaimed pending_child entries must be cleared on turn_settled"
+        );
+    }
+
+    #[test]
+    fn unclaimed_pending_child_cleared_on_turn_settled_does_not_starve_future_turns() {
+        let flavor = crate::agents::antigravity::Antigravity::default();
+        let mut tracker = SubagentTracker::default();
+        tracker.configure(ThreadId::new("thread-1"), "antigravity", "antigravity");
+        tracker.set_session("root");
+        let mut out = Vec::new();
+
+        // Fill pending_child up to MAX_PENDING_CHILDREN with unclaimed UUIDs in turn-1.
+        let mut projector_1 = TurnProjector::new(
+            ThreadId::new("thread-1"),
+            "antigravity",
+            "root",
+            "turn-1",
+            0,
+        );
+        {
+            let mut turn = Some(TurnRef {
+                turn_id: "turn-1",
+                projector: &mut projector_1,
+            });
+            for i in 0..MAX_PENDING_CHILDREN {
+                let uuid = format!("{i:08x}-2222-3333-4444-555555555555");
+                let update = json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": format!("{uuid}:call_{i}"),
+                    "title": format!("orphan {i}"),
+                    "kind": "execute",
+                    "status": "in_progress"
+                });
+                tracker.child_update(&flavor, false, &uuid, &update, &mut turn, &mut out);
+            }
+            assert_eq!(tracker.pending_child.len(), MAX_PENDING_CHILDREN);
+        }
+        tracker.turn_settled(&flavor, "turn-1", true, false, &mut out);
+        assert!(
+            tracker.pending_child.is_empty(),
+            "turn_settled must clear unclaimed pending_child entries"
+        );
+
+        // Turn-2 can still buffer an early child tool and replay it upon binding.
+        let mut projector_2 = TurnProjector::new(
+            ThreadId::new("thread-1"),
+            "antigravity",
+            "root",
+            "turn-2",
+            1,
+        );
+        out.clear();
+        let turn2_uuid = "99999999-2222-3333-4444-555555555555";
+        {
+            let mut turn = Some(TurnRef {
+                turn_id: "turn-2",
+                projector: &mut projector_2,
+            });
+            let launch = json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call_turn2_sub",
+                "title": "Run invoke_subagent",
+                "kind": "other",
+                "status": "in_progress",
+                "rawInput": {"Role": "worker", "Prompt": "Run turn-2 task"}
+            });
+            tracker.root_tool(&flavor, false, &launch, &mut turn, &mut out);
+            let early = json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": format!("{turn2_uuid}:call_1"),
+                "title": "turn-2 child tool",
+                "kind": "execute",
+                "status": "in_progress"
+            });
+            tracker.child_update(&flavor, false, turn2_uuid, &early, &mut turn, &mut out);
+            let dispatched = json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call_turn2_sub",
+                "status": "completed",
+                "rawOutput": {"conversationId": turn2_uuid}
+            });
+            tracker.root_tool(&flavor, false, &dispatched, &mut turn, &mut out);
+            let started = started_subagent_items(&out);
+            assert_eq!(started.len(), 2);
+            assert_eq!(
+                progress_of(&started[1].1).as_deref(),
+                Some("turn-2 child tool")
+            );
+        }
     }
 }

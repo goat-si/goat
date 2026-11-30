@@ -743,6 +743,21 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn extract_subagent_session_event(&self, _params: &Value) -> Option<SubagentSessionEvent> {
         None
     }
+    /// v1 `subagentsIdleOnTurnCompletion` (`AntigravityAdapterV2.ts:257`, `adapter.ts:6394-6407`):
+    /// when a turn completes, any remaining non-terminal subagent belonging to that turn
+    /// transitions to `TurnItemStatus::Completed` and writes its completed item instead of
+    /// carrying over forever.
+    fn subagents_complete_on_turn_completion(&self) -> bool {
+        false
+    }
+    /// Child session id encoded inside a root-session `tool_call` / `tool_call_update` (e.g.
+    /// `agy_acp_server 1.5.20` emits child tool updates on the root `sessionId` with
+    /// `toolCallId = "<childUuid>:<callId>"`). When `Some(child)` differs from the root
+    /// `sessionId`, the driver routes the update to `SubagentTracker::child_update` instead of
+    /// projecting it on the parent timeline.
+    fn subagent_tool_session(&self, _update: &Value) -> Option<String> {
+        None
+    }
     /// v1 `extractElicitationForm`: the agent's own question form; None uses the generic mapping.
     fn extract_elicitation_form(&self, _params: &Value) -> Option<NativeElicitationForm> {
         None

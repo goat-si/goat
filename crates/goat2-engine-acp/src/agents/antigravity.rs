@@ -627,9 +627,17 @@ impl AcpFlavor for Antigravity {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
+        let is_child_tool = params
+            .get("update")
+            .and_then(antigravity_subagent::subagent_tool_session)
+            .is_some_and(|child| !child.eq_ignore_ascii_case(&session));
         let repaired = self.with_session(&session, |s| {
             let params = s.reads.repair(params);
-            s.plans.apply(params)
+            if is_child_tool {
+                Some(params)
+            } else {
+                s.plans.apply(params)
+            }
         });
         match repaired {
             Some(params) => antigravity_protocol::normalize_tool_command(params),
@@ -643,6 +651,14 @@ impl AcpFlavor for Antigravity {
     /// v1 `extractSubagentUpdate` (AntigravityAdapterV2.ts:117-141, 314).
     fn extract_subagent(&self, tool: &ToolState) -> Option<SubagentUpdate> {
         antigravity_subagent::subagent_update(tool)
+    }
+    /// v1 `subagentsIdleOnTurnCompletion: true` (AntigravityAdapterV2.ts:257), mapped to
+    /// `TurnItemStatus::Completed` in GOAT 2 so host/store/UI treat settled subagents as terminal.
+    fn subagents_complete_on_turn_completion(&self) -> bool {
+        true
+    }
+    fn subagent_tool_session(&self, update: &Value) -> Option<String> {
+        antigravity_subagent::subagent_tool_session(update)
     }
     fn stderr_line(&self, line: &str) -> StderrLine {
         antigravity_auth::stderr_line(line)
