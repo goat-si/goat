@@ -62,6 +62,7 @@ fn skippable(m: &str) -> bool {
             | "thread/name/set"
             | "thread/read"
             | "account/read"
+            | "account/rateLimits/read"
             | "model/list"
             | "initialized"
     )
@@ -393,6 +394,14 @@ impl Replay {
         if m.is_empty() {
             return self.reply(frame);
         }
+        // The GOAT 2 Codex driver's account/rateLimits/read as a session opens, which no v1
+        // recording has: answered (an account without limits), and not counted against the
+        // recording's outbound frames. A recording that has the call replays it as usual.
+        if m == "account/rateLimits/read"
+            && !self.exchanges.iter().any(|e| method(&e.outbound) == m)
+        {
+            return self.synthesize(frame);
+        }
         self.report.outbound_checked += 1;
         let pos = self
             .exchanges
@@ -536,6 +545,10 @@ impl Replay {
             .unwrap_or_else(|| match m {
                 "config/read" => json!({"config":{},"origins":{}}),
                 "model/list" => json!({"data":[],"nextCursor":null}),
+                // The GOAT 2 Codex driver reads the account's limits once as a session opens
+                // (goat2-engine-codex usage.rs); v1 recordings predate it: an account without
+                // limits, so the driver sends nothing.
+                "account/rateLimits/read" => json!({"rateLimits":{"limitId":null,"limitName":null,"primary":null,"secondary":null}}),
                 _ => json!({}),
             });
         self.write_report()?;
@@ -586,6 +599,40 @@ mod tests {
         assert!(events.iter().any(|f| method(f) == "turn/completed"));
         assert_eq!(r.report.significant_total, r.report.significant_consumed);
         assert!(r.report.mismatches.is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+    /// The GOAT 2 Codex driver reads the account's limits once as a session opens; a v1
+    /// recording has no such call, so it is answered as an account without limits, not a
+    /// mismatch (lane C's gate flake on b99b3a1138c).
+    #[test]
+    fn the_drivers_rate_limit_read_at_open_is_not_a_mismatch() {
+        let (mut r, dir) = setup("simple_turn");
+        r.handle(&json!({"id":1,"method":"initialize","params":{}}))
+            .unwrap();
+        r.handle(&json!({"method":"initialized"})).unwrap();
+        r.handle(&json!({"id":2,"method":"thread/start","params":{"model":"gpt-6-luna"}}))
+            .unwrap();
+        let read = r
+            .handle(&json!({"id":3,"method":"account/rateLimits/read"}))
+            .unwrap();
+        assert_eq!(read.len(), 1, "{read:?}");
+        assert_eq!(read[0]["id"], 3);
+        assert!(
+            read[0]["result"]["rateLimits"]["primary"].is_null(),
+            "{read:?}"
+        );
+        r.handle(&json!({"id":4,"method":"config/read","params":{}}))
+            .unwrap();
+        let thread = r.thread().to_owned();
+        let events = r.handle(&json!({"id":5,"method":"turn/start","params":{"threadId":thread,"model":"gpt-6-luna","input":[{"type":"text","text":"Respond with the following text: fixture simple ok"}]}})).unwrap();
+        assert!(events.iter().any(|f| method(f) == "turn/completed"));
+        assert!(r.report.mismatches.is_empty(), "{:?}", r.report.mismatches);
+        assert!(
+            r.report
+                .synthesized
+                .iter()
+                .any(|m| m == "account/rateLimits/read")
+        );
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]

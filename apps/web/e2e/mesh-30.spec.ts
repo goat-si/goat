@@ -86,8 +86,14 @@ async function cdpSession(wsUrl: string) {
     if (d.id !== undefined) { waits.get(d.id)?.(d); waits.delete(d.id); }
   };
   await new Promise<void>((resolve, reject) => { ws.onopen = () => resolve(); ws.onerror = () => reject(new Error("CDP socket failed")); });
+  // A closed socket fails every call still waiting (a page that is gone never answers).
+  ws.onclose = () => {
+    for (const [i, settle] of waits) { waits.delete(i); settle({ error: { message: "CDP socket closed" } }); }
+  };
   const send = <T = Record<string, unknown>>(method: string, params: Record<string, unknown> = {}) =>
     new Promise<T>((resolve, reject) => {
+      // A socket that is no longer open never answers: fail at once (review P1 on 5b604f7).
+      if (ws.readyState !== WebSocket.OPEN) { reject(new Error(method + ": CDP socket closed")); return; }
       const i = ++id;
       waits.set(i, (d) => (d.error ? reject(new Error(method + ": " + d.error.message)) : resolve(d.result as T)));
       ws.send(JSON.stringify({ id: i, method, params }));
@@ -116,6 +122,33 @@ test("mesh-30: 30 machines, 10,000 cards, hide/return, focus burst, drop, overfl
     "--window-size=1440,900", "about:blank",
   ], { stdio: "ignore" });
   const http = "http://127.0.0.1:" + CDP_PORT;
+  // What ran so far, written to MESH30_OUT on success and on failure alike, so a run that breaks part-way still shows its
+  // phases (lane D: otherwise the gate only sees "no readable JSON").
+  const phases: Phase[] = [];
+  let readLog: (() => Promise<PageLog>) | null = null;
+  let written = false;
+  const writeResult = async (error: unknown) => {
+    if (written) return;
+    let log: PageLog = { longtasks: [], banners: [], events: [], inputs: [], tasks: [] };
+    if (error === null) {
+      // A run that passed reports what the page measured; a page log it cannot read fails the run (review P1 on 74022e8).
+      if (!readLog) throw new Error("mesh-30: no page log to report");
+      log = await readLog();
+    } else if (readLog) {
+      // A run that broke reports what it can within 5 s: the page may be gone (review P1 on 74022e8).
+      try {
+        log = (await Promise.race([readLog(), new Promise<never>((_, reject) => setTimeout(() => reject(new Error("page log timeout")), 5_000))])) ?? log;
+      } catch { /* the page is gone: phases keep only what the spec recorded */ }
+    }
+    const end = Date.now();
+    const entries = phases.map((p, i) => {
+      const until = phases[i + 1]?.at ?? end;
+      const inside = (t: number) => t >= p.at && t < until;
+      return { name: p.name, at: p.at, longtasks: log.longtasks.filter((l) => inside(l.start)), notificationBanners: log.banners.filter(inside).length, ...p.extra };
+    });
+    writeFileSync(OUT!, JSON.stringify(error === null ? { phases: entries } : { phases: entries, error: (error instanceof Error ? error.message : String(error)).replace(/\u001b\[[0-9;]*m/g, "") }, null, 2));
+    written = true;
+  };
   try {
     let target: { id: string; webSocketDebuggerUrl: string } | undefined;
     await expect.poll(async () => {
@@ -129,6 +162,7 @@ test("mesh-30: 30 machines, 10,000 cards, hide/return, focus burst, drop, overfl
     const evaluate = async <T>(expression: string) =>
       ((await cdp.send<{ result: { value: T } }>("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })).result.value);
     const pageLog = () => evaluate<PageLog>("window.__mesh30");
+    readLog = pageLog;
     const visibility = () => evaluate<string>("document.visibilityState");
     const windowState = async (windowState: "minimized" | "normal") => {
       const { windowId } = await cdp.send<{ windowId: number }>("Browser.getWindowForTarget");
@@ -165,7 +199,6 @@ test("mesh-30: 30 machines, 10,000 cards, hide/return, focus burst, drop, overfl
       return delay;
     };
 
-    const phases: Phase[] = [];
     const mark = async (name: string) => {
       const at = Date.now();
       await control("/phase", { name, at });
@@ -259,23 +292,14 @@ test("mesh-30: 30 machines, 10,000 cards, hide/return, focus burst, drop, overfl
     epoch.extra["resetApplyRenderMs"] = rendered.t - caughtUp.t;
     await new Promise((r) => setTimeout(r, HOLD_MS));
 
-    const log = await pageLog();
-    const end = Date.now();
-    const entries = phases.map((p, i) => {
-      const until = phases[i + 1]?.at ?? end;
-      const inside = (t: number) => t >= p.at && t < until;
-      return {
-        name: p.name,
-        at: p.at,
-        longtasks: log.longtasks.filter((l) => inside(l.start)),
-        notificationBanners: log.banners.filter(inside).length,
-        ...p.extra,
-      };
-    });
-    writeFileSync(OUT!, JSON.stringify({ phases: entries }, null, 2));
+    await writeResult(null);
     cdp.close();
     // The spec only measures; lane D's gate judges. A failure here means a phase could not be driven.
-    expect(entries.map((e) => e.name)).toEqual(["boot", "hidden", "return", "focus", "drop", "overflow", "epoch"]);
+    expect(phases.map((e) => e.name)).toEqual(["boot", "hidden", "return", "focus", "drop", "overflow", "epoch"]);
+  } catch (error) {
+    // The original failure is what the test reports; writing the partial result never replaces it (review P1 on 74022e8).
+    try { await writeResult(error); } catch (writeError) { console.error("mesh-30: partial result not written", writeError); }
+    throw error;
   } finally {
     // Chromium is gone and its profile removed before the test ends (AGENTS.md disk rules; review P2 on 1e1fd26).
     if (browser.exitCode === null) {

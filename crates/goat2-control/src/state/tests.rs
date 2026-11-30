@@ -926,6 +926,63 @@ fn a_competing_promotions_token_is_refused_by_holder() {
     assert!(!winner.lease_fence_ok("bot:main", "epyc", l, 2_000));
 }
 
+/// Two promotions from one record give out equal attempt numbers and generations; a report the
+/// loser's machine carries over to the winner names the loser's lineage and is refused unapplied.
+#[test]
+fn tokens_of_a_competing_promotion_are_refused_by_lineage() {
+    let base = LineageId::first();
+    let (wl, ll) = (base.next("studio:t1"), base.next("epyc:t1"));
+    let mut winner = ControlState::default().into_new_lineage(3, wl.clone());
+    let mut loser = ControlState::default().into_new_lineage(3, ll.clone());
+    let resolve = |target: &str| Command::PlacementResolve {
+        owner_key: "bot:main".into(),
+        target: target.into(),
+        payload_json: "{}".into(),
+    };
+    let set = |spec: &str| Command::DesiredSet {
+        key: "k".into(),
+        spec_json: spec.into(),
+        expected: None,
+    };
+    let at = |s: &mut ControlState, i, c: Command, o: &LineageId| {
+        s.apply(i, &entry(1_000, c).from_lineage(o.clone()))
+    };
+    let w = at(&mut winner, 4, resolve("studio"), &wl);
+    let l = at(&mut loser, 4, resolve("epyc"), &ll);
+    let attempt = |r: &Response| match r {
+        Response::Placement(Resolved::Created { attempt }) => attempt.attempt,
+        r => panic!("{r:?}"),
+    };
+    assert_eq!(attempt(&w), attempt(&l), "equal attempt numbers");
+    at(&mut winner, 5, set("winner"), &wl);
+    at(&mut loser, 5, set("loser"), &ll);
+    assert_eq!(
+        winner.desired["k"].generation,
+        loser.desired["k"].generation
+    );
+    let before = winner.clone();
+    let started = Command::PlacementStarted {
+        owner_key: "bot:main".into(),
+        attempt: attempt(&l),
+        thread_id: "t-epyc".into(),
+        run_id: None,
+    };
+    let remove = Command::DesiredRemove {
+        key: "k".into(),
+        expected: loser.desired["k"].generation,
+    };
+    for (i, c) in [(6, started), (7, remove)] {
+        assert_eq!(
+            at(&mut winner, i, c, &ll),
+            Response::OtherLineage {
+                origin: ll.clone(),
+                current: wl.clone()
+            }
+        );
+    }
+    assert_eq!(winner, before, "nothing applied");
+}
+
 #[test]
 fn lineages_order_by_number_then_promotion_id() {
     let one = LineageId::first();

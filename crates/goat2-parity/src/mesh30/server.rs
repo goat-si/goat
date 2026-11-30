@@ -437,6 +437,7 @@ pub fn answer_frames(sub_id: &str, answer: &super::world::Answer) -> Vec<HostFra
     let mut frames = Vec::with_capacity(answer.cards.len() + 2);
     if let AnswerKind::Reset(reason) = answer.kind {
         frames.push(HostFrame::CardsReset {
+            machine: None,
             sub_id: sub_id.to_owned(),
             reason,
             epoch: answer.cursor.epoch.clone(),
@@ -449,6 +450,7 @@ pub fn answer_frames(sub_id: &str, answer: &super::world::Answer) -> Vec<HostFra
         });
     }
     frames.push(HostFrame::CardsCaughtUp {
+        remotes_truncated: Vec::new(),
         sub_id: sub_id.to_owned(),
         cursor: answer.cursor.clone(),
     });
@@ -635,7 +637,11 @@ fn handle_text(
         }
     };
     match frame {
-        ClientFrame::SubscribeCards { sub_id, after } => {
+        ClientFrame::SubscribeCards {
+            include_remote: _,
+            sub_id,
+            after,
+        } => {
             if let Some((old, state)) = subs.remove(&sub_id) {
                 // Frames the old subscription already queued are dropped unsent, never delivered late.
                 state.generation.fetch_add(1, Ordering::SeqCst);

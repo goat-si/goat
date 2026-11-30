@@ -9,6 +9,7 @@ pub mod attachments;
 pub mod auth;
 pub mod capabilities;
 pub mod contract;
+pub mod detail;
 pub mod engine;
 pub mod home_layout;
 pub mod items;
@@ -17,8 +18,10 @@ pub mod probe;
 pub mod process;
 pub mod protocol;
 pub mod runtime;
+pub mod text_generation;
 pub mod transcript;
 pub mod transport;
+pub mod usage;
 
 pub use engine::{CodexEngineFactory, CodexEngineOptions, CodexSession};
 

@@ -18,7 +18,8 @@
       "status": "running",
       "subagentId": "agent-1",
       "task": "Inspect",
-      "title": "Research"
+      "title": "Research",
+      "itemOrdinal": 2
     }
   ],
   "nativeAgentsFrom": 1,

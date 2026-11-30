@@ -43,6 +43,10 @@ pub struct StoreOptions {
     /// next checkpoint after `run.finished`, the lines before it move into a sealed zstd segment
     /// (see `segment.rs`). 64 MiB by default; tests lower it.
     pub compact_bytes: u64,
+    /// At most this many thread logs keep an append handle open; the least recently appended is
+    /// closed and reopened (and checked against what the store wrote) on its next append. 128 by
+    /// default, so the store stays well under a 256 open-file limit.
+    pub max_open_logs: usize,
     /// Injected failures for crash and I/O tests. Not for production use.
     #[doc(hidden)]
     pub faults: Faults,
@@ -53,6 +57,7 @@ impl Default for StoreOptions {
         Self {
             fsync: true,
             compact_bytes: 64 * 1024 * 1024,
+            max_open_logs: 128,
             faults: Faults::default(),
         }
     }
@@ -269,7 +274,14 @@ struct Slot {
     header_end: u64,
     len: u64,
     synced_len: u64,
-    writer: Option<File>,
+    /// Identity of this slot's append handle in [Store::writers]: a unique slot key and a
+    /// generation bumped whenever the handle must not be used again (a failed write, quarantine,
+    /// the compaction swap, delete). A stale handle is simply never looked up and ages out.
+    log_key: u64,
+    log_gen: u64,
+    /// Device and inode of the hot file the last append handle was opened on (unix), so a handle
+    /// reopened after eviction cannot silently append to a file swapped in outside the store.
+    log_file_id: Option<(u64, u64)>,
     /// The index row's dirty mark is durably 1.
     durable_dirty: bool,
     /// card.json / index row lag the in-memory card.
@@ -511,6 +523,8 @@ pub struct Store {
     compact_pause: Mutex<Option<(Arc<std::sync::Barrier>, Arc<std::sync::Barrier>)>>,
     /// Log syncs share drive cache flushes across threads (Apple group commit).
     sync_group: SyncGroup,
+    /// Open append handles, at most [StoreOptions::max_open_logs] (least recently used closed).
+    writers: Mutex<crate::writers::Writers>,
     /// Declared last so it drops last: the lock is released only after every log file and the
     /// index connection above have closed.
     _lock: StoreLock,
@@ -527,8 +541,25 @@ impl Drop for StoreLock {
     }
 }
 
-const REPLACED_OUTSIDE: &str =
-    "goat.jsonl is shorter than the store wrote: replaced or truncated outside the store";
+/// Unique keys for slots' append handles (see [Slot::log_key]).
+static NEXT_LOG_KEY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Device and inode of an open file, where the platform has them.
+fn file_id(meta: &std::fs::Metadata) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        None
+    }
+}
+
+const REPLACED_OUTSIDE: &str = "goat.jsonl is shorter than the store wrote or is not the file it \
+     wrote: replaced or truncated outside the store";
 
 /// A read of the hot file that runs past its end: the store wrote more than the file now holds,
 /// so goat.jsonl was replaced or truncated outside the store (its append handle still points at
@@ -554,7 +585,7 @@ fn quarantine(slot: &mut Slot, e: StoreError) -> StoreError {
         && matches!(slot.health, Health::Ready | Health::Unsupported { .. })
     {
         slot.health = Health::Corrupt(REPLACED_OUTSIDE.into());
-        slot.writer = None;
+        slot.log_gen += 1;
         // Live readers disconnect; a resubscribe gets the CorruptLog.
         slot.subs.clear();
     }
@@ -765,6 +796,7 @@ impl Store {
         let epoch = Epoch::new(new_uuid());
         index.set_meta("epoch", epoch.as_str())?;
         let initial_faults = opts.faults;
+        let max_open_logs = opts.max_open_logs;
         let store = Store {
             root,
             opts,
@@ -791,6 +823,7 @@ impl Store {
             creating_done: std::sync::Condvar::new(),
             compact_pause: Mutex::new(None),
             sync_group: SyncGroup::default(),
+            writers: Mutex::new(crate::writers::Writers::new(max_open_logs)),
         };
         let mut report = StartupReport {
             threads: 0,
@@ -1022,7 +1055,9 @@ impl Store {
             header_end: 0,
             len: 0,
             synced_len: 0,
-            writer: None,
+            log_key: NEXT_LOG_KEY.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            log_gen: 0,
+            log_file_id: None,
             durable_dirty: false,
             stale: false,
             cache_error: None,
@@ -1839,11 +1874,11 @@ impl Store {
             return Ok(());
         }
         let result = (|| -> std::io::Result<()> {
-            let file = match slot.writer.as_ref() {
-                Some(w) => w.try_clone()?,
-                None => log::open_append(&slot.log_path())?,
-            };
-            self.sync_file(&file)
+            let open = lock(&self.writers).get((slot.log_key, slot.log_gen));
+            match open {
+                Some(file) => self.sync_file(&file),
+                None => self.sync_file(&log::open_append(&slot.log_path())?),
+            }
         })();
         match result {
             Ok(()) => {
@@ -1852,7 +1887,7 @@ impl Store {
             }
             Err(e) => {
                 slot.health = Health::Poisoned(e.to_string());
-                slot.writer = None;
+                self.drop_writer(slot);
                 Err(e.into())
             }
         }
@@ -1952,7 +1987,7 @@ impl Store {
         let created_event = LogEvent::ThreadCreated(created.clone());
         if let Some(field) = crate::known::event(&created_event) {
             return Err(StoreError::InvalidEvent(format!(
-                "unknown persisted enum in {field}"
+                "invalid or unknown value in {field}"
             )));
         }
         // 1. creation intent
@@ -2120,7 +2155,7 @@ impl Store {
                 // until a reopen reconciles it (recovery finishes or redoes the swap).
                 if renamed && matches!(slot.health, Health::Ready) {
                     slot.health = Health::Poisoned(format!("compaction failed after rename: {e}"));
-                    slot.writer = None;
+                    self.drop_writer(&mut slot);
                 }
                 return done(&mut slot);
             }
@@ -2136,13 +2171,15 @@ impl Store {
             Ok(len) => {
                 slot.len = len;
                 slot.synced_len = len;
-                slot.writer = None;
+                // The hot file is a new file now: the next handle is opened on it.
+                self.drop_writer(&mut slot);
+                slot.log_file_id = None;
                 slot.hints.clear();
                 slot.last_checkpoint = None;
             }
             Err(e) => {
                 slot.health = Health::Poisoned(format!("compaction swap failed: {e}"));
-                slot.writer = None;
+                self.drop_writer(&mut slot);
             }
         }
         done(&mut slot);
@@ -2171,7 +2208,7 @@ impl Store {
     ) -> Result<Option<String>> {
         let invalid = |msg: String| Err(StoreError::InvalidEvent(msg));
         if let Some(field) = crate::known::event(event) {
-            return invalid(format!("unknown persisted enum in {field}"));
+            return invalid(format!("invalid or unknown value in {field}"));
         }
         match event {
             // The steer send boundary: only a queued input, only into the active run.
@@ -2594,8 +2631,15 @@ impl Store {
         // same epoch, and the reader would resume with no reset. A failure poisons the thread and
         // nothing is published.
         if let Err(e) = self.write_log(slot, &bytes) {
+            self.drop_writer(slot);
+            // A log found replaced before anything was written is quarantined like one a read
+            // found; any other failure leaves the write's outcome uncertain.
+            if let StoreError::CorruptLog { detail, .. } = &e
+                && detail == REPLACED_OUTSIDE
+            {
+                return Err(quarantine(slot, e));
+            }
             slot.health = Health::Poisoned(e.to_string());
-            slot.writer = None;
             return Err(e);
         }
         if checkpoint_at.is_some() {
@@ -2640,18 +2684,47 @@ impl Store {
 
     /// Append `bytes` and make them durable (group commit on Apple, see `syncgroup`).
     fn write_log(&self, slot: &mut Slot, bytes: &[u8]) -> Result<()> {
-        if slot.writer.is_none() {
-            slot.writer = Some(log::open_append(&slot.log_path())?);
-        }
-        let writer = slot.writer.as_mut().expect("writer opened above");
-        writer.write_all(bytes)?;
+        let writer = self.writer(slot)?;
+        (&*writer).write_all(bytes)?;
         slot.len += bytes.len() as u64;
         if self.opts.fsync {
-            let writer = slot.writer.as_ref().expect("writer opened above");
-            self.sync_file(writer)?;
+            self.sync_file(&writer)?;
         }
         slot.synced_len = slot.len;
         Ok(())
+    }
+
+    /// The slot's append handle: the open one, or a new one checked against what the store wrote
+    /// (length `slot.len`, and on unix the same file as before). A file that does not match was
+    /// replaced or truncated outside the store: CorruptLog, and nothing is appended to it.
+    fn writer(&self, slot: &mut Slot) -> Result<Arc<File>> {
+        let key = (slot.log_key, slot.log_gen);
+        if let Some(file) = lock(&self.writers).get(key) {
+            return Ok(file);
+        }
+        let file = log::open_append(&slot.log_path())?;
+        let meta = file.metadata()?;
+        let id = file_id(&meta);
+        let same_file = match (slot.log_file_id, id) {
+            (Some(before), Some(now)) => before == now,
+            _ => true,
+        };
+        if meta.len() != slot.len || !same_file {
+            return Err(StoreError::CorruptLog {
+                thread: slot.id.to_string(),
+                detail: REPLACED_OUTSIDE.into(),
+            });
+        }
+        slot.log_file_id = id;
+        let file = Arc::new(file);
+        lock(&self.writers).insert(key, file.clone());
+        Ok(file)
+    }
+
+    /// Never use the slot's append handle again (and close it now).
+    fn drop_writer(&self, slot: &mut Slot) {
+        slot.log_gen += 1;
+        lock(&self.writers).forget(slot.log_key);
     }
 
     /// Write batched in-run card.json / index rows. The host calls this on a timer.
@@ -2735,6 +2808,7 @@ impl Store {
 
     fn cards_after_locked(shared: &Shared, after: Option<&CardCursor>) -> CardsRead {
         let cursor = CardCursor {
+            remotes: Vec::new(),
             epoch: shared.epoch.clone(),
             card_seq: shared.max_card_seq(),
         };
@@ -3268,10 +3342,34 @@ impl Store {
 
     /// Delete a thread: its folder goes to trash, then its row is removed.
     pub fn delete_thread(&self, id: &ThreadId) -> Result<()> {
+        self.delete_thread_inner(id, false).1
+    }
+
+    /// [Self::delete_thread], also answering the `cardSeq` of the card removal it published
+    /// (`CardUpdate::Removed`), present whenever the thread left the index, an error reported
+    /// after that included (the delete is then a fact; the error is about durability).
+    pub fn delete_thread_seq(&self, id: &ThreadId) -> (Option<u64>, Result<()>) {
         self.delete_thread_inner(id, false)
     }
 
-    fn delete_thread_inner(&self, id: &ThreadId, stop_after_rename: bool) -> Result<()> {
+    fn delete_thread_inner(
+        &self,
+        id: &ThreadId,
+        stop_after_rename: bool,
+    ) -> (Option<u64>, Result<()>) {
+        match self.delete_thread_rows(id, stop_after_rename) {
+            Ok((seq, result)) => (seq, result),
+            Err(e) => (None, Err(e)),
+        }
+    }
+
+    /// The delete itself: `Err` before anything changed; `Ok((seq, result))` once the folder is
+    /// renamed away (`seq` = the removal's `cardSeq` when the row was removed).
+    fn delete_thread_rows(
+        &self,
+        id: &ThreadId,
+        stop_after_rename: bool,
+    ) -> Result<(Option<u64>, Result<()>)> {
         let entry = self
             .slot(id)
             .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
@@ -3294,7 +3392,8 @@ impl Store {
         }
         lock(&self.shared).index.mark(id.as_str(), true, false)?;
         slot.durable_dirty = true;
-        slot.writer = None;
+        // Closed before the folder moves (Windows cannot move a folder with an open file in it).
+        self.drop_writer(&mut slot);
         let trash = self
             .threads_dir()
             .join(format!(".trash-{}-{}", id.as_str(), random_hex(8)));
@@ -3316,8 +3415,9 @@ impl Store {
             first_error = Some(e.into());
         }
         if stop_after_rename {
-            return first_error.map_or(Ok(()), Err);
+            return Ok((None, first_error.map_or(Ok(()), Err)));
         }
+        let removal_seq;
         {
             let mut shared = lock(&self.shared);
             // Remove the row only once the rename is durable. If the directory sync failed, a power
@@ -3339,6 +3439,7 @@ impl Store {
             let seq = shared.next_card_seq;
             shared.next_card_seq += 1;
             shared.last_deletion_seq = seq;
+            removal_seq = seq;
             let update = CardUpdate::Removed {
                 thread_id: id.clone(),
                 card_seq: seq,
@@ -3359,7 +3460,7 @@ impl Store {
         if first_error.is_none() {
             let _ = fs::remove_dir_all(&trash);
         }
-        first_error.map_or(Ok(()), Err)
+        Ok((Some(removal_seq), first_error.map_or(Ok(()), Err)))
     }
 
     /// The card index epoch (new for every `open`).
@@ -3414,6 +3515,11 @@ pub mod testing {
         *lock(&store.delete_pause) = barriers;
     }
 
+    /// How many append handles the store holds open.
+    pub fn open_logs(store: &Store) -> usize {
+        lock(&store.writers).len()
+    }
+
     /// Change the injected faults of a running store.
     pub fn set_faults(store: &Store, faults: Faults) {
         *lock(&store.faults) = faults;
@@ -3440,7 +3546,7 @@ pub mod testing {
 
     /// Run `delete_thread` and stop right after the folder moved to trash.
     pub fn delete_thread_stopping_after_rename(store: &Store, id: &ThreadId) -> Result<()> {
-        store.delete_thread_inner(id, true)
+        store.delete_thread_inner(id, true).1
     }
 }
 

@@ -72,3 +72,71 @@ describe("GOAT 2 fleet adapter (lane R-E)", () => {
     expect(adapt(snapshot(40), true).history.get(key)).toHaveLength(2);
   });
 });
+
+describe("GOAT 2 fleet adapter: known and unknown counts (lane R-E slice F)", () => {
+  const since = "2026-11-29T00:00:00.000Z";
+  const sample = { cpuPercent: 1, memoryUsedBytes: 1, memoryTotalBytes: 2, loadPerCore: 0.1,
+    disk: { level: "ok", since, availableBytes: 1, totalBytes: 2 }, maxThreads: null, heavySlots: 0,
+    pressure: { level: "ok", since, reasons: [], loadPerCore: 0.1, eventLoopDelayMs: null },
+    admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null } } as const;
+  const machine = (id: string, extra: Record<string, unknown> = {}) =>
+    ({ status: { machine: { nodeId: id, name: id }, state: "online" }, ...extra }) as unknown as import("@goat2/contracts-rs").FleetMachine;
+  it("a machine with neither counters nor a sample has an unknown running count", () => {
+    const view = createGoat2FleetAdapter(() => 1)({ machines: [machine("a")] }, true);
+    expect(view.runningKnown).toBe(false);
+    expect(view.runningKnownIds.has("a")).toBe(false);
+    expect(view.attentionKnown).toBe(false);
+  });
+  it("known zero counts are known", () => {
+    const view = createGoat2FleetAdapter(() => 1)({ machines: [machine("a", { work: { running: 0, attention: 0, agents: [] } })] }, true);
+    expect(view.runningKnown).toBe(true);
+    expect(view.attentionKnown).toBe(true);
+    expect(view.snapshot.totals).toMatchObject({ running: 0, attention: 0 });
+  });
+  it("totals are known only when every counted machine reports them", () => {
+    const view = createGoat2FleetAdapter(() => 1)({ machines: [
+      machine("a", { work: { running: 1, attention: 1, agents: [] } }),
+      machine("b", { sample }),
+    ] }, true);
+    // b reports running through its sample but no need-you counts: the need-you total would be partial.
+    expect(view.runningKnown).toBe(true);
+    expect(view.attentionKnown).toBe(false);
+    // Counts from a machine that is not counted (offline) do not make the totals known.
+    const offline = createGoat2FleetAdapter(() => 1)({ machines: [
+      machine("a"),
+      { ...machine("c", { work: { running: 0, attention: 0, agents: [] } }), status: { machine: { nodeId: "c", name: "c" }, state: "offline" } } as never,
+    ] }, true);
+    expect(offline.attentionKnown).toBe(false);
+    expect(offline.runningKnown).toBe(false);
+  });
+});
+
+describe("Fleet screen text with unknown counts (lane R-E slice F review)", () => {
+  const machine = (id: string, state: string, extra: Record<string, unknown> = {}) =>
+    ({ status: { machine: { nodeId: id, name: id }, state }, ...extra }) as unknown as import("@goat2/contracts-rs").FleetMachine;
+  it("a machine without counters or a sample reads 'Reading…', not 0 running", async () => {
+    const { machineLine } = await import("./FleetScreen");
+    const view = createGoat2FleetAdapter(() => 1)({ machines: [machine("a", "online")] }, true);
+    expect(machineLine(view, view.snapshot.machines[0]!, true)).toBe("Reading…");
+    const known = createGoat2FleetAdapter(() => 1)({ machines: [machine("a", "online", { work: { running: 0, attention: 0, agents: [] } })] }, true);
+    expect(machineLine(known, known.snapshot.machines[0]!, true)).toBe("0 running");
+  });
+  it("the Overview badge shows a need-you total only when it is complete", async () => {
+    const { overviewAttention } = await import("./FleetScreen");
+    const mixed = createGoat2FleetAdapter(() => 1)({ machines: [
+      machine("a", "online", { work: { running: 1, attention: 2, agents: [] } }),
+      machine("b", "online"),
+    ] }, true);
+    expect(overviewAttention(mixed)).toBeNull();
+    const complete = createGoat2FleetAdapter(() => 1)({ machines: [machine("a", "online", { work: { running: 1, attention: 2, agents: [] } })] }, true);
+    expect(overviewAttention(complete)).toBe(2);
+    // An offline machine is outside the totals, as in v1 (only answering GOAT servers are counted; its shells are
+    // too stale to count, packages/client-runtime/src/state/fleet.ts:445-447, 609-612 @916b5ccc1b2).
+    const withOffline = createGoat2FleetAdapter(() => 1)({ machines: [
+      machine("a", "online", { work: { running: 1, attention: 2, agents: [] } }),
+      machine("b", "offline"),
+    ] }, true);
+    expect(overviewAttention(withOffline)).toBe(2);
+    expect(withOffline.snapshot.totals.machines).toBe(1);
+  });
+});

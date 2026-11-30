@@ -10,7 +10,8 @@ pub mod commands;
 pub mod mcp_ops;
 pub mod sched;
 pub mod settle;
-mod side_chat;
+pub(crate) mod side_chat;
+mod stop_agents;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -60,6 +61,9 @@ pub struct HostOptions {
     pub max_starts: usize,
     pub max_children: usize,
     pub idle_stop: Duration,
+    /// How long a title job may take (v1 OwnedEffectDeadline.generateTitle: 120 s; tests shorten
+    /// it).
+    pub title_deadline: Duration,
     pub collect_window: Duration,
     pub child_coalesce: Duration,
     pub memory_limit_bytes: u64,
@@ -75,6 +79,9 @@ pub struct HostOptions {
     /// How long refresh_providers waits for the providers state when it is busy and no list
     /// was published yet (default the per-provider probe bound); past it, an error.
     pub refresh_busy_within: Duration,
+    /// How long `stop_agents` waits for its stopped runs to end before it answers stopping
+    /// (C5-12: 10 s per command, all targets at once).
+    pub stop_agents_wait: Duration,
     /// Settle a thread after this long without activity (v1 `sidebarAutoSettleAfterDays`,
     /// default 7 days, settingsAppearance.ts:37); `None` turns automatic settlement off.
     pub auto_settle_after: Option<Duration>,
@@ -111,6 +118,7 @@ impl HostOptions {
             max_starts: MAX_CONCURRENT_STARTS,
             max_children: MAX_CHILDREN_PER_BOT,
             idle_stop: Duration::from_secs(ENGINE_IDLE_STOP_SECS),
+            title_deadline: crate::thread_actions::title::TITLE_DEADLINE,
             collect_window: Duration::from_millis(COLLECT_WINDOW_MS),
             child_coalesce: Duration::from_millis(CHILD_WAKE_COALESCE_MS),
             memory_limit_bytes: ENGINE_GROUP_MEMORY_LIMIT_BYTES,
@@ -119,6 +127,7 @@ impl HostOptions {
             subagent_item_grace: Duration::from_secs(60),
             refresh_answer_within: crate::providers::REFRESH_ANSWER_WITHIN,
             refresh_busy_within: crate::providers::PROBE_DEADLINE,
+            stop_agents_wait: Duration::from_secs(10),
             auto_settle_after: Some(Duration::from_millis(
                 (crate::thread_actions::rules::DEFAULT_AUTO_SETTLE_AFTER_DAYS
                     * crate::thread_actions::rules::DAY_MS) as u64,
@@ -266,11 +275,20 @@ struct StreamingText {
 pub(crate) struct Inner {
     pub opts: HostOptions,
     pub store: Arc<dyn ThreadStore>,
+    /// Title generations at once (thread_actions/title.rs): one, apart from the run start slots
+    /// so a slow title never holds up a thread's start.
+    pub title_jobs: Arc<tokio::sync::Semaphore>,
+    /// Threads with a title job running (thread_actions/title.rs): a pending request whose job is
+    /// gone (its completion could not be saved) is settled by the next request.
+    pub title_running: Mutex<std::collections::HashSet<ThreadId>>,
     pub sched: Arc<Scheduler>,
     pub pressure: Arc<crate::pressure::Monitor>,
     pressure_now: tokio::sync::watch::Sender<crate::pressure::Snapshot>,
     /// The last machine reading and this machine's name and id, for the fleet feed (lane R-E).
     fleet_reading: Mutex<Option<goat2_fleet::Reading>>,
+    /// This machine's work counters for the fleet feed (lane C's FleetMachineWork, R-C3): kept from card changes,
+    /// one thread at a time. None until seeded from the stored cards (the feed then sends no counts).
+    fleet_work: Mutex<Option<goat2_fleet::work::WorkCounter>>,
     /// This machine for the fleet feed: its MachineRef, or why the feed is off (device id unreadable).
     machine: OnceLock<Result<goat2_contracts::MachineRef, String>>,
     pub stall: StallRecorder,
@@ -302,6 +320,7 @@ pub(crate) struct Inner {
     start_seq: std::sync::atomic::AtomicU64,
     starts_settled: tokio::sync::Notify,
     pub bots: Mutex<Vec<BotProfile>>,
+    pub bot: crate::bot::BotState,
     pub dedupe: Mutex<HashMap<String, commands::DedupeEntry>>,
     /// Commands that run without the command lock and have not answered yet, by
     /// clientRequestId: a repeat waits for the running one's reply.
@@ -316,6 +335,8 @@ pub(crate) struct Inner {
     pub cursor_phases: crate::cursor::ScreenCursorPhases,
     /// Turn checkpoints and the Changes tab's diffs (lane P3-D).
     pub checkpoints: Arc<crate::checkpoint::CheckpointService>,
+    /// Files a thread keeps for its frames and the URLs that serve them (P3-R).
+    pub assets: Arc<crate::assets::AssetService>,
     /// Sign-in links of open `signin` requests, by request. Memory only (see [SigninLink]).
     /// With the order each link was set in (a refreshed link counts as new).
     signin_links: Mutex<SigninLinks>,
@@ -337,6 +358,9 @@ pub(crate) struct Inner {
     /// subscribers (whose cursor skips anything at or below the last seq they sent) see one
     /// thread's lines in seq order whichever task wrote them (actor, commands, auto-settle).
     publish_order: Mutex<HashMap<ThreadId, Arc<Mutex<()>>>>,
+    /// The keyed-record store (`<dataDir>/mcp-keys/`), opened on first use and shared by the
+    /// MCP router and the host's commands.
+    keys: Mutex<Option<crate::mcp::keys::KeysHandle>>,
 }
 
 /// Called with (snapshot seq, live engine process groups). The seq is assigned under the same
@@ -430,8 +454,15 @@ impl Host {
         let cursor = crate::cursor::CursorHub::new();
         let cursor_phases = cursor.phases();
         let checkpoints = crate::checkpoint::CheckpointService::new(opts.data_dir.clone());
+        let assets = Arc::new(crate::assets::AssetService::new(
+            opts.data_dir.join("threads"),
+            store.clone(),
+            Some(opts.data_dir.clone()),
+        ));
         let host = Self {
             inner: Arc::new(Inner {
+                title_jobs: Arc::new(tokio::sync::Semaphore::new(1)),
+                title_running: Mutex::new(Default::default()),
                 sched: Scheduler::new(opts.max_runs, opts.max_starts),
                 pressure: Arc::new(crate::pressure::Monitor::new(
                     opts.pressure_settings.clone(),
@@ -442,6 +473,7 @@ impl Host {
                 ))
                 .0,
                 fleet_reading: Mutex::new(None),
+                fleet_work: Mutex::new(None),
                 machine: OnceLock::new(),
                 opts,
                 store,
@@ -465,6 +497,7 @@ impl Host {
                 start_seq: std::sync::atomic::AtomicU64::new(0),
                 starts_settled: tokio::sync::Notify::new(),
                 bots: Mutex::new(Vec::new()),
+                bot: crate::bot::BotState::default(),
                 dedupe: Mutex::new(HashMap::new()),
                 in_flight: Mutex::new(HashMap::new()),
                 command_lock: tokio::sync::Mutex::new(()),
@@ -473,6 +506,7 @@ impl Host {
                 cursor,
                 cursor_phases,
                 checkpoints,
+                assets,
                 signin_links: Mutex::new((0, HashMap::new())),
                 providers,
                 projects,
@@ -482,6 +516,7 @@ impl Host {
                 engine_groups_hook: Mutex::new(EngineGroupsNotifier { hook: None, seq: 0 }),
                 tasks: Mutex::new(Vec::new()),
                 publish_order: Mutex::new(HashMap::new()),
+                keys: Mutex::new(None),
             }),
         };
         Ok(host)
@@ -591,11 +626,13 @@ impl Host {
         settle::settle_and_resume(self, settled).await?;
         self.spawn_flusher();
         self.spawn_cursor_flusher();
-        commands::load_bots(self)?;
+        crate::bot::registry::load_bots(self)?;
+        crate::bot::start(self);
         commands::rebuild_dedupe(self).await;
         self.spawn_memory_sampler();
         crate::thread_actions::timers::start(self);
         self.spawn_pressure_monitor();
+        self.spawn_fleet_work();
         // Providers are probed on demand (first subscription or an explicit refresh), never at
         // startup: a probe runs the provider's CLI, which a host that nobody shows providers to
         // (tests, parity replays) must not do.
@@ -799,6 +836,63 @@ impl Host {
             .clone()
     }
 
+    /// Interrupt one run of a thread (stop_agents; P5-M's v1 `thread.interrupt`), fenced in the
+    /// thread's actor: with `args.run_id` only that run (another active run, or none, answers
+    /// already_finished and does nothing), else the active run (or nothing_to_interrupt). It
+    /// never stops the run's wait-mode children: their waits end with the run, they keep
+    /// running. `hold_queue` holds the queue as the Stop button does (released by
+    /// resume_queue or a send that releases a Stop hold); false leaves it, so the next queued
+    /// input starts. The caller authorizes (a parent's child, the person's own thread).
+    pub async fn interrupt_thread(
+        &self,
+        args: crate::api::InterruptArgs,
+        hold_queue: bool,
+    ) -> Result<crate::api::InterruptOutcome, actor::Refusal> {
+        if args.stop_cascade {
+            return Err(actor::Refusal::new(
+                crate::api::Reason::NotAvailable,
+                "stopCascade is not available for an interrupt",
+            ));
+        }
+        let crate::api::InterruptArgs {
+            thread_id,
+            run_id,
+            reason,
+            stopped_by,
+            ..
+        } = args;
+        commands::ask(self, &thread_id, |reply| actor::Msg::Interrupt {
+            run_id,
+            hold: hold_queue,
+            reason,
+            stopped_by,
+            reply,
+        })
+        .await
+    }
+
+    /// The host's keyed-record store: MCP keyed outcomes and the [crate::mcp::keys::KeyDomain]s
+    /// (one file, one privacy check, one prune), opened on first use and kept for this host
+    /// start; an open that failed is tried again on the next use.
+    pub(crate) fn keys(&self) -> crate::mcp::keys::KeysHandle {
+        use crate::mcp::keys::{Keys, KeysHandle, open_handle};
+        let mut cached = self.inner.keys.lock().expect("keys");
+        // A store that could not be opened (no data dir yet, a passing filesystem error) is
+        // tried again on the next use; until then keyed calls are refused (review P2).
+        if let Some(handle) = cached
+            .as_ref()
+            .filter(|h| !matches!(h.0, Keys::Unavailable))
+        {
+            if let Some(store) = handle.durable() {
+                store.ensure_pruning();
+            }
+            return handle.clone();
+        }
+        let handle: KeysHandle = open_handle(Some(self.inner.opts.data_dir.clone()));
+        *cached = Some(handle.clone());
+        handle
+    }
+
     pub(crate) fn track(&self, task: &tokio::task::JoinHandle<()>) {
         self.inner
             .tasks
@@ -851,6 +945,54 @@ impl Host {
             .filter(|tx| !tx.is_closed())
             .cloned();
         tx.is_some_and(|tx| tx.send(msg).is_ok())
+    }
+
+    /// Delete a thread from the store and broadcast the card removal, under the thread's publish
+    /// lock so no write of it is broadcast after the removal.
+    pub(crate) fn delete_published(&self, id: &ThreadId) -> (Option<u64>, StoreResult<()>) {
+        let order = self.publish_order(id);
+        let _ordered = order.lock().expect("publish order");
+        let (seq, result) = self.inner.store.delete_seq(id);
+        if let Some(card_seq) = seq {
+            let _ = self.inner.cards_tx.send(CardUpdate::Removed {
+                thread_id: id.clone(),
+                card_seq,
+            });
+        }
+        (seq, result)
+    }
+
+    /// Retire a deleted thread's actor (`tx`, the one that took [Msg::Delete]) once the store
+    /// delete is done or failed. One step under the actors lock: its map entry goes (only if it is
+    /// still this actor, never a newer one) and only then is it told to end, so no command can see
+    /// its closed mailbox while the entry still names it. After a failed delete the card is still
+    /// there and the next command spawns a fresh actor for it.
+    pub(crate) fn retire_actor(&self, id: &ThreadId, tx: &mpsc::UnboundedSender<Msg>) {
+        let mut actors = self.inner.actors.lock().expect("actors");
+        if actors
+            .get(id)
+            .is_some_and(|current| current.same_channel(tx))
+        {
+            actors.remove(id);
+        }
+        let _ = tx.send(Msg::Forget);
+    }
+
+    /// After a thread was deleted from the store (its actor already retired by
+    /// [Host::retire_actor]): drop what the host kept for it (its runtime row, session entry, live
+    /// subscriptions, publish lock and agent tokens). A later message for the id finds no card and
+    /// spawns nothing.
+    pub(crate) fn forget_thread(&self, id: &ThreadId) {
+        self.stream_clear(id);
+        self.inner.runtime.lock().expect("runtime").remove(id);
+        self.inner.sessions.lock().expect("sessions").remove(id);
+        self.inner.live.lock().expect("live").remove(id);
+        self.inner
+            .publish_order
+            .lock()
+            .expect("publish order")
+            .remove(id);
+        self.revoke_tokens(id);
     }
 
     /// Subscribe to the providers list; the first subscription starts the initial probes.
@@ -1456,6 +1598,11 @@ impl Host {
         self.inner.approval_values.register_screen_token(value)
     }
 
+    /// The bot profiles now.
+    pub(crate) fn bots_snapshot(&self) -> Vec<BotProfile> {
+        self.inner.bots.lock().expect("bots").clone()
+    }
+
     pub(crate) fn bot(&self, id: &BotId) -> Option<BotProfile> {
         self.inner
             .bots
@@ -1510,6 +1657,62 @@ impl Host {
     /// Read this machine every pressure interval (v1 HostPressureMonitor: 30 s) and hand the
     /// level to run admission. The first reading is taken at once; a level only rises after
     /// the sustain time, so a fresh host admits runs as before.
+    /// Keep the fleet's work counters (R-E slice F): seeded from the stored cards, then updated per card change; a
+    /// lagged card feed starts over from the store (as the snooze wake loop does). Fleet subscribers wake only when
+    /// a count changes.
+    fn spawn_fleet_work(&self) {
+        let weak = Arc::downgrade(&self.inner);
+        let task = tokio::spawn(async move {
+            let mut rx = {
+                let Some(inner) = weak.upgrade() else { return };
+                // Subscribe before reading the index: no change falls between the two.
+                let rx = inner.cards_tx.subscribe();
+                let mut counter = goat2_fleet::work::WorkCounter::default();
+                counter.reset(inner.store.cards().iter());
+                *inner.fleet_work.lock().expect("fleet work") = Some(counter);
+                inner.sched.touch();
+                rx
+            };
+            loop {
+                let msg = rx.recv().await;
+                let Some(inner) = weak.upgrade() else { return };
+                let changed = {
+                    let mut guard = inner.fleet_work.lock().expect("fleet work");
+                    let Some(counter) = guard.as_mut() else {
+                        return;
+                    };
+                    match msg {
+                        Ok(CardUpdate::Changed(card)) => counter.update(&card),
+                        Ok(CardUpdate::Removed {
+                            thread_id,
+                            card_seq,
+                        }) => counter.remove(thread_id.as_str(), card_seq),
+                        Ok(_) => false,
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            counter.reset(inner.store.cards().iter());
+                            true
+                        }
+                        Err(broadcast::error::RecvError::Closed) => return,
+                    }
+                };
+                if changed {
+                    inner.sched.touch();
+                }
+            }
+        });
+        self.track(&task);
+    }
+
+    /// This machine's work counters as lane C's FleetMachineWork; None until they are seeded.
+    pub fn fleet_work(&self) -> Option<goat2_contracts::FleetMachineWork> {
+        self.inner
+            .fleet_work
+            .lock()
+            .expect("fleet work")
+            .as_ref()
+            .map(|c| c.work())
+    }
+
     fn spawn_pressure_monitor(&self) {
         // This machine's id and name for the fleet feed, read once beside the first pressure
         // reading: the persisted device id (v1 environment-id, made once into the data dir) and
@@ -1758,6 +1961,49 @@ fn new_live() -> LiveThread {
 #[cfg(test)]
 mod shutdown_tests {
     use super::*;
+
+    /// P5-T delete review r3 (P1): retiring a deleted thread's actor removes its map entry and
+    /// tells it to end in one step, and never removes a newer actor that took the id.
+    #[tokio::test]
+    async fn retiring_a_deleted_actor_never_removes_a_newer_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        let id = ThreadId::new("thr_retire".to_owned());
+        let (old, mut old_rx) = mpsc::unbounded_channel();
+        let (newer, _newer_rx) = mpsc::unbounded_channel();
+        // A newer actor already holds the id: a late retire of the old one leaves it in place.
+        host.inner
+            .actors
+            .lock()
+            .unwrap()
+            .insert(id.clone(), newer.clone());
+        host.retire_actor(&id, &old);
+        assert!(matches!(old_rx.try_recv(), Ok(Msg::Forget)));
+        assert!(
+            host.inner
+                .actors
+                .lock()
+                .unwrap()
+                .get(&id)
+                .is_some_and(|tx| tx.same_channel(&newer))
+        );
+        // The deleted actor still holds the id: its entry is gone by the time it is told to end.
+        host.inner
+            .actors
+            .lock()
+            .unwrap()
+            .insert(id.clone(), old.clone());
+        host.retire_actor(&id, &old);
+        assert!(matches!(old_rx.try_recv(), Ok(Msg::Forget)));
+        assert!(host.inner.actors.lock().unwrap().get(&id).is_none());
+    }
 
     /// Holds a Host clone and drops it slowly, as an aborted actor or flusher still being torn
     /// down does.

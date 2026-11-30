@@ -51,6 +51,10 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ "$(uname -s)" == "Darwin" ]] || { echo "GOAT 2 (Dev) packaging is macOS only" >&2; exit 1; }
+# GOAT2_DEV_INSPECT=1 builds an app that still accepts a Node inspector (--inspect, SIGUSR1); by default
+# the Electron fuse is off, so no other process can attach to the installed Dev app (owner 2026-11-30).
+GOAT2_DEV_INSPECT="${GOAT2_DEV_INSPECT:-}"
+[[ -z "$GOAT2_DEV_INSPECT" || "$GOAT2_DEV_INSPECT" == "1" ]] || { echo "GOAT2_DEV_INSPECT must be unset or 1" >&2; exit 2; }
 # One Dev build at a time per machine: the build worktree and its output are shared (review devbuild-2).
 BUILD_LOCK="/tmp/goat2-devbuild.lock"
 # Fixed: install and remote builds always use this folder (review devbuild4-1). There is no override;
@@ -267,7 +271,7 @@ if [[ $INSTALL == 1 ]]; then
     # can read from this ssh session. The build host serialises its own builds with its build lock and
     # hands the app over in a folder only this run uses.
     ssh -o BatchMode=yes "$BUILD_HOST" \
-      "zsh -l -c 'bash \$HOME/$REMOTE_SCRIPT --build-sha $SHA --out-tag $OUT_TAG' < /dev/null; rc=\$?; rm -f \$HOME/$REMOTE_SCRIPT; exit \$rc"
+      "zsh -l -c 'GOAT2_DEV_INSPECT=$GOAT2_DEV_INSPECT bash \$HOME/$REMOTE_SCRIPT --build-sha $SHA --out-tag $OUT_TAG' < /dev/null; rc=\$?; rm -f \$HOME/$REMOTE_SCRIPT; exit \$rc"
     STAGE="$(mktemp -d "${TMPDIR:-/tmp}/goat2-devbuild-fetch.XXXXXX")"
     echo "==> copying the app back from $BUILD_HOST"
     rsync -a --delete "$BUILD_HOST:$OUT_ROOT/$OUT_TAG/" "$STAGE/"
@@ -345,7 +349,9 @@ if ! pnpm -r typecheck; then
   exit 1
 fi
 echo "==> checks: cargo test --workspace --locked"
-if ! cargo test --workspace --locked; then
+# Four test threads per binary (owner 2026-11-30): mac-studio also runs other lanes' gates, and slot-wait
+# tests timed out under that load with the default one thread per core. Fewer threads, never skipped tests.
+if ! RUST_TEST_THREADS="${RUST_TEST_THREADS:-4}" cargo test --workspace --locked; then
   echo "cargo test failed on $BRANCH $COMMIT: not building $APP_NAME" >&2
   exit 1
 fi
@@ -473,7 +479,7 @@ cat > "$RES/app/package.json" <<EOF
 { "name": "goat2-dev", "productName": "$APP_NAME", "version": "0.0.$BUILD_NUMBER", "type": "module", "main": "dist/main.js" }
 EOF
 cat > "$RES/app/build-info.json" <<EOF
-{ "commit": "$COMMIT", "sha": "$SHA", "branch": "$BRANCH", "dirty": $DIRTY, "builtAt": "$BUILT_AT" }
+{ "commit": "$COMMIT", "sha": "$SHA", "branch": "$BRANCH", "dirty": $DIRTY, "builtAt": "$BUILT_AT", "inspect": $([[ "$GOAT2_DEV_INSPECT" == "1" ]] && echo true || echo false) }
 EOF
 cp "$HOST_BIN" "$RES/bin/goat2-host"
 cp "$BRIDGE_BIN" "$RES/bin/goat2-acp-mcp-bridge"
@@ -484,6 +490,9 @@ mkdir -p "$RES/engine-helper"
 cp "$HELPER_DEPLOY/package.json" "$RES/engine-helper/package.json"
 ditto "$HELPER_DEPLOY/dist" "$RES/engine-helper/dist"
 ditto "$HELPER_DEPLOY/node_modules" "$RES/engine-helper/node_modules"
+
+echo "==> Electron fuses (Node inspector off unless GOAT2_DEV_INSPECT=1)"
+node apps/desktop/scripts/set-electron-fuses.ts "$APP"
 
 echo "==> ad-hoc signing (@electron/osx-sign, v1 entitlements)"
 node apps/desktop/scripts/sign-macos-ad-hoc.ts "$APP"

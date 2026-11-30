@@ -302,7 +302,7 @@ fn read_parent(
     ))
 }
 
-fn item_text(
+pub(crate) fn item_text(
     store: &dyn ThreadStore,
     parent: &ThreadId,
     blob: Option<&BlobRef>,

@@ -24,4 +24,12 @@ itemId?: string,
  * TurnItem id of the item that created this entry; fixed like `firstSeq`. Absent in
  * entries folded before this field; null is invalid; bounded like `itemId`.
  */
-firstItemId?: string, runId: RunId, status: TurnItemStatus, title?: string, task?: string, model?: string, childThreadId?: ThreadId, firstSeq: number, lastSeq: number, firstAt: string, lastAt: string, };
+firstItemId?: string,
+/**
+ * `TurnItem.ordinal` of the same latest item that sets `itemId`, `runId` and `lastSeq`, so
+ * a client can order a live item of the same run (which has an ordinal but no log seq)
+ * against this snapshot. The thread-store fold sets it on insert and on every update, also
+ * when that item's id is left out for being out of bound. Absent in entries folded before
+ * this field: the order against a live item is then unknown. Null is invalid.
+ */
+itemOrdinal?: number, runId: RunId, status: TurnItemStatus, title?: string, task?: string, model?: string, childThreadId?: ThreadId, firstSeq: number, lastSeq: number, firstAt: string, lastAt: string, };

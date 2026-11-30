@@ -52,11 +52,16 @@ fn frames_carry_no_jsonrpc_member() {
 #[test]
 fn unknown_notifications_and_bad_params_are_skippable() {
     assert_eq!(
-        parse_notification("account/rateLimits/updated", json!({})),
+        parse_notification("thread/compacted", json!({})),
         Notification::Unknown {
-            method: "account/rateLimits/updated".into()
+            method: "thread/compacted".into()
         }
     );
+    // A known method whose params do not decode is Malformed (rate limits need rateLimits).
+    assert!(matches!(
+        parse_notification("account/rateLimits/updated", json!({})),
+        Notification::Malformed { .. }
+    ));
     assert!(matches!(
         parse_notification("turn/started", json!({"threadId": 5})),
         Notification::Malformed { .. }

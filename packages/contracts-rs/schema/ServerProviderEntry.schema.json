@@ -974,6 +974,20 @@
       ],
       "type": "object"
     },
+    "ProviderUsageStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "unavailable",
+            "stale"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "ProviderUsageWindow": {
       "description": "v1 `ServerProviderUsageWindow` (subset): one rate-limit window of an account, e.g. \"Weekly\".",
       "properties": {
@@ -1049,6 +1063,10 @@
         },
         "providerInstanceId": {
           "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "status": {
+          "$ref": "#/$defs/ProviderUsageStatus",
+          "description": "As [ProviderUsageSnapshot::status]; absent-only."
         },
         "windows": {
           "items": {
@@ -1638,7 +1656,7 @@
     },
     "usage": {
       "$ref": "#/$defs/ProviderWireUsage",
-      "description": "Wire-only latest engine-reported usage, never persisted. At this version no producer exists,\nso the host sends it absent. Lane E2's EngineEvent::ProviderUsage and Host::provider_usage\n(goat2 9514279a23d clears account_id), plus lane B's Codex driver, fill it in their slices.\nThe host publishes the entire providers frame on changes; account identifiers stay off wire."
+      "description": "Wire-only latest engine-reported usage for this instance, never persisted; absent until an\nengine reports (EngineEvent::ProviderUsage; drivers that never report leave it absent), and\nabsent again after a settings write, sign-in or sign-out until the next report (the host\nforgets it whenever the instance's account may have changed). The\nhost keeps the latest snapshot per account in memory and serves it here with account_id\ncleared (goat2 d85eb094216). The host publishes the entire providers frame on changes;\naccount identifiers stay off the wire."
     }
   },
   "required": [

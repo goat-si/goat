@@ -27,7 +27,7 @@ use crate::approvals::{self, SessionAllowance, WaitingCtx};
 use crate::attachments::{self, AttachmentResolver};
 use crate::contract::{
     EngineDriver, EngineItemLocator, EngineRef, EngineTurnRef, ItemId, ProviderRequestKind,
-    RequestId, RequestKind, RequestOutcome, RuntimeMode, ThreadId,
+    RequestId, RequestKind, RequestOutcome, RuntimeMode, ThreadId, TurnItem,
 };
 use crate::home_layout::{self, HomeLayout, Redactor};
 use crate::items::{self, ItemContext};
@@ -58,6 +58,8 @@ const CREDENTIALS_REJECTED_REASON: &str =
 pub struct CodexDiagnostic {
     /// Short id the reason names.
     pub id: String,
+    /// The thread the diagnostic belongs to. Text generation without a thread
+    /// (`TextGenerationRequest::thread_id` `None`) files under the provider instance id instead.
     pub thread_id: String,
     /// "start" or "exit".
     pub what: &'static str,
@@ -196,6 +198,15 @@ impl EngineFactory for CodexEngineFactory {
     /// v1 `CodexProviderCapabilitiesV2` (src/capabilities.rs, compared whole by a test).
     fn capabilities(&self) -> crate::contract::ProviderCapabilities {
         crate::capabilities::codex_capabilities()
+    }
+
+    /// v1 `CodexTextGeneration` (src/text_generation.rs): one `codex exec` per call.
+    async fn generate_text(
+        &self,
+        target: &ProviderTarget,
+        request: goat2_engine_api::TextGenerationRequest,
+    ) -> Result<serde_json::Value, EngineError> {
+        crate::text_generation::generate(&self.options, target, request).await
     }
 
     /// v1 `checkCodexProviderStatus` (src/probe.rs): install, version, sign-in and Codex's own
@@ -671,14 +682,13 @@ async fn start_launched(
         .as_ref()
         .map(|t| t.instance_id.as_str().to_string())
         .unwrap_or_else(|| spec.engine.provider_instance_id.as_str().to_string());
+    let output_redaction =
+        crate::output::OutputRedaction::new(&spec.mcp.bearer_token, redact.needles());
     let actor = Actor {
         rejected,
         instance,
         redact: redact.clone(),
-        output_redaction: crate::output::OutputRedaction::new(
-            &spec.mcp.bearer_token,
-            redact.needles(),
-        ),
+        output_redaction: output_redaction.clone(),
         options,
         spec_thread: spec.thread_id.clone(),
         cwd: spec.engine.cwd.clone(),
@@ -686,7 +696,7 @@ async fn start_launched(
         codex_thread: codex_thread_id.clone(),
         runtime_mode: spec.engine.runtime_mode,
         child: Some(child),
-        conn,
+        conn: conn.clone(),
         inbound,
         commands: command_rx,
         internal,
@@ -705,6 +715,7 @@ async fn start_launched(
         resume_busy: opened_active,
         status_gen: 0,
         stopped_turns: HashSet::new(),
+        usage: Default::default(),
         early: Vec::new(),
         pending: HashMap::new(),
         allowance: SessionAllowance::default(),
@@ -717,12 +728,23 @@ async fn start_launched(
     };
     let mut actor = actor;
     actor.arm_idle();
+    read_usage(
+        actor.conn.clone(),
+        actor.internal.clone(),
+        actor.usage.generation(),
+    )
+    .await;
     tokio::spawn(actor.run());
     Ok(EngineHandle {
         session: Box::new(CodexSession {
             commands,
             pgid,
             redact,
+            output_redaction,
+            conn,
+            cwd: spec.engine.cwd.clone(),
+            thread_id: spec.thread_id.clone(),
+            codex_thread_id: codex_thread_id.clone(),
         }),
         events: event_rx,
         engine_ref: EngineRef {
@@ -807,7 +829,7 @@ const DIAGNOSTIC_BYTES: usize = 8000;
 
 /// Hand Codex's stderr (scrubbed) to the diagnostics sink; returns the "; details: diag <id>"
 /// suffix for the reason, or nothing when there is no sink or no stderr.
-fn diagnostic_ref(
+pub(crate) fn diagnostic_ref(
     options: &CodexEngineOptions,
     redact: &Redactor,
     thread_id: &str,
@@ -888,6 +910,13 @@ enum Command {
 pub struct CodexSession {
     commands: mpsc::UnboundedSender<Command>,
     pgid: u32,
+    conn: Connection,
+    thread_id: ThreadId,
+    codex_thread_id: String,
+    /// The thread workspace: re-read patches name files inside it repo-relative (v1).
+    cwd: String,
+    /// The GOAT MCP token and the private home never leave in a re-read output either.
+    output_redaction: crate::output::OutputRedaction,
     /// The instance's private home never leaves in a reason or error.
     redact: Redactor,
 }
@@ -999,6 +1028,79 @@ impl EngineSession for CodexSession {
         Ok(())
     }
 
+    async fn read_item(&self, locator: &EngineItemLocator) -> Result<TurnItem, EngineError> {
+        // One item of one turn (app-server thread/items/read, schema codex-0.167.0
+        // v2/ThreadItemsReadParams.json), not the whole history (thread/read includeTurns,
+        // deprecated for paginated threads; lane B review). Deadline: transport::deadline_for.
+        let fail = |what: &str| EngineError::Transport(what.to_string());
+        let result: Value = self
+            .conn
+            .request(
+                "thread/items/read",
+                &json!({
+                    "threadId": self.codex_thread_id,
+                    "turnId": locator.turn_id,
+                    "itemIds": [locator.item_id],
+                }),
+            )
+            .await
+            .map_err(|e| EngineError::Transport(self.redact.diagnostic(&e.to_string())))?;
+        let entry = result
+            .get("data")
+            .and_then(Value::as_array)
+            .ok_or_else(|| fail("thread/items/read response missing data"))?
+            .iter()
+            .find(|entry| {
+                entry.pointer("/item/id").and_then(Value::as_str) == Some(locator.item_id.as_str())
+            })
+            .ok_or_else(|| EngineError::Unavailable("Codex item not found".into()))?;
+        let raw = entry.get("item").expect("matched on /item/id");
+        let native: crate::protocol::server::ThreadItem = serde_json::from_value(raw.clone())
+            .map_err(|e| fail(&self.redact.diagnostic(&format!("invalid Codex item: {e}"))))?;
+        let ctx = ItemContext {
+            thread_id: &self.thread_id,
+            codex_thread_id: &self.codex_thread_id,
+            turn_id: &locator.turn_id,
+            // The host keeps the log's identity and position; only the body is taken from here.
+            ordinal: 0,
+            started_at_ms: entry.get("startedAtMs").and_then(Value::as_i64),
+            completed_at_ms: entry
+                .get("completedAtMs")
+                .and_then(Value::as_i64)
+                .unwrap_or_else(now_ms),
+        };
+        let mut item = items::read_item(&native, raw, &ctx, Some(self.cwd.as_str()))
+            .ok_or_else(|| EngineError::Unsupported("Codex item cannot be projected".into()))?;
+        // The metadata as the logged item has it (pen-cc-03 round 2), scrubbed on its own first:
+        // a replacement can make it longer than the contract's bound, and it is then dropped
+        // instead of failing the whole read (pen-cc-02).
+        let mut meta = match &mut item.body {
+            goat2_contracts::TurnItemBody::DynamicTool { output_meta, .. } => output_meta.take(),
+            _ => None,
+        };
+        crate::output::scrub_output_meta(&mut meta, &self.output_redaction);
+        // The live stream's rule (crate::output) for the full record: no GOAT MCP token, no
+        // private home, anywhere in the item.
+        let mut json = serde_json::to_value(&item).map_err(|e| {
+            EngineError::Transport(self.redact.diagnostic(&format!("invalid Codex item: {e}")))
+        })?;
+        self.output_redaction.value_in_place(&mut json);
+        let mut item: TurnItem = serde_json::from_value(json).map_err(|e| {
+            EngineError::Transport(self.redact.diagnostic(&format!("invalid Codex item: {e}")))
+        })?;
+        // A tool call's arguments also pass the credential ruleset (lane E): the log keeps only a
+        // goat_call's target, so this expanded view is the one place they show. The output keeps
+        // the live stream's rule, so an expanded output reads as it did live.
+        if let goat2_contracts::TurnItemBody::DynamicTool {
+            input, output_meta, ..
+        } = &mut item.body
+        {
+            crate::output::redact_credentials(input);
+            *output_meta = meta;
+        }
+        Ok(item)
+    }
+
     /// Codex reports its turn's start (turn/start answer or turn/started) before the agent's
     /// first tool call in it: the driver sends TurnStarted then (Actor::announce).
     fn reports_turn_started(&self) -> bool {
@@ -1025,6 +1127,30 @@ impl EngineSession for CodexSession {
     }
 }
 
+/// The account's limits once, as the session opens (src/usage.rs), so the composer ring has a
+/// value before the first turn. The request is written before this returns, so it comes before
+/// anything the actor sends (a fixed place in the session's frames); its answer arrives as
+/// [Internal::UsageRead], off the start path.
+async fn read_usage(conn: Connection, internal: mpsc::UnboundedSender<Internal>, generation: u64) {
+    let mut read = Box::pin(async move {
+        let read = conn
+            .request::<_, crate::usage::RateLimitsRead>(
+                methods::ACCOUNT_RATE_LIMITS_READ,
+                &Value::Null,
+            )
+            .await
+            .ok();
+        let _ = internal.send(Internal::UsageRead { generation, read });
+    });
+    // One poll runs the call up to its wait for the answer: the request is written by then.
+    std::future::poll_fn(|cx| {
+        let _ = read.as_mut().poll(cx);
+        std::task::Poll::Ready(())
+    })
+    .await;
+    tokio::spawn(read);
+}
+
 enum Internal {
     /// `status_gen` when the list was asked for: a status change since then makes it stale.
     TurnsListed {
@@ -1045,6 +1171,11 @@ enum Internal {
     SteerAnswered {
         steer: u64,
         result: Result<Value, CallError>,
+    },
+    /// The session's account/rateLimits/read, sent at `generation`; None when it failed.
+    UsageRead {
+        generation: u64,
+        read: Option<crate::usage::RateLimitsRead>,
     },
 }
 
@@ -1157,6 +1288,8 @@ struct Actor {
     /// Bumped on every thread status and turn start/completion notification.
     status_gen: u64,
     stopped_turns: HashSet<String>,
+    /// The account's rate limits as merged so far (src/usage.rs).
+    usage: crate::usage::AccountUsage,
     early: Vec<Inbound>,
     pending: HashMap<String, Pending>,
     allowance: SessionAllowance,
@@ -1279,7 +1412,12 @@ impl Actor {
     /// Every event reaching the host has the instance's private home replaced (never shown or
     /// logged): reasons and Codex's text, request summaries and the waiting and completed
     /// items with their commands, file paths and prompts.
-    fn emit(&self, event: EngineEvent) {
+    fn emit(&self, mut event: EngineEvent) {
+        if let EngineEvent::ItemStarted { item, .. } | EngineEvent::ItemCompleted { item, .. } =
+            &mut event
+        {
+            crate::output::scrub_tool_call(item, &self.output_redaction);
+        }
         // TurnStarted comes before anything of the turn GOAT started (engine API promise).
         if let Some(turn) = turn_scoped(&event)
             && self.owned.as_ref().is_some_and(|o| o.turn_id == turn)
@@ -2032,6 +2170,15 @@ impl Actor {
                     self.emit_output(d.turn_id, d.item_id, text);
                 }
             }
+            // v1 CodexAdapterV2.ts account/rateLimits/updated: the account's limits, whatever
+            // turn runs; the host gets the whole snapshot when its windows change.
+            Notification::RateLimitsUpdated(update) => {
+                self.usage.on_update(update);
+                let instance = goat2_contracts::ProviderInstanceId::new(self.instance.clone());
+                if let Some(usage) = self.usage.changed(&instance, now_ms()) {
+                    self.emit(EngineEvent::ProviderUsage { usage });
+                }
+            }
             Notification::ServerRequestResolved { request_id, .. } => {
                 let key = self
                     .pending
@@ -2471,6 +2618,16 @@ impl Actor {
                     return;
                 }
                 self.send_configured_turn_start(attempt, summary);
+            }
+            Internal::UsageRead { generation, read } => {
+                // A failed or timed-out read changes nothing (no status field yet, lane C C5-17).
+                if let Some(read) = read {
+                    self.usage.on_read(generation, read);
+                    let instance = goat2_contracts::ProviderInstanceId::new(self.instance.clone());
+                    if let Some(usage) = self.usage.changed(&instance, now_ms()) {
+                        self.emit(EngineEvent::ProviderUsage { usage });
+                    }
+                }
             }
             Internal::SteerAnswered { steer, result } => {
                 let Some(mut waiting) = self.steers.remove(&steer) else {

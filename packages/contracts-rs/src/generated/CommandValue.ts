@@ -13,6 +13,7 @@ import type { ProviderAuthState } from "./ProviderAuthState.ts";
 import type { ProviderInstallState } from "./ProviderInstallState.ts";
 import type { RequestId } from "./RequestId.ts";
 import type { RunId } from "./RunId.ts";
+import type { StopAgentResult } from "./StopAgentResult.ts";
 import type { TerminalSummary } from "./TerminalSummary.ts";
 import type { ThreadId } from "./ThreadId.ts";
 import type { TurnItem } from "./TurnItem.ts";
@@ -31,7 +32,8 @@ export type CommandValue = {
  */
 worktreeHandoff?: WorktreeMcpHandoffResult, installState?: ProviderInstallState, authState?: ProviderAuthState, accepted?: boolean, registrySearch?: AcpRegistrySearchResult, registryPrepare?: AcpRegistryPrepareResult, notes?: ChannelListBotNotesResult, turnItem?: TurnItem, bot?: BotProfile, threadId?: ThreadId, botId?: BotId, inputId?: InputId, runId?: RunId, requestId?: RequestId,
 /**
- * True when this `clientRequestId` was already applied and the earlier result is returned.
+ * True when this `clientRequestId` was already applied and the earlier result is returned. A
+ * refusal of a passing condition is not kept this way: its retry runs again ([ClientFrame]).
  */
 deduped?: boolean,
 /**
@@ -73,4 +75,9 @@ workspaceFile?: WorkspaceFile,
 /**
  * `workspace_write_file`: the file was saved.
  */
-workspaceFileWritten?: WorkspaceFileWritten, };
+workspaceFileWritten?: WorkspaceFileWritten,
+/**
+ * `stop_agents`: one result per target, in request order. Absent for every other command;
+ * never null.
+ */
+stopAgents?: Array<StopAgentResult>, };

@@ -1,0 +1,42 @@
+// GOAT 2 seam (lane F, gap G11): the open thread's header breadcrumb, v1 ChatHeader.tsx's markup at 916b5ccc1b2
+// (:330-372 container and project crumb, :421 title item) with the lifted WorkspaceBreadcrumb and MiddleTruncate, so the
+// project name middle-truncates inside half the row and the title takes the rest and ellipsizes before the window controls.
+// GOAT 2 differences: the project crumb is plain text with the full name on hover (v1 makes it a "New thread in
+// <project>" button; a GOAT 2 card's project can be a folder name with no host project to target yet), and the title is
+// plain text (v1's title button opens the thread actions menu and renames on double click; GOAT 2 has those on the
+// sidebar row). The row has no right padding: v1's pr-24 / pr-10 (right panel open) keeps the panel controls clear of a
+// row that also holds notes and side chat, while GOAT 2's ThreadFrame gives every header control its own column
+// (data-window-controls) beside this one.
+import { MiddleTruncate } from "../../components/ui/middle-truncate";
+import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem, WorkspaceBreadcrumbSeparator, WorkspaceBreadcrumbText } from "../../components/WorkspaceBreadcrumb";
+import { V1Boundary } from "../V1Boundary";
+import { ProjectAvatar } from "./ProjectAvatar";
+
+export function ThreadHeaderBreadcrumb({ project, title }: { project: string; title: string }) {
+  return (
+    <V1Boundary data-thread-header="" style={{ display: "flex", flex: "1 1 0%", minWidth: 0 }}>
+      <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
+        <WorkspaceBreadcrumb ariaLabel="Thread breadcrumb" className="flex-1 overflow-clip [overflow-clip-margin:2px]">
+          {project ? (
+            <>
+              <WorkspaceBreadcrumbItem className="max-w-1/2 shrink">
+                <span data-thread-header-project="" title={project} className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-sm text-muted-foreground">
+                  <ProjectAvatar name={project} className="size-3.5" />
+                  <MiddleTruncate data-slot="workspace-breadcrumb-text" value={project} showTitle={false} variant="cap-aligned" />
+                </span>
+              </WorkspaceBreadcrumbItem>
+              <WorkspaceBreadcrumbSeparator>
+                <WorkspaceBreadcrumbText>/</WorkspaceBreadcrumbText>
+              </WorkspaceBreadcrumbSeparator>
+            </>
+          ) : null}
+          <WorkspaceBreadcrumbItem current className="min-w-10 flex-1">
+            <h2 data-thread-header-title="" className="min-w-0" title={title}>
+              <WorkspaceBreadcrumbText>{title}</WorkspaceBreadcrumbText>
+            </h2>
+          </WorkspaceBreadcrumbItem>
+        </WorkspaceBreadcrumb>
+      </div>
+    </V1Boundary>
+  );
+}

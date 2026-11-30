@@ -5,6 +5,11 @@
 //! (exit 3 on mismatch, 4 on EOF); each `emit_inbound` writes one line, after `afterMs` (capped at
 //! 50 ms unless `GOAT2_FAKE_CODEX_REALTIME=1`); `runtime_exit` exits (0 success, 1 otherwise).
 //! Recorded request ids are bound to the live ids GOAT used, and responses are rewritten to them.
+//!
+//! One request out of band: a session's account/rateLimits/read (sent once at open) that the
+//! transcript does not expect at that point is answered with an account without limits, the answer
+//! a Codex without rate limits gives, so recordings made before GOAT sent it still replay. A
+//! transcript that records the read matches it like any other frame.
 
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
@@ -36,15 +41,23 @@ fn main() {
                 wildcards,
                 label,
             } => {
-                let line = match lines.next() {
-                    Some(Ok(line)) => line,
-                    _ => fail(
-                        4,
-                        &format!(
-                            "entry {index}: stdin closed while expecting {}",
-                            describe(frame, label)
+                let line = loop {
+                    let line = match lines.next() {
+                        Some(Ok(line)) => line,
+                        _ => fail(
+                            4,
+                            &format!(
+                                "entry {index}: stdin closed while expecting {}",
+                                describe(frame, label)
+                            ),
                         ),
-                    ),
+                    };
+                    if frame.get("method").and_then(Value::as_str) != Some(USAGE_READ)
+                        && answer_usage_read(&line, &mut stdout)
+                    {
+                        continue;
+                    }
+                    break line;
                 };
                 let actual: Value = serde_json::from_str(&line).unwrap_or_else(|e| {
                     fail(
@@ -60,6 +73,15 @@ fn main() {
                             "entry {index}: {mismatch}\nexpected: {frame}\nactual:   {actual}"
                         ),
                     );
+                }
+                // Optional test handshake: publish only after this request was received and checked.
+                if let (Ok(method), Some(path)) = (
+                    std::env::var("GOAT2_FAKE_CODEX_READY_METHOD"),
+                    std::env::var_os("GOAT2_FAKE_CODEX_READY_PATH"),
+                ) && frame.get("method").and_then(Value::as_str) == Some(method.as_str())
+                {
+                    std::fs::write(path, b"ready\n")
+                        .unwrap_or_else(|e| fail(2, &format!("write ready marker: {e}")));
                 }
                 if frame.get("method").is_some()
                     && let (Some(recorded), Some(live)) = (frame.get("id"), actual.get("id"))
@@ -104,6 +126,7 @@ fn main() {
     for line in lines {
         match line {
             Ok(line) if line.trim().is_empty() => {}
+            Ok(line) if answer_usage_read(&line, &mut stdout) => {}
             Ok(line) => fail(
                 3,
                 &format!("unexpected outbound frame after the transcript ended: {line}"),
@@ -111,6 +134,30 @@ fn main() {
             Err(_) => break,
         }
     }
+}
+
+const USAGE_READ: &str = "account/rateLimits/read";
+
+/// Answers `line` when it is an account/rateLimits/read the transcript does not expect here.
+fn answer_usage_read(line: &str, stdout: &mut impl Write) -> bool {
+    let Ok(frame) = serde_json::from_str::<Value>(line) else {
+        return false;
+    };
+    if frame.get("method").and_then(Value::as_str) != Some(USAGE_READ) {
+        return false;
+    }
+    let Some(id) = frame.get("id") else {
+        return false;
+    };
+    let answer = serde_json::json!({"id": id, "result": {"rateLimits": {
+        "limitId": null, "limitName": null, "primary": null, "secondary": null}}});
+    if writeln!(stdout, "{answer}")
+        .and_then(|_| stdout.flush())
+        .is_err()
+    {
+        fail(5, "stdout closed");
+    }
+    true
 }
 
 fn describe(frame: &Value, label: &Option<String>) -> String {

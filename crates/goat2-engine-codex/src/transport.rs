@@ -87,9 +87,13 @@ pub enum CallError {
 pub fn deadline_for(method: &str) -> Option<Duration> {
     match method {
         "initialize" | "turn/start" => Some(Duration::from_secs(60)),
+        // The session's first look at the account's limits (src/usage.rs): short, it only fills
+        // the composer ring before the first turn.
+        "account/rateLimits/read" => Some(Duration::from_secs(10)),
         "thread/start" | "thread/resume" | "thread/fork" => Some(Duration::from_secs(90)),
         "config/read"
         | "thread/read"
+        | "thread/items/read"
         | "turn/steer"
         | "turn/interrupt"
         | "thread/unsubscribe"

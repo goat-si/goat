@@ -10,15 +10,17 @@ use std::time::Duration;
 
 use goat2_control::disk::{ControlDir, DiskLogStore};
 use goat2_control::node::FenceCheckError;
+use goat2_control::reclaim::HandBack;
 use goat2_control::state::{Command, ControlState, LineageId, Response, TOKEN_LINEAGE_SHIFT};
+use goat2_control::status::{MemberRole, PauseReason, Writes};
 use goat2_control::store::{MemLogStore, StateMachineStore};
+use goat2_control::wire::{Dialer, StreamTransport, serve_line};
 use goat2_control::{
     ControlNode, ControlTimings, ControlTransport, NodeConfig, NodeId, RaftRequest, RaftResponse,
     TransportError,
 };
 use openraft::async_runtime::WatchReceiver;
 use openraft::{BasicNode, ServerState};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use turmoil::net::{TcpListener, TcpStream};
 
 const PORT: u16 = 7070;
@@ -28,28 +30,29 @@ const ALL: [NodeId; 3] = [1, 2, 3];
 /// Running nodes by id, so the test can look at metrics and propose from outside the hosts.
 type Registry = Arc<Mutex<BTreeMap<NodeId, Arc<ControlNode>>>>;
 
-struct SimTransport;
-
 thread_local! {
     /// Fault hook: real vote replies from this voter are lost on the way back (the vote is
     /// granted and persisted there, the candidate never hears it). PreVote is untouched. Turmoil
     /// runs every host on the test's thread, so this is per test.
     static LOSE_VOTE_REPLIES_FROM: std::cell::Cell<Option<NodeId>> =
         const { std::cell::Cell::new(None) };
+    /// Snapshot sends started, per target.
+    static SNAPSHOT_SENDS: std::cell::RefCell<BTreeMap<NodeId, u32>> =
+        std::cell::RefCell::default();
 }
 
-async fn write_frame<T: serde::Serialize>(s: &mut TcpStream, v: &T) -> std::io::Result<()> {
-    let body = serde_json::to_vec(v)?;
-    s.write_u32(body.len() as u32).await?;
-    s.write_all(&body).await
+/// Dials a peer's control line over simulated TCP, as goat2-mesh `open_service` will over Pen.
+struct TurmoilDialer;
+
+impl Dialer for TurmoilDialer {
+    type Stream = TcpStream;
+    async fn dial(&self, _: NodeId, addr: &str) -> std::io::Result<TcpStream> {
+        TcpStream::connect((addr, PORT)).await
+    }
 }
 
-async fn read_frame<T: serde::de::DeserializeOwned>(s: &mut TcpStream) -> std::io::Result<T> {
-    let len = s.read_u32().await? as usize;
-    let mut body = vec![0; len];
-    s.read_exact(&mut body).await?;
-    Ok(serde_json::from_slice(&body)?)
-}
+/// The crate's own line transport (one multiplexed line per peer), plus the test's fault hook.
+struct SimTransport(StreamTransport<TurmoilDialer>);
 
 impl ControlTransport for SimTransport {
     async fn call(
@@ -60,15 +63,10 @@ impl ControlTransport for SimTransport {
     ) -> Result<RaftResponse, TransportError> {
         let lose_reply = matches!(rpc.rpc, goat2_control::transport::RaftRpc::Vote(_))
             && LOSE_VOTE_REPLIES_FROM.with(|l| l.get()) == Some(target);
-        let mut s = TcpStream::connect((addr, PORT))
-            .await
-            .map_err(|e| TransportError::Unreachable(e.to_string()))?;
-        write_frame(&mut s, &rpc)
-            .await
-            .map_err(|e| TransportError::Network(e.to_string()))?;
-        let reply = read_frame(&mut s)
-            .await
-            .map_err(|e| TransportError::Network(e.to_string()))?;
+        if matches!(rpc.rpc, goat2_control::transport::RaftRpc::Snapshot { .. }) {
+            SNAPSHOT_SENDS.with(|m| *m.borrow_mut().entry(target).or_default() += 1);
+        }
+        let reply = self.0.call(target, addr, rpc).await?;
         if lose_reply {
             return Err(TransportError::Network("vote reply lost".into()));
         }
@@ -147,7 +145,7 @@ impl Cluster<'_> {
                 let folder = folder.clone();
                 async move {
                     let listener = TcpListener::bind(("0.0.0.0", PORT)).await?;
-                    let transport = Arc::new(SimTransport);
+                    let transport = Arc::new(SimTransport(StreamTransport::new(TurmoilDialer)));
                     let (lineage, log, state, seed, campaign) = {
                         let mut p = plan.lock().unwrap();
                         (
@@ -216,15 +214,12 @@ impl Cluster<'_> {
                     }
                     registry.lock().unwrap().insert(id, node.clone());
                     loop {
-                        let (mut s, _) = listener.accept().await?;
+                        let (s, _) = listener.accept().await?;
                         let node = node.clone();
-                        tokio::spawn(async move {
-                            let Ok(rpc) = read_frame::<RaftRequest>(&mut s).await else {
-                                return;
-                            };
-                            let reply = node.handle(rpc).await;
-                            let _ = write_frame(&mut s, &reply).await;
-                        });
+                        tokio::spawn(serve_line(s, move |r| {
+                            let node = node.clone();
+                            async move { node.handle(r).await }
+                        }));
                     }
                 }
             });
@@ -298,7 +293,7 @@ impl Cluster<'_> {
             *slot.lock().unwrap() = Some(r);
             Ok(())
         });
-        self.step_until(Duration::from_secs(10), |_| out.lock().unwrap().is_some());
+        self.step_until(Duration::from_secs(60), |_| out.lock().unwrap().is_some());
         out.lock().unwrap().take().expect("answered")
     }
 
@@ -614,6 +609,28 @@ fn reclaim_after_return(timings: ControlTimings, sim: turmoil::Sim<'static>) {
     let (stand_in, _) = c.wait_leader(&[2, 3], Duration::from_secs(30));
     let term = term_of(&c, stand_in);
     c.advance(Duration::from_secs(30));
+    // Settings › Home while Home is off: the stand-in sees 2 of 3 answering, writes still go
+    // through, and it waits for Home; a follower knows who leads, not who answers.
+    let st = c.run("st-out", stand_in, |n| async move {
+        n.status().await.expect("status")
+    });
+    assert!(st.standing_in, "{st:?}");
+    assert_eq!(st.home.as_deref(), Some("home"));
+    assert_eq!(st.leader.as_deref(), Some(NAMES[stand_in as usize - 1]));
+    assert_eq!(st.hand_back, Some(HandBack::WaitingForHome));
+    assert_eq!(
+        st.quorum.map(|q| (q.voters, q.answering, q.needed)),
+        Some((3, 2, 2))
+    );
+    assert_eq!(st.writes, Writes::Open);
+    assert_eq!(st.members.iter().filter(|m| m.voter).count(), 3);
+    let other = if stand_in == 2 { 3 } else { 2 };
+    let fo = c.run("st-follower", other, |n| async move {
+        n.status().await.expect("status")
+    });
+    assert_eq!(fo.leader, st.leader);
+    assert_eq!(fo.role, MemberRole::Voter);
+    assert!(fo.quorum.is_none() && fo.hand_back.is_none(), "{fo:?}");
 
     // Home comes back on its own log and state. PreVote: it rejoins without a new term.
     c.sim.bounce("home");
@@ -621,8 +638,22 @@ fn reclaim_after_return(timings: ControlTimings, sim: turmoil::Sim<'static>) {
     c.step_until(Duration::from_secs(30), |c| {
         c.agreed_leader(&ALL) == Some(stand_in)
     });
+    let mut seen_steady = false;
     while c.agreed_leader(&ALL) != Some(1) {
         let since = c.sim.elapsed() - back;
+        if !seen_steady && since >= Duration::from_secs(120) {
+            // Home is back and steady: the stand-in counts down the 5 minutes.
+            let st = c.run("st-back", stand_in, |n| async move {
+                n.status().await.expect("status")
+            });
+            let Some(HandBack::Steady { remaining_ms, .. }) = st.hand_back else {
+                panic!("{st:?}")
+            };
+            assert!((60_000..=200_000).contains(&remaining_ms), "{remaining_ms}");
+            assert_eq!(st.quorum.map(|q| q.answering), Some(3));
+            seen_steady = true;
+            continue;
+        }
         assert!(since < Duration::from_secs(360), "Home never led again");
         assert!(
             since >= Duration::from_secs(300) || c.agreed_leader(&ALL) == Some(stand_in),
@@ -639,6 +670,12 @@ fn reclaim_after_return(timings: ControlTimings, sim: turmoil::Sim<'static>) {
     }
     let took = c.sim.elapsed() - back;
     eprintln!("RECLAIM_MS {}", took.as_millis());
+    assert!(seen_steady);
+    let st = c.run("st-home", 1, |n| async move {
+        n.status().await.expect("status")
+    });
+    assert!(!st.standing_in && st.hand_back.is_none(), "{st:?}");
+    assert_eq!(st.leader.as_deref(), Some("home"));
     assert!(
         took >= Duration::from_secs(300),
         "Home led again after only {took:?}"
@@ -647,8 +684,25 @@ fn reclaim_after_return(timings: ControlTimings, sim: turmoil::Sim<'static>) {
 
 #[test]
 fn a_new_home_starts_a_new_lineage_and_the_old_home_follows() {
-    let mut c = Cluster::new(ControlTimings::direct(), sim(300));
-    let (first, _) = c.wait_leader(&ALL, Duration::from_secs(10));
+    new_home_and_rejoin(ControlTimings::direct(), sim(300), 1);
+}
+
+/// The same over relay latency: the joining member still gets the snapshot in one send
+/// (openraft's default 200 ms snapshot deadline timed out and resent it).
+#[test]
+fn over_a_relay_a_joining_member_gets_the_snapshot_in_one_send() {
+    let sim = turmoil::Builder::new()
+        .simulation_duration(Duration::from_secs(1200))
+        .min_message_latency(Duration::from_millis(450))
+        .max_message_latency(Duration::from_millis(950))
+        .build();
+    new_home_and_rejoin(ControlTimings::relay(), sim, 4);
+}
+
+/// `k` scales every wait for slower paths.
+fn new_home_and_rejoin(timings: ControlTimings, sim: turmoil::Sim<'static>, k: u32) {
+    let mut c = Cluster::new(timings, sim);
+    let (first, _) = c.wait_leader(&ALL, k * Duration::from_secs(10));
     assert_eq!(
         c.propose(
             "p-home",
@@ -674,6 +728,21 @@ fn a_new_home_starts_a_new_lineage_and_the_old_home_follows() {
     });
     c.crash(1);
     c.crash(3);
+    // Alone, studio cannot write: Settings › Home says so.
+    c.advance(k * Duration::from_secs(10));
+    let st = c.run("st-alone", studio, |n| async move {
+        n.status().await.expect("status")
+    });
+    assert_eq!(
+        st.writes,
+        Writes::Paused {
+            reason: PauseReason::NoLeader
+        },
+        "{st:?}"
+    );
+    // ... and names no leader (its last one is gone), so the UI never shows both.
+    assert!(st.leader.is_none() && !st.standing_in, "{st:?}");
+    assert!(st.members.iter().all(|m| !m.leading), "{st:?}");
     let (old, applied) = c.run("read-old", studio, |n| async move {
         let applied = n
             .raft()
@@ -696,7 +765,7 @@ fn a_new_home_starts_a_new_lineage_and_the_old_home_follows() {
     }
     c.crash(studio);
     c.sim.bounce("studio");
-    c.step_until(Duration::from_secs(30), |c| {
+    c.step_until(k * Duration::from_secs(30), |c| {
         c.agreed_leader(&[studio]) == Some(studio)
     });
     assert_eq!(
@@ -708,7 +777,7 @@ fn a_new_home_starts_a_new_lineage_and_the_old_home_follows() {
     });
     assert_eq!(home.as_deref(), Some("studio"));
     // The carried-over lease waits out its time; the next grant's token is above every old one.
-    c.advance(Duration::from_secs(16));
+    c.advance(k * Duration::from_secs(16));
     let r = c.propose("p-take", studio, acquire("studio"));
     assert!(
         matches!(r, Response::LeaseGranted { fence, .. } if fence > old_fence),
@@ -717,7 +786,7 @@ fn a_new_home_starts_a_new_lineage_and_the_old_home_follows() {
 
     // The old Home comes back on lineage 1: refused, and it learns it was replaced.
     c.sim.bounce("home");
-    c.step_until(Duration::from_secs(30), |c| {
+    c.step_until(k * Duration::from_secs(30), |c| {
         c.registry
             .lock()
             .unwrap()
@@ -739,7 +808,7 @@ fn a_new_home_starts_a_new_lineage_and_the_old_home_follows() {
     }
     c.crash(1);
     c.sim.bounce("home");
-    c.step_until(Duration::from_secs(10), |c| {
+    c.step_until(k * Duration::from_secs(10), |c| {
         c.registry.lock().unwrap().contains_key(&1)
     });
     c.run("learner", studio, |n| async move {
@@ -750,7 +819,7 @@ fn a_new_home_starts_a_new_lineage_and_the_old_home_follows() {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     });
-    c.step_until(Duration::from_secs(30), |c| {
+    c.step_until(k * Duration::from_secs(30), |c| {
         c.registry
             .lock()
             .unwrap()
@@ -780,6 +849,9 @@ fn a_new_home_starts_a_new_lineage_and_the_old_home_follows() {
     assert!(learner.1.is_some(), "recovered_from carried");
     assert_eq!(learner.2.as_ref().map(|l| l.0.as_str()), Some("studio"));
     assert!(learner.2.is_some_and(|l| l.1 >> TOKEN_LINEAGE_SHIFT == 1));
+    // One snapshot carried the state: a deadline shorter than the path left openraft resending it.
+    let sends = SNAPSHOT_SENDS.with(|m| m.borrow().get(&1).copied().unwrap_or(0));
+    assert_eq!(sends, 1, "snapshot sends to the joining member");
 }
 
 /// On the host's stores: the new Home restarts from its control folder alone and still holds the
@@ -1211,4 +1283,137 @@ async fn an_interrupted_promotion_finishes_on_retry() {
         .await;
     assert_eq!((home.as_deref(), lease), (Some("studio"), Some(5)));
     node.shutdown().await;
+}
+
+/// A promotion under another id refuses a folder that already holds a record, instead of seeding
+/// over a log that may already be purged behind a snapshot.
+#[tokio::test]
+async fn a_promotion_refuses_a_folder_of_another_lineage() {
+    let tmp = tempfile::TempDir::new().expect("tmp");
+    let open = || {
+        let dir = ControlDir::open(tmp.path()).expect("dir");
+        (
+            DiskLogStore::open(&dir).expect("log"),
+            StateMachineStore::open(&dir).expect("sm"),
+        )
+    };
+    {
+        let (_log, state) = open();
+        state
+            .seed_durable(ControlState::default().into_new_lineage(5, second()))
+            .await
+            .expect("seed");
+    }
+    let (log, state) = open();
+    let other = LineageId::first().next("epyc:t9");
+    let r = ControlNode::start_new_home(
+        NodeConfig::voter(3, other, ControlTimings::direct()),
+        "epyc",
+        ControlState::default(),
+        5,
+        Arc::new(NoPeers),
+        log,
+        state,
+        goat2_control::node::system_clock(),
+    )
+    .await;
+    assert!(r.is_err(), "refused");
+    let (_log, state) = open();
+    assert_eq!(
+        state.read(|s| s.lineage.clone()).await,
+        second(),
+        "seed kept"
+    );
+}
+
+/// A record that wrote entries but never snapshotted has a blank state machine until its log is
+/// replayed: its folder is still refused.
+#[tokio::test]
+async fn a_promotion_refuses_a_folder_with_a_log_and_no_snapshot() {
+    let tmp = tempfile::TempDir::new().expect("tmp");
+    let open = || {
+        let dir = ControlDir::open(tmp.path()).expect("dir");
+        (
+            DiskLogStore::open(&dir).expect("log"),
+            StateMachineStore::open(&dir).expect("sm"),
+        )
+    };
+    {
+        let (log, state) = open();
+        let me = NodeConfig::voter(1, LineageId::first(), ControlTimings::direct());
+        let node = ControlNode::start(
+            me,
+            Arc::new(NoPeers),
+            log,
+            state,
+            goat2_control::node::system_clock(),
+        )
+        .await
+        .expect("start");
+        node.initialize(BTreeMap::from([(1, BasicNode::new("home"))]))
+            .await
+            .expect("init");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while node
+            .propose(Command::SetHome {
+                machine: "home".into(),
+            })
+            .await
+            .is_err()
+        {
+            assert!(tokio::time::Instant::now() < deadline, "SetHome");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        node.shutdown().await;
+    }
+    let (log, state) = open();
+    let r = ControlNode::start_new_home(
+        NodeConfig::voter(2, second(), ControlTimings::direct()),
+        "studio",
+        ControlState::default(),
+        0,
+        Arc::new(NoPeers),
+        log,
+        state,
+        goat2_control::node::system_clock(),
+    )
+    .await;
+    let err = r.err().expect("refused").to_string();
+    assert!(err.contains("holds another record"), "{err}");
+}
+
+/// A leader that no longer hears a majority reports writes paused as soon as openraft refuses
+/// them (CheckQuorum: no quorum ack within election max), not two heartbeats later.
+#[test]
+fn a_leader_without_a_majority_reports_writes_paused() {
+    let mut c = Cluster::new(ControlTimings::direct(), sim(60));
+    let (leader, _) = c.wait_leader(&ALL, Duration::from_secs(10));
+    c.advance(Duration::from_secs(1));
+    let st = c.run("st-ok", leader, |n| async move {
+        n.status().await.expect("status")
+    });
+    assert_eq!(st.writes, Writes::Open, "{st:?}");
+    for o in others(leader) {
+        c.crash(o);
+    }
+    // Past election max (1.8 s), within election max + 2 heartbeats (2.4 s).
+    c.advance(Duration::from_millis(2_100));
+    let st = c.run("st-alone", leader, |n| async move {
+        n.status().await.expect("status")
+    });
+    assert_eq!(
+        st.writes,
+        Writes::Paused {
+            reason: PauseReason::TooFewAnswering
+        },
+        "{st:?}"
+    );
+    let refused = c.run("p-alone", leader, |n| async move {
+        n.propose(Command::SetHome {
+            machine: "home".into(),
+        })
+        .await
+        .is_err()
+    });
+    assert!(refused, "openraft refuses the write too");
 }

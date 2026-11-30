@@ -60,6 +60,7 @@ pub(crate) async fn run(options: &LaunchOptions, args: &[&str]) -> Result<(bool,
     for (key, value) in set {
         command.env(key, value);
     }
+    goat2_engine_api::node_inspector::remove_inspector_node_options(command.as_std_mut(), true);
     let output = tokio::time::timeout(PROBE_TIMEOUT, command.output())
         .await
         .map_err(|_| format!("{} {} timed out", options.binary.display(), args.join(" ")))?

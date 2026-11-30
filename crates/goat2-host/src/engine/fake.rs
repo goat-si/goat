@@ -100,13 +100,30 @@ pub enum FakeCall {
     Shutdown {
         thread_id: ThreadId,
     },
+    /// EngineFactory::generate_text (a title job).
+    GenerateText {
+        thread_id: Option<ThreadId>,
+        model: String,
+        reasoning_effort: Option<String>,
+        prompt: String,
+    },
 }
 
 #[derive(Default)]
 struct Shared {
+    /// What generate_text answers (None: Unsupported, Some(Err): a driver error) and how long
+    /// it takes.
+    text_answer: Option<Result<serde_json::Value, String>>,
+    text_delay: Duration,
+    /// While set, generate_text waits for a permit before answering ([FakeEngine::hold_text]).
+    text_hold: Option<Arc<tokio::sync::Semaphore>>,
+    /// generate_text panics (a driver bug).
+    text_panic: bool,
     script: FakeScript,
     calls: Vec<FakeCall>,
     turn_results: HashMap<ThreadId, VecDeque<TurnStartResult>>,
+    /// Answers for the next turn starts of any thread with nothing queued for itself.
+    next_turn_results: VecDeque<TurnStartResult>,
     steer_results: HashMap<ThreadId, VecDeque<SteerResult>>,
     /// When set, start_continuation answers Declined (the engine no longer holds the key).
     decline_continuations: bool,
@@ -121,6 +138,8 @@ struct Shared {
     hold_interrupts: bool,
     /// When set, every process start waits until [FakeEngine::hold_starts] clears it.
     hold_starts: bool,
+    /// What read_item answers per (turn id, item id); unset = Unsupported, as most engines.
+    read_items: HashMap<(String, String), TurnItem>,
     held_interrupts: Vec<(ThreadId, String)>,
     senders: HashMap<ThreadId, mpsc::UnboundedSender<EngineEvent>>,
     active_turn: HashMap<ThreadId, String>,
@@ -175,6 +194,7 @@ struct Shared {
     auth_respond_answer: Option<(Option<String>, goat2_contracts::ProviderAuthPhase)>,
     install: Option<goat2_contracts::ProviderInstallState>,
     install_updates: Option<mpsc::UnboundedSender<goat2_contracts::ProviderInstallState>>,
+    turn_texts: HashMap<ThreadId, Vec<String>>,
 }
 
 /// The fake engine factory. Clone it to keep a control handle.
@@ -199,8 +219,47 @@ impl FakeEngine {
         self.shared.lock().expect("fake").fail_answers = fail;
     }
 
+    /// Let read_item answer this item for that engine locator (a detail re-read, get_turn_item).
+    pub fn set_read_item(&self, turn_id: &str, item_id: &str, item: TurnItem) {
+        self.shared
+            .lock()
+            .expect("fake")
+            .read_items
+            .insert((turn_id.to_string(), item_id.to_string()), item);
+    }
+
     pub fn set_script(&self, script: FakeScript) {
         self.shared.lock().expect("fake").script = script;
+    }
+
+    /// What generate_text answers from now on (None: Unsupported, Some(Err): a driver error),
+    /// and how long it takes.
+    pub fn set_text_answer(
+        &self,
+        answer: Option<Result<serde_json::Value, String>>,
+        delay: Duration,
+    ) {
+        let mut shared = self.shared.lock().expect("fake");
+        shared.text_answer = answer;
+        shared.text_delay = delay;
+    }
+
+    /// Hold every generate_text call until [FakeEngine::release_text].
+    pub fn hold_text(&self) {
+        self.shared.lock().expect("fake").text_hold =
+            Some(Arc::new(tokio::sync::Semaphore::new(0)));
+    }
+
+    /// Let held generate_text calls answer.
+    pub fn release_text(&self) {
+        if let Some(hold) = self.shared.lock().expect("fake").text_hold.take() {
+            hold.add_permits(tokio::sync::Semaphore::MAX_PERMITS / 2);
+        }
+    }
+
+    /// Make generate_text panic (true) or answer again (false).
+    pub fn panic_text(&self, panic: bool) {
+        self.shared.lock().expect("fake").text_panic = panic;
     }
 
     pub fn calls(&self) -> Vec<FakeCall> {
@@ -218,6 +277,16 @@ impl FakeEngine {
             .turn_results
             .entry(thread_id.clone())
             .or_default()
+            .push_back(result);
+    }
+
+    /// Answer the next turn start of any thread (one without its own queued answer) with this,
+    /// for a thread whose id is not known yet.
+    pub fn push_next_turn_result(&self, result: TurnStartResult) {
+        self.shared
+            .lock()
+            .expect("fake")
+            .next_turn_results
             .push_back(result);
     }
 
@@ -454,6 +523,17 @@ impl FakeEngine {
         self.shared.lock().expect("fake").install_updates.clone()
     }
 
+    /// The text of every turn the engine accepted for a thread (inputs joined by newlines).
+    pub fn turn_texts(&self, thread_id: &ThreadId) -> Vec<String> {
+        self.shared
+            .lock()
+            .expect("fake")
+            .turn_texts
+            .get(thread_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
     /// The turn currently running in a thread's fake process.
     pub fn active_turn(&self, thread_id: &ThreadId) -> Option<String> {
         self.shared
@@ -592,6 +672,38 @@ struct FakeSession {
 
 #[async_trait]
 impl EngineFactory for FakeEngine {
+    async fn generate_text(
+        &self,
+        _target: &crate::engine::ProviderTarget,
+        request: goat2_engine_api::TextGenerationRequest,
+    ) -> Result<serde_json::Value, EngineError> {
+        let (answer, delay, hold, panic) = {
+            let mut shared = self.shared.lock().expect("fake");
+            shared.calls.push(FakeCall::GenerateText {
+                thread_id: request.thread_id.clone(),
+                model: request.model.clone(),
+                reasoning_effort: request.reasoning_effort.clone(),
+                prompt: request.prompt.clone(),
+            });
+            (
+                shared.text_answer.clone(),
+                shared.text_delay,
+                shared.text_hold.clone(),
+                shared.text_panic,
+            )
+        };
+        assert!(!panic, "fake generate_text panic");
+        if let Some(hold) = hold {
+            let _ = hold.acquire().await;
+        }
+        tokio::time::sleep(delay).await;
+        match answer {
+            None => Err(EngineError::Unsupported("generate_text".into())),
+            Some(Ok(value)) => Ok(value),
+            Some(Err(message)) => Err(EngineError::Transport(message)),
+        }
+    }
+
     async fn auth_logout(
         &self,
         target: &crate::engine::ProviderTarget,
@@ -845,6 +957,7 @@ impl EngineSession for FakeSession {
                 .turn_results
                 .get_mut(&self.thread_id)
                 .and_then(VecDeque::pop_front)
+                .or_else(|| shared.next_turn_results.pop_front())
                 .unwrap_or_else(|| TurnStartResult::Accepted {
                     turn_id: new_id("turn"),
                 });
@@ -871,6 +984,16 @@ impl EngineSession for FakeSession {
                         },
                     });
                 }
+                let text = inputs
+                    .iter()
+                    .map(|i| i.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                shared
+                    .turn_texts
+                    .entry(self.thread_id.clone())
+                    .or_default()
+                    .push(text);
             }
             (result, shared.script.clone(), started)
         };
@@ -983,6 +1106,23 @@ impl EngineSession for FakeSession {
             texts: inputs.into_iter().map(|input| input.text).collect(),
         });
         result
+    }
+
+    async fn read_item(
+        &self,
+        locator: &goat2_contracts::EngineItemLocator,
+    ) -> Result<TurnItem, EngineError> {
+        self.engine
+            .shared
+            .lock()
+            .expect("fake")
+            .read_items
+            .get(&(
+                locator.turn_id.clone(),
+                locator.item_id.as_str().to_string(),
+            ))
+            .cloned()
+            .ok_or_else(|| EngineError::Unsupported("read_item".into()))
     }
 
     async fn interrupt(&self, turn_id: &str) -> Result<(), EngineError> {

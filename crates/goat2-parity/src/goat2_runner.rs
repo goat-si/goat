@@ -1194,6 +1194,7 @@ pub mod drive {
             ..Session::default()
         };
         session.send(&ClientFrame::SubscribeCards {
+            include_remote: None,
             sub_id: "cards".into(),
             after: None,
         })?;
@@ -1269,6 +1270,7 @@ pub mod drive {
                 session.cards_caught_up = false;
                 session.caught_up.clear();
                 session.send(&ClientFrame::SubscribeCards {
+                    include_remote: None,
                     sub_id: "cards".into(),
                     after: None,
                 })?;

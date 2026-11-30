@@ -12,6 +12,13 @@ export declare const V1Fixture: ComponentType;
 export declare const GoatWordmark: ComponentType<SVGProps<SVGSVGElement>>;
 /** v1's project icon without a favicon (ProjectFavicon fallback: ProjectMonogram from the project name). */
 export declare const ProjectAvatar: ComponentType<{ name: string; className?: string }>;
+/** Prepares the thread list's v1 shells for these cards ahead of its next draw (a hidden window does not render). */
+export declare function prepareThreadShells(cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>, all?: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>): void;
+/** The rail's account avatar (where the settings gear was) with its menu: Settings sections and the build line. */
+export declare const RailAccountMenu: ComponentType<{ sections: ReadonlyArray<{ readonly path: string; readonly label: string }>; active: boolean; build: string | null; onOpen: (path: string) => void }>;
+/** Gap G11: the open thread's header breadcrumb (v1 ChatHeader.tsx:330-372, :421): the project middle-truncates within
+ * half the row, the title takes the rest and ellipsizes before the window controls. */
+export declare const ThreadHeaderBreadcrumb: ComponentType<{ project: string; title: string }>;
 /** Thread-mode title bar controls from v1 (sidebar toggle, back, forward, GOAT logo; seam goat2/ThreadSidebarTopBar.tsx). */
 export declare const ThreadTitlebarControls: ComponentType<{
   readonly sidebarOpen: boolean;
@@ -31,6 +38,20 @@ export declare const ThreadSidebarList: ComponentType<{
   readonly onPin: (threadId: string, orderKey: string | null) => void;
   readonly onUnpin: (threadId: string) => void;
   readonly onRename: (threadId: string, title: string) => void;
+  /** The row menu's thread actions (host settle_thread, unsettle_thread, snooze_thread, unsnooze_thread,
+   * set_auto_settle, archive_thread). */
+  readonly onSettle: (threadId: string) => void;
+  readonly onUnsettle: (threadId: string) => void;
+  readonly onSnooze: (threadId: string, snoozedUntil: string) => void;
+  readonly onUnsnooze: (threadId: string) => void;
+  readonly onSetAutoSettle: (threadId: string, enabled: boolean) => void;
+  readonly onArchive: (threadId: string) => void;
+  /** The row menu's Regenerate title (host regenerate_thread_title). */
+  readonly onRegenerateTitle: (threadId: string) => void;
+  /** The row menu's Delete (asks first, then host delete_thread). */
+  readonly onDelete: (threadId: string) => void;
+  /** A menu action that failed on this screen (copy without a clipboard). */
+  readonly onError: (message: string) => void;
   /** Marks one thread read; false when it could not be marked (the row returns to Priority). */
   readonly onMarkRead: (threadId: string) => Promise<boolean>;
   readonly providers: ReadonlyArray<import("@goat2/contracts-rs").ServerProviderEntry> | null;
@@ -45,6 +66,7 @@ export declare const NewThreadToolbar: ComponentType;
 export declare const NewThreadCanvas: ComponentType<{ readonly children: ReactNode }>;
 /** The header's thread panel control for the new thread's details card (v1 PanelLayoutControls, thread panel only). */
 export declare const NewThreadDetailsToggle: ComponentType;
+export declare const V1ThreadDetailsPopover: ComponentType<{ threadId: string; card: import("@goat2/contracts-rs").ThreadCard; cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>; agents?: ReactNode }>;
 /** After a started thread: the next new thread starts on the project checkout (v1 drops the draft after a send). */
 export declare function resetNewThreadWorkspace(): void;
 /** Thread mode publishes the host's projects for v1's project lists (the hero's picker). */

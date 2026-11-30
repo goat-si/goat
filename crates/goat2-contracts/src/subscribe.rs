@@ -46,7 +46,8 @@ pub struct ThreadCursor {
     pub seq: u64,
 }
 
-/// Position in the card index.
+/// Position in the card stream: the local card index, plus (R-D, owner option B 2026-11-30) one position per
+/// remote machine whose cards this subscription receives.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CardCursor {
@@ -55,6 +56,146 @@ pub struct CardCursor {
     #[ts(as = "u64")]
     #[schemars(with = "u64")]
     pub card_seq: u64,
+    /// Remote machines, sorted by `nodeId` with no repeats, at most [MAX_CURSOR_REMOTES]; absent when empty
+    /// (null is invalid). The host writes the list; the client sends it back exactly as received, so equal
+    /// cursors are byte-equal. A remote card never moves the local `epoch` / `cardSeq`, and a local card
+    /// never moves an entry. A host older than this ignores the field and serves local cards only.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "remote_list::deserialize",
+        serialize_with = "remote_list::serialize"
+    )]
+    #[ts(optional, as = "Option<Vec<RemoteCardCursor>>")]
+    #[schemars(length(max = 256), extend("uniqueItems" = true))]
+    pub remotes: Vec<RemoteCardCursor>,
+}
+
+impl CardCursor {
+    /// A cursor in the local card index only.
+    pub fn local(epoch: Epoch, card_seq: u64) -> Self {
+        Self {
+            epoch,
+            card_seq,
+            remotes: Vec::new(),
+        }
+    }
+}
+
+/// At most this many remote machines in one card cursor or one truncation list.
+pub const MAX_CURSOR_REMOTES: usize = 256;
+
+/// Where the client stands in one remote machine's cards (R-D). Opaque to the client: the host numbers each
+/// machine's cards in its own projection, so `cardSeq` keeps rising when that machine's store changes epoch
+/// (the host sends that as card_changed / card_removed), and `epoch` changes only when the host's
+/// projection of the machine starts over (a host restart), which makes an older cursor unservable. So
+/// after a host restart every `includeRemote` subscription gets one machine-scoped `cards_reset` per machine
+/// on its next resubscribe (unless the host keeps its projection on disk): expected, not an error.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(extend("additionalProperties" = false))]
+pub struct RemoteCardCursor {
+    /// The machine (`MachineRef.nodeId`, the same rule).
+    #[serde(
+        deserialize_with = "crate::machine::read_id",
+        serialize_with = "crate::machine::write_id"
+    )]
+    #[schemars(
+        length(min = 1, max = 256),
+        regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+    )]
+    pub node_id: String,
+    /// The generation of the host's projection of that machine.
+    pub epoch: Epoch,
+    /// The host's seq in that machine's cards; a remote card's `cardSeq` on the wire is the same number.
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub card_seq: u64,
+}
+
+/// A remote machine whose cards the host holds or sends only in part (R-D): its projection is capped, so the
+/// client sees fewer of that machine's cards than the machine has.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(extend("additionalProperties" = false))]
+pub struct RemoteCardsTruncated {
+    #[serde(
+        deserialize_with = "crate::machine::read_id",
+        serialize_with = "crate::machine::write_id"
+    )]
+    #[schemars(
+        length(min = 1, max = 256),
+        regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+    )]
+    pub node_id: String,
+    /// Cards of that machine the client does not get.
+    #[serde(with = "omitted")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64", range(min = 1))]
+    pub omitted_cards: u64,
+}
+
+/// Lists keyed by `nodeId`: strictly increasing (sorted, no repeats), at most [MAX_CURSOR_REMOTES].
+trait ByNode {
+    fn node(&self) -> &str;
+}
+impl ByNode for RemoteCardCursor {
+    fn node(&self) -> &str {
+        &self.node_id
+    }
+}
+impl ByNode for RemoteCardsTruncated {
+    fn node(&self) -> &str {
+        &self.node_id
+    }
+}
+
+/// A safe wire integer of at least 1 (the schema says the same).
+mod omitted {
+    use serde::{Deserializer, de};
+
+    pub(super) use crate::serde_util::safe_u64::serialize;
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+        match crate::serde_util::safe_u64::deserialize(d)? {
+            0 => Err(de::Error::custom("invalid omitted count")),
+            n => Ok(n),
+        }
+    }
+}
+
+mod remote_list {
+    use serde::{Deserialize, Deserializer, de};
+
+    pub(super) fn deserialize<'de, D, T>(d: D) -> Result<Vec<T>, D::Error>
+    where
+        D: Deserializer<'de>,
+        T: Deserialize<'de> + super::ByNode,
+    {
+        let list = Vec::<T>::deserialize(d)?;
+        if !valid(&list) {
+            return Err(de::Error::custom("invalid remote list"));
+        }
+        Ok(list)
+    }
+
+    /// The same rule on write, so a host bug can't send a list every client refuses (lane C review).
+    pub(super) fn serialize<S, T>(list: &[T], s: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+        T: serde::Serialize + super::ByNode,
+    {
+        if !valid(list) {
+            return Err(serde::ser::Error::custom("invalid remote list"));
+        }
+        serde::Serialize::serialize(list, s)
+    }
+
+    fn valid<T: super::ByNode>(list: &[T]) -> bool {
+        list.len() <= super::MAX_CURSOR_REMOTES
+            && list.windows(2).all(|w| w[0].node() < w[1].node())
+    }
 }
 
 /// Why the host discards the client's state and replays from a checkpoint.
@@ -80,9 +221,16 @@ crate::open_enum! {
 
 /// Frames a client sends: subscriptions, then commands. Every command carries `reqId` (matched by
 /// `command_result`) and `clientRequestId` (idempotency: the host applies one id once and replays
-/// its result). Client-sent `reqId`, `clientRequestId` and `subId` are non-empty and at most
-/// 256 UTF-16 units. Command responses echo `reqId`, so this keeps reply envelopes small.
-/// JSON Schema counts code points rather than UTF-16 units; serde is authoritative.
+/// its result, refusals included). One exception: a refusal that the host marks as a passing
+/// condition where it raises it, and that applied nothing (`not_available` / `unavailable` before
+/// any effect, the terminal UI hold and wait refusals, `child_budget`), is not replayed, so a
+/// retry with the same id runs again. A retry with the same id and different arguments is still
+/// `idempotency_conflict`. `start_thread` with `text` replays a refusal of its own first message,
+/// because the thread already exists by then. `handoff_take_over` and reads such as `list_refs`
+/// run again as their frames say. Client-sent `reqId`, `clientRequestId` and `subId` are
+/// non-empty and at most 256 UTF-16 units. Command responses echo `reqId`, so this keeps reply
+/// envelopes small. JSON Schema counts code points rather than UTF-16 units; serde is
+/// authoritative.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(
     tag = "type",
@@ -188,6 +336,36 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         goat_bot_alerts: Option<crate::attention::GoatBotAlertsKnown>,
+        /// Sets [crate::HostSettings::new_worktrees_start_from_origin]. Absent leaves it as it is;
+        /// null is invalid.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        new_worktrees_start_from_origin: Option<bool>,
+        /// Sets [crate::HostSettings::text_generation_model_selection]. Absent leaves it; null is
+        /// invalid.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::ModelSelection")]
+        text_generation_model_selection: Option<crate::ModelSelection>,
+        /// Sets [crate::HostSettings::thread_title_instructions] (trimmed, bounded the same way; ""
+        /// clears it). Absent leaves it; null is invalid.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::settings::title_instructions::deserialize_present"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String", length(max = 4096))]
+        thread_title_instructions: Option<String>,
     },
     /// The person's answer to a `secret` request (structure/71 I-3). The value is never logged,
     /// stored in goat.jsonl, kept in the dedupe cache or echoed; the host hands it to the asking
@@ -286,7 +464,8 @@ pub enum ClientFrame {
         item_id: ItemId,
     },
     /// Mint a URL for one of the thread's attachments (html-render and McpApp frames load it).
-    /// Answer: `command_result` with `assetUrl`; `not_found` when the thread or attachment is gone.
+    /// Answer: `command_result` with `assetUrl`; code `not_found` with reason `thread_not_found` for a
+    /// missing thread or `attachment_not_found` for a missing or gone attachment.
     #[serde(deserialize_with = "closed_create_asset_url")]
     #[schemars(extend("additionalProperties" = false))]
     CreateAssetUrl {
@@ -467,6 +646,17 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         sub_id: String,
         after: Option<CardCursor>,
+        /// `true`: also send remote machines' cards (R-D; absent-only, null is invalid). Absent or `false`: local
+        /// cards only, as before; such a subscription never sees a remote card or a machine-scoped reset, and
+        /// `after.remotes` is ignored.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        include_remote: Option<bool>,
     },
     /// Start `subscribeThread`. No cursor means "from the latest checkpoint".
     SubscribeThread {
@@ -885,6 +1075,54 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+    },
+    /// Stop chosen agents of `threadId` (the parent): app-owned child threads and provider-native
+    /// subagents, each fenced by the run the client saw (P3-A agents view). Closed like the other
+    /// closed frames, with 1..=256 `targets`, each agent named once (a repeat refuses the frame).
+    /// Answer: `command_result` with `value.stopAgents`, one [crate::StopAgentResult] per target
+    /// in request order; a `threadId` that does not exist answers `thread_not_found` and stops
+    /// nothing. The real host refuses with
+    /// `not_available` (through normal deduplication) until lane E2 builds it; the host it builds
+    /// must follow these rules:
+    ///
+    /// - Fence: stop only the run `expectedRunId` names: for a thread target, that child's active
+    ///   run; for a native target, the subagent while the parent's active run is `expectedRunId`.
+    ///   Any other active run, or none, answers `not_running` and stops nothing, so a run started
+    ///   after the client's snapshot is never stopped.
+    /// - A thread target interrupts that one run and then always holds that child's queue, the
+    ///   same hold `stop_thread` sets and released the same way: queued follow-ups stay queued
+    ///   (not cancelled) until `resume_queue` or the next send that releases a `stop_thread` hold
+    ///   (a person's input to the child, or the parent's `thread.send` to it). A stop never
+    ///   releases it. No cascade: if the interrupted child run was waiting on its own
+    ///   children, those waits end with the run, but the grandchildren keep running and are not
+    ///   reported as stopped; stop them with their own targets. A thread target that is not a
+    ///   child of `threadId` answers `failed` and stops nothing.
+    /// - `stopped` only after the terminal outcome: for a thread target that run's `run.finished`,
+    ///   for a native target the subagent item's terminal status. The host waits at most 10 s per
+    ///   command, for all targets in parallel; a target not terminal by then answers `stopping`,
+    ///   and the client follows the card / item stream (it never infers the outcome from coalesced
+    ///   cards). `runId` names the run stopped or stopping.
+    /// - `unsupported`: the driver has no single-subagent stop. The planned engine capability is
+    ///   `EngineSession::stop_subagent(subagent_id) -> Stopped | NotRunning | Unsupported`
+    ///   (default `Unsupported`) in lane E's engine-api crate; it does not exist yet.
+    /// - `failed`: the stop could not be delivered (engine error) or the target is not this
+    ///   thread's agent.
+    /// - Idempotency: `clientRequestId` reserves its arguments (other arguments with the same key
+    ///   answer `idempotency_conflict`), but the result is not replayed: a retry with the same key
+    ///   and arguments runs again and reports the current state, and the run fence means it never
+    ///   stops a later run.
+    #[serde(deserialize_with = "closed_stop_agents")]
+    #[schemars(extend("additionalProperties" = false))]
+    StopAgents {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
+        #[schemars(length(min = 1, max = 256))]
+        targets: Vec<crate::StopAgentTarget>,
     },
     /// Release a queue held after a stop.
     ResumeQueue {
@@ -1315,6 +1553,9 @@ impl ClientFrame {
             | Self::StopThread {
                 client_request_id, ..
             }
+            | Self::StopAgents {
+                client_request_id, ..
+            }
             | Self::ResumeQueue {
                 client_request_id, ..
             }
@@ -1526,7 +1767,8 @@ pub struct CommandValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub request_id: Option<RequestId>,
-    /// True when this `clientRequestId` was already applied and the earlier result is returned.
+    /// True when this `clientRequestId` was already applied and the earlier result is returned. A
+    /// refusal of a passing condition is not kept this way: its retry runs again ([ClientFrame]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub deduped: Option<bool>,
@@ -1580,6 +1822,16 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::workspace_files::WorkspaceFileWritten")]
     pub workspace_file_written: Option<crate::workspace_files::WorkspaceFileWritten>,
+    /// `stop_agents`: one result per target, in request order. Absent for every other command;
+    /// never null.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::stop_agents::results"
+    )]
+    #[ts(optional, as = "Option<Vec<crate::StopAgentResult>>")]
+    #[schemars(with = "Vec<crate::StopAgentResult>", length(max = 256))]
+    pub stop_agents: Option<Vec<crate::StopAgentResult>>,
 }
 
 /// Failure class, v1 `AgentSurfaceErrorCode` (`agentSurface/envelope.ts`). The domain cause goes in
@@ -1604,20 +1856,38 @@ pub enum AgentSurfaceErrorCode {
 
 /// `command_result.error`, the v1 `AgentSurfaceError` shape.
 ///
-/// Reasons the host uses (code / reason): `not_found` / `thread_not_found`, `request_not_found`,
-/// `bot_not_found`; `permission_denied` / `not_allowed`; `conflict` / `steer_refused` (a steer
-/// refused at admission, nothing sent), `idempotency_conflict` (same `clientRequestId`, different
-/// arguments), `notes_changed` (stale notes revision); `failed_precondition` / `not_queued` (the input left the queue, or
-/// `reorder_queued` did not list exactly the queued inputs); `resource_exhausted` / `child_budget`,
-/// `payload_too_large`; `conflict` / `stale_run` (the thread received another run before
-/// settlement, v1 Orchestrator.ts:2801-2806); `unavailable` / `not_available` (the command's host module has not
-/// landed yet); `invalid_request` / `invalid_request`; `internal` / `internal`.
+/// Reasons the host uses (code / reason), as `goat2-host` `api/commands.rs` `Reason::code` maps them:
+/// - `not_found` / `thread_not_found`, `request_not_found`, `bot_not_found`, `attachment_not_found`
+///   (`create_asset_url`), `provider_not_found`;
+/// - `permission_denied` / `not_allowed`;
+/// - `failed_precondition` / `steer_refused` (a steer refused at admission, nothing sent),
+///   `restart_required`, `driver_unavailable`;
+/// - `conflict` / `idempotency_conflict` (same `clientRequestId`, different arguments), `not_queued` (the
+///   input left the queue, or `reorder_queued` did not list exactly the queued inputs), `stale_run` (the
+///   thread received another run before settlement, v1 Orchestrator.ts:2801-2806), and `notes_changed`
+///   (stale notes revision; planned, not sent yet);
+/// - `resource_exhausted` / `child_budget`;
+/// - `invalid_request` / `invalid_request`, `payload_too_large`;
+/// - `unavailable` / `not_available` (the command's host module has not landed yet);
+/// - `internal` / `internal`.
 ///
-/// `workspace_read_file`, `workspace_write_file` and `workspace_asset_url` refuse with a v1
+/// `workspace_read_file` and `workspace_write_file` refuse with a v1
 /// `ProjectFileFailure` tag as `reason` (project.ts:482-491 @ 916b5ccc1b2; an open domain, so a
-/// newer host may add tags): `workspace_path_outside_root`, `resolved_path_outside_root`,
-/// `path_not_file`, `binary_file`, `changed_on_disk`, `deleted_on_disk`,
-/// `unsupported_text_format`, `operation_failed`. Messages never include the path or contents.
+/// newer host may add tags), as `goat2-host` `files/file_io.rs` `FileFailure` maps them:
+/// `permission_denied` / `workspace_path_outside_root`, `resolved_path_outside_root`;
+/// `failed_precondition` / `path_not_file`, `binary_file`, `unsupported_text_format`;
+/// `conflict` / `changed_on_disk`; `not_found` / `deleted_on_disk`; `internal` / `operation_failed`.
+/// Messages never include the path or contents.
+/// `workspace_asset_url` is not served yet: once its `clientRequestId` is reserved it is answered
+/// `unavailable` / `not_available`; a reservation that fails (for example `conflict` /
+/// `idempotency_conflict`) is answered with that reservation error instead.
+///
+/// `workspace_list_entries` refuses with the listing's own reasons (`files/paths.rs` `FilesError`):
+/// `invalid_request` / `invalid_request` (root not absolute); `not_found` / `workspace_root_not_found`;
+/// `failed_precondition` / `workspace_root_not_directory`; `internal` / `workspace_root_stat_failed`;
+/// `not_found` / `directory_list_failed` (the folder is gone) or `failed_precondition` /
+/// `directory_list_failed` (a path outside the workspace or inside `.git`, not a folder, or a folder
+/// that could not be read).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandError {
@@ -1677,13 +1947,36 @@ pub enum HostFrame {
         sub_id: String,
         settings: crate::settings::HostSettings,
     },
-    /// Drop every card held for this subscription; fresh cards follow.
+    /// Drop every card held for this subscription; fresh cards follow. With `machine` (R-D): drop only that
+    /// machine's cards and DROP that machine's `cursor.remotes` entry (the next `cards_caught_up` carries the
+    /// new one; a client that resubscribes before it sends none for that machine); the local cards, the local
+    /// cursor and the client's caught-up state are untouched. `epoch` is then the new generation of the host's
+    /// projection of that machine. Sent only to a subscription with `includeRemote`, and only when that
+    /// machine's entry cannot be served (another generation, ahead, or older than the host keeps). A client
+    /// that sets `includeRemote` must apply it to that machine only; a client that treats every `cards_reset`
+    /// as a full reset must not set `includeRemote`. Order: never before the first `cards_caught_up` of a
+    /// cursorless subscription; a subscription that sent a cursor gets, for each unservable machine, this reset
+    /// first, then that machine's fresh cards, then its first `cards_caught_up` (local catch-up may interleave).
+    /// Per machine, no card from before the reset comes after it. A machine that left the mesh gets one such
+    /// reset with no cards after it, and the next fleet frame no longer lists it; one that leaves before the
+    /// first `cards_caught_up` of a cursorless subscription is simply left out. A machine's own store changing
+    /// epoch is never a reset: the host sends the differences as card_changed / card_removed.
     CardsReset {
         sub_id: String,
         reason: ResetReason,
         epoch: Epoch,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::MachineRef")]
+        machine: Option<crate::MachineRef>,
     },
-    /// A changed (or, after a reset, current) card. `card.cardSeq` is the new cursor.
+    /// A changed (or, after a reset, current) card. `card.cardSeq` is the new cursor for this host's cards; for a
+    /// card with `machine` set it is the host's seq in that machine's projection and never moves the local
+    /// cursor (R-D).
     CardChanged {
         sub_id: String,
         card: Box<ThreadCard>,
@@ -1701,14 +1994,34 @@ pub enum HostFrame {
         machine: Option<crate::MachineRef>,
         sub_id: String,
         thread_id: ThreadId,
+        /// As `CardChanged`: with `machine` set, the host's seq in that machine's projection (R-D).
         #[serde(with = "crate::serde_util::safe_u64")]
         #[ts(as = "u64")]
         #[schemars(with = "u64")]
         card_seq: u64,
     },
+    /// The subscription holds everything up to `cursor`, which is the whole cursor (local and remotes); the
+    /// client keeps the latest one it got. Later frames on the same subscription are allowed (a slow machine
+    /// caught up): each carries the whole cursor and is never behind an earlier one on that subscription,
+    /// meaning per entry: the local `cardSeq` and each machine's `cardSeq` never fall within the same epoch
+    /// (a machine-scoped reset in between starts that machine over). The host batches them (never one per
+    /// card). For a cursorless subscription with `includeRemote`, the first one comes only after the local
+    /// store and every reachable machine have sent their cards (an unreachable machine counts as caught up with
+    /// what the host holds for it, or nothing).
     CardsCaughtUp {
         sub_id: String,
         cursor: CardCursor,
+        /// Remote machines whose cards the client gets only in part (R-D; the host caps each machine's
+        /// projection): sorted by `nodeId`, no repeats, at most 256, absent when empty (null is invalid).
+        #[serde(
+            default,
+            skip_serializing_if = "Vec::is_empty",
+            deserialize_with = "remote_list::deserialize",
+            serialize_with = "remote_list::serialize"
+        )]
+        #[ts(optional, as = "Option<Vec<RemoteCardsTruncated>>")]
+        #[schemars(length(max = 256), extend("uniqueItems" = true))]
+        remotes_truncated: Vec<RemoteCardsTruncated>,
     },
     /// Drop everything held for this thread; replay from the latest checkpoint follows.
     ThreadReset {
@@ -1771,7 +2084,9 @@ pub enum HostFrame {
         sub_id: String,
         thread_id: ThreadId,
         cursor: ThreadCursor,
-        /// Snapshot/resync replaces native history in full; live updates use existing item and run frames.
+        /// Snapshot/resync replaces native history in full, exactly as of `cursor` (never newer, so
+        /// a resumed and a fresh subscription see the same list for the same cursor); live updates
+        /// use the existing item and run frames.
         #[serde(
             default,
             skip_serializing_if = "Vec::is_empty",
@@ -1920,9 +2235,7 @@ pub enum HostFrame {
         message: String,
     },
     /// Sent every [crate::limits::PING_INTERVAL_SECS] seconds.
-    Ping {
-        at: String,
-    },
+    Ping { at: String },
     /// The one reply to every command frame: `ok` with `value`, or not `ok` with `error`.
     CommandResult {
         req_id: String,
@@ -1940,10 +2253,7 @@ pub enum HostFrame {
         bot: Box<BotProfile>,
     },
     /// A bot was removed (on the `subscribe_cards` stream).
-    BotRemoved {
-        sub_id: String,
-        bot_id: BotId,
-    },
+    BotRemoved { sub_id: String, bot_id: BotId },
     /// Terminal output. `cursor.position` is the buffer position after this frame; frames of one
     /// subscription are contiguous unless `gap` (older output was dropped, or the client fell behind)
     /// or `reset` (a new attach: clear the view first). `data` never splits a UTF-8 character; bytes
@@ -2071,6 +2381,10 @@ closed_frame!(closed_retry_thread, (String, String, ThreadId), {
 closed_frame!(closed_delete_thread, (String, String, ThreadId), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
+closed_frame!(closed_stop_agents, (String, String, ThreadId, Vec<crate::StopAgentTarget>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId,
+    #[serde(deserialize_with = "crate::stop_agents::targets")] targets: Vec<crate::StopAgentTarget>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.targets));
 closed_frame!(closed_regenerate_thread_title, (String, String, ThreadId), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));

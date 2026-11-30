@@ -337,6 +337,7 @@ impl World {
             kind,
             cards,
             cursor: CardCursor {
+                remotes: Vec::new(),
                 epoch: self.epoch.clone(),
                 card_seq: self.card_seq,
             },

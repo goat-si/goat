@@ -52,7 +52,7 @@
       "type": "string"
     },
     "CardCursor": {
-      "description": "Position in the card index.",
+      "description": "Position in the card stream: the local card index, plus (R-D, owner option B 2026-11-30) one position per\nremote machine whose cards this subscription receives.",
       "properties": {
         "cardSeq": {
           "format": "uint64",
@@ -62,6 +62,15 @@
         },
         "epoch": {
           "$ref": "#/$defs/Epoch"
+        },
+        "remotes": {
+          "description": "Remote machines, sorted by `nodeId` with no repeats, at most [MAX_CURSOR_REMOTES]; absent when empty\n(null is invalid). The host writes the list; the client sends it back exactly as received, so equal\ncursors are byte-equal. A remote card never moves the local `epoch` / `cardSeq`, and a local card\nnever moves an entry. A host older than this ignores the field and serves local cards only.",
+          "items": {
+            "$ref": "#/$defs/RemoteCardCursor"
+          },
+          "maxItems": 256,
+          "type": "array",
+          "uniqueItems": true
         }
       },
       "required": [
@@ -156,6 +165,46 @@
         },
         {
           "type": "string"
+        }
+      ]
+    },
+    "EngineDriver": {
+      "description": "The provider behind an engine, as v1 `ProviderDriverKind` values (goat\n`apps/web/src/components/settings/providerDriverMeta.ts`). It names the provider, not the\ntransport, so moving a provider between driver crates never changes persisted lines. Registry\nagents are `acpRegistry` plus the agent id. Cloud kinds are Part 3.\n\nWire: `\"codex\"`, `\"claudeAgent\"`, `\"grok\"`, ..., `{\"acpRegistry\": {\"agentId\": \"kimi\"}}`.",
+      "oneOf": [
+        {
+          "enum": [
+            "codex",
+            "claudeAgent",
+            "grok",
+            "fx",
+            "antigravity",
+            "opencode",
+            "cursor",
+            "muse",
+            "pi",
+            "omo"
+          ],
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "acpRegistry": {
+              "properties": {
+                "agentId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "agentId"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "acpRegistry"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -511,6 +560,36 @@
       ],
       "description": "v1 `ProviderOptionSelectionValue`: a trimmed string or a boolean."
     },
+    "RemoteCardCursor": {
+      "additionalProperties": false,
+      "description": "Where the client stands in one remote machine's cards (R-D). Opaque to the client: the host numbers each\nmachine's cards in its own projection, so `cardSeq` keeps rising when that machine's store changes epoch\n(the host sends that as card_changed / card_removed), and `epoch` changes only when the host's\nprojection of the machine starts over (a host restart), which makes an older cursor unservable. So\nafter a host restart every `includeRemote` subscription gets one machine-scoped `cards_reset` per machine\non its next resubscribe (unless the host keeps its projection on disk): expected, not an error.",
+      "properties": {
+        "cardSeq": {
+          "description": "The host's seq in that machine's cards; a remote card's `cardSeq` on the wire is the same number.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "epoch": {
+          "$ref": "#/$defs/Epoch",
+          "description": "The generation of the host's projection of that machine."
+        },
+        "nodeId": {
+          "description": "The machine (`MachineRef.nodeId`, the same rule).",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "epoch",
+        "cardSeq"
+      ],
+      "type": "object"
+    },
     "RequestId": {
       "description": "A human-in-the-loop request (approval, question, sign-in).",
       "type": "string"
@@ -680,6 +759,61 @@
         "wait"
       ],
       "type": "string"
+    },
+    "StopAgentTarget": {
+      "description": "One agent a `stop_agents` command names. Closed: an unknown `kind`, a missing field or an\nextra field refuses the whole frame. `expectedRunId` is required because a client offers Stop\nonly for an agent it saw active, and the host stops nothing but that run.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "An app-owned child thread of the command's `threadId`; `expectedRunId` is the child's run\nthe client saw active.",
+          "properties": {
+            "expectedRunId": {
+              "$ref": "#/$defs/RunId"
+            },
+            "kind": {
+              "const": "thread",
+              "type": "string"
+            },
+            "threadId": {
+              "$ref": "#/$defs/ThreadId"
+            }
+          },
+          "required": [
+            "kind",
+            "threadId",
+            "expectedRunId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A provider-native subagent of the command's thread (`NativeAgentSummary`): `driver` and\n`subagentId` as there (1..=256 UTF-16 units), and `expectedRunId` the parent's run the\nsubagent belongs to (`NativeAgentSummary.runId`).",
+          "properties": {
+            "driver": {
+              "$ref": "#/$defs/EngineDriver"
+            },
+            "expectedRunId": {
+              "$ref": "#/$defs/RunId"
+            },
+            "kind": {
+              "const": "native",
+              "type": "string"
+            },
+            "subagentId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "driver",
+            "subagentId",
+            "expectedRunId"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "TerminalCursor": {
       "description": "Where a reader is in a terminal's output. `position` counts bytes of the attach named by `epoch`;\na cursor from another attach makes the host replay from the start with `reset`.",
@@ -899,7 +1033,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Frames a client sends: subscriptions, then commands. Every command carries `reqId` (matched by\n`command_result`) and `clientRequestId` (idempotency: the host applies one id once and replays\nits result). Client-sent `reqId`, `clientRequestId` and `subId` are non-empty and at most\n256 UTF-16 units. Command responses echo `reqId`, so this keeps reply envelopes small.\nJSON Schema counts code points rather than UTF-16 units; serde is authoritative.",
+  "description": "Frames a client sends: subscriptions, then commands. Every command carries `reqId` (matched by\n`command_result`) and `clientRequestId` (idempotency: the host applies one id once and replays\nits result, refusals included). One exception: a refusal that the host marks as a passing\ncondition where it raises it, and that applied nothing (`not_available` / `unavailable` before\nany effect, the terminal UI hold and wait refusals, `child_budget`), is not replayed, so a\nretry with the same id runs again. A retry with the same id and different arguments is still\n`idempotency_conflict`. `start_thread` with `text` replays a refusal of its own first message,\nbecause the thread already exists by then. `handoff_take_over` and reads such as `list_refs`\nrun again as their frames say. Client-sent `reqId`, `clientRequestId` and `subId` are\nnon-empty and at most 256 UTF-16 units. Command responses echo `reqId`, so this keeps reply\nenvelopes small. JSON Schema counts code points rather than UTF-16 units; serde is\nauthoritative.",
   "oneOf": [
     {
       "additionalProperties": false,
@@ -1127,9 +1261,22 @@
             }
           ]
         },
+        "newWorktreesStartFromOrigin": {
+          "description": "Sets [crate::HostSettings::new_worktrees_start_from_origin]. Absent leaves it as it is;\nnull is invalid.",
+          "type": "boolean"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
+          "type": "string"
+        },
+        "textGenerationModelSelection": {
+          "$ref": "#/$defs/ModelSelection",
+          "description": "Sets [crate::HostSettings::text_generation_model_selection]. Absent leaves it; null is\ninvalid."
+        },
+        "threadTitleInstructions": {
+          "description": "Sets [crate::HostSettings::thread_title_instructions] (trimmed, bounded the same way; \"\"\nclears it). Absent leaves it; null is invalid.",
+          "maxLength": 4096,
           "type": "string"
         },
         "type": {
@@ -1385,7 +1532,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "Mint a URL for one of the thread's attachments (html-render and McpApp frames load it).\nAnswer: `command_result` with `assetUrl`; `not_found` when the thread or attachment is gone.",
+      "description": "Mint a URL for one of the thread's attachments (html-render and McpApp frames load it).\nAnswer: `command_result` with `assetUrl`; code `not_found` with reason `thread_not_found` for a\nmissing thread or `attachment_not_found` for a missing or gone attachment.",
       "properties": {
         "attachmentId": {
           "type": "string"
@@ -1865,6 +2012,10 @@
               "type": "null"
             }
           ]
+        },
+        "includeRemote": {
+          "description": "`true`: also send remote machines' cards (R-D; absent-only, null is invalid). Absent or `false`: local\ncards only, as before; such a subscription never sees a remote card or a machine-scoped reset, and\n`after.remotes` is ignored.",
+          "type": "boolean"
         },
         "subId": {
           "maxLength": 256,
@@ -2811,6 +2962,45 @@
         "reqId",
         "clientRequestId",
         "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Stop chosen agents of `threadId` (the parent): app-owned child threads and provider-native\nsubagents, each fenced by the run the client saw (P3-A agents view). Closed like the other\nclosed frames, with 1..=256 `targets`, each agent named once (a repeat refuses the frame).\nAnswer: `command_result` with `value.stopAgents`, one [crate::StopAgentResult] per target\nin request order; a `threadId` that does not exist answers `thread_not_found` and stops\nnothing. The real host refuses with\n`not_available` (through normal deduplication) until lane E2 builds it; the host it builds\nmust follow these rules:\n\n- Fence: stop only the run `expectedRunId` names: for a thread target, that child's active\n  run; for a native target, the subagent while the parent's active run is `expectedRunId`.\n  Any other active run, or none, answers `not_running` and stops nothing, so a run started\n  after the client's snapshot is never stopped.\n- A thread target interrupts that one run and then always holds that child's queue, the\n  same hold `stop_thread` sets and released the same way: queued follow-ups stay queued\n  (not cancelled) until `resume_queue` or the next send that releases a `stop_thread` hold\n  (a person's input to the child, or the parent's `thread.send` to it). A stop never\n  releases it. No cascade: if the interrupted child run was waiting on its own\n  children, those waits end with the run, but the grandchildren keep running and are not\n  reported as stopped; stop them with their own targets. A thread target that is not a\n  child of `threadId` answers `failed` and stops nothing.\n- `stopped` only after the terminal outcome: for a thread target that run's `run.finished`,\n  for a native target the subagent item's terminal status. The host waits at most 10 s per\n  command, for all targets in parallel; a target not terminal by then answers `stopping`,\n  and the client follows the card / item stream (it never infers the outcome from coalesced\n  cards). `runId` names the run stopped or stopping.\n- `unsupported`: the driver has no single-subagent stop. The planned engine capability is\n  `EngineSession::stop_subagent(subagent_id) -> Stopped | NotRunning | Unsupported`\n  (default `Unsupported`) in lane E's engine-api crate; it does not exist yet.\n- `failed`: the stop could not be delivered (engine error) or the target is not this\n  thread's agent.\n- Idempotency: `clientRequestId` reserves its arguments (other arguments with the same key\n  answer `idempotency_conflict`), but the result is not replayed: a retry with the same key\n  and arguments runs again and reports the current state, and the run fence means it never\n  stops a later run.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "targets": {
+          "items": {
+            "$ref": "#/$defs/StopAgentTarget"
+          },
+          "maxItems": 256,
+          "minItems": 1,
+          "type": "array"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "stop_agents",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "targets"
       ],
       "type": "object"
     },

@@ -6,12 +6,15 @@
 //! `docs/lanes/PART1.md` and `structure/`.
 
 pub mod api;
+pub mod assets;
+pub mod bot;
 pub mod checkpoint;
 pub mod config;
 pub mod core;
 pub mod cursor;
 pub mod engine;
 pub mod files;
+pub mod html_render;
 pub mod lifecycle;
 pub mod mcp;
 pub mod pressure;
@@ -27,4 +30,5 @@ pub mod terminal;
 pub mod thread_actions;
 pub mod util;
 pub mod vcs_refs;
+pub mod worktree;
 pub mod ws;

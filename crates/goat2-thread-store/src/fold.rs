@@ -142,6 +142,7 @@ fn note_native_agent(card: &ThreadCard, fold: &mut Fold, line: &LogLine, e: &Ite
         entry.last_seq = line.seq;
         entry.last_at = line.at.clone();
         entry.item_id = item_id;
+        entry.item_ordinal = Some(e.item.ordinal);
         return;
     }
     fold.native_agents.push(NativeAgentSummary {
@@ -154,6 +155,7 @@ fn note_native_agent(card: &ThreadCard, fold: &mut Fold, line: &LogLine, e: &Ite
         model: None,
         item_id: item_id.clone(),
         first_item_id: item_id,
+        item_ordinal: Some(e.item.ordinal),
         child_thread_id: child_thread_id.clone(),
         first_seq: line.seq,
         last_seq: line.seq,
@@ -645,7 +647,15 @@ pub fn refresh_status(card: &mut ThreadCard, fold: &Fold) {
 /// section 1) and `openResends` (open `resend` holds, absent when 0). Returns true when a count
 /// changed, e.g. for a card cached by a build older than a count (step 3h-2 `openResends`).
 pub fn refresh_counts(card: &mut ThreadCard, fold: &Fold) -> bool {
-    let before = (card.open_asks, card.open_resends, card.needs_you_at.clone());
+    let before = (
+        card.open_asks,
+        card.open_resends,
+        card.needs_you_at.clone(),
+        card.active_run_id.clone(),
+    );
+    // C5-9: the card names the active run (absent when none), from the fold like the counts, so a
+    // card cached by an older build is corrected wherever it is loaded.
+    card.active_run_id = fold.active_run_id.clone();
     let counted = fold
         .open_requests
         .iter()
@@ -676,5 +686,11 @@ pub fn refresh_counts(card: &mut ThreadCard, fold: &Fold) -> bool {
         .filter(|r| r.kind == RequestKind::Resend)
         .count() as u32;
     card.open_resends = (resends > 0).then_some(resends);
-    before != (card.open_asks, card.open_resends, card.needs_you_at.clone())
+    before
+        != (
+            card.open_asks,
+            card.open_resends,
+            card.needs_you_at.clone(),
+            card.active_run_id.clone(),
+        )
 }

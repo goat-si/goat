@@ -225,6 +225,7 @@ async fn ui_and_agent_paths_through_the_real_server() {
             output: Some(json!("OUTPUT_CANARY")),
             output_omitted: None,
             tool_summary: Some("SUMMARY_CANARY".into()),
+            output_meta: None,
         };
         assert!(fake.emit(
             &tid,

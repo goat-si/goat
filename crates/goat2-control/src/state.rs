@@ -50,6 +50,12 @@ pub struct ControlEntry {
     pub v: u16,
     pub at_ms: u64,
     pub cmd: serde_json::Value,
+    /// The lineage whose tokens (attempts, generations, fences, firings) the command names. Two
+    /// promotions split from one record share a lineage number and can hand out equal tokens, so
+    /// a record refuses an entry from another lineage instead of matching a token it never issued.
+    /// None on entries written before the field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<LineageId>,
 }
 
 impl ControlEntry {
@@ -59,7 +65,14 @@ impl ControlEntry {
             v: ENTRY_VERSION,
             at_ms,
             cmd,
+            origin: None,
         }
+    }
+
+    /// The same entry, naming the lineage its tokens came from.
+    pub fn from_lineage(mut self, origin: LineageId) -> Self {
+        self.origin = Some(origin);
+        self
     }
 
     /// The command, if this build can read it.
@@ -246,6 +259,12 @@ pub enum Response {
         live: bool,
     },
     Unsupported,
+    /// Refused, nothing applied: the entry names tokens of lineage `origin`, this record is
+    /// `current`. Tokens from a superseded record are void here.
+    OtherLineage {
+        origin: LineageId,
+        current: LineageId,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -487,6 +506,12 @@ impl ControlState {
 
     /// Applies one committed entry at log `index`.
     pub fn apply(&mut self, index: u64, entry: &ControlEntry) -> Response {
+        if let Some(origin) = entry.origin.as_ref().filter(|o| **o != self.lineage) {
+            return Response::OtherLineage {
+                origin: origin.clone(),
+                current: self.lineage.clone(),
+            };
+        }
         // Every token below derives from this (see token()).
         let index = self.token(index);
         let Some(cmd) = entry.command() else {

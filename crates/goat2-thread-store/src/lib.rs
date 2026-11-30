@@ -20,6 +20,7 @@ mod log;
 mod segment;
 mod store;
 mod syncgroup;
+mod writers;
 
 pub use error::{Result, StoreError};
 pub use store::{

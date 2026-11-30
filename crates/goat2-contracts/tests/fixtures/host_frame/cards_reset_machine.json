@@ -1,0 +1,10 @@
+{
+  "epoch": "epoch-c",
+  "machine": {
+    "name": "Machine A",
+    "nodeId": "machine-a"
+  },
+  "reason": "epoch_changed",
+  "subId": "example",
+  "type": "cards_reset"
+}

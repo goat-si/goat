@@ -223,21 +223,17 @@ pub struct NeedsYou {
     pub summary: String,
 }
 
-/// Current store behavior: total and running come from the parent log's child.started events
-/// and unreported child IDs, respectively. needs_you, failed and done are new wire-only fields:
-/// the store strips them before persistence and leaves them zero until lane A derives them.
-///
-/// Agreed next store contract for lane A, derived from v1: derive all five wire-only counts
-/// from local child cards, rebuild them from the index at open, and recompute on child
-/// publication. Republish the parent only when counts change; strip all five from persisted
-/// cards, checkpoints and index. Remote children are excluded; archived children remain in total
+/// Derived by the store from local child cards (goat2 9f5e8d8), policy derived from v1: all five
+/// counts are wire-only, rebuilt from the index at open and recomputed when a child card is
+/// published; the parent is republished only when its counts change, and all five are stripped
+/// from persisted cards, checkpoints and the index. Remote children are excluded; archived children remain in total
 /// and in done/failed for recorded terminal outcomes, but not running or needs_you.
 /// Running means an active run; needs_you means open asks plus resends > 0 (not usage limits),
 /// and can overlap running. Done requires no active run or queued inputs and a completed
 /// latest outcome; failed requires no active run and a failed latest outcome. Interrupted,
 /// stopped by person, unknown and absent outcomes contribute only to total.
-/// Under that next contract, parent-log child.started/reported remain the bot's record, used by
-/// the host for unreported children, including restart reporting; they do not define running.
+/// The parent log's child.started/reported lines remain the bot's record, used by the host for
+/// unreported children (Fold.runningChildIds), including restart reporting; they do not count here.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ChildCounts {
@@ -454,13 +450,12 @@ pub struct ThreadCard {
     /// Active run for per-row lifecycle, absent-only. A child with status `needs_you` and an
     /// active run is still running; `latestRunOutcome` describes only the last finished run.
     ///
-    /// Not populated yet: at this contract version every host sends it absent. Lane A's store
-    /// follow-up sets it from Fold.activeRunId in refresh_counts, which also runs when a card
-    /// is loaded, so from that host build on, absence on a local card means no active run,
-    /// old cards included. The card alone does not say which build sent it, so until then a
-    /// client must read absence as unknown, never as "no active run". For a relayed card
-    /// (`machine` is set), absence is also unknown when the originating machine's MeshHello
-    /// version predates this field.
+    /// Populated by the store since goat2 9c135e0: set from Fold.activeRunId in refresh_counts
+    /// (also when a card is loaded, so cached and old cards are corrected), present while a run is
+    /// active (including `needs_you` mid-run), cleared by restart settlement. So on a card a
+    /// current host serves, absence means no active run. On a relayed card (`machine` is set)
+    /// absence is unknown: MeshHello carries no protocol bump or capability for this field, so a
+    /// client cannot tell whether the originating machine's store sets it.
     ///
     /// Persisted in card.json and checkpoints (not wire-only). Once populated, the store
     /// recomputes it on every load, so a stale stored value does not survive, and run start
@@ -575,7 +570,8 @@ pub struct ThreadCard {
     #[schemars(with = "u64")]
     pub applied_seq: u64,
     /// Card index global sequence, the `subscribeCards` cursor, at most
-    /// [crate::limits::MAX_SAFE_WIRE_INTEGER].
+    /// [crate::limits::MAX_SAFE_WIRE_INTEGER]. On a card with `machine` set (R-D), the host's seq in that
+    /// machine's projection: it never moves the local cursor.
     #[serde(with = "crate::serde_util::safe_u64")]
     #[ts(as = "u64")]
     #[schemars(with = "u64")]

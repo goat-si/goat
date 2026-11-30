@@ -12,9 +12,11 @@ pub mod disk;
 pub mod node;
 pub mod reclaim;
 pub mod state;
+pub mod status;
 pub mod store;
 pub mod transport;
 pub mod types;
+pub mod wire;
 
 pub use node::{ControlNode, ControlTimings, NodeConfig};
 pub use state::{Command, ControlEntry, ControlState, MachineId, Response};

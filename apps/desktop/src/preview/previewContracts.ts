@@ -77,6 +77,11 @@ export interface DesktopPreviewOpenLinkEvent {
   background: boolean;
 }
 
+/** GOAT 2 (automation port): open (with url) or close a thread's agent Browser tab; tabId is the registry tab id. */
+export type DesktopPreviewAgentTabRequest =
+  | { action: "open"; threadKey: string; tabId: string; url: string }
+  | { action: "close"; threadKey: string; tabId: string };
+
 export interface DesktopPreviewWebviewConfig {
   partition: string;
   webPreferences: string;
@@ -180,6 +185,8 @@ export interface DesktopPreviewBridge {
   getPreviewConfig: (environmentId: string, profileId?: string) => Promise<DesktopPreviewWebviewConfig>;
   onStateChange: (listener: (tabId: string, state: DesktopPreviewTabState) => void) => () => void;
   onOpenLink: (listener: (event: DesktopPreviewOpenLinkEvent) => void) => () => void;
+  /** GOAT 2: the automation port opens or closes an agent Browser tab of a thread (scoped thread key). */
+  onAgentTab: (listener: (request: DesktopPreviewAgentTabRequest) => void) => () => void;
   captureScreenshot: (
     tabId: string,
   ) => Promise<DesktopPreviewScreenshotArtifact | PreviewCaptureFailureEncoded>;

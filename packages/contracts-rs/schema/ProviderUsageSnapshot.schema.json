@@ -4,6 +4,20 @@
       "description": "A configured provider instance (v1 `ProviderInstanceId`), e.g. `codex`.",
       "type": "string"
     },
+    "ProviderUsageStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "unavailable",
+            "stale"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "ProviderUsageWindow": {
       "description": "v1 `ServerProviderUsageWindow` (subset): one rate-limit window of an account, e.g. \"Weekly\".",
       "properties": {
@@ -89,7 +103,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "The latest rate limits the host saw for one provider instance (and account), from engine\nevents only (v1 `account.rate-limits.updated`, `ServerProviderUsageLimits` subset). Feeds the\ncomposer usage ring; nothing is fetched when a menu opens.",
+  "description": "The latest rate limits the host saw for one provider instance (and account), from engine\nevents only (v1 `account.rate-limits.updated`, `ServerProviderUsageLimits` subset). Feeds the\ncomposer usage ring; nothing is fetched when a menu opens. `checkedAt` is when the driver\nlast handed these windows over: today the Codex driver sends only changed windows, so it means\n\"when they last changed\"; with lane B's planned re-emit of unchanged observations (at most once\nper 60 s per session) it becomes \"last verified\". A replayed frame carries the stored value,\nnot a fresh observation, so a UI labels it \"as of checkedAt\".",
   "properties": {
     "accountId": {
       "type": [
@@ -102,6 +116,10 @@
     },
     "providerInstanceId": {
       "$ref": "#/$defs/ProviderInstanceId"
+    },
+    "status": {
+      "$ref": "#/$defs/ProviderUsageStatus",
+      "description": "Absent-only (null invalid); older snapshots read as absent."
     },
     "windows": {
       "items": {

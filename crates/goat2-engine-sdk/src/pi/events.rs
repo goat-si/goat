@@ -654,6 +654,7 @@ impl Translator {
                         output,
                         output_omitted: None,
                         tool_summary: None,
+                        output_meta: None,
                     }
                 };
                 out.push(self.emit(turn_id, id, status, Some(name), body, parent.as_deref()));

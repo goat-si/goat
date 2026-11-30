@@ -85,7 +85,7 @@ export function FleetAnalysis(props: { readonly view: Goat2FleetView; readonly l
           <div style={{ ...label(11), color: ACCENT }}>TELEMETRY</div>
         </div>
         <div role="status" style={mono(DIM)}>
-          {props.unavailable !== null ? `Last known · ${props.unavailable}` : <>{totals.running} running{totals.attention > 0 ? <> · <span style={{ color: NEEDS_YOU }}>{totals.attention} need you</span></> : null}</>}
+          {props.unavailable !== null ? `Last known · ${props.unavailable}` : <>{view.runningKnown ? `${totals.running} running` : "running —"}{view.attentionKnown && totals.attention > 0 ? <> · <span style={{ color: NEEDS_YOU }}>{totals.attention} need you</span></> : null}</>}
         </div>
         {hottest === null ? null : (
           <div style={{ alignItems: "baseline", display: "flex", gap: 7 }}>
@@ -106,7 +106,7 @@ export function FleetAnalysis(props: { readonly view: Goat2FleetView; readonly l
       <div style={{ boxSizing: "border-box", display: "flex", flexGrow: 1, minHeight: 0 }}>
         <section aria-label="Threads" style={{ boxShadow: `${RULE} -1px 0px 0px inset`, boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, gap: 18, padding: 22, width: 300 }}>
           <div style={{ ...label(11), color: INK }}>THREADS</div>
-          <Stat dot="#2F80ED" name="RUNNING" value={totals.running} line={`on ${totals.machines} ${totals.machines === 1 ? "machine" : "machines"}`} />
+          <Stat dot="#2F80ED" name="RUNNING" value={view.runningKnown ? totals.running : "—"} line={`on ${totals.machines} ${totals.machines === 1 ? "machine" : "machines"}`} />
           {/* Unknown until the host sends need-you counts (R-C3): a dash, not a measured 0. */}
           <Stat dot={NEEDS_YOU} name="NEED YOU" value={view.attentionKnown ? totals.attention : "—"} />
         </section>

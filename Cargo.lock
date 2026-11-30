@@ -1118,6 +1118,8 @@ name = "goat2-mesh"
 version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
+ "chrono",
+ "goat2-contracts",
  "hmac",
  "rand 0.9.5",
  "serde",

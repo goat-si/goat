@@ -19,7 +19,7 @@
 // - v1's app root provides appAtomRegistry (rpc/atomRegistry.ts) to every atom hook; GOAT 2's root does not, so the host
 //   provides it here (as V1ThreadTerminal does): HostedBrowserWebview reads the recording index browserRecording.ts
 //   publishes there (keeps a recording tab painting while hidden).
-import { parseScopedThreadKey } from "@goat/client-runtime/environment";
+import { parseScopedThreadKey, scopedThreadKey } from "@goat/client-runtime/environment";
 import { type DesktopPreviewOpenLinkEvent, FILL_PREVIEW_VIEWPORT, type ScopedThreadRef } from "@goat/contracts";
 import { useEffect } from "react";
 import { create } from "zustand";
@@ -28,7 +28,7 @@ import { HostedBrowserWebview } from "../../../browser/HostedBrowserWebview";
 import { useBrowserDefaults } from "../../../browser/browserDefaults";
 import { useBrowserSurfaceStore } from "../../../browser/browserSurfaceStore";
 import { previewRuntimeTabId } from "../../../browser/previewRuntimeTabId";
-import { previewBridge } from "../../../components/preview/previewBridge";
+import { type Goat2AgentTabRequest, previewBridge } from "../../../components/preview/previewBridge";
 import { randomUUID } from "../../../lib/utils";
 import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
 import {
@@ -37,7 +37,7 @@ import {
   removeGoat2BrowserTabs,
   useGoat2BrowserTabsStore,
 } from "../../previewStateStore";
-import { selectThreadRightPanelState, useRightPanelStore } from "../../../rightPanelStore";
+import { type RightPanelSurface, selectThreadRightPanelState, useRightPanelStore } from "../../../rightPanelStore";
 
 /** Runtime tab ids shown in this app session (their guest may start); app start = none. */
 const useShownBrowserTabs = create<{ readonly shown: ReadonlySet<string> }>()(() => ({ shown: new Set<string>() }));
@@ -119,7 +119,35 @@ function openLinkInPreview({ tabId, url, background }: DesktopPreviewOpenLinkEve
   }
 }
 
-/** App-lifetime work: shown tabs, closed tabs, guest links (v1 startElectronBrowserHost). */
+/**
+ * The desktop automation port opens or closes an agent tab (GOAT 2, P3-B). Open: a Browser tab of that thread, added
+ * in the background (the person's current tab, their new-tab placeholder and the panel's open/closed state stay as
+ * they are) and hosted at once, so its guest starts without the person having to show it. Close: its Browser surface closes, which closes the tab like a person's close.
+ */
+function handleAgentTab(request: Goat2AgentTabRequest): void {
+  const threadRef = parseScopedThreadKey(request.threadKey);
+  if (!threadRef) return;
+  const store = useRightPanelStore.getState();
+  const surfaces = selectThreadRightPanelState(store.byThreadKey, threadRef);
+  if (request.action === "close") {
+    const surface = surfaces.surfaces.find((each) => each.kind === "preview" && each.resourceId === request.tabId);
+    if (surface) store.closeSurface(threadRef, surface.id);
+    return;
+  }
+  openGoat2BrowserTab(threadRef, request.tabId, request.url);
+  // Appended as a background surface (review P1/P2 on ba281b4): openBrowser would drop the person's "browser:new" tab,
+  // activate the agent's tab and open a closed panel. Nothing here changes the active surface or isOpen.
+  const surfaceId = `browser:${request.tabId}` as const;
+  useRightPanelStore.setState((state) => {
+    const current = selectThreadRightPanelState(state.byThreadKey, threadRef);
+    if (current.surfaces.some((surface) => surface.id === surfaceId)) return state;
+    const surface: RightPanelSurface = { id: surfaceId, kind: "preview", resourceId: request.tabId };
+    return { byThreadKey: { ...state.byThreadKey, [scopedThreadKey(threadRef)]: { ...current, surfaces: [...current.surfaces, surface] } } };
+  });
+  markShown([goat2RuntimeTabId(threadRef, request.tabId)]);
+}
+
+/** App-lifetime work: shown tabs, closed tabs, guest links, agent tabs (v1 startElectronBrowserHost). */
 function useBrowserHostLifetime(): void {
   useEffect(() => {
     const bridge = previewBridge;
@@ -152,10 +180,12 @@ function useBrowserHostLifetime(): void {
       }
     });
     const unsubscribeLinks = bridge.onOpenLink(openLinkInPreview);
+    const unsubscribeAgentTabs = bridge.onAgentTab?.(handleAgentTab) ?? (() => undefined);
     return () => {
       unsubscribeSurface();
       unsubscribePanel();
       unsubscribeLinks();
+      unsubscribeAgentTabs();
     };
   }, []);
 }

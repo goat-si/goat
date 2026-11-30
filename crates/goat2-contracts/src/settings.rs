@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::attention::GoatBotAlerts;
+use crate::model::{ModelSelection, ProviderOptionSelection, ProviderOptionSelectionValue};
+
+/// Most UTF-16 units [HostSettings::thread_title_instructions] may hold after trimming.
+pub const THREAD_TITLE_INSTRUCTIONS_MAX_UTF16: usize = 4096;
 
 /// [HostSettingsFile::version] this build writes. A reader refuses any other value
 /// (no-downgrade rule).
@@ -19,16 +23,84 @@ pub struct HostSettings {
     /// goatBotSessionRouting.ts:8-10); default `needs_you` (owner O-5).
     #[serde(default = "default_goat_bot_alerts")]
     pub goat_bot_alerts: GoatBotAlerts,
+    /// Default for new worktrees whose strategy leaves `startFromOrigin` out (v1
+    /// `newWorktreesStartFromOrigin`, packages/contracts/src/settings.ts:1307-1309 @916b5ccc1b2):
+    /// true creates them from the remote-tracking base ref. Default true, so a settings.json
+    /// written before this field reads as true. An older build that rewrites the file drops it,
+    /// and it then reads back as true. A per-project override is not in this contract yet.
+    #[serde(default = "default_true")]
+    pub new_worktrees_start_from_origin: bool,
+    /// Model for background text generation such as thread titles (v1
+    /// `textGenerationModelSelection`, packages/contracts/src/settings.ts:1317-1330 @916b5ccc1b2).
+    /// Default `{instanceId: "codex", model: "gpt-6-luna", options: [{id: "reasoningEffort",
+    /// value: "low"}]}` (v1 model.ts:134,137), so a settings.json written before this field reads
+    /// as the default; an older build that rewrites the file drops it, and it reads back as the
+    /// default.
+    #[serde(default = "default_text_generation_model_selection")]
+    pub text_generation_model_selection: ModelSelection,
+    /// Extra instructions for generated thread titles (v1 `threadTitleInstructions`,
+    /// settings.ts:1331, a TrimmedString defaulting to ""). Trimmed of ECMAScript whitespace on
+    /// read like v1; at most [THREAD_TITLE_INSTRUCTIONS_MAX_UTF16] UTF-16 units after trimming
+    /// (a GOAT 2 bound; the schema's maxLength counts code points and applies before trimming, so
+    /// a padded value serde accepts can fail the schema; serde is authoritative).
+    #[serde(default, with = "title_instructions")]
+    #[ts(as = "String")]
+    #[schemars(with = "String", length(max = 4096))]
+    pub thread_title_instructions: String,
 }
 
 fn default_goat_bot_alerts() -> GoatBotAlerts {
     GoatBotAlerts::NeedsYou
 }
 
+fn default_true() -> bool {
+    true
+}
+
+/// v1's default background model (settings.ts:1317-1330, model.ts:134,137 @916b5ccc1b2).
+pub fn default_text_generation_model_selection() -> ModelSelection {
+    ModelSelection {
+        instance_id: "codex".into(),
+        model: "gpt-6-luna".into(),
+        options: Some(vec![ProviderOptionSelection {
+            id: "reasoningEffort".into(),
+            value: ProviderOptionSelectionValue::Text("low".into()),
+        }]),
+    }
+}
+
+pub(crate) mod title_instructions {
+    use serde::{Deserialize, Deserializer, Serializer, de, ser};
+
+    /// Trims like v1 TrimmedString and applies the GOAT 2 bound.
+    pub(crate) fn clean(v: &str) -> Result<String, &'static str> {
+        let t = v.trim_matches(crate::serde_util::is_ecmascript_whitespace);
+        if t.encode_utf16().count() > super::THREAD_TITLE_INSTRUCTIONS_MAX_UTF16 {
+            return Err("thread title instructions are too long");
+        }
+        Ok(t.to_owned())
+    }
+    pub fn serialize<S: Serializer>(v: &str, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&clean(v).map_err(ser::Error::custom)?)
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+        clean(&String::deserialize(d)?).map_err(de::Error::custom)
+    }
+    /// For an optional update field: absent stays absent, null is refused.
+    pub fn deserialize_present<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<Option<String>, D::Error> {
+        deserialize(d).map(Some)
+    }
+}
+
 impl Default for HostSettings {
     fn default() -> Self {
         Self {
             goat_bot_alerts: default_goat_bot_alerts(),
+            new_worktrees_start_from_origin: true,
+            text_generation_model_selection: default_text_generation_model_selection(),
+            thread_title_instructions: String::new(),
         }
     }
 }

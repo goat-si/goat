@@ -63,6 +63,32 @@ impl OutputRedaction {
         out
     }
 
+    /// Every string (and object key) of a whole value with the secrets replaced: a tool output
+    /// re-read in full (item.readOutput, the host's get_turn_item) obeys the live stream's rule.
+    pub fn value_in_place(&self, value: &mut serde_json::Value) {
+        if self.needles.is_empty() {
+            return;
+        }
+        match value {
+            serde_json::Value::String(s)
+                if self.needles.iter().any(|(n, _)| s.contains(n.as_str())) =>
+            {
+                *s = self.replace_all(s);
+            }
+            serde_json::Value::Array(items) => {
+                items.iter_mut().for_each(|v| self.value_in_place(v))
+            }
+            serde_json::Value::Object(map) => {
+                let entries = std::mem::take(map);
+                for (key, mut v) in entries {
+                    self.value_in_place(&mut v);
+                    insert_apart(map, self.replace_all(&key), v);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Byte index where the text that may still become a secret starts: past every complete
     /// occurrence, the earliest suffix that is a proper prefix of a secret (len when none).
     fn held_from(&self, text: &str) -> usize {
@@ -114,6 +140,103 @@ impl OutputRedaction {
             .find(|(n, _)| n.starts_with(tail))
             .map_or(REDACTED_CREDENTIAL, |(_, r)| r)
     }
+}
+
+/// The shared credential ruleset (goat2-secret-redaction, packages/secret-redaction/rules.json)
+/// over a tool call's arguments re-read from Codex or the parts of a call the log keeps: every
+/// string through its text rules, and the whole value of every key that names a credential
+/// (`apiKey`, `password`, `Authorization`, ...), an object or a list included, replaced.
+pub fn redact_credentials(value: &mut serde_json::Value) {
+    use serde_json::Value;
+    match value {
+        Value::String(s) => {
+            let redacted = goat2_secret_redaction::redact_text(s);
+            if redacted != *s {
+                *s = redacted;
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(redact_credentials),
+        Value::Object(map) => {
+            for (key, mut v) in std::mem::take(map) {
+                if goat2_secret_redaction::is_secret_name(&key) && !v.is_null() {
+                    v = Value::from(goat2_secret_redaction::replacement());
+                } else {
+                    redact_credentials(&mut v);
+                }
+                // A key can be a credential too (pen-cc-02): it passes the text rules.
+                insert_apart(map, goat2_secret_redaction::redact_text(&key), v);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Inserts under `key`, or under the first free "<key> 2", "<key> 3", ... when a key redacted
+/// alike is already there, so redaction never merges two entries and loses a value (pen-cc-01
+/// and the final review of 13b).
+fn insert_apart(
+    map: &mut serde_json::Map<String, serde_json::Value>,
+    key: String,
+    value: serde_json::Value,
+) {
+    let key = if map.contains_key(&key) {
+        (2..)
+            .map(|n| format!("{key} {n}"))
+            .find(|k| !map.contains_key(k))
+            .expect("a free key")
+    } else {
+        key
+    };
+    map.insert(key, value);
+}
+
+/// The parts of a tool call the log keeps (a goat_call's target and the compact output metadata)
+/// are agent and tool text: they pass the live output rule (the session's GOAT MCP token, the
+/// private home) and the credential ruleset before the item leaves the driver. A target either
+/// changes is dropped (no GOAT tool is named by a secret); metadata either changes is kept only
+/// while it still reads as the contract's type.
+pub fn scrub_tool_call(item: &mut goat2_contracts::TurnItem, redaction: &OutputRedaction) {
+    let goat2_contracts::TurnItemBody::DynamicTool {
+        input, output_meta, ..
+    } = &mut item.body
+    else {
+        return;
+    };
+    if !input.is_null() && scrub(input, redaction) {
+        *input = serde_json::Value::Null;
+    }
+    scrub_output_meta(output_meta, redaction);
+}
+
+/// The compact output metadata through the same rules, on every path an item leaves the driver
+/// (events and the expanded view's read_item). Kept only while it still reads as the contract's
+/// type within its bound: a replacement marker can be longer than a short secret it replaced.
+pub fn scrub_output_meta(
+    output_meta: &mut Option<Box<goat2_contracts::CompactToolOutput>>,
+    redaction: &OutputRedaction,
+) {
+    let Some(meta) = output_meta.as_deref() else {
+        return;
+    };
+    let mut value = serde_json::to_value(meta).unwrap_or(serde_json::Value::Null);
+    if !scrub(&mut value, redaction) {
+        return;
+    }
+    *output_meta = serde_json::from_value::<goat2_contracts::CompactToolOutput>(value)
+        .ok()
+        .filter(|meta| {
+            goat2_contracts::compact_tool_output_bytes(meta)
+                <= goat2_contracts::COMPACT_TOOL_OUTPUT_MAX_BYTES
+        })
+        .map(Box::new);
+}
+
+/// Token, home and credential rules over one value; whether anything changed.
+fn scrub(value: &mut serde_json::Value, redaction: &OutputRedaction) -> bool {
+    let before = value.clone();
+    redaction.value_in_place(value);
+    redact_credentials(value);
+    *value != before
 }
 
 /// One command's live output.

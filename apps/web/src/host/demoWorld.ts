@@ -232,3 +232,53 @@ export function withRefusedProjects(w: FakeWorld): FakeWorld {
   w.projectsRefused = "this feed is not available yet";
   return w;
 }
+
+/** Verification scene "v1-inspector" (P3-R 2b): the billing thread's failed test run is logged without its output
+ * (outputOmitted, as the host logs tool output) and the demo host answers get_turn_item with the output the engine would
+ * read back, so v1's expanded inspector reading through get_turn_item is checked end to end (e2e/inspector.spec.ts). */
+export const OMITTED_OUTPUT_LINES = Array.from({ length: 60 }, (_, i) => i === 59 ? "FAIL sidebar.test.ts > keyed rows > keeps rows mounted" : "  ok " + (i + 1) + " sidebar case");
+/** Verification scene "v1-live-output" (P3-R): the billing thread's second run is still running "bun test sidebar.test.ts";
+ * the host sends it as a running item (item_started) with its live output so far and one more chunk later, so v1's
+ * CommandOutputPanel streaming a running row's output is checked end to end (e2e/liveoutput.spec.ts). */
+export const LIVE_OUTPUT_FIRST = "bun test v1.2\n  ok 1 sidebar keeps rows mounted\n";
+export const LIVE_OUTPUT_LATER = "  ok 2 sidebar switches threads quickly\n";
+export function withLiveCommand(w: FakeWorld): FakeWorld {
+  const t = w.threads["t-billing"]!;
+  const i = t.lines.findIndex((l) => l.type === "item.completed" && l.item.id === "b2-1");
+  const l = t.lines[i]!;
+  if (l.type !== "item.completed") return w;
+  t.lines.splice(i, 1);
+  t.running = [{ item: { ...l.item, status: "running" }, output: LIVE_OUTPUT_FIRST, later: LIVE_OUTPUT_LATER }];
+  return w;
+}
+
+/** Verification scene "v1-html-render" (P3-R): the billing thread's first run ends with the agent publishing an HTML
+ * page (goat_call html.render, logged as the Codex driver logs it: target input, output omitted, outputMeta naming the kept page), so v1's html-render
+ * row loading the page through create_asset_url into its sandboxed frame is checked end to end (e2e/htmlrender.spec.ts). */
+export const HTML_RENDER_PAGE = "<!doctype html><html><body><h1 id=t>Sidebar flicker report</h1><p>Rows keep their keys.</p></body></html>";
+export function withHtmlRender(w: FakeWorld): FakeWorld {
+  const t = w.threads["t-billing"]!;
+  const i = t.lines.findIndex((l) => l.type === "item.completed" && l.item.id === "b1-a");
+  const at = (t.lines[i] as { at?: string }).at;
+  const page = line(0, at ?? "2026-11-28T15:34:11Z", { type: "item.completed", runId: "run-b1", engineLocator: null,
+    // As the Codex driver logs a GOAT MCP call (lane B 13b): the goat_call target as input, output omitted, its
+    // compact metadata in outputMeta.
+    item: item("t-billing", "run-b1", "b1-html", at ?? "2026-11-28T15:34:11Z", { type: "dynamic_tool", toolName: "goat.goat_call", input: { path: "html.render" },
+      outputOmitted: true, outputMeta: { htmlRender: { attachmentId: "page-flicker", title: "Sidebar flicker report", height: 240 } } } as never) });
+  t.lines.splice(i, 0, page);
+  t.lines = t.lines.map((l, n) => ({ ...l, seq: n + 1 }));
+  t.assets = { "page-flicker": { mime: "text/html", body: HTML_RENDER_PAGE } };
+  return w;
+}
+
+export function withOmittedOutput(w: FakeWorld): FakeWorld {
+  const t = w.threads["t-billing"]!;
+  const i = t.lines.findIndex((l) => l.type === "item.completed" && l.item.id === "b1-4");
+  const l = t.lines[i]!;
+  if (l.type !== "item.completed") return w;
+  const { output: _dropped, ...rest } = l.item as typeof l.item & { output?: string };
+  const logged = { ...rest, outputOmitted: true } as unknown as typeof l.item;
+  t.lines[i] = { ...l, item: logged };
+  t.details = { "b1-4": { ...l.item, output: OMITTED_OUTPUT_LINES.join("\n") } as typeof l.item };
+  return w;
+}

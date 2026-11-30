@@ -171,7 +171,8 @@ fn screen_tool_redaction_covers_provider_names_and_nested_dispatch() {
             "parentItemId":null, "ordinal":1, "status":"running", "title":"TITLE_CANARY",
             "startedAt":null, "completedAt":null, "updatedAt":"2026-11-30T00:00:00Z",
             "type":"dynamic_tool", "toolName":name, "input":input,
-            "output":"OUTPUT_CANARY", "toolSummary":"SUMMARY_CANARY"
+            "output":"OUTPUT_CANARY", "toolSummary":"SUMMARY_CANARY",
+            "outputMeta":{"futureField":"META_CANARY"}
         }))
         .unwrap()
     }
@@ -233,6 +234,7 @@ fn screen_tool_redaction_covers_provider_names_and_nested_dispatch() {
             "TITLE_CANARY",
             "OUTPUT_CANARY",
             "SUMMARY_CANARY",
+            "META_CANARY",
         ] {
             assert!(!redacted.contains(canary), "{name}");
         }

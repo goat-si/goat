@@ -338,7 +338,8 @@ test("an unread row is bold with no dot (blue is for needs-you only)", async ({ 
   const dot = row.locator("span.size-2.rounded-full.bg-info");
   await expect(dot).toHaveCount(1);
   await expect(dot).toBeHidden();
-  expect(await row.locator("span[dir]").evaluate((el) => getComputedStyle(el).fontWeight)).toBe("600");
+  // Card updates reach the list at most every 100 ms (mesh-30), so the weight is polled.
+  await expect.poll(() => row.locator("span[dir]").evaluate((el) => getComputedStyle(el).fontWeight)).toBe("600");
 });
 
 test("rows that need you carry the blue dot (approval and question); an unread running row is bold", async ({ page }) => {
@@ -349,7 +350,8 @@ test("rows that need you carry the blue dot (approval and question); an unread r
   await addChildCard(page, { id: "t-busy", title: "Busy again", parent: null, status: "running", latestAnswerExcerpt: "First answer.", unread: true });
   const row = page.locator('[data-sidebar-row="goat2-local:t-busy"]').and(page.getByTestId("sidebar-row-card"));
   await expect(row).toBeVisible();
-  expect(await row.locator("span[dir]").evaluate((el) => getComputedStyle(el).fontWeight)).toBe("600");
+  // Card updates reach the list at most every 100 ms (mesh-30), so the weight is polled.
+  await expect.poll(() => row.locator("span[dir]").evaluate((el) => getComputedStyle(el).fontWeight)).toBe("600");
 });
 
 test("an unread failed thread ranks in Priority (the Threads fold stays closed)", async ({ page }) => {
@@ -387,7 +389,8 @@ test("a read attempted while disconnected does not hide host unread after reconn
   await fake("reconnect");
   await addChildCard(page, { id: "t-done", title: "Finished elsewhere", parent: null, status: "idle", latestAnswerExcerpt: "All done.", unread: true });
   await expect(row).toBeVisible(); // still unread, in Priority
-  expect(await row.locator("span[dir]").evaluate((el) => getComputedStyle(el).fontWeight)).toBe("600");
+  // Card updates reach the list at most every 100 ms (mesh-30), so the weight is polled.
+  await expect.poll(() => row.locator("span[dir]").evaluate((el) => getComputedStyle(el).fontWeight)).toBe("600");
 });
 
 test("without host read state, a thread that first appears already answered is unread; earlier threads are not", async ({ page }) => {
@@ -400,7 +403,8 @@ test("without host read state, a thread that first appears already answered is u
   await addChildCard(page, { id: "t-new", title: "Arrived finished", parent: null, status: "idle", latestAnswerExcerpt: "Here is the result." });
   const row = page.locator('[data-sidebar-row="goat2-local:t-new"]').and(page.getByTestId("sidebar-row-card"));
   await expect(row).toBeVisible(); // in Priority (the Threads fold is closed)
-  expect(await row.locator("span[dir]").evaluate((el) => getComputedStyle(el).fontWeight)).toBe("600");
+  // Card updates reach the list at most every 100 ms (mesh-30), so the weight is polled.
+  await expect.poll(() => row.locator("span[dir]").evaluate((el) => getComputedStyle(el).fontWeight)).toBe("600");
 });
 
 test("a thread that arrives answered while the person is in bot home is unread in thread mode", async ({ page }) => {
@@ -410,7 +414,8 @@ test("a thread that arrives answered while the person is in bot home is unread i
   await page.getByRole("button", { name: "Threads", exact: true }).click();
   const row = page.locator('[data-sidebar-row="goat2-local:t-new"]').and(page.getByTestId("sidebar-row-card"));
   await expect(row).toBeVisible();
-  expect(await row.locator("span[dir]").evaluate((el) => getComputedStyle(el).fontWeight)).toBe("600");
+  // Card updates reach the list at most every 100 ms (mesh-30), so the weight is polled.
+  await expect.poll(() => row.locator("span[dir]").evaluate((el) => getComputedStyle(el).fontWeight)).toBe("600");
 });
 
 test("Mark all as read takes unread finished threads out of Priority", async ({ page }) => {
@@ -935,7 +940,7 @@ test("a new pin goes on top of Pinned with a v1 order key (v1 topOfPinnedRunOrde
     });
   for (const id of ["t-copy", "t-copy2"]) {
     await page.locator(`[data-sidebar-row="goat2-local:${id}"]`).first().click({ button: "right" });
-    await page.getByRole("menuitem", { name: "Pin", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Pin thread", exact: true }).click();
     // The next pin reads the shown pins (v1 does too), so wait for this one to be shown.
     await expect.poll(pinnedRows).toContain(`goat2-local:${id}`);
   }
@@ -1175,7 +1180,7 @@ test("thread sidebar top from v1: search, project filter and new thread; title s
   await expect(page.locator('[data-sidebar-row="goat2-local:t-cron"]').first()).toBeVisible();
   // Pinned comes after Priority (v1 Sidebar.tsx:3131-3208).
   await page.locator('[data-sidebar-row="goat2-local:t-copy"]').first().click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Pin", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Pin thread", exact: true }).click();
   await expect(page.getByTestId("sidebar-pinned-header")).toBeVisible();
   const order = await page.locator("[data-testid=sidebar-priority-header], [data-testid=sidebar-pinned-header]").evaluateAll((els) => els.map((el) => el.getAttribute("data-testid")));
   expect(order).toEqual(["sidebar-priority-header", "sidebar-pinned-header"]);
@@ -1319,6 +1324,35 @@ test("new thread has v1's BranchToolbar and details card: New worktree goes out 
   await expect(page.getByText("Add project script")).toHaveCount(0);
 });
 
+test("the row menu is v1's thread menu: settle flips to un-settle, archive leaves the list and Settings › Archived threads brings it back", async ({ page }) => {
+  await open(page, "1NEM-1");
+  // t-copy is an idle thread in the folded Threads block.
+  await page.getByTestId("sidebar-settled-shelf-toggle").click();
+  const row = page.locator('[data-sidebar-row="goat2-local:t-copy"]').first();
+  await row.click({ button: "right" });
+  // Commands without a host yet are shown, disabled, with the later-update note.
+  await expect(page.getByRole("menuitem", { name: /Mark unread/ })).toHaveAttribute("aria-disabled", "true");
+  await page.getByRole("menuitem", { name: "Settle thread", exact: true }).click();
+  await expect.poll(() => received(page, "settle_thread")).toEqual([expect.objectContaining({ threadId: "t-copy" })]);
+  await row.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Un-settle thread", exact: true }).click();
+  await expect.poll(() => received(page, "unsettle_thread")).toEqual([expect.objectContaining({ threadId: "t-copy" })]);
+  // The card is active again: the menu offers Settle.
+  await row.click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "Settle thread", exact: true })).toBeVisible();
+  await page.getByRole("menuitem", { name: /^Archive/ }).click();
+  await expect.poll(() => received(page, "archive_thread")).toEqual([expect.objectContaining({ threadId: "t-copy", archived: true })]);
+  await expect(page.locator('[data-sidebar-row="goat2-local:t-copy"]')).toHaveCount(0);
+  await page.getByRole("button", { name: "Account and settings" }).click();
+  await page.getByRole("menuitem", { name: "General", exact: true }).click();
+  await page.locator("[data-settings-nav]").getByRole("button", { name: "Archived threads" }).click();
+  const archived = page.locator('[data-archived-thread="t-copy"]');
+  await expect(archived).toContainText("Update onboarding copy");
+  await archived.getByRole("button", { name: /^Unarchive/ }).click();
+  await expect.poll(() => received(page, "archive_thread").then((f) => f.at(-1))).toEqual(expect.objectContaining({ threadId: "t-copy", archived: false }));
+  await expect(archived).toHaveCount(0);
+});
+
 test("a fenced thread (the host stopped writing it) shows stopped: no Stop, no Working row, no queue (lane C C5-3)", async ({ page }) => {
   await open(page, "1OXX-1");
   const id = await page.locator("[data-timeline]").first().getAttribute("data-timeline");
@@ -1402,6 +1436,47 @@ test("New worktree takes its base from the host's refs (list_refs, lane R-REF): 
   expect((await received(page, "start_thread"))[0]).toMatchObject({ workspaceStrategy: { type: "worktree", baseRef: "feature/billing", startFromOrigin: true } });
 });
 
+test("New worktree follows the host's newWorktreesStartFromOrigin setting (lane C b48ce06): off sends startFromOrigin false", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: { projectSubs: Set<string>; emit: (f: unknown) => void } }).__goat2Fake;
+    const at = "2026-11-29T00:00:00Z";
+    for (const subId of fake.projectSubs) fake.emit({ type: "projects", subId, projects: [{ id: "api-server", title: "api-server", workspaceRoot: "/Users/you/api-server", defaultModelSelection: null, scripts: [], createdAt: at, updatedAt: at, deletedAt: null }] });
+  });
+  await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
+  const toolbar = page.locator("[data-new-thread-toolbar]");
+  await expect(toolbar).toContainText("Local");
+  const settings = (value: boolean | undefined) => page.evaluate((v) => {
+    const fake = (window as unknown as { __goat2Fake: { settingsSubs: Set<string>; emit: (f: unknown) => void } }).__goat2Fake;
+    // An older host omits the field (v === undefined).
+    for (const subId of fake.settingsSubs) fake.emit({ type: "settings", subId, settings: { goatBotAlerts: "needs_you", ...(v === undefined ? {} : { newWorktreesStartFromOrigin: v }) } });
+  }, value);
+  // The person turned the setting off: the host's settings feed now says false.
+  await settings(false);
+  await toolbar.locator("[data-composer-context-control]").filter({ hasText: "Local" }).first().click();
+  await page.getByRole("menuitemradio", { name: "New worktree" }).click();
+  await expect(toolbar).toContainText("New worktree");
+  // Like v1, the value is read when New worktree is picked: turning the setting on now leaves this draft as it is.
+  await settings(true);
+  await page.getByLabel("Message", { exact: true }).fill("from local HEAD");
+  await page.getByLabel("Message", { exact: true }).press("Enter");
+  await expect.poll(() => received(page, "start_thread")).toHaveLength(1);
+  expect((await received(page, "start_thread"))[0]).toMatchObject({ workspaceStrategy: { type: "worktree", baseRef: "HEAD", startFromOrigin: false } });
+  // A host that omits the field (older than C5-11) means v1's default, on, even after an earlier false. The demo host
+  // refuses worktree starts, so the draft is still in New worktree: pick Local, then New worktree again.
+  await settings(false);
+  await settings(undefined);
+  await toolbar.locator("[data-composer-context-control]").filter({ hasText: "New worktree" }).first().click();
+  await page.getByRole("menuitemradio", { name: "Local" }).click();
+  await expect(toolbar).toContainText("Local");
+  await toolbar.locator("[data-composer-context-control]").filter({ hasText: "Local" }).first().click();
+  await page.getByRole("menuitemradio", { name: "New worktree" }).click();
+  await page.getByLabel("Message", { exact: true }).fill("older host");
+  await page.getByLabel("Message", { exact: true }).press("Enter");
+  await expect.poll(() => received(page, "start_thread")).toHaveLength(2);
+  expect((await received(page, "start_thread"))[1]).toMatchObject({ workspaceStrategy: { type: "worktree", startFromOrigin: true } });
+});
+
 test("a refused message's row stays on one line in a narrow chat column: Resend and Delete never wrap (P3-T S13 report)", async ({ page }) => {
   await open(page, "1NEM-1");
   const reason = "This session is open in the terminal. Close it or send from there.";
@@ -1452,4 +1527,178 @@ test("an answer's single newlines render as line breaks, in the thread view and 
   await fakeAppend(page, "t-reviewer", { type: "item.completed", runId: "run-r9", engineLocator: null,
     item: item("t-reviewer", "run-r9", "it-bot-lines", T0, { type: "assistant_message", messageId: "m-bot-lines", text: "one\ntwo\nthree", streaming: false }) });
   await expect(page.locator("[data-bot-markdown] p", { hasText: "three" }).last().locator("br")).toHaveCount(2);
+});
+
+test("the rail's account avatar replaces the settings gear: its menu opens each live Settings section and shows the build (owner 2026-11-30)", async ({ page }) => {
+  await open(page, "2R-1");
+  const avatar = page.getByRole("button", { name: "Account and settings" });
+  await expect(avatar).toBeVisible();
+  await expect(page.getByRole("button", { name: "Settings", exact: true })).toHaveCount(0);
+  await avatar.click();
+  await expect(page.getByRole("menuitem", { name: "General", exact: true })).toBeVisible();
+  const items = await page.getByRole("menuitem").allTextContents();
+  expect(items).toEqual(["General", "Notifications", "Providers", "Bots", "Machines", "Archived threads", "Demo"]);
+  await expect(page.getByRole("menuitem", { name: "Demo" })).toHaveAttribute("aria-disabled", "true");
+  await page.getByRole("menuitem", { name: "Notifications", exact: true }).click();
+  await expect(page.locator('[data-settings-page="notifications"]')).toBeVisible();
+  await expect(avatar).toHaveAttribute("aria-current", "page");
+  // Every section opens its own page: the Settings nav marks it current.
+  for (const label of ["General", "Notifications", "Providers", "Bots", "Machines", "Archived threads"]) {
+    await avatar.click();
+    await page.getByRole("menuitem", { name: label, exact: true }).click();
+    await expect(page.locator("[data-settings-nav]").getByRole("button", { name: label, exact: true })).toHaveAttribute("aria-current", "page");
+  }
+  // Keyboard: Enter opens the menu, arrows move, Escape closes it and focus goes back to the avatar; Enter on an item opens it.
+  await avatar.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(avatar).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("menu")).toBeVisible();
+  // Opened from the keyboard, the menu focuses its first item (wait for it: a busy machine can be slower than the keys).
+  await expect(page.getByRole("menuitem", { name: "General", exact: true })).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.getByRole("menuitem", { name: "Notifications", exact: true })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("[data-settings-nav]").getByRole("button", { name: "Notifications", exact: true })).toHaveAttribute("aria-current", "page");
+});
+
+test("Priority lists 50 rows and pages the rest with Show 50 more; its header counts them all (mesh-30, GOAT 2 difference)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  const priorityHeader = page.getByTestId("sidebar-priority-header");
+  await expect(priorityHeader).toBeVisible();
+  const before = Number((await priorityHeader.textContent())?.match(/\d+/)?.[0] ?? "0");
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: { cardSubs: Set<string>; world: { threads: Record<string, { card: Record<string, unknown> }> }; emit: (f: unknown) => void } }).__goat2Fake;
+    const base = fake.world.threads["t-billing"]!.card;
+    for (let i = 0; i < 120; i++) {
+      const card = { ...base, id: "t-run-" + i, title: "Running " + i, status: "running", needsYou: null, parent: null, pinnedAt: undefined, cardSeq: 10000 + i, updatedAt: new Date(Date.UTC(2026, 10, 30, 0, 0, i)).toISOString() };
+      for (const subId of fake.cardSubs) fake.emit({ type: "card_changed", subId, card });
+    }
+  });
+  await expect(priorityHeader).toContainText(String(before + 120));
+  const priorityRows = page.locator('[data-goat2-thread-list] [data-testid=sidebar-row-card][data-sidebar-row]');
+  const more = page.locator('[data-sidebar-row="priority:more"]');
+  await expect(more).toHaveText("Show 50 more");
+  const shownFirst = await priorityRows.count();
+  await more.click();
+  await expect(priorityRows).toHaveCount(shownFirst + 50);
+  // The rest is one short page (the open thread is always listed, so it is never counted as hidden); it then goes.
+  await expect(more).toHaveText(/^Show \d+ more$/);
+  const rest = Number((await more.textContent())!.match(/\d+/)![0]);
+  expect(rest).toBeLessThan(50);
+  await more.click();
+  await expect(priorityRows).toHaveCount(shownFirst + 50 + rest);
+  await expect(more).toHaveCount(0);
+});
+
+test("the thread sidebar draws new cards at most every 100 ms through ThreadMode, whose callbacks change on every render (mesh-30 review P1)", async ({ page }) => {
+  await page.addInitScript(() => {
+    const commits: number[] = [];
+    (window as unknown as { __commits: number[] }).__commits = commits;
+    (globalThis as { __goat2Perf?: unknown }).__goat2Perf = (name: string) => { if (name === "cards_committed") commits.push(performance.now()); };
+  });
+  await open(page, "1NEM-1");
+  await expect(page.locator("[data-goat2-thread-list]")).toBeVisible();
+  await page.waitForTimeout(300);
+  const commits = await page.evaluate(async () => {
+    const fake = (window as unknown as { __goat2Fake: { cardSubs: Set<string>; world: { threads: Record<string, { card: Record<string, unknown> }> }; emit: (f: unknown) => void } }).__goat2Fake;
+    const log = (window as unknown as { __commits: number[] }).__commits;
+    const base = fake.world.threads["t-billing"]!.card;
+    const from = log.length;
+    // 30 card changes 10 ms apart (each one a store publish and a ThreadMode render with new callbacks).
+    for (let i = 0; i < 30; i++) {
+      const card = { ...base, title: "Billing " + i, cardSeq: 20000 + i };
+      for (const subId of fake.cardSubs) fake.emit({ type: "card_changed", subId, card });
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    await new Promise((r) => setTimeout(r, 250));
+    return log.slice(from);
+  });
+  // About 300 ms of changes: at most one draw per 100 ms, plus the leading and the trailing one.
+  expect(commits.length).toBeGreaterThanOrEqual(2);
+  expect(commits.length).toBeLessThanOrEqual(6);
+  // The last change is drawn.
+  await expect(page.locator('[data-sidebar-row="goat2-local:t-billing"]')).toContainText("Billing 29");
+});
+
+test("a read that settles while the window is hidden still takes its row out of Priority (mesh-30 review round 2 P1)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await addChildCard(page, { id: "t-done", title: "Finished elsewhere", parent: null, status: "idle", latestAnswerExcerpt: "All done.", unread: true });
+  await addChildCard(page, { id: "t-done2", title: "Also finished", parent: null, status: "idle", latestAnswerExcerpt: "Done too.", unread: true, cardSeq: 9001 });
+  const row = page.locator('[data-sidebar-row="goat2-local:t-done"]');
+  const row2 = page.locator('[data-sidebar-row="goat2-local:t-done2"]');
+  await expect(row).toBeVisible();
+  await expect(row2).toBeVisible();
+  // mark_read answers half a second late, so the reads (one row after the other, as v1 visits them) are still settling
+  // when the window hides: the second row's read mark arrives while it is hidden.
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: { send: (f: { type: string }) => void } }).__goat2Fake;
+    const send = fake.send.bind(fake);
+    fake.send = (f) => { if (f.type === "mark_read") setTimeout(() => send(f), 500); else send(f); };
+  });
+  const setHidden = (hidden: boolean) => page.evaluate((h) => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (h ? "hidden" : "visible") });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, hidden);
+  await page.getByRole("button", { name: "Clear read threads" }).click();
+  await setHidden(true);
+  await expect.poll(() => received(page, "mark_read").then((f) => f.map((x) => x.threadId)), { timeout: 5000 }).toEqual(expect.arrayContaining(["t-done", "t-done2"]));
+  await page.waitForTimeout(800);
+  await setHidden(false);
+  await expect(row).toHaveCount(0);
+  await expect(row2).toHaveCount(0);
+});
+
+test("Regenerate title in the row menu asks the host and the row takes the new title (v1 Sidebar regenerate-title)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await page.getByTestId("sidebar-settled-shelf-toggle").click();
+  const row = page.locator('[data-sidebar-row="goat2-local:t-copy"]').first();
+  await row.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Regenerate title", exact: true }).click();
+  await expect.poll(() => received(page, "regenerate_thread_title")).toEqual([expect.objectContaining({ threadId: "t-copy" })]);
+  // The demo host renames to "New conversation" once its generation finishes.
+  await expect(page.locator('[data-sidebar-row="goat2-local:t-copy"]').first()).toContainText("New conversation");
+});
+
+test("Delete in the row menu asks v1's question, then the host deletes the thread and its row goes", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await page.getByTestId("sidebar-settled-shelf-toggle").click();
+  const questions: string[] = [];
+  page.on("dialog", (dialog) => { questions.push(dialog.message()); void dialog.accept(); });
+  await page.locator('[data-sidebar-row="goat2-local:t-copy"]').first().click({ button: "right" });
+  await page.getByRole("menuitem", { name: /^Delete/ }).click();
+  await expect.poll(() => received(page, "delete_thread")).toEqual([expect.objectContaining({ threadId: "t-copy" })]);
+  expect(questions).toEqual(['Delete thread "Update onboarding copy"?\nThis permanently clears conversation history for this thread.']);
+  await expect(page.locator('[data-sidebar-row="goat2-local:t-copy"]')).toHaveCount(0);
+});
+
+test("Delete stays when the question is declined", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await page.getByTestId("sidebar-settled-shelf-toggle").click();
+  page.on("dialog", (dialog) => void dialog.dismiss());
+  await page.locator('[data-sidebar-row="goat2-local:t-copy"]').first().click({ button: "right" });
+  await page.getByRole("menuitem", { name: /^Delete/ }).click();
+  await expect(page.locator('[data-sidebar-row="goat2-local:t-copy"]').first()).toBeVisible();
+  expect(await received(page, "delete_thread")).toEqual([]);
+});
+
+test("a delete answered late leaves whatever thread the person opened meanwhile", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.clock.setFixedTime(new Date(2026, 10, 28, 15, 41, 0));
+  await page.goto("/?fake=1NEM-1&latency=600");
+  await page.getByTestId("sidebar-settled-shelf-toggle").click();
+  page.on("dialog", (dialog) => void dialog.accept());
+  const copy = page.locator('[data-sidebar-row="goat2-local:t-copy"]').first();
+  await copy.click();
+  await expect(page.locator("[data-timeline]").first()).toHaveAttribute("data-timeline", "t-copy");
+  await copy.click({ button: "right" });
+  await page.getByRole("menuitem", { name: /^Delete/ }).click();
+  // While the host has not answered yet, the person opens another thread.
+  const other = page.locator('[data-sidebar-row="goat2-local:t-mem"]').first();
+  await other.click();
+  await expect(page.locator('[data-sidebar-row="goat2-local:t-copy"]')).toHaveCount(0);
+  await expect(page.locator("[data-timeline]").first()).toHaveAttribute("data-timeline", "t-mem");
 });

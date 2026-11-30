@@ -1,0 +1,81 @@
+{
+  "at": "2026-11-28T10:00:00Z",
+  "engineLocator": null,
+  "item": {
+    "completedAt": null,
+    "id": "example",
+    "input": {
+      "path": "html/report.html"
+    },
+    "nativeItemRef": null,
+    "ordinal": 1,
+    "parentItemId": null,
+    "providerThreadId": null,
+    "providerTurnId": null,
+    "runId": null,
+    "startedAt": null,
+    "status": "completed",
+    "threadId": "example",
+    "title": null,
+    "toolName": "goat_call",
+    "type": "dynamic_tool",
+    "updatedAt": "2026-11-28T10:00:00Z",
+    "outputOmitted": true,
+    "outputMeta": {
+      "isError": true,
+      "threadId": "thread-1",
+      "status": "rolled_back",
+      "htmlRender": {
+        "attachmentId": "att-html-1",
+        "title": "Report",
+        "height": 480,
+        "heights": [
+          [
+            640,
+            520
+          ],
+          [
+            1024,
+            480
+          ]
+        ]
+      },
+      "goatMcpApp": {
+        "attachmentId": "att-app-1",
+        "server": "charts",
+        "tool": "draw",
+        "resourceUri": "ui://charts/draw",
+        "csp": {
+          "connectDomains": [
+            "https://api.example.com"
+          ],
+          "resourceDomains": [
+            "https://cdn.example.com"
+          ]
+        },
+        "permissions": {
+          "clipboardWrite": {}
+        },
+        "prefersBorder": false
+      },
+      "threads": [
+        {
+          "threadId": "thread-2"
+        },
+        {
+          "status": "rolled_back"
+        }
+      ],
+      "linkedCount": 2,
+      "unlinkedCount": 0,
+      "settle": {
+        "outcome": "settled",
+        "reason": "AXMoved"
+      }
+    }
+  },
+  "runId": "example",
+  "seq": 1,
+  "type": "item.completed",
+  "v": 1
+}

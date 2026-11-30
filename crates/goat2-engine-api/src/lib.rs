@@ -7,6 +7,8 @@
 //! Driver results follow `structure/30_wire.md`: a steer or turn start answers
 //! `Accepted | Declined | RefusedUnowned | Unknown`, which the host records as `input.delivered`.
 
+pub mod node_inspector;
+
 use async_trait::async_trait;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -427,6 +429,30 @@ pub trait EngineFactory: Send + Sync + 'static {
         self.probe_instance(target).await
     }
 
+    /// One-shot structured text generation with a provider instance (v1 `ProviderInstance
+    /// .textGeneration`, apps/server/src/textGeneration/*): the model answers `request.prompt` with
+    /// one JSON value matching `request.output_schema`, outside any thread and without tools that
+    /// act. The host uses it for thread titles (P5-T). A driver without it answers
+    /// [EngineError::Unsupported].
+    ///
+    /// Rules for every driver:
+    /// - The driver returns the parsed JSON value. The host validates it against
+    ///   `output_schema` before using it (v1 decodes with the schema); a driver that also
+    ///   validates may say so, but the host never relies on it.
+    /// - An error never quotes the prompt, the model's raw output or `cwd`: it is fixed text;
+    ///   provider stderr (which can echo the prompt) goes, scrubbed, only to the host's local
+    ///   diagnostics log, which the error may name by id.
+    /// - Dropping the returned future ends the work: the provider process (group) is killed and
+    ///   any temporary files are removed.
+    async fn generate_text(
+        &self,
+        target: &ProviderTarget,
+        request: TextGenerationRequest,
+    ) -> Result<serde_json::Value, EngineError> {
+        let _ = (target, request);
+        Err(EngineError::Unsupported("generate_text".into()))
+    }
+
     // Provider sign-in and install (v1 providerAuth.* / providerInstall.*, provider wire). The
     // driver owns the provider-specific steps; the host routes commands, shows the latest state
     // on the provider entry and re-probes after a success. Stream rule for every flow: the
@@ -537,6 +563,43 @@ pub struct ProviderTarget {
     pub shared_home: Option<PathBuf>,
 }
 
+/// One [EngineFactory::generate_text] call (v1 `TextGenerationOperations.Request`).
+#[derive(Clone)]
+pub struct TextGenerationRequest {
+    /// The thread the text is for (a title job's thread), so a driver can file its diagnostics
+    /// with that thread; `None` for text not tied to a thread.
+    pub thread_id: Option<ThreadId>,
+    /// The provider's model id (v1 `modelSelection.model`).
+    pub model: String,
+    /// v1 `reasoningEffort` option; `None` lets the driver use v1's text-generation default.
+    pub reasoning_effort: Option<String>,
+    pub prompt: String,
+    /// A strict JSON Schema object for the answer (every property required, no additional
+    /// properties), as v1 `toStrictJsonSchemaObject` produces.
+    pub output_schema: serde_json::Value,
+    /// The working directory the model runs in (v1 passes the thread's folder for titles).
+    pub cwd: PathBuf,
+    /// The whole call's deadline (v1 Codex: 180 s).
+    pub timeout: std::time::Duration,
+}
+
+impl std::fmt::Debug for TextGenerationRequest {
+    /// The prompt (a person's message) and the folder are never printed.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TextGenerationRequest")
+            .field("thread_id", &self.thread_id)
+            .field("model", &self.model)
+            .field("reasoning_effort", &self.reasoning_effort)
+            .field(
+                "prompt",
+                &format_args!("<{} chars>", self.prompt.chars().count()),
+            )
+            .field("cwd", &"<redacted>")
+            .field("timeout", &self.timeout)
+            .finish_non_exhaustive()
+    }
+}
+
 impl std::fmt::Debug for ProviderTarget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let set = |p: &Option<PathBuf>| if p.is_some() { "<set>" } else { "<none>" };
@@ -562,13 +625,35 @@ pub struct ProbeOptions {
     /// already finished. Drivers without a catalog ignore it. The host's refresh answer bound
     /// still applies: a catalog check slower than it reports later, as any probe result does.
     pub refresh_models: bool,
+    /// Which refresh request these options belong to ([ProbeOptions::refresh]): set by
+    /// [ProbeOptions::with_refresh_models] and kept by clones, so the probes of one refresh
+    /// (the host clones one value into each) carry the same one and a later refresh another.
+    refresh: u64,
 }
 
 impl ProbeOptions {
-    /// These options with [ProbeOptions::refresh_models] set to `refresh_models`.
+    /// These options with [ProbeOptions::refresh_models] set to `refresh_models`; `true` starts
+    /// a new refresh request ([ProbeOptions::refresh]).
     pub fn with_refresh_models(mut self, refresh_models: bool) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         self.refresh_models = refresh_models;
+        self.refresh = if refresh_models {
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        } else {
+            0
+        };
         self
+    }
+
+    /// The refresh request a [ProbeOptions::refresh_models] probe belongs to: equal for the
+    /// probes of one refresh, different for a later one (a driver reloading a cache shared by
+    /// several instances reloads it once per request). `None` without `refresh_models`, or
+    /// when it was set on the field directly: such a probe is a request of its own.
+    /// The value identifies one refresh within this host process only: it comes from a
+    /// process-wide counter that starts again at every host start, so a driver must never
+    /// persist it or compare it across restarts.
+    pub fn refresh(&self) -> Option<u64> {
+        (self.refresh_models && self.refresh != 0).then_some(self.refresh)
     }
 }
 

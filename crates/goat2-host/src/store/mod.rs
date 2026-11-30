@@ -94,6 +94,11 @@ pub trait ThreadStore: Send + Sync + 'static {
     /// another epoch, past the end or before a deletion.
     fn cards_after(&self, after: Option<&CardCursor>) -> CardsAfter;
     fn delete(&self, id: &ThreadId) -> StoreResult<()>;
+    /// [Self::delete], also answering the `cardSeq` of the card removal when the thread left
+    /// the index (an error reported after that included). Stores that cannot tell answer `None`.
+    fn delete_seq(&self, id: &ThreadId) -> (Option<u64>, StoreResult<()>) {
+        (None, self.delete(id))
+    }
     fn thread_epoch(&self, id: &ThreadId) -> Option<Epoch>;
     /// Last written seq.
     fn last_seq(&self, id: &ThreadId) -> Option<u64>;
@@ -106,7 +111,25 @@ pub trait ThreadStore: Send + Sync + 'static {
         before: u64,
         limit: usize,
     ) -> StoreResult<(Vec<LogLine>, bool)>;
+    /// Like `read_page`, retaining the scanned cursor even for unknown event types.
+    fn read_page_cursor(
+        &self,
+        id: &ThreadId,
+        before: u64,
+        limit: usize,
+    ) -> StoreResult<(Vec<LogLine>, bool, Option<u64>)> {
+        let (lines, more) = self.read_page(id, before, limit)?;
+        let first = lines.first().map(|line| line.seq);
+        Ok((lines, more, first))
+    }
     fn read_blob(&self, id: &ThreadId, blob: &BlobRef) -> StoreResult<Vec<u8>>;
+    /// Store bytes as a new blob of this thread (the asset service's thread files).
+    fn put_blob(&self, id: &ThreadId, name_hint: &str, bytes: &[u8]) -> StoreResult<BlobRef> {
+        let _ = (id, name_hint, bytes);
+        Err(StoreError::Io(std::io::Error::other(
+            "this store keeps no blobs",
+        )))
+    }
     /// Seq of the latest `checkpoint` line.
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>>;
     /// Run id of the latest `run.started` line (`None` when the thread never ran).
@@ -161,7 +184,25 @@ impl LaneAStore {
     /// store dropped a moment ago is not refused while this process spawns children. A real second
     /// holder (another host) is still refused, `LOCK_WAIT` later.
     pub fn open(data_dir: &Path) -> StoreResult<(Self, StartupReport)> {
-        let (store, report) = Store::open(data_dir, StoreOptions::default())?;
+        Self::open_with(data_dir, StoreOptions::default())
+    }
+
+    /// [LaneAStore::open] without fsync, for tests that generate large fixtures (lane A's
+    /// `StoreOptions::fsync`: off only for generated fixtures). 10,000 creates with fsync take
+    /// minutes on macOS.
+    #[cfg(test)]
+    pub(crate) fn open_unsynced(data_dir: &Path) -> StoreResult<(Self, StartupReport)> {
+        Self::open_with(
+            data_dir,
+            StoreOptions {
+                fsync: false,
+                ..StoreOptions::default()
+            },
+        )
+    }
+
+    fn open_with(data_dir: &Path, options: StoreOptions) -> StoreResult<(Self, StartupReport)> {
+        let (store, report) = Store::open(data_dir, options)?;
         Ok((
             Self {
                 store,
@@ -271,9 +312,13 @@ impl ThreadStore for LaneAStore {
     }
 
     fn delete(&self, id: &ThreadId) -> StoreResult<()> {
+        self.delete_seq(id).1
+    }
+
+    fn delete_seq(&self, id: &ThreadId) -> (Option<u64>, StoreResult<()>) {
         let lock = self.write_lock(id);
         let _write = lock.lock().expect("write");
-        self.store.delete_thread(id)
+        self.store.delete_thread_seq(id)
     }
 
     fn thread_epoch(&self, id: &ThreadId) -> Option<Epoch> {
@@ -323,8 +368,27 @@ impl ThreadStore for LaneAStore {
         Ok((page.lines, page.has_more))
     }
 
+    fn read_page_cursor(
+        &self,
+        id: &ThreadId,
+        before: u64,
+        limit: usize,
+    ) -> StoreResult<(Vec<LogLine>, bool, Option<u64>)> {
+        let head = self.last_seq(id).unwrap_or(0);
+        let page = self.store.read_page(
+            id,
+            before.min(head + 1),
+            limit.clamp(1, PAGE as usize) as u32,
+        )?;
+        Ok((page.lines, page.has_more, page.first_seq))
+    }
+
     fn read_blob(&self, id: &ThreadId, blob: &BlobRef) -> StoreResult<Vec<u8>> {
         self.store.read_blob(id, blob)
+    }
+
+    fn put_blob(&self, id: &ThreadId, name_hint: &str, bytes: &[u8]) -> StoreResult<BlobRef> {
+        self.store.put_blob(id, name_hint, bytes)
     }
 
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>> {

@@ -266,6 +266,30 @@ async fn side_chat_creation_requires_an_unarchived_parent() {
     assert!(t.host.store().card(&side).unwrap().archived_at.is_none());
 }
 
+/// P3-T: a refusal that depends on the thread's saved state stays cached: after the main thread
+/// is reopened, a repeat with the refused clientRequestId gets the same refusal back and opens no
+/// side chat.
+#[tokio::test]
+async fn a_side_chat_start_refused_for_an_archived_parent_is_replayed_for_its_id() {
+    let t = setup(manual()).await;
+    let main = start_user_thread(&t, "main", None).await;
+    let archive =
+        |archived| json!({"type":"archive_thread", "threadId": main, "archived": archived});
+    command(&t, archive(true), "archive-main").await.unwrap();
+    let refused = start_side(&t, &main, "side").await.unwrap_err();
+    assert_eq!(refused.reason, "not_allowed");
+    command(&t, archive(false), "reopen-main").await.unwrap();
+
+    assert_eq!(start_side(&t, &main, "side").await.unwrap_err(), refused);
+    assert!(
+        !t.host
+            .store()
+            .cards()
+            .iter()
+            .any(|card| card.side_chat_of.as_ref() == Some(&main))
+    );
+}
+
 #[tokio::test]
 async fn an_acp_parents_thoughts_are_not_its_answer_in_progress() {
     // Review P3-T: the ACP engine streamed agent_thought_chunk as assistant text, so a side chat

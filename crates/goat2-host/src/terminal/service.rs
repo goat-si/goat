@@ -1269,6 +1269,9 @@ async fn start_core(program: &std::path::Path) -> Result<(), HcError> {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    // The core inherits this environment and hands it to every terminal shell it starts; a
+    // NODE_OPTIONS the person sets in their own shell rc runs after the spawn and is untouched.
+    goat2_engine_api::node_inspector::remove_inspector_node_options(command.as_std_mut(), true);
     let output = tokio::time::timeout(Duration::from_secs(20), command.output())
         .await
         .map_err(|_| {

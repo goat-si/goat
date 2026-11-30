@@ -304,6 +304,7 @@ pub fn tool_body(state: &ToolState) -> TurnItemBody {
             output: None,
             output_omitted: None,
             tool_summary: None,
+            output_meta: None,
         };
     }
     let has_output = tool_output_text(state).is_some() || state.raw_output.is_some();
@@ -409,6 +410,7 @@ pub fn tool_body(state: &ToolState) -> TurnItemBody {
             output: None,
             output_omitted: has_output.then_some(true),
             tool_summary: None,
+            output_meta: None,
         },
     }
 }

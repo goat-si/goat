@@ -127,7 +127,12 @@ struct State {
     /// stored or logged; the account id never leaves the host).
     /// Each with the order it arrived in: "newest" is the last one recorded, never a comparison
     /// of the drivers' time strings.
-    usage: HashMap<(String, Option<String>), (u64, goat2_contracts::ProviderUsageSnapshot)>,
+    /// And the session that reported it: when that session ends without a newer report, the
+    /// snapshot is marked stale.
+    usage: HashMap<
+        (String, Option<String>),
+        (u64, UsageProducer, goat2_contracts::ProviderUsageSnapshot),
+    >,
     /// Bumped by every recorded usage snapshot.
     usage_seq: u64,
     /// Per instance, bumped whenever its rate limits are dropped (settings write, finished
@@ -1306,8 +1311,19 @@ impl Providers {
         host: &Host,
         session_instance: Option<&goat2_contracts::ids::ProviderInstanceId>,
         session_epoch: u64,
-        usage: goat2_contracts::ProviderUsageSnapshot,
+        producer: UsageProducer,
+        mut usage: goat2_contracts::ProviderUsageSnapshot,
     ) {
+        // Stale is the host's to say (C5-17): a driver cannot make a live session's usage look
+        // ended. Recorded as absent, logged once.
+        if usage.status == Some(goat2_contracts::ProviderUsageStatus::Stale) {
+            static LOGGED: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                tracing::warn!("a driver sent rate limits marked stale; recorded as current");
+            }
+            usage.status = None;
+        }
         if session_instance != Some(&usage.provider_instance_id) {
             tracing::debug!("rate limits for another provider instance than the session's dropped");
             return;
@@ -1331,9 +1347,31 @@ impl Providers {
             }
             state.usage_seq += 1;
             let seq = state.usage_seq;
-            state.usage.insert(key, (seq, usage));
+            state.usage.insert(key, (seq, producer, usage));
         }
         self.publish(host);
+    }
+
+    /// The session that reported rate limits ended ([Self::record_usage]'s producer): what it
+    /// reported last, and nobody reported after it, is shown as stale (C5-17). A newer report
+    /// from another session replaces it; a settings or auth change drops it.
+    pub fn usage_session_ended(&self, host: &Host, producer: &UsageProducer) {
+        let changed = {
+            let mut state = self.state.lock().expect("providers");
+            let mut changed = false;
+            for (_, by, usage) in state.usage.values_mut() {
+                if by == producer
+                    && usage.status != Some(goat2_contracts::ProviderUsageStatus::Stale)
+                {
+                    usage.status = Some(goat2_contracts::ProviderUsageStatus::Stale);
+                    changed = true;
+                }
+            }
+            changed
+        };
+        if changed {
+            self.publish(host);
+        }
     }
 
     /// The instance's usage epoch now: a session takes it before reading its settings.
@@ -1519,6 +1557,22 @@ fn invalidate_probes(state: &mut State, instance_id: &str) {
     forget_usage(state, instance_id);
 }
 
+/// The engine session that reported rate limits: its thread and engine process generation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsageProducer {
+    thread: goat2_contracts::ThreadId,
+    process_generation: u64,
+}
+
+impl UsageProducer {
+    pub fn new(thread: goat2_contracts::ThreadId, process_generation: u64) -> Self {
+        Self {
+            thread,
+            process_generation,
+        }
+    }
+}
+
 /// Drop every rate-limit snapshot of this instance (all accounts).
 fn forget_usage(state: &mut State, instance_id: &str) {
     state
@@ -1540,8 +1594,8 @@ fn latest_usage_in(
         .iter()
         .filter(|((instance, _), _)| instance == instance_id)
         .map(|(_, entry)| entry)
-        .max_by_key(|(seq, _)| *seq)
-        .map(|(_, usage)| goat2_contracts::ProviderUsageSnapshot {
+        .max_by_key(|(seq, _, _)| *seq)
+        .map(|(_, _, usage)| goat2_contracts::ProviderUsageSnapshot {
             account_id: None,
             ..usage.clone()
         })
@@ -2334,6 +2388,75 @@ mod usage_tests {
         .unwrap()
     }
 
+    /// C5-17: only the producing session's end marks usage stale, the wire carries the status,
+    /// and a driver-sent stale reaches the wire as absent.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn usage_is_stale_only_after_its_own_session_ended() {
+        use goat2_contracts::ProviderUsageStatus;
+        let dir = crate::server::test_support::private_tempdir();
+        let path = dir.path().to_path_buf();
+        let opts = HostOptions {
+            memory_sample: Duration::from_secs(3600),
+            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+        };
+        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
+        let stall = crate::stall::StallRecorder::open(&path).unwrap();
+        let fake = FakeEngine::new(FakeScript::default());
+        let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        let _rx = host.watch_providers();
+        let start = Instant::now();
+        while host.current_providers().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let providers = &host.inner.providers;
+        let codex = ProviderInstanceId::new("codex".to_owned());
+        let wire_status = |host: &Host| {
+            let list = serde_json::to_value(host.current_providers().unwrap()).unwrap();
+            list.as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["instanceId"] == "codex")
+                .unwrap()["usage"]
+                .get("status")
+                .cloned()
+        };
+        let one = super::UsageProducer::new("thread_a".into(), 1);
+        let mut driver_stale = snapshot("2026-11-30T00:00:01Z");
+        driver_stale.status = Some(ProviderUsageStatus::Stale);
+        providers.record_usage(
+            &host,
+            Some(&codex),
+            providers.usage_epoch("codex"),
+            one.clone(),
+            driver_stale,
+        );
+        assert_eq!(
+            wire_status(&host),
+            None,
+            "a driver-sent stale is absent on the wire"
+        );
+        // Another session (or this thread's next process) ending changes nothing.
+        providers.usage_session_ended(&host, &super::UsageProducer::new("thread_a".into(), 2));
+        providers.usage_session_ended(&host, &super::UsageProducer::new("thread_b".into(), 1));
+        assert_eq!(wire_status(&host), None);
+        providers.usage_session_ended(&host, &one);
+        assert_eq!(wire_status(&host), Some(serde_json::json!("stale")));
+        // A newer report from another session replaces it.
+        providers.record_usage(
+            &host,
+            Some(&codex),
+            providers.usage_epoch("codex"),
+            super::UsageProducer::new("thread_b".into(), 1),
+            snapshot("2026-11-30T00:00:02Z"),
+        );
+        assert_eq!(wire_status(&host), None);
+        let wire = serde_json::to_string(&host.current_providers().unwrap()).unwrap();
+        assert!(!wire.contains("acct-secret"), "no account id on the wire");
+    }
+
     /// The providers list carries the instance's latest rate limits without the account id, and
     /// drops them when the account may have changed: a sign-in environment write or removal, a
     /// finished sign-in, a sign-out (lane E read of 9514279a23d, P2).
@@ -2373,6 +2496,7 @@ mod usage_tests {
             &host,
             Some(&codex),
             providers.usage_epoch("codex"),
+            super::UsageProducer::new("thread_t".into(), 1),
             snapshot("2026-11-30T00:00:01Z"),
         );
         let usage = shown(&host).expect("on the list");
@@ -2393,6 +2517,7 @@ mod usage_tests {
             &host,
             Some(&codex),
             providers.usage_epoch("codex"),
+            super::UsageProducer::new("thread_t".into(), 1),
             snapshot("2026-11-30T00:00:02Z"),
         );
         assert!(shown(&host).is_some());
@@ -2405,6 +2530,7 @@ mod usage_tests {
             &host,
             Some(&codex),
             providers.usage_epoch("codex"),
+            super::UsageProducer::new("thread_t".into(), 1),
             snapshot("2026-11-30T00:00:03Z"),
         );
         assert!(shown(&host).is_some());
@@ -2425,6 +2551,7 @@ mod usage_tests {
             &host,
             Some(&codex),
             providers.usage_epoch("codex"),
+            super::UsageProducer::new("thread_t".into(), 1),
             snapshot("2026-11-30T00:00:04Z"),
         );
         assert!(shown(&host).is_some());
@@ -2544,6 +2671,7 @@ mod usage_tests {
                 &host,
                 Some(&codex),
                 old_session,
+                super::UsageProducer::new("thread_t".into(), 1),
                 snapshot("2026-11-30T00:00:09Z"),
             );
             assert_eq!(
@@ -2557,6 +2685,7 @@ mod usage_tests {
             &host,
             Some(&codex),
             new_session,
+            super::UsageProducer::new("thread_t".into(), 1),
             snapshot("2026-11-30T00:00:10Z"),
         );
         assert_eq!(

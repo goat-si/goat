@@ -7,6 +7,11 @@
 //! same arguments returns the first execution's value or error again (no new log line); same id
 //! and different arguments is refused with `idempotency_conflict`. The reply always carries the
 //! current frame's `reqId` (the WebSocket module sets it).
+//! A refusal marked passing at its site (a condition that can pass, such as the session's
+//! terminal UI holding the thread or the child budget being full, refused before the command
+//! wrote or sent anything): the id stays bound to its arguments, but a repeat runs again instead
+//! of getting that refusal back. Every unmarked refusal is replayed (P3-T;
+//! `core::commands::passing_refusal` lists the marked sites).
 //!
 //! Errors are v1 `AgentSurfaceError` (`code` from v1 `AgentSurfaceErrorCode`, `reason` the
 //! domain literal), contracts R7.
@@ -22,6 +27,8 @@ pub type CommandReply = Result<CommandValue, CommandError>;
 pub enum Reason {
     ThreadNotFound,
     RequestNotFound,
+    /// A thread file (asset service) that is missing or gone; create_asset_url (lane C).
+    AttachmentNotFound,
     BotNotFound,
     NotAllowed,
     SteerRefused,
@@ -32,6 +39,8 @@ pub enum Reason {
     ChildBudget,
     PayloadTooLarge,
     InvalidRequest,
+    /// The bot's notes changed since the caller's revision (\`write_bot_notes\`).
+    NotesChanged,
     /// A command this host build does not serve yet (Part 2 frames whose module is not in).
     NotAvailable,
     /// The thread's log could not be written: it takes no more writes until the host restarts.
@@ -48,6 +57,7 @@ impl Reason {
         match self {
             Self::ThreadNotFound => "thread_not_found",
             Self::RequestNotFound => "request_not_found",
+            Self::AttachmentNotFound => "attachment_not_found",
             Self::BotNotFound => "bot_not_found",
             Self::NotAllowed => "not_allowed",
             Self::SteerRefused => "steer_refused",
@@ -57,6 +67,7 @@ impl Reason {
             Self::ChildBudget => "child_budget",
             Self::PayloadTooLarge => "payload_too_large",
             Self::InvalidRequest => "invalid_request",
+            Self::NotesChanged => "notes_changed",
             Self::NotAvailable => "not_available",
             Self::RestartRequired => "restart_required",
             Self::ProviderNotFound => "provider_not_found",
@@ -73,10 +84,11 @@ impl Reason {
             Self::ThreadNotFound
             | Self::RequestNotFound
             | Self::BotNotFound
+            | Self::AttachmentNotFound
             | Self::ProviderNotFound => AgentSurfaceErrorCode::NotFound,
             Self::NotAllowed => AgentSurfaceErrorCode::PermissionDenied,
             Self::SteerRefused => AgentSurfaceErrorCode::FailedPrecondition,
-            Self::IdempotencyConflict | Self::NotQueued | Self::StaleRun => {
+            Self::IdempotencyConflict | Self::NotQueued | Self::StaleRun | Self::NotesChanged => {
                 AgentSurfaceErrorCode::Conflict
             }
             Self::ChildBudget => AgentSurfaceErrorCode::ResourceExhausted,

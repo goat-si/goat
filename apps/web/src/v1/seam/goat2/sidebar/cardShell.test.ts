@@ -46,4 +46,34 @@ describe("cardShell (GOAT 2 card -> v1 thread shell)", () => {
     expect(isSideChatThread(cardShell(side, { ...all, [side.id]: side })!)).toBe(true);
     expect(isSideChatThread(cardShell(main, all)!)).toBe(false);
   });
+  it("reuses a thread's shell for a new card object with the same content (a cards_reset), and decodes changed content (mesh-30)", () => {
+    const all = cards();
+    const base = Object.values(all)[0]!;
+    const first = cardShell(base, all)!;
+    // The same card again as a new object (a reset sends every card again): the same shell, no decode.
+    const again = { ...base };
+    expect(cardShell(again, { ...all, [base.id]: again })).toBe(first);
+    // A field the shell shows changed: a new shell with it.
+    const renamed = { ...base, title: base.title + " (renamed)" };
+    const shell = cardShell(renamed, { ...all, [base.id]: renamed })!;
+    expect(shell).not.toBe(first);
+    expect(shell.title).toBe(base.title + " (renamed)");
+    // A launcher's new title reaches its child's shell (the wire shell carries it).
+    const child = { ...base, id: "x-launched", parent: { threadId: base.id }, pinnedAt: undefined };
+    const before = cardShell(child, { ...all, [child.id]: child })!;
+    const after = cardShell({ ...child }, { ...all, [base.id]: renamed, [child.id]: child })!;
+    expect(after).not.toBe(before);
+    expect(after.source.launchedBy?.threadTitle).toBe(base.title + " (renamed)");
+  });
+  it("follows a lineage root that changes above the parent (a grandparent arrives), with the same card objects (review P2)", () => {
+    const all = cards();
+    const base = Object.values(all)[0]!;
+    const parent = { ...base, id: "x-parent", parent: { threadId: "x-grand" }, pinnedAt: undefined };
+    const child = { ...base, id: "x-child2", parent: { threadId: "x-parent" }, pinnedAt: undefined };
+    // The grandparent is not known yet: the parent is the root.
+    expect(cardShell(child, { ...all, [parent.id]: parent, [child.id]: child })!.lineage.rootThreadId).toBe("x-parent");
+    // It arrives: same child and parent objects, same parent title, a new root.
+    const grand = { ...base, id: "x-grand", parent: null, pinnedAt: undefined };
+    expect(cardShell(child, { ...all, [grand.id]: grand, [parent.id]: parent, [child.id]: child })!.lineage.rootThreadId).toBe("x-grand");
+  });
 });

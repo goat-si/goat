@@ -14,6 +14,7 @@
 //! - [goat_file]: `apps/server/src/project/GoatProjectFileLoader.ts` and v1's lenient JSON reader
 //!   (`packages/shared/src/schemaJson.ts:159-178`).
 
+pub mod clone;
 pub mod commands;
 pub mod goat_file;
 pub mod paths;
@@ -27,5 +28,7 @@ pub use service::{
     PROJECTS_FILE_NAME, ProjectThreads, Projects, ProjectsError, ProjectsOptions,
 };
 
+#[cfg(test)]
+mod clone_tests;
 #[cfg(test)]
 mod tests;

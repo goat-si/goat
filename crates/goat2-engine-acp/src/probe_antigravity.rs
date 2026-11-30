@@ -252,9 +252,9 @@ async fn check_catalog(
     factory: AcpEngineFactory,
     spec: goat2_engine_api::SessionSpec,
     timeout: std::time::Duration,
+    started: &mut Option<crate::engine::StartedAcp>,
 ) -> Result<(), String> {
-    let mut started = None;
-    let run = run_catalog_check(&factory, spec, &mut started);
+    let run = run_catalog_check(&factory, spec, started);
     match tokio::time::timeout(timeout, run).await {
         Ok(outcome) => outcome,
         Err(_) => {
@@ -374,16 +374,21 @@ pub(crate) fn spawn_catalog_checks(
     runtime: PathBuf,
     claim: crate::agents::antigravity_account::CatalogClaim,
 ) {
-    let Some(hold) = hold_catalog(&factory, &config, &runtime, claim) else {
+    let Some(mut hold) = hold_catalog(&factory, &config, &runtime, claim) else {
         return;
     };
     tokio::spawn(async move {
         // The claim was handed here outside the profiles lock: a sign-in that took the check
-        // over since runs its own check, so this run starts no session.
-        if !hold.start_run() {
+        // over since runs its own check, so this run starts no session. One taking it over
+        // later stops this run (its agent with it) before the sign-in's run starts.
+        if !hold.start_run().await {
             return;
         }
-        let outcome = catalog_check(&factory, &config, &runtime).await;
+        let outcome = tokio::select! {
+            biased;
+            () = hold.superseded() => return,
+            outcome = catalog_check(&factory, &config, &runtime) => outcome,
+        };
         hold.end(outcome);
         if let Some(accounts) = factory.flavor().antigravity_accounts() {
             accounts.notify(&instance_of(&factory, &config));
@@ -456,6 +461,19 @@ pub async fn catalog_check_within(
     runtime: &Path,
     timeout: std::time::Duration,
 ) -> Result<(), String> {
+    catalog_check_keeping(factory, config, runtime, timeout, &mut None).await
+}
+
+/// [catalog_check_within] that leaves a started session in `kept` for the caller to drop (a
+/// test keeps it past the bound, so only the kill at the bound can end the agent).
+#[doc(hidden)]
+pub async fn catalog_check_keeping(
+    factory: &AcpEngineFactory,
+    config: &ProbeConfig,
+    runtime: &Path,
+    timeout: std::time::Duration,
+    kept: &mut Option<crate::engine::StartedAcp>,
+) -> Result<(), String> {
     let profile = factory.flavor().account_profile();
     let cwd = profile.join("antigravity-acp").join("catalog-check");
     if profile.as_os_str().is_empty() || std::fs::create_dir_all(&cwd).is_err() {
@@ -464,7 +482,7 @@ pub async fn catalog_check_within(
     let mut launch = config.launch.clone().unwrap_or_default();
     launch.binary = Some(runtime.to_path_buf());
     let spec = super::probe_spec(&cwd, Some(launch));
-    check_catalog(factory.clone(), spec, timeout).await
+    check_catalog(factory.clone(), spec, timeout, kept).await
 }
 
 /// Why [runtime_and_command] found no runtime.
@@ -790,7 +808,7 @@ mod tests {
         let spec = super::super::probe_spec(dir.path(), None);
         let started = tokio::time::Instant::now();
         let timeout = std::time::Duration::from_millis(300);
-        let outcome = check_catalog(factory, spec, timeout).await;
+        let outcome = check_catalog(factory, spec, timeout, &mut None).await;
         assert_eq!(outcome, Err(REFRESH_TIMED_OUT.to_owned()));
         assert_eq!(started.elapsed(), timeout);
     }
@@ -834,7 +852,7 @@ mod tests {
         let accounts = factory.flavor().antigravity_accounts().unwrap();
         let profile = factory.flavor().account_profile();
         let (seen, mut starts) = tokio::sync::mpsc::unbounded_channel();
-        accounts.watch_check_starts(seen);
+        accounts.watch_check_starts(seen, None);
         let (changed, mut ended) = tokio::sync::mpsc::unbounded_channel();
         accounts.on_change(std::sync::Arc::new(move |id: &str| {
             let _ = changed.send(id.to_owned());
@@ -893,5 +911,92 @@ mod tests {
             ));
             assert!(starts.try_recv().is_err() && ended.try_recv().is_err());
         }
+    }
+
+    /// Pool review of c1867db9a1 (P2): a queued refresh's run passed its start check, and a
+    /// sign-in takes the check over before that run starts agy (the test seam holds the run right
+    /// after `start_run`). The sign-in's run starts only once the superseded run has stopped,
+    /// which starts no agy, and the refresh is still owed: it runs once after the sign-in's check.
+    /// The agent records each process start; every wait is bounded only as a hang guard.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_sign_in_taking_over_a_started_rerun_waits_for_it_and_keeps_the_refresh() {
+        use crate::agents::antigravity::{Antigravity, AntigravityInstallation, AntigravityLaunch};
+        use crate::agents::antigravity_auth::AntigravityProfile;
+        const GUARD: std::time::Duration = std::time::Duration::from_secs(20);
+        let dir = tempfile::tempdir().unwrap();
+        let agent = dir.path().join("agy");
+        let marker = dir.path().join("starts");
+        let script = format!("#!/bin/sh\necho start >> '{}'\nexit 1\n", marker.display());
+        executable(&agent, script.as_bytes());
+        let started = || {
+            std::fs::read_to_string(&marker)
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        let flavor = Antigravity {
+            launch: Some(AntigravityLaunch {
+                installation: AntigravityInstallation::external(agent.clone()),
+                profile: AntigravityProfile::new(&dir.path().join("profile"), "true".into()),
+                runtime_temp_directory: None,
+                base_env: Some(Default::default()),
+            }),
+            ..Default::default()
+        };
+        let factory = AcpEngineFactory::new(std::sync::Arc::new(flavor));
+        let accounts = factory.flavor().antigravity_accounts().unwrap();
+        let profile = factory.flavor().account_profile();
+        let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+        let (seen, mut starts) = tokio::sync::mpsc::unbounded_channel();
+        accounts.watch_check_starts(seen, Some(gate.clone()));
+        let (changed, mut ended) = tokio::sync::mpsc::unbounded_channel();
+        accounts.on_change(std::sync::Arc::new(move |id: &str| {
+            let _ = changed.send(id.to_owned());
+        }));
+        let config = ProbeConfig::default();
+        type Starts = tokio::sync::mpsc::UnboundedReceiver<(
+            crate::agents::antigravity_account::CatalogClaim,
+            bool,
+        )>;
+        async fn next_start(
+            starts: &mut Starts,
+        ) -> (crate::agents::antigravity_account::CatalogClaim, bool) {
+            let step = tokio::time::timeout(GUARD, starts.recv());
+            step.await.expect("hang guard").expect("a run reports")
+        }
+
+        let claim = accounts.request_catalog(&profile).expect("starts");
+        assert_eq!(accounts.request_catalog(&profile), None); // a refresh queued behind it
+        hold_catalog(&factory, &config, &agent, claim)
+            .unwrap()
+            .end(Ok(()));
+        let (rerun, current) = next_start(&mut starts).await;
+        assert!(
+            current,
+            "the refresh's run passed start_run and is held there"
+        );
+        let sign_in = accounts.recheck(&profile).expect("kept");
+        gate.close(); // every run goes on from here
+        let mut hold = hold_catalog(&factory, &config, &agent, sign_in).unwrap();
+        let start = tokio::time::timeout(GUARD, hold.start_run());
+        assert!(start.await.expect("hang guard"), "the sign-in's run starts");
+        assert_eq!(next_start(&mut starts).await, (sign_in, true));
+        assert_eq!(started(), 0, "the superseded run started agy");
+        let outcome = catalog_check_within(&factory, &config, &agent, GUARD).await;
+        assert_eq!(started(), 1, "only the sign-in's agy ran");
+        hold.end(outcome);
+        let (next, current) = next_start(&mut starts).await;
+        assert!(
+            current && next != rerun && next != sign_in,
+            "the refresh still runs"
+        );
+        let end = tokio::time::timeout(GUARD, ended.recv());
+        assert_eq!(
+            end.await.expect("hang guard").as_deref(),
+            Some("antigravity")
+        );
+        assert_eq!(started(), 2, "one agy for the sign-in, one for the refresh");
+        assert!(starts.try_recv().is_err() && ended.try_recv().is_err());
     }
 }

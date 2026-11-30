@@ -145,7 +145,7 @@ All on 127.0.0.1, JSON in and out, CORS open so the page may call it too.
     { "name": "hidden", "at": 1795953600123, "visibilityState": "hidden", "longtasks": [],
       "notificationBanners": 0 },
     { "name": "focus", "at": 1795953604150, "longtasks": [{ "start": 1234.5, "duration": 61.0 }],
-      "notificationBanners": 0, "firstInteractionMs": 4.2 },
+      "notificationBanners": 0, "firstInteractionMs": 4.2, "firstTaskMs": 6.1 },
     { "name": "drop", "at": 1795953606200, "longtasks": [], "notificationBanners": 0, "notificationReevalMs": 3.1 }
   ]
 }
@@ -159,12 +159,14 @@ fails the phase) and `notificationBanners` (banners shown in it). Per phase also
 
 - `hidden`: `visibilityState`, the `document.visibilityState` the app's page reported during the phase. It must be
   `"hidden"`; a second Playwright page in front of the app usually does not hide it.
-- `return` and `focus`: `firstInteractionMs`, the measured first-interaction delay.
+- `return` and `focus`: `firstInteractionMs`, the measured first-interaction delay (a key press's input delay),
+  and `firstTaskMs`, the delay of the page's first task after the window shows again or the focus burst starts
+  (return work a key press can miss). Both at most 16 ms.
 - `drop`: `notificationReevalMs`, the time the notification re-evaluation took on reconnect.
 - `epoch`: `resetRenderMs`, the time from the `cards_reset` reaching the client to the reset cards on screen (at
   most 50 ms), and `cardsAfterReset`, how many cards the app shows after it (every card: 10,000).
 
-Every delay is a non-negative number of ms. `firstInteractionMs` and `notificationReevalMs` are optional in other
+Every delay is a non-negative number of ms (an explicit `null` is malformed). `firstInteractionMs`, `firstTaskMs` and `notificationReevalMs` are optional in other
 phases, but gated wherever they are reported. Phases with the same name are taken together (each entry must carry its fields). The spec marks each
 phase with `POST /phase` using the same name and the same `at`, so the host's counts and the spec's cover the same
 window.
@@ -173,10 +175,10 @@ window.
 
 | Phase | What the spec does | Gates |
 |---|---|---|
-| `boot` | load the app, wait for 10,000 cards | not gated |
+| `boot` | load the app, wait for 10,000 cards | not gated, except that a delay it reports (like any other phase) must be a valid number within its budget |
 | `hidden` | hide the app (its page must report `visibilityState: "hidden"`) | no long task, no banner, no stream re-subscription, the browser's streaming CPU <= 5% (fake host reported, not gated) |
-| `return` | back to the app | no long task, no banner, no stream re-subscription, first interaction <= 16 ms |
-| `focus` | a burst of focus events (CDP focus emulation) | no long task, no banner, no stream re-subscription, first interaction <= 16 ms |
+| `return` | back to the app | no long task, no banner, no stream re-subscription, first interaction and first task <= 16 ms |
+| `focus` | a burst of focus events (CDP focus emulation) | no long task, no banner, no stream re-subscription, first interaction and first task <= 16 ms |
 | `drop` | `POST /drop`, wait for the reconnect | no long task, no banner, notification re-evaluation <= 16 ms; `POST /drop` called in the phase; a connection closed by the drop and a new connection opened in the phase, whose first `subscribe_cards` resumes from the last cursor delivered to the dropped one; every `subscribe_cards` with a cursor and resumed; no `cards_reset` |
 | `overflow` | `POST /overflow`, wait for the catch-up to render | no long task, no banner, no stream re-subscription; `POST /overflow` called in the phase; every overflow answered by a written in-place catch-up (at least one) that resumed from the last cursor delivered to
 that subscription and sent exactly the cards changed since, once each at their latest cardSeq, in one push of its
@@ -253,8 +255,30 @@ the phases above keep their gates, with one difference in what drives them and o
 - `epoch` (a local epoch change): goat2-host's own store epoch changes (its index is rebuilt), so the UI gets
   `cards_reset` with every card, as gated above.
 - `remote-epoch` (new in phase 2): `/epoch {nodeId}` changes one fake remote's epoch. The UI gets no
-  `cards_reset`; its frames touch only that machine's cards (`card_changed` and `card_removed`, none if nothing
-  differs) in the normal batches.
+  `cards_reset` of any kind, neither a full one nor one scoped to that machine (`CardsReset.machine`); its frames
+  touch only that machine's cards (`card_changed` and `card_removed`, none if nothing differs) in the normal
+  batches. goat2-host absorbs the change in that machine's projection (R-D, 2026-11-30).
+
+A machine-scoped `cards_reset` (`machine` set, only to a subscription with `includeRemote`;
+`goat2-contracts/src/subscribe.rs`, `HostFrame::CardsReset`) is allowed only when that machine's cursor entry
+cannot be served (goat2-host restarted, so its projection has a new generation, or the entry is older than the host
+keeps) or the machine left the mesh. Phase 2 therefore counts machine-scoped resets apart from full ones and fails
+any of them outside a phase that causes one: `/epoch {nodeId}`, `/drop` of remote links and the overflow catch-up
+cause none. A remote leaving the mesh (one reset for that machine, no cards after it, gone from the next fleet frame)
+is its own phase, `remote-leave`: the runner calls goat2-host's `POST /debug/mesh/remove {nodeId}` (behind the
+same test switch; R-D slice S10), and the gate expects exactly one machine-scoped reset for that machine with no
+card of it after (S10's promise). That the machine is gone from the next fleet frame is gated only when the fleet
+frame listed the remotes before the remove; that listing is R-E's goat2-fleet wiring (today the real host answers
+`subscribe_fleet` with `not_available`), and until then the check is reported as not measured.
+
+Which subscription sees remote cards (R-D, 2026-11-30): only a `subscribe_cards` with `includeRemote: true` gets the
+remote machines' cards and their machine-scoped resets; without it a client sees local cards only, as today. The
+app's web client does not set it yet: lane F must first apply a machine-scoped `cards_reset` to that machine only
+(a client that treats every `cards_reset` as full must not set `includeRemote`). So in phase 2 the runner's
+observer client subscribes with `includeRemote: true`, and the host-side gates (batch windows, resume cursors,
+resets, reconnect jitter and the 4-dial limit) read that subscription. The renderer gates (long tasks, delays,
+hidden CPU, the reset render) say something about 30 machines only once the app subscribes with `includeRemote`;
+until then phase 2 reports them as not measured against the mesh.
 
 The control endpoint then belongs to the fake remotes: `/drop` cuts the UI socket or the
 remote links, and `/metrics` adds per-machine reconnect times so the 4-at-once limit and the jitter can be gated.

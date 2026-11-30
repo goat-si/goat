@@ -6,7 +6,7 @@
 // Features GOAT 2 does not have yet (checkpoints, revert, attachments, images, turn diffs, find, citations, worktree
 // setup, cloud runs) get v1's "absent" values, so v1 hides their controls. Items v1 cannot decode are logged once each
 // and shown as a visible line in the list footer.
-import { useMemo, useRef, type ReactNode } from "react";
+import { useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import type { LegendListRef } from "@legendapp/list/react";
 import { MessageId, RunId, ThreadId, type OrchestrationV2RunStatus } from "@goat/contracts";
 import type { ChatMessage } from "../../../types.ts";
@@ -15,6 +15,9 @@ import { useIncrementalTimelineEntries } from "../../../hooks/useIncrementalTime
 import { MessagesTimeline, type MessagesTimelineHistoryControls } from "../../../components/chat/MessagesTimeline.tsx";
 import type { MessagesTimelineRow, TimelineLatestRun } from "../../../components/chat/MessagesTimeline.logic.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
+import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import { installTimelineHost } from "./hostItems.ts";
+import { TimelineThreadContext } from "./threadContext.ts";
 import { projectGoat2Lines, withStreaming, type Goat2RunSummary, type Goat2ThreadInput } from "./projectThread.ts";
 
 export interface V1ThreadTimelineProps extends Goat2ThreadInput {
@@ -66,6 +69,10 @@ const reportedUndecodable = new Set<string>();
 export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   const { threadId, lines, streaming, streamKinds, running, onOpenThread, footer, history, cwd, awaitingUser = null, pending, starting = false, stopped = false, onRetryWorkspacePreparation, rowsFilter } = props;
   const listRef = useRef<LegendListRef | null>(null);
+  // The expanded inspector reads items through this host (get_turn_item, P3-R 2b).
+  // Optional: a timeline rendered without a host (browser tests) has none, and its inspector says not connected.
+  const client = useOptionalHostClient();
+  useLayoutEffect(() => (client ? installTimelineHost(client) : undefined), [client]);
   // Lines project once per new line; a streamed delta only decodes the streaming items (perf budget: 5k tokens at
   // 60fps, no task over 50 ms).
   const projectedLines = useMemo(() => projectGoat2Lines(threadId, lines), [threadId, lines]);
@@ -100,6 +107,8 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     : undefined;
   const undecodable = projected.undecodable.length;
   return (
+    // P3-R: rows that load a thread's kept files (html-render pages) mint their URLs for this thread.
+    <TimelineThreadContext.Provider value={threadId}>
     <MessagesTimeline
       isWorking={isWorking}
       activeTurnInProgress={isWorking}
@@ -148,5 +157,6 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
         ) : null
       }
     />
+    </TimelineThreadContext.Provider>
   );
 }

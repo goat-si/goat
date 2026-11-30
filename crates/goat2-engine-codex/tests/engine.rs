@@ -7,9 +7,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use goat2_contracts::{
-    ContentStreamKind, EngineConfig, EngineDriver, EngineRef, InputId, ModelSelection,
-    ProviderInstanceId, RequestKind, RequestOutcome, RuntimeMode, ThreadId, TurnItemBody,
-    TurnItemStatus,
+    ContentStreamKind, EngineConfig, EngineDriver, EngineItemLocator, EngineRef, InputId,
+    ModelSelection, ProviderInstanceId, RequestKind, RequestOutcome, RuntimeMode, ThreadId,
+    TurnItemBody, TurnItemStatus,
 };
 use goat2_engine_api::{
     EngineEvent, EngineFactory, EngineHandle, EngineInput, McpEndpoint, RequestAnswer, SessionSpec,
@@ -221,6 +221,138 @@ fn turn_completed(thread: &str, turn: &str, status: &str) -> Entry {
 }
 
 // ---- recorded sessions ----
+
+#[tokio::test]
+async fn read_item_fetches_full_details_from_the_requested_turn() {
+    let recorded = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&recorded);
+    let mut entries = entries_until(&recorded, |e| method_of(e) == Some("thread/started"));
+    let wanted = [
+        json!({"type": "commandExecution", "id": "cmd", "command": "first\nsecond", "status": "completed", "aggregatedOutput": "line one\nline two\n", "exitCode": 0}),
+        json!({"type": "fileChange", "id": "file", "status": "completed", "changes": [
+            {"path": "one.rs", "kind": {"type": "update"}, "diff": "--- a/one.rs\n+++ b/one.rs\n@@ -1 +1 @@\n-o\n+one"},
+            {"path": "two.rs", "kind": {"type": "add"}, "diff": "two\n"}]}),
+        json!({"type": "dynamicToolCall", "id": "tool", "tool": "example", "status": "completed", "arguments": {"query": "full"}, "contentItems": [{"type": "inputText", "text": "full output\nsecond line"}]}),
+        json!({"type": "mcpToolCall", "id": "mcp", "server": "server", "tool": "call", "status": "completed", "arguments": {}, "result": {"content": [{"type": "text", "text": "result"}]}}),
+        json!({"type": "mcpToolCall", "id": "call", "server": "goat", "tool": "goat_call", "status": "completed",
+            "arguments": {"path": "html.render", "args": {"apiKey": "sk-live-0123456789abcdef", "note": "Authorization: Bearer abcdefghijklmnop0123456789", "title": "Report", "nested": {"ghp_0123456789abcdefABCDEF0123456789abcd": "present", "kept": 1}}},
+            "result": {"content": [{"type": "text", "text": "password=hunter2-hunter2"}],
+                "structuredContent": {"htmlRender": {"attachmentId": "att-1", "title": "Report Authorization: Bearer abcdefghijklmnop0123456789", "height": 400}}}}),
+    ];
+    // One thread/items/read per item (never the whole history), answered from the asked turn only.
+    let mut id = 3;
+    for item in &wanted {
+        entries.push(expect(json!({"id": id, "method": "thread/items/read", "params": {"threadId": thread, "turnId": "wanted-turn", "itemIds": [item["id"]]}})));
+        entries.push(emit(json!({"id": id, "result": {"data": [{"turnId": "wanted-turn", "item": item, "startedAtMs": 1, "completedAtMs": 2}]}})));
+        id += 1;
+    }
+    for (turn, item) in [("missing", "cmd"), ("wanted-turn", "missing")] {
+        entries.push(expect(json!({"id": id, "method": "thread/items/read", "params": {"threadId": thread, "turnId": turn, "itemIds": [item]}})));
+        entries.push(emit(json!({"id": id, "result": {"data": []}})));
+        id += 1;
+    }
+    let h = start(
+        &synthetic("read-item", entries),
+        RuntimeMode::ApprovalRequired,
+        None,
+        |_| {},
+    )
+    .await;
+    let locator = |turn: &str, item: &str| EngineItemLocator {
+        turn_id: turn.into(),
+        item_id: item.into(),
+    };
+    let item = h
+        .session
+        .read_item(&locator("wanted-turn", "cmd"))
+        .await
+        .unwrap();
+    assert!(
+        matches!(item.body, TurnItemBody::CommandExecution { input, output: Some(output), output_omitted: None, .. } if input == "first\nsecond" && output == "line one\nline two\n")
+    );
+    let item = h
+        .session
+        .read_item(&locator("wanted-turn", "file"))
+        .await
+        .unwrap();
+    assert!(
+        matches!(item.body, TurnItemBody::FileChange { patch: Some(patch), patch_omitted: None, .. } if patch == "diff --git a/one.rs b/one.rs\n--- a/one.rs\n+++ b/one.rs\n@@ -1 +1 @@\n-o\n+one\ndiff --git a/two.rs b/two.rs\nnew file mode 100644\n--- /dev/null\n+++ b/two.rs\n@@ -0,0 +1,1 @@\n+two\n")
+    );
+    let item = h
+        .session
+        .read_item(&locator("wanted-turn", "tool"))
+        .await
+        .unwrap();
+    assert!(
+        matches!(item.body, TurnItemBody::DynamicTool { input, output: Some(output), output_omitted: None, .. } if input == json!({"query": "full"}) && output == json!([{"type": "inputText", "text": "full output\nsecond line"}]))
+    );
+    let item = h
+        .session
+        .read_item(&locator("wanted-turn", "mcp"))
+        .await
+        .unwrap();
+    assert!(
+        matches!(item.body, TurnItemBody::DynamicTool { output: Some(output), output_omitted: None, .. } if output == json!([{"type": "text", "text": "result"}]))
+    );
+    // A goat_call's full args come back for the expanded view, through the credential ruleset;
+    // its output keeps the live stream's rule (lane E).
+    let item = h
+        .session
+        .read_item(&locator("wanted-turn", "call"))
+        .await
+        .unwrap();
+    let TurnItemBody::DynamicTool {
+        input,
+        output,
+        output_meta,
+        ..
+    } = item.body
+    else {
+        panic!("not a tool call");
+    };
+    let replacement = goat2_secret_redaction::replacement();
+    assert_eq!(input["path"], "html.render");
+    assert_eq!(input["args"]["apiKey"], replacement);
+    assert_eq!(input["args"]["title"], "Report");
+    // A credential-shaped key is redacted too, its value kept (pen-cc-02).
+    assert_eq!(input["args"]["nested"]["kept"], 1);
+    assert_eq!(input["args"]["nested"][replacement], "present");
+    let args = input.to_string();
+    assert!(
+        !args.contains("sk-live-0123456789abcdef")
+            && !args.contains("abcdefghijklmnop0123456789")
+            && !args.contains("ghp_0123456789abcdefABCDEF0123456789abcd"),
+        "{args}"
+    );
+    // The output keeps the live stream's rule; the credential ruleset is for args and metadata.
+    // (v1 mcpToolResultOutput: the structured content when it has no image, unchanged.)
+    assert_eq!(
+        output,
+        Some(
+            json!({"htmlRender": {"attachmentId": "att-1", "title": "Report Authorization: Bearer abcdefghijklmnop0123456789", "height": 400}})
+        )
+    );
+    // The metadata reads as the logged item has it: the credential ruleset applied (round 2).
+    let title = output_meta
+        .and_then(|m| m.html_render)
+        .map(|p| p.title)
+        .unwrap();
+    assert!(!title.contains("abcdefghijklmnop0123456789"), "{title}");
+    assert!(title.starts_with("Report"), "{title}");
+    assert!(
+        h.session
+            .read_item(&locator("missing", "cmd"))
+            .await
+            .is_err()
+    );
+    assert!(
+        h.session
+            .read_item(&locator("wanted-turn", "missing"))
+            .await
+            .is_err()
+    );
+    finish(h).await;
+}
 
 #[tokio::test]
 async fn basic_turn_streams_text_and_completes() {
@@ -848,6 +980,53 @@ async fn a_running_command_streams_its_output_under_its_item_id() {
         &|e| matches!(e, EngineEvent::ItemCompleted { item, .. } if item.id.as_str() == "exec-1"),
     );
     assert!(started < first && first < completed, "{events:#?}");
+    finish(h).await;
+}
+
+#[tokio::test]
+async fn account_rate_limits_reach_the_host_once_per_change() {
+    let t = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&t);
+    let turn = recorded_turn(&t);
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("turn/started"));
+    let limits = json!({"method": "account/rateLimits/updated", "params": {"rateLimits": {
+        "limitId": "codex", "planType": "pro",
+        "primary": {"usedPercent": 42, "resetsAt": 1795953600, "windowDurationMins": 300},
+        "secondary": {"usedPercent": 7, "windowDurationMins": 10080}}}});
+    entries.push(emit(limits.clone()));
+    // Codex repeats unchanged limits on every token tick: nothing new for the host.
+    entries.push(emit(limits));
+    entries.push(turn_completed(&thread, &turn, "completed"));
+    let t = synthetic("rate-limits", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    accepted(
+        h.session
+            .start_turn(
+                input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+                &settings(RuntimeMode::ApprovalRequired),
+            )
+            .await,
+    );
+    let events = until(&mut h, is_finished).await;
+    let usage: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::ProviderUsage { usage } => Some(usage.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(usage.len(), 1, "{events:#?}");
+    assert_eq!(usage[0].provider_instance_id.as_str(), "codex");
+    assert_eq!(usage[0].account_id, None);
+    let windows: Vec<_> = usage[0]
+        .windows
+        .iter()
+        .map(|w| (w.id.as_str(), w.label.as_str(), w.used_percent))
+        .collect();
+    assert_eq!(
+        windows,
+        [("primary", "Session", 42.0), ("secondary", "Weekly", 7.0)]
+    );
     finish(h).await;
 }
 
@@ -2468,5 +2647,83 @@ async fn a_request_answered_by_the_driver_is_preceded_by_turn_started() {
         [("run-1".to_string(), turn)],
         "{events:#?}"
     );
+    finish(h).await;
+}
+
+/// A goat_call's kept target and the compact output metadata reach the log only after the live
+/// output rule: the session's GOAT MCP token never shows in either; a target it touched is dropped
+/// (pen-cc-03 review of 11fdd7c).
+#[tokio::test]
+async fn a_tool_calls_kept_target_and_metadata_never_show_the_session_token() {
+    let t = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&t);
+    let turn = recorded_turn(&t);
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("turn/started"));
+    let token = "test-token-0123456789abcdef";
+    let page = json!({"attachmentId": "att-1", "title": format!("Report {token}"), "height": 400});
+    let call = |id: &str, path: String| {
+        json!({"type": "mcpToolCall", "id": id, "server": "goat", "tool": "goat_call", "status": "completed",
+            "arguments": {"path": path, "args": {"html": "x"}},
+            "result": {"content": [], "structuredContent": {"status": "ok", "value": {"htmlRender": page, "threadId": "thr-1"}}}})
+    };
+    for item in [
+        call("a", format!("html.render{token}")),
+        call("b", "html.render".into()),
+    ] {
+        entries.push(emit(json!({"method": "item/completed", "params": {"threadId": thread, "turnId": turn, "completedAtMs": 1_795_953_001_000_i64, "item": item}})));
+    }
+    entries.push(turn_completed(&thread, &turn, "completed"));
+    let t = synthetic("tool-call-token", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    accepted(
+        h.session
+            .start_turn(
+                input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+                &settings(RuntimeMode::ApprovalRequired),
+            )
+            .await,
+    );
+    let events = until(&mut h, is_finished).await;
+    let items: Vec<Value> = events
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::ItemCompleted { item, .. } => Some(serde_json::to_value(item).unwrap()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(items.len(), 2, "{events:#?}");
+    for item in &items {
+        assert!(!item.to_string().contains(token), "{item}");
+        assert_eq!(
+            item["outputMeta"]["htmlRender"]["title"],
+            "Report [redacted]"
+        );
+        assert_eq!(item["outputMeta"]["threadId"], "thr-1");
+    }
+    assert_eq!(items[0]["input"], Value::Null);
+    assert_eq!(items[1]["input"], json!({"path": "html.render"}));
+    finish(h).await;
+}
+
+/// The session reads the account's limits once as it opens, so the composer ring has a value
+/// before the first turn (lane E2's usage freshness). The read is written before anything the
+/// actor sends; its answer reaches the host as a session-level ProviderUsage.
+#[tokio::test]
+async fn a_session_reads_its_accounts_limits_as_it_opens() {
+    let t = load("codex-0.167.0/basic.json");
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("thread/started"));
+    entries.push(expect(
+        json!({"id": 99, "method": "account/rateLimits/read"}),
+    ));
+    entries.push(emit(json!({"id": 99, "result": {"rateLimits": {
+        "limitId": "codex", "primary": {"usedPercent": 42, "windowDurationMins": 300, "resetsAt": 1_795_960_000}}}})));
+    let t = synthetic("usage-read", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    let events = until(&mut h, |e| matches!(e, EngineEvent::ProviderUsage { .. })).await;
+    let Some(EngineEvent::ProviderUsage { usage }) = events.last() else {
+        panic!("{events:#?}");
+    };
+    assert_eq!(usage.windows.len(), 1, "{usage:?}");
+    assert_eq!(usage.windows[0].used_percent, 42.0);
     finish(h).await;
 }

@@ -40,9 +40,59 @@ pub enum RaftRpc {
     Snapshot {
         vote: VoteOf<C>,
         meta: SnapshotMetaOf<C>,
+        /// Hex on the wire: a JSON number array would be ~3.6 bytes per byte, hex is 2.
+        #[serde(with = "hex_bytes")]
         data: Vec<u8>,
     },
     TransferLeader(TransferLeaderRequest<C>),
+}
+
+/// Bytes as a lowercase hex string in JSON frames.
+mod hex_bytes {
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
+        let mut out = String::with_capacity(bytes.len() * 2);
+        for b in bytes {
+            out.push(DIGITS[(b >> 4) as usize] as char);
+            out.push(DIGITS[(b & 0xf) as usize] as char);
+        }
+        s.serialize_str(&out)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+        let text = <std::borrow::Cow<'de, str>>::deserialize(d)?;
+        let nibble = |c: u8| match c {
+            b'0'..=b'9' => Ok(c - b'0'),
+            b'a'..=b'f' => Ok(c - b'a' + 10),
+            _ => Err(D::Error::custom("snapshot data is not lowercase hex")),
+        };
+        let text = text.as_bytes();
+        if text.len() % 2 != 0 {
+            return Err(D::Error::custom("snapshot data has an odd hex length"));
+        }
+        text.chunks(2)
+            .map(|p| Ok(nibble(p[0])? << 4 | nibble(p[1])?))
+            .collect()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
+        struct W(#[serde(with = "super")] Vec<u8>);
+
+        #[test]
+        fn round_trips_every_byte_as_two_hex_digits() {
+            let all: Vec<u8> = (0..=255).collect();
+            let json = serde_json::to_string(&W(all.clone())).expect("json");
+            assert_eq!(json.len(), 2 + 512);
+            assert_eq!(serde_json::from_str::<W>(&json).expect("back"), W(all));
+            assert!(serde_json::from_str::<W>("\"0g\"").is_err());
+            assert!(serde_json::from_str::<W>("\"abc\"").is_err());
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -120,6 +170,24 @@ pub enum RaftResponse {
     OtherLineage {
         current: LineageId,
     },
+}
+
+impl RaftRequest {
+    /// The node this request says it comes from: the leader of an append, snapshot or hand-over,
+    /// the candidate of a vote. Nothing in the request proves it, so the host compares it with
+    /// the identity goat2-mesh verified for the line (the delivery's Pen node, mapped to its
+    /// voter id) and drops the line on a mismatch; otherwise one member could vote or append as
+    /// another.
+    pub fn sender(&self) -> NodeId {
+        use openraft::vote::RaftLeaderId;
+        let vote = match &self.rpc {
+            RaftRpc::Append(r) => &r.vote,
+            RaftRpc::Vote(r) | RaftRpc::PreVote(r) => &r.vote,
+            RaftRpc::Snapshot { vote, .. } => vote,
+            RaftRpc::TransferLeader(r) => r.from_leader(),
+        };
+        *vote.leader_id().node_id()
+    }
 }
 
 /// Moves one request to a peer and brings back its response. `addr` is the peer's machine id

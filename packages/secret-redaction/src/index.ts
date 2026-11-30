@@ -39,7 +39,7 @@ const compileRules = (list: TextRule[]): CompiledRule[] =>
     rule,
     regex: new RegExp(rule.pattern, `g${rule.flags}`),
     issuer: rule.kind === "luhn" ? new RegExp(rule.issuerPrefix) : null,
-    notFollowedBy: rule.kind !== "named" && rule.notFollowedBy ? new RegExp(`^(?:${rule.notFollowedBy})$`) : null,
+    notFollowedBy: rule.kind !== "named" && rule.notFollowedBy ? new RegExp(`(?:${rule.notFollowedBy})`, "y") : null,
   }));
 const textRules = compileRules(rules.text as TextRule[]);
 const profiles = (rules as { profiles?: Record<string, TextRule[]> }).profiles ?? {};
@@ -113,10 +113,12 @@ function applyRule(text: string, { rule, regex, issuer, notFollowedBy }: Compile
     const groups = [match, ...(rest.slice(0, offsetAt) as (string | undefined)[])];
     const offset = rest[offsetAt] as number;
     const input = rest[offsetAt + 1] as string;
-    // No lookahead in the dialect: a match followed by a character in the rule's notFollowedBy
-    // class is part of a longer run and stays as it is (one UTF-16 unit, as Rust tests one byte).
-    const next = input[offset + match.length];
-    if (notFollowedBy && next !== undefined && notFollowedBy.test(next)) return match;
+    // No lookahead in the dialect: a match the rule's notFollowedBy pattern follows is part of
+    // something longer and stays as it is (a sticky test at the match's end, as Rust anchors it).
+    if (notFollowedBy) {
+      notFollowedBy.lastIndex = offset + match.length;
+      if (notFollowedBy.test(input)) return match;
+    }
     switch (rule.kind) {
       case "regex":
         return kept(groups, rule.keep) + rule.separator + (rule.wrap ?? "") + REPLACEMENT + (rule.wrap ?? "");

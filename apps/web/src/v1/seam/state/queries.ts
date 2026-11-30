@@ -1,6 +1,9 @@
-// Seam (lane F): replaces v1 apps/web/src/state/queries.ts @916b5cc. v1 queries.ts holds the environment query atoms. Lifted code imports only this type, copied verbatim.
+// Seam (lane F): replaces v1 apps/web/src/state/queries.ts @916b5cc. v1 queries.ts holds the environment query atoms. Lifted code imports
+// this type (copied verbatim) and, since P3-R 2b, useTurnItemDetail for v1's expanded inspector, read through GOAT 2's get_turn_item.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import type { EnvironmentId, OrchestrationV2GetTurnItemResult, ProjectEntry, ThreadId, TurnItemId } from "@goat/contracts";
+import { useEnvironmentQuery } from "../../state/query";
+import { turnItemDetailFamily, turnItemDetailKey } from "../goat2/timeline/hostItems";
 import type { AsyncResult, Atom } from "effect/reactivity";
 import type { VcsListRefsInput, VcsListRefsResult, VcsRef } from "@goat/contracts";
 import { goat2RefsRevision, listGoat2Refs, subscribeGoat2Refs } from "./vcs";
@@ -73,6 +76,26 @@ export type TurnItemDetailSource = (input: {
   readonly revision: string;
 }) => Atom.Atom<AsyncResult.AsyncResult<OrchestrationV2GetTurnItemResult, unknown>>;
 
+/** v1 useTurnItemDetail (state/queries.ts:487-507): a source (guest pages) wins; otherwise GOAT 2's get_turn_item (P3-R 2b).
+ * Also P3-D's lifted diffs/DiffPanelTurn.tsx reads an edit's own patch through it. */
+export function useTurnItemDetail(
+  target: {
+    readonly environmentId: EnvironmentId;
+    readonly threadId: ThreadId;
+    readonly itemId: TurnItemId;
+    readonly revision: string;
+  } | null,
+  source?: TurnItemDetailSource,
+) {
+  return useEnvironmentQuery<OrchestrationV2GetTurnItemResult, unknown>(
+    target === null
+      ? null
+      : source
+        ? source({ threadId: target.threadId, itemId: target.itemId, revision: target.revision })
+        : turnItemDetailFamily(turnItemDetailKey(target.threadId, target.itemId, target.revision)),
+  );
+}
+
 // Lane P3-F: the Files tab's path search. v1 asks the environment's search index (state/queries.ts:302-354); GOAT 2's
 // search index (`apps/engine-helper`, PRD part3/files.md decision 2) is the next P3-F slice. Until then this returns
 // no matches, so the lifted FileBrowserPanel searches the folders it has listed, as v1 does for a host folder
@@ -96,12 +119,3 @@ export function useProjectPathSearch(
     refresh: noRefresh,
   };
 }
-// P3-D (lifted diffs/DiffPanelTurn.tsx): an edit's own patch is read with v1 getTurnItem once the timeline's tool rows
-// open the Changes tab (P3-R); until then nothing asks for one and the read stays empty (v1 useEnvironmentQuery(null)).
-export function useTurnItemDetail(
-  _target: unknown,
-  _source?: TurnItemDetailSource,
-): { readonly data: OrchestrationV2GetTurnItemResult | null; readonly error: string | null; readonly isPending: boolean } {
-  return NO_TURN_ITEM_DETAIL;
-}
-const NO_TURN_ITEM_DETAIL = { data: null, error: null, isPending: false } as const;

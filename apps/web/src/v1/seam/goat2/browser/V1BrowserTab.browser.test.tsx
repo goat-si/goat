@@ -8,6 +8,8 @@ import { userEvent } from "vitest/browser";
 
 type Listener = (tabId: string, state: unknown) => void;
 const listeners = new Set<Listener>();
+type AgentTabListener = (request: { action: "open"; threadKey: string; tabId: string; url: string } | { action: "close"; threadKey: string; tabId: string }) => void;
+const agentTabListeners = new Set<AgentTabListener>();
 const calls: Array<[string, ...unknown[]]> = [];
 const record =
   (name: string) =>
@@ -37,6 +39,10 @@ const fakePreview = Object.freeze({
     return () => listeners.delete(listener);
   },
   onOpenLink: () => () => undefined,
+  onAgentTab: (listener: AgentTabListener) => {
+    agentTabListeners.add(listener);
+    return () => agentTabListeners.delete(listener);
+  },
 });
 (window as unknown as { goat2Desktop: unknown }).goat2Desktop = Object.freeze({ platform: "darwin", preview: fakePreview });
 
@@ -171,4 +177,42 @@ it("starts no guest for a kept tab until its Browser tab is shown, and hides Ask
   await expect.poll(() => document.querySelector("[data-planned-surface]")).not.toBeNull();
   expect(webviews()).toHaveLength(1);
   expect(webviews()[0]!.getAttribute("aria-hidden")).toBe("true");
+});
+
+it("opens an agent tab from the desktop in the background, hosts its guest at once, and closes it on request", async () => {
+  const store = useRightPanelStore.getState();
+  store.open(ref, "device");
+  await mount();
+  const threadKey = `${ref.environmentId}:${ref.threadId}`;
+  const activeBefore = useRightPanelStore.getState().byThreadKey[Object.keys(useRightPanelStore.getState().byThreadKey).find((key) => key.includes(THREAD))!]!.activeSurfaceId;
+  for (const listener of agentTabListeners) listener({ action: "open", threadKey, tabId: "agent-1", url: "https://agent.test/" });
+  // Hosted without being shown (its guest must attach for the open to settle), the person's tab stays active.
+  await expect.poll(() => webviews().length).toBe(1);
+  expect(webviews()[0]!.getAttribute("src")).toBe("https://agent.test/");
+  expect(webviews()[0]!.getAttribute("data-preview-tab")).toBe(goat2RuntimeTabId(ref, "agent-1"));
+  expect(readGoat2ThreadBrowser(ref).tabs["agent-1"]?.url).toBe("https://agent.test/");
+  expect(useRightPanelStore.getState().byThreadKey[Object.keys(useRightPanelStore.getState().byThreadKey).find((key) => key.includes(THREAD))!]!.activeSurfaceId).toBe(activeBefore);
+
+  for (const listener of agentTabListeners) listener({ action: "close", threadKey, tabId: "agent-1" });
+  await expect.poll(() => webviews().length).toBe(0);
+  await expect.poll(() => calls.some(([name, id]) => name === "closeTab" && id === goat2RuntimeTabId(ref, "agent-1"))).toBe(true);
+  expect(readGoat2ThreadBrowser(ref).tabs["agent-1"]).toBeUndefined();
+});
+
+it("an agent open keeps the person's new-tab placeholder active and a closed panel closed (review P1/P2 on ba281b4)", async () => {
+  useRightPanelStore.getState().openBrowser(ref, null);
+  await mount();
+  await expect.poll(addressInput).not.toBeNull();
+  const threadKey = `${ref.environmentId}:${ref.threadId}`;
+  const panel = () => useRightPanelStore.getState().byThreadKey[Object.keys(useRightPanelStore.getState().byThreadKey).find((key) => key.includes(THREAD))!]!;
+  for (const listener of agentTabListeners) listener({ action: "open", threadKey, tabId: "agent-2", url: "https://agent.test/" });
+  await expect.poll(() => webviews().length).toBe(1);
+  expect(panel().activeSurfaceId).toBe("browser:new");
+  expect(panel().surfaces.map((surface) => surface.id)).toEqual(["browser:new", "browser:agent-2"]);
+
+  useRightPanelStore.getState().close(ref);
+  expect(panel().isOpen).toBe(false);
+  for (const listener of agentTabListeners) listener({ action: "open", threadKey, tabId: "agent-3", url: "https://agent3.test/" });
+  expect(panel().isOpen).toBe(false);
+  expect(panel().surfaces.some((surface) => surface.id === "browser:agent-3")).toBe(true);
 });

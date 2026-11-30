@@ -1,0 +1,27 @@
+{
+  "root": "host_settings_file",
+  "input": {
+    "version": 1,
+    "settings": {
+      "threadTitleInstructions": "  Short  \n"
+    }
+  },
+  "output": {
+    "version": 1,
+    "settings": {
+      "goatBotAlerts": "needs_you",
+      "newWorktreesStartFromOrigin": true,
+      "textGenerationModelSelection": {
+        "instanceId": "codex",
+        "model": "gpt-6-luna",
+        "options": [
+          {
+            "id": "reasoningEffort",
+            "value": "low"
+          }
+        ]
+      },
+      "threadTitleInstructions": "Short"
+    }
+  }
+}
