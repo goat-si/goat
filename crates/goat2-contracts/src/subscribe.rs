@@ -402,6 +402,16 @@ pub enum ClientFrame {
     },
     /// Start the inbox feed (structure/71 I-1, v1 `DecisionFeed`): the host sends `inbox` with
     /// every open item and again on each change, whole or (with `acceptParts`) in parts.
+    /// A read failure (the host could not read the open items after a bounded retry) sends an
+    /// `error` frame for this `subId` with code `store_error`, and the subscription stays open (C5-30):
+    /// the client keeps its previous list (dropping an unfinished snapshot, as on any `error` frame),
+    /// the host keeps retrying while the subscription is open, and the next good list replaces the
+    /// old one. v1 retried a failed read for as long as anyone watched (DecisionFeed.ts:126-136 @
+    /// 916b5ccc1b2). The inbox is a whole-list feed, so it can recover in place; the attention feed
+    /// is a cursor feed and ends on such a failure instead.
+    /// Approval handoffs (`RequestKind::Handoff` open requests) are ordinary items in this list: GOAT 2
+    /// has no separate `handoffs` list or `handoffsTotal` (v1 DecisionInbox.ts:618, capped at 200 by
+    /// openApprovalHandoffs.ts:14); the list is bounded by parts instead.
     SubscribeInbox {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
