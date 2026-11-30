@@ -22,8 +22,10 @@ const CAPABILITIES: &[&str] = &[
 /// Keyed writes whose v1 reconcile read is not yet registered in GOAT 2, owned by other lanes.
 /// Like v1's grandfather lists, each entry must still be a gap (checked below), so it is
 /// removed when its read lands.
-const RECONCILE_GAPS: &[(&str, &str)] = &[(
+/// Each entry: the keyed write, the v1 read it should reconcile through, and why it is missing.
+const RECONCILE_GAPS: &[(&str, &str, &str)] = &[(
     "html.render",
+    "html.list",
     "v1 reconciles through html.list (entries/html.ts:46 @ 916b5ccc1b2), not yet ported (P3-R)",
 )];
 
@@ -236,7 +238,7 @@ fn validate(entries: &[Value]) -> Result<(), String> {
 }
 
 fn reconcile_gap(path: &str) -> bool {
-    RECONCILE_GAPS.iter().any(|(gap, _)| *gap == path)
+    RECONCILE_GAPS.iter().any(|(gap, _, _)| *gap == path)
 }
 
 #[test]
@@ -246,7 +248,7 @@ fn current_registry_satisfies_metadata_contracts() {
 
 #[test]
 fn reconcile_gaps_are_still_gaps() {
-    for (path, why) in RECONCILE_GAPS {
+    for (path, read, why) in RECONCILE_GAPS {
         let e = registry()
             .iter()
             .find(|e| e["path"] == *path)
@@ -255,6 +257,10 @@ fn reconcile_gaps_are_still_gaps() {
         assert!(
             e.get("reconcile").is_none(),
             "stale gap {path}: it has a reconcile read now; drop it from RECONCILE_GAPS"
+        );
+        assert!(
+            registry().iter().all(|other| other["path"] != *read),
+            "stale gap {path}: {read} is registered now; set it as {path}'s reconcile and drop the gap"
         );
     }
 }
