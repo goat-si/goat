@@ -2,13 +2,9 @@ package session
 
 import (
 	"bytes"
-	"crypto/hkdf"
-	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
-	"fmt"
 	"os"
 	"reflect"
 	"testing"
@@ -42,25 +38,18 @@ type pairFile struct {
 	Codes      []codeCase `json:"codes"`
 }
 
-// The program side of a service invite (contract "Service invites"): the node never derives these, it receives
-// I and P, so they live with the vectors.
-func serviceInviteID(secret []byte) string {
-	sum := sha256.Sum256(append([]byte("goat2-pen/1 service invite"), secret...))
-	return ident.B64.EncodeToString(sum[:12])
-}
+// The vectors check the production derivations (ServiceInviteID, ServicePSK, PairCode), which the phone client uses.
+func serviceInviteID(secret []byte) string { return ServiceInviteID(secret) }
 
 func servicePSK(t *testing.T, secret []byte, nodeID string, noisePub []byte, name string) []byte {
-	info := append(append([]byte("goat2-pen/1 service psk"+nodeID), noisePub...), name...)
-	psk, err := hkdf.Key(sha256.New, secret, nil, string(info), 32)
+	psk, err := ServicePSK(secret, nodeID, noisePub, name)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return psk
 }
 
-func pairCode(sas []byte) string {
-	return fmt.Sprintf("%06d", binary.BigEndian.Uint64(sas[:8])%1_000_000)
-}
+func pairCode(sas []byte) string { return PairCode(sas) }
 
 func buildPairVectors(t *testing.T) pairFile {
 	node, nv := fixedID(t, 0x11, 0x22)
