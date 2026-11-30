@@ -302,6 +302,10 @@ var errNotAdmitted = &relay.CloseError{Code: wire.CodeNotAdmitted}
 
 // answer takes one session: a member's mesh sync or service stream.
 func (f *Fleet) answer(ctx context.Context, c relay.Conn, id *ident.Identity) {
+	var sid uint32
+	if s, ok := c.(interface{ SID() uint32 }); ok {
+		sid = s.SID()
+	}
 	var from mesh.Member
 	sec, err := session.Respond(ctx, c, id, id.NodeID(), func(kind byte, remote []byte, p session.Payload) ([]byte, error) {
 		m, ok := f.store.View().MemberByNoise(remote)
@@ -312,12 +316,12 @@ func (f *Fleet) answer(ctx context.Context, c relay.Conn, id *ident.Identity) {
 		return nil, nil
 	})
 	if err != nil {
-		f.log.Emit("session_refused", "to", id.NodeID(), "code", relay.CodeOf(err))
+		f.log.Emit("session_refused", "to", id.NodeID(), "sid", sid, "code", relay.CodeOf(err))
 		return
 	}
 	to := id.NodeID()
 	if sec.Payload.Stream == "mesh" {
-		f.log.Emit("session_open", "stream", "mesh", "from", from.NodeID, "to", to)
+		f.log.Emit("session_open", "stream", "mesh", "from", from.NodeID, "to", to, "sid", sid)
 		sctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		var merged int
 		err := mesh.SyncRespondAs(sctx, sec, f.store, func(added []*mesh.Record) error { merged += len(added); return nil }, nil, mesh.VersionShared)
@@ -327,16 +331,16 @@ func (f *Fleet) answer(ctx context.Context, c relay.Conn, id *ident.Identity) {
 			code = wire.CodeTimeout
 		}
 		sec.Close(code)
-		f.log.Emit("session_close", "stream", "mesh", "from", from.NodeID, "to", to, "merged", merged, "ok", err == nil)
+		f.log.Emit("session_close", "stream", "mesh", "from", from.NodeID, "to", to, "sid", sid, "merged", merged, "ok", err == nil)
 		return
 	}
-	f.serveService(ctx, sec, from.NodeID, to)
+	f.serveService(ctx, sec, from.NodeID, to, sid)
 }
 
 // serveService pipes a service stream to the mapped address, or ends it (as a node with no registration does).
-func (f *Fleet) serveService(ctx context.Context, sec *session.Secure, from, to string) {
+func (f *Fleet) serveService(ctx context.Context, sec *session.Secure, from, to string, sid uint32) {
 	name := sec.Payload.Name
-	f.log.Emit("service_open", "from", from, "to", to, "name", name)
+	f.log.Emit("service_open", "from", from, "to", to, "sid", sid, "name", name)
 	addr := f.service[to]
 	if addr == "" {
 		addr = f.service["#"+strconv.Itoa(f.index[to])]
@@ -377,7 +381,7 @@ func (f *Fleet) serveService(ctx context.Context, sec *session.Secure, from, to 
 	}
 	f.log.Add("service_bytes_in", in.Load())
 	f.log.Add("service_bytes_out", out.Load())
-	f.log.Emit("service_close", "from", from, "to", to, "name", name, "result", result, "bytes_in", in.Load(), "bytes_out", out.Load())
+	f.log.Emit("service_close", "from", from, "to", to, "sid", sid, "name", name, "result", result, "bytes_in", in.Load(), "bytes_out", out.Load())
 }
 
 // countReader counts what the mapped program sent toward the caller; countWriter what the caller sent to it.

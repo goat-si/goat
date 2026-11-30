@@ -193,12 +193,13 @@ func TestAFleetAnswersTheNodeUnderTestAndLogsEachEvent(t *testing.T) {
 	}
 
 	// The fake members log their close after the caller's end; wait for it.
-	want := map[string]bool{"members_ready": false, "session_close": false, "service_close": false, "service_ended": false, "session_refused": false, "socket_open": false, "msg": false, "uplink": false, "sid_both_ways": false, "auth": false}
+	want := map[string]bool{"members_ready": false, "session_close": false, "service_close": false, "service_ended": false, "session_refused": false, "socket_open": false, "msg": false, "uplink": false, "sid_both_ways": false, "auth": false, "service_sid": false}
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		var last int64 = -1
 		// A session's client messages and its uplink frames carry the same sid, so a harness pairs requests and answers.
 		clientSids, nodeSids := map[float64]bool{}, map[float64]bool{}
+		var serviceSid float64
 		for _, e := range buf.events(t) {
 			ts := int64(e["ts_ms"].(float64))
 			if ts < last {
@@ -212,7 +213,10 @@ func TestAFleetAnswersTheNodeUnderTestAndLogsEachEvent(t *testing.T) {
 			case "session_close":
 				want[ev] = want[ev] || e["stream"] == "mesh" && e["from"] == f.Observed.NodeID() && e["to"] == target.NodeID() && e["ok"] == true
 			case "service_close":
-				want[ev] = want[ev] || e["name"] == "goat2" && e["to"] == f.Members[5].NodeID() && e["result"] == "piped" && e["bytes_in"].(float64) == 10 && e["bytes_out"].(float64) == 10
+				want[ev] = want[ev] || e["name"] == "goat2" && e["to"] == f.Members[5].NodeID() && e["result"] == "piped" && e["bytes_in"].(float64) == 10 && e["bytes_out"].(float64) == 10 && e["sid"].(float64) > 0
+				if e["to"] == f.Members[5].NodeID() && e["result"] == "piped" {
+					serviceSid = e["sid"].(float64)
+				}
 				want["service_ended"] = want["service_ended"] || e["to"] == f.Members[1].NodeID() && e["result"] == "ended"
 			case "msg":
 				want[ev] = true
@@ -239,6 +243,8 @@ func TestAFleetAnswersTheNodeUnderTestAndLogsEachEvent(t *testing.T) {
 				want["sid_both_ways"] = true
 			}
 		}
+		// The service stream's events carry the relay's sid for that session.
+		want["service_sid"] = serviceSid > 0 && clientSids[serviceSid] && nodeSids[serviceSid]
 		for k, ok := range want {
 			if !ok {
 				missing += " " + k

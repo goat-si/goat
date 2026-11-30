@@ -377,6 +377,9 @@ func (c *muxConn) Recv(ctx context.Context) ([]byte, error) { return c.in.recv(c
 // Relay is the URL of the relay whose uplink carried this session.
 func (c *muxConn) Relay() string { return c.m.relay }
 
+// SID is the relay's session id for this session (relaytest's event log pairs its events with the relay's).
+func (c *muxConn) SID() uint32 { return c.sid }
+
 func (c *muxConn) SetQueueLimit(n int) { c.in.setLimit(n) }
 
 func (c *muxConn) Close(code uint16) error {
