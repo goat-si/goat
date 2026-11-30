@@ -1,8 +1,10 @@
 //! The program side of a Pen 2 local delivery, line by line: line 1 in, line 2 out, line 3 in
 //! (pen/protocol/CONTRACT.md "Local delivery"). Ported from v1 `packages/pen-protocol/src/service.ts:6-152`
-//! @ 916b5ccc1b2. Like v1 it reads only the member form of line 3 (v1 service.test.ts and
-//! servicePair.test.ts:223-224 refuse the client and pairing forms); the MAC labels carry the channel's
-//! protocol tag (`goat2-pen-svc/1` or `goat2-dev-pen-svc/1`, pen/internal/daemon/services.go:333,347).
+//! @ 916b5ccc1b2. v1 read only the member form of line 3 (service.test.ts, servicePair.test.ts:223-224); this
+//! reads all three forms of CONTRACT.md "Identity line forms" (member, listed client, pairing), each exactly as
+//! the Go node renders it (pen/internal/daemon/identityline.go), so a phone's stream can reach the host (R-D phone
+//! design, docs/design/mesh-phones.md). The MAC labels carry the channel's protocol tag (`goat2-pen-svc/1` or
+//! `goat2-dev-pen-svc/1`, pen/internal/daemon/services.go:333,347).
 
 use hmac::{Hmac, Mac as _};
 use sha2::Sha256;
@@ -24,13 +26,57 @@ pub struct ServiceCaller {
     pub name: String,
 }
 
+/// A listed client (a phone): the list entry in force at the commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceClient {
+    pub id: String,
+    pub noise_pub: String,
+}
+
+/// A pairing handshake on one of this registration's service invites: the initiator's static key and the
+/// handshake's sas (the six-digit code both screens show is derived from it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServicePairing {
+    pub invite: String,
+    pub noise_pub: String,
+    pub sas: String,
+}
+
+/// Who a delivery comes from: exactly one of the three forms of line 3.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServiceFrom {
+    Member(ServiceCaller),
+    Client(ServiceClient),
+    Pairing(ServicePairing),
+}
+
 /// A verified line 3 (service.ts:16-21).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServiceIdentity {
     pub mesh: String,
     pub self_id: String,
-    pub caller: ServiceCaller,
+    pub from: ServiceFrom,
     pub stream: String,
+}
+
+impl ServiceIdentity {
+    /// The calling member, when the delivery is a member's (never a phone's or a pairing's).
+    pub fn caller(&self) -> Option<&ServiceCaller> {
+        match &self.from {
+            ServiceFrom::Member(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    /// The key the live caps count under: one per member node, listed client or pairing key, never shared
+    /// between two forms (a client id is 26 base32 characters like a node id).
+    pub fn cap_key(&self) -> String {
+        match &self.from {
+            ServiceFrom::Member(c) => c.node_id.clone(),
+            ServiceFrom::Client(c) => format!("client:{}", c.id),
+            ServiceFrom::Pairing(p) => format!("pairing:{}", p.noise_pub),
+        }
+    }
 }
 
 /// What a program checks line 3 against (service.ts:82-90).
@@ -129,19 +175,64 @@ fn is_node_name(s: &str) -> bool {
         })
 }
 
-/// The one rendering a node writes (service.ts:92-101). Every value comes from an alphabet that needs
-/// no JSON escaping, so the text is built directly.
+/// 16 canonical base64url characters that decode to 12 bytes: a service invite id (identityline.go validInviteID).
+fn is_invite_id(s: &str) -> bool {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    s.len() == 16
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+        && URL_SAFE_NO_PAD
+            .decode(s)
+            .is_ok_and(|b| b.len() == 12 && URL_SAFE_NO_PAD.encode(&b) == s)
+}
+
+/// The one rendering a node writes for each form (service.ts:92-101, identityline.go). Every value comes from an
+/// alphabet that needs no JSON escaping, so the text is built directly.
 fn canonical(i: &ServiceIdentity) -> String {
-    let c = &i.caller;
+    let from = match &i.from {
+        ServiceFrom::Member(c) => format!(
+            r#""caller":{{"nodeId":"{}","signPub":"{}","noisePub":"{}","name":"{}"}}"#,
+            c.node_id, c.sign_pub, c.noise_pub, c.name
+        ),
+        ServiceFrom::Client(c) => {
+            format!(
+                r#""client":{{"id":"{}","noisePub":"{}"}}"#,
+                c.id, c.noise_pub
+            )
+        }
+        ServiceFrom::Pairing(p) => format!(
+            r#""pairing":{{"invite":"{}","noisePub":"{}","sas":"{}"}}"#,
+            p.invite, p.noise_pub, p.sas
+        ),
+    };
     format!(
-        r#"{{"v":1,"mesh":"{}","self":"{}","caller":{{"nodeId":"{}","signPub":"{}","noisePub":"{}","name":"{}"}},"stream":"{}"}}"#,
-        i.mesh, i.self_id, c.node_id, c.sign_pub, c.noise_pub, c.name, i.stream
+        r#"{{"v":1,"mesh":"{}","self":"{}",{from},"stream":"{}"}}"#,
+        i.mesh, i.self_id, i.stream
     )
 }
 
+/// Each value of a form inside its alphabet.
+fn valid_from(from: &ServiceFrom) -> bool {
+    match from {
+        ServiceFrom::Member(c) => {
+            is_id(&c.node_id)
+                && decode_key32(&c.sign_pub).is_some()
+                && decode_key32(&c.noise_pub).is_some()
+                && is_node_name(&c.name)
+        }
+        ServiceFrom::Client(c) => is_id(&c.id) && decode_key32(&c.noise_pub).is_some(),
+        ServiceFrom::Pairing(p) => {
+            is_invite_id(&p.invite)
+                && decode_key32(&p.noise_pub).is_some()
+                && decode_key32(&p.sas).is_some()
+        }
+    }
+}
+
 /// Line 3, `J SP B` LF: B verified in constant time over J's exact bytes, then J must be exactly the
-/// canonical rendering of valid values (no unknown, missing, duplicate or reordered member and no
-/// whitespace) and name the pinned mesh, node and this service (service.ts:108-152).
+/// canonical rendering of valid values in one of the three forms (no unknown, missing, duplicate or reordered
+/// member, no second form and no whitespace) and name the pinned mesh, node and this service (service.ts:108-152).
 pub fn verify_service_identity(
     line: &[u8],
     pin: &ServicePin<'_>,
@@ -164,27 +255,38 @@ pub fn verify_service_identity(
             .map(str::to_owned)
             .ok_or(ServiceLineError::NotCanonical)
     };
-    let caller = v
-        .get("caller")
-        .filter(|c| c.is_object())
-        .ok_or(ServiceLineError::NotCanonical)?;
+    let object = |k: &str| v.get(k).filter(|c| c.is_object());
+    // exactly one form; a second one fails the canonical comparison below
+    let from = if let Some(c) = object("caller") {
+        ServiceFrom::Member(ServiceCaller {
+            node_id: s(c, "nodeId")?,
+            sign_pub: s(c, "signPub")?,
+            noise_pub: s(c, "noisePub")?,
+            name: s(c, "name")?,
+        })
+    } else if let Some(c) = object("client") {
+        ServiceFrom::Client(ServiceClient {
+            id: s(c, "id")?,
+            noise_pub: s(c, "noisePub")?,
+        })
+    } else if let Some(p) = object("pairing") {
+        ServiceFrom::Pairing(ServicePairing {
+            invite: s(p, "invite")?,
+            noise_pub: s(p, "noisePub")?,
+            sas: s(p, "sas")?,
+        })
+    } else {
+        return Err(ServiceLineError::NotCanonical);
+    };
     let identity = ServiceIdentity {
         mesh: s(&v, "mesh")?,
         self_id: s(&v, "self")?,
-        caller: ServiceCaller {
-            node_id: s(caller, "nodeId")?,
-            sign_pub: s(caller, "signPub")?,
-            noise_pub: s(caller, "noisePub")?,
-            name: s(caller, "name")?,
-        },
+        from,
         stream: s(&v, "stream")?,
     };
     let valid = is_id(&identity.mesh)
         && is_id(&identity.self_id)
-        && is_id(&identity.caller.node_id)
-        && decode_key32(&identity.caller.sign_pub).is_some()
-        && decode_key32(&identity.caller.noise_pub).is_some()
-        && is_node_name(&identity.caller.name)
+        && valid_from(&identity.from)
         && valid_service_name(&identity.stream);
     if !valid || canonical(&identity) != j {
         return Err(ServiceLineError::NotCanonical);

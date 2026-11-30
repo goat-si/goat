@@ -170,7 +170,11 @@ pub fn accept_delivery(
     access: &PeerAccess,
     delivery: goat2_mesh::pen::Delivery,
 ) -> Option<(PeerIo, Peer)> {
-    let caller = &delivery.identity.caller;
+    // a phone's or a pairing's delivery never reaches the peer router (it serves members only)
+    let Some(caller) = delivery.identity.caller() else {
+        tracing::info!("peer stream refused: not a member delivery");
+        return None;
+    };
     if !access.peer_may(&caller.node_id, PeerCapability::ReadCards) {
         tracing::info!(node = %caller.node_id, "peer stream refused: not a member of this mesh, or this host");
         return None;

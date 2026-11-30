@@ -44,10 +44,11 @@ fn reads_line1_answers_line2_and_verifies_line3_exactly_as_the_vectors() {
         assert_eq!(answer, line(&v["line2"]));
         let id = verify_service_identity(line(&v["line3"]), pin).unwrap();
         let c = &v["caller"];
-        assert_eq!(id.caller.node_id, c["nodeId"].as_str().unwrap());
-        assert_eq!(id.caller.sign_pub, c["signPub"].as_str().unwrap());
-        assert_eq!(id.caller.noise_pub, c["noisePub"].as_str().unwrap());
-        assert_eq!(id.caller.name, c["name"].as_str().unwrap());
+        let caller = id.caller().unwrap();
+        assert_eq!(caller.node_id, c["nodeId"].as_str().unwrap());
+        assert_eq!(caller.sign_pub, c["signPub"].as_str().unwrap());
+        assert_eq!(caller.noise_pub, c["noisePub"].as_str().unwrap());
+        assert_eq!(caller.name, c["name"].as_str().unwrap());
         assert_eq!(id.stream, "goat");
     });
 }
@@ -64,19 +65,67 @@ fn every_malformed_line1_is_refused() {
 }
 
 #[test]
-fn every_malformed_or_misdirected_line3_and_every_client_or_pairing_line_is_refused() {
+fn every_malformed_or_misdirected_line3_is_refused() {
     let v = vectors();
     with_pin(PenChannel::Release, |pin| {
-        for r in v["rejectLine3"].as_array().unwrap() {
-            assert!(
-                verify_service_identity(line(&r["line"]), pin).is_err(),
-                "{}",
-                r["why"]
-            );
+        for set in ["rejectLine3", "rejectClientLine3", "rejectPairingLine3"] {
+            for r in v[set].as_array().unwrap() {
+                // two lines are refused only by a member-only (v1.2) reader; this one reads all three forms
+                // (the client and pairing lines they hold are verified below)
+                if r["why"]
+                    .as_str()
+                    .unwrap()
+                    .contains("member-only (v1.2) reader")
+                {
+                    assert!(verify_service_identity(line(&r["line"]), pin).is_ok());
+                    continue;
+                }
+                assert!(
+                    verify_service_identity(line(&r["line"]), pin).is_err(),
+                    "{set}: {}",
+                    r["why"]
+                );
+            }
         }
-        // a member-only reader, as v1 (servicePair.test.ts:223-224)
-        assert!(verify_service_identity(line(&v["clientLine3"]), pin).is_err());
-        assert!(verify_service_identity(line(&v["pairingLine3"]), pin).is_err());
+    });
+}
+
+/// The client and pairing forms of line 3 (CONTRACT.md "Identity line forms"), exactly as the Go node writes them
+/// (vectors/service.json clientLine3 and pairingLine3): a listed phone and a phone pairing on a service invite.
+/// Their malformed variants (both forms in one line, a missing or unknown member, a short sas or invite id) are the
+/// rejectClientLine3 and rejectPairingLine3 sets above.
+#[test]
+fn the_client_and_pairing_forms_verify_exactly_as_the_vectors() {
+    let v = vectors();
+    with_pin(PenChannel::Release, |pin| {
+        let id = verify_service_identity(line(&v["clientLine3"]), pin).unwrap();
+        let c = &v["client"];
+        assert_eq!(
+            id.from,
+            ServiceFrom::Client(ServiceClient {
+                id: c["id"].as_str().unwrap().into(),
+                noise_pub: c["noisePub"].as_str().unwrap().into(),
+            })
+        );
+        assert_eq!(id.caller(), None, "a phone is not a member");
+        assert_eq!(
+            id.cap_key(),
+            format!("client:{}", c["id"].as_str().unwrap())
+        );
+        let id = verify_service_identity(line(&v["pairingLine3"]), pin).unwrap();
+        let p = &v["pairing"];
+        assert_eq!(
+            id.from,
+            ServiceFrom::Pairing(ServicePairing {
+                invite: p["invite"].as_str().unwrap().into(),
+                noise_pub: p["noisePub"].as_str().unwrap().into(),
+                sas: p["sas"].as_str().unwrap().into(),
+            })
+        );
+        assert_eq!(id.caller(), None);
+        // a client id and a member node id share an alphabet; their caps never share a key
+        let member = verify_service_identity(line(&v["line3"]), pin).unwrap();
+        assert!(!member.cap_key().starts_with("client:"));
     });
 }
 
@@ -107,7 +156,7 @@ fn each_channel_proves_its_own_go_vector_and_refuses_the_others() {
     );
     let id = verify_service_identity(line(&dev["line3"]), &dev_pin).unwrap();
     assert_eq!(
-        (id.caller.name.as_str(), id.stream.as_str()),
+        (id.caller().unwrap().name.as_str(), id.stream.as_str()),
         ("caller-1", "goat2")
     );
     // the release program answers differently and refuses the Dev node's line 3, and the other way round

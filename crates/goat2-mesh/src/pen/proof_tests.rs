@@ -39,7 +39,7 @@ async fn a_delivery_proves_both_ways_and_keeps_the_callers_first_bytes() {
         node_side
     );
     let proved = proved.unwrap();
-    assert_eq!(proved.identity.caller.name, "caller-1");
+    assert_eq!(proved.identity.caller().unwrap().name, "caller-1");
     assert_eq!(proved.rest, b"GET / HTTP/1.1\r\n");
 }
 

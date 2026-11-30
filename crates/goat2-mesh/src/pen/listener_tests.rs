@@ -5,7 +5,7 @@ use sha2::Sha256;
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 
 use super::*;
-use crate::pen::{PenChannel, ServiceKey, decode_key32, encode_key32};
+use crate::pen::{PenChannel, ServiceClient, ServiceFrom, ServiceKey, decode_key32, encode_key32};
 
 const MESH: &str = "mmmmmmmmmmmmmmmmmmmmmmmmmm";
 const SELF: &str = "ssssssssssssssssssssssssss";
@@ -33,6 +33,18 @@ async fn deliver_hook(
     node: &str,
     between: impl FnOnce(),
 ) -> Option<BufReader<TcpStream>> {
+    let from = format!(
+        r#""caller":{{"nodeId":"{node}","signPub":"{KEY_PUB}","noisePub":"{KEY_PUB}","name":"n1"}}"#
+    );
+    deliver_from(port, &from, between).await
+}
+
+/// One delivery whose line 3 names `from` (one of the three identity forms, as JSON members).
+async fn deliver_from(
+    port: u16,
+    from: &str,
+    between: impl FnOnce(),
+) -> Option<BufReader<TcpStream>> {
     let mut s = BufReader::new(TcpStream::connect(("127.0.0.1", port)).await.unwrap());
     let nd = [9u8; 32];
     s.get_mut()
@@ -45,9 +57,7 @@ async fn deliver_hook(
     }
     let ng = decode_key32(&line2[..43]).unwrap();
     between();
-    let j = format!(
-        r#"{{"v":1,"mesh":"{MESH}","self":"{SELF}","caller":{{"nodeId":"{node}","signPub":"{KEY_PUB}","noisePub":"{KEY_PUB}","name":"n1"}},"stream":"goat2"}}"#
-    );
+    let j = format!(r#"{{"v":1,"mesh":"{MESH}","self":"{SELF}",{from},"stream":"goat2"}}"#);
     let mut h = <Hmac<Sha256>>::new_from_slice(&[7; 32]).unwrap();
     for p in [b"goat2-pen-svc/1 pen".as_slice(), &nd, &ng, j.as_bytes()] {
         h.update(p);
@@ -83,16 +93,63 @@ async fn a_proved_delivery_arrives_with_its_caller_and_frees_its_place_when_drop
     let mut l = listen_with(pin_rx, limits).await.unwrap();
     let _a = deliver(l.port, &node('a')).await.unwrap();
     let d = l.deliveries.recv().await.unwrap();
-    assert_eq!(d.identity.caller.node_id, node('a'));
+    assert_eq!(d.identity.caller().unwrap().node_id, node('a'));
     // a second live connection from the same node is over its cap: closed at once
     let mut over = deliver(l.port, &node('a')).await.unwrap();
     assert!(closed(&mut over).await);
     drop(d);
     let _again = deliver(l.port, &node('a')).await.unwrap();
     assert_eq!(
-        l.deliveries.recv().await.unwrap().identity.caller.node_id,
+        l.deliveries
+            .recv()
+            .await
+            .unwrap()
+            .identity
+            .caller()
+            .unwrap()
+            .node_id,
         node('a')
     );
+}
+
+/// A listed phone's delivery (the client form of line 3) arrives as a client, never as a member, and counts under
+/// its own cap: a client id is 26 base32 characters like a node id, yet a live member with the same characters
+/// takes no place from it (R-D phone design, slice 1).
+#[tokio::test]
+async fn a_client_delivery_arrives_as_a_client_under_its_own_cap() {
+    let (_pin_tx, pin_rx) = watch::channel(pin());
+    let limits = Limits {
+        handshakes: 4,
+        per_node: 1,
+        total: 4,
+    };
+    let mut l = listen_with(pin_rx, limits).await.unwrap();
+    let _member = deliver(l.port, &node('a')).await.unwrap();
+    let m = l.deliveries.recv().await.unwrap();
+    assert!(m.identity.caller().is_some());
+    let client = format!(
+        r#""client":{{"id":"{}","noisePub":"{KEY_PUB}"}}"#,
+        node('a')
+    );
+    let _phone = deliver_from(l.port, &client, || {}).await.unwrap();
+    let d = l.deliveries.recv().await.unwrap();
+    assert_eq!(
+        d.identity.from,
+        ServiceFrom::Client(ServiceClient {
+            id: node('a'),
+            noise_pub: KEY_PUB.into(),
+        })
+    );
+    assert_eq!(d.identity.caller(), None);
+    // the same phone's second live stream is over its own cap
+    let mut over = deliver_from(l.port, &client, || {}).await.unwrap();
+    assert!(closed(&mut over).await);
+    // a delivery nobody serves (the host drops a client or pairing delivery until the phone router exists) frees
+    // its place at once: the phone's next stream is admitted (lane E on cfc2dd0d01)
+    drop(d);
+    let _again = deliver_from(l.port, &client, || {}).await.unwrap();
+    let again = l.deliveries.recv().await.unwrap();
+    assert!(matches!(again.identity.from, ServiceFrom::Client(_)));
 }
 
 #[tokio::test]
@@ -215,7 +272,7 @@ async fn two_proofs_racing_for_the_last_place_get_exactly_one() {
     let (a_closed, b_closed) = tokio::join!(closed(&mut a), closed(&mut b));
     assert_ne!(a_closed, b_closed, "exactly one connection is closed");
     assert_eq!(
-        d.identity.caller.node_id,
+        d.identity.caller().unwrap().node_id,
         if a_closed { node('b') } else { node('a') }
     );
     assert!(l.deliveries.try_recv().is_err());

@@ -149,7 +149,7 @@ async fn accept_loop(
             if current.has_changed().unwrap_or(true) && !same_pin(&current.borrow(), &pin) {
                 return;
             }
-            let Some(slot) = LiveSlot::take(&live, &proved.identity.caller.node_id, limits) else {
+            let Some(slot) = LiveSlot::take(&live, &proved.identity.cap_key(), limits) else {
                 return; // over a live cap: closed at once
             };
             let _ = tx
