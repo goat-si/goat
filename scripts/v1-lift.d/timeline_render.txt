@@ -14,3 +14,9 @@ apps/web/src/components/chat/HtmlRenderFrame.tsx
 apps/web/src/components/chat/HtmlRenderDialog.tsx
 apps/web/src/components/files/BrowserDocumentFrame.tsx
 apps/web/src/components/files/fileSurfaceChrome.tsx
+# P3-R McpApp rows: v1 frame (verbatim)
+apps/web/src/components/chat/McpAppFrame.tsx
+apps/web/src/branding.ts
+apps/web/src/branding.logic.ts
+apps/web/src/confirmDialog.ts
+pkg:@goat/client-runtime/mcp-apps

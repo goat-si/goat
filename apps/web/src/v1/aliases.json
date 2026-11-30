@@ -23,6 +23,7 @@
   "@goat/client-runtime/handoff": "apps/web/src/v1/packages/client-runtime/src/handoff.ts",
   "@goat/client-runtime/hub-devices": "apps/web/src/v1/packages/client-runtime/src/hubDevices.ts",
   "@goat/client-runtime/markdown-images": "apps/web/src/v1/packages/client-runtime/src/markdownImages.ts",
+  "@goat/client-runtime/mcp-apps": "apps/web/src/v1/packages/client-runtime/src/mcpApps/host.ts",
   "@goat/client-runtime/media-actions": "apps/web/src/v1/packages/client-runtime/src/mediaActions.ts",
   "@goat/client-runtime/media-source": "apps/web/src/v1/packages/client-runtime/src/mediaSource.ts",
   "@goat/client-runtime/model-short-name": "apps/web/src/v1/packages/client-runtime/src/modelShortName.ts",

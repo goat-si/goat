@@ -828,9 +828,16 @@ export class FakeHost implements Transport {
         if (!asset) return this.unavailable("attachment_not_found", "not_found", "This attachment is no longer available.");
         return this.ok({ assetUrl: { relativeUrl: `data:${asset.mime};charset=utf-8,${encodeURIComponent(asset.body)}`, expiresAt: Date.parse(this.opts.now()) + 3_600_000 } });
       }
-      // P3-R serves this in the real host (McpApp rows); the demo host does not.
-      case "mcp_app_request":
-        return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
+      // Like the host answering from the app's engine session (P3-R McpApp rows), with canned demo answers.
+      case "mcp_app_request": {
+        const t = this.world.threads[frame.threadId];
+        if (!t) return this.fail("thread_not_found", "No such thread.");
+        const request = frame.request as { op: string; name?: string; uri?: string };
+        if (request.op === "call_tool") return this.ok({ mcpCallTool: { content: [{ type: "text", text: `demo ${request.name ?? ""} ok` }] } } as CommandValue);
+        if (request.op === "tool_info") return this.ok({ mcpToolInfo: { callable: true, readOnly: true, title: request.name ?? "" } } as CommandValue);
+        if (request.op === "read_resource") return this.ok({ mcpReadResource: { contents: [] } } as CommandValue);
+        return this.ok({});
+      }
       case "handoff_take_over":
       {
         // Checked like the real host (thread, open request, kind), then not available until a screen
