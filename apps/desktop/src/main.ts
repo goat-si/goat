@@ -23,6 +23,7 @@ import {
   ipcMain,
   nativeImage,
   nativeTheme,
+  powerSaveBlocker,
   screen,
   session,
   shell,
@@ -32,6 +33,17 @@ import {
 import { HostSupervisor, type HostState } from "./hostSupervisor.ts";
 import { QUIT_BUTTONS, quitDialogText, quitPrompt } from "./quitPrompt.ts";
 import { applyEngineHelperEnv } from "./backend/engineHelperEnv.ts";
+import {
+  classifyIncomingDeepLink,
+  registerDefaultProtocolClients,
+  validateOpenFilePath,
+  type DesktopThreadDeepLink,
+} from "./app/deepLinks.ts";
+import {
+  DesktopPowerGuard,
+  isPowerSaveBlockMode,
+  validatePowerSaveKey,
+} from "./app/DesktopPowerGuard.ts";
 import { RotatingLogFile } from "./app/RotatingLogFile.ts";
 import {
   getDesktopScheme,
@@ -41,6 +53,14 @@ import {
 } from "./electron/ElectronProtocol.ts";
 import * as DesktopAppSettings from "./settings/DesktopAppSettings.ts";
 import { DesktopShellEnvironment } from "./shell/DesktopShellEnvironment.ts";
+import {
+  createExternalLauncher,
+  expandHomePath,
+  isEditorId,
+  validateAbsoluteLocalPath,
+  validateTargetPath,
+} from "./shell/externalLauncher.ts";
+import { executeFileDrag, FALLBACK_DRAG_ICON_DATA_URL } from "./shell/fileDrag.ts";
 import {
   configureApplicationMenu,
   type MainWindowContentsCommand,
@@ -270,6 +290,14 @@ const shellEnvironment = new DesktopShellEnvironment(process.env, {
   cacheFile: join(app.getPath("userData"), "shell-environment-cache.json"),
   log,
 });
+const externalLauncher = createExternalLauncher({
+  platform: process.platform,
+  getEnv: () => hostEnv,
+  homeDirectory: homedir(),
+  showItemInFolder: (filePath) => shell.showItemInFolder(filePath),
+  openPath: (filePath) => shell.openPath(filePath),
+});
+const powerGuard = new DesktopPowerGuard({ powerSaveBlocker, log });
 
 const supervisor = new HostSupervisor({
   command: hostBinary,
@@ -487,7 +515,11 @@ function createWindow(): BrowserWindow {
     },
   });
   appWindows.add(win);
-  win.once("closed", () => appWindows.delete(win));
+  const contentsId = win.webContents.id;
+  win.once("closed", () => {
+    appWindows.delete(win);
+    powerGuard.releaseOwner(contentsId);
+  });
   // v1 DesktopWindow.ts:465-490: only our browser partition may attach, and the guest always runs the app's own
   // preload, whatever the element asked for.
   previewManager.setMainWindow(win);
@@ -685,10 +717,24 @@ ipcMain.on("goat2:host-info", (event) => {
   };
 });
 
-// P5-N notifications. Only the app's own top frame may call these (as goat2:host-info).
-const trustedInvoke = (event: { readonly senderFrame: Electron.WebFrameMain | null }): boolean => {
-  const frame = event.senderFrame;
-  return frame !== null && frame.parent === null && isAppUrl(frame.url);
+// P5-N notifications & trusted desktop bridges. Match preview/ipc.ts:279-301:
+// only a live app window's own current top frame on the app's origin is trusted.
+const trustedInvoke = (event: {
+  readonly sender: Electron.WebContents;
+  readonly senderFrame: Electron.WebFrameMain | null;
+}): boolean => {
+  try {
+    const sender = event.sender;
+    if (sender.isDestroyed()) return false;
+    const win = BrowserWindow.fromWebContents(sender);
+    if (win === null || win.isDestroyed() || !appWindows.has(win) || win.webContents !== sender) {
+      return false;
+    }
+    const frame = event.senderFrame;
+    return frame !== null && frame === sender.mainFrame && isAppUrl(frame.url);
+  } catch {
+    return false;
+  }
 };
 // Lane P3-B: the built-in browser's handlers answer only the manager's window, in its top frame, on the app's
 // origin (preview/ipc.ts); its state and open-link events go to the app's own pages.
@@ -728,6 +774,213 @@ ipcMain.handle("goat2:set-notification-badge", (event, badge: unknown) => {
   }
 });
 
+// External editor / Finder launcher, folder picker, file drag, powerSaveBlocker, and deep-link/open-file bridges.
+const MAX_QUEUED_EVENTS = 32;
+const pendingDeepLinks: DesktopThreadDeepLink[] = [];
+const pendingOpenFiles: string[] = [];
+const deepLinkReadyContents = new WeakSet<Electron.WebContents>();
+const openFileReadyContents = new WeakSet<Electron.WebContents>();
+const trackedLifecycleContents = new WeakSet<Electron.WebContents>();
+
+function trackRendererLifecycle(contents: Electron.WebContents): void {
+  if (trackedLifecycleContents.has(contents)) return;
+  trackedLifecycleContents.add(contents);
+  const ownerId = contents.id;
+  const reset = () => {
+    deepLinkReadyContents.delete(contents);
+    openFileReadyContents.delete(contents);
+    powerGuard.releaseOwner(ownerId);
+  };
+  contents.on("did-navigate", reset);
+  contents.on("render-process-gone", reset);
+  contents.once("destroyed", reset);
+}
+
+function flushPendingDeepLinks(contents: Electron.WebContents): void {
+  if (contents.isDestroyed() || !isAppUrl(contents.getURL()) || !deepLinkReadyContents.has(contents)) return;
+  for (const link of pendingDeepLinks.splice(0)) {
+    contents.send("goat2:deep-link", link);
+  }
+}
+
+function flushPendingOpenFiles(contents: Electron.WebContents): void {
+  if (contents.isDestroyed() || !isAppUrl(contents.getURL()) || !openFileReadyContents.has(contents)) return;
+  for (const filePath of pendingOpenFiles.splice(0)) {
+    contents.send("goat2:open-file", filePath);
+  }
+}
+
+ipcMain.on("goat2:deep-link-ready", (event) => {
+  if (!trustedInvoke(event)) return;
+  trackRendererLifecycle(event.sender);
+  deepLinkReadyContents.add(event.sender);
+  flushPendingDeepLinks(event.sender);
+});
+
+ipcMain.on("goat2:open-file-ready", (event) => {
+  if (!trustedInvoke(event)) return;
+  trackRendererLifecycle(event.sender);
+  openFileReadyContents.add(event.sender);
+  flushPendingOpenFiles(event.sender);
+});
+
+ipcMain.handle("goat2:get-available-editors", async (event) => {
+  if (!trustedInvoke(event)) throw new Error("Untrusted IPC sender.");
+  return externalLauncher.getAvailableEditors();
+});
+
+ipcMain.handle("goat2:open-in-editor", async (event, payload: unknown) => {
+  if (!trustedInvoke(event)) throw new Error("Untrusted IPC sender.");
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
+    throw new Error("Invalid open-in-editor payload.");
+  }
+  const record = payload as Record<string, unknown>;
+  const rawPath = typeof record["path"] === "string" ? record["path"] : record["cwd"];
+  if (typeof rawPath !== "string") throw new Error("Missing target path.");
+  const editor = record["editor"];
+  if (!isEditorId(editor)) throw new Error(`Unknown editor: ${String(editor)}`);
+  const line = record["line"];
+  if (line !== undefined && (typeof line !== "number" || !Number.isInteger(line) || line < 1)) {
+    throw new Error("Invalid line number.");
+  }
+  const col = record["col"];
+  if (col !== undefined && (typeof col !== "number" || !Number.isInteger(col) || col < 1)) {
+    throw new Error("Invalid column number.");
+  }
+  const projectRoot = record["projectRoot"];
+  if (projectRoot !== undefined && typeof projectRoot !== "string") {
+    throw new Error("Invalid projectRoot.");
+  }
+  const reveal = record["reveal"];
+  if (reveal !== undefined && typeof reveal !== "boolean") {
+    throw new Error("Invalid reveal flag.");
+  }
+  await externalLauncher.openInEditor({
+    path: rawPath,
+    editor,
+    ...(line !== undefined ? { line } : {}),
+    ...(col !== undefined ? { col } : {}),
+    ...(projectRoot !== undefined ? { projectRoot } : {}),
+    ...(reveal !== undefined ? { reveal } : {}),
+  });
+});
+
+ipcMain.handle("goat2:reveal-in-finder", async (event, payload: unknown) => {
+  if (!trustedInvoke(event)) throw new Error("Untrusted IPC sender.");
+  const rawPath =
+    typeof payload === "string"
+      ? payload
+      : typeof payload === "object" && payload !== null && !Array.isArray(payload)
+        ? (payload as Record<string, unknown>)["path"]
+        : undefined;
+  if (typeof rawPath !== "string") throw new Error("Missing target path.");
+  await externalLauncher.revealInFinder(rawPath);
+});
+
+let pickFolderInFlight = false;
+ipcMain.handle("goat2:pick-folder", async (event, options: unknown) => {
+  if (!trustedInvoke(event) || pickFolderInFlight) return null;
+  pickFolderInFlight = true;
+  try {
+    let defaultPath: string | undefined;
+    if (typeof options === "object" && options !== null && !Array.isArray(options)) {
+      const initial = (options as Record<string, unknown>)["initialPath"];
+      if (typeof initial === "string" && initial.trim().length > 0) {
+        try {
+          const expanded = validateAbsoluteLocalPath(
+            expandHomePath(validateTargetPath(initial), homedir()),
+            process.platform,
+          );
+          if (existsSync(expanded)) defaultPath = expanded;
+          else if (existsSync(dirname(expanded))) defaultPath = dirname(expanded);
+        } catch {
+          defaultPath = undefined;
+        }
+      }
+    }
+    const owner = BrowserWindow.fromWebContents(event.sender) ?? mainWindow();
+    const dialogOptions: Electron.OpenDialogOptions = {
+      properties: ["openDirectory", "createDirectory"],
+      ...(defaultPath !== undefined ? { defaultPath } : {}),
+    };
+    const result = await (owner && !owner.isDestroyed()
+      ? dialog.showOpenDialog(owner, dialogOptions)
+      : dialog.showOpenDialog(dialogOptions));
+    return result.canceled ? null : (result.filePaths[0] ?? null);
+  } finally {
+    pickFolderInFlight = false;
+  }
+});
+
+ipcMain.handle("goat2:start-file-drag", async (event, payload: unknown) => {
+  if (!trustedInvoke(event)) return false;
+  const sender = event.sender;
+  const frame = sender.mainFrame;
+  const rawPath =
+    typeof payload === "string"
+      ? payload
+      : typeof payload === "object" && payload !== null && !Array.isArray(payload)
+        ? (payload as Record<string, unknown>)["path"]
+        : undefined;
+  return executeFileDrag(rawPath, {
+    platform: process.platform,
+    getFileIcon: (filePath) => app.getFileIcon(filePath, { size: "normal" }),
+    fallbackIcon: () => nativeImage.createFromDataURL(FALLBACK_DRAG_ICON_DATA_URL),
+    isSenderStillValid: () => {
+      try {
+        return !sender.isDestroyed() && sender.mainFrame === frame && trustedInvoke(event);
+      } catch {
+        return false;
+      }
+    },
+    startDrag: (item) => sender.startDrag(item),
+  });
+});
+
+ipcMain.handle("goat2:set-power-save-block", (event, payload: unknown) => {
+  if (!trustedInvoke(event)) return;
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return;
+  const record = payload as Record<string, unknown>;
+  const key = validatePowerSaveKey(record["key"]);
+  if (key === null) return;
+  const mode = record["mode"];
+  if (mode !== null && !isPowerSaveBlockMode(mode)) return;
+  trackRendererLifecycle(event.sender);
+  powerGuard.set(key, mode, event.sender.id);
+});
+
+function deliverThreadDeepLink(link: DesktopThreadDeepLink): void {
+  const existingWin = mainWindow();
+  const win = existingWin ?? (app.isReady() ? createWindow() : undefined);
+  // Only reveal an already-created window that has painted; a fresh cold-start window reveals on ready-to-show.
+  if (existingWin !== undefined && !existingWin.isDestroyed() && (existingWin.isVisible() || existingWin.isMinimized())) {
+    reveal(existingWin);
+  }
+  if (win !== undefined && !win.isDestroyed() && isAppUrl(win.webContents.getURL()) && deepLinkReadyContents.has(win.webContents)) {
+    win.webContents.send("goat2:deep-link", link);
+    return;
+  }
+  if (pendingDeepLinks.length >= MAX_QUEUED_EVENTS) pendingDeepLinks.shift();
+  pendingDeepLinks.push(link);
+}
+
+function deliverOpenFile(rawPath: string): boolean {
+  const validPath = validateOpenFilePath(rawPath, process.platform);
+  if (validPath === null) return false;
+  const existingWin = mainWindow();
+  const win = existingWin ?? (app.isReady() ? createWindow() : undefined);
+  if (existingWin !== undefined && !existingWin.isDestroyed() && (existingWin.isVisible() || existingWin.isMinimized())) {
+    reveal(existingWin);
+  }
+  if (win !== undefined && !win.isDestroyed() && isAppUrl(win.webContents.getURL()) && openFileReadyContents.has(win.webContents)) {
+    win.webContents.send("goat2:open-file", validPath);
+    return true;
+  }
+  if (pendingOpenFiles.length >= MAX_QUEUED_EVENTS) pendingOpenFiles.shift();
+  pendingOpenFiles.push(validPath);
+  return true;
+}
+
 /** v1 DesktopClerk resumeProviderAuth pattern: a link to the app's own origin opens in the main window. */
 function openAppLink(url: string | undefined): boolean {
   if (url === undefined || !isAppUrl(url)) return false;
@@ -742,23 +995,43 @@ function openAppLink(url: string | undefined): boolean {
   return true;
 }
 
+function openIncomingUrl(url: string | undefined): boolean {
+  const classified = classifyIncomingDeepLink(url, applicationUrl);
+  if (classified === null) return false;
+  if (classified.kind === "thread") {
+    deliverThreadDeepLink(classified);
+    return true;
+  }
+  return openAppLink(classified.url);
+}
+
 // v1 DesktopClerk: take the single-instance lock before anything else starts, and queue
-// second-instance / open-url events until the window exists (macOS hands the launching link to
-// open-url before ready).
+// second-instance / open-url / open-file events until the window exists (macOS hands launching links
+// and files before ready).
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   const pendingOpenUrls: string[] = [];
   let handleOpenUrl = (url: string) => {
-    if (!isAppUrl(url)) return false;
+    if (classifyIncomingDeepLink(url, applicationUrl) === null) return false;
     pendingOpenUrls.push(url);
+    return true;
+  };
+  let handleOpenFile = (filePath: string) => {
+    const validPath = validateOpenFilePath(filePath, process.platform);
+    if (validPath === null) return false;
+    if (pendingOpenFiles.length >= MAX_QUEUED_EVENTS) pendingOpenFiles.shift();
+    pendingOpenFiles.push(validPath);
     return true;
   };
   app.on("open-url", (event, url) => {
     if (handleOpenUrl(url)) event.preventDefault();
   });
+  app.on("open-file", (event, filePath) => {
+    if (handleOpenFile(filePath)) event.preventDefault();
+  });
   app.on("second-instance", (_event, argv) => {
-    if (argv.some((value) => openAppLink(value))) return;
+    if (argv.some((value) => openIncomingUrl(value))) return;
     const win = mainWindow();
     if (win === undefined) createWindow();
     else reveal(win);
@@ -774,6 +1047,17 @@ if (!app.requestSingleInstanceLock()) {
       version: versionLabel,
     });
     registerDesktopProtocol(scheme, webRoot);
+    registerDefaultProtocolClients(app, {
+      isDevelopment: IS_DEV_CHANNEL,
+      isPackaged: app.isPackaged,
+      platform: process.platform,
+      env: process.env,
+      desktopScheme: scheme,
+      execPath: process.execPath,
+      argv: process.argv,
+      defaultApp: process.defaultApp,
+      log,
+    });
     // v1 BrowserSession.ts:792-847 on the one guest session, before any guest can attach. Asks deny until the
     // needs-you dock exists (docs/parity/goat2-browser-differences.md).
     installBrowserPermissions(session.fromPartition(GOAT2_BROWSER_PARTITION), {
@@ -796,10 +1080,12 @@ if (!app.requestSingleInstanceLock()) {
     const cached = shellEnvironment.installCached(hostEnv);
     const discovery = shellEnvironment.startDiscovery(hostEnv, {
       onLateAnswer: () => {
+        void externalLauncher.getAvailableEditors({ forceRefresh: true }).catch(() => undefined);
         log("shell environment: the login shell answered on a retry; Restart Host… gives the running host its PATH");
       },
     });
     void discovery.first.then((answered) => {
+      if (answered) void externalLauncher.getAvailableEditors({ forceRefresh: true }).catch(() => undefined);
       log(`shell environment: ${answered ? "login shell answered" : "login shell did not answer (retrying)"}`);
     });
     log(`shell environment: ${cached ? "cached answer applied" : "no cached answer, waiting for the login shell"}`);
@@ -831,10 +1117,12 @@ if (!app.requestSingleInstanceLock()) {
       zoomMain,
       runMainContentsCommand,
     });
-    for (const url of pendingOpenUrls.splice(0)) pendingAppUrl = url;
-    for (const value of process.argv) if (isAppUrl(value)) pendingAppUrl = value;
-    handleOpenUrl = openAppLink;
-    createWindow();
+    const queuedStartupUrls = pendingOpenUrls.splice(0);
+    handleOpenUrl = openIncomingUrl;
+    handleOpenFile = deliverOpenFile;
+    for (const url of queuedStartupUrls) openIncomingUrl(url);
+    for (const value of process.argv) openIncomingUrl(value);
+    if (liveAppWindows().length === 0) createWindow();
     startHost();
   });
 
@@ -854,6 +1142,7 @@ const PREVIEW_CLOSE_ON_QUIT_MS = 2_000;
 let previewClosedForQuit = false;
 let previewClosingForQuit = false;
 app.on("will-quit", (event) => {
+  powerGuard.releaseAll();
   if (previewClosedForQuit) return;
   event.preventDefault();
   if (previewClosingForQuit) return;
@@ -958,6 +1247,7 @@ app.on("before-quit", (event) => {
       return;
     }
     log(supervisor.state.mode === "attached" ? "quit: disconnecting from the host (it keeps running)" : "quit: stopping host group");
+    powerGuard.releaseAll();
     await Promise.allSettled([supervisor.stop(), shellEnvironment.stop()]);
     hostStopped = true;
     log("quit: host stopped or disconnected");

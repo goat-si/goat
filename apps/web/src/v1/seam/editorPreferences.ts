@@ -1,10 +1,30 @@
-// Seam (lane F, wp7 / message markdown): replaces v1 apps/web/src/editorPreferences.ts @916b5cc. No open-in-editor in GOAT 2: no preferred editor; opening fails with v1's own error.
+// Seam (lane F, wp7 / neon desktop open): replaces v1 apps/web/src/editorPreferences.ts @916b5cc.
+// Uses GOAT 2's desktop editor discovery and shellEnvironment.openInEditor bridge.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import type { EditorId, EnvironmentId } from "@goat/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  EDITORS,
+  EditorId,
+  EnvironmentAuthorizationError,
+  EnvironmentId,
+} from "@goat/contracts";
+import {
+  mapAtomCommandResult,
+  type AtomCommandResult,
+} from "@goat/client-runtime/state/runtime";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";
-import type { AtomCommandResult } from "@goat/client-runtime/state/runtime";
+import { getLocalStorageItem, setLocalStorageItem, useLocalStorage } from "../hooks/useLocalStorage";
+import { useAtomCommand } from "../state/use-atom-command";
+import { readEnvironmentScope } from "./state/session";
+import {
+  loadDesktopAvailableEditors,
+  shellEnvironment,
+  useDesktopAvailableEditors,
+} from "./state/shell";
+
+const LAST_EDITOR_KEY = "goat:last-editor";
 
 export class PreferredEditorEnvironmentRequiredError extends Schema.TaggedError<PreferredEditorEnvironmentRequiredError>()(
   "PreferredEditorEnvironmentRequiredError",
@@ -17,15 +37,119 @@ export class PreferredEditorEnvironmentRequiredError extends Schema.TaggedError<
   }
 }
 
-export function usePreferredEditor(_availableEditors: ReadonlyArray<EditorId>): readonly [EditorId | null, (editor: EditorId) => void] {
-  return [null, () => {}];
+export class PreferredEditorUnavailableError extends Schema.TaggedError<PreferredEditorUnavailableError>()(
+  "PreferredEditorUnavailableError",
+  {
+    environmentId: EnvironmentId,
+    targetPath: Schema.String,
+    availableEditorIds: Schema.Array(EditorId),
+  },
+) {
+  override get message(): string {
+    return `No available editor can open ${this.targetPath} in environment ${this.environmentId}.`;
+  }
 }
 
-export function useOpenInPreferredEditor(_environmentId: EnvironmentId | null, _availableEditors: readonly EditorId[], _projectRoot?: string) {
-  return (targetPath: string): Promise<AtomCommandResult<void, PreferredEditorEnvironmentRequiredError>> =>
-    Promise.resolve(
-      AsyncResult.failure<void, PreferredEditorEnvironmentRequiredError>(
-        Cause.fail(new PreferredEditorEnvironmentRequiredError({ targetPath })),
-      ),
-    );
+export function usePreferredEditor(
+  availableEditors: ReadonlyArray<EditorId>,
+): readonly [EditorId | null, (editor: EditorId) => void] {
+  const desktopEditors = useDesktopAvailableEditors().editors;
+  const effectiveAvailable = availableEditors.length > 0 ? availableEditors : desktopEditors;
+  const [lastEditor, setLastEditor] = useLocalStorage(LAST_EDITOR_KEY, null, EditorId);
+
+  const effectiveEditor =
+    lastEditor && effectiveAvailable.includes(lastEditor)
+      ? lastEditor
+      : (EDITORS.find((editor) => effectiveAvailable.includes(editor.id))?.id ?? null);
+
+  return [effectiveEditor, setLastEditor] as const;
+}
+
+function resolveAndPersistPreferredEditor(availableEditors: readonly EditorId[]): EditorId | null {
+  const availableEditorIds = new Set(availableEditors);
+  let stored: EditorId | null = null;
+  try {
+    stored = getLocalStorageItem(LAST_EDITOR_KEY, EditorId);
+  } catch {
+    stored = null;
+  }
+  if (stored && availableEditorIds.has(stored)) return stored;
+  const editor = EDITORS.find((candidate) => availableEditorIds.has(candidate.id))?.id ?? null;
+  if (editor) {
+    try {
+      setLocalStorageItem(LAST_EDITOR_KEY, editor, EditorId);
+    } catch {
+      // Blocked or full storage must not prevent opening the resolved editor.
+    }
+  }
+  return editor ?? null;
+}
+
+export function useOpenInPreferredEditor(
+  environmentId: EnvironmentId | null,
+  availableEditors: readonly EditorId[],
+  projectRoot?: string,
+) {
+  const openInEditor = useAtomCommand(shellEnvironment.openInEditor, {
+    reportFailure: false,
+  });
+  const desktopEditors = useDesktopAvailableEditors().editors;
+
+  return async (
+    targetPath: string,
+  ): Promise<
+    AtomCommandResult<
+      EditorId,
+      | Error
+      | PreferredEditorEnvironmentRequiredError
+      | PreferredEditorUnavailableError
+      | EnvironmentAuthorizationError
+    >
+  > => {
+    if (environmentId === null) {
+      return AsyncResult.failure(
+        Cause.fail(
+          new PreferredEditorEnvironmentRequiredError({
+            targetPath,
+          }),
+        ),
+      );
+    }
+    if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) {
+      return AsyncResult.failure(
+        Cause.fail(
+          new EnvironmentAuthorizationError({
+            requiredScope: AuthOrchestrationOperateScope,
+            message: "This connection cannot open an editor on this environment.",
+          }),
+        ),
+      );
+    }
+    let effectiveEditors: readonly EditorId[] =
+      availableEditors.length > 0 ? availableEditors : desktopEditors;
+    if (effectiveEditors.length === 0) {
+      effectiveEditors = (await loadDesktopAvailableEditors()).editors;
+    }
+    const editor = resolveAndPersistPreferredEditor(effectiveEditors);
+    if (!editor) {
+      return AsyncResult.failure(
+        Cause.fail(
+          new PreferredEditorUnavailableError({
+            environmentId,
+            targetPath,
+            availableEditorIds: effectiveEditors,
+          }),
+        ),
+      );
+    }
+    const result = await openInEditor({
+      environmentId,
+      input: {
+        cwd: targetPath,
+        editor,
+        ...(projectRoot ? { projectRoot } : {}),
+      },
+    });
+    return mapAtomCommandResult(result, () => editor);
+  };
 }

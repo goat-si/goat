@@ -1,2 +1,45 @@
 /// <reference types="vite/client" />
-interface ImportMetaEnv { readonly VITE_GOAT2_MODE?: string; readonly VITE_GOAT2_COMMIT?: string }
+
+export type DesktopFileManagerRevealKind = "finder" | "file-explorer" | "files";
+export type DesktopPowerSaveBlockMode = "prevent-app-suspension" | "prevent-display-sleep";
+
+export interface DesktopOpenInEditorInput {
+  readonly path: string;
+  readonly editor: string;
+  readonly line?: number;
+  readonly col?: number;
+  readonly projectRoot?: string;
+  readonly reveal?: boolean;
+}
+
+export interface DesktopAvailableEditorsSnapshot {
+  readonly editors: readonly string[];
+  readonly revealKind: DesktopFileManagerRevealKind | null;
+}
+
+export interface DesktopThreadDeepLink {
+  readonly kind: "thread";
+  readonly threadId: string;
+  readonly url: string;
+}
+
+declare module "./notifications/badge.ts" {
+  interface Goat2Desktop {
+    getAvailableEditors?(): Promise<DesktopAvailableEditorsSnapshot>;
+    openInEditor?(input: DesktopOpenInEditorInput): Promise<void>;
+    revealInFinder?(path: string): Promise<void>;
+    pickFolder?(options?: { readonly initialPath?: string }): Promise<string | null>;
+    getPathForFile?(file: File): string;
+    startFileDrag?(path: string): Promise<boolean>;
+    setPowerSaveBlock?(key: string, mode: DesktopPowerSaveBlockMode | null): Promise<void>;
+    onDeepLink?(listener: (event: DesktopThreadDeepLink) => void): () => void;
+    onOpenFile?(listener: (filePath: string) => void): () => void;
+  }
+}
+
+declare global {
+  interface ImportMetaEnv {
+    readonly VITE_GOAT2_MODE?: string;
+    readonly VITE_GOAT2_COMMIT?: string;
+  }
+}
