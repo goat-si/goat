@@ -2,7 +2,7 @@
 // compact cards above the pinned bots. A needs-you card shows the blue dot, the question on one line and Answer; a running
 // card shows the thread's title, then Working, the machine (for another machine's card) and the provider logo. Tapping a
 // card (or Answer) opens it: a bot's thread in bot home, any other thread in thread mode, where the composer dock asks.
-import type { KeyboardEvent } from "react";
+import { useEffect, useState, type KeyboardEvent } from "react";
 import type { ServerProviderEntry } from "@goat2/contracts-rs";
 import { V1AgentProviderIcon } from "@v1/surfaces";
 import { NeedsYouDot } from "../agents/AgentAvatar.tsx";
@@ -11,6 +11,29 @@ import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
 import type { NowItem } from "./nowItems.ts";
 
 const oneLine = { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } as const;
+
+/** v1 client-runtime formatWorkingDurationLabel (state/models.ts:443-449 @916b5ccc1b2). */
+export function workingDurationLabel(elapsedMs: number): string {
+  const seconds = Number.isFinite(elapsedMs) ? Math.max(0, Math.floor(elapsedMs / 1000)) : 0;
+  if (seconds < 60) return seconds + "s";
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return minutes + "m";
+  return Math.floor(minutes / 60) + "h " + (minutes % 60) + "m";
+}
+
+/** "Working 3m" from the run's start (card.activeRunStartedAt), plain "Working" while unknown; the clock rests while
+ * the window is hidden (as v1's useVisibleSecondClock). */
+function WorkingFor({ startedAt }: { readonly startedAt: string | null | undefined }) {
+  const startedMs = Date.parse(startedAt ?? "");
+  const known = Number.isFinite(startedMs);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!known) return;
+    const id = setInterval(() => { if (document.visibilityState === "visible") setNow(Date.now()); }, 1000);
+    return () => clearInterval(id);
+  }, [known]);
+  return <span data-now-working="" style={{ ...text(12, MUTED), flexShrink: 0 }}>{known ? "Working " + workingDurationLabel(now - startedMs) : "Working"}</span>;
+}
 
 export function NowStrip({ items, providers, onOpen }: {
   readonly items: ReadonlyArray<NowItem>;
@@ -48,7 +71,7 @@ export function NowStrip({ items, providers, onOpen }: {
               <>
                 <div style={{ ...text(13, INK, 500), ...oneLine }}>{card.title}</div>
                 <div style={{ alignItems: "center", display: "flex", gap: 6, minWidth: 0 }}>
-                  <span style={{ ...text(12, MUTED), flexShrink: 0 }}>Working</span>
+                  <WorkingFor startedAt={card.activeRunStartedAt} />
                   {machine ? <span style={{ ...text(12, FAINT), ...oneLine }}>{machine}</span> : null}
                   <span style={{ marginLeft: "auto", display: "inline-flex", flexShrink: 0 }}>
                     <V1AgentProviderIcon provider={provider} driver={provider?.driver ?? null} />

@@ -383,6 +383,15 @@ test("thread rows are GOAT 1 mobile's ThreadListV2 card: project icon, title and
   expect(box.height).toBeLessThan(70);
 });
 
+test("a running row says how long its run has worked, from the host's run start (lane C activeRunStartedAt); plain Working without it", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await addChildCard(page, { id: "t-run", title: "Long run", parent: null, status: "running" });
+  const label = page.locator('[data-sidebar-row="goat2-local:t-run"] [data-card-status="Working"] > span');
+  await expect(label).toHaveText("Working");
+  await addChildCard(page, { id: "t-run", title: "Long run", parent: null, status: "running", cardSeq: 9001, activeRunStartedAt: new Date(Date.parse("2026-11-28T06:41:00Z") - 3 * 60_000).toISOString() });
+  await expect(label).toHaveText("Working 3m");
+});
+
 test("an unread failed thread ranks in Priority (the Threads fold stays closed)", async ({ page }) => {
   await open(page, "1NEM-1");
   await addChildCard(page, { id: "t-broke", title: "Broke overnight", parent: null, status: "failed", latestAnswerExcerpt: "", unread: true });
@@ -1534,8 +1543,17 @@ test("the Now strip shows a running thread with Working when nothing needs you, 
   await setStatus("t-billing");
   await expect(strip.locator("[data-now-item]")).toHaveCount(1);
   const running = strip.locator('[data-now-item="running"]');
-  await expect(running).toContainText("Working");
+  await expect(running.locator("[data-now-working]")).toHaveText("Working");
   await expect(running).toHaveAttribute("data-now-thread", "t-billing");
+  // With the run's start (lane C activeRunStartedAt), the time since it: "Working 3m".
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: { cardSubs: Set<string>; world: { threads: Record<string, { card: Record<string, unknown> }> }; emit: (f: unknown) => void } }).__goat2Fake;
+    const t = fake.world.threads["t-billing"]!;
+    const card = { ...t.card, status: "running", needsYou: null, activeRunStartedAt: new Date(Date.now() - 3 * 60_000).toISOString(), cardSeq: (t.card.cardSeq as number) + 200 };
+    t.card = card; // the next update below builds on it
+    for (const subId of fake.cardSubs) fake.emit({ type: "card_changed", subId, card });
+  });
+  await expect(running.locator("[data-now-working]")).toHaveText("Working 3m");
   await setStatus(null);
   await expect(strip).toHaveCount(0);
 });

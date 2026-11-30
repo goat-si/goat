@@ -37,6 +37,8 @@ export interface Goat2SidebarCard {
   readonly latestAnswerExcerpt: string;
   readonly archivedAt: string | null;
   readonly updatedAt: string;
+  /** When the active run started (lane C goat2 cfd4cba): v1's "Working 3m" counts from it; absent means unknown. */
+  readonly activeRunStartedAt?: string | null | undefined;
   readonly unread?: boolean | undefined;
   readonly pinnedAt?: string | undefined;
   readonly pinOrderKey?: string | undefined;
@@ -109,11 +111,13 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
     forkedFrom: null,
     activeProviderThreadId: null,
     latestRunId,
-    latestRunStartedAt: latestRunId === null ? null : card.updatedAt,
+    latestRunStartedAt: latestRunId === null ? null : (live ? card.activeRunStartedAt : undefined) ?? card.updatedAt,
     // A finished or failed run has completed (v1 ranks an unseen completion, failed included, in Priority).
     ...(live || latestRunId === null ? {} : { latestRunCompletedAt: card.updatedAt }),
     activeRunId: live ? latestRunId : null,
-    activityRunStartedAt: live ? card.updatedAt : null,
+    // v1's working duration counts from here (resolveThreadWorkingStartedAt): the run's own start, or none (plain
+    // "Working") while the host has not said; never the card's last update, which restarted the count on every change.
+    activityRunStartedAt: live ? (card.activeRunStartedAt ?? null) : null,
     activityRunStatus: status === "running" ? "running" : status === "needs_you" ? "waiting" : null,
     status: runStatus ?? (answered ? "completed" : "idle"),
     pendingRuntimeRequest: request,

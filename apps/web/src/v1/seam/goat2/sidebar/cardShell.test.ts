@@ -4,6 +4,7 @@ import { demoWorld } from "../../../../host/demoWorld.ts";
 import { foldsUnderLauncherRow } from "@goat/client-runtime/state/launch-fold";
 import { hasUnseenCompletion, resolveThreadListStatus } from "@goat/client-runtime/state/thread-list-priority";
 import { cardShell, type Goat2SidebarCard } from "./cardShell.ts";
+import { resolveThreadWorkingStartedAt } from "@goat/client-runtime/state/models";
 
 const cards = () => Object.fromEntries(Object.values(demoWorld().threads).map((t) => [t.card.id, t.card as unknown as Goat2SidebarCard]));
 
@@ -108,5 +109,21 @@ describe("cardShell (GOAT 2 card -> v1 thread shell)", () => {
     const activeShell = cardShell(active, { ...all, [active.id]: active })!;
     expect(activeShell.settledOverride).toBe("active");
     expect(activeShell.snoozedUntil).toBeNull();
+  });
+});
+
+describe("cardShell working duration (lane C activeRunStartedAt, goat2 cfd4cba)", () => {
+  it("counts a running thread's Working time from its run's start, not from the card's last update", () => {
+    const all = cards();
+    const base = Object.values(all)[0]!;
+    const started = "2026-11-30T09:00:00.000Z";
+    const running = { ...base, id: "x-run", status: "running", needsYou: null, updatedAt: "2026-11-30T09:05:00.000Z", activeRunStartedAt: started };
+    expect(resolveThreadWorkingStartedAt(cardShell(running, all)!)).toBe(started);
+  });
+  it("leaves it unknown (plain Working) while the host has not said when the run started", () => {
+    const all = cards();
+    const base = Object.values(all)[0]!;
+    const running = { ...base, id: "x-run2", status: "running", needsYou: null, updatedAt: "2026-11-30T09:05:00.000Z" };
+    expect(resolveThreadWorkingStartedAt(cardShell(running, all)!)).toBeNull();
   });
 });
