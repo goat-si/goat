@@ -41,6 +41,7 @@ export const DEFAULT_HOST_SETTINGS: HostSettings = {
   ],
   snoozeLimitedThreads: false,
   autoResumeLimitedThreads: false,
+  keepAwakeWhileAgentsWork: true,
 };
 
 export type HostGeneralSettingsField =

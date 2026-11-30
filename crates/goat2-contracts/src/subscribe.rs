@@ -690,6 +690,16 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "bool")]
         auto_resume_limited_threads: Option<bool>,
+        /// Sets [crate::HostSettings::keep_awake_while_agents_work] (C5-35). Absent leaves it; null is
+        /// invalid. A person's setting: this frame is the only way to change it.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        keep_awake_while_agents_work: Option<bool>,
         /// Sets [crate::HostSettings::new_worktrees_start_from_origin]. Absent leaves it as it is;
         /// null is invalid.
         #[serde(
@@ -2978,6 +2988,13 @@ pub enum HostFrame {
         #[ts(optional)]
         #[schemars(with = "crate::PhoneCapacity")]
         phones: Option<crate::PhoneCapacity>,
+        /// True when this host can keep the machine awake while agents work (C5-35; v1 environment
+        /// capability `keepAwakeWhileAgentsWork`, environment.ts:255, true on macOS, Linux and
+        /// Windows, KeepAwake.ts:27 @916b5ccc1b2). The UI shows the setting only then. Omitted when
+        /// false, which is also what a host before this field sends.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        keep_awake_while_agents_work: bool,
     },
     /// This machine's paired phones, whole, on subscribe_phones and on every change (R-D); at most 8, sorted by id.
     /// Local UI socket only. Closed: an unknown member is refused.

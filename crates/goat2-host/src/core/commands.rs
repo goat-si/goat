@@ -2542,6 +2542,7 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             snooze_presets,
             snooze_limited_threads,
             auto_resume_limited_threads,
+            keep_awake_while_agents_work,
             ..
         } => {
             host.inner
@@ -2580,6 +2581,10 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                     }
                     if let Some(on) = auto_resume_limited_threads {
                         s.auto_resume_limited_threads = on;
+                    }
+                    // C5-35: a person's setting; this UI-socket frame is the only way to change it.
+                    if let Some(on) = keep_awake_while_agents_work {
+                        s.keep_awake_while_agents_work = on;
                     }
                 })
                 .map_err(|why| command_error(Reason::NotAllowed, why))?;

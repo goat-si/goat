@@ -114,6 +114,11 @@ snoozeLimitedThreads?: boolean,
  */
 autoResumeLimitedThreads?: boolean,
 /**
+ * Sets [crate::HostSettings::keep_awake_while_agents_work] (C5-35). Absent leaves it; null is
+ * invalid. A person's setting: this frame is the only way to change it.
+ */
+keepAwakeWhileAgentsWork?: boolean,
+/**
  * Sets [crate::HostSettings::new_worktrees_start_from_origin]. Absent leaves it as it is;
  * null is invalid.
  */

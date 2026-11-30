@@ -82,4 +82,14 @@ snoozeLimitedThreads: boolean,
  * Resume a thread that hit a provider usage limit once the limit resets (C5-32; v1
  * `autoResumeLimitedThreads`, settings.ts:1266). Default false.
  */
-autoResumeLimitedThreads: boolean, };
+autoResumeLimitedThreads: boolean,
+/**
+ * Keep this machine awake while agents work (C5-35, G6 S5; v1 `keepAwakeWhileAgentsWork`,
+ * settings.ts:1217 @916b5ccc1b2). Default true, so a settings.json written before reads true.
+ * A person's setting (v1 agentSurface/settingsAccess.ts:64: "A person controls whether this
+ * machine is allowed to sleep."): only the local UI's `update_settings` changes it; no agent
+ * surface sets host settings, and the peer router refuses UI commands. R-D's phone command
+ * router is not built yet; its allow list must leave `update_settings` off. The host holds the
+ * machine awake only where `host_status.keepAwakeWhileAgentsWork` says it can.
+ */
+keepAwakeWhileAgentsWork: boolean, };

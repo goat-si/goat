@@ -3461,6 +3461,11 @@
           "default": "needs_you",
           "description": "Which bot attention events reach the person (v1 `goatBotAlerts`,\ngoatBotSessionRouting.ts:8-10); default `needs_you` (owner O-5)."
         },
+        "keepAwakeWhileAgentsWork": {
+          "default": true,
+          "description": "Keep this machine awake while agents work (C5-35, G6 S5; v1 `keepAwakeWhileAgentsWork`,\nsettings.ts:1217 @916b5ccc1b2). Default true, so a settings.json written before reads true.\nA person's setting (v1 agentSurface/settingsAccess.ts:64: \"A person controls whether this\nmachine is allowed to sleep.\"): only the local UI's `update_settings` changes it; no agent\nsurface sets host settings, and the peer router refuses UI commands. R-D's phone command\nrouter is not built yet; its allow list must leave `update_settings` off. The host holds the\nmachine awake only where `host_status.keepAwakeWhileAgentsWork` says it can.",
+          "type": "boolean"
+        },
         "mcpServers": {
           "additionalProperties": {
             "$ref": "#/$defs/McpServerConfig"
@@ -11281,6 +11286,10 @@
         },
         "disk": {
           "$ref": "#/$defs/HostDiskPressure"
+        },
+        "keepAwakeWhileAgentsWork": {
+          "description": "True when this host can keep the machine awake while agents work (C5-35; v1 environment\ncapability `keepAwakeWhileAgentsWork`, environment.ts:255, true on macOS, Linux and\nWindows, KeepAwake.ts:27 @916b5ccc1b2). The UI shows the setting only then. Omitted when\nfalse, which is also what a host before this field sends.",
+          "type": "boolean"
         },
         "phones": {
           "$ref": "#/$defs/PhoneCapacity",

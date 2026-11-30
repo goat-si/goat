@@ -1,4 +1,4 @@
-//! C5-32 snooze settings through the real host (review P2 on 6d20e8a7108): update_settings applies
+//! C5-32 snooze settings (and C5-35 keep-awake) through the real host (review P2 on 6d20e8a7108): update_settings applies
 //! the snooze presets and the two usage-limit flags, the settings feed carries them, an omitted
 //! field keeps its value, an empty list stays empty, everything survives reopening the data
 //! folder, and a stored day from a newer build reads back and survives an unrelated update.
@@ -128,6 +128,8 @@ async fn snooze_settings_update_reach_the_feed_and_survive_reopening() {
     );
     assert_eq!(first["snoozeLimitedThreads"], false, "{first}");
     assert_eq!(first["autoResumeLimitedThreads"], false, "{first}");
+    // C5-35: v1's default keeps the machine awake.
+    assert_eq!(first["keepAwakeWhileAgentsWork"], true, "{first}");
 
     // All three fields at once.
     let mine = json!([
@@ -138,12 +140,14 @@ async fn snooze_settings_update_reach_the_feed_and_survive_reopening() {
         &mut ws,
         "set",
         "u1",
-        json!({"snoozePresets":mine,"snoozeLimitedThreads":true,"autoResumeLimitedThreads":true}),
+        json!({"snoozePresets":mine,"snoozeLimitedThreads":true,"autoResumeLimitedThreads":true,
+            "keepAwakeWhileAgentsWork":false}),
     )
     .await;
     assert_eq!(changed["snoozePresets"], mine, "{changed}");
     assert_eq!(changed["snoozeLimitedThreads"], true, "{changed}");
     assert_eq!(changed["autoResumeLimitedThreads"], true, "{changed}");
+    assert_eq!(changed["keepAwakeWhileAgentsWork"], false, "{changed}");
 
     // Omitted fields keep their values: only one flag changes.
     let one = update(&mut ws, "set", "u2", json!({"snoozeLimitedThreads":false})).await;
@@ -164,6 +168,7 @@ async fn snooze_settings_update_reach_the_feed_and_survive_reopening() {
     assert_eq!(reopened["snoozePresets"], mine, "{reopened}");
     assert_eq!(reopened["snoozeLimitedThreads"], false, "{reopened}");
     assert_eq!(reopened["autoResumeLimitedThreads"], true, "{reopened}");
+    assert_eq!(reopened["keepAwakeWhileAgentsWork"], false, "{reopened}");
 
     // An empty list is kept empty (v1 allows it), never replaced by the defaults.
     let empty = update(&mut ws, "again", "u4", json!({"snoozePresets":[]})).await;

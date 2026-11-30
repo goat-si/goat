@@ -374,6 +374,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         disk: value.disk,
         admission: value.admission,
         phones: None,
+        keep_awake_while_agents_work: false,
     })
     .expect("passes the contract's checks");
     assert_eq!(frame["type"], "host_status");

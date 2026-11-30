@@ -55,6 +55,7 @@
       }
     ],
     "snoozeLimitedThreads": false,
-    "autoResumeLimitedThreads": false
+    "autoResumeLimitedThreads": false,
+    "keepAwakeWhileAgentsWork": true
   }
 }

@@ -1519,6 +1519,13 @@ export const client_frame__update_settings = {
   "type": "update_settings"
 } satisfies ClientFrame;
 
+export const client_frame__update_settings_keep_awake = {
+  "clientRequestId": "c",
+  "keepAwakeWhileAgentsWork": false,
+  "reqId": "r",
+  "type": "update_settings"
+} satisfies ClientFrame;
+
 export const client_frame__update_settings_snooze = {
   "autoResumeLimitedThreads": false,
   "clientRequestId": "c",
@@ -2932,6 +2939,39 @@ export const host_frame__host_status = {
   "type": "host_status"
 } satisfies HostFrame;
 
+export const host_frame__host_status_keep_awake = {
+  "admission": {
+    "maxRuns": null,
+    "running": 2,
+    "waiting": 3,
+    "waitingThreadIds": [
+      "thread-1"
+    ]
+  },
+  "disk": {
+    "availableBytes": 100,
+    "level": "ok",
+    "since": "2026-11-29T00:00:00Z",
+    "totalBytes": 200
+  },
+  "keepAwakeWhileAgentsWork": true,
+  "pressure": {
+    "eventLoopDelayMs": null,
+    "level": "elevated",
+    "loadPerCore": 1.5,
+    "reasons": [
+      {
+        "level": "elevated",
+        "message": "CPU busy",
+        "signal": "cpu"
+      }
+    ],
+    "since": "2026-11-29T00:00:00Z"
+  },
+  "subId": "status",
+  "type": "host_status"
+} satisfies HostFrame;
+
 export const host_frame__host_status_with_phones = {
   "admission": {
     "maxRuns": null,
@@ -3606,6 +3646,7 @@ export const host_frame__settings = {
     "disabledGlobalSkills": [],
     "enableAgentThemeWrites": false,
     "goatBotAlerts": "needs_you",
+    "keepAwakeWhileAgentsWork": true,
     "mcpServers": {},
     "newWorktreesStartFromOrigin": true,
     "snoozeLimitedThreads": false,
@@ -3981,6 +4022,7 @@ export const host_settings_file__example = {
     "disabledGlobalSkills": [],
     "enableAgentThemeWrites": false,
     "goatBotAlerts": "off",
+    "keepAwakeWhileAgentsWork": true,
     "mcpServers": {},
     "newWorktreesStartFromOrigin": false,
     "snoozeLimitedThreads": false,
@@ -4030,6 +4072,7 @@ export const host_settings_file__future_values = {
     ],
     "enableAgentThemeWrites": true,
     "goatBotAlerts": "digest_only",
+    "keepAwakeWhileAgentsWork": true,
     "mcpServers": {
       "linear": {
         "enabled": true,
