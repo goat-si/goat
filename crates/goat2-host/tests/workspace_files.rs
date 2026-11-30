@@ -227,6 +227,53 @@ async fn a_workspace_asset_url_is_minted_and_served() {
     let past = ranged("bytes=40-").await.unwrap();
     assert_eq!(past.status(), 416);
     assert_eq!(past.headers()["content-range"], "bytes */13");
+    // S14: the app page comes from the desktop's own scheme, so the large-text viewer's Range fetch is
+    // cross-origin: answers carry v1's non-credentialed wildcard CORS and expose Content-Range, and a
+    // preflight for the Range header is allowed.
+    let cross = http
+        .get(format!("http://{addr}{relative}"))
+        .header("origin", "goat2://app")
+        .header("range", "bytes=0-3")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cross.status(), 206);
+    assert_eq!(cross.headers()["access-control-allow-origin"], "*");
+    assert!(
+        cross.headers()["access-control-expose-headers"]
+            .to_str()
+            .unwrap()
+            .contains("content-range")
+    );
+    assert!(
+        !cross
+            .headers()
+            .contains_key("access-control-allow-credentials")
+    );
+    let preflight = http
+        .request(reqwest::Method::OPTIONS, format!("http://{addr}{relative}"))
+        .header("origin", "goat2://app")
+        .header("access-control-request-method", "GET")
+        .header("access-control-request-headers", "range")
+        .send()
+        .await
+        .unwrap();
+    assert!(preflight.status().is_success(), "{}", preflight.status());
+    assert_eq!(preflight.headers()["access-control-allow-origin"], "*");
+    assert!(
+        preflight.headers()["access-control-allow-headers"]
+            .to_str()
+            .unwrap()
+            .contains("range")
+    );
+    let missing = http
+        .get(format!("http://{addr}/api/assets/nope/x.png"))
+        .header("origin", "goat2://app")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), 404);
+    assert_eq!(missing.headers()["access-control-allow-origin"], "*");
     // Review on fcb161bd0: an asset URL needs no token once minted, so it never reaches a host file
     // outside the workspace (v1 workspaceAssetFile.ts inspectCanonicalWorkspaceFile): absolute and ~
     // paths, links leading out, .git and the host's data folder are refused at mint.

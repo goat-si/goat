@@ -623,19 +623,52 @@ pub fn response_headers(content_type: &str) -> Vec<(&'static str, String)> {
 
 /// GET /api/assets/{token}/{name}: no auth header (iframes and <img> cannot send one); the
 /// unguessable token is the capability, as in v1.
+///
+/// CORS as v1's browser API layer for packaged servers (apps/server/src/httpBrowserCors.ts @916b5ccc1b2,
+/// the non-credentialed wildcard): the app page is served from the desktop's own scheme, so the large-text
+/// viewer's fetch() of a workspace file (a Range request, reading Content-Range) is cross-origin to this
+/// port. No credentials are allowed, so the token stays the only capability; <img>/<iframe> loads are
+/// unaffected.
 pub fn router(assets: Arc<AssetService>) -> axum::Router {
     use axum::extract::{Path as UrlPath, State};
     use axum::http::{HeaderName, HeaderValue, StatusCode};
     use axum::response::{IntoResponse, Response};
+    fn with_cors(mut response: Response) -> Response {
+        let headers = response.headers_mut();
+        headers.insert("access-control-allow-origin", HeaderValue::from_static("*"));
+        headers.insert(
+            "access-control-expose-headers",
+            HeaderValue::from_static("content-range, accept-ranges, content-length"),
+        );
+        response
+    }
+    /// Preflight for a Range request Chromium does not treat as simple (several ranges, or a
+    /// worker's explicit header set): GET with the Range header, cached 10 minutes as in v1.
+    async fn preflight() -> Response {
+        let mut response = with_cors(StatusCode::NO_CONTENT.into_response());
+        let headers = response.headers_mut();
+        headers.insert(
+            "access-control-allow-methods",
+            HeaderValue::from_static("GET, HEAD, OPTIONS"),
+        );
+        headers.insert(
+            "access-control-allow-headers",
+            HeaderValue::from_static("range"),
+        );
+        headers.insert("access-control-max-age", HeaderValue::from_static("600"));
+        response
+    }
     fn refusal(status: StatusCode) -> Response {
-        (
-            status,
-            [
-                ("cache-control", "no-store"),
-                ("x-content-type-options", "nosniff"),
-            ],
+        with_cors(
+            (
+                status,
+                [
+                    ("cache-control", "no-store"),
+                    ("x-content-type-options", "nosniff"),
+                ],
+            )
+                .into_response(),
         )
-            .into_response()
     }
     async fn get(
         State(assets): State<Arc<AssetService>>,
@@ -671,7 +704,7 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
                             .insert(HeaderName::from_static(name), value);
                     }
                 }
-                response
+                with_cors(response)
             }
             Ok(Err(AssetError::TooLarge)) => refusal(StatusCode::PAYLOAD_TOO_LARGE),
             Ok(Err(AssetError::Unsatisfiable(total))) => {
@@ -691,6 +724,9 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
         }
     }
     axum::Router::new()
-        .route("/api/assets/{token}/{name}", axum::routing::get(get))
+        .route(
+            "/api/assets/{token}/{name}",
+            axum::routing::get(get).options(preflight),
+        )
         .with_state(assets)
 }
