@@ -21,7 +21,7 @@ use goat2_contracts::{
     ThreadKind,
 };
 use goat2_host::api::{Caller, McpHost, SurfaceResult, ThreadStartArgs, UserSendArgs, WsHost};
-use goat2_host::core::{Host, HostOptions};
+use goat2_host::core::{GateState, Host, HostOptions};
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use goat2_host::engine::{ProgramStatus, SteerResult, TurnStartResult};
 use goat2_host::pressure::{Sample, Sampler};
@@ -7863,19 +7863,16 @@ async fn an_mcp_call_right_after_the_engine_starts_its_turn_is_accepted() {
     // answered the host yet (lane D: Part 1 criterion 5, fake codex calls ~1 ms after
     // turn/started). One call, no retry.
     let t = setup(FakeScript {
-        turn_start_ms: 500,
         // The early-publish path (an engine without TurnStarted); the gate tests are below (a_call_ahead_of_turn_started...).
         reports_turn_started: false,
         ..manual()
     })
     .await;
     let bot = main_bot(&t);
+    t.fake.hold_turn_starts(&bot, true);
     send(&t, &bot, "early-mcp", "work", InputMode::Followup).await;
-    eventually("the engine started its turn", || {
-        t.fake
-            .calls()
-            .iter()
-            .any(|c| matches!(c, FakeCall::Turn { thread_id, .. } if thread_id == &bot))
+    eventually("start_turn is in flight", || {
+        t.fake.turn_starts_in_flight(&bot) == 1
     })
     .await;
     let token = t
@@ -7898,6 +7895,11 @@ async fn an_mcp_call_right_after_the_engine_starts_its_turn_is_accepted() {
         .caller(&grant)
         .await
         .expect("the run is published before start_turn answers");
+    assert_eq!(
+        t.fake.turn_starts_in_flight(&bot),
+        1,
+        "start_turn has not answered"
+    );
     assert_eq!(
         Some(me.run_id.clone()),
         t.host.store().fold(&bot).unwrap().active_run_id
@@ -7930,7 +7932,6 @@ async fn a_declined_start_stops_the_wait_children_an_agent_started_meanwhile() {
     // The run is published for MCP before start_turn answers; if the engine then declines, a
     // child the agent started in wait mode during that window must stop with the run.
     let t = setup(FakeScript {
-        turn_start_ms: 500,
         // The early-publish path (an engine without TurnStarted); the gate tests are below (a_call_ahead_of_turn_started...).
         reports_turn_started: false,
         ..manual()
@@ -7943,12 +7944,10 @@ async fn a_declined_start_stops_the_wait_children_an_agent_started_meanwhile() {
             reason: "busy".into(),
         },
     );
+    t.fake.hold_turn_starts(&bot, true);
     send(&t, &bot, "declined-window", "work", InputMode::Followup).await;
-    eventually("the engine process started", || {
-        t.fake
-            .calls()
-            .iter()
-            .any(|c| matches!(c, FakeCall::Start { thread_id, .. } if thread_id == &bot))
+    eventually("start_turn is in flight", || {
+        t.fake.turn_starts_in_flight(&bot) == 1
     })
     .await;
     let me = caller(&t, &bot).await;
@@ -7975,6 +7974,7 @@ async fn a_declined_start_stops_the_wait_children_an_agent_started_meanwhile() {
     eventually("the child started", || child().is_some()).await;
     let child = child().unwrap();
     eventually("the child is running", || running(&t, &child)).await;
+    t.fake.hold_turn_starts(&bot, false);
     eventually("the bot's start was declined", || {
         resend_open(&t, &bot).is_some()
     })
@@ -7990,7 +7990,6 @@ async fn a_declined_start_after_an_agent_asked_in_the_window_keeps_the_input() {
     // An agent's request in the start window counts as reaching the engine for the store; the
     // declined start must still hold the person's input for resend or drop, never drop it.
     let t = setup(FakeScript {
-        turn_start_ms: 500,
         // The early-publish path (an engine without TurnStarted); the gate tests are below (a_call_ahead_of_turn_started...).
         reports_turn_started: false,
         ..manual()
@@ -8003,12 +8002,10 @@ async fn a_declined_start_after_an_agent_asked_in_the_window_keeps_the_input() {
             reason: "busy".into(),
         },
     );
+    t.fake.hold_turn_starts(&bot, true);
     send(&t, &bot, "asked-window", "work", InputMode::Followup).await;
-    eventually("the engine process started", || {
-        t.fake
-            .calls()
-            .iter()
-            .any(|c| matches!(c, FakeCall::Start { thread_id, .. } if thread_id == &bot))
+    eventually("start_turn is in flight", || {
+        t.fake.turn_starts_in_flight(&bot) == 1
     })
     .await;
     let me = caller(&t, &bot).await;
@@ -8032,6 +8029,7 @@ async fn a_declined_start_after_an_agent_asked_in_the_window_keeps_the_input() {
         matches!(asked, SurfaceResult::NeedsHuman { .. }),
         "{asked:?}"
     );
+    t.fake.hold_turn_starts(&bot, false);
     eventually("the start was declined", || resend_open(&t, &bot).is_some()).await;
     assert_eq!(
         held_texts(&t, &bot),
@@ -8043,7 +8041,6 @@ async fn a_declined_start_after_an_agent_asked_in_the_window_keeps_the_input() {
 #[tokio::test]
 async fn an_unknown_start_after_an_agent_asked_in_the_window_keeps_the_input() {
     let t = setup(FakeScript {
-        turn_start_ms: 500,
         // The early-publish path (an engine without TurnStarted); the gate tests are below (a_call_ahead_of_turn_started...).
         reports_turn_started: false,
         ..manual()
@@ -8056,12 +8053,10 @@ async fn an_unknown_start_after_an_agent_asked_in_the_window_keeps_the_input() {
             reason: "no answer".into(),
         },
     );
+    t.fake.hold_turn_starts(&bot, true);
     send(&t, &bot, "unknown-window", "work", InputMode::Followup).await;
-    eventually("the engine process started", || {
-        t.fake
-            .calls()
-            .iter()
-            .any(|c| matches!(c, FakeCall::Start { thread_id, .. } if thread_id == &bot))
+    eventually("start_turn is in flight", || {
+        t.fake.turn_starts_in_flight(&bot) == 1
     })
     .await;
     let me = caller(&t, &bot).await;
@@ -8085,6 +8080,7 @@ async fn an_unknown_start_after_an_agent_asked_in_the_window_keeps_the_input() {
         matches!(asked, SurfaceResult::NeedsHuman { .. }),
         "{asked:?}"
     );
+    t.fake.hold_turn_starts(&bot, false);
     eventually("the start answer was lost", || {
         resend_open(&t, &bot).is_some()
     })
@@ -8330,23 +8326,36 @@ async fn turn_recorded(t: &T, id: &ThreadId) {
     .await;
 }
 
+/// One GOAT call is parked on the thread's start gate, which is still waiting (an observed
+/// event: the waiting call holds the gate's only receiver).
+async fn held_at_gate(t: &T, id: &ThreadId) {
+    eventually("a GOAT call waits on the start gate", || {
+        t.host.start_gate_probe(id) == Some((GateState::Waiting, 1))
+    })
+    .await;
+}
+
+/// A host whose start gate holds a call far longer than any test step takes, for tests where
+/// the hold bound is not what they check (so a slow machine never reaches it by accident).
+async fn setup_long_hold(script: FakeScript) -> T {
+    setup_with(script, |o| o.turn_started_hold = WAIT).await
+}
+
 #[tokio::test]
 async fn a_call_ahead_of_turn_started_waits_and_is_bound_to_the_run() {
     // E-RACE: on an engine that reports TurnStarted, a GOAT call that races ahead of the event
     // waits for it and then counts for the run the event names.
-    let t = setup(FakeScript {
-        turn_started_ms: 300,
-        ..manual()
-    })
-    .await;
+    let t = setup_long_hold(manual()).await;
     let bot = main_bot(&t);
+    t.fake.hold_turn_started(&bot, true);
     send(&t, &bot, "bind", "work", InputMode::Followup).await;
     turn_recorded(&t, &bot).await;
     let grant = t.host.grant(&latest_token(&t, &bot)).unwrap();
     let host = t.host.clone();
     let call = tokio::spawn(async move { host.caller(&grant).await });
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    held_at_gate(&t, &bot).await;
     assert!(!call.is_finished(), "held until TurnStarted");
+    t.fake.hold_turn_started(&bot, false);
     let me = call.await.unwrap().expect("bound once TurnStarted arrives");
     assert_eq!(
         Some(me.run_id),
@@ -8356,11 +8365,7 @@ async fn a_call_ahead_of_turn_started_waits_and_is_bound_to_the_run() {
 
 #[tokio::test]
 async fn a_call_waiting_for_a_start_the_engine_declines_is_refused() {
-    let t = setup(FakeScript {
-        turn_start_ms: 300,
-        ..manual()
-    })
-    .await;
+    let t = setup_long_hold(manual()).await;
     let bot = main_bot(&t);
     t.fake.push_turn_result(
         &bot,
@@ -8368,47 +8373,51 @@ async fn a_call_waiting_for_a_start_the_engine_declines_is_refused() {
             reason: "busy".into(),
         },
     );
+    t.fake.hold_turn_starts(&bot, true);
     send(&t, &bot, "declined", "work", InputMode::Followup).await;
-    eventually("the engine started", || {
-        t.fake
-            .calls()
-            .iter()
-            .any(|c| matches!(c, FakeCall::Start { thread_id, .. } if thread_id == &bot))
+    eventually("start_turn is in flight", || {
+        t.fake.turn_starts_in_flight(&bot) == 1
     })
     .await;
     let grant = t.host.grant(&latest_token(&t, &bot)).unwrap();
-    // Give begin_run a moment to open the gate (start_turn then takes 300 ms to decline).
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    let started = Instant::now();
     let host = t.host.clone();
     let call = tokio::spawn(async move { host.caller(&grant).await });
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    held_at_gate(&t, &bot).await;
     assert!(!call.is_finished(), "held while the start is in flight");
+    let released = Instant::now();
+    t.fake.hold_turn_starts(&bot, false);
     let refused = call.await.unwrap().unwrap_err();
     assert_eq!(refused.reason, "no_active_run");
+    // The hold bound is WAIT (30 s) here: an answer this soon after the decline is the decline.
     assert!(
-        started.elapsed() < Duration::from_millis(1500),
+        released.elapsed() < Duration::from_millis(1500),
         "refused at the decline, not at the hold bound"
     );
 }
 
 #[tokio::test]
 async fn a_call_early_in_a_long_start_guard_is_refused_and_a_later_one_is_bound() {
-    // A call from an older turn the driver is still waiting out (here: TurnStarted 3 s late,
-    // past the 2 s hold) does not count for the new run.
-    let t = setup(FakeScript {
-        turn_started_ms: 3000,
-        ..manual()
-    })
-    .await;
+    // A call from an older turn the driver is still waiting out (here: TurnStarted held past the
+    // 2 s hold) does not count for the new run.
+    let t = setup(manual()).await;
     let bot = main_bot(&t);
+    t.fake.hold_turn_started(&bot, true);
     send(&t, &bot, "guard", "work", InputMode::Followup).await;
     turn_recorded(&t, &bot).await;
     let grant = t.host.grant(&latest_token(&t, &bot)).unwrap();
+    let asked = Instant::now();
     let refused = t.host.caller(&grant).await.unwrap_err();
     assert_eq!(refused.reason, "no_active_run");
-    // The refusal took the 2 s hold; TurnStarted comes at 3 s.
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(
+        asked.elapsed() >= t.host.options().turn_started_hold,
+        "refused at the hold bound"
+    );
+    // Then the engine reports the turn: a later call counts for the run.
+    t.fake.hold_turn_started(&bot, false);
+    eventually("TurnStarted bound the run", || {
+        matches!(t.host.start_gate_probe(&bot), Some((GateState::Bound, _)))
+    })
+    .await;
     let me = t
         .host
         .caller(&grant)
@@ -8422,7 +8431,7 @@ async fn a_call_early_in_a_long_start_guard_is_refused_and_a_later_one_is_bound(
 
 #[tokio::test]
 async fn a_turn_that_finishes_without_turn_started_refuses_the_waiting_call() {
-    let t = setup(FakeScript {
+    let t = setup_long_hold(FakeScript {
         skip_turn_started: true,
         ..manual()
     })
@@ -8433,36 +8442,47 @@ async fn a_turn_that_finishes_without_turn_started_refuses_the_waiting_call() {
     let grant = t.host.grant(&latest_token(&t, &bot)).unwrap();
     let host = t.host.clone();
     let call = tokio::spawn(async move { host.caller(&grant).await });
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    held_at_gate(&t, &bot).await;
     assert!(!call.is_finished());
+    let finished = Instant::now();
     assert!(t.fake.finish_turn(&bot, "stopped before it ran"));
     let refused = call.await.unwrap().unwrap_err();
     assert_eq!(refused.reason, "no_active_run");
+    assert!(
+        finished.elapsed() < Duration::from_millis(1500),
+        "refused when the turn finished, not at the hold bound"
+    );
 }
 
 #[tokio::test]
 async fn turn_started_before_the_answer_binds_a_call_while_start_turn_is_in_flight() {
     // Codex's usual order: TurnStarted arrives while start_turn has not answered yet.
-    let t = setup(FakeScript {
-        turn_start_ms: 500,
-        ..manual()
+    let t = setup_long_hold(manual()).await;
+    let bot = main_bot(&t);
+    t.fake.hold_turn_starts(&bot, true);
+    send(&t, &bot, "in-flight", "work", InputMode::Followup).await;
+    eventually("start_turn is in flight", || {
+        t.fake.turn_starts_in_flight(&bot) == 1
     })
     .await;
-    let bot = main_bot(&t);
-    send(&t, &bot, "in-flight", "work", InputMode::Followup).await;
-    turn_recorded(&t, &bot).await;
     let grant = t.host.grant(&latest_token(&t, &bot)).unwrap();
-    let started = Instant::now();
     let me = t
         .host
         .caller(&grant)
         .await
         .expect("bound by the early TurnStarted");
-    assert!(
-        started.elapsed() < Duration::from_millis(300),
+    assert_eq!(
+        t.fake.turn_starts_in_flight(&bot),
+        1,
         "bound before the answer"
     );
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    t.fake.hold_turn_starts(&bot, false);
+    eventually("the start was accepted", || {
+        events(&t, &bot)
+            .iter()
+            .any(|e| matches!(e, LogEvent::RunAccepted(a) if a.run_id == me.run_id))
+    })
+    .await;
     let again = t
         .host
         .caller(&grant)
@@ -8477,14 +8497,15 @@ async fn turn_started_before_the_answer_binds_a_call_while_start_turn_is_in_flig
 
 #[tokio::test]
 async fn a_turn_started_for_another_run_binds_nothing() {
-    let t = setup(FakeScript {
-        turn_started_ms: 1000,
-        ..manual()
-    })
-    .await;
+    let t = setup_long_hold(manual()).await;
     let bot = main_bot(&t);
+    t.fake.hold_turn_started(&bot, true);
     send(&t, &bot, "stray", "work", InputMode::Followup).await;
     turn_recorded(&t, &bot).await;
+    let grant = t.host.grant(&latest_token(&t, &bot)).unwrap();
+    let host = t.host.clone();
+    let call = tokio::spawn(async move { host.caller(&grant).await });
+    held_at_gate(&t, &bot).await;
     assert!(t.fake.emit(
         &bot,
         goat2_host::engine::EngineEvent::TurnStarted {
@@ -8495,14 +8516,37 @@ async fn a_turn_started_for_another_run_binds_nothing() {
             },
         }
     ));
-    let grant = t.host.grant(&latest_token(&t, &bot)).unwrap();
-    let host = t.host.clone();
-    let call = tokio::spawn(async move { host.caller(&grant).await });
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Barrier: the event forwarder handles events in order (it binds a TurnStarted before
+    // passing it on), so once this later item is in the log the stray TurnStarted was handled.
+    let turn = t.fake.active_turn(&bot).expect("the turn runs");
+    assert!(t.fake.emit(
+        &bot,
+        goat2_host::engine::EngineEvent::ItemCompleted {
+            turn_id: turn.clone(),
+            item: Box::new(goat2_host::engine::fake::assistant_item(
+                &bot,
+                &"stray-barrier".into(),
+                &turn,
+                "after the stray TurnStarted",
+            )),
+            locator: None,
+        }
+    ));
+    eventually("the event after the stray one was handled", || {
+        item_run(&t, &bot, "stray-barrier").is_some()
+    })
+    .await;
+    assert_eq!(
+        t.host.start_gate_probe(&bot),
+        Some((GateState::Waiting, 1)),
+        "a stray TurnStarted does not bind the run"
+    );
     assert!(
         !call.is_finished(),
         "a stray TurnStarted does not bind the run"
     );
+    // The real TurnStarted follows the stray one on the same event stream.
+    t.fake.hold_turn_started(&bot, false);
     let me = call.await.unwrap().expect("the real TurnStarted binds it");
     assert_eq!(
         Some(me.run_id),
@@ -8513,16 +8557,13 @@ async fn a_turn_started_for_another_run_binds_nothing() {
 #[tokio::test]
 async fn a_continuation_start_on_an_engine_that_reports_turn_started_binds_at_once() {
     // The TurnStarted promise covers start_turn only: a continuation run publishes early.
-    let t = setup(FakeScript {
-        turn_start_ms: 300,
-        ..manual()
-    })
-    .await;
+    let t = setup(manual()).await;
     let bot = main_bot(&t);
     send(&t, &bot, "first", "work", InputMode::Followup).await;
     turn_recorded(&t, &bot).await;
     assert!(t.fake.finish_turn(&bot, "done"));
     eventually("idle", || !running(&t, &bot)).await;
+    t.fake.hold_turn_starts(&bot, true);
     assert!(t.fake.emit(
         &bot,
         goat2_host::engine::EngineEvent::ContinuationRequested {
@@ -8530,6 +8571,22 @@ async fn a_continuation_start_on_an_engine_that_reports_turn_started_binds_at_on
             text: "background work finished".into(),
         }
     ));
+    eventually("the continuation start is in flight", || {
+        t.fake.turn_starts_in_flight(&bot) == 1
+    })
+    .await;
+    let grant = t.host.grant(&latest_token(&t, &bot)).unwrap();
+    t.host
+        .caller(&grant)
+        .await
+        .expect("published when the continuation starts");
+    assert_eq!(
+        t.fake.turn_starts_in_flight(&bot),
+        1,
+        "published before the continuation start answered"
+    );
+    assert_eq!(t.host.start_gate_probe(&bot), None, "no gate for it");
+    t.fake.hold_turn_starts(&bot, false);
     eventually("the continuation started", || {
         t.fake
             .calls()
@@ -8537,13 +8594,6 @@ async fn a_continuation_start_on_an_engine_that_reports_turn_started_binds_at_on
             .any(|c| matches!(c, FakeCall::Continuation { .. }))
     })
     .await;
-    let grant = t.host.grant(&latest_token(&t, &bot)).unwrap();
-    let started = Instant::now();
-    t.host
-        .caller(&grant)
-        .await
-        .expect("published when the continuation starts");
-    assert!(started.elapsed() < Duration::from_millis(1000));
 }
 
 /// Lane D parity P1: an engine approval carries its card with status Waiting; the host logs the

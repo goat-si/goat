@@ -1649,6 +1649,15 @@ impl Host {
         self.inner.runtime.lock().expect("runtime").get(id).cloned()
     }
 
+    /// The start gate of a thread's starting run (engines that report TurnStarted): its state
+    /// and how many GOAT calls wait on it now (each waiting call holds one receiver); None when
+    /// no gate is open. Read-only; tests observe held calls with it instead of sleeping.
+    #[doc(hidden)]
+    pub fn start_gate_probe(&self, id: &ThreadId) -> Option<(GateState, usize)> {
+        let gate = self.runtime_of(id)?.start_gate?;
+        Some((gate.current(), gate.state.receiver_count()))
+    }
+
     /// The stored card (which never holds wire-only fields) with the thread's in-memory fence
     /// overlaid. `WsHost::serve_card` adds the UI state (unread) on top for cards subscriptions.
     pub(crate) fn with_fence(
