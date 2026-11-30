@@ -9,6 +9,9 @@ import type { InputId } from "./InputId.ts";
 import type { McpAppCallToolResult } from "./McpAppCallToolResult.ts";
 import type { McpAppReadResourceResult } from "./McpAppReadResourceResult.ts";
 import type { McpAppToolInfo } from "./McpAppToolInfo.ts";
+import type { Project } from "./Project.ts";
+import type { ProjectCreateResult } from "./ProjectCreateResult.ts";
+import type { ProjectOpened } from "./ProjectOpened.ts";
 import type { ProviderAuthState } from "./ProviderAuthState.ts";
 import type { ProviderInstallState } from "./ProviderInstallState.ts";
 import type { RequestId } from "./RequestId.ts";
@@ -76,6 +79,19 @@ workspaceFile?: WorkspaceFile,
  * `workspace_write_file`: the file was saved.
  */
 workspaceFileWritten?: WorkspaceFileWritten,
+/**
+ * `create_project`: the new project (`commitError` when the first commit of a title-only
+ * creation failed; the project exists either way).
+ */
+projectCreated?: ProjectCreateResult,
+/**
+ * `update_project`: the updated project; `delete_project`: the deleted one.
+ */
+project?: Project,
+/**
+ * `open_project_folder`: the folder's project and whether this command created it.
+ */
+projectOpened?: ProjectOpened,
 /**
  * `stop_agents`: one result per target, in request order. Absent for every other command;
  * never null.

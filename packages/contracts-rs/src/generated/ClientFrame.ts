@@ -4,6 +4,7 @@ import type { BotFace } from "./BotFace.ts";
 import type { BotId } from "./BotId.ts";
 import type { CardCursor } from "./CardCursor.ts";
 import type { ChatAttachmentInput } from "./ChatAttachmentInput.ts";
+import type { ClosedModelSelection } from "./ClosedModelSelection.ts";
 import type { DiffScope } from "./DiffScope.ts";
 import type { FollowUpModeKnown } from "./FollowUpModeKnown.ts";
 import type { GitRefName } from "./GitRefName.ts";
@@ -11,10 +12,13 @@ import type { GoatBotAlertsKnown } from "./GoatBotAlertsKnown.ts";
 import type { InputId } from "./InputId.ts";
 import type { InputModeKnown } from "./InputModeKnown.ts";
 import type { ItemId } from "./ItemId.ts";
+import type { KnownProjectIcon } from "./KnownProjectIcon.ts";
 import type { MachineInterest } from "./MachineInterest.ts";
 import type { MachineRef } from "./MachineRef.ts";
 import type { McpAppRequestBody } from "./McpAppRequestBody.ts";
 import type { ModelSelection } from "./ModelSelection.ts";
+import type { ProjectId } from "./ProjectId.ts";
+import type { ProjectScript } from "./ProjectScript.ts";
 import type { ProviderAuthResponse } from "./ProviderAuthResponse.ts";
 import type { ProviderConfigPatch } from "./ProviderConfigPatch.ts";
 import type { ProviderEnvironmentPatch } from "./ProviderEnvironmentPatch.ts";
@@ -28,6 +32,7 @@ import type { StartMode } from "./StartMode.ts";
 import type { StopAgentTarget } from "./StopAgentTarget.ts";
 import type { TerminalCursor } from "./TerminalCursor.ts";
 import type { ThreadCursor } from "./ThreadCursor.ts";
+import type { ThreadEnvModeKnown } from "./ThreadEnvModeKnown.ts";
 import type { ThreadId } from "./ThreadId.ts";
 import type { ThreadKindKnown } from "./ThreadKindKnown.ts";
 import type { VcsRefKind } from "./VcsRefKind.ts";
@@ -50,7 +55,23 @@ import type { JsonValue } from "./serde_json/JsonValue.ts";
  * envelopes small. JSON Schema counts code points rather than UTF-16 units; serde is
  * authoritative.
  */
-export type ClientFrame = { "type": "open_machine", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "set_machine_interest", reqId: string, clientRequestId: string, machine: MachineRef, level: MachineInterest, } | { "type": "subscribe_fleet", subId: string, } | { "type": "subscribe_providers", subId: string, } | { "type": "subscribe_inbox", subId: string, } | { "type": "subscribe_attention", subId: string, afterSequence?: number, } | { "type": "subscribe_settings", subId: string, } | { "type": "subscribe_projects", subId: string, } | { "type": "subscribe_host_status", subId: string, } | { "type": "update_settings", reqId: string, clientRequestId: string, goatBotAlerts?: GoatBotAlertsKnown,
+export type ClientFrame = { "type": "open_machine", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "set_machine_interest", reqId: string, clientRequestId: string, machine: MachineRef, level: MachineInterest, } | { "type": "subscribe_fleet", subId: string, } | { "type": "subscribe_providers", subId: string, } | { "type": "subscribe_inbox", subId: string, } | { "type": "subscribe_attention", subId: string, afterSequence?: number, } | { "type": "subscribe_settings", subId: string, } | { "type": "subscribe_projects", subId: string, } | { "type": "create_project", reqId: string, clientRequestId: string, title: string, workspaceRoot?: string, createWorkspaceRootIfMissing?: boolean,
+/**
+ * Absent or null: no default model.
+ */
+defaultModelSelection?: ClosedModelSelection | null, scripts?: Array<ProjectScript>, } | { "type": "update_project", reqId: string, clientRequestId: string, projectId: ProjectId, title?: string, workspaceRoot?: string, defaultModelSelection?: ClosedModelSelection | null, autoPull?: boolean,
+/**
+ * Only the known icon kinds (v1 `ProjectIconOverride`).
+ */
+projectIcon?: KnownProjectIcon | null, faviconPath?: string | null, defaultThreadEnvMode?: ThreadEnvModeKnown | null, scripts?: Array<ProjectScript>,
+/**
+ * Pinned projects lead project pickers.
+ */
+pinned?: boolean,
+/**
+ * Archived projects leave pickers; threads and files are kept.
+ */
+archived?: boolean, } | { "type": "delete_project", reqId: string, clientRequestId: string, projectId: ProjectId, force?: boolean, } | { "type": "open_project_folder", reqId: string, clientRequestId: string, workspaceRoot: string, } | { "type": "subscribe_host_status", subId: string, } | { "type": "update_settings", reqId: string, clientRequestId: string, goatBotAlerts?: GoatBotAlertsKnown,
 /**
  * Sets [crate::HostSettings::new_worktrees_start_from_origin]. Absent leaves it as it is;
  * null is invalid.

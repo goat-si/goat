@@ -1115,7 +1115,7 @@
       ]
     },
     "CommandError": {
-      "description": "`command_result.error`, the v1 `AgentSurfaceError` shape.\n\nReasons the host uses (code / reason), as `goat2-host` `api/commands.rs` `Reason::code` maps them:\n- `not_found` / `thread_not_found`, `request_not_found`, `bot_not_found`, `attachment_not_found`\n  (`create_asset_url`), `provider_not_found`;\n- `permission_denied` / `not_allowed`;\n- `failed_precondition` / `steer_refused` (a steer refused at admission, nothing sent),\n  `restart_required`, `driver_unavailable`;\n- `conflict` / `idempotency_conflict` (same `clientRequestId`, different arguments), `not_queued` (the\n  input left the queue, or `reorder_queued` did not list exactly the queued inputs), `stale_run` (the\n  thread received another run before settlement, v1 Orchestrator.ts:2801-2806), and `notes_changed`\n  (stale notes revision; planned, not sent yet);\n- `resource_exhausted` / `child_budget`;\n- `invalid_request` / `invalid_request`, `payload_too_large`;\n- `unavailable` / `not_available` (the command's host module has not landed yet);\n- `internal` / `internal`.\n\n`workspace_read_file` and `workspace_write_file` refuse with a v1\n`ProjectFileFailure` tag as `reason` (project.ts:482-491 @ 916b5ccc1b2; an open domain, so a\nnewer host may add tags), as `goat2-host` `files/file_io.rs` `FileFailure` maps them:\n`permission_denied` / `workspace_path_outside_root`, `resolved_path_outside_root`;\n`failed_precondition` / `path_not_file`, `binary_file`, `unsupported_text_format`;\n`conflict` / `changed_on_disk`; `not_found` / `deleted_on_disk`; `internal` / `operation_failed`.\nMessages never include the path or contents.\n`workspace_asset_url` is not served yet: once its `clientRequestId` is reserved it is answered\n`unavailable` / `not_available`; a reservation that fails (for example `conflict` /\n`idempotency_conflict`) is answered with that reservation error instead.\n\n`workspace_list_entries` refuses with the listing's own reasons (`files/paths.rs` `FilesError`):\n`invalid_request` / `invalid_request` (root not absolute); `not_found` / `workspace_root_not_found`;\n`failed_precondition` / `workspace_root_not_directory`; `internal` / `workspace_root_stat_failed`;\n`not_found` / `directory_list_failed` (the folder is gone) or `failed_precondition` /\n`directory_list_failed` (a path outside the workspace or inside `.git`, not a folder, or a folder\nthat could not be read).",
+      "description": "`command_result.error`, the v1 `AgentSurfaceError` shape.\n\nReasons the host uses (code / reason), as `goat2-host` `api/commands.rs` `Reason::code` maps them:\n- `not_found` / `thread_not_found`, `request_not_found`, `bot_not_found`, `attachment_not_found`\n  (`create_asset_url`), `provider_not_found`;\n- `permission_denied` / `not_allowed`;\n- `failed_precondition` / `steer_refused` (a steer refused at admission, nothing sent),\n  `restart_required`, `driver_unavailable`;\n- `conflict` / `idempotency_conflict` (same `clientRequestId`, different arguments), `not_queued` (the\n  input left the queue, or `reorder_queued` did not list exactly the queued inputs), `stale_run` (the\n  thread received another run before settlement, v1 Orchestrator.ts:2801-2806), and `notes_changed`\n  (stale notes revision; planned, not sent yet);\n- `resource_exhausted` / `child_budget`;\n- `invalid_request` / `invalid_request`, `payload_too_large`;\n- `unavailable` / `not_available` (the command's host module has not landed yet);\n- `internal` / `internal`.\n\n`workspace_read_file` and `workspace_write_file` refuse with a v1\n`ProjectFileFailure` tag as `reason` (project.ts:482-491 @ 916b5ccc1b2; an open domain, so a\nnewer host may add tags), as `goat2-host` `files/file_io.rs` `FileFailure` maps them:\n`permission_denied` / `workspace_path_outside_root`, `resolved_path_outside_root`;\n`failed_precondition` / `path_not_file`, `binary_file`, `unsupported_text_format`;\n`conflict` / `changed_on_disk`; `not_found` / `deleted_on_disk`; `internal` / `operation_failed`.\nMessages never include the path or contents.\n`workspace_asset_url` is not served yet: once its `clientRequestId` is reserved it is answered\n`unavailable` / `not_available`; a reservation that fails (for example `conflict` /\n`idempotency_conflict`) is answered with that reservation error instead.\n\n`workspace_list_entries` refuses with the listing's own reasons (`files/paths.rs` `FilesError`):\n`invalid_request` / `invalid_request` (root not absolute); `not_found` / `workspace_root_not_found`;\n`failed_precondition` / `workspace_root_not_directory`; `internal` / `workspace_root_stat_failed`;\n`not_found` / `directory_list_failed` (the folder is gone) or `failed_precondition` /\n`directory_list_failed` (a path outside the workspace or inside `.git`, not a folder, or a folder\nthat could not be read).\n\nThe project frames (`create_project`, `update_project`, `delete_project`,\n`open_project_folder`) refuse with the reasons listed on `create_project`: `project_not_found`,\n`project_conflict`, `project_not_empty`, `project_invalid` and `project_operation`.",
       "properties": {
         "code": {
           "$ref": "#/$defs/AgentSurfaceErrorCode"
@@ -1271,6 +1271,18 @@
               "type": "null"
             }
           ]
+        },
+        "project": {
+          "$ref": "#/$defs/Project",
+          "description": "`update_project`: the updated project; `delete_project`: the deleted one."
+        },
+        "projectCreated": {
+          "$ref": "#/$defs/ProjectCreateResult",
+          "description": "`create_project`: the new project (`commitError` when the first commit of a title-only\ncreation failed; the project exists either way)."
+        },
+        "projectOpened": {
+          "$ref": "#/$defs/ProjectOpened",
+          "description": "`open_project_folder`: the folder's project and whether this command created it."
         },
         "registryPrepare": {
           "anyOf": [
@@ -4391,6 +4403,124 @@
       ],
       "type": "object"
     },
+    "ProjectCreateResult": {
+      "description": "`project.create` success (tools.ts:102): the project; `commitError` explains a failed first commit\nof a title-only creation (the project exists either way).",
+      "properties": {
+        "archivedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "autoPull": {
+          "description": "Opt-in: background sync performs network I/O and may move the checkout.",
+          "type": "boolean"
+        },
+        "commitError": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "defaultModelSelection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelSelection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "defaultThreadEnvMode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadEnvMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "deletedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "faviconPath": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hasCustomTitle": {
+          "description": "Set once someone renames the project (v1 `OrchestrationProjectShell.hasCustomTitle`,\norchestrationProject.ts:11-13): a folder-default title can equal the repository name, so\ngrouped labels need this to tell a chosen name apart. The host sets it on a title update and\nkeeps it once set (v1 ProjectStore.ts:189-194, 262).",
+          "type": "boolean"
+        },
+        "id": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "pinnedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "projectIcon": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectIcon"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "repositoryIdentity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RepositoryIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scripts": {
+          "items": {
+            "$ref": "#/$defs/ProjectScript"
+          },
+          "type": "array"
+        },
+        "title": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        },
+        "workspaceRoot": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "workspaceRoot",
+        "defaultModelSelection",
+        "scripts",
+        "createdAt",
+        "updatedAt",
+        "deletedAt"
+      ],
+      "type": "object"
+    },
     "ProjectIcon": {
       "anyOf": [
         {
@@ -4523,6 +4653,23 @@
     "ProjectId": {
       "description": "A project the thread belongs to (card index column).",
       "type": "string"
+    },
+    "ProjectOpened": {
+      "description": "`open_project_folder` success (C5-15; v1 `ProjectService.bootstrap`'s result,\n`apps/server/src/project/ProjectService.ts:531-537` @ 916b5ccc1b2): the project the folder belongs\nto, and whether this command created it.",
+      "properties": {
+        "created": {
+          "description": "True when no live project had the folder and this command added one.",
+          "type": "boolean"
+        },
+        "project": {
+          "$ref": "#/$defs/Project"
+        }
+      },
+      "required": [
+        "project",
+        "created"
+      ],
+      "type": "object"
     },
     "ProjectScript": {
       "description": "v1 ProjectScript (project.ts:35-50). Optional fields are absent when unset; v1 refuses null.",

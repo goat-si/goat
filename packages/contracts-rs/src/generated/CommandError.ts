@@ -37,6 +37,10 @@ import type { JsonValue } from "./serde_json/JsonValue.ts";
  * `not_found` / `directory_list_failed` (the folder is gone) or `failed_precondition` /
  * `directory_list_failed` (a path outside the workspace or inside `.git`, not a folder, or a folder
  * that could not be read).
+ *
+ * The project frames (`create_project`, `update_project`, `delete_project`,
+ * `open_project_folder`) refuse with the reasons listed on `create_project`: `project_not_found`,
+ * `project_conflict`, `project_not_empty`, `project_invalid` and `project_operation`.
  */
 export type CommandError = { code: AgentSurfaceErrorCode,
 /**

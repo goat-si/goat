@@ -8,6 +8,7 @@ import type { Project } from "@goat2/contracts-rs";
 import type { FakeProviders } from "./fakeProviders.ts";
 import { FakeTerminals } from "./fakeTerminals.ts";
 import { listFakeRefs, type FakeRepo } from "./fakeRefs.ts";
+import { createProject, deleteProject, openProjectFolder, updateProject, type ProjectOutcome } from "./fakeProjects.ts";
 import { demoFolderExists, demoListing } from "./fakeWorkspace.ts";
 import type { ServerProviderEntry } from "../providers/wire.ts";
 import type {
@@ -35,9 +36,12 @@ export interface FakeWorld {
   threads: Record<string, FakeThread>;
   /** Provider scenes (fakeProviders.ts); without it the host serves an empty provider list and refuses provider commands. */
   providers?: FakeProviders;
-  /** subscribe_projects (P3-T project scripts, demoWorld.ts withProjectScripts): the projects served; none when absent. */
+  /** subscribe_projects (P3-T project scripts, demoWorld.ts withProjectScripts): the projects served, deleted ones kept
+   * with deletedAt as goat2-host keeps their rows (the feed lists the others); none when absent. The project commands
+   * (C5-15, fakeProjects.ts) change it. */
   projects?: Project[];
-  /** subscribe_projects refused like goat2-host before lane P5-P's projects module (ws/mod.rs not_available). */
+  /** subscribe_projects and the project commands refused like goat2-host before lane P5-P's projects module
+   * (ws/mod.rs and core/commands.rs not_available). */
   projectsRefused?: string;
   /** list_refs: repository folder (absolute) -> its refs. Any other folder answers isRepo: false, as the real host does
    * for a folder outside a repository. */
@@ -57,6 +61,8 @@ export interface FakeOptions {
 }
 
 let cardSeqCounter = 1000;
+/** Ids of projects the demo host creates (C5-15). */
+let projectCounter = 0;
 /** goat2-host's refusal while the session's TUI is open (core/actor.rs check_tui_free). */
 const TUI_HOLDS = "This session is open in the terminal. Close it or send from there.";
 /** Where the demo machine's CLIs live: goat2-host lists a TUI terminal's program by the absolute path it resolved
@@ -268,7 +274,7 @@ export class FakeHost implements Transport {
           return;
         }
         this.projectSubs.add(frame.subId);
-        this.emit({ type: "projects", subId: frame.subId, projects: this.world.projects ?? [] });
+        this.emit({ type: "projects", subId: frame.subId, projects: this.liveProjects() });
         return;
       case "read_page": {
         const t = this.world.threads[frame.threadId];
@@ -409,6 +415,40 @@ export class FakeHost implements Transport {
   }
 
   private ok(value: CommandValue = {}): Omit<CommandResult, "reqId"> { return { type: "command_result", ok: true, value }; }
+
+  /** delete_thread's removal: pending starts and timers of the thread go with it, card subscribers get card_removed. */
+  private removeThread(threadId: string) {
+    const pending = this.starts.get(threadId);
+    if (pending) { clearTimeout(pending.timer); this.starts.delete(threadId); }
+    delete this.world.threads[threadId];
+    const cardSeq = ++cardSeqCounter;
+    for (const subId of this.cardSubs) this.emit({ type: "card_removed", subId, threadId, cardSeq });
+  }
+
+  private liveProjects(): Project[] { return (this.world.projects ?? []).filter((p) => p.deletedAt === null); }
+
+  /** C5-15 project commands; a change sends the projects feed again, as goat2-host's projects module does. */
+  private projectCommand(frame: Extract<ClientFrame, { type: "create_project" | "update_project" | "delete_project" | "open_project_folder" }>, now: string): Omit<CommandResult, "reqId"> {
+    if (this.world.projectsRefused !== undefined) return this.fail("not_available", "Projects are not available yet.");
+    const projects = (this.world.projects ??= []);
+    const newId = () => { let id: string; do id = `prj-demo-${++projectCounter}`; while (projects.some((p) => p.id === id)); return id; };
+    let outcome: ProjectOutcome;
+    switch (frame.type) {
+      case "create_project": outcome = createProject(projects, frame, now, newId); break;
+      case "update_project": outcome = updateProject(projects, frame, now); break;
+      case "open_project_folder": outcome = openProjectFolder(projects, frame, now, newId); break;
+      case "delete_project": {
+        const threadIds = Object.values(this.world.threads).filter((t) => t.card.projectId === frame.projectId).map((t) => t.card.id);
+        outcome = deleteProject(projects, frame, threadIds, now);
+        // A forced delete deletes the project's threads first (ProjectDeleteInput).
+        if ("value" in outcome) for (const id of threadIds) this.removeThread(id);
+        break;
+      }
+    }
+    if ("error" in outcome) return { type: "command_result", ok: false, error: outcome.error };
+    if (outcome.changed) for (const subId of this.projectSubs) this.emit({ type: "projects", subId, projects: this.liveProjects() });
+    return this.ok(outcome.value);
+  }
 
   /** Like goat2-host (core/actor.rs check_tui_free): the thread's session is held while its TUI terminal runs. */
   private tuiHolds(threadId: string): boolean {
@@ -565,13 +605,14 @@ export class FakeHost implements Transport {
       case "delete_thread": {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
-        const pending = this.starts.get(frame.threadId);
-        if (pending) { clearTimeout(pending.timer); this.starts.delete(frame.threadId); }
-        delete this.world.threads[frame.threadId];
-        const cardSeq = ++cardSeqCounter;
-        for (const subId of this.cardSubs) this.emit({ type: "card_removed", subId, threadId: frame.threadId, cardSeq });
+        this.removeThread(frame.threadId);
         return this.ok({ threadId: frame.threadId });
       }
+      case "create_project":
+      case "update_project":
+      case "delete_project":
+      case "open_project_folder":
+        return this.projectCommand(frame, now);
       case "regenerate_thread_title": {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");

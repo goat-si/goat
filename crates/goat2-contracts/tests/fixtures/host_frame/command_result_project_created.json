@@ -1,0 +1,1 @@
+{"type":"command_result","reqId":"r","ok":true,"value":{"projectCreated":{"id":"prj_notes","title":"notes","workspaceRoot":"/Users/me/notes","defaultModelSelection":null,"scripts":[],"createdAt":"2026-11-30T09:00:00.000Z","updatedAt":"2026-11-30T09:00:00.000Z","deletedAt":null,"commitError":"git commit failed: no user.email"}}}

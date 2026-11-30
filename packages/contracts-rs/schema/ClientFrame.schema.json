@@ -148,6 +148,191 @@
       ],
       "type": "object"
     },
+    "ClosedModelSelection": {
+      "additionalProperties": false,
+      "properties": {
+        "instanceId": {
+          "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "model": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "options": {
+          "items": {
+            "$ref": "#/$defs/ClosedProviderOptionSelection"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "instanceId",
+        "model"
+      ],
+      "type": "object"
+    },
+    "ClosedOptionValue": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        {
+          "type": "boolean"
+        }
+      ]
+    },
+    "ClosedProjectIcon": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "color": {
+              "$ref": "#/$defs/ProjectIconColor"
+            },
+            "kind": {
+              "const": "lucide",
+              "type": "string"
+            },
+            "name": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^\\s*(?:[a-z0-9]+(?:-[a-z0-9]+)*)\\s*$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "color"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "emoji": {
+              "maxLength": 32,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "kind": {
+              "const": "emoji",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "emoji"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "color": {
+              "$ref": "#/$defs/ProjectIconColor"
+            },
+            "kind": {
+              "const": "monogram",
+              "type": "string"
+            },
+            "text": {
+              "maxLength": 32,
+              "minLength": 1,
+              "pattern": "^\\s*(?:[\\p{L}\\p{N}][\\p{L}\\p{N}\\p{M}\\u200c\\u200d]*)\\s*$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text",
+            "color"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ClosedProjectScript": {
+      "additionalProperties": false,
+      "properties": {
+        "async": {
+          "type": "boolean"
+        },
+        "autoOpenPreview": {
+          "type": "boolean"
+        },
+        "checkInSharedCheckout": {
+          "description": "Lets the check also run for threads in the shared checkout.",
+          "type": "boolean"
+        },
+        "command": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "icon": {
+          "$ref": "#/$defs/ProjectScriptIcon"
+        },
+        "id": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "name": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "previewUrl": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "runAsCheck": {
+          "description": "Runs when a thread's run completes; GOAT records its exit code beside the reported tests.",
+          "type": "boolean"
+        },
+        "runOnSettle": {
+          "type": "boolean"
+        },
+        "runOnWorktreeCreate": {
+          "type": "boolean"
+        },
+        "stopOnSettle": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "command",
+        "icon",
+        "runOnWorktreeCreate"
+      ],
+      "type": "object"
+    },
+    "ClosedProviderOptionSelection": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/ClosedOptionValue"
+        }
+      },
+      "required": [
+        "id",
+        "value"
+      ],
+      "type": "object"
+    },
     "DiffScope": {
       "anyOf": [
         {
@@ -385,6 +570,58 @@
         "model"
       ],
       "type": "object"
+    },
+    "ProjectIconColor": {
+      "anyOf": [
+        {
+          "enum": [
+            "gray",
+            "red",
+            "orange",
+            "amber",
+            "yellow",
+            "lime",
+            "green",
+            "emerald",
+            "teal",
+            "cyan",
+            "sky",
+            "blue",
+            "indigo",
+            "violet",
+            "purple",
+            "fuchsia",
+            "pink",
+            "rose"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ProjectId": {
+      "description": "A project the thread belongs to (card index column).",
+      "type": "string"
+    },
+    "ProjectScriptIcon": {
+      "anyOf": [
+        {
+          "enum": [
+            "play",
+            "test",
+            "lint",
+            "configure",
+            "build",
+            "debug"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "ProviderAuthBrowserAction": {
       "enum": [
@@ -857,6 +1094,13 @@
       ],
       "type": "object"
     },
+    "ThreadEnvModeKnown": {
+      "enum": [
+        "local",
+        "worktree"
+      ],
+      "type": "string"
+    },
     "ThreadId": {
       "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
       "type": "string"
@@ -1220,6 +1464,224 @@
       "required": [
         "type",
         "subId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Create a project (the UI's add project; C5-15). The fields and rules of\n[crate::ProjectCreateInput] (v1 `project.create`, `apps/server/src/mcp/toolkits/project/tools.ts:96-101`,\n`ProjectCreatePayload` `packages/contracts/src/project.ts:194-200` @ 916b5ccc1b2) laid flat in the\nframe, decoded by the same decoder: the same field types and bounds, `defaultModelSelection`\nabsent or null for none, the other optional fields absent-only. The input's own retry key is\nthis frame's `clientRequestId`. Without `workspaceRoot` GOAT creates a Git repository from the\ntitle in its own projects folder; a folder that another live project has is refused.\n\nAnswered by `command_result` with `value.projectCreated`; the new project then arrives on\n`subscribe_projects`. The four project frames refuse with v1's `ProjectServiceError` tags\n(`ProjectService.ts:64-103`) in snake case: `not_found` / `project_not_found`, `conflict` /\n`project_conflict` (another live project has the folder), `failed_precondition` /\n`project_not_empty` (`delete_project` of a project with threads, without `force`),\n`invalid_request` / `project_invalid`, and `unavailable` / `project_operation` (v1\n`ProjectOperationError`, mapped to unavailable: a missing or non-directory folder, or the\nprojects store could not be read or written). The codes are GOAT 2's choice; v1's MCP layer\nmaps `ProjectOperationError` to `unavailable` and the other four to `invalid_request` (`apps/server/src/mcp/toolkits/project/handlers.ts:23-34`).\nUntil lane P5-P wires them, the real host answers all four with `not_available` through\nnormal deduplication.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "createWorkspaceRootIfMissing": {
+          "type": "boolean"
+        },
+        "defaultModelSelection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClosedModelSelection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent or null: no default model."
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "scripts": {
+          "items": {
+            "$ref": "#/$defs/ClosedProjectScript"
+          },
+          "type": "array"
+        },
+        "title": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "type": {
+          "const": "create_project",
+          "type": "string"
+        },
+        "workspaceRoot": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "title"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Change a project (project settings; C5-15). The fields of [crate::ProjectUpdateInput] (v1\n`project.update`, tools.ts:108, `ProjectUpdatePayload` project.ts:203-222) laid flat and decoded by\nits decoder, with its nullability: an absent field stays as it is; `defaultModelSelection`,\n`projectIcon`, `faviconPath` and `defaultThreadEnvMode` take null to clear; the others are\nabsent-only. `archived: false` brings an archived project back. Answered by `value.project`, the\nupdated project, which then arrives on `subscribe_projects`. Refusals as `create_project`.",
+      "properties": {
+        "archived": {
+          "description": "Archived projects leave pickers; threads and files are kept.",
+          "type": "boolean"
+        },
+        "autoPull": {
+          "type": "boolean"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "defaultModelSelection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClosedModelSelection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "defaultThreadEnvMode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadEnvModeKnown"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "faviconPath": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pinned": {
+          "description": "Pinned projects lead project pickers.",
+          "type": "boolean"
+        },
+        "projectIcon": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClosedProjectIcon"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only the known icon kinds (v1 `ProjectIconOverride`)."
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "scripts": {
+          "items": {
+            "$ref": "#/$defs/ClosedProjectScript"
+          },
+          "type": "array"
+        },
+        "title": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "type": {
+          "const": "update_project",
+          "type": "string"
+        },
+        "workspaceRoot": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "projectId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Delete a project (C5-15) with the rules of [crate::ProjectDeleteInput] (v1 `project.delete`,\ntools.ts:113-117): a project with threads needs `force: true`, which deletes its threads first\n(card subscribers receive `card_removed` for each); the repository directory stays. Answered by\n`value.project`, the deleted project (`deletedAt` set); `subscribe_projects` then no longer lists\nit. Refusals as `create_project`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "force": {
+          "type": "boolean"
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "delete_project",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "projectId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Open a folder as a project (a folder dropped on the sidebar, `goat <dir>`; C5-15): GOAT 2's host\nstep for v1's `open-workspace` activation (v1 `apps/web/src/components/sidebar/SidebarFolderDrop.tsx:60-86`\n-> `apps/web/src/hooks/useOpenLocalWorkspace.ts:25` -> `apps/web/src/desktopAppActivation.ts:57-91`;\n`goat <dir>` builds the same request in `apps/server/src/cli/app.ts:253-258` @ 916b5ccc1b2).\n\nv1's client looks the folder up among its projects (`findProjectByPath`,\n`packages/client-runtime/src/state/projects.ts:124-136`: whitespace and trailing separators\ntrimmed, Windows drive and UNC paths compared without case) and creates a project when none has\nit. GOAT 2's host does it in one step, as v1's server `ProjectService.bootstrap` does\n(`ProjectService.ts:531-537`): the folder is normalized as `create_project` normalizes a root\n(`getByWorkspaceRoot`, `ProjectService.ts:392-410`: trimmed, a leading `~` expanded, made absolute,\nit must exist, symlinks resolved) and a project that is not deleted and names the same folder is\nanswered with `created: false`. An archived one is unarchived first, as v1's open does\n(`useOpenLocalWorkspace.ts:80-86`). Otherwise a project is created with v1's values\n(`useOpenLocalWorkspace.ts:55-64`): the title is the folder's last path segment after trimming\nwhitespace and trailing separators (`inferProjectTitleFromPath`, `projects.ts:149-157`; the\nwhole path when it has none, as `/`), `createWorkspaceRootIfMissing` false, no default model,\nno scripts; it is answered with `created: true`. A missing folder is refused as `create_project`\nrefuses it. Opening a thread in the project is the client's next step (v1\n`desktopAppActivation.ts:93-111`).\n\nAnswered by `value.projectOpened`; a created or unarchived project then arrives on\n`subscribe_projects`. Refusals as `create_project`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "open_project_folder",
+          "type": "string"
+        },
+        "workspaceRoot": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "workspaceRoot"
       ],
       "type": "object"
     },

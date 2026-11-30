@@ -1454,6 +1454,11 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
         }
         Command::MarkRead { .. }
         | Command::RetryThread { .. }
+        // C5-15 project commands for the UI: lane P5-P wires them to the projects module.
+        | Command::CreateProject { .. }
+        | Command::UpdateProject { .. }
+        | Command::DeleteProject { .. }
+        | Command::OpenProjectFolder { .. }
         | Command::ChangeThreadWorkspace { .. }
         | Command::HandoffWorktree { .. } => Err(Refused::passing(
             Reason::NotAvailable,
