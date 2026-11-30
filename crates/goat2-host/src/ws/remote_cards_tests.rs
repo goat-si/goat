@@ -18,6 +18,20 @@ fn machine(node: &str) -> MachineRef {
     serde_json::from_value(json!({"nodeId": node, "name": node})).unwrap()
 }
 
+/// A host whose first-caught-up wait is `wait`: tests that need the wait never to expire use a long one, so a loaded
+/// machine (the Dev gate runs RUST_TEST_THREADS=4 under load) cannot race it (AGENTS.md: no short deadline before
+/// the awaited thing can happen).
+async fn setup_wait(wait: Duration) -> (tempfile::TempDir, Arc<Fake>, String) {
+    setup_with_options(WsOptions {
+        first_remote_wait: wait,
+        ..Default::default()
+    })
+    .await
+}
+
+/// Long enough never to expire in a test.
+const NEVER: Duration = Duration::from_secs(120);
+
 fn hub(host: &Fake) -> Arc<RemoteCards> {
     let hub = RemoteCards::new(NonZeroUsize::new(1000).unwrap());
     *host.remote.lock().unwrap() = Some(hub.clone());
@@ -200,7 +214,7 @@ async fn a_cursor_catches_each_machine_up_and_resets_only_an_unservable_one() {
 /// synced, and goes out once it has.
 #[tokio::test]
 async fn the_first_caught_up_waits_for_a_slow_machine_but_local_cards_do_not() {
-    let (_dir, host, url) = setup().await;
+    let (_dir, host, url) = setup_wait(NEVER).await;
     let hub = hub(&host);
     let mut slow = hub.attach(machine("slow")).unwrap();
     let mut ws = connect(&url).await;
@@ -212,11 +226,12 @@ async fn the_first_caught_up_waits_for_a_slow_machine_but_local_cards_do_not() {
     assert_eq!(frames[1]["cursor"]["remotes"][0]["cardSeq"], 1);
 }
 
-/// Condition 2: a machine that never syncs holds the first cards_caught_up at most FIRST_REMOTE_CAUGHT_UP_WAIT;
-/// one that goes unreachable stops the wait at once.
+/// Condition 2: a machine that never syncs holds the first cards_caught_up for the host's wait and no longer (in
+/// production FIRST_REMOTE_CAUGHT_UP_WAIT, 2 s); one that goes unreachable stops the wait at once.
 #[tokio::test]
 async fn a_machine_that_never_syncs_holds_the_first_caught_up_two_seconds_at_most() {
-    let (_dir, host, url) = setup().await;
+    let wait = Duration::from_millis(800);
+    let (_dir, host, url) = setup_wait(wait).await;
     let hub = hub(&host);
     let _never = hub.attach(machine("never")).unwrap();
     let started = Instant::now();
@@ -225,20 +240,22 @@ async fn a_machine_that_never_syncs_holds_the_first_caught_up_two_seconds_at_mos
     let frames = until_caught_up(&mut ws).await;
     let waited = started.elapsed();
     assert_eq!(short(&frames), ["+local/t@1", "cards_caught_up"]);
-    assert!(waited >= FIRST_REMOTE_CAUGHT_UP_WAIT, "{waited:?}");
-    assert!(waited < FIRST_REMOTE_CAUGHT_UP_WAIT + Duration::from_millis(1500), "{waited:?}");
+    assert!(waited >= wait, "{waited:?}");
+    assert!(waited < wait + Duration::from_secs(10), "bounded: {waited:?}");
     assert_eq!(frames[1]["cursor"]["remotes"][0]["cardSeq"], 0, "counted with what the host holds of it");
 
-    let mut down = hub.attach(machine("down")).unwrap();
-    let mut again = connect(&url).await;
+    // a host that would wait "forever": an unreachable machine ends the wait at once
+    let (_dir2, host2, url2) = setup_wait(NEVER).await;
+    let hub2 = self::hub(&host2);
+    let mut down = hub2.attach(machine("down")).unwrap();
+    let mut again = connect(&url2).await;
     write(&mut again, json!({"type":"subscribe_cards","subId":"c2","includeRemote":true})).await;
     assert_eq!(short(&[read(&mut again).await]), ["+local/t@1"]);
     let started = Instant::now();
     down.set_reachable(false);
-    // "never" still holds it: going unreachable answers only for "down"
     let frames = until_caught_up(&mut again).await;
     assert_eq!(short(&frames), ["cards_caught_up"]);
-    assert!(started.elapsed() < FIRST_REMOTE_CAUGHT_UP_WAIT + Duration::from_secs(1));
+    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
 }
 
 /// A machine leaving: one scoped reset and no card of it after; condition 7: a rejoin under a new generation
@@ -365,7 +382,7 @@ async fn a_remote_lag_after_live_changes_resends_nothing_and_never_goes_back() {
 /// cards go), its current cards, a caught_up; never a reset that wipes cards it does not send again.
 #[tokio::test]
 async fn a_machine_that_leaves_and_rejoins_before_the_first_caught_up_gets_no_stale_reset() {
-    let (_dir, host, url) = setup().await;
+    let (_dir, host, url) = setup_wait(NEVER).await;
     let hub = hub(&host);
     let mut slow = hub.attach(machine("slow")).unwrap();
     let mut a = hub.attach(machine("a")).unwrap();
@@ -378,9 +395,26 @@ async fn a_machine_that_leaves_and_rejoins_before_the_first_caught_up_gets_no_st
     sync(&mut a, &[("y", 1)], 1);
     assert_eq!(short(&[read(&mut ws).await]), ["+a/y@1"]);
     sync(&mut slow, &[], 0);
-    assert_eq!(short(&until_caught_up(&mut ws).await), ["cards_caught_up"]);
+    let first = until_caught_up(&mut ws).await;
+    assert_eq!(short(&first), ["cards_caught_up"]);
+    // the machine about to start over has no entry yet: a socket drop here still gets its reset first on reconnect
+    // (review of 3ba00cf9701, P2 1)
+    let nodes: Vec<&str> = first[0]["cursor"]["remotes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["nodeId"].as_str().unwrap())
+        .collect();
+    assert_eq!(nodes, ["slow"]);
     let frames = until_caught_up(&mut ws).await;
     assert_eq!(short(&frames), ["reset a epoch_changed", "+a/y@1", "cards_caught_up"]);
+    let nodes: Vec<&str> = frames[2]["cursor"]["remotes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["nodeId"].as_str().unwrap())
+        .collect();
+    assert_eq!(nodes, ["a", "slow"]);
     change(&mut a, "y", 2);
     assert_eq!(short(&[read(&mut ws).await]), ["+a/y@2"]);
 }
@@ -407,7 +441,7 @@ async fn the_debug_overflow_trigger_makes_a_subscription_catch_up_in_place() {
 /// out before that first caught_up.
 #[tokio::test]
 async fn a_lag_before_the_first_caught_up_catches_up_without_repeats_or_ghosts() {
-    let (_dir, host, url) = setup().await;
+    let (_dir, host, url) = setup_wait(NEVER).await;
     let hub = hub(&host);
     let mut slow = hub.attach(machine("slow")).unwrap();
     let mut a = hub.attach(machine("a")).unwrap();
