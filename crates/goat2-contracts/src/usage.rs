@@ -202,9 +202,9 @@ crate::open_enum! {
     /// empty when it holds none.
     Unavailable => "unavailable",
     /// Set by the host only: the session that produced the snapshot ended without a newer
-    /// report. The host is to record a driver-sent `stale` as absent and log it once, so a
-    /// driver cannot make a live session's usage look ended (E2's host slice; until it lands the
-    /// host passes a snapshot's status through as sent, and no driver sets one).
+    /// report. It replaces `unavailable` too: the session that could report again is gone. The
+    /// host records a driver-sent `stale` as absent and logs it once, so a driver cannot make a
+    /// live session's usage look ended.
     Stale => "stale",
     }
 }

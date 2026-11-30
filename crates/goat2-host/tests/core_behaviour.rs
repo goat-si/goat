@@ -7994,6 +7994,66 @@ async fn provider_usage_is_kept_per_instance_with_or_without_a_run() {
     })
     .await;
     assert!(t.host.provider_usage("someone-else").is_none());
+    // C5-17: stale is the host's to say. A driver-sent stale is recorded as absent; unavailable
+    // passes through.
+    use goat2_contracts::ProviderUsageStatus;
+    let with_status = |at: &str, status: ProviderUsageStatus| {
+        let mut usage = snapshot(instance.as_str(), at);
+        usage.status = Some(status);
+        goat2_host::engine::EngineEvent::ProviderUsage { usage }
+    };
+    assert!(t.fake.emit(
+        &id,
+        with_status("2026-11-30T00:00:05Z", ProviderUsageStatus::Stale)
+    ));
+    eventually("driver stale taken", || {
+        t.host
+            .provider_usage(instance.as_str())
+            .is_some_and(|u| u.checked_at == "2026-11-30T00:00:05Z")
+    })
+    .await;
+    assert_eq!(
+        t.host.provider_usage(instance.as_str()).unwrap().status,
+        None
+    );
+    assert!(t.fake.emit(
+        &id,
+        with_status("2026-11-30T00:00:06Z", ProviderUsageStatus::Unavailable)
+    ));
+    eventually("unavailable passes through", || {
+        t.host
+            .provider_usage(instance.as_str())
+            .is_some_and(|u| u.status == Some(ProviderUsageStatus::Unavailable))
+    })
+    .await;
+    // The session that reported it ends with nothing newer: stale.
+    assert!(t.fake.crash(&id, "gone"));
+    eventually("stale once its session ended", || {
+        t.host
+            .provider_usage(instance.as_str())
+            .is_some_and(|u| u.status == Some(ProviderUsageStatus::Stale))
+    })
+    .await;
+    assert_eq!(
+        t.host.provider_usage(instance.as_str()).unwrap().checked_at,
+        "2026-11-30T00:00:06Z",
+        "the windows and time stay, only marked stale"
+    );
+    // A new session's report replaces it.
+    send(&t, &id, "usage-2", "again", InputMode::Followup).await;
+    eventually("running again", || running(&t, &id)).await;
+    assert!(t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::ProviderUsage {
+            usage: snapshot(instance.as_str(), "2026-11-30T00:00:07Z"),
+        },
+    ));
+    eventually("fresh from the new session", || {
+        t.host
+            .provider_usage(instance.as_str())
+            .is_some_and(|u| u.checked_at == "2026-11-30T00:00:07Z" && u.status.is_none())
+    })
+    .await;
 }
 
 fn run_finishes(t: &T, id: &ThreadId) -> Vec<goat2_contracts::RunFinished> {

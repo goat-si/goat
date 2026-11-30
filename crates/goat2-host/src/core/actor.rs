@@ -2466,7 +2466,8 @@ impl Actor {
             }
             // Session-level: kept whether or not a run is going (never gated by TurnStarted).
             EngineEvent::ProviderUsage { usage } => {
-                let Some(epoch) = self.session.as_ref().map(|s| s.usage_epoch) else {
+                let Some((epoch, pgen)) = self.session.as_ref().map(|s| (s.usage_epoch, s.pgen))
+                else {
                     return;
                 };
                 let instance = self
@@ -2475,10 +2476,13 @@ impl Actor {
                     .store
                     .card(&self.id)
                     .map(|card| card.engine.provider_instance_id);
-                self.host
-                    .inner
-                    .providers
-                    .record_usage(&self.host, instance.as_ref(), epoch, usage);
+                self.host.inner.providers.record_usage(
+                    &self.host,
+                    instance.as_ref(),
+                    epoch,
+                    crate::providers::UsageProducer::new(self.id.clone(), pgen),
+                    usage,
+                );
             }
             EngineEvent::AuthRequired {
                 key,
@@ -3875,6 +3879,11 @@ impl Actor {
             }
             drop(sessions);
             self.host.engine_groups_changed();
+            // What this session reported last, with nothing newer, now reads as stale.
+            self.host.inner.providers.usage_session_ended(
+                &self.host,
+                &crate::providers::UsageProducer::new(self.id.clone(), s.pgen),
+            );
         }
         self.host.revoke_tokens(&self.id);
     }
