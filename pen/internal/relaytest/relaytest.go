@@ -24,6 +24,8 @@ type Server struct {
 	// Log, set before the relay serves, receives one event per uplink, socket start and end, and message (the
 	// relay test mode's event file).
 	Log *EventLog
+	// open counts sockets between OnSocketStart and OnSocketDone (WaitSocketsDone).
+	open atomic.Int64
 	// ForwardDelay holds each binary client message this long before the relay forwards it to the
 	// node; PongDelay does the same for client text (ping), so the relay answers pong late. Set
 	// them before the relay serves (the relaytest command's flags); tests use HoldForwarding and
@@ -152,10 +154,12 @@ func NewWithLimits(l relayserver.Limits) *Server {
 		},
 		OnBadAck: func() { s.BadAcks.Add(1) },
 		OnSocketStart: func(nodeID, role string, control bool) {
+			s.open.Add(1)
 			s.Log.Emit("socket_open", "role", role, "node", nodeID, "control", control)
 		},
 		OnSocketDone: func(nodeID, role string) {
 			s.Log.Emit("socket_close", "role", role, "node", nodeID)
+			s.open.Add(-1)
 		},
 		OnRead: func(nodeID, role string, text bool, n int) {
 			if s.Log != nil {
@@ -200,6 +204,19 @@ func (s *Server) Start() {
 
 // Handler serves the relay routes.
 func (s *Server) Handler() http.Handler { return s.Relay }
+
+// WaitSocketsDone waits, up to limit, until every socket the relay started has ended (its handler, reader and
+// writer), so no event of the relay follows a summary written after it. It reports whether they all ended.
+func (s *Server) WaitSocketsDone(limit time.Duration) bool {
+	deadline := time.Now().Add(limit)
+	for s.open.Load() > 0 {
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return true
+}
 
 // Close releases any hold, stops the relay and aborts its sockets.
 func (s *Server) Close() {

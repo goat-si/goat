@@ -13,10 +13,11 @@ import (
 func TestADaemonStartedFromAFleetsHomeSeesEveryFakeMemberOnline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	rs := relaytest.New()
-	defer rs.Close()
 	const n = 40
-	rs.Relay.MaxPerIP = n + 64
+	rs := relaytest.NewUnstarted()
+	rs.Relay.MaxPerIP = 2*n + 64 // the fleet's uplinks and the daemon's sessions all come from 127.0.0.1
+	rs.Start()
+	defer rs.Close()
 	st := shortDir(t)
 	fctx, stop := context.WithCancel(ctx)
 	f, err := relaytest.StartFleet(fctx, rs.URL, n, relaytest.FleetOptions{Home: st.Dir, Name: "box"})

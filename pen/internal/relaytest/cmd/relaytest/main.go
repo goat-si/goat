@@ -51,13 +51,12 @@ func main() {
 		s.Relay.MaxPerIP = relayserver.DefaultMaxSockets
 	}
 	var log *relaytest.EventLog
+	var logFile *os.File
 	if *events != "" {
-		f, err := os.Create(*events)
-		if err != nil {
+		if logFile, err = os.Create(*events); err != nil {
 			fail(err)
 		}
-		defer f.Close()
-		log = relaytest.NewEventLog(f)
+		log = relaytest.NewEventLog(logFile)
 		s.Log = log
 	}
 	var h http.Handler = s.Handler()
@@ -79,21 +78,43 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	var fleet *relaytest.Fleet
+	// shutdown stops the relay and the fleet and ends the log with its summary, after every socket's last event.
+	shutdown := func() {
+		stop()
+		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		srv.Shutdown(sctx)
+		cancel()
+		s.Close()
+		s.WaitSocketsDone(5 * time.Second)
+		if fleet != nil {
+			fleet.Close()
+		}
+		log.Summary()
+		if logFile != nil {
+			logFile.Close()
+		}
+	}
+	// abort ends a start that failed, or that a signal ended, with an "aborted" line and the summary.
+	abort := func(err error) {
+		log.Emit("aborted", "reason", err.Error())
+		shutdown()
+		fail(err)
+	}
 	if *members > 0 {
 		opt := relaytest.FleetOptions{Home: *homeOut, Name: *name, Log: log}
 		if *serviceMap != "" {
 			if opt.ServiceMap, err = relaytest.ReadServiceMap(*serviceMap); err != nil {
-				fail(err)
+				abort(err)
 			}
 		}
 		if fleet, err = relaytest.StartFleet(ctx, url, *members, opt); err != nil {
-			fail(err)
+			abort(err)
 		}
 		rctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		err = fleet.WaitReady(rctx, s)
 		cancel()
 		if err != nil {
-			fail(fmt.Errorf("fake members did not come up: %w", err))
+			abort(fmt.Errorf("fake members did not come up: %w", err))
 		}
 	}
 	fmt.Printf("url %s\n", url)
@@ -101,14 +122,7 @@ func main() {
 		fmt.Printf("mesh %s observed %s members %d\n", fleet.MeshID, fleet.Observed.NodeID(), len(fleet.Members))
 	}
 	<-ctx.Done()
-	sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	srv.Shutdown(sctx)
-	cancel()
-	s.Close()
-	if fleet != nil {
-		fleet.Close()
-	}
-	log.Summary()
+	shutdown()
 }
 
 func fail(err error) {

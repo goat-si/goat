@@ -48,6 +48,13 @@ func TestTheLargestFleetIsOneSignedMeshWithEveryMember(t *testing.T) {
 	if got := len(s.View().Members); got != MaxFleet+1 {
 		t.Fatalf("a joiner sees %d members, want %d", got, MaxFleet+1)
 	}
+	// The node under test signs nothing: every record it holds at start is a fake member's.
+	observed := ident.B64.EncodeToString(f.Observed.SignPub)
+	for _, r := range f.store.Records() {
+		if r.B.By == observed {
+			t.Fatalf("the node under test signed a %s record", r.B.Type)
+		}
+	}
 }
 
 // syncBuffer is an io.Writer safe for the log's concurrent use and the test's reads.

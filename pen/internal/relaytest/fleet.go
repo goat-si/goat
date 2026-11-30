@@ -163,6 +163,9 @@ func (f *Fleet) build(name string) error {
 			}
 			under[l]++
 			inviter = heads[l]
+			if inviter == nil {
+				return fmt.Errorf("relaytest: lineage %d has no fake member to admit %s", l, p.name)
+			}
 			if nonce, err = nonceFor(0); err != nil {
 				return err
 			}
@@ -196,7 +199,8 @@ func (f *Fleet) build(name string) error {
 		}
 		last = r.Hash
 		if i < mesh.FounderAdmits {
-			if l := mesh.NonceLineage(nonce); heads[l] == nil {
+			// Lineage heads are fake members: the node under test signs nothing it did not write itself.
+			if l := mesh.NonceLineage(nonce); heads[l] == nil && p.id != f.Observed {
 				heads[l] = p.id
 			}
 		}
