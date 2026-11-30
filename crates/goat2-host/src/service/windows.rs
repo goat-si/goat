@@ -135,11 +135,18 @@ impl Context<'_> {
             std::thread::sleep(Duration::from_millis(200).min(self.remaining()?));
         }
     }
-    fn mutate(&self, verb: &str) -> Result<(), String> {
+    fn ensure_idle(&self) -> Result<(), String> {
         if !self.verify_owned()? {
             return Err("service is not installed".into());
         }
-        self.run("schtasks.exe", &[verb, "/TN", &self.name])?;
+        if self.pid()?.is_some() {
+            return Err("task has a running instance; refusing change".into());
+        }
+        Ok(())
+    }
+    fn start(&self) -> Result<(), String> {
+        self.ensure_idle()?;
+        self.run("schtasks.exe", &["/Run", "/TN", &self.name])?;
         Ok(())
     }
     fn stop(&self) -> Result<Option<u32>, String> {
@@ -186,7 +193,7 @@ impl Context<'_> {
                 }
                 if Instant::now() >= until {
                     return Err(
-                        "task still reports the old pid after the stop deadline; refusing /End"
+                        "task still reports the old pid after the stop deadline; refusing change"
                             .into(),
                     );
                 }
@@ -196,7 +203,6 @@ impl Context<'_> {
                         .min(until.saturating_duration_since(Instant::now())),
                 );
             }
-            self.mutate("/End")?;
         }
         Ok(old)
     }
@@ -242,12 +248,12 @@ impl Context<'_> {
                 if no_start {
                     return self.report();
                 }
-                self.mutate("/Run")?;
+                self.start()?;
                 self.verify_running(None)
             }
             ServiceCommand::Restart => {
                 let old = self.stop()?;
-                self.mutate("/Run")?;
+                self.start()?;
                 self.verify_running(old)
             }
             ServiceCommand::Uninstall => {
@@ -255,9 +261,7 @@ impl Context<'_> {
                     return Ok(json!({"installed":false,"running":false}));
                 }
                 self.stop()?;
-                if !self.verify_owned()? {
-                    return Err("task disappeared before deletion".into());
-                }
+                self.ensure_idle()?;
                 self.run("schtasks.exe", &["/Delete", "/TN", &self.name, "/F"])?;
                 Ok(json!({"installed":false,"running":false}))
             }
@@ -523,10 +527,7 @@ mod tests {
         );
         assert_eq!(ctx.execute(install()).unwrap()["running"], true);
         assert_eq!(ctx.execute(install()).unwrap()["running"], true);
-        assert_eq!(
-            mutations(&fake),
-            ["/Create", "/Run", "/End", "/Create", "/Run"]
-        );
+        assert_eq!(mutations(&fake), ["/Create", "/Run", "/Create", "/Run"]);
     }
     #[test]
     fn install_no_start_does_not_run_task() {
@@ -579,16 +580,41 @@ mod tests {
             true
         );
         let calls = fake.0.borrow().calls.clone();
-        let end = calls.iter().position(|v| v == "/End").unwrap();
         let run = calls.iter().rposition(|v| v == "/Run").unwrap();
         let stop = calls.iter().position(|v| v == "graceful-stop").unwrap();
-        assert!(stop < end && end < run);
-        assert!(calls[stop + 1..end].iter().filter(|v| *v == "pid").count() >= 2);
+        assert!(stop < run);
+        assert!(calls[stop + 1..run].iter().filter(|v| *v == "pid").count() >= 2);
+        assert!(!calls.iter().any(|v| v == "/End"));
         ctx.execute(ServiceCommand::Uninstall).unwrap();
+        assert!(!fake.0.borrow().calls.iter().any(|v| v == "/End"));
         assert_eq!(
             std::fs::read_to_string(tmp.path().join("keep")).unwrap(),
             "data"
         );
+    }
+    #[test]
+    fn new_instance_before_restart_or_uninstall_is_not_mutated() {
+        for command in [ServiceCommand::Restart, ServiceCommand::Uninstall] {
+            let tmp = temp();
+            let fake = Fake::default();
+            let ctx = context(&fake, tmp.path());
+            ctx.execute(install()).unwrap();
+            let previous_calls = fake.0.borrow().calls.len();
+            fake.0
+                .borrow_mut()
+                .pid_responses
+                .extend([Some(42), None, Some(99)]);
+            let err = ctx.execute(command).unwrap_err();
+            assert!(err.contains("running instance"), "{err}");
+            let state = fake.0.borrow();
+            let subsequent = &state.calls[previous_calls..];
+            assert!(subsequent.iter().any(|v| v == "graceful-stop"));
+            assert!(
+                !subsequent
+                    .iter()
+                    .any(|v| matches!(v.as_str(), "/End" | "/Run" | "/Delete"))
+            );
+        }
     }
     #[test]
     fn timeout_or_foreign_host_never_ends_task() {
