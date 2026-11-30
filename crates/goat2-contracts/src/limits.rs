@@ -16,6 +16,16 @@
 /// and the open enums `RequestOrigin`, `GoatBotAlerts` and `ChannelAttentionKind`, under that rule.
 pub const LOG_FORMAT_VERSION: u32 = 1;
 
+/// `v` of a `provider.switched` line (C5-24): one above [LOG_FORMAT_VERSION], so a reader that
+/// does not fold the move stops at it (unsupported line: the thread reads as written by a newer
+/// build) instead of skipping it and folding later lines, such as the next `run.started` and its
+/// engine ref, under the old instance. A `checkpoint` whose fold holds a pending handoff is written
+/// at this version too, so the fence survives compaction (the switch moved into a sealed segment,
+/// the hot log starting at that checkpoint). A reader that folds `provider.switched` reads a line
+/// whose `v` equals its event's `LogEvent::line_version`; every other line stays at
+/// [LOG_FORMAT_VERSION].
+pub const PROVIDER_SWITCHED_LINE_VERSION: u32 = 2;
+
 /// Bot instructions limit in characters (Unicode scalar values), checked by serde and by the JSON
 /// Schema `maxLength` alike (v1 `BotInstructions`).
 pub const BOT_INSTRUCTIONS_MAX_CHARS: usize = 16384;
@@ -61,6 +71,13 @@ pub const DECISION_ITEM_MAX_BYTES: usize = 512 * 1024;
 
 /// Format version of `card.json` (`CardFile.v`).
 pub const CARD_FILE_FORMAT_VERSION: u32 = 1;
+/// `CardFile.v` while its fold holds a pending handoff (C5-24): a cache an older store cannot use
+/// (its decoder takes only [CARD_FILE_FORMAT_VERSION]), so it rebuilds from the log and stops at
+/// the v 2 switch or checkpoint line ([PROVIDER_SWITCHED_LINE_VERSION]) instead of trusting a card
+/// at the log tail and dropping the pending handoff. Covers `card.json` and the card index row,
+/// which stores the same document. A reader with the fold takes a card file whose `v` is
+/// [crate::CardFile::version_for] its fold.
+pub const CARD_FILE_PENDING_HANDOFF_VERSION: u32 = 2;
 
 /// u64 counters on the wire (seq, cardSeq, generation, sizes, offsets, durations, token counts)
 /// stay at or below this so JavaScript numbers are exact. Generated JSON Schemas carry it as

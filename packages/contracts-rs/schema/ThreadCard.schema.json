@@ -44,6 +44,10 @@
       ],
       "type": "object"
     },
+    "ContextHandoffId": {
+      "description": "One move of a started thread to another provider instance (v1 `ContextHandoffId`). Host\nmade, 1..=256 UTF-16 units; the store refuses an empty or longer one on append.",
+      "type": "string"
+    },
     "EngineConfig": {
       "description": "Engine settings for a thread, with v1 `OrchestrationV2AppThread` field names.",
       "properties": {
@@ -187,6 +191,18 @@
         "threadId",
         "seq",
         "runId"
+      ],
+      "type": "object"
+    },
+    "HandoffPending": {
+      "description": "[ThreadCard::handoff_pending]: the pending move's handoff id.",
+      "properties": {
+        "contextHandoffId": {
+          "$ref": "#/$defs/ContextHandoffId"
+        }
+      },
+      "required": [
+        "contextHandoffId"
       ],
       "type": "object"
     },
@@ -873,6 +889,10 @@
           "type": "null"
         }
       ]
+    },
+    "handoffPending": {
+      "$ref": "#/$defs/HandoffPending",
+      "description": "A provider move whose handoff has not settled (G16): derived from `Fold.pendingHandoff`,\npersisted with the card so the host finds every pending handoff at start without reading\nfolds. Absent when none; null is invalid."
     },
     "id": {
       "$ref": "#/$defs/ThreadId"

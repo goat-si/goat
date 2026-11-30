@@ -31,6 +31,7 @@ fn provider_usage_is_present_without_account_id() {
     let frame = goat2_contracts::HostFrame::Providers {
         sub_id: "sub".into(),
         providers: vec![parsed],
+        provider_handoff: false,
     };
     let wire = serde_json::to_string(&frame).unwrap();
     assert!(!wire.contains("accountId") && !wire.contains("private"));

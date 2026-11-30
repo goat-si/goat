@@ -244,6 +244,24 @@ but not in the index row's doc, so startup stays small: a slot loaded from an in
 from card.json on first touch (card.json at the row's exact state), else replays the log; no
 card.json or row is written before that restore.
 
+Provider move (G16, lane C C5-24): `provider.switched` moves a started thread (an input or a run)
+to another provider instance. Append refuses it unless the new instance differs, `modelSelection`
+names it, `from*` match the card's current instance and model, and nothing is in flight: no active
+run, pending steer, starting input, resend hold or open resend request, no open engine request
+outside a run (an agent's ask and a usage limit do not block; an unknown origin counts as the
+engine's), and no other pending handoff.
+Queued inputs stay for the new engine. The fold sets `card.engine.providerInstanceId` and
+`modelSelection`, clears `card.engineRef` (the next `run.started` records the new session) and keeps
+`Fold.pendingHandoff`, shown as `card.handoffPending`, until an `item.completed` handoff with the same
+`contextHandoffId` and `ready` or `failed` arrives (append refuses a `pending` handoff item; a handoff
+item with another id settles nothing). A failed handoff keeps the move. The store never settles a
+pending handoff itself: it survives restarts, and the host finds it from the cards.
+`provider.switched` is the one line written at v 2 (`LogEvent::line_version`; `LogLine::new` sets it), so a
+reader without this fold stops at it instead of folding the next `run.started` under the old
+instance. `line::decode` folds a line whose `v` is its event type's line version; any other line above
+v 1 is a newer build's and stops the thread as unsupported, and a `provider.switched` at v 1 is
+corrupt.
+
 ## Cursor contract
 
 | Call | Condition | Result |

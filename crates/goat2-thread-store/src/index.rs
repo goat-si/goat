@@ -349,10 +349,13 @@ impl Index {
 }
 
 /// Decode a row's `doc`.
+/// A cached card file this build folds: its `v` must be the one `CardFile::new` writes for its
+/// fold (v 2 while a provider handoff is pending, else v 1, C5-24). Anything else is a cache miss,
+/// so the thread is rebuilt from its log.
 pub fn decode_doc(doc: &str) -> Option<CardFile> {
     serde_json::from_str::<CardFile>(doc)
         .ok()
-        .filter(|f| f.v == crate::contract::CARD_FILE_FORMAT_VERSION)
+        .filter(|f| f.v == CardFile::version_for(&f.fold))
 }
 
 #[cfg(test)]

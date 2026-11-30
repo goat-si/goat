@@ -529,6 +529,32 @@
         }
       ]
     },
+    "ContextHandoffId": {
+      "description": "One move of a started thread to another provider instance (v1 `ContextHandoffId`). Host\nmade, 1..=256 UTF-16 units; the store refuses an empty or longer one on append.",
+      "type": "string"
+    },
+    "CoveredRunOrdinals": {
+      "description": "The runs a handoff carried over (v1 `OrchestrationV2ContextHandoff.coveredRunOrdinals`,\norchestrationV2.ts:1012-1015 @ 916b5ccc1b2): the thread's run ordinals `from` to `to`,\ninclusive, counting from 1 in `run.started` order. `1 <= from <= to`, checked on read and on\nwrite. The timeline row reads it as \"handed off `to - from + 1` turns\".",
+      "properties": {
+        "from": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "to": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
     "CreationSource": {
       "anyOf": [
         {
@@ -869,6 +895,10 @@
           },
           "type": "array"
         },
+        "pendingHandoff": {
+          "$ref": "#/$defs/PendingHandoff",
+          "description": "The provider move waiting for its handoff item (see [PendingHandoff]). Absent when none;\nnull is invalid; checkpoints written before this field read as none."
+        },
         "pendingSteers": {
           "description": "Steers between their `input.steering` and the engine's answer (see the send-boundary rules\nabove). Omitted when empty; checkpoints written before this field read as empty.",
           "items": {
@@ -993,6 +1023,50 @@
         "runId"
       ],
       "type": "object"
+    },
+    "HandoffPending": {
+      "description": "[ThreadCard::handoff_pending]: the pending move's handoff id.",
+      "properties": {
+        "contextHandoffId": {
+          "$ref": "#/$defs/ContextHandoffId"
+        }
+      },
+      "required": [
+        "contextHandoffId"
+      ],
+      "type": "object"
+    },
+    "HandoffStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "pending",
+            "ready",
+            "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "HandoffStrategy": {
+      "anyOf": [
+        {
+          "enum": [
+            "delta_since_target_last_seen",
+            "fork_delta_summary",
+            "full_thread_summary",
+            "checkpoint_summary",
+            "manual_context"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "HandoffTarget": {
       "anyOf": [
@@ -1842,6 +1916,39 @@
       ],
       "type": "object"
     },
+    "PendingHandoff": {
+      "description": "A provider move whose handoff has not settled (G16). Set by `provider.switched`; cleared by\nan `item.completed` whose body is a `handoff` with the same `contextHandoffId` and\n`handoffStatus` `ready` or `failed` (a handoff item with another id only updates its own\nitem). A failed\nhandoff does not undo the move. It survives a restart as durable intent: the store never\nsettles it; the host finds it through [crate::ThreadCard::handoff_pending] and delivers it with\nthe next run on the new instance (or writes the item `failed` in that run).",
+      "properties": {
+        "at": {
+          "description": "The `provider.switched` line's `at`.",
+          "type": "string"
+        },
+        "contextHandoffId": {
+          "$ref": "#/$defs/ContextHandoffId"
+        },
+        "fromModelSelection": {
+          "$ref": "#/$defs/ModelSelection"
+        },
+        "fromProviderInstanceId": {
+          "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "strategy": {
+          "$ref": "#/$defs/HandoffStrategy"
+        },
+        "toProviderInstanceId": {
+          "$ref": "#/$defs/ProviderInstanceId"
+        }
+      },
+      "required": [
+        "contextHandoffId",
+        "fromProviderInstanceId",
+        "fromModelSelection",
+        "toProviderInstanceId",
+        "strategy",
+        "at"
+      ],
+      "type": "object"
+    },
     "PlanId": {
       "description": "A plan id carried by plan and todo TurnItems.",
       "type": "string"
@@ -2057,6 +2164,40 @@
       },
       "required": [
         "attempt"
+      ],
+      "type": "object"
+    },
+    "ProviderSwitched": {
+      "description": "`provider.switched`: a started thread moves to another provider instance through a context\nhandoff (G16; v1 `thread.provider-switched` and `ContextHandoffService.prepareProviderHandoff`\n@ 916b5ccc1b2). Written as a `v` [crate::limits::PROVIDER_SWITCHED_LINE_VERSION] line, a fence a\nreader that does not fold the move already honours: it stops reading the thread there\n(unsupported line) instead of skipping it and folding the next `run.started`, whose engine ref\nbelongs to the new instance, under the old one. A thread that never started changes instance\nthrough `thread.changed` (G9) and never through this event.\n\nHost rules: write it only when both drivers report `supportsProviderSwitchingViaHandoff`.\nStore validation (lane A, refused as an invalid event otherwise): the thread has started (an\ninput or a run); `providerInstanceId` differs from the card's and comes with its\n`modelSelection`; nothing is in flight (no active run, pending steer, starting input, open\nsteer or resend hold, open engine request outside a run, or other pending handoff). Queued\ninputs stay queued and go to the new instance.\n\nFold: `card.engine.providerInstanceId` and `modelSelection` follow the move, `card.engineRef`\nclears (the old native session never resumes; the next `run.started` records the new one), and\n[Fold::pending_handoff] holds the move until the handoff item settles (see there).",
+      "properties": {
+        "contextHandoffId": {
+          "$ref": "#/$defs/ContextHandoffId"
+        },
+        "fromModelSelection": {
+          "$ref": "#/$defs/ModelSelection"
+        },
+        "fromProviderInstanceId": {
+          "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "modelSelection": {
+          "$ref": "#/$defs/ModelSelection",
+          "description": "Its model selection from this move on."
+        },
+        "providerInstanceId": {
+          "$ref": "#/$defs/ProviderInstanceId",
+          "description": "The instance the thread moves to."
+        },
+        "strategy": {
+          "$ref": "#/$defs/HandoffStrategy"
+        }
+      },
+      "required": [
+        "contextHandoffId",
+        "providerInstanceId",
+        "modelSelection",
+        "fromProviderInstanceId",
+        "fromModelSelection",
+        "strategy"
       ],
       "type": "object"
     },
@@ -2770,6 +2911,10 @@
             }
           ]
         },
+        "handoffPending": {
+          "$ref": "#/$defs/HandoffPending",
+          "description": "A provider move whose handoff has not settled (G16): derived from `Fold.pendingHandoff`,\npersisted with the card so the host finds every pending handoff at start without reading\nfolds. Absent when none; null is invalid."
+        },
         "id": {
           "$ref": "#/$defs/ThreadId"
         },
@@ -3068,7 +3213,7 @@
               "type": "null"
             }
           ],
-          "description": "Host-written with modelSelection only while the thread has never started."
+          "description": "Host-written with modelSelection only while the thread has never started (G9). A started\nthread changes instance only through `provider.switched` (G16)."
         },
         "runtimeMode": {
           "anyOf": [
@@ -4186,6 +4331,70 @@
           "type": "object"
         },
         {
+          "description": "A started thread moved to another provider instance (G16; v1 `handoff`,\norchestrationV2.ts:1623-1641 @ 916b5ccc1b2). Written in the first run on the new instance,\nbefore that run's input reaches the engine: live with `handoffStatus` `pending` while the\nhost delivers the context, then `item.completed` with `ready`, or `failed` when delivery\nfailed and the run goes on without it. The move itself is the `provider.switched` event\nwith the same\n`contextHandoffId`; a failed handoff does not undo it. v1's provider thread ids are left\nout: GOAT 2 has none, and the move clears the card's engine ref instead.",
+          "properties": {
+            "contextHandoffId": {
+              "$ref": "#/$defs/ContextHandoffId"
+            },
+            "coveredRunOrdinals": {
+              "$ref": "#/$defs/CoveredRunOrdinals",
+              "description": "The runs the context covers; absent when it covers none (`manual_context`). Absent\nonly; null is invalid."
+            },
+            "fromModelSelections": {
+              "items": {
+                "$ref": "#/$defs/ModelSelection"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "fromProviderInstanceIds": {
+              "description": "The instances the context came from (the host writes one).",
+              "items": {
+                "$ref": "#/$defs/ProviderInstanceId"
+              },
+              "type": "array"
+            },
+            "handoffStatus": {
+              "$ref": "#/$defs/HandoffStatus",
+              "description": "Named apart from the item's own `status`, which shares the flattened object (as\n`screen_cell`'s `cellStatus`)."
+            },
+            "strategy": {
+              "$ref": "#/$defs/HandoffStrategy"
+            },
+            "summary": {
+              "description": "The context the new instance was given, when the strategy made one. The host builds it\nfrom the log and passes it through the same redaction as every other item (the\nsession-token and private-home rule and the credential ruleset, P3-V's secret values):\nit never carries a raw secret from the old session.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "toModel": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "toProviderInstanceId": {
+              "$ref": "#/$defs/ProviderInstanceId"
+            },
+            "type": {
+              "const": "handoff",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "contextHandoffId",
+            "fromProviderInstanceIds",
+            "toProviderInstanceId",
+            "strategy",
+            "handoffStatus"
+          ],
+          "type": "object"
+        },
+        {
           "properties": {
             "message": {
               "type": "string"
@@ -4495,6 +4704,7 @@
               "thread_created",
               "dynamic_tool",
               "compaction",
+              "handoff",
               "system_notice",
               "error",
               "subagent",
@@ -4707,7 +4917,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "The 16 log events.",
+  "description": "The 17 log events.",
   "oneOf": [
     {
       "$ref": "#/$defs/ThreadCreated",
@@ -4909,6 +5119,19 @@
       "properties": {
         "type": {
           "const": "checkpoint",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    {
+      "$ref": "#/$defs/ProviderSwitched",
+      "properties": {
+        "type": {
+          "const": "provider.switched",
           "type": "string"
         }
       },

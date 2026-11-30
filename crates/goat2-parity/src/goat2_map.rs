@@ -158,6 +158,11 @@ fn map_log_event(thread: &str, event: &LogEvent) -> Result<Vec<TraceEvent>, Mapp
         | LogEvent::UserNotified(_)
         | LogEvent::InputSteering(_)
         | LogEvent::Checkpoint(_) => {}
+        // A provider move has no trace event yet: fail the mapping rather than compare a run
+        // that silently lost it (C5-24 review).
+        LogEvent::ProviderSwitched(_) => {
+            return Err(MappingError::Unmapped("provider.switched".into()));
+        }
     }
     Ok(out)
 }

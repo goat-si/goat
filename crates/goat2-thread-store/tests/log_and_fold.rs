@@ -127,6 +127,14 @@ fn every_event_type_is_written_and_reencodes_byte_for_byte() {
             ],
         )
         .unwrap();
+    // G16: the started thread, with nothing in flight, moves to another provider instance.
+    let switched: LogEvent = serde_json::from_value(serde_json::json!({"type": "provider.switched",
+        "contextHandoffId": "h1", "providerInstanceId": "claude",
+        "modelSelection": {"instanceId": "claude", "model": "claude-opus"},
+        "fromProviderInstanceId": "codex", "fromModelSelection": {"instanceId": "codex", "model": "gpt-test"},
+        "strategy": "full_thread_summary"}))
+    .unwrap();
+    store.append(&p, vec![switched]).unwrap();
     let text = log_text(dir.path(), "p");
     let mut tags = std::collections::BTreeSet::new();
     for raw in text.lines().skip(1) {

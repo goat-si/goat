@@ -316,6 +316,80 @@ crate::open_enum! {
 }
 
 crate::open_enum! {
+    /// How a provider handoff carries the thread's context to the new instance (v1
+    /// `orchestrationV2.ts:1633-1639` @ 916b5ccc1b2). The GOAT 2 host writes
+    /// `full_thread_summary` first and `delta_since_target_last_seen` later.
+    pub enum HandoffStrategy {
+    DeltaSinceTargetLastSeen => "delta_since_target_last_seen",
+    ForkDeltaSummary => "fork_delta_summary",
+    FullThreadSummary => "full_thread_summary",
+    CheckpointSummary => "checkpoint_summary",
+    ManualContext => "manual_context",
+    }
+}
+
+crate::open_enum! {
+    /// Where a provider handoff stands (v1 `OrchestrationV2ContextHandoff.status`,
+    /// orchestrationV2.ts:1023, folded into the item). `pending` only on a live item; the
+    /// item's `item.completed` carries `ready` or `failed`. v1's `superseded` is left out: the
+    /// host refuses a second move while one is pending.
+    pub enum HandoffStatus {
+    Pending => "pending",
+    Ready => "ready",
+    Failed => "failed",
+    }
+}
+
+/// The runs a handoff carried over (v1 `OrchestrationV2ContextHandoff.coveredRunOrdinals`,
+/// orchestrationV2.ts:1012-1015 @ 916b5ccc1b2): the thread's run ordinals `from` to `to`,
+/// inclusive, counting from 1 in `run.started` order. `1 <= from <= to`, checked on read and on
+/// write. The timeline row reads it as "handed off `to - from + 1` turns".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CoveredRunOrdinals {
+    #[schemars(range(min = 1))]
+    pub from: u32,
+    #[schemars(range(min = 1))]
+    pub to: u32,
+}
+
+impl Serialize for CoveredRunOrdinals {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Out {
+            from: u32,
+            to: u32,
+        }
+        if self.from == 0 || self.from > self.to {
+            return Err(serde::ser::Error::custom("invalid covered runs"));
+        }
+        Out {
+            from: self.from,
+            to: self.to,
+        }
+        .serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for CoveredRunOrdinals {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            from: u32,
+            to: u32,
+        }
+        let r = Raw::deserialize(d)?;
+        if r.from == 0 || r.from > r.to {
+            return Err(serde::de::Error::custom("invalid covered runs"));
+        }
+        Ok(Self {
+            from: r.from,
+            to: r.to,
+        })
+    }
+}
+
+crate::open_enum! {
     /// v1 `OrchestrationV2ProviderFailureClass`.
     pub enum ProviderFailureClass {
     UsageLimit => "usage_limit",
@@ -858,6 +932,47 @@ pub enum TurnItemBody {
         #[ts(as = "Option<u64>")]
         after_token_count: Option<u64>,
     },
+    /// A started thread moved to another provider instance (G16; v1 `handoff`,
+    /// orchestrationV2.ts:1623-1641 @ 916b5ccc1b2). Written in the first run on the new instance,
+    /// before that run's input reaches the engine: live with `handoffStatus` `pending` while the
+    /// host delivers the context, then `item.completed` with `ready`, or `failed` when delivery
+    /// failed and the run goes on without it. The move itself is the `provider.switched` event
+    /// with the same
+    /// `contextHandoffId`; a failed handoff does not undo it. v1's provider thread ids are left
+    /// out: GOAT 2 has none, and the move clears the card's engine ref instead.
+    Handoff {
+        context_handoff_id: crate::ids::ContextHandoffId,
+        /// The instances the context came from (the host writes one).
+        from_provider_instance_ids: Vec<ProviderInstanceId>,
+        to_provider_instance_id: ProviderInstanceId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        from_model_selections: Option<Vec<crate::model::ModelSelection>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        to_model: Option<String>,
+        strategy: HandoffStrategy,
+        /// The runs the context covers; absent when it covers none (`manual_context`). Absent
+        /// only; null is invalid.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "CoveredRunOrdinals")]
+        covered_run_ordinals: Option<CoveredRunOrdinals>,
+        /// The context the new instance was given, when the strategy made one. The host builds it
+        /// from the log and passes it through the same redaction as every other item (the
+        /// session-token and private-home rule and the credential ruleset, P3-V's secret values):
+        /// it never carries a raw secret from the old session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        summary: Option<String>,
+        /// Named apart from the item's own `status`, which shares the flattened object (as
+        /// `screen_cell`'s `cellStatus`).
+        handoff_status: HandoffStatus,
+    },
     SystemNotice {
         message: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -948,7 +1063,7 @@ pub struct TurnItemBodyUnknown {
 
 fn unknown_item_schema(schema: &mut schemars::Schema) {
     if let Some(properties) = schema.get_mut("properties").and_then(|p| p.as_object_mut()) {
-        properties.insert("type".into(), serde_json::json!({"type":"string", "not":{"enum":["user_message", "assistant_message", "reasoning", "proposed_plan", "todo_list", "user_input_request", "approval_request", "file_change", "command_execution", "web_search", "file_search", "checkpoint", "thread_created", "dynamic_tool", "compaction", "system_notice", "error", "subagent", "workspace_preparation", "screen_cell"]}}));
+        properties.insert("type".into(), serde_json::json!({"type":"string", "not":{"enum":["user_message", "assistant_message", "reasoning", "proposed_plan", "todo_list", "user_input_request", "approval_request", "file_change", "command_execution", "web_search", "file_search", "checkpoint", "thread_created", "dynamic_tool", "compaction", "handoff", "system_notice", "error", "subagent", "workspace_preparation", "screen_cell"]}}));
     }
 }
 
@@ -976,6 +1091,7 @@ impl<'de> Deserialize<'de> for TurnItemBodyUnknown {
                 | "thread_created"
                 | "dynamic_tool"
                 | "compaction"
+                | "handoff"
                 | "system_notice"
                 | "error"
                 | "subagent"
@@ -1010,6 +1126,7 @@ impl TurnItemBody {
             Self::ThreadCreated { .. } => "thread_created",
             Self::DynamicTool { .. } => "dynamic_tool",
             Self::Compaction { .. } => "compaction",
+            Self::Handoff { .. } => "handoff",
             Self::SystemNotice { .. } => "system_notice",
             Self::Error { .. } => "error",
             Self::Subagent { .. } => "subagent",

@@ -39,8 +39,10 @@ pub fn encode(line: &LogLine) -> serde_json::Result<Vec<u8>> {
 /// Decode one line (without its newline). A known type that does not decode is an error, never
 /// "unknown".
 pub fn decode(bytes: &[u8]) -> Result<Parsed, String> {
+    // Each event type is written at its own line version (LogEvent::line_version: v 1, or v 2 for
+    // provider.switched, C5-24): a line at exactly that version is this build's to fold.
     if let Ok(line) = serde_json::from_slice::<LogLine>(bytes)
-        && line.v == LOG_FORMAT_VERSION
+        && line.v == line.event.line_version()
         && line.seq > 0
     {
         return Ok(Parsed::Event(Box::new(line)));
@@ -63,11 +65,18 @@ pub fn decode(bytes: &[u8]) -> Result<Parsed, String> {
     if seq == 0 {
         return Err("seq is 0".into());
     }
+    if v == 0 {
+        return Err(format!("line {seq} has v 0"));
+    }
+    // Any other line above v 1 needs a fold this build lacks (a newer build's): stop there.
     if v > u64::from(LOG_FORMAT_VERSION) {
         return Ok(Parsed::Unsupported { seq, v, kind });
     }
-    if v == 0 {
-        return Err(format!("line {seq} has v 0"));
+    if kind == "provider.switched" {
+        return Err(format!(
+            "provider.switched line {seq} has v {v}; it is only written at v {}",
+            goat2_contracts::limits::PROVIDER_SWITCHED_LINE_VERSION
+        ));
     }
     if !LogEvent::TYPE_TAGS.contains(&kind.as_str()) {
         return Ok(Parsed::Skip { seq });

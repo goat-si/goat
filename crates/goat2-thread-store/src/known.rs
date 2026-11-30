@@ -21,6 +21,14 @@ fn item(item: &TurnItem) -> Option<&'static str> {
     }
     match &item.body {
         TurnItemBody::Unknown(_) => return Some("item.type"),
+        TurnItemBody::Handoff {
+            strategy,
+            handoff_status,
+            ..
+        } => {
+            require_known!(strategy, "item.strategy");
+            require_known!(handoff_status, "item.handoffStatus");
+        }
         TurnItemBody::WorkspacePreparation {
             reason: Some(reason),
             ..
@@ -231,6 +239,7 @@ pub(crate) fn event(e: &LogEvent) -> Option<&'static str> {
             }
         }
         LogEvent::Checkpoint(e) => return checkpoint(e),
+        LogEvent::ProviderSwitched(e) => require_known!(e.strategy, "strategy"),
         _ => {}
     }
     None

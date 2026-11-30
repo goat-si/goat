@@ -4514,7 +4514,7 @@
       "type": "object"
     },
     {
-      "description": "Change engine settings or follow-up mode; written as `thread.changed`, applies from the\nnext run.",
+      "description": "Change engine settings or follow-up mode; written as `thread.changed`, applies from the\nnext run.\nOn a started thread, a `modelSelection` on another instance is a provider move (G16): the\nhost writes `provider.switched` and hands the context off (see [crate::ProviderSwitched]),\nonly when `providers.providerHandoff` is true and both instances support it. A move asked\nfor during a run waits until the run ends; a second move while one is pending is refused\nwith `conflict` / `handoff_pending`.",
       "properties": {
         "clientRequestId": {
           "maxLength": 256,

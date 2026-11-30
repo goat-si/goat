@@ -2723,7 +2723,71 @@ impl Store {
             LogEvent::ChildReported(e) => {
                 e.summary = clamp_bytes(&e.summary, CHILD_SUMMARY_MAX_BYTES);
             }
+            // G16: a started thread moves to another instance only with nothing in flight.
+            LogEvent::ProviderSwitched(e) => {
+                if fold.counters.inputs == 0 && fold.counters.runs == 0 {
+                    return invalid("provider.switched: the thread has not started; change the instance with thread.changed".into());
+                }
+                if fold.pending_handoff.is_some() {
+                    return invalid("provider.switched: another handoff is pending".into());
+                }
+                if e.provider_instance_id == card.engine.provider_instance_id {
+                    return invalid(
+                        "provider.switched: the thread is already on that instance".into(),
+                    );
+                }
+                if e.model_selection.instance_id != e.provider_instance_id {
+                    return invalid(
+                        "provider.switched: modelSelection must name the new instance".into(),
+                    );
+                }
+                if e.from_provider_instance_id != card.engine.provider_instance_id
+                    || e.from_model_selection != card.engine.model_selection
+                {
+                    return invalid("provider.switched: from does not match the thread's current instance and model".into());
+                }
+                let in_flight = if fold.active_run_id.is_some() {
+                    Some("a run is active")
+                } else if !fold.pending_steers.is_empty() {
+                    Some("a steer is pending")
+                } else if !fold.starting_input_ids.is_empty() {
+                    Some("an input is starting a run")
+                } else if !fold.held_inputs.is_empty()
+                    || fold
+                        .open_requests
+                        .iter()
+                        .any(|r| r.kind == RequestKind::Resend)
+                {
+                    Some("inputs are held for resend")
+                } else if fold.open_requests.iter().any(|r| {
+                    // An engine request raised outside a run lives as long as the old session; a
+                    // move would leave it with nothing to answer it. Agent asks are the thread's,
+                    // and the host withdraws a usage limit itself. An origin from a newer build
+                    // counts as the engine's.
+                    r.run_id.is_none()
+                        && !matches!(r.kind, RequestKind::Resend | RequestKind::UsageLimit)
+                        && !matches!(r.origin, Some(RequestOrigin::Agent))
+                }) {
+                    Some("an engine request is open (resolve it before the move)")
+                } else {
+                    None
+                };
+                if let Some(reason) = in_flight {
+                    return invalid(format!("provider.switched: {reason}"));
+                }
+            }
             LogEvent::ItemCompleted(item) => {
+                // A handoff item reaches the log settled: `pending` is live-only.
+                if let TurnItemBody::Handoff {
+                    handoff_status: HandoffStatus::Pending,
+                    ..
+                } = &item.item.body
+                {
+                    return invalid(
+                        "item.completed for a handoff that is still pending (ready or failed only)"
+                            .into(),
+                    );
+                }
                 // Only finished items reach the log; streaming deltas go to subscribers from
                 // memory (storage.md rule 2), so a fast stream never turns into per-token syncs.
                 if !item_is_finished(&item.item) {

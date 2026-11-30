@@ -1937,6 +1937,11 @@ pub enum ClientFrame {
     },
     /// Change engine settings or follow-up mode; written as `thread.changed`, applies from the
     /// next run.
+    /// On a started thread, a `modelSelection` on another instance is a provider move (G16): the
+    /// host writes `provider.switched` and hands the context off (see [crate::ProviderSwitched]),
+    /// only when `providers.providerHandoff` is true and both instances support it. A move asked
+    /// for during a run waits until the run ends; a second move while one is pending is refused
+    /// with `conflict` / `handoff_pending`.
     ChangeThread {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
@@ -2598,6 +2603,18 @@ pub enum HostFrame {
     Providers {
         sub_id: String,
         providers: Vec<ServerProviderEntry>,
+        /// True when this host can move a started thread to another provider instance (G16,
+        /// `provider.switched`). A UI offers the switch only when this is true AND both
+        /// instances report `supportsProviderSwitchingViaHandoff`, never on the engine flag
+        /// alone. Present only as `true`; absent on hosts before E2's handoff delivery (H2).
+        #[serde(
+            default,
+            skip_serializing_if = "crate::serde_util::is_false",
+            deserialize_with = "crate::serde_util::true_when_present"
+        )]
+        #[ts(type = "true", optional)]
+        #[schemars(schema_with = "crate::serde_util::true_schema")]
+        provider_handoff: bool,
     },
     /// Every open inbox item (answer for `subscribe_inbox`). Without `part` the frame is the whole
     /// list, as before. With `part` (C5-20; sent only to a subscription that set `acceptParts`)

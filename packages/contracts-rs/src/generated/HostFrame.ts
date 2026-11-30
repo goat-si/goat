@@ -38,7 +38,14 @@ import type { TurnItem } from "./TurnItem.ts";
 /**
  * Frames the host sends.
  */
-export type HostFrame = { "type": "fleet", subId: string, snapshot: FleetSnapshot, } | { "type": "host_status", subId: string, pressure: HostPressure, disk: HostDiskPressure, admission: HostAdmission, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "providers", subId: string, providers: Array<ServerProviderEntry>, } | { "type": "inbox", subId: string, items: Array<DecisionItem>, part?: InboxPart, } | { "type": "attention", subId: string, events: Array<ChannelAttentionEvent>, gap?: AttentionGap, } | { "type": "settings", subId: string, settings: HostSettings,
+export type HostFrame = { "type": "fleet", subId: string, snapshot: FleetSnapshot, } | { "type": "host_status", subId: string, pressure: HostPressure, disk: HostDiskPressure, admission: HostAdmission, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "providers", subId: string, providers: Array<ServerProviderEntry>,
+/**
+ * True when this host can move a started thread to another provider instance (G16,
+ * `provider.switched`). A UI offers the switch only when this is true AND both
+ * instances report `supportsProviderSwitchingViaHandoff`, never on the engine flag
+ * alone. Present only as `true`; absent on hosts before E2's handoff delivery (H2).
+ */
+providerHandoff?: true, } | { "type": "inbox", subId: string, items: Array<DecisionItem>, part?: InboxPart, } | { "type": "attention", subId: string, events: Array<ChannelAttentionEvent>, gap?: AttentionGap, } | { "type": "settings", subId: string, settings: HostSettings,
 /**
  * True when the host injects external MCP servers and `agentToolListing` into engine
  * sessions (W4-3 Slice 2). Absent or `false` in Slice 1 so the UI shows an honest notice.

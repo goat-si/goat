@@ -11,10 +11,16 @@ const CARD: &str = include_str!("frozen_v1/card.json");
 /// Event types added after the freeze (the additive change format v1 allows: readers skip types
 /// they do not know, see `parse_log_line`). The frozen sample cannot contain them; each must
 /// have a canonical `log_line` fixture instead. Add a type here only when it is new.
-const ADDED_AFTER_FREEZE: &[(&str, &str)] = &[(
-    "input.steering",
-    include_str!("fixtures/log_line/input_steering.json"),
-)];
+const ADDED_AFTER_FREEZE: &[(&str, &str)] = &[
+    (
+        "input.steering",
+        include_str!("fixtures/log_line/input_steering.json"),
+    ),
+    (
+        "provider.switched",
+        include_str!("fixtures/log_line/provider_switched.json"),
+    ),
+];
 
 #[test]
 fn frozen_log_decodes_and_reencodes_unchanged() {
