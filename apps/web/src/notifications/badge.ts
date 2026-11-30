@@ -5,10 +5,17 @@
 let originalFavicon: HTMLLinkElement | undefined;
 let badgeFavicon: HTMLLinkElement | undefined;
 let shown: number | null = null;
+const listeners = new Set<(count: number) => void>();
+export function watchNotificationBadge(listener: (count: number) => void): () => void {
+  listeners.add(listener);
+  listener(shown ?? 0);
+  return () => { listeners.delete(listener); };
+}
 
 export function setNotificationBadge(count: number) {
   if (count === shown) return;
   shown = count;
+  for (const listener of listeners) listener(count);
   const bridge = window.goat2Desktop;
   let image: string | null = null;
   if (count > 0 && (!bridge || bridge.platform === "win32")) {

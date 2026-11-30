@@ -24,6 +24,8 @@ import {
   ipcMain,
   nativeImage,
   nativeTheme,
+  Menu,
+  Tray,
   powerSaveBlocker,
   powerMonitor,
   screen,
@@ -34,6 +36,9 @@ import {
 } from "electron";
 import { HostSupervisor, type HostState } from "./hostSupervisor.ts";
 import { installDesktopSystemWake } from "./app/DesktopSystemWake.ts";
+import { installDesktopTray } from "./tray/DesktopTray.ts";
+import { createTrayPicks } from "./tray/trayPicks.ts";
+import { parseTrayMenuPayload, type TrayAction } from "./tray/trayMenuPayload.ts";
 import { QUIT_BUTTONS, quitDialogText, quitPrompt } from "./quitPrompt.ts";
 import { applyEngineHelperEnv } from "./backend/engineHelperEnv.ts";
 import {
@@ -451,6 +456,37 @@ function reloadStaleWindows(key: string | null): void {
 }
 
 const mainWindow = (): BrowserWindow | undefined => liveAppWindows()[0];
+
+const trayPicks = createTrayPicks<TrayAction, { isDestroyed(): boolean; send(channel: string, action: TrayAction): void }>(IPC_CHANNELS.TRAY_ACTION);
+const trayRenderers = new WeakMap<Electron.WebContents, { isDestroyed(): boolean; send(channel: string, action: TrayAction): void }>();
+let desktopTray: ReturnType<typeof installDesktopTray> | undefined;
+ipcMain.on(IPC_CHANNELS.TRAY_MENU, (event, value: unknown) => {
+  if (!trustedInvoke(event)) return;
+  const menu = parseTrayMenuPayload(value);
+  if (!menu) return;
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win || win.isDestroyed()) return;
+  let renderer = trayRenderers.get(event.sender);
+  if (!renderer) {
+    renderer = { isDestroyed: () => win.isDestroyed() || win.webContents.isDestroyed(),
+      send: (_channel, action) => win.webContents.send(IPC_CHANNELS.TRAY_ACTION, action) };
+    const registered = renderer;
+    trayRenderers.set(event.sender, renderer);
+    event.sender.on('did-start-loading', () => { trayPicks.gone(registered); });
+    event.sender.once('destroyed', () => { trayPicks.gone(registered); });
+  }
+  trayPicks.listening(renderer);
+  desktopTray?.update(menu);
+});
+
+function activateTrayWindow(): void {
+  const win = mainWindow() ?? createWindow();
+  if (!win.isDestroyed()) reveal(win);
+}
+function pickTrayAction(action: TrayAction): void {
+  activateTrayWindow();
+  trayPicks.pick(action);
+}
 
 function reveal(win: BrowserWindow): void {
   if (win.isMinimized()) win.restore();
@@ -1045,6 +1081,18 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   void app.whenReady().then(() => {
+    desktopTray = installDesktopTray({ platform: process.platform, appName: DISPLAY_NAME,
+      createImage: () => nativeImage.createEmpty(), createTray: image => {
+        const tray = new Tray(image);
+        return { setContextMenu: menu => tray.setContextMenu(menu as Electron.Menu), setToolTip: text => tray.setToolTip(text),
+          on: (_event, listener) => tray.on("click", listener), destroy: () => tray.destroy() };
+      },
+      buildMenu: items => Menu.buildFromTemplate(items),
+      actions: { inbox: () => pickTrayAction({ kind: 'inbox' }),
+        openThread: thread => pickTrayAction({ kind: 'open-thread', threadId: thread.threadId }),
+        openApp: activateTrayWindow, newThread: () => pickTrayAction({ kind: 'new-thread' }), quit: () => app.quit() },
+    });
+    app.once('will-quit', () => desktopTray?.destroy());
     installDesktopSystemWake(powerMonitor, Date.now, (event) => {
       for (const win of BrowserWindow.getAllWindows()) win.webContents.send(IPC_CHANNELS.SYSTEM_WAKE, event);
     });

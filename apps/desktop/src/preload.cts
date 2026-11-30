@@ -164,6 +164,17 @@ const preview: DesktopPreviewBridge = Object.freeze({
 } satisfies DesktopPreviewBridge);
 
 const trustedDesktopApi = Object.freeze({
+  setTrayMenu: (payload: import('./tray/trayMenuPayload.ts').TrayMenuPayload): void => ipcRenderer.send("goat2:tray-menu", payload),
+  onTrayAction: (listener: (action: import('./tray/trayMenuPayload.ts').TrayAction) => void): (() => void) => {
+    const wrapped = (_event: Electron.IpcRendererEvent, payload: unknown) => {
+      if (typeof payload !== 'object' || payload === null) return;
+      const action = payload as Record<string, unknown>;
+      if (action.kind === 'inbox' || action.kind === 'new-thread') listener({ kind: action.kind });
+      else if (action.kind === 'open-thread' && typeof action.threadId === 'string' && action.threadId.length > 0 && action.threadId.length <= 200) listener({ kind: 'open-thread', threadId: action.threadId });
+    };
+    ipcRenderer.on("goat2:tray-action", wrapped);
+    return () => ipcRenderer.removeListener("goat2:tray-action", wrapped);
+  },
   preview,
   onSystemWake: (listener: (event: { reason: "suspend" | "resume" | "unlock-screen"; asleepMs: number | null }) => void): (() => void) => {
     const wrapped = (_event: Electron.IpcRendererEvent, payload: unknown) => {

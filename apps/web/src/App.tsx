@@ -50,6 +50,7 @@ import { BotSettingsMain } from "./providers/BotSettings.tsx";
 import { useProviderLock } from "./providers/lock.ts";
 import { followUpModeOf } from "./host/followUpMode.ts";
 import { useDesktopBridges } from "./desktop/useDesktopBridges.ts";
+import { startTrayMenuFeed } from "./desktop/trayMenuFeed.ts";
 
 /** Live resolved keybinding lookup for daily shell shortcuts (W6-W4). */
 const liveShortcutLookup = {
@@ -84,6 +85,11 @@ export function App({ ui: store, scene }: { ui: UiStore; scene: string | null })
 
 /** Thread notifications and the dock badge (the count of what waits on the person, PRD part6/health.md 알림). */
 function NotificationsMount({ ui }: { ui: UiStore }) {
+  const client = useClient();
+  useEffect(() => {
+    const bridge = window.goat2Desktop;
+    if (bridge) return startTrayMenuFeed(client, ui, bridge);
+  }, [client, ui]);
   return <ThreadNotifications ui={ui} />;
 }
 
