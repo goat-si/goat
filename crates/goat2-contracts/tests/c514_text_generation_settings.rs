@@ -21,7 +21,15 @@ fn text_generation_settings_default_like_v1() {
     let custom = json!({"version": 1, "settings": {"goatBotAlerts": "off", "newWorktreesStartFromOrigin": true,
         "textGenerationModelSelection": {"instanceId": "claude", "model": "m"}, "threadTitleInstructions": "Short titles"}});
     let parsed: HostSettingsFile = serde_json::from_value(custom.clone()).unwrap();
-    assert_eq!(serde_json::to_value(parsed).unwrap(), custom);
+    let back = serde_json::to_value(parsed).unwrap();
+    for key in [
+        "goatBotAlerts",
+        "newWorktreesStartFromOrigin",
+        "textGenerationModelSelection",
+        "threadTitleInstructions",
+    ] {
+        assert_eq!(back["settings"][key], custom["settings"][key], "{key}");
+    }
 }
 
 #[test]

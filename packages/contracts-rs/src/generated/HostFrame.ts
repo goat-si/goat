@@ -38,7 +38,12 @@ import type { TurnItem } from "./TurnItem.ts";
 /**
  * Frames the host sends.
  */
-export type HostFrame = { "type": "fleet", subId: string, snapshot: FleetSnapshot, } | { "type": "host_status", subId: string, pressure: HostPressure, disk: HostDiskPressure, admission: HostAdmission, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "providers", subId: string, providers: Array<ServerProviderEntry>, } | { "type": "inbox", subId: string, items: Array<DecisionItem>, part?: InboxPart, } | { "type": "attention", subId: string, events: Array<ChannelAttentionEvent>, gap?: AttentionGap, } | { "type": "settings", subId: string, settings: HostSettings, } | { "type": "cards_reset", subId: string, reason: ResetReason, epoch: Epoch, machine?: MachineRef, } | { "type": "card_changed", subId: string, card: ThreadCard, } | { "type": "card_removed",
+export type HostFrame = { "type": "fleet", subId: string, snapshot: FleetSnapshot, } | { "type": "host_status", subId: string, pressure: HostPressure, disk: HostDiskPressure, admission: HostAdmission, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "providers", subId: string, providers: Array<ServerProviderEntry>, } | { "type": "inbox", subId: string, items: Array<DecisionItem>, part?: InboxPart, } | { "type": "attention", subId: string, events: Array<ChannelAttentionEvent>, gap?: AttentionGap, } | { "type": "settings", subId: string, settings: HostSettings,
+/**
+ * True when the host injects external MCP servers and `agentToolListing` into engine
+ * sessions (W4-3 Slice 2). Absent or `false` in Slice 1 so the UI shows an honest notice.
+ */
+externalMcpInjectionEnabled?: boolean, } | { "type": "cards_reset", subId: string, reason: ResetReason, epoch: Epoch, machine?: MachineRef, } | { "type": "card_changed", subId: string, card: ThreadCard, } | { "type": "card_removed",
 /**
  * Forwarded origin; absent for this host.
  */

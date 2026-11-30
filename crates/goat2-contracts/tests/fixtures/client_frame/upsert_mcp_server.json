@@ -1,0 +1,16 @@
+{
+  "type": "upsert_mcp_server",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "name": "linear",
+  "server": {
+    "transport": "http",
+    "enabled": true,
+    "url": "https://mcp.linear.app/sse",
+    "headers": {
+      "Authorization": {
+        "kind": "keep"
+      }
+    }
+  }
+}

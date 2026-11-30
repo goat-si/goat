@@ -7,6 +7,23 @@
       "instanceId": "claude",
       "model": "example"
     },
-    "threadTitleInstructions": "Keep titles short"
+    "threadTitleInstructions": "Keep titles short",
+    "disabledGlobalSkills": ["goat:my-skill"],
+    "agentToolListing": "full",
+    "enableAgentThemeWrites": true,
+    "disabledBuiltInSkills": ["goat-docs"],
+    "mcpServers": {
+      "linear": {
+        "transport": "http",
+        "enabled": true,
+        "url": "https://mcp.linear.app/sse",
+        "headers": {
+          "Authorization": {
+            "hasValue": true,
+            "source": "stored"
+          }
+        }
+      }
+    }
   }
 }

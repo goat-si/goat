@@ -1,0 +1,143 @@
+{
+  "$defs": {
+    "McpSecretInput": {
+      "description": "Write-only secret value submitted in `UpsertMcpServer`.\n\n`Debug` is redacted and deserialization errors are fixed strings so secret material is never\nprinted or echoed.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Preserve the existing stored secret for this key.",
+          "properties": {
+            "kind": {
+              "const": "keep",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Write a new secret value (or preserve existing when equal to [SECRET_REDACTED]).",
+          "properties": {
+            "kind": {
+              "const": "value",
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Store a P3-V [crate::SecretReference] (e.g. `op://...`) for this key.",
+          "properties": {
+            "kind": {
+              "const": "reference",
+              "type": "string"
+            },
+            "reference": {
+              "$ref": "#/$defs/SecretReference"
+            }
+          },
+          "required": [
+            "kind",
+            "reference"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SecretReference": {
+      "description": "v1 `SecretReference`: a pointer into a password manager (stage 2), e.g. a 1Password `op://` path.\nReading applies v1's checks (provider slug of at most 64, one-line reference of at most 1024\nUTF-16 units, both trimmed and non-blank); read errors and `Debug` never show the reference.",
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "reference": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "reference"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Write-only external MCP server payload submitted in `ClientFrame::UpsertMcpServer`.\n\n`Debug` redacts all `env` and `headers` values; deserialization failures return a fixed error\nstring so secret inputs are never echoed.",
+  "oneOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "command": {
+          "type": "string"
+        },
+        "enabled": {
+          "default": true,
+          "type": "boolean"
+        },
+        "env": {
+          "additionalProperties": {
+            "$ref": "#/$defs/McpSecretInput"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "transport": {
+          "const": "stdio",
+          "type": "string"
+        }
+      },
+      "required": [
+        "transport",
+        "command"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": true,
+          "type": "boolean"
+        },
+        "headers": {
+          "additionalProperties": {
+            "$ref": "#/$defs/McpSecretInput"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "transport": {
+          "const": "http",
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "transport",
+        "url"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "McpServerInput"
+}

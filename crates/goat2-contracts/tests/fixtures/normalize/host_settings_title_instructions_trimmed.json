@@ -21,7 +21,12 @@
           }
         ]
       },
-      "threadTitleInstructions": "Short"
+      "threadTitleInstructions": "Short",
+      "disabledGlobalSkills": [],
+      "agentToolListing": "core",
+      "enableAgentThemeWrites": false,
+      "disabledBuiltInSkills": [],
+      "mcpServers": {}
     }
   }
 }

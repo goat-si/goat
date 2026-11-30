@@ -4,7 +4,7 @@ import { apply, botRows, clearEndedThreadTransient, presentFenced, dropToolOutpu
 import { Outbox, type OutboxStorage, type OutboxTarget } from "./outbox.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
-import type { ClientFrame, CommandBody, CommandResult, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, TerminalCursor, TerminalFrame, ThreadCard } from "./wire.ts";
+import type { ClientFrame, CommandBody, CommandResult, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, McpServerInput, TerminalCursor, TerminalFrame, ThreadCard } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
 import type { CommandError, FleetSnapshot, Project, VcsListRefsResult } from "@goat2/contracts-rs";
 
@@ -161,6 +161,8 @@ export class HostClient {
   private settingsSubId: string | null = null;
   /** The host's settings, or null while unknown or refused (a host without the settings feed). */
   private lastSettings: HostSettings | null = null;
+  /** Whether the connected host injects external MCP servers into engine sessions (W4-3 Slice 2). */
+  private lastExternalMcpInjectionEnabled = false;
   readonly outbox: Outbox;
   private readonly cache: CacheStorage | null;
   commandTimeoutMs = 15000;
@@ -535,12 +537,14 @@ export class HostClient {
     // keep their own value.
     if (frame.type === "error" && frame.subId !== undefined && frame.subId === this.settingsSubId) {
       this.lastSettings = null;
+      this.lastExternalMcpInjectionEnabled = false;
       for (const cb of this.settingsWatchers) cb(null);
       return;
     }
     if (frame.type === "settings") {
       if (frame.subId !== this.settingsSubId) return; // a stale subscription's settings
       this.lastSettings = frame.settings;
+      this.lastExternalMcpInjectionEnabled = frame.externalMcpInjectionEnabled === true;
       for (const cb of this.settingsWatchers) cb(frame.settings);
       return;
     }
@@ -1056,11 +1060,36 @@ export class HostClient {
       if (this.settingsSubId && this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: this.settingsSubId });
       this.settingsSubId = null;
       this.lastSettings = null;
+      this.lastExternalMcpInjectionEnabled = false;
     };
+  }
+  /** True when the host advertises W4-3 Slice 2 external MCP / agentToolListing engine injection. */
+  externalMcpInjectionEnabled(): boolean {
+    return this.lastExternalMcpInjectionEnabled;
   }
   private subscribeSettings() {
     this.settingsSubId = `settings-${++this.subCounter}`;
     this.send({ type: "subscribe_settings", subId: this.settingsSubId });
+  }
+
+  /** Create or update an external MCP server (W4-3). */
+  upsertMcpServer(name: string, server: McpServerInput, clientRequestId = newId()): Promise<CommandResult> {
+    return this.command({ type: "upsert_mcp_server", name, server }, clientRequestId);
+  }
+
+  /** Remove an external MCP server and its stored secrets (W4-3). */
+  removeMcpServer(name: string, clientRequestId = newId()): Promise<CommandResult> {
+    return this.command({ type: "remove_mcp_server", name }, clientRequestId);
+  }
+
+  /** Rescan `<dataDir>/skills` and return the current global skills inventory (W4-3). */
+  rescanGlobalSkills(clientRequestId = newId()): Promise<CommandResult> {
+    return this.command({ type: "rescan_global_skills" }, clientRequestId);
+  }
+
+  /** Remove one global skill (`goat:<folder>`) and return the updated inventory (W4-3). */
+  removeGlobalSkill(name: string, clientRequestId = newId()): Promise<CommandResult> {
+    return this.command({ type: "remove_global_skill", name }, clientRequestId);
   }
 
   /** A provider command (docs/part2/provider-wire.md); resolves with its command_result like command(). */

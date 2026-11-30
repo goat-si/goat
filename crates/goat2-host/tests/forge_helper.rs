@@ -32,17 +32,65 @@ fn fixture(name: &str) -> PathBuf {
         .join("../../apps/forge-helper/test/fixtures")
         .join(name)
 }
-/// Loader hook for fixtures that import the lifted v1 sources. Those need the
-/// helper's Node dependencies; without them the fixture dies before it reports
-/// readiness, so fail here with the fix instead of a readiness timeout.
+/// Loader hook for fixtures that import the lifted v1 sources.
 fn v1_hooks() -> PathBuf {
-    let modules =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/forge-helper/node_modules/effect");
-    assert!(
-        modules.is_dir(),
-        "apps/forge-helper dependencies are missing: run `pnpm install --frozen-lockfile` at the repository root before `cargo test -p goat2-host`"
-    );
+    helper_dependencies();
     fixture("../support/v1Hooks.ts")
+}
+/// The Node fixtures import the helper's dependencies (`effect` and the
+/// workspace contracts). A fresh checkout has none, so install them once with
+/// the repository's frozen lockfile, then reuse them: a stamp of the lockfile
+/// and the helper manifest skips the install until either changes.
+fn helper_dependencies() {
+    static READY: OnceLock<()> = OnceLock::new();
+    READY.get_or_init(|| {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let helper = root.join("apps/forge-helper");
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for input in [root.join("pnpm-lock.yaml"), helper.join("package.json")] {
+            std::hash::Hash::hash(
+                &std::fs::read(&input)
+                    .unwrap_or_else(|error| panic!("read {}: {error}", input.display())),
+                &mut hasher,
+            );
+        }
+        let key = format!("{:016x}\n", std::hash::Hasher::finish(&hasher));
+        let stamp = helper.join("node_modules/.goat2-test-install");
+        let installed = || helper.join("node_modules/effect").is_dir();
+        if installed() && std::fs::read_to_string(&stamp).ok().as_deref() == Some(key.as_str()) {
+            return;
+        }
+        let preflight = std::process::Command::new(root.join("scripts/disk-preflight.sh"))
+            .current_dir(&root)
+            .output()
+            .expect("run scripts/disk-preflight.sh before installing forge-helper dependencies");
+        assert!(
+            preflight.status.success(),
+            "forge-helper dependencies need installing and scripts/disk-preflight.sh refused the install:\n{}{}",
+            String::from_utf8_lossy(&preflight.stdout),
+            String::from_utf8_lossy(&preflight.stderr)
+        );
+        let install = std::process::Command::new("pnpm")
+            .current_dir(&root)
+            .args([
+                "install",
+                "--frozen-lockfile",
+                "--filter",
+                "@goat2/forge-helper...",
+                "--config.confirmModulesPurge=false",
+            ])
+            .output()
+            .unwrap_or_else(|error| {
+                panic!("forge-helper dependencies need installing and `pnpm` could not start: {error}")
+            });
+        assert!(
+            install.status.success() && installed(),
+            "`pnpm install --frozen-lockfile --filter @goat2/forge-helper...` failed:\n{}{}",
+            String::from_utf8_lossy(&install.stdout),
+            String::from_utf8_lossy(&install.stderr)
+        );
+        std::fs::write(&stamp, key).expect("write the forge-helper install stamp");
+    });
 }
 fn key(number: u32) -> PullRequestRef {
     PullRequestRef {
@@ -58,6 +106,7 @@ fn summary(number: u32) -> Value {
 fn node_executable() -> &'static Path {
     static NODE: OnceLock<PathBuf> = OnceLock::new();
     NODE.get_or_init(|| {
+        helper_dependencies();
         let output = std::process::Command::new("node")
             .args(["-p", "process.execPath"])
             .output()

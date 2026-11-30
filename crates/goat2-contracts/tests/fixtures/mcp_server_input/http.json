@@ -1,0 +1,14 @@
+{
+  "transport": "http",
+  "enabled": true,
+  "url": "https://mcp.linear.app/sse",
+  "headers": {
+    "Authorization": {
+      "kind": "reference",
+      "reference": {
+        "provider": "1password",
+        "reference": "op://Vault/Linear/token"
+      }
+    }
+  }
+}

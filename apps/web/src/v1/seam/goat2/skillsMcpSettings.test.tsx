@@ -1,0 +1,398 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { GlobalSkillEntry } from "@goat2/contracts-rs";
+import { HostClient } from "../../../host/client.ts";
+import { demoWorld } from "../../../host/demoWorld.ts";
+import { FakeHost } from "../../../host/fakeHost.ts";
+import { HostProvider } from "../../../host/HostProvider.tsx";
+import { memoryStorage } from "../../../host/outbox.ts";
+import { SETTINGS_INTEGRATIONS_PATH } from "../../../settings/SettingsMode.tsx";
+import { SETTINGS_GROUPS, settingsSection } from "../../../settings/SettingsNav.tsx";
+import { setGoat2Location } from "../npm/tanstack-react-router";
+import { V1I18n } from "./i18n.tsx";
+import { SkillsMcpSettingsScreen } from "./SkillsMcpSettingsScreen.tsx";
+import {
+  RESERVED_MCP_SERVER_NAME_ERROR,
+  SECRET_REDACTED,
+  draftFor,
+  inputFromDraft,
+  isValidMcpServerUrl,
+  toggleConfigToInput,
+  validateMcpServerName,
+} from "./skillsMcpLogic.ts";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+function flushMicrotasks(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 20));
+}
+
+function setNativeValue(el: HTMLInputElement | HTMLTextAreaElement, value: string): void {
+  const proto =
+    el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+  setter?.call(el, value);
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+  el.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+describe("skillsMcpLogic", () => {
+  it("rejects reserved 'goat' name case-insensitively and enforces v1 name/URL rules", () => {
+    for (const name of ["goat", "GOAT", "GoAt"]) {
+      expect(validateMcpServerName(name)).toBe(RESERVED_MCP_SERVER_NAME_ERROR);
+      const res = inputFromDraft(
+        {
+          name,
+          transport: "stdio",
+          command: "npx",
+          args: "",
+          url: "",
+          entries: [],
+          enabled: true,
+        },
+        new Set(),
+      );
+      expect(res).toEqual({ error: RESERVED_MCP_SERVER_NAME_ERROR });
+    }
+    expect(validateMcpServerName("linear")).toBeNull();
+    expect(validateMcpServerName("goat-docs")).toBeNull();
+    expect(validateMcpServerName("-bad")).not.toBeNull();
+    expect(validateMcpServerName("BadName")).not.toBeNull();
+
+    expect(isValidMcpServerUrl("https://mcp.linear.app/sse")).toBe(true);
+    expect(isValidMcpServerUrl("http://localhost:8080/mcp")).toBe(true);
+    expect(isValidMcpServerUrl("http://127.0.0.1:3000/sse")).toBe(true);
+    expect(isValidMcpServerUrl("http://[::1]:3000/sse")).toBe(true);
+    expect(isValidMcpServerUrl("http://example.com/sse")).toBe(false);
+    expect(isValidMcpServerUrl("https://user:pass@mcp.example.com/sse")).toBe(false);
+    expect(isValidMcpServerUrl("https://mcp.example.com/sse?token=1")).toBe(false);
+    expect(isValidMcpServerUrl("https://mcp.example.com/sse#frag")).toBe(false);
+    expect(isValidMcpServerUrl(" https://mcp.example.com/sse")).toBe(false);
+    expect(isValidMcpServerUrl("https://mcp.example.com/sse\n")).toBe(false);
+
+    // Rejects control chars / surrounding whitespace in stdio command and >128-char EnvKey
+    expect(
+      "error" in
+        inputFromDraft(
+          {
+            name: "cmd-test",
+            transport: "stdio",
+            command: " npx",
+            args: "",
+            url: "",
+            entries: [],
+            enabled: true,
+          },
+          new Set(),
+        ),
+    ).toBe(true);
+    expect(
+      "error" in
+        inputFromDraft(
+          {
+            name: "key-test",
+            transport: "stdio",
+            command: "npx",
+            args: "",
+            url: "",
+            entries: [{ id: "1", key: "A".repeat(129), value: "v", existing: false }],
+            enabled: true,
+          },
+          new Set(),
+        ),
+    ).toBe(true);
+  });
+
+  it("preserves existing secret sentinel as { kind: 'keep' } and rejects sentinel for brand-new keys", () => {
+    const draft = draftFor("linear", {
+      transport: "http",
+      enabled: true,
+      url: "https://mcp.linear.app/sse",
+      headers: {
+        Authorization: { hasValue: true, source: "stored" },
+      },
+    });
+    expect(draft.entries).toEqual([
+      { id: "Authorization", key: "Authorization", value: SECRET_REDACTED, existing: true },
+    ]);
+
+    const parsed = inputFromDraft(draft, new Set(["linear"]), "linear");
+    expect(parsed).toEqual({
+      name: "linear",
+      server: {
+        transport: "http",
+        enabled: true,
+        url: "https://mcp.linear.app/sse",
+        headers: {
+          Authorization: { kind: "keep" },
+        },
+      },
+    });
+
+    const newKeyWithSentinel = inputFromDraft(
+      {
+        ...draft,
+        entries: [
+          ...draft.entries,
+          { id: "new-1", key: "X-Api-Key", value: SECRET_REDACTED, existing: false },
+        ],
+      },
+      new Set(["linear"]),
+      "linear",
+    );
+    expect("error" in newKeyWithSentinel).toBe(true);
+
+    const toggled = toggleConfigToInput(
+      {
+        transport: "stdio",
+        enabled: true,
+        command: "npx",
+        args: ["-y", "server"],
+        env: { API_KEY: { hasValue: true, source: "stored" } },
+      },
+      false,
+    );
+    expect(toggled).toEqual({
+      transport: "stdio",
+      enabled: false,
+      command: "npx",
+      args: ["-y", "server"],
+      env: { API_KEY: { kind: "keep" } },
+    });
+  });
+
+  it("marks Settings › Skills & MCP as live in SettingsNav", () => {
+    expect(SETTINGS_INTEGRATIONS_PATH).toBe("/settings/integrations");
+    const entry = settingsSection(SETTINGS_INTEGRATIONS_PATH);
+    expect(entry).not.toBeNull();
+    expect(entry?.label).toBe("Skills & MCP");
+    expect(entry?.live).toBe(true);
+    expect(
+      SETTINGS_GROUPS.flatMap((g) => g.sections).some(
+        (s) => s.path === SETTINGS_INTEGRATIONS_PATH && s.live,
+      ),
+    ).toBe(true);
+  });
+});
+
+describe("SkillsMcpSettingsScreen", () => {
+  let container: HTMLDivElement;
+
+  beforeEach(() => {
+    setGoat2Location({ pathname: SETTINGS_INTEGRATIONS_PATH, hash: "", search: {}, state: {} });
+    container = document.createElement("div");
+    document.body.appendChild(container);
+  });
+
+  afterEach(() => {
+    container.remove();
+    vi.restoreAllMocks();
+  });
+
+  it("renders unavailable notice when disconnected (no HostClient)", async () => {
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(createElement(V1I18n, null, createElement(SkillsMcpSettingsScreen)));
+      await flushMicrotasks();
+    });
+    expect(container.textContent).toContain("Connect to the GOAT host to manage Skills & MCP settings.");
+    expect(container.textContent).toContain("Saved on host · Engine injection in Slice 2");
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it("supports AgentTools toggles, MCP server CRUD with reserved 'goat' inline rejection and secret sentinel preservation, and GlobalSkills rescan/toggle/remove", async () => {
+    const initialSkills: GlobalSkillEntry[] = [
+      {
+        name: "goat:code-review",
+        path: "/demo/.goat/skills/code-review",
+        scope: "goat",
+        enabled: true,
+        displayName: "Code Review",
+        description: "Review diffs carefully.",
+      },
+    ];
+    const fake = new FakeHost({
+      ...demoWorld(),
+      globalSkillsDir: "/demo/.goat/skills",
+      globalSkills: initialSkills,
+    });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+    const root = createRoot(container);
+
+    try {
+      await act(async () => {
+        root.render(
+          createElement(
+            HostProvider,
+            {
+              value: {
+                client,
+                now: () => new Date("2026-11-30T09:00:00.000Z"),
+                desktop: false,
+                build: null,
+              },
+              children: createElement(V1I18n, null, createElement(SkillsMcpSettingsScreen)),
+            },
+          ),
+        );
+        await flushMicrotasks();
+      });
+
+      // 1. Slice-1 honesty notice & honest 0600 secret-store copy (never claims encryption)
+      expect(container.textContent).toContain("Saved on host · Engine injection in Slice 2");
+      expect(container.textContent).toContain("owner-only host secret store");
+      expect(container.textContent?.toLowerCase()).not.toContain("encrypted");
+      expect(container.textContent).toContain("/demo/.goat/skills");
+      expect(container.textContent).toContain("Code Review (goat:code-review)");
+
+      // 2. Toggle AgentTools switch (enableAgentThemeWrites) -> update_settings sent.
+      const themeSwitch = container.querySelector<HTMLElement>(
+        '[aria-label="Agent theme changes"]',
+      );
+      expect(themeSwitch).not.toBeNull();
+      await act(async () => {
+        themeSwitch!.click();
+        await flushMicrotasks();
+      });
+      expect(
+        fake.received.some(
+          (f) => f.type === "update_settings" && f.enableAgentThemeWrites === true,
+        ),
+      ).toBe(true);
+
+      // 3. Toggle built-in skill off (goat-docs) -> update_settings includes disabledBuiltInSkills.
+      const goatDocsSwitch = container.querySelector<HTMLElement>(
+        '[aria-label="Enable GOAT Docs"]',
+      );
+      expect(goatDocsSwitch).not.toBeNull();
+      await act(async () => {
+        goatDocsSwitch!.click();
+        await flushMicrotasks();
+      });
+      expect(
+        fake.received.some(
+          (f) =>
+            f.type === "update_settings" &&
+            Array.isArray(f.disabledBuiltInSkills) &&
+            f.disabledBuiltInSkills.includes("goat-docs"),
+        ),
+      ).toBe(true);
+
+      // 4. Open Add MCP server dialog and verify reserved "goat" is rejected inline.
+      const addButton = Array.from(container.querySelectorAll("button")).find(
+        (b) => b.textContent?.trim() === "Add server",
+      );
+      expect(addButton).toBeDefined();
+      await act(async () => {
+        addButton!.click();
+        await flushMicrotasks();
+      });
+
+      const nameInput = document.body.querySelector<HTMLInputElement>("#mcp-name");
+      const cmdInput = document.body.querySelector<HTMLInputElement>("#mcp-command");
+      expect(nameInput).not.toBeNull();
+      expect(cmdInput).not.toBeNull();
+
+      await act(async () => {
+        setNativeValue(nameInput!, "goat");
+        setNativeValue(cmdInput!, "npx");
+        await flushMicrotasks();
+      });
+      const saveBtn = Array.from(document.body.querySelectorAll("button")).find(
+        (b) => b.textContent?.trim() === "Save",
+      );
+      expect(saveBtn).toBeDefined();
+      await act(async () => {
+        saveBtn!.click();
+        await flushMicrotasks();
+      });
+      expect(document.body.textContent).toContain(RESERVED_MCP_SERVER_NAME_ERROR);
+      expect(fake.received.some((f) => f.type === "upsert_mcp_server")).toBe(false);
+
+      // 5. Save a valid stdio server with a secret env var -> persisted without leaking secret in FakeHost.received.
+      const addKeyBtn = Array.from(document.body.querySelectorAll("button")).find(
+        (b) => b.textContent?.trim() === "Add key",
+      );
+      await act(async () => {
+        setNativeValue(nameInput!, "filesystem");
+        addKeyBtn!.click();
+        await flushMicrotasks();
+      });
+      const keyInput = document.body.querySelector<HTMLInputElement>('[aria-label="Key 1"]');
+      const valInput = document.body.querySelector<HTMLInputElement>('[aria-label="Value 1"]');
+      await act(async () => {
+        setNativeValue(keyInput!, "API_KEY");
+        setNativeValue(valInput!, "super-secret-ui-canary");
+        saveBtn!.click();
+        await flushMicrotasks();
+      });
+      expect(container.textContent).toContain("filesystem");
+      expect(container.textContent).toContain("Agents see it as filesystem_goat");
+      expect(container.textContent).toContain("1 env secret stored");
+      expect(JSON.stringify(fake.received)).not.toContain("super-secret-ui-canary");
+
+      // 6. Edit server -> key input is disabled with sentinel "••••••", saving preserves existing secret.
+      const editBtn = Array.from(container.querySelectorAll("button")).find(
+        (b) => b.textContent?.trim() === "Edit",
+      );
+      await act(async () => {
+        editBtn!.click();
+        await flushMicrotasks();
+      });
+      const editKeyInput = document.body.querySelector<HTMLInputElement>('[aria-label="Key 1"]');
+      const editValInput = document.body.querySelector<HTMLInputElement>('[aria-label="Value 1"]');
+      expect(editKeyInput?.disabled).toBe(true);
+      expect(editValInput?.value).toBe(SECRET_REDACTED);
+      const editSaveBtn = Array.from(document.body.querySelectorAll("button")).find(
+        (b) => b.textContent?.trim() === "Save",
+      );
+      await act(async () => {
+        editSaveBtn!.click();
+        await flushMicrotasks();
+      });
+
+      // 7. Toggle Global Skill off -> update_settings includes disabledGlobalSkills.
+      const skillSwitch = container.querySelector<HTMLElement>(
+        '[aria-label="Enable goat:code-review"]',
+      );
+      expect(skillSwitch).not.toBeNull();
+      await act(async () => {
+        skillSwitch!.click();
+        await flushMicrotasks();
+      });
+      expect(
+        fake.received.some(
+          (f) =>
+            f.type === "update_settings" &&
+            Array.isArray(f.disabledGlobalSkills) &&
+            f.disabledGlobalSkills.includes("goat:code-review"),
+        ),
+      ).toBe(true);
+
+      // 8. Rescan global skills button triggers rescan_global_skills.
+      const rescanCountBefore = fake.received.filter(
+        (f) => f.type === "rescan_global_skills",
+      ).length;
+      const rescanBtn = Array.from(container.querySelectorAll("button")).find(
+        (b) => b.textContent?.trim() === "Rescan",
+      );
+      await act(async () => {
+        rescanBtn!.click();
+        await flushMicrotasks();
+      });
+      expect(
+        fake.received.filter((f) => f.type === "rescan_global_skills").length,
+      ).toBeGreaterThan(rescanCountBefore);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      client.close();
+      fake.close();
+    }
+  });
+});

@@ -14,6 +14,7 @@ import type { HostClient } from "../../../../host/client.ts";
 import type { HostState } from "../../../../host/store.ts";
 import { appAtomRegistry } from "../../../rpc/atomRegistry";
 import { fetchTurnItemDetail, TurnItemDetailError, timelineHostAtom } from "./hostItems.ts";
+import { parseItemKey } from "./itemKeys.ts";
 
 /** What the row shows now: live text (running or not), a logged final output, or "ask the host". */
 export type OutputSource =
@@ -21,20 +22,29 @@ export type OutputSource =
   | { readonly kind: "fetch" };
 
 /** Where this row's output comes from in the current host state. */
-export function commandOutputSource(state: HostState, threadId: string, itemId: string): OutputSource {
+export function commandOutputSource(state: HostState, threadId: string, key: string): OutputSource {
   const view = state.threads[threadId];
-  const running = view?.running[itemId] !== undefined;
+  const lines = view?.lines ?? [];
+  // A row is (runId, itemId) (itemKeys.ts): a plain id is the run that completed it first, else the live item's run.
+  const { itemId, runId: keyRunId } = parseItemKey(key);
+  let runId = keyRunId;
+  if (runId === null) {
+    const first = lines.find((line) => line.type === "item.completed" && line.item.id === itemId);
+    runId = first?.type === "item.completed" ? first.runId : (view?.running[itemId]?.runId ?? null);
+  }
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]!;
+    if (line.type !== "item.completed" || line.item.id !== itemId || (runId !== null && line.runId !== runId)) continue;
+    const output = (line.item as { output?: unknown }).output;
+    return typeof output === "string" ? { kind: "text", text: output, running: false } : { kind: "fetch" };
+  }
+  // Not finished in its run: the live output, which is the live run's.
+  const started = view?.running[itemId];
+  const running = started !== undefined && (runId === null || started.runId === null || started.runId === runId);
   const live = state.toolOutput[threadId]?.[itemId];
   // base: the host kept only the command's last units (E2 bounded tail); v1 shows "Earlier output not shown".
   if (live !== undefined) return { kind: "text", text: live.text, running, ...(live.base ? { base: live.base } : {}), ...(live.rev ? { rev: live.rev } : {}) };
   if (running) return { kind: "text", text: "", running: true };
-  const lines = view?.lines ?? [];
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i]!;
-    if (line.type !== "item.completed" || line.item.id !== itemId) continue;
-    const output = (line.item as { output?: unknown }).output;
-    return typeof output === "string" ? { kind: "text", text: output, running: false } : { kind: "fetch" };
-  }
   return { kind: "fetch" };
 }
 

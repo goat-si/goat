@@ -647,3 +647,41 @@ describe("G12 web rules (lane E's review of 8a5139c)", () => {
     expect(s.toolOutput).toEqual({});
   });
 });
+
+// Owner P1 2026-11-30: an engine reused item ids in later runs (ACP), so live frames of a new run must not be taken for the
+// earlier run's finished item.
+describe("item ids reused by a later run", () => {
+  const X = "acp-turn-sess-1:assistant:1";
+  const T = "acp-turn-sess-1:tool:1";
+  const at = "2026-11-30T00:00:00Z";
+  const done = (seq: number, runId: string, id: string, type: "assistant_message" | "command_execution") =>
+    ev(line(seq, "t", { type: "item.completed", runId, engineLocator: null, item: item("t", runId, id, at, type === "assistant_message"
+      ? { type, messageId: id, text: "old", streaming: false } : { type, input: "ls", exitCode: 0, output: "old" }) }));
+  const runStart = (seq: number, runId: string) => ev(line(seq, "t", { type: "run.started", runId, inputIds: [], generation: 1, engineRef: null }));
+  const runEnd = (seq: number, runId: string) => ev(line(seq, "t", { type: "run.finished", runId, outcome: "completed" }));
+  const before = () => run(withSub(), runStart(1, "r1"), done(2, "r1", X, "assistant_message"), done(3, "r1", T, "command_execution"), runEnd(4, "r1"), runStart(5, "r2"));
+
+  it("keeps a new run's stream and running row for an id an earlier run completed", () => {
+    const s = run(before(),
+      { type: "text_append", subId: "s1", threadId: "t", itemId: X, offset: 0, text: "new answer" },
+      { type: "item_started", subId: "s1", threadId: "t", item: item("t", "r2", T, at, { type: "command_execution", input: "ls 2", exitCode: null, output: null }) },
+      { type: "text_append", subId: "s1", threadId: "t", itemId: T, offset: 0, text: "out 2", streamKind: "command_output" });
+    expect(s.threads.t!.streaming[X]).toBe("new answer");
+    expect(s.threads.t!.running[T]?.runId).toBe("r2");
+    expect(s.toolOutput.t?.[T]?.text).toBe("out 2");
+  });
+
+  it("a stream is still dropped once its own (newest) run completed the item", () => {
+    const s = run(before(), done(6, "r2", X, "assistant_message"), { type: "text_append", subId: "s1", threadId: "t", itemId: X, offset: 0, text: "late" });
+    expect(s.threads.t!.streaming[X]).toBeUndefined();
+  });
+
+  it("a late completion of the earlier run leaves the new run's live stream and row", () => {
+    const s = run(before(),
+      { type: "text_append", subId: "s1", threadId: "t", itemId: X, offset: 0, text: "new answer" },
+      { type: "item_started", subId: "s1", threadId: "t", item: item("t", "r2", T, at, { type: "command_execution", input: "ls 2", exitCode: null, output: null }) },
+      done(6, "r1", X, "assistant_message"), done(7, "r1", T, "command_execution"));
+    expect(s.threads.t!.streaming[X]).toBe("new answer");
+    expect(s.threads.t!.running[T]?.runId).toBe("r2");
+  });
+});

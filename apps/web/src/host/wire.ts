@@ -5,6 +5,7 @@ export type {
   Fold, NativeAgentSummary, ModelSelection, HostFrame, InputId, InputMode, InputModeKnown, ItemId, LogLine, QueuedInput, RequestId, RequestKind,
   RequestOpened, RequestOutcome, RequestOutcomeKnown, RunOutcome, ThreadCard, ThreadCursor, ThreadId, ThreadStatus, TurnItem,
   ContentStreamKind, ThreadTokenUsageSnapshot, HostSettings, HostPressureLevel, HostPressureSignal, HostPressureReasonLevel, HostPressure, HostPressureReason, HostDiskPressure, HostAdmission, TerminalCursor, TerminalSummary,
+  AgentToolListing, BuiltInSkillName, GlobalSkillEntry, GlobalSkillsInventory, McpSecretInput, McpSecretSlot, McpSecretSource, McpServerConfig, McpServerInput,
   WorkspaceEntry, WorkspaceEntryKind, WorkspaceListing,
   DiffFileStat, DiffList, DiffListState, DiffPatch, DiffScope, TurnCheckpoint,
 } from "@goat2/contracts-rs";

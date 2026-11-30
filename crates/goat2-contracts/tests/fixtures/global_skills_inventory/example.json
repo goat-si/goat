@@ -1,0 +1,13 @@
+{
+  "globalSkillsDir": "/tmp/goat-data/skills",
+  "skills": [
+    {
+      "name": "goat:code-review",
+      "path": "/tmp/goat-data/skills/code-review",
+      "scope": "goat",
+      "enabled": true,
+      "displayName": "Code Review",
+      "description": "Review pull requests carefully."
+    }
+  ]
+}

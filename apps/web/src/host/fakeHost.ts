@@ -12,7 +12,7 @@ import { createProject, deleteProject, openProjectFolder, updateProject, type Pr
 import { demoFolderExists, demoListing } from "./fakeWorkspace.ts";
 import type { ServerProviderEntry } from "../providers/wire.ts";
 import type {
-  BotProfile, ClientFrame, CommandResult, CommandValue, HostFrame, HostSettings, LogLine, ThreadCard, TurnItem,
+  BotProfile, ClientFrame, CommandResult, CommandValue, GlobalSkillEntry, HostFrame, HostSettings, LogLine, McpSecretSlot, McpServerConfig, ThreadCard, TurnItem,
 } from "./wire.ts";
 
 type Ev = LogLine extends infer L ? (L extends LogLine ? Omit<L, "v" | "seq" | "at"> : never) : never;
@@ -46,6 +46,10 @@ export interface FakeWorld {
   /** list_refs: repository folder (absolute) -> its refs. Any other folder answers isRepo: false, as the real host does
    * for a folder outside a repository. */
   refs?: Record<string, FakeRepo>;
+  /** W4-3 global skills directory shown by rescan_global_skills in demo/tests. */
+  globalSkillsDir?: string;
+  /** W4-3 initial global skills served by rescan_global_skills / remove_global_skill. */
+  globalSkills?: GlobalSkillEntry[];
 }
 export interface FakeOptions {
   /** "never": the socket stays connecting (send-first scenes). */
@@ -89,6 +93,16 @@ export function redactFrame(frame: ClientFrame): ClientFrame {
     if (frame.environment) out.environment = frame.environment.map((e) => ({ ...e, value: e.value === null ? null : "<redacted>" }));
     if (frame.config) out.config = Object.fromEntries(Object.entries(frame.config).map(([k, v]) => [k, v === null ? null : "<redacted>"]));
     return out;
+  }
+  if (frame.type === "upsert_mcp_server") {
+    // MCP env/headers carry write-only secrets: keep keys and kinds only.
+    const redactEntries = (entries: Record<string, unknown> | undefined) =>
+      Object.fromEntries(Object.entries(entries ?? {}).map(([k]) => [k, { kind: "keep" as const }]));
+    const server =
+      frame.server.transport === "stdio"
+        ? { ...frame.server, env: redactEntries(frame.server.env) }
+        : { ...frame.server, headers: redactEntries(frame.server.headers) };
+    return { ...frame, server };
   }
   return frame;
 }
@@ -134,7 +148,16 @@ export class FakeHost implements Transport {
     // v1's default background model (HostSettings.textGenerationModelSelection).
     textGenerationModelSelection: { instanceId: "codex", model: "gpt-6-luna", options: [{ id: "reasoningEffort", value: "low" }] },
     threadTitleInstructions: "",
+    disabledGlobalSkills: [],
+    agentToolListing: "core",
+    enableAgentThemeWrites: false,
+    disabledBuiltInSkills: [],
+    mcpServers: {},
   };
+  /** In-memory secret store for FakeHost external MCP servers (never emitted on settings frames). */
+  private mcpSecrets = new Map<string, string>();
+  private globalSkillsDir = "/demo/.goat/skills";
+  private globalSkills: GlobalSkillEntry[] = [];
   readonly terminals = new FakeTerminals({
     schedule: (run) => this.schedule(run),
     deliver: (frame) => this.deliver(frame),
@@ -152,6 +175,8 @@ export class FakeHost implements Transport {
 
   constructor(world: FakeWorld, opts: FakeOptions = {}) {
     this.world = world;
+    if (world.globalSkillsDir !== undefined) this.globalSkillsDir = world.globalSkillsDir;
+    if (world.globalSkills !== undefined) this.globalSkills = world.globalSkills.map((s) => ({ ...s }));
     this.opts = { connect: "open", latency: 0, runStepMs: 400, startDelayMs: 0, now: () => new Date().toISOString(), ...opts };
     if (this.opts.connect === "open") setTimeout(() => this.setState("open"), 0);
     if (typeof window !== "undefined") (window as unknown as { __goat2FakeHost?: FakeHost }).__goat2FakeHost = this; // e2e reaches the demo host
@@ -278,7 +303,7 @@ export class FakeHost implements Transport {
         return;
       case "subscribe_settings":
         this.settingsSubs.add(frame.subId);
-        this.emit({ type: "settings", subId: frame.subId, settings: this.settings });
+        this.emit({ type: "settings", subId: frame.subId, settings: this.settings, externalMcpInjectionEnabled: false });
         return;
       case "subscribe_host_status": {
         this.hostStatusSubs.add(frame.subId);
@@ -888,8 +913,126 @@ export class FakeHost implements Transport {
         if (frame.newWorktreesStartFromOrigin !== undefined) this.settings = { ...this.settings, newWorktreesStartFromOrigin: frame.newWorktreesStartFromOrigin };
         if (frame.textGenerationModelSelection !== undefined) this.settings = { ...this.settings, textGenerationModelSelection: frame.textGenerationModelSelection };
         if (instructions !== undefined) this.settings = { ...this.settings, threadTitleInstructions: instructions };
-        for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings });
+        if (frame.disabledGlobalSkills !== undefined) this.settings = { ...this.settings, disabledGlobalSkills: [...frame.disabledGlobalSkills] };
+        if (frame.agentToolListing !== undefined) this.settings = { ...this.settings, agentToolListing: frame.agentToolListing };
+        if (frame.enableAgentThemeWrites !== undefined) this.settings = { ...this.settings, enableAgentThemeWrites: frame.enableAgentThemeWrites };
+        if (frame.disabledBuiltInSkills !== undefined) this.settings = { ...this.settings, disabledBuiltInSkills: [...frame.disabledBuiltInSkills] };
+        for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings, externalMcpInjectionEnabled: false });
         return this.ok({});
+      }
+      case "upsert_mcp_server": {
+        if (frame.name.toLowerCase() === "goat") {
+          return this.fail("invalid_request", "The name 'goat' is reserved for GOAT's built-in MCP server.");
+        }
+        if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(frame.name)) {
+          return this.fail("invalid_request", "Name must start with a lowercase letter or number and contain at most 40 lowercase letters, numbers, or hyphens.");
+        }
+        const existing = this.settings.mcpServers[frame.name];
+        const stageSecrets = (
+          kind: "env" | "header",
+          entries: Record<string, { kind: "keep" } | { kind: "value"; value: string } | { kind: "reference"; reference: { provider: string; reference: string } }>,
+          existingSlots: Record<string, McpSecretSlot> | undefined,
+        ): Record<string, McpSecretSlot> | string => {
+          const slots: Record<string, McpSecretSlot> = {};
+          const keyRe = kind === "env" ? /^[A-Za-z_][A-Za-z0-9_]*$/ : /^[A-Za-z0-9-]{1,64}$/;
+          for (const [k, v] of Object.entries(entries)) {
+            if (!keyRe.test(k)) return `Invalid ${kind === "env" ? "environment variable" : "HTTP header"} name.`;
+            const storeKey = `${frame.name}:${kind}:${k}`;
+            if (v.kind === "keep" || (v.kind === "value" && v.value === "\u2022\u2022\u2022\u2022\u2022\u2022")) {
+              const prev = existingSlots?.[k];
+              if (!prev || !this.mcpSecrets.has(storeKey)) {
+                return `Cannot keep secret for '${k}': no existing secret is stored.`;
+              }
+              slots[k] = prev;
+            } else if (v.kind === "value") {
+              this.mcpSecrets.set(storeKey, v.value);
+              slots[k] = { hasValue: true, source: "stored" };
+            } else {
+              this.mcpSecrets.set(storeKey, JSON.stringify(v.reference));
+              slots[k] = { hasValue: true, source: "reference", referenceProvider: v.reference.provider };
+            }
+          }
+          return slots;
+        };
+        let nextConfig: McpServerConfig;
+        if (frame.server.transport === "stdio") {
+          if (!frame.server.command.trim()) return this.fail("invalid_request", "Command must not be empty.");
+          const existingSlots = existing?.transport === "stdio" ? existing.env : undefined;
+          const slots = stageSecrets("env", frame.server.env ?? {}, existingSlots);
+          if (typeof slots === "string") return this.fail("invalid_request", slots);
+          nextConfig = { transport: "stdio", enabled: frame.server.enabled ?? true, command: frame.server.command, args: frame.server.args ?? [], env: slots };
+        } else {
+          try {
+            const raw = frame.server.url;
+            const parsed = new URL(raw);
+            const loopback = parsed.hostname === "localhost" || parsed.hostname === "[::1]" || /^127(?:\.\d{1,3}){3}$/.test(parsed.hostname);
+            const hasUserAt = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*@/i.test(raw.trim().replace(/[\t\n\r]/g, "").replaceAll("\\", "/"));
+            if (!((parsed.protocol === "https:" || (parsed.protocol === "http:" && loopback)) && !hasUserAt && !parsed.username && !parsed.password && !raw.includes("?") && !raw.includes("#"))) {
+              throw new Error("bad url");
+            }
+          } catch {
+            return this.fail("invalid_request", "URL must use HTTPS or loopback HTTP (localhost, 127.x.y.z, [::1]), without credentials, query, or fragment.");
+          }
+          const existingSlots = existing?.transport === "http" ? existing.headers : undefined;
+          const slots = stageSecrets("header", frame.server.headers ?? {}, existingSlots);
+          if (typeof slots === "string") return this.fail("invalid_request", slots);
+          nextConfig = { transport: "http", enabled: frame.server.enabled ?? true, url: frame.server.url, headers: slots };
+        }
+        // Delete stale in-memory secrets for removed keys or switched transport.
+        const activeKeys = new Set(
+          Object.keys(nextConfig.transport === "stdio" ? nextConfig.env : nextConfig.headers).map(
+            (k) => `${frame.name}:${nextConfig.transport === "stdio" ? "env" : "header"}:${k}`,
+          ),
+        );
+        for (const key of [...this.mcpSecrets.keys()]) {
+          if (key.startsWith(`${frame.name}:`) && !activeKeys.has(key)) this.mcpSecrets.delete(key);
+        }
+        this.settings = { ...this.settings, mcpServers: { ...this.settings.mcpServers, [frame.name]: nextConfig } };
+        for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings, externalMcpInjectionEnabled: false });
+        return this.ok({ mcpServer: nextConfig });
+      }
+      case "remove_mcp_server": {
+        if (frame.name.toLowerCase() === "goat") {
+          return this.fail("invalid_request", "The name 'goat' is reserved for GOAT's built-in MCP server.");
+        }
+        if (!(frame.name in this.settings.mcpServers)) {
+          return this.unavailable("mcp_server_not_found", "not_found", `No MCP server named '${frame.name}'.`);
+        }
+        const nextServers = { ...this.settings.mcpServers };
+        delete nextServers[frame.name];
+        for (const key of [...this.mcpSecrets.keys()]) {
+          if (key.startsWith(`${frame.name}:`)) this.mcpSecrets.delete(key);
+        }
+        this.settings = { ...this.settings, mcpServers: nextServers };
+        for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings, externalMcpInjectionEnabled: false });
+        return this.ok({});
+      }
+      case "rescan_global_skills": {
+        const disabled = new Set(this.settings.disabledGlobalSkills);
+        const skills = this.globalSkills.map((s) => ({ ...s, enabled: !disabled.has(s.name) }));
+        return this.ok({ globalSkills: { globalSkillsDir: this.globalSkillsDir, skills } });
+      }
+      case "remove_global_skill": {
+        const prefix = "goat:";
+        const folder = frame.name.startsWith(prefix) ? frame.name.slice(prefix.length) : "";
+        if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(folder)) {
+          return this.fail("invalid_request", "Invalid global skill name");
+        }
+        const before = this.globalSkills.length;
+        this.globalSkills = this.globalSkills.filter((s) => s.name !== frame.name);
+        if (this.globalSkills.length === before) {
+          return this.unavailable("skill_not_found", "not_found", "Skill not found");
+        }
+        if (this.settings.disabledGlobalSkills.includes(frame.name)) {
+          this.settings = {
+            ...this.settings,
+            disabledGlobalSkills: this.settings.disabledGlobalSkills.filter((n) => n !== frame.name),
+          };
+          for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings, externalMcpInjectionEnabled: false });
+        }
+        const disabled = new Set(this.settings.disabledGlobalSkills);
+        const skills = this.globalSkills.map((s) => ({ ...s, enabled: !disabled.has(s.name) }));
+        return this.ok({ globalSkills: { globalSkillsDir: this.globalSkillsDir, skills } });
       }
       case "answer_secret_request":
         // Refused in command() before the dedupe cache; never reached.

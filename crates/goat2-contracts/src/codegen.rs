@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 96] = [
+pub const ROOTS: [&str; 99] = [
     "MeshCache",
     "MeshCacheEntry",
     "ThreadStartMcpInput",
@@ -125,6 +125,9 @@ pub const ROOTS: [&str; 96] = [
     "OrchestratorMcpThreadSearchInput",
     "OrchestratorMcpThreadSearchMatch",
     "OrchestratorMcpThreadSearchResult",
+    "GlobalSkillsInventory",
+    "McpServerConfig",
+    "McpServerInput",
 ];
 
 const HEADER: &str =
@@ -296,6 +299,10 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<OrchestratorMcpThreadSearchResult>(&cfg)?;
         export::<RequestSecretInput>(&cfg)?;
         export::<RequestSecretResult>(&cfg)?;
+        export::<GlobalSkillsInventory>(&cfg)?;
+        export::<McpServerConfig>(&cfg)?;
+        export::<McpServerInput>(&cfg)?;
+        export::<BuiltInSkillName>(&cfg)?;
         let mut types = Files::new();
         read_tree(&dir, &dir, &mut types)?;
         Ok::<_, String>(types)
@@ -546,6 +553,9 @@ pub fn render_json_schemas() -> Files {
     );
     schema_file::<RequestSecretInput>(&mut files, "RequestSecretInput");
     schema_file::<RequestSecretResult>(&mut files, "RequestSecretResult");
+    schema_file::<GlobalSkillsInventory>(&mut files, "GlobalSkillsInventory");
+    schema_file::<McpServerConfig>(&mut files, "McpServerConfig");
+    schema_file::<McpServerInput>(&mut files, "McpServerInput");
     files
 }
 
@@ -688,6 +698,9 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "orchestrator_mcp_thread_search_result",
         "request_secret_input",
         "request_secret_result",
+        "global_skills_inventory",
+        "mcp_server_config",
+        "mcp_server_input",
     ] {
         read_tree(&base, &base.join(root), &mut files)?;
     }

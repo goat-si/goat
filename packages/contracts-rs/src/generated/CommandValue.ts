@@ -6,10 +6,12 @@ import type { BotId } from "./BotId.ts";
 import type { BotProfile } from "./BotProfile.ts";
 import type { ChannelListBotNotesResult } from "./ChannelListBotNotesResult.ts";
 import type { DirectoryBrowse } from "./DirectoryBrowse.ts";
+import type { GlobalSkillsInventory } from "./GlobalSkillsInventory.ts";
 import type { InputId } from "./InputId.ts";
 import type { McpAppCallToolResult } from "./McpAppCallToolResult.ts";
 import type { McpAppReadResourceResult } from "./McpAppReadResourceResult.ts";
 import type { McpAppToolInfo } from "./McpAppToolInfo.ts";
+import type { McpServerConfig } from "./McpServerConfig.ts";
 import type { Project } from "./Project.ts";
 import type { ProjectCreateResult } from "./ProjectCreateResult.ts";
 import type { ProjectOpened } from "./ProjectOpened.ts";
@@ -61,6 +63,14 @@ assetUrl?: AssetUrl,
  * `mcp_app_request` `call_tool`.
  */
 mcpCallTool?: McpAppCallToolResult,
+/**
+ * Result of `rescan_global_skills` and `remove_global_skill` (W4-3).
+ */
+globalSkills?: GlobalSkillsInventory,
+/**
+ * Redacted external MCP server config saved by `upsert_mcp_server` (W4-3).
+ */
+mcpServer?: McpServerConfig,
 /**
  * `mcp_app_request` `tool_info`.
  */

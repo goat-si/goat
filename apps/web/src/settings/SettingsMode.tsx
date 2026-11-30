@@ -2,6 +2,8 @@
 // (providers/BotSettings.tsx, board 1QYE-2). v1-style links (?instanceId=) keep working through settingsSearch.
 export const SETTINGS_PROVIDERS_PATH = "/settings/providers";
 export const SETTINGS_GOAT_BOT_PATH = "/settings/goat-bot";
+/** Settings > Skills & MCP: GlobalSkills, external MCP servers, and AgentToolsSettings (W4-3). */
+export const SETTINGS_INTEGRATIONS_PATH = "/settings/integrations";
 /** Settings > General: v1's tool-call visibility row (P3-R, v1/seam/goat2/GeneralSettingsScreen.tsx). */
 export const SETTINGS_GENERAL_PATH = "/settings/general";
 /** Settings > Archived threads: v1's archived thread list with Unarchive (P5-T, settings/ArchivedThreadsPage.tsx). */

@@ -481,6 +481,10 @@ pub(crate) struct Inner {
     pub projects: Result<Arc<crate::projects::Projects>, String>,
     /// <dataDir>/settings.json (subscribe_settings / update_settings).
     pub settings: crate::settings::SettingsStore,
+    /// Host-managed global skills directory (`<dataDir>/skills`, W4-3).
+    pub skills: crate::skills::GlobalSkills,
+    /// External MCP server secret store (`<dataDir>/secrets`, W4-3), or why opening it failed.
+    pub mcp_servers: Result<Arc<crate::mcp_servers::McpServerStore>, String>,
     /// ACP registry agents: catalog, URL sign-ins waiting for consent, per-agent factories.
     pub acp_registry: OnceLock<crate::engine::acp::RegistrySource>,
     /// The thread search index (`search.sqlite`, lane P5-S); set once at start.
@@ -636,6 +640,16 @@ impl Host {
             e.to_string()
         });
         let settings = crate::settings::SettingsStore::open(&opts.data_dir);
+        let skills = crate::skills::GlobalSkills::for_data_dir(&opts.data_dir);
+        let mcp_servers = crate::mcp_servers::McpServerStore::open(&opts.data_dir)
+            .map(Arc::new)
+            .map_err(|e| {
+                tracing::warn!(
+                    kind = e.kind(),
+                    "secrets store for external MCP servers is not available"
+                );
+                e.to_string()
+            });
         let terminals = Arc::new(crate::terminal::TerminalService::new(
             crate::terminal::TerminalConfig::from_env(opts.data_dir.clone()),
         ));
@@ -713,6 +727,8 @@ impl Host {
                 providers,
                 projects,
                 settings,
+                skills,
+                mcp_servers,
                 acp_registry: OnceLock::new(),
                 search: OnceLock::new(),
                 engine_groups_hook: Mutex::new(EngineGroupsNotifier { hook: None, seq: 0 }),

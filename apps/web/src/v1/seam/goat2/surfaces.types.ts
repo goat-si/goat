@@ -183,6 +183,9 @@ export declare const ProvidersSettingsScreen: ComponentType<{ instanceId?: strin
 /** Settings > General: v1's tool-call visibility row (Show all / Hide successful / Hide all / Zen) for this browser. */
 export declare const GeneralSettingsScreen: ComponentType;
 
+/** Settings > Skills & MCP (W4-3): AgentToolsSettings, external McpServersSettings, and GlobalSkillsSettings. */
+export declare const SkillsMcpSettingsScreen: ComponentType;
+
 /** Where the GOAT 2 frame is, for v1 code that reads its router location (settings paths, ?instanceId=). */
 export interface V1Location { readonly pathname: string; readonly hash?: string; readonly search?: Readonly<Record<string, unknown>> }
 export declare const setV1Location: (location: V1Location) => void;

@@ -517,6 +517,8 @@ fn dedupe_args(frame: &Command) -> Value {
                     .and_then(Option::as_deref)
                     .is_some()
         }
+        // External MCP server upserts carry write-only env/header secrets: digest only.
+        Command::UpsertMcpServer { .. } => true,
         _ => false,
     };
     if secret { digest_of(&args) } else { args }
@@ -813,6 +815,7 @@ pub(crate) async fn handle_merge_back_for(
         frame,
         Command::SearchAcpRegistry { .. }
             | Command::PrepareAcpRegistryAgent { .. }
+            | Command::RescanGlobalSkills { .. }
             | Command::TerminalOpenTui { .. }
             | Command::WorkspaceWriteFile { .. }
             | Command::GetTurnItem { .. }
@@ -2330,6 +2333,10 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             new_worktrees_start_from_origin,
             text_generation_model_selection,
             thread_title_instructions,
+            disabled_global_skills,
+            agent_tool_listing,
+            enable_agent_theme_writes,
+            disabled_built_in_skills,
             ..
         } => {
             host.inner
@@ -2347,11 +2354,117 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                     if let Some(text) = thread_title_instructions {
                         s.thread_title_instructions = text;
                     }
+                    if let Some(disabled) = disabled_global_skills {
+                        s.disabled_global_skills = disabled;
+                    }
+                    if let Some(listing) = agent_tool_listing {
+                        s.agent_tool_listing = listing;
+                    }
+                    if let Some(on) = enable_agent_theme_writes {
+                        s.enable_agent_theme_writes = on;
+                    }
+                    if let Some(disabled) = disabled_built_in_skills {
+                        s.disabled_built_in_skills = disabled;
+                    }
                 })
                 .map_err(|why| command_error(Reason::NotAllowed, why))?;
             Ok(CommandValue::default())
         }
+        Command::UpsertMcpServer { name, server, .. } => {
+            let mcp_servers = match &host.inner.mcp_servers {
+                Ok(store) => store.clone(),
+                Err(why) => return Err(command_error(Reason::NotAvailable, why.clone()).into()),
+            };
+            let inner = host.inner.clone();
+            let config = tokio::task::spawn_blocking(move || {
+                mcp_servers.upsert(&inner.settings, &name, server)
+            })
+            .await
+            .map_err(|e| command_error(Reason::Internal, e.to_string()))?
+            .map_err(mcp_server_refusal)?;
+            Ok(CommandValue {
+                mcp_server: Some(config),
+                ..Default::default()
+            })
+        }
+        Command::RemoveMcpServer { name, .. } => {
+            let mcp_servers = match &host.inner.mcp_servers {
+                Ok(store) => store.clone(),
+                Err(why) => return Err(command_error(Reason::NotAvailable, why.clone()).into()),
+            };
+            let inner = host.inner.clone();
+            tokio::task::spawn_blocking(move || mcp_servers.remove(&inner.settings, &name))
+                .await
+                .map_err(|e| command_error(Reason::Internal, e.to_string()))?
+                .map_err(mcp_server_refusal)?;
+            Ok(CommandValue::default())
+        }
+        Command::RescanGlobalSkills { .. } => {
+            let skills = host.inner.skills.clone();
+            let disabled = host.inner.settings.get().disabled_global_skills;
+            let inventory = tokio::task::spawn_blocking(move || skills.list(&disabled))
+                .await
+                .map_err(|e| command_error(Reason::Internal, e.to_string()))?
+                .map_err(global_skill_refusal)?;
+            Ok(CommandValue {
+                global_skills: Some(inventory),
+                ..Default::default()
+            })
+        }
+        Command::RemoveGlobalSkill { name, .. } => {
+            let skills = host.inner.skills.clone();
+            let target = name.clone();
+            tokio::task::spawn_blocking(move || skills.remove(&target))
+                .await
+                .map_err(|e| command_error(Reason::Internal, e.to_string()))?
+                .map_err(global_skill_refusal)?;
+            // Best-effort: prune the removed skill name from disabled_global_skills if present.
+            let _ = host.inner.settings.update(|s| {
+                s.disabled_global_skills.retain(|entry| entry != &name);
+            });
+            let skills = host.inner.skills.clone();
+            let disabled = host.inner.settings.get().disabled_global_skills;
+            let inventory = tokio::task::spawn_blocking(move || skills.list(&disabled))
+                .await
+                .map_err(|e| command_error(Reason::Internal, e.to_string()))?
+                .map_err(global_skill_refusal)?;
+            Ok(CommandValue {
+                global_skills: Some(inventory),
+                ..Default::default()
+            })
+        }
         _ => Err(command_error(Reason::InvalidRequest, "not a command frame").into()),
+    }
+}
+
+fn mcp_server_refusal(err: crate::mcp_servers::McpServerError) -> Refused {
+    use crate::mcp_servers::McpServerError;
+    match err {
+        McpServerError::InvalidInput(msg) => command_error(Reason::InvalidRequest, msg).into(),
+        McpServerError::NotFound(name) => command_error(
+            Reason::McpServerNotFound,
+            format!("No MCP server named '{name}'."),
+        )
+        .into(),
+        McpServerError::Settings(msg) => command_error(Reason::NotAllowed, msg).into(),
+        McpServerError::SecretStore(_) => {
+            command_error(Reason::Internal, "Failed to persist MCP server secret.").into()
+        }
+    }
+}
+
+fn global_skill_refusal(err: crate::skills::GlobalSkillError) -> Refused {
+    use crate::skills::GlobalSkillError;
+    match err {
+        GlobalSkillError::InvalidName
+        | GlobalSkillError::InvalidPath
+        | GlobalSkillError::NotADirectory => {
+            command_error(Reason::InvalidRequest, err.to_string()).into()
+        }
+        GlobalSkillError::NotFound => command_error(Reason::SkillNotFound, err.to_string()).into(),
+        GlobalSkillError::Io(e) => {
+            command_error(Reason::Internal, format!("Global skills error: {e}")).into()
+        }
     }
 }
 
@@ -4046,6 +4159,29 @@ mod dedupe_tests {
         assert_ne!(kept, dedupe_args(&frame(Some("AIza-SECRET-2"))));
         // Clearing apiKey carries no secret value: kept as object.
         assert!(dedupe_args(&frame(None)).is_object());
+    }
+
+    #[test]
+    fn upsert_mcp_server_secrets_are_kept_only_as_a_keyed_digest() {
+        let frame = |token: &str| Command::UpsertMcpServer {
+            req_id: "r".into(),
+            client_request_id: "k".into(),
+            name: "linear".into(),
+            server: goat2_contracts::McpServerInput::Http {
+                enabled: true,
+                url: "https://mcp.linear.app/sse".into(),
+                headers: std::collections::BTreeMap::from([(
+                    "Authorization".into(),
+                    goat2_contracts::McpSecretInput::Value {
+                        value: token.into(),
+                    },
+                )]),
+            },
+        };
+        let kept = dedupe_args(&frame("Bearer MCP-SECRET-CANARY-1"));
+        assert!(kept.is_string(), "expected keyed digest, got {kept}");
+        assert!(!kept.to_string().contains("MCP-SECRET-CANARY-1"));
+        assert_ne!(kept, dedupe_args(&frame("Bearer MCP-SECRET-CANARY-2")));
     }
 
     /// P3-T: the dedupe reruns only a refusal marked passing. The refusals given after work was

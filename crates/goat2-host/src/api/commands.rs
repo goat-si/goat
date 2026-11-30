@@ -54,6 +54,10 @@ pub enum Reason {
     RestartRequired,
     /// No provider instance of that id (v1 `provider_not_found`).
     ProviderNotFound,
+    /// No external MCP server with that name (W4-3).
+    McpServerNotFound,
+    /// No global skill with that name (W4-3).
+    SkillNotFound,
     /// The provider's driver is not built into this host.
     DriverUnavailable,
     /// No remote machine bound to that device id, or no identity alert for that node (R-D).
@@ -88,6 +92,8 @@ impl Reason {
             Self::NotAvailable => "not_available",
             Self::RestartRequired => "restart_required",
             Self::ProviderNotFound => "provider_not_found",
+            Self::McpServerNotFound => "mcp_server_not_found",
+            Self::SkillNotFound => "skill_not_found",
             Self::DriverUnavailable => "driver_unavailable",
             Self::MachineNotFound => "machine_not_found",
             Self::IdentityChanged => "identity_changed",
@@ -106,6 +112,8 @@ impl Reason {
             | Self::BotNotFound
             | Self::AttachmentNotFound
             | Self::ProviderNotFound
+            | Self::McpServerNotFound
+            | Self::SkillNotFound
             | Self::MachineNotFound => AgentSurfaceErrorCode::NotFound,
             Self::NotAllowed => AgentSurfaceErrorCode::PermissionDenied,
             Self::SteerRefused | Self::RunNotFound | Self::NoActiveRun => {

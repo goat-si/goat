@@ -177,6 +177,28 @@ function newestRunStartedOf(lines: ReadonlyArray<LogLine>, fallback: string): st
 /** True when a card has applied this thread's newest run start (its run.started seq at or below card.appliedSeq), or,
  * with no run start in the lines held, every line held. Cards and thread lines travel on separate subscriptions, so an
  * ended card can be older than the run streaming now (lane E's G12 review P1 on 8a5139c). */
+/** Whether a completion of run runId belongs to the thread's newest run (or no run start is held): only then does it end
+ * the live stream and tool output, which are always the newest run's. A late completion of an older run whose engine
+ * reused the item id leaves them (owner P1 2026-11-30). */
+function completesNewestRun(lines: ThreadView["lines"], runId: string): boolean {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const l = lines[i]!;
+    if (l.type === "run.started") return l.runId === runId;
+  }
+  return true;
+}
+
+/** Whether the newest run already completed itemId (a live frame is always the newest run's; an earlier run's completion
+ * of the same id is another item, owner P1 2026-11-30). With no run start held, any completion counts. */
+function completedInNewestRun(lines: ThreadView["lines"], itemId: string): boolean {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const l = lines[i]!;
+    if (l.type === "item.completed" && l.item.id === itemId) return true;
+    if (l.type === "run.started") return false;
+  }
+  return false;
+}
+
 function cardPassedNewestRun(view: ThreadView, card: Pick<ThreadCard, "appliedSeq">): boolean {
   for (let i = view.lines.length - 1; i >= 0; i--) {
     const l = view.lines[i]!;
@@ -305,7 +327,11 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
           next.nativeAgentsTruncated = line.fold.nativeAgentsTruncated;
           next.nativeAgentsFrom = line.fold.nativeAgentsFrom;
         }
-        if (line.type === "item.completed" && next.running[line.item.id] !== undefined) {
+        // Items are (runId, itemId): an engine may reuse an id in a later run (owner P1 2026-11-30, ACP ids), so a
+        // completion ends only its own run's live row and stream.
+        const ownRunning = line.type === "item.completed" && next.running[line.item.id] !== undefined && (next.running[line.item.id]!.runId ?? line.runId) === line.runId;
+        const ownStream = line.type === "item.completed" && completesNewestRun(next.lines, line.runId);
+        if (line.type === "item.completed" && ownRunning) {
           const { [line.item.id]: _started, ...rest } = next.running;
           next.running = rest;
         }
@@ -319,7 +345,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
             if (Object.keys(next.streamKinds).length > 0) next.streamKinds = {};
           }
         }
-        if (line.type === "item.completed" && next.streaming[line.item.id] !== undefined) {
+        if (line.type === "item.completed" && ownStream && next.streaming[line.item.id] !== undefined) {
           const { [line.item.id]: _done, ...rest } = next.streaming;
           const { [line.item.id]: _kind, ...kinds } = next.streamKinds;
           next.streaming = rest;
@@ -327,7 +353,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
         }
         return next;
       });
-      if (line.type === "item.completed") return none(dropToolOutput(updated, frame.threadId, line.item.id));
+      if (line.type === "item.completed") return none(completesNewestRun(updated.threads[frame.threadId]?.lines ?? [], line.runId) ? dropToolOutput(updated, frame.threadId, line.item.id) : updated);
       if (line.type === "run.finished" && !lateFinish) return none(dropToolOutput(updated, frame.threadId));
       return none(updated);
     }
@@ -351,7 +377,8 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       const t = state.threads[frame.threadId];
       if (!t || t.subId !== frame.subId) return none(state);
       // Its item.completed already arrived (a start replayed late): the finished item wins.
-      if (t.lines.some((l) => l.type === "item.completed" && l.item.id === frame.item.id) && !reopenedNative(frame.item, t.lines)) return none(state);
+      // Its own run's completion only: a later run may reuse the id (owner P1 2026-11-30).
+      if (t.lines.some((l) => l.type === "item.completed" && l.item.id === frame.item.id && (frame.item.runId === null || l.runId === frame.item.runId)) && !reopenedNative(frame.item, t.lines)) return none(state);
       return none(withThread(state, frame.threadId, (v) => ({ ...v, running: { ...v.running, [frame.item.id]: frame.item } })));
     }
     case "text_append": {
@@ -361,7 +388,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       if (output !== undefined || isToolOutputKind(frame.streamKind)) {
         // An item the log finished never gets a live entry again: no snapshot, replace (any offset) or append (lane E's G12
         // review P1 on 8a5139c: a bounded command-tail replace after item.completed won over the logged output).
-        if (output === undefined && t.lines.some((l) => l.type === "item.completed" && l.item.id === frame.itemId)) {
+        if (output === undefined && completedInNewestRun(t.lines, frame.itemId)) {
           return none(state);
         }
         // Tool output: kept beside the thread view (see HostState.toolOutput) as the host keeps it, a bounded tail for
@@ -377,7 +404,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
         return none({ ...state, toolOutput: { ...state.toolOutput, [frame.threadId]: { ...state.toolOutput[frame.threadId], [frame.itemId]: value } } });
       }
       const have = t.streaming[frame.itemId];
-      if (have === undefined && t.lines.some((l) => l.type === "item.completed" && l.item.id === frame.itemId)) {
+      if (have === undefined && completedInNewestRun(t.lines, frame.itemId)) {
         return none(state);
       }
       // The item's first delta fixes its kind; a resync snapshot (offset 0) keeps the kind already known.
@@ -452,7 +479,8 @@ export interface DerivedThread {
 }
 
 function toolStep(item: TurnItem): WorkStep | null {
-  const base = { key: item.id, status: item.status };
+  // (runId, itemId): an engine may reuse an item id in a later run (owner P1 2026-11-30).
+  const base = { key: item.runId === null ? item.id : item.runId + "/" + item.id, status: item.status };
   if (!isKnownTurnItem(item)) return { ...base, verb: "Item", detail: item.title ?? item.type };
   switch (item.type) {
     case "command_execution": {
@@ -763,7 +791,7 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
           break;
         }
         if (isKnownTurnItem(item) && item.type === "assistant_message") {
-          out.entries.push({ kind: "bot", key: item.id, text: item.text, at: line.at, streaming: false });
+          out.entries.push({ kind: "bot", key: line.runId + "/" + item.id, text: item.text, at: line.at, streaming: false });
         } else {
           const step = toolStep(item);
           const w = works.get(line.runId);
