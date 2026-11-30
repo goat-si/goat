@@ -326,6 +326,12 @@ async fn criterion_3_a_failed_preparation_waits_for_retry_and_runs_the_same_inpu
         })
         .expect("a workspace_preparation item");
     assert!(item.1, "Retry is offered");
+    // The thread reads failed while it waits for Retry (its input is queued, nothing runs);
+    // queued would show it as working (lane G's Dev S7 check).
+    assert_eq!(
+        t.host.store().card(&id).unwrap().status,
+        goat2_contracts::ThreadStatus::Failed
+    );
     assert_eq!(item.3, Some(PreparationFailureReason::Fetch));
     assert!(item.0.contains("Could not fetch main"), "{}", item.0);
     assert!(item.2.unwrap().contains("Fetching main from its remote."));
@@ -360,6 +366,11 @@ async fn criterion_3_a_failed_preparation_waits_for_retry_and_runs_the_same_inpu
     .await;
     assert_eq!(preparation(&t, &id), Some(WorktreePreparation::Ready));
     assert_eq!(accepted(&t), 1, "no new message");
+    assert_ne!(
+        t.host.store().card(&id).unwrap().status,
+        goat2_contracts::ThreadStatus::Failed,
+        "Retry leaves the failed state"
+    );
     assert_eq!(turns(&t, &id).len(), 1);
     // Retry is refused when nothing failed
     let refused = t

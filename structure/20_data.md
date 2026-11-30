@@ -48,7 +48,8 @@ snapshot), `read_page` pages back into segments; see `crates/goat2-thread-store/
 Input text over 64 KB is refused by the store; the host turns it into an attachment (`blobs/`) first. One type for `card.json` and `checkpoint`; the store never keeps its own.
 
 Card status precedence: needs_you (open request or unresolved unknown, kind `resend`) > running >
-queued > failed > idle.
+failed workspace preparation (`workspace.preparation` failed: its input waits for Retry; P5-W) >
+queued > failed (last run) > idle.
 
 Engines' own transcripts are pointed at, never copied: Codex by thread id + `(turnId, itemId)`.
 

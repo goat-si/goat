@@ -618,8 +618,9 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
 }
 
 /// Card status precedence (structure/20_data.md): open request (incl. an unresolved unknown run,
-/// kind `resend`) -> needs_you; active run -> running; queued inputs -> queued; last run failed ->
-/// failed; else idle.
+/// kind `resend`) -> needs_you; active run -> running; a failed workspace preparation -> failed
+/// (its input waits for Retry, nothing runs; v1 marks that run failed, threadStatus.ts:105);
+/// queued inputs -> queued; last run failed -> failed; else idle.
 pub fn refresh_status(card: &mut ThreadCard, fold: &Fold) {
     refresh_counts(card, fold);
     if let Some(request) = fold.open_requests.last() {
@@ -633,6 +634,12 @@ pub fn refresh_status(card: &mut ThreadCard, fold: &Fold) {
     card.needs_you = None;
     card.status = if fold.active_run_id.is_some() {
         ThreadStatus::Running
+    } else if card
+        .workspace
+        .as_ref()
+        .is_some_and(|w| w.preparation == Some(goat2_contracts::WorktreePreparation::Failed))
+    {
+        ThreadStatus::Failed
     } else if !fold.queued_inputs.is_empty() {
         ThreadStatus::Queued
     } else if fold.last_run_outcome == Some(RunOutcome::Failed) {
