@@ -4522,3 +4522,156 @@ async fn interrupted_unrecorded_carry_keeps_snapshot_and_refuses_adoption() {
     );
     host.shutdown().await;
 }
+
+mod inventory_tests {
+    use super::*;
+    use crate::worktree::inventory::*;
+
+    fn thread(id: &str, path: &Path, busy: bool, unfinished: bool) -> BoundThread {
+        BoundThread {
+            thread_id: id.into(),
+            title: format!("Thread {id}"),
+            status: if busy { "running" } else { "idle" }.into(),
+            worktree_path: path.to_path_buf(),
+            archived: false,
+            busy,
+            unfinished,
+        }
+    }
+
+    async fn make(git: &Git, root: &Path, data: &Path, branch: &str) -> PathBuf {
+        let (_l, sink) = collect();
+        let c = create_worktree(git, &input(root, data, branch), &sink)
+            .await
+            .unwrap();
+        release_worktree(git, root, &c).await;
+        c.path
+    }
+
+    fn reason_of(r: &CleanupPreview, p: &Path) -> (bool, String) {
+        let real = std::fs::canonicalize(p).unwrap_or(p.to_path_buf());
+        let same =
+            |e: &&CleanupEntry| std::fs::canonicalize(&e.path).unwrap_or(e.path.clone()) == real;
+        if let Some(e) = r.removed.iter().find(same) {
+            (true, e.reason.clone())
+        } else {
+            (
+                false,
+                r.kept.iter().find(same).expect("listed").reason.clone(),
+            )
+        }
+    }
+
+    // v1 WorktreeInventoryService sweep (dry run) :836-903, sweepBlocker :822-833.
+    #[tokio::test]
+    async fn the_cleanup_preview_keeps_what_is_unsafe_and_deletes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let root = repo(dir.path(), "project");
+        let git = Git::default();
+        let clean = make(&git, &root, &data, "w/clean").await;
+        let dirty = make(&git, &root, &data, "w/dirty").await;
+        let unpushed = make(&git, &root, &data, "w/unpushed").await;
+        let busy = make(&git, &root, &data, "w/busy").await;
+        let idle = make(&git, &root, &data, "w/idle").await;
+        let finished = make(&git, &root, &data, "w/finished").await;
+        let shared = make(&git, &root, &data, "w/shared").await;
+        std::fs::write(dirty.join("notes.txt"), "draft").unwrap();
+        std::fs::write(unpushed.join("README.md"), "changed\n").unwrap();
+        sh(&unpushed, &["commit", "-q", "-am", "local only"]);
+        let mut done = thread("t-done", &finished, false, false);
+        done.archived = true;
+        // A fork shares its source's checkout: the source is archived and done, the fork runs.
+        let mut source = thread("t-source", &shared, false, false);
+        source.archived = true;
+        let ctx = InventoryContext {
+            threads: vec![
+                thread("t-busy", &busy, true, false),
+                thread("t-idle", &idle, false, true),
+                done,
+                source,
+                thread("t-fork", &shared, true, false),
+            ],
+            project_roots: vec![root.clone()],
+            managed_roots: vec![data.join("worktrees")],
+        };
+
+        let preview = cleanup_preview(&git, &ctx, None).await.unwrap();
+        assert_eq!(
+            reason_of(&preview, &clean),
+            (true, "its commits are on branch main".into())
+        );
+        assert_eq!(
+            reason_of(&preview, &finished),
+            (true, "its commits are on branch main".into())
+        );
+        assert_eq!(
+            reason_of(&preview, &dirty),
+            (false, "it has 1 file with uncommitted changes".into())
+        );
+        assert_eq!(
+            reason_of(&preview, &unpushed),
+            (
+                false,
+                "it has 2 commits on no remote and no branch holds them".into()
+            )
+        );
+        assert!(
+            reason_of(&preview, &busy)
+                .1
+                .contains("is running or has pending work")
+        );
+        assert_eq!(
+            reason_of(&preview, &idle),
+            (
+                false,
+                "thread t-idle (Thread t-idle) has not finished a run".into()
+            )
+        );
+        let (removable, why) = reason_of(&preview, &shared);
+        assert!(!removable && why.contains("t-fork"), "{why}");
+        // The main checkout is never listed, and a preview deletes nothing.
+        assert_eq!(preview.removed.len() + preview.kept.len(), 7);
+        for p in [&clean, &dirty, &unpushed, &busy, &idle, &finished, &shared] {
+            assert!(p.exists(), "{} kept on disk", p.display());
+        }
+
+        // The inventory lists every worktree with its holders and counts.
+        let facts = scan(&git, &ctx, None).await.unwrap();
+        assert_eq!(facts.len(), 8);
+        let main = facts.iter().find(|f| f.entry.main).unwrap();
+        assert!(!main.entry.managed);
+        let shared_entry = facts
+            .iter()
+            .find(|f| f.entry.branch.as_deref() == Some("w/shared"))
+            .unwrap();
+        assert!(shared_entry.entry.managed);
+        assert_eq!(shared_entry.entry.threads.len(), 2);
+        let dirty_entry = facts
+            .iter()
+            .find(|f| f.entry.branch.as_deref() == Some("w/dirty"))
+            .unwrap();
+        assert_eq!(dirty_entry.entry.dirty_count, Some(1));
+
+        // A folder outside GOAT's projects is refused; a relative repo too.
+        let stranger = repo(dir.path(), "stranger");
+        let e = scan(&git, &ctx, Some(&stranger)).await.unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("is not a repository of a GOAT project"),
+            "{e}"
+        );
+        let e = scan(&git, &ctx, Some(Path::new("rel"))).await.unwrap_err();
+        assert!(matches!(e, InventoryError::InvalidRequest(_)), "{e}");
+        // Asking for a project's repository by a linked worktree's path scans that repository.
+        let scoped = scan(&git, &ctx, Some(&clean)).await.unwrap();
+        assert_eq!(scoped.len(), 8);
+    }
+
+    #[test]
+    fn holders_match_inside_the_worktree_only() {
+        let t = vec![thread("x", Path::new("/tmp/goat-x/wt/sub"), false, false)];
+        assert_eq!(threads_within(&t, Path::new("/tmp/goat-x/wt")).len(), 1);
+        assert_eq!(threads_within(&t, Path::new("/tmp/goat-x/w")).len(), 0);
+    }
+}
