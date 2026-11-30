@@ -10,6 +10,7 @@ import type { Goat2SidebarCard as ThreadCard } from "./cardShell.ts";
 import { cardSnoozed } from "../../../../host/cardSnooze.ts";
 import { canSnooze, pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "@goat/client-runtime/state/thread-settled";
 import { buildThreadActionMenuItems, type ThreadActionMenuId } from "../../../components/threadActionMenu.logic.ts";
+import { openThreadFindForId } from "../timeline/openThreadFind.ts";
 import { formatShortTimestamp } from "../../../timestampFormat.ts";
 import { getClientSettings } from "../../hooks/useSettings.ts";
 import { getSnoozeSettings } from "../generalSnoozePrefs.ts";
@@ -71,6 +72,7 @@ export function threadMenuItems(
   const running = card.status === "running";
   const items = buildThreadActionMenuItems({
     canOperate: true,
+    canFind: true,
     canRename: options.fromSearch !== true,
     branch: null,
     projectFilter: null,
@@ -143,6 +145,10 @@ export function runThreadMenuPick(
     return;
   }
   switch (picked) {
+    case "find":
+      openThreadFindForId(card.id);
+      window.dispatchEvent(new CustomEvent("goat2-open-find-thread", { detail: card.id }));
+      return;
     case "pin": return actions.pin();
     case "unpin": return actions.unpin();
     case "settle": return actions.settle();

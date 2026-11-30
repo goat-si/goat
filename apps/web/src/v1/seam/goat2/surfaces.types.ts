@@ -347,7 +347,9 @@ export declare const V1AgentsDetailsSection: ComponentType<{
   readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
   readonly onOpenThread: (threadId: string) => void;
 }>;
+export declare function openThreadFindForId(threadId: string): void;
 export declare const V1ThreadTimeline: ComponentType<{
+  enableFind?: boolean;
   threadId: string;
   lines: ReadonlyArray<import("@goat2/contracts-rs").LogLine>;
   streaming: Readonly<Record<string, string>>;
@@ -362,7 +364,7 @@ export declare const V1ThreadTimeline: ComponentType<{
   /** Rows after the last entry (GOAT 2's outbox). */
   footer?: import("react").ReactNode;
   /** Older log pages (v1 TimelineHistoryControl). */
-  history?: { readonly hasOlder: boolean; readonly loading: boolean; readonly onLoadOlder: () => void } | undefined;
+  history?: { readonly hasOlder: boolean; readonly loading: boolean; readonly error?: string | null; readonly onLoadOlder: () => void } | undefined;
   cwd?: string | undefined;
   awaitingUser?: "approval" | "input" | null;
   /** Outbox messages not logged yet, drawn as v1 optimistic user messages. */

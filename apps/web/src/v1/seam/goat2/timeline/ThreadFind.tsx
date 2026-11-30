@@ -1,0 +1,60 @@
+// P5-U: v1's find UI over GOAT 2's paged projection. Text extraction follows
+// apps/server/src/orchestration-v2/ThreadFind.ts:80-147 @ 916b5ccc1b2.
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
+import { searchableMessageSegments, searchablePlanSegments } from "@goat/shared/threadFindText";
+import { countThreadSearchOccurrences } from "@goat/shared/threadSearch";
+import { ThreadFindBar } from "../../../components/chat/ThreadFindBar.tsx";
+import { ThreadFindTimelineContext } from "../../components/chat/ThreadFindProvider.tsx";
+import { closeThreadFind, setThreadFindQuery, useThreadFindStore } from "../../../components/chat/threadFindStore.ts";
+import { stepThreadFindIndex } from "../../../components/chat/threadFind.ts";
+
+export function findProjectedMatches(items: readonly OrchestrationV2ProjectedTurnItem[], query: string, cwd?: string) {
+  if (!query.trim()) return [];
+  const foldedAnswers = new Set(items.flatMap(({ item }) => item.type === "user_input_request" && item.questionAnswer ? [`async-answer:${item.questionAnswer.requestId}`] : []));
+  return items.flatMap(({ item }) => {
+    if (item.type === "user_message" && foldedAnswers.has(item.messageId)) return [];
+    const segments = item.type === "proposed_plan" ? searchablePlanSegments(item.markdown, cwd)
+      : item.type === "user_message" || item.type === "assistant_message" ? searchableMessageSegments({ role: item.type === "user_message" ? "user" : "assistant", text: item.text, streaming: item.type === "assistant_message" && item.streaming, context: item.type === "user_message" ? item.context : undefined }, cwd) ?? [] : [];
+    const count = segments.reduce((n, text) => n + countThreadSearchOccurrences(text, query), 0);
+    const entryId = item.type === "user_message" || item.type === "assistant_message" ? item.messageId : item.id;
+    return Array.from({ length: count }, (_, occurrence) => ({ entryId, runId: item.runId, occurrence }));
+  });
+}
+
+export function ThreadFind({ enabled, threadKey, items, cwd, hasOlder, loading, pageError, onLoadOlder, connected, children }: {
+  enabled: boolean;
+  threadKey: string; items: readonly OrchestrationV2ProjectedTurnItem[]; cwd?: string | undefined;
+  hasOlder: boolean; loading: boolean; pageError: string | null; onLoadOlder: () => void; connected: boolean; children: ReactNode;
+}) {
+  const stored = useThreadFindStore();
+  const open = enabled && stored.threadKey === threadKey;
+  const query = open ? stored.query : "";
+  const [selected, setSelected] = useState<{ entryId: string; occurrence: number } | null>(null);
+  const lastAttempt = useRef<number | null>(null);
+  const [navigationId, setNavigationId] = useState(0);
+  useEffect(() => { setSelected(null); }, [stored.focusRequestId, threadKey]);
+  useEffect(() => { if (!open) lastAttempt.current = null; }, [open]);
+  const matches = useMemo(() => findProjectedMatches(items, query, cwd), [items, query, cwd]);
+  const failed = Boolean(pageError) && lastAttempt.current === stored.requestId;
+  useEffect(() => { if (open && query.trim() && hasOlder && !loading && connected && !failed) { lastAttempt.current = stored.requestId; onLoadOlder(); } }, [open, query, hasOlder, loading, connected, onLoadOlder, failed, stored.requestId]);
+  useEffect(() => { if (!open) return; const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.isComposing) { e.preventDefault(); e.stopPropagation(); closeThreadFind(); } }; window.addEventListener("keydown", onKey, true); return () => window.removeEventListener("keydown", onKey, true); }, [open]);
+  const index = selected ? Math.max(0, matches.findIndex((match) => match.entryId === selected.entryId && match.occurrence === selected.occurrence)) : initialFindIndex(items, matches, stored.start);
+  const error = Boolean(query.trim()) && hasOlder && (failed || !connected);
+  const waiting = Boolean(query.trim()) && hasOlder && !error;
+  const step = (delta: number) => { if (waiting || !matches.length) return; setSelected(matches[stepThreadFindIndex(index, matches.length, delta)] ?? null); setNavigationId((n) => n + 1); };
+  return <ThreadFindTimelineContext.Provider value={{ findOpen: open, findExpanded: open && !!query.trim(), findQuery: open && query.trim() ? query : "", activeFindMatch: matches[index] ?? null, findNavigationId: navigationId }}>
+    {children}
+    <ThreadFindBar open={open} query={query} matchCount={matches.length} counting={waiting} status={error ? "error" : null} onRetry={onLoadOlder} activeIndex={index} navigationId={navigationId} settled={!waiting} focusRequestId={stored.focusRequestId} onQueryChange={(value) => { setThreadFindQuery(threadKey, value, value); setSelected(null); setNavigationId((n) => n + 1); }} onNext={() => step(1)} onPrevious={() => step(-1)} onClose={closeThreadFind} />
+  </ThreadFindTimelineContext.Provider>;
+}
+
+// v1 ThreadFind.ts:153-171 selects the first occurrence at or after the viewport anchor, wrapping at the end.
+export function initialFindIndex(items: readonly OrchestrationV2ProjectedTurnItem[], matches: ReturnType<typeof findProjectedMatches>, start: { entryId: string; occurrence: number } | undefined): number {
+  if (!start) return 0;
+  const ids: string[] = items.map(({ item }) => item.type === "user_message" || item.type === "assistant_message" ? item.messageId : item.id);
+  const anchor = ids.indexOf(start.entryId);
+  if (anchor < 0) return 0;
+  const index = matches.findIndex((match) => { const position = ids.indexOf(match.entryId); return position > anchor || (position === anchor && match.occurrence >= start.occurrence); });
+  return index < 0 ? 0 : index;
+}

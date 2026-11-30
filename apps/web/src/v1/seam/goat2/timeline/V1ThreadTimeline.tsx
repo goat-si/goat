@@ -29,6 +29,7 @@ import { TimelineThreadContext, TimelineWorkspaceContext } from "./threadContext
 import { projectGoat2Lines, withStreaming, type Goat2RunSummary, type Goat2ThreadInput } from "./projectThread.ts";
 import { deriveTurnDiffSummaries } from "./turnDiffSummaries.ts";
 import { ScrollToEndButton } from "./TimelineOverlays.tsx";
+import { ThreadFind } from "./ThreadFind.tsx";
 
 export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly onOpenThread: (threadId: string) => void;
@@ -37,7 +38,7 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   /** Rows after the last entry (GOAT 2's outbox: messages not yet confirmed by the host). */
   readonly footer?: ReactNode;
   /** Older log pages the host can still send (v1 TimelineHistoryControl). */
-  readonly history?: { readonly hasOlder: boolean; readonly loading: boolean; readonly onLoadOlder: () => void } | undefined;
+  readonly history?: { readonly hasOlder: boolean; readonly loading: boolean; readonly error?: string | null; readonly onLoadOlder: () => void } | undefined;
   /** The thread's working directory, for markdown file links and workspace assets. */
   readonly cwd?: string | undefined;
   /** The thread waits on the person (the needs-you dock is open): v1 stops the Working line. */
@@ -57,6 +58,7 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly onRunShellCommand?: ((command: string) => void) | undefined;
   /** Override turn diff opener (defaults to opening the right-panel Diff surface when cwd is present). */
   readonly onOpenTurnDiff?: ((runId: string, filePath?: string) => void) | undefined;
+  readonly enableFind?: boolean;
 }
 
 const RUN_STATUS: Record<string, OrchestrationV2RunStatus> = {
@@ -102,6 +104,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     onRunShellCommand,
     onOpenTurnDiff: onOpenTurnDiffProp,
     rowsFilter,
+    enableFind = false,
   } = props;
   const listRef = useRef<LegendListRef | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -231,7 +234,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   const latestRun = latestRunOf(projected.runs);
   const isWorking = !stopped && (projected.activeRunId !== null || starting);
   const historyControls: MessagesTimelineHistoryControls | undefined = history
-    ? { hasMoreHistory: history.hasOlder, loading: history.loading, error: null, onLoadEarlier: () => history.onLoadOlder() }
+    ? { hasMoreHistory: history.hasOlder, loading: history.loading, error: history.error ?? null, onLoadEarlier: () => history.onLoadOlder() }
     : undefined;
   const undecodable = projected.undecodable.length;
 
@@ -245,6 +248,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
           data-bot-calm-timeline={variant === "bot" ? "" : undefined}
           className={variant === "bot" ? "goat-bot-prose relative flex min-h-0 flex-1 flex-col" : "relative flex min-h-0 flex-1 flex-col"}
         >
+          <ThreadFind enabled={enableFind} threadKey={threadKey} items={projected.visibleTurnItems} cwd={cwd} hasOlder={history?.hasOlder ?? false} loading={history?.loading ?? false} pageError={history?.error ?? null} onLoadOlder={history?.onLoadOlder ?? noop} connected={client?.getSnapshot().connection === "open"}>
           <MessagesTimeline
             isWorking={isWorking}
             activeTurnInProgress={isWorking}
@@ -297,6 +301,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
               ) : null
             }
           />
+          </ThreadFind>
           {!isAtEnd && contentOverflows ? (
             <ScrollToEndButton bottom={12} onScrollToEnd={handleScrollToEnd} />
           ) : null}

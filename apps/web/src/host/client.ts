@@ -771,7 +771,7 @@ export class HostClient {
     if (!t || !t.hasOlder || t.pageReqId || this.snapshot.connection !== "open") return;
     const before = t.lines[0]?.seq ?? 1;
     const reqId = newId();
-    this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, [threadId]: { ...t, pageReqId: reqId } } });
+    this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, [threadId]: { ...t, pageReqId: reqId, pageError: null } } });
     this.send({ type: "read_page", reqId, threadId, before, limit });
   }
 

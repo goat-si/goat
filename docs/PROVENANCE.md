@@ -433,7 +433,7 @@ Each seam file's header states the v1 path it replaces and why; the summary is t
 | components/chat/SkillInlineText.tsx | apps/web/src/components/chat/SkillInlineText.tsx | Lane F wp7. No skill chips in GOAT 2: the text stays as written. |
 | components/chat/SnapShotAttachmentDetails.tsx | apps/web/src/components/chat/SnapShotAttachmentDetails.tsx | Lane F wp7. No snapshot attachments in GOAT 2. The frame class is v1's. |
 | components/chat/tablePng.ts | apps/web/src/components/chat/tablePng.ts | Lane F wp7. Copying a table as an image needs v1's image pipeline (a compression worker); GOAT 2 reports it as not available, which v1 shows as a failed copy. |
-| components/chat/ThreadFindProvider.tsx | apps/web/src/components/chat/ThreadFindProvider.tsx | Lane F wp7. No find-in-thread bar in GOAT 2 yet: the timeline gets no find state (v1's null context). |
+| components/chat/ThreadFindProvider.tsx | apps/web/src/components/chat/ThreadFindProvider.tsx | P5-U: supplies the v1 timeline context from the GOAT 2 thread find adapter; see thread find section below. |
 | components/chat/TimelineEnvironmentRows.tsx | apps/web/src/components/chat/TimelineEnvironmentRows.tsx | Lane F wp7. No cloud runs or worktree setup in GOAT 2; those rows never come. |
 | components/chat/TurnMemoryDetails.tsx | apps/web/src/components/chat/TurnMemoryDetails.tsx | Lane F wp7. No turn memory in GOAT 2. |
 | components/chat/UserMessageContextChips.tsx | apps/web/src/components/chat/UserMessageContextChips.tsx | Lane F wp7. GOAT 2 user messages carry no composer context references yet, except P3-D line comments: a review-comment reference (the lifted TimelineUserMessageRow upgrades the legacy <review_comment> blocks) draws as a chip, v1 review-comment registry entry :503-545 adapted (icon, reviewCommentContextLabel, "Review comment, <label>"; the file, range and comment on hover instead of v1's popover card with the diff). Other kinds render nothing. |
@@ -2462,6 +2462,15 @@ Sources read from GOAT v1 (`goat-si/goat` at `/Users/jun/Developer/goat`, `@916b
 | `seam/goat2/sidebar/ThreadSidebarHeader.tsx` Add project, `seam/goat2/NewThreadHero.tsx` | apps/web/src/components/Sidebar.tsx:879-882 (`openCommandPalette({ open: "add-project" })`) | adapted: the sidebar's project filter menu and the draft hero's project picker both ask through v1's command palette bus; thread mode answers (`threads/ThreadMode.tsx` `useAddProjectRequests`); the "not available yet" notices are gone. |
 | `e2e/add-project.spec.ts`, `seam/goat2/addProject.test.ts` | none | written new: new folder -> project + new thread in its folder, existing project -> its latest open thread, cancel sends nothing, the sidebar's Add project, no desktop picker / host refusal toasts. |
 
+## P5-U thread find (v1 pin `916b5ccc1b2`)
+
+| GOAT 2 | Source file:line | How |
+|---|---|---|
+| `apps/web/src/v1/components/chat/ThreadFindBar.tsx` | `apps/web/src/components/chat/ThreadFindBar.tsx:1` | Verbatim lift; v1 count, controls, focus and announcements. |
+| `apps/web/src/v1/seam/components/chat/ThreadFindProvider.tsx`, `seam/goat2/timeline/ThreadFind.tsx` | `apps/web/src/components/chat/ThreadFindProvider.tsx:7`, `threadFindPosition.ts:10`, `threadFindStore.ts:135`, `apps/server/src/orchestration-v2/ThreadFind.ts:80,153` | Adapter supplies the v1 timeline context, selects from the v1 viewport anchor and counts searchable message and plan segments over GOAT 2's paged projection. Page failures show v1's search error and retry; GOAT 2 has no server-side find endpoint. |
+| `apps/web/src/v1/seam/goat2/timeline/openThreadFind.ts`, `apps/web/src/threads/ThreadMode.tsx`, `seam/goat2/sidebar/threadMenu.ts` | `apps/web/src/components/ChatView.tsx:2769`, `apps/web/src/components/threadActionMenu.logic.ts:244` | Opens v1's find store from the keyboard or thread row menu and selects the requested thread. |
+| `apps/web/src/v1/seam/goat2/timeline/V1ThreadTimeline.tsx` | `apps/web/src/components/chat/ThreadFindProvider.tsx:30`, `MessagesTimeline.tsx:276` | Wraps the existing v1 timeline in the find context and mounts the lifted bar. |
+| `apps/web/e2e/find-bar.spec.ts`, `seam/goat2/timeline/ThreadFind.test.ts` | `apps/web/src/components/chat/ThreadFindBar.browser.test.tsx:39`, `apps/server/src/orchestration-v2/ThreadFind.test.ts:1` | GOAT 2 tests for the adapter and browser flow. |
 
 ## Mobile lift (M-0)
 

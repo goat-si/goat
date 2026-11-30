@@ -19,6 +19,7 @@ export interface ThreadView {
   hasOlder: boolean;
   /** reqId of the read_page in flight, if any; other page answers are stale. */
   pageReqId: string | null;
+  pageError?: string | null;
   /** Live text for unfinished items, by itemId (UTF-16 lengths match the host offsets). */
   streaming: Record<string, string>;
   /** What each unfinished item streams (text_append streamKind; the first delta fixes it, absent = assistant_text). */
@@ -370,7 +371,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       const t = state.threads[frame.threadId];
       if (!t || t.pageReqId !== frame.reqId) return none(state);
       return none(withThread(state, frame.threadId, (v) => ({
-        ...v, lines: mergeLines(frame.lines, v.lines), hasOlder: frame.hasMore, pageReqId: null,
+        ...v, lines: mergeLines(frame.lines, v.lines), hasOlder: frame.hasMore, pageReqId: null, pageError: null,
       })));
     }
     case "item_started": {
@@ -436,6 +437,11 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     case "ping":
       return { state, outgoing: [{ type: "pong", at: frame.at }] };
     case "error":
+      if (frame.reqId) {
+        const thread = Object.values(state.threads).find((t) => t.pageReqId === frame.reqId);
+        if (thread) return none(withThread(state, thread.threadId, (v) => ({ ...v, pageReqId: null, pageError: frame.message || frame.code })));
+      }
+      return none(state);
     case "command_result":
       return none(state);
     default:

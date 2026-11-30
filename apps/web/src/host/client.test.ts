@@ -445,6 +445,28 @@ describe("cold start from the cache against the real host", () => {
     off(); stop();
   });
 
+  it("settles a failed scrollback request and allows a successful retry", () => {
+    const transport = new ScriptedTransport();
+    const card = demoWorld().threads["t-main"]!.card;
+    const line = { v: 1, seq: 10, at: "2026-11-30T00:00:00Z", type: "run.finished" as const, runId: "r", outcome: "completed" as const };
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: { load: () => ({ cards: { "t-main": card }, bots: {}, lines: { "t-main": [line] } }), save: () => {} }, demo: null });
+    transport.open();
+    const stop = client.watchThread("t-main");
+    client.readOlder("t-main");
+    const first = transport.sent.at(-1)!;
+    if (first.type !== "read_page") throw new Error("expected read_page");
+    transport.emit({ type: "error", reqId: first.reqId, code: "internal", message: "page failed" });
+    expect(client.getSnapshot().state.threads["t-main"]).toMatchObject({ pageReqId: null, pageError: "page failed", hasOlder: true });
+    client.readOlder("t-main");
+    const retry = transport.sent.at(-1)!;
+    if (retry.type !== "read_page") throw new Error("expected retry");
+    expect(retry.reqId).not.toBe(first.reqId);
+    expect(client.getSnapshot().state.threads["t-main"]!.pageError).toBeNull();
+    transport.emit({ type: "page", reqId: retry.reqId, threadId: "t-main", lines: [], hasMore: false });
+    expect(client.getSnapshot().state.threads["t-main"]).toMatchObject({ pageReqId: null, pageError: null, hasOlder: false });
+    stop();
+  });
+
   it("keeps thread subscription ids within the contract for long thread ids on watch and reconnect", () => {
     const transport = new ScriptedTransport();
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });

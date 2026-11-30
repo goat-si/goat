@@ -674,7 +674,7 @@ export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id:
           cwd={bot.card?.engine.cwd}
           onOpenThread={onOpenTask}
           awaitingUser={dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null}
-          history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, onLoadOlder: () => client.readOlder(bot.threadId!) }}
+          history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, error: view.pageError ?? null, onLoadOlder: () => client.readOlder(bot.threadId!) }}
           pending={pending}
           starting={!fenced && thread.starting.length > 0}
           footer={timelineFooter}
