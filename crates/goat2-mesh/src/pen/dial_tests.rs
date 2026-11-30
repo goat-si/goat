@@ -58,8 +58,8 @@ async fn a_ready_line_opens_a_two_way_stream_with_the_exact_arguments_and_a_stde
         f.dir.display(),
         args.display()
     ));
-    let (arm, dial) = dial_gated(&f, &pen, Duration::from_secs(5));
-    arm_after_pid(&f, arm).await;
+    let (arm, mut dial) = dial_gated(&f, &pen, Duration::from_secs(5));
+    arm_after_pid(&f, arm, &mut dial).await;
     let mut s = settle(dial).await.unwrap();
     s.write_all(b"ping").await.unwrap();
     s.shutdown().await.unwrap();
@@ -107,8 +107,8 @@ async fn every_wrong_start_is_refused_and_leaves_no_child() {
         // file), so every case, the deadline case included, is tested against a running child. A fast-failing
         // case must answer within 5 s of its proven start (review of e5dd8e52021 and 5b7d4057037).
         let deadline_case = body == "exec sleep 30";
-        let (arm, dial) = dial_gated(&f, &pen, Duration::from_secs(5));
-        let (pid, started) = arm_after_pid(&f, arm).await;
+        let (arm, mut dial) = dial_gated(&f, &pen, Duration::from_secs(5));
+        let (pid, started) = arm_after_pid(&f, arm, &mut dial).await;
         let e = settle(dial).await.err().unwrap();
         assert!(want(&e), "{body}: {e:?}");
         if !deadline_case {
@@ -205,36 +205,85 @@ async fn settle(
 }
 
 /// A dial whose deadline is armed only when the returned sender fires (or never, if it is dropped).
+///
+/// On Linux a fresh stand-in script can fail to start with "text file busy" (ETXTBSY) while another test thread
+/// forks with the script's write handle still open (rust-lang/rust#114554). That is the test harness, not the
+/// dial, so the spawn is retried (bounded); every attempt waits for the same gate (lidge merge gate, 2026-11-30).
 fn dial_gated(
     f: &Fixture,
     pen: &std::path::Path,
     deadline: Duration,
 ) -> (
-    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::watch::Sender<bool>,
     tokio::task::JoinHandle<Result<ServiceStream, OpenError>>,
 ) {
-    let (arm, armed) = tokio::sync::oneshot::channel::<()>();
+    let (arm, armed) = tokio::sync::watch::channel(false);
     let (node, pen) = (f.node(), pen.to_path_buf());
     let dial = tokio::spawn(async move {
-        let gate = async {
-            if armed.await.is_err() {
-                std::future::pending::<()>().await;
+        let mut tries = 0;
+        loop {
+            let mut armed = armed.clone();
+            let gate = async move {
+                if armed.wait_for(|on| *on).await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            };
+            match open_with_gate(&node, &pen, &target(), "goat2", deadline, gate).await {
+                Err(OpenError::Spawn(e)) if e.raw_os_error() == Some(ETXTBSY) && tries < 50 => {
+                    tries += 1;
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                answer => return answer,
             }
-        };
-        open_with_gate(&node, &pen, &target(), "goat2", deadline, gate).await
+        }
     });
     (arm, dial)
+}
+
+/// errno ETXTBSY on Linux and macOS.
+const ETXTBSY: i32 = 26;
+
+/// The stand-in's pid once it is published (bounded: 10 s). A dial that ends first is reported with its own answer,
+/// never as a missing pid (review of bf724d9c19c, P3 1).
+async fn wait_pid(
+    f: &Fixture,
+    dial: &mut tokio::task::JoinHandle<Result<ServiceStream, OpenError>>,
+) -> String {
+    let path = f.dir.join("pid");
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(s) = std::fs::read_to_string(&path)
+            && s.ends_with('\n')
+        {
+            return pid_in(&s);
+        }
+        if dial.is_finished() {
+            let answer = match dial.await.unwrap() {
+                Ok(_) => "a stream".to_owned(),
+                Err(e) => format!("{e:?}"),
+            };
+            panic!("the dial ended before the stand-in published its pid: {answer}");
+        }
+        assert!(
+            std::time::Instant::now() < until,
+            "{} never appeared",
+            path.display()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 /// Waits (bounded) for the stand-in's pid, then arms the dial's deadline; returns the pid and the instant it was
 /// armed (the proven start).
 async fn arm_after_pid(
     f: &Fixture,
-    arm: tokio::sync::oneshot::Sender<()>,
+    arm: tokio::sync::watch::Sender<bool>,
+    dial: &mut tokio::task::JoinHandle<Result<ServiceStream, OpenError>>,
 ) -> (String, std::time::Instant) {
-    let pid = pid_in(&wait_for(&f.dir.join("pid")).await);
+    let pid = wait_pid(f, dial).await;
     let started = std::time::Instant::now();
-    let _ = arm.send(());
+    // the value stays true after the sender is dropped, so a retried spawn sees the gate open
+    let _ = arm.send(true);
     (pid, started)
 }
 
@@ -247,19 +296,6 @@ impl Drop for KillOnDrop {
             let _ = std::process::Command::new("kill").arg(pid.trim()).status();
         }
     }
-}
-
-/// The file's contents once it exists (bounded: 10 s).
-async fn wait_for(path: &std::path::Path) -> String {
-    for _ in 0..500 {
-        if let Ok(s) = std::fs::read_to_string(path)
-            && s.ends_with('\n')
-        {
-            return s;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("{} never appeared", path.display());
 }
 
 async fn eventually_gone(pid: &str) -> bool {
@@ -280,8 +316,8 @@ async fn a_caller_that_gives_up_before_the_ready_line_leaves_no_pipe_running() {
         f.dir.display()
     ));
     // no deadline at all: the gate is never opened; the test gives up once the stand-in surely runs (its pid)
-    let (_never, dial) = dial_gated(&f, &pen, Duration::from_secs(5));
-    let pid = pid_in(&wait_for(&f.dir.join("pid")).await);
+    let (_never, mut dial) = dial_gated(&f, &pen, Duration::from_secs(5));
+    let pid = wait_pid(&f, &mut dial).await;
     dial.abort();
     assert!(matches!(dial.await, Err(e) if e.is_cancelled()));
     assert!(
@@ -300,8 +336,8 @@ async fn a_pipe_that_exits_while_a_descendant_holds_its_pipes_is_an_exit_at_once
         f.dir.display()
     ));
     // the deadline is armed once the stand-in's pid exists; Exit must come within 5 s of that (AGENTS.md)
-    let (arm, dial) = dial_gated(&f, &pen, Duration::from_secs(5));
-    let (_, started) = arm_after_pid(&f, arm).await;
+    let (arm, mut dial) = dial_gated(&f, &pen, Duration::from_secs(5));
+    let (_, started) = arm_after_pid(&f, arm, &mut dial).await;
     let e = settle(dial).await.err().unwrap();
     assert!(
         matches!(e, OpenError::Exit),
@@ -319,8 +355,8 @@ async fn a_pipe_that_ignores_sigterm_is_still_stopped() {
     ));
     // the wrong line comes after the pid is written, so the kill always meets a running, TERM-deaf shell; the
     // deadline is armed only after that pid exists
-    let (arm, dial) = dial_gated(&f, &pen, Duration::from_secs(5));
-    let (pid, _) = arm_after_pid(&f, arm).await;
+    let (arm, mut dial) = dial_gated(&f, &pen, Duration::from_secs(5));
+    let (pid, _) = arm_after_pid(&f, arm, &mut dial).await;
     let e = settle(dial).await.err().unwrap();
     assert!(matches!(e, OpenError::Line), "{e:?}");
     assert!(gone(&pid), "killed and reaped before the error returned");
@@ -333,8 +369,8 @@ async fn stdout_written_just_before_the_ready_line_fails_but_a_closed_stdout_doe
         r#"echo $$ > '{0}/pid.tmp' && mv '{0}/pid.tmp' '{0}/pid'; printf x; printf 'pen-ready v1 %s %s\n' "$3" "$5" >&2; exec sleep 30"#,
         f.dir.display()
     ));
-    let (arm, dial) = dial_gated(&f, &early, Duration::from_secs(5));
-    let (pid, _) = arm_after_pid(&f, arm).await;
+    let (arm, mut dial) = dial_gated(&f, &early, Duration::from_secs(5));
+    let (pid, _) = arm_after_pid(&f, arm, &mut dial).await;
     let e = settle(dial).await.err().unwrap();
     assert!(matches!(e, OpenError::Stdout), "{e:?}");
     assert!(gone(&pid));
@@ -343,8 +379,8 @@ async fn stdout_written_just_before_the_ready_line_fails_but_a_closed_stdout_doe
         r#"echo $$ > '{0}/pid.tmp' && mv '{0}/pid.tmp' '{0}/pid'; exec 1>&-; printf 'pen-ready v1 %s %s\n' "$3" "$5" >&2; exec sleep 30"#,
         f.dir.display()
     ));
-    let (arm, dial) = dial_gated(&f, &closed, Duration::from_secs(5));
-    let (pid, _) = arm_after_pid(&f, arm).await;
+    let (arm, mut dial) = dial_gated(&f, &closed, Duration::from_secs(5));
+    let (pid, _) = arm_after_pid(&f, arm, &mut dial).await;
     let mut s = settle(dial).await.unwrap();
     let mut b = Vec::new();
     assert_eq!(s.read_to_end(&mut b).await.unwrap(), 0);
