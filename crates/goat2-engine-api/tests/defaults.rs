@@ -137,5 +137,54 @@ async fn probe_instance_with_defaults_to_probe_instance() {
             Err(EngineError::Unavailable(why)) => assert_eq!(why, "probe_instance codex-2"),
             other => panic!("{options:?}: {other:?}"),
         }
+        match InstanceProbeFactory
+            .probe_instance_full(&target, &options)
+            .await
+        {
+            Err(EngineError::Unavailable(why)) => assert_eq!(why, "probe_instance codex-2"),
+            other => panic!("{options:?}: {other:?}"),
+        }
     }
+}
+
+struct OkProbeFactory;
+
+#[async_trait::async_trait]
+impl EngineFactory for OkProbeFactory {
+    async fn start(&self, _spec: SessionSpec) -> Result<EngineHandle, EngineError> {
+        Err(EngineError::Unavailable("test".into()))
+    }
+    fn capabilities(&self) -> ProviderCapabilities {
+        caps()
+    }
+    async fn probe_instance(
+        &self,
+        _target: &ProviderTarget,
+    ) -> Result<goat2_contracts::ProviderProbeResult, EngineError> {
+        Ok(serde_json::from_value(serde_json::json!({
+            "installed": true,
+            "version": "1.0.0",
+            "status": "ready",
+            "auth": { "status": "authenticated" },
+            "models": [],
+            "checkedAt": "2026-11-30T00:00:00Z"
+        }))
+        .expect("probe result"))
+    }
+}
+
+#[tokio::test]
+async fn probe_instance_full_defaults_to_unchanged_usage() {
+    let target = ProviderTarget {
+        instance_id: ProviderInstanceId::from("codex"),
+        launch: None,
+        home: None,
+        shared_home: None,
+    };
+    let outcome = OkProbeFactory
+        .probe_instance_full(&target, &ProbeOptions::default())
+        .await
+        .expect("probe ok");
+    assert_eq!(outcome.probe.version.as_deref(), Some("1.0.0"));
+    assert_eq!(outcome.usage, ProbeUsageUpdate::Unchanged);
 }

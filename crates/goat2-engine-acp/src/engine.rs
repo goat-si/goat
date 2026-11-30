@@ -3013,6 +3013,14 @@ impl EngineFactory for AcpEngineFactory {
         crate::probe::probe_instance_with(self, target, options).await
     }
 
+    async fn probe_instance_full(
+        &self,
+        target: &goat2_engine_api::ProviderTarget,
+        options: &goat2_engine_api::ProbeOptions,
+    ) -> Result<goat2_engine_api::ProbeOutcome, EngineError> {
+        crate::probe::probe_instance_full(self, target, options).await
+    }
+
     async fn generate_text(
         &self,
         target: &goat2_engine_api::ProviderTarget,

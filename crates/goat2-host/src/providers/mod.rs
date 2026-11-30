@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 
 use crate::core::Host;
-use crate::engine::{EngineError, EngineFactory, ProbeOptions, ProviderTarget};
+use crate::engine::{EngineError, EngineFactory, ProbeOptions, ProbeUsageUpdate, ProviderTarget};
 
 /// The latest list, `None` until every enabled instance was probed once.
 pub type ProviderList = Option<Vec<ServerProviderEntry>>;
@@ -634,17 +634,28 @@ impl Providers {
                 let id = i.instance_id.clone();
                 let factory = self.factory_of(i).expect("a listed instance has a factory");
                 let factory = factory.as_ref();
+                // Capture the instance's usage epoch before probing so a settings/auth change
+                // during the probe prevents stale probe usage from landing on a newer account.
+                let usage_epoch = self.usage_epoch(&id);
                 // A turned-off instance gets no folder; one whose home cannot be prepared is
                 // never probed (it would fall back to the shared home's credentials).
-                let (probe, target) = if !i.enabled {
+                let (probe, usage_update, target) = if !i.enabled {
                     (
                         status_only(ServerProviderState::Disabled, "Turned off in settings."),
+                        ProbeUsageUpdate::Unchanged,
                         None,
                     )
                 } else {
                     match self.target_of(i) {
-                        Ok(target) => (probe(factory, &target, options).await, Some(target)),
-                        Err(why) => (status_only(ServerProviderState::Error, &why), None),
+                        Ok(target) => {
+                            let (probe, usage_update) = probe(factory, &target, options).await;
+                            (probe, usage_update, Some(target))
+                        }
+                        Err(why) => (
+                            status_only(ServerProviderState::Error, &why),
+                            ProbeUsageUpdate::Unchanged,
+                            None,
+                        ),
                     }
                 };
                 // A turned-off registry instance keeps no sign-in (v1 driverSnapshots.ts:71-78).
@@ -675,6 +686,18 @@ impl Providers {
                     self.update_ready(&mut state);
                     applied
                 };
+                if applied {
+                    match usage_update {
+                        ProbeUsageUpdate::Snapshot(mut snap) => {
+                            snap.provider_instance_id = ProviderInstanceId::new(id.clone());
+                            self.record_probe_usage(host, usage_epoch, snap);
+                        }
+                        ProbeUsageUpdate::Clear => {
+                            self.clear_probe_usage(host, &id, usage_epoch);
+                        }
+                        ProbeUsageUpdate::Unchanged => {}
+                    }
+                }
                 self.publish(host);
                 // Sign-in methods for an instance with no flow yet (v1 lists them idle).
                 // Bounded like the probe: a hanging driver never stalls the whole list.
@@ -1543,17 +1566,32 @@ impl Providers {
     }
 
     /// Record a probe-produced usage snapshot (for example MiniMax Code quota from an ACP registry
-    /// probe). Uses the `epoch` captured before the probe started and verifies the instance is
-    /// still present and enabled so stale probes never contaminate new credentials or deleted rows.
+    /// probe, or Claude/Antigravity/Grok via `probe_instance_full`). Uses the `epoch` captured
+    /// before the probe started, verifies the instance is still present and enabled, and applies
+    /// GOAT v1 `resolveUsageLimitsAfterProbe` (`packages/provider-core/src/server/usageLimits.ts:94-110`):
+    /// - A transient `Unavailable` probe never overwrites a previously good snapshot in the same epoch.
+    /// - A probe whose `checked_at` is strictly older than an existing non-unavailable snapshot in the
+    ///   same epoch never overwrites the fresher snapshot.
     pub fn record_probe_usage(
         &self,
         host: &Host,
         epoch: u64,
-        usage: goat2_contracts::ProviderUsageSnapshot,
+        mut usage: goat2_contracts::ProviderUsageSnapshot,
     ) {
+        use goat2_contracts::ProviderUsageStatus;
+        if usage.status == Some(ProviderUsageStatus::Stale) {
+            static LOGGED: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                tracing::warn!("a driver sent rate limits marked stale; recorded as current");
+            }
+            usage.status = None;
+        }
         let instance_id = usage.provider_instance_id.clone();
-        {
-            let state = self.state.lock().expect("providers");
+        let incoming_unavailable = usage.status == Some(ProviderUsageStatus::Unavailable);
+        let key = (instance_id.to_string(), usage.account_id.clone());
+        let recorded = {
+            let mut state = self.state.lock().expect("providers");
             let active = state
                 .instances
                 .iter()
@@ -1565,14 +1603,56 @@ impl Providers {
                 );
                 return;
             }
+            let current = state
+                .usage_epochs
+                .get(instance_id.as_str())
+                .copied()
+                .unwrap_or(0);
+            if epoch != current {
+                tracing::debug!(
+                    "rate limits from a probe older than the instance's account dropped"
+                );
+                return;
+            }
+            let existing = state
+                .usage
+                .iter()
+                .filter(|((inst, _), _)| inst == instance_id.as_str())
+                .map(|(_, entry)| entry)
+                .max_by_key(|(seq, _, _)| *seq)
+                .map(|(_, _, snap)| snap);
+            if let Some(existing) = existing
+                && existing.status != Some(ProviderUsageStatus::Unavailable)
+            {
+                if incoming_unavailable {
+                    tracing::debug!(
+                        instance = %instance_id,
+                        "transient unavailable probe kept existing good usage snapshot"
+                    );
+                    return;
+                }
+                if let (Ok(existing_at), Ok(incoming_at)) = (
+                    chrono::DateTime::parse_from_rfc3339(&existing.checked_at),
+                    chrono::DateTime::parse_from_rfc3339(&usage.checked_at),
+                ) && existing_at > incoming_at
+                {
+                    tracing::debug!(
+                        instance = %instance_id,
+                        "older probe usage kept fresher existing usage snapshot"
+                    );
+                    return;
+                }
+            }
+            state.usage_seq += 1;
+            let seq = state.usage_seq;
+            state
+                .usage
+                .insert(key, (seq, UsageProducer::new("__probe__".into(), 0), usage));
+            true
+        };
+        if recorded {
+            self.publish(host);
         }
-        self.record_usage(
-            host,
-            Some(&instance_id),
-            epoch,
-            UsageProducer::new("__probe__".into(), 0),
-            usage,
-        );
     }
 
     /// Clear usage recorded for `instance_id` (for example when a MiniMax Code probe reports
@@ -1730,27 +1810,37 @@ async fn probe(
     factory: &dyn EngineFactory,
     target: &ProviderTarget,
     options: &ProbeOptions,
-) -> ProviderProbeResult {
-    match tokio::time::timeout(PROBE_DEADLINE, factory.probe_instance_with(target, options)).await {
-        Ok(Ok(mut probe)) => {
+) -> (ProviderProbeResult, ProbeUsageUpdate) {
+    match tokio::time::timeout(PROBE_DEADLINE, factory.probe_instance_full(target, options)).await {
+        Ok(Ok(mut outcome)) => {
             // A sign-in action with an unusable URL would stop the whole list: dropped.
-            if probe
+            if outcome
+                .probe
                 .auth
                 .action
                 .as_ref()
                 .is_some_and(|a| !valid_sign_in_url(&a.url))
             {
                 tracing::warn!("a probe sign-in URL that is not a valid http(s) URL was dropped");
-                probe.auth.action = None;
+                outcome.probe.auth.action = None;
             }
-            probe
+            (outcome.probe, outcome.usage)
         }
-        Ok(Err(EngineError::Unsupported(_))) => status_only(
-            ServerProviderState::Warning,
-            "This driver cannot report its status yet.",
+        Ok(Err(EngineError::Unsupported(_))) => (
+            status_only(
+                ServerProviderState::Warning,
+                "This driver cannot report its status yet.",
+            ),
+            ProbeUsageUpdate::Unchanged,
         ),
-        Ok(Err(err)) => status_only(ServerProviderState::Error, &err.to_string()),
-        Err(_) => status_only(ServerProviderState::Error, "The status check timed out."),
+        Ok(Err(err)) => (
+            status_only(ServerProviderState::Error, &err.to_string()),
+            ProbeUsageUpdate::Unchanged,
+        ),
+        Err(_) => (
+            status_only(ServerProviderState::Error, "The status check timed out."),
+            ProbeUsageUpdate::Unchanged,
+        ),
     }
 }
 
@@ -3401,5 +3491,233 @@ mod acp_local_and_antigravity_settings_tests {
         providers.delete_instance(&host, "mcode-1").unwrap();
         providers.record_probe_usage(&host, ep_before_delete, snap("2026-11-30T00:00:04Z"));
         assert!(providers.latest_usage("mcode-1").is_none());
+    }
+}
+
+#[cfg(test)]
+mod probe_full_usage_tests {
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use async_trait::async_trait;
+    use goat2_contracts::{
+        ProviderCapabilities, ProviderInstanceId, ProviderProbeResult, ProviderUsageSnapshot,
+        ProviderUsageWindow, UsageWindowKind,
+    };
+    use tokio::sync::Notify;
+
+    use super::*;
+    use crate::api::WsHost;
+    use crate::core::{Host, HostOptions};
+    use crate::engine::{EngineHandle, ProbeOutcome, ProbeUsageUpdate, SessionSpec};
+
+    struct ScriptedUsageFactory {
+        next_usage: Mutex<ProbeUsageUpdate>,
+        hold: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
+    }
+
+    impl ScriptedUsageFactory {
+        fn new(initial: ProbeUsageUpdate) -> Self {
+            Self {
+                next_usage: Mutex::new(initial),
+                hold: Mutex::new(None),
+            }
+        }
+
+        fn set_usage(&self, update: ProbeUsageUpdate) {
+            *self.next_usage.lock().unwrap() = update;
+        }
+
+        fn arm_hold(&self) -> (Arc<Notify>, Arc<Notify>) {
+            let entered = Arc::new(Notify::new());
+            let release = Arc::new(Notify::new());
+            *self.hold.lock().unwrap() = Some((Arc::clone(&entered), Arc::clone(&release)));
+            (entered, release)
+        }
+    }
+
+    #[async_trait]
+    impl EngineFactory for ScriptedUsageFactory {
+        async fn start(&self, _spec: SessionSpec) -> Result<EngineHandle, EngineError> {
+            Err(EngineError::Unavailable("test".into()))
+        }
+
+        fn capabilities(&self) -> ProviderCapabilities {
+            crate::engine::codex::codex_capabilities()
+        }
+
+        async fn probe_instance_full(
+            &self,
+            _target: &ProviderTarget,
+            _options: &ProbeOptions,
+        ) -> Result<ProbeOutcome, EngineError> {
+            let gate = self.hold.lock().unwrap().take();
+            if let Some((entered, release)) = gate {
+                entered.notify_one();
+                release.notified().await;
+            }
+            let usage = self.next_usage.lock().unwrap().clone();
+            let probe: ProviderProbeResult = serde_json::from_value(serde_json::json!({
+                "installed": true,
+                "version": "1.0.0",
+                "status": "ready",
+                "auth": { "status": "authenticated" },
+                "models": [],
+                "checkedAt": "2026-11-30T00:00:00Z"
+            }))
+            .unwrap();
+            Ok(ProbeOutcome { probe, usage })
+        }
+    }
+
+    fn usage_snap(at: &str, percent: f64) -> ProviderUsageSnapshot {
+        ProviderUsageSnapshot {
+            // Intentionally wrong id to prove probe_targets normalizes it to instance_id.
+            provider_instance_id: ProviderInstanceId::new("wrong-id"),
+            account_id: Some("secret-account-id".into()),
+            checked_at: at.into(),
+            windows: vec![ProviderUsageWindow {
+                id: "five_hour".into(),
+                kind: UsageWindowKind::Session,
+                label: "Session".into(),
+                model_ids: None,
+                used_percent: percent,
+                resets_at: None,
+                window_duration_mins: Some(300),
+                exhausted: None,
+                observed_at: None,
+            }],
+            status: None,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn probe_instance_full_applies_snapshot_unchanged_clear_and_epoch_guard() {
+        let dir = crate::server::test_support::private_tempdir();
+        let path = dir.path().to_path_buf();
+        let opts = HostOptions {
+            memory_sample: Duration::from_secs(3600),
+            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+        };
+        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
+        let stall = crate::stall::StallRecorder::open(&path).unwrap();
+        let factory = Arc::new(ScriptedUsageFactory::new(ProbeUsageUpdate::Snapshot(
+            usage_snap("2026-11-30T01:00:00Z", 42.0),
+        )));
+        let host = Host::open(opts, Arc::new(store), factory.clone(), stall).unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        let _rx = host.watch_providers();
+        let start = Instant::now();
+        while host.current_providers().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let providers = &host.inner.providers;
+        let wire_usage = |host: &Host| {
+            host.current_providers()
+                .unwrap()
+                .into_iter()
+                .find(|e| e.instance_id.as_str() == "codex")
+                .unwrap()
+                .usage
+        };
+
+        // 1. Snapshot records usage, normalizes provider_instance_id, and strips account_id on wire.
+        let u1 = wire_usage(&host).expect("initial probe usage recorded");
+        assert_eq!(u1.provider_instance_id.as_str(), "codex");
+        assert_eq!(u1.checked_at, "2026-11-30T01:00:00Z");
+        assert_eq!(u1.windows[0].used_percent, 42.0);
+        let raw_wire = serde_json::to_string(&host.current_providers().unwrap()).unwrap();
+        assert!(!raw_wire.contains("secret-account-id"));
+
+        // 2. Unchanged preserves existing usage.
+        factory.set_usage(ProbeUsageUpdate::Unchanged);
+        providers.refresh(&host, Some("codex")).await.unwrap();
+        let u2 = wire_usage(&host).expect("unchanged preserves usage");
+        assert_eq!(u2.checked_at, "2026-11-30T01:00:00Z");
+
+        // 2b. Transient Unavailable probe does NOT wipe previously good usage (P1-1).
+        factory.set_usage(ProbeUsageUpdate::Snapshot(ProviderUsageSnapshot {
+            provider_instance_id: ProviderInstanceId::new("codex"),
+            account_id: None,
+            checked_at: "2026-11-30T01:05:00Z".into(),
+            windows: Vec::new(),
+            status: Some(goat2_contracts::ProviderUsageStatus::Unavailable),
+        }));
+        providers.refresh(&host, Some("codex")).await.unwrap();
+        let u2b = wire_usage(&host).expect("unavailable probe must keep existing good usage");
+        assert_eq!(u2b.checked_at, "2026-11-30T01:00:00Z");
+        assert_eq!(u2b.status, None);
+        assert_eq!(u2b.windows[0].used_percent, 42.0);
+
+        // 2c. Older probe checked_at does NOT overwrite fresher live usage, while newer does (P1-1).
+        let codex_id = ProviderInstanceId::new("codex");
+        providers.record_usage(
+            &host,
+            Some(&codex_id),
+            providers.usage_epoch("codex"),
+            super::UsageProducer::new("thread_live".into(), 1),
+            ProviderUsageSnapshot {
+                provider_instance_id: codex_id.clone(),
+                account_id: None,
+                checked_at: "2026-11-30T01:30:00Z".into(),
+                windows: usage_snap("2026-11-30T01:30:00Z", 67.0).windows,
+                status: None,
+            },
+        );
+        factory.set_usage(ProbeUsageUpdate::Snapshot(usage_snap(
+            "2026-11-30T01:20:00Z",
+            11.0,
+        )));
+        providers.refresh(&host, Some("codex")).await.unwrap();
+        let u2c = wire_usage(&host).expect("older probe must keep fresher live usage");
+        assert_eq!(u2c.checked_at, "2026-11-30T01:30:00Z");
+        assert_eq!(u2c.windows[0].used_percent, 67.0);
+
+        factory.set_usage(ProbeUsageUpdate::Snapshot(usage_snap(
+            "2026-11-30T01:45:00Z",
+            71.0,
+        )));
+        providers.refresh(&host, Some("codex")).await.unwrap();
+        let u2d = wire_usage(&host).expect("newer probe replaces older usage");
+        assert_eq!(u2d.checked_at, "2026-11-30T01:45:00Z");
+        assert_eq!(u2d.windows[0].used_percent, 71.0);
+
+        // 3. Clear removes existing usage.
+        factory.set_usage(ProbeUsageUpdate::Clear);
+        providers.refresh(&host, Some("codex")).await.unwrap();
+        assert!(wire_usage(&host).is_none(), "clear drops recorded usage");
+
+        // 4. Stale probe started before a settings/auth change has its Snapshot rejected by epoch.
+        factory.set_usage(ProbeUsageUpdate::Snapshot(usage_snap(
+            "2026-11-30T02:00:00Z",
+            99.0,
+        )));
+        let (entered, release) = factory.arm_hold();
+        let stale_host = host.clone();
+        let stale_task = tokio::spawn(async move {
+            stale_host
+                .inner
+                .providers
+                .refresh(&stale_host, Some("codex"))
+                .await
+                .unwrap();
+        });
+        entered.notified().await;
+        // Mutate instance sign-in env while probe is in flight (bumps usage_epoch + gens).
+        providers
+            .store_sign_in_environment(
+                &host,
+                "codex",
+                [("OPENAI_API_KEY".to_owned(), "sk-test".to_owned())].into(),
+            )
+            .unwrap();
+        release.notify_one();
+        stale_task.await.unwrap();
+        assert!(
+            wire_usage(&host).is_none(),
+            "stale probe snapshot after settings change must be rejected"
+        );
     }
 }

@@ -38,13 +38,15 @@ use async_trait::async_trait;
 use goat2_contracts::{
     AssistantMessagePhase, ChatAttachment, ChatAttachmentType, ContentStreamKind, EngineDriver,
     EngineItemLocator, EngineRef, InputId, ItemId, MessageId, NativeItemRef, NativeRefStrength,
-    PlanId, ProviderCapabilities, ProviderProbeResult, RequestId, RequestKind, RequestOutcome,
-    SubagentOrigin, ThreadId, TurnItem, TurnItemBody, TurnItemStatus,
+    PlanId, ProviderCapabilities, ProviderInstanceId, ProviderProbeResult, ProviderUsageSnapshot,
+    ProviderUsageWindow, RequestId, RequestKind, RequestOutcome, SubagentOrigin, ThreadId,
+    TurnItem, TurnItemBody, TurnItemStatus,
 };
 use goat2_engine_api::{
     EngineError, EngineEvent, EngineFactory, EngineHandle, EngineInput, EngineSession,
-    ExternalMcpTransport, ProviderTarget, RequestAnswer, ResolvedExternalMcpServer, SessionSpec,
-    SteerResult, SteerStatus, TerminalLaunch, TurnOutcome, TurnSettings, TurnStartResult,
+    ExternalMcpTransport, ProbeOptions, ProbeOutcome, ProbeUsageUpdate, ProviderTarget,
+    RequestAnswer, ResolvedExternalMcpServer, SessionSpec, SteerResult, SteerStatus,
+    TerminalLaunch, TurnOutcome, TurnSettings, TurnStartResult,
 };
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -132,12 +134,26 @@ impl std::fmt::Debug for ClaudeEngineOptions {
     }
 }
 
+/// Per-instance cached usage metadata populated by `get_usage` probes and live `rate_limit_event`
+/// frames so concurrent sessions and probes merge cleanly without losing probed windows or
+/// overwriting fresher live updates.
+#[derive(Debug, Clone, Default)]
+struct CachedClaudeUsage {
+    names: usage::ClaudeScopedLimitNames,
+    windows: Vec<ProviderUsageWindow>,
+    last_live_ms: Option<i64>,
+}
+
+type ClaudeUsageCache = Arc<Mutex<HashMap<String, CachedClaudeUsage>>>;
+
 /// Starts one `claude` process per thread.
 #[derive(Debug, Clone, Default)]
 pub struct ClaudeEngineFactory {
     pub options: ClaudeEngineOptions,
     /// Running sign-ins, one per provider instance.
     auth: Arc<crate::auth::AuthFlows>,
+    /// Probed scoped limit names and latest windows per provider instance.
+    usage_cache: ClaudeUsageCache,
 }
 
 impl ClaudeEngineFactory {
@@ -145,6 +161,7 @@ impl ClaudeEngineFactory {
         Self {
             options,
             auth: Arc::default(),
+            usage_cache: Arc::default(),
         }
     }
 }
@@ -152,7 +169,7 @@ impl ClaudeEngineFactory {
 #[async_trait]
 impl EngineFactory for ClaudeEngineFactory {
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError> {
-        start_session(self.options.clone(), spec).await
+        start_session(self.options.clone(), spec, Arc::clone(&self.usage_cache)).await
     }
 
     fn terminal_resume(
@@ -213,6 +230,56 @@ impl EngineFactory for ClaudeEngineFactory {
         Ok(crate::probe::probe(&launch).await)
     }
 
+    async fn probe_instance_full(
+        &self,
+        target: &ProviderTarget,
+        _options: &ProbeOptions,
+    ) -> Result<ProbeOutcome, EngineError> {
+        let (launch, _) = instance_launch(&self.options.launch, Some(target));
+        let probe_started_ms = util::now_ms();
+        let (probe, usage, names) =
+            crate::probe::probe_with_usage(&launch, &target.instance_id).await;
+        if let Ok(mut cache) = self.usage_cache.lock() {
+            match &usage {
+                ProbeUsageUpdate::Clear => {
+                    cache.remove(target.instance_id.as_str());
+                }
+                ProbeUsageUpdate::Snapshot(snapshot) if snapshot.status.is_none() => {
+                    let entry = cache.entry(target.instance_id.to_string()).or_default();
+                    entry.names = names.unwrap_or_default();
+                    if entry
+                        .last_live_ms
+                        .is_some_and(|live_ms| live_ms > probe_started_ms)
+                    {
+                        // Live events arrived while the probe was in flight: add any probed-only
+                        // windows and backfill missing resets_at without clobbering live values.
+                        for probed_window in &snapshot.windows {
+                            if let Some(existing) =
+                                entry.windows.iter_mut().find(|w| w.id == probed_window.id)
+                            {
+                                if existing.resets_at.is_none() {
+                                    existing.resets_at = probed_window.resets_at.clone();
+                                }
+                                if existing.window_duration_mins.is_none() {
+                                    existing.window_duration_mins =
+                                        probed_window.window_duration_mins;
+                                }
+                            } else {
+                                entry.windows.push(probed_window.clone());
+                            }
+                        }
+                        usage::sort_usage_windows(&mut entry.windows);
+                    } else {
+                        entry.windows = snapshot.windows.clone();
+                        usage::sort_usage_windows(&mut entry.windows);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(ProbeOutcome { probe, usage })
+    }
+
     async fn generate_text(
         &self,
         target: &ProviderTarget,
@@ -269,6 +336,9 @@ impl EngineFactory for ClaudeEngineFactory {
         &self,
         target: &ProviderTarget,
     ) -> Result<goat2_contracts::ProviderAuthState, EngineError> {
+        if let Ok(mut cache) = self.usage_cache.lock() {
+            cache.remove(target.instance_id.as_str());
+        }
         let (launch, _) = instance_launch(&self.options.launch, Some(target));
         self.auth.logout(&launch, target).await
     }
@@ -547,6 +617,8 @@ struct Inner {
     append_system_prompt: Option<String>,
     /// `CLAUDE_CONFIG_DIR` came from the provider instance: its path stays out of messages.
     home_from_instance: bool,
+    /// Shared per-instance probed scoped limit names & cached windows.
+    usage_cache: ClaudeUsageCache,
     state: Mutex<State>,
     events: mpsc::UnboundedSender<EngineEvent>,
     controls: Mutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>,
@@ -576,6 +648,7 @@ pub struct ClaudeSession {
 async fn start_session(
     options: ClaudeEngineOptions,
     spec: SessionSpec,
+    usage_cache: ClaudeUsageCache,
 ) -> Result<EngineHandle, EngineError> {
     let (launch, home_from_instance) = instance_launch(&options.launch, spec.instance.as_ref());
     let identity = match &spec.resume {
@@ -601,17 +674,19 @@ async fn start_session(
         .collect();
     extra_secret_needles.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
     extra_secret_needles.dedup();
+    let provider_instance_id = spec.engine.provider_instance_id.to_string();
     let inner = Arc::new(Inner {
         options,
         launch,
         thread_id: spec.thread_id.clone(),
-        provider_instance_id: spec.engine.provider_instance_id.to_string(),
+        provider_instance_id,
         cwd: spec.engine.cwd.clone(),
         mcp_url: spec.mcp.url.clone(),
         mcp_token: spec.mcp.bearer_token.clone(),
         external_mcp_servers: spec.external_mcp_servers.clone(),
         extra_secret_needles,
         home_from_instance,
+        usage_cache,
         append_system_prompt: spec
             .instructions
             .as_ref()
@@ -1447,13 +1522,31 @@ impl Inner {
                 }
             }
             "rate_limit_event" => {
-                let rejected = message
-                    .get("rate_limit_info")
-                    .and_then(|info| info.get("status"))
-                    .and_then(Value::as_str)
-                    == Some("rejected");
-                if rejected && let Some(turn) = state.turn.as_mut() {
-                    turn.usage_limit = true;
+                if let Some(info) = message.get("rate_limit_info") {
+                    let rejected = info.get("status").and_then(Value::as_str) == Some("rejected");
+                    if rejected && let Some(turn) = state.turn.as_mut() {
+                        turn.usage_limit = true;
+                    }
+                    let merged_windows = self.usage_cache.lock().ok().and_then(|mut cache| {
+                        let entry = cache.entry(self.provider_instance_id.clone()).or_default();
+                        let window = usage::claude_rate_limit_event_to_window(info, &entry.names)?;
+                        usage::merge_usage_window(&mut entry.windows, window);
+                        entry.last_live_ms = Some(util::now_ms());
+                        Some(entry.windows.clone())
+                    });
+                    if let Some(windows) = merged_windows {
+                        self.emit(EngineEvent::ProviderUsage {
+                            usage: ProviderUsageSnapshot {
+                                provider_instance_id: ProviderInstanceId::new(
+                                    self.provider_instance_id.clone(),
+                                ),
+                                account_id: None,
+                                checked_at: util::now_rfc3339(),
+                                windows,
+                                status: None,
+                            },
+                        });
+                    }
                 }
             }
             _ => {}
@@ -4078,6 +4171,298 @@ for line in sys.stdin:
             "linear-claude-header-secret"
         );
         assert_eq!(servers["goat"]["url"], "http://127.0.0.1:4242/mcp");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn live_rate_limit_events_emit_merged_provider_usage_and_resolve_probed_overage_name() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("goat2-claude-live-usage-{}", util::uuid()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake_cli = dir.join("fake-claude");
+        let script = r#"#!/usr/bin/env python3
+import json, sys
+args = sys.argv[1:]
+if args == ["--version"]:
+    print("2.1.332 (Claude Code)")
+    sys.exit(0)
+if args == ["auth", "status"]:
+    print(json.dumps({"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty"}))
+    sys.exit(0)
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    frame = json.loads(line)
+    if frame.get("type") != "control_request":
+        continue
+    rid = frame["request_id"]
+    sub = frame["request"].get("subtype")
+    if sub == "initialize":
+        resp = {"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {}}}
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+    elif sub == "get_usage":
+        resp = {"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {
+            "rate_limits_available": True,
+            "rate_limits": {
+                "five_hour": {"utilization": 10, "resets_at": "2026-11-30T15:00:00Z"},
+                "model_scoped": [{"display_name": "Sonnet", "utilization": 20, "resets_at": None}]
+            }
+        }}}
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+    elif sub == "mcp_set_servers":
+        resp = {"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {"added": [], "removed": [], "errors": {}}}}
+        sys.stdout.write(json.dumps(resp) + "\n")
+        # Emit streamed rate_limit_event frames (0.0-1.0 scale) after session boot.
+        for info in [
+            {"status": "allowed", "rateLimitType": "five_hour", "utilization": 0.45, "resetsAt": 1796050800},
+            {"status": "allowed", "rateLimitType": "seven_day", "utilization": 0.12},
+            {"status": "allowed", "rateLimitType": "seven_day_overage_included", "utilization": 0.77},
+        ]:
+            sys.stdout.write(json.dumps({"type": "rate_limit_event", "rate_limit_info": info}) + "\n")
+        sys.stdout.flush()
+"#;
+        std::fs::write(&fake_cli, script).unwrap();
+        let mut perms = std::fs::metadata(&fake_cli).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_cli, perms).unwrap();
+
+        let mut options = ClaudeEngineOptions::default();
+        options.launch.binary = fake_cli;
+        options
+            .launch
+            .env
+            .push(("ANTHROPIC_API_KEY".into(), String::new()));
+        options
+            .launch
+            .env
+            .push(("ANTHROPIC_AUTH_TOKEN".into(), String::new()));
+        let factory = ClaudeEngineFactory::new(options);
+
+        let target = ProviderTarget {
+            instance_id: ProviderInstanceId::new("claudeAgent"),
+            launch: None,
+            home: None,
+            shared_home: None,
+        };
+        let probe_out = factory
+            .probe_instance_full(&target, &ProbeOptions::default())
+            .await
+            .expect("probe ok");
+        assert!(matches!(probe_out.usage, ProbeUsageUpdate::Snapshot(_)));
+
+        let spec = SessionSpec {
+            thread_id: ThreadId::from("thr-claude-usage"),
+            engine: goat2_contracts::EngineConfig {
+                provider_instance_id: ProviderInstanceId::new("claudeAgent"),
+                model_selection: goat2_contracts::ModelSelection {
+                    instance_id: ProviderInstanceId::new("claudeAgent"),
+                    model: "claude-sonnet-4-5".into(),
+                    options: None,
+                },
+                runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
+                cwd: dir.to_string_lossy().into_owned(),
+            },
+            resume: None,
+            mcp: goat2_engine_api::McpEndpoint {
+                url: "http://127.0.0.1:4242/mcp".into(),
+                bearer_token: "goat-claude-tok-012345".into(),
+            },
+            host_generation: 1,
+            process_generation: 1,
+            instructions: None,
+            instance: Some(target),
+            external_mcp_servers: Vec::new(),
+        };
+
+        let mut handle = factory.start(spec).await.expect("start fake claude");
+        let mut snapshots = Vec::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while snapshots.len() < 3 && tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(500), handle.events.recv()).await {
+                Ok(Some(EngineEvent::ProviderUsage { usage })) => snapshots.push(usage),
+                Ok(Some(_)) => {}
+                _ => break,
+            }
+        }
+        handle.session.shutdown().await;
+
+        assert_eq!(snapshots.len(), 3, "expected 3 merged ProviderUsage events");
+        // Final snapshot merges five_hour (updated to 45%), seven_day_sonnet (updated to 77%), and seven_day (12%).
+        let last = &snapshots[2];
+        assert_eq!(last.provider_instance_id.as_str(), "claudeAgent");
+        let by_id: HashMap<&str, f64> = last
+            .windows
+            .iter()
+            .map(|w| (w.id.as_str(), w.used_percent))
+            .collect();
+        assert_eq!(by_id.get("five_hour"), Some(&45.0));
+        assert_eq!(by_id.get("seven_day"), Some(&12.0));
+        assert_eq!(by_id.get("seven_day_sonnet"), Some(&77.0));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn session_started_before_probe_merges_live_five_hour_with_probed_windows() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("goat2-claude-shared-merge-{}", util::uuid()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake_cli = dir.join("fake-claude");
+        let script = r#"#!/usr/bin/env python3
+import json, sys
+args = sys.argv[1:]
+if args == ["--version"]:
+    print("2.1.332 (Claude Code)")
+    sys.exit(0)
+if args == ["auth", "status"]:
+    print(json.dumps({"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty"}))
+    sys.exit(0)
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    frame = json.loads(line)
+    kind = frame.get("type")
+    if kind == "control_request":
+        rid = frame["request_id"]
+        sub = frame["request"].get("subtype")
+        if sub == "initialize":
+            resp = {"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {}}}
+        elif sub == "get_usage":
+            resp = {"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {
+                "rate_limits_available": True,
+                "rate_limits": {
+                    "five_hour": {"utilization": 10, "resets_at": "2026-11-30T15:00:00Z"},
+                    "seven_day": {"utilization": 22, "resets_at": "2026-12-06T00:00:00Z"},
+                    "extra_usage": {"is_enabled": True, "used_credits": 30, "monthly_limit": 100}
+                }
+            }}}
+        elif sub == "mcp_set_servers":
+            resp = {"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {"added": [], "removed": [], "errors": {}}}}
+        else:
+            resp = {"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {}}}
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+    elif kind == "user":
+        # Triggered after probe_instance_full has populated the shared factory cache.
+        sys.stdout.write(json.dumps({
+            "type": "rate_limit_event",
+            "rate_limit_info": {"status": "allowed", "rateLimitType": "five_hour", "utilization": 0.55}
+        }) + "\n")
+        sys.stdout.flush()
+"#;
+        std::fs::write(&fake_cli, script).unwrap();
+        let mut perms = std::fs::metadata(&fake_cli).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_cli, perms).unwrap();
+
+        let mut options = ClaudeEngineOptions::default();
+        options.launch.binary = fake_cli;
+        options
+            .launch
+            .env
+            .push(("ANTHROPIC_API_KEY".into(), String::new()));
+        options
+            .launch
+            .env
+            .push(("ANTHROPIC_AUTH_TOKEN".into(), String::new()));
+        let factory = ClaudeEngineFactory::new(options);
+
+        let target = ProviderTarget {
+            instance_id: ProviderInstanceId::new("claudeAgent"),
+            launch: None,
+            home: None,
+            shared_home: None,
+        };
+        let spec = SessionSpec {
+            thread_id: ThreadId::from("thr-claude-pre-probe"),
+            engine: goat2_contracts::EngineConfig {
+                provider_instance_id: ProviderInstanceId::new("claudeAgent"),
+                model_selection: goat2_contracts::ModelSelection {
+                    instance_id: ProviderInstanceId::new("claudeAgent"),
+                    model: "claude-sonnet-4-5".into(),
+                    options: None,
+                },
+                runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
+                cwd: dir.to_string_lossy().into_owned(),
+            },
+            resume: None,
+            mcp: goat2_engine_api::McpEndpoint {
+                url: "http://127.0.0.1:4242/mcp".into(),
+                bearer_token: "goat-claude-tok-012345".into(),
+            },
+            host_generation: 1,
+            process_generation: 1,
+            instructions: None,
+            instance: Some(target.clone()),
+            external_mcp_servers: Vec::new(),
+        };
+
+        // Start session BEFORE probe_instance_full runs.
+        let mut handle = factory.start(spec).await.expect("start fake claude");
+
+        // Now probe populates seven_day + monthly_spend + five_hour.resets_at into shared cache.
+        let probe_out = factory
+            .probe_instance_full(&target, &ProbeOptions::default())
+            .await
+            .expect("probe ok");
+        assert!(matches!(probe_out.usage, ProbeUsageUpdate::Snapshot(_)));
+
+        // Trigger a sparse live five_hour rate_limit_event on the pre-existing session.
+        let settings = TurnSettings {
+            model_selection: goat2_contracts::ModelSelection {
+                instance_id: ProviderInstanceId::new("claudeAgent"),
+                model: "claude-sonnet-4-5".into(),
+                options: None,
+            },
+            runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
+            run_id: None,
+        };
+        let _ = handle
+            .session
+            .start_turn(
+                vec![EngineInput {
+                    input_id: InputId::from("in-1"),
+                    text: "ping".into(),
+                    attachments: Vec::new(),
+                }],
+                &settings,
+            )
+            .await;
+
+        let mut received = None;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(500), handle.events.recv()).await {
+                Ok(Some(EngineEvent::ProviderUsage { usage })) => {
+                    received = Some(usage);
+                    break;
+                }
+                Ok(Some(_)) => {}
+                _ => break,
+            }
+        }
+        handle.session.shutdown().await;
+
+        let snap = received.expect("expected merged ProviderUsage event");
+        let ids: Vec<&str> = snap.windows.iter().map(|w| w.id.as_str()).collect();
+        assert_eq!(ids, vec!["five_hour", "seven_day", "monthly_spend"]);
+        assert!((snap.windows[0].used_percent - 55.0).abs() < 1e-9);
+        assert_eq!(
+            snap.windows[0].resets_at.as_deref(),
+            Some("2026-11-30T15:00:00.000Z"),
+            "live five_hour without resetsAt must keep probed resets_at"
+        );
+        assert_eq!(snap.windows[1].used_percent, 22.0);
+        assert_eq!(snap.windows[2].used_percent, 30.0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -292,6 +292,70 @@ pub async fn probe_instance_with(
     Ok(probe_provider(&factory).await)
 }
 
+/// Safe envelope for `probe_instance_full` (leaves >= 6 s margin under host `PROBE_DEADLINE = 30s`).
+const PROBE_FULL_ENVELOPE: std::time::Duration = std::time::Duration::from_secs(24);
+/// Minimum remaining budget to attempt an optional usage fetch.
+const MIN_USAGE_BUDGET: std::time::Duration = std::time::Duration::from_secs(1);
+/// Maximum optional usage budget per provider.
+const ANTIGRAVITY_MAX_USAGE_BUDGET: std::time::Duration = std::time::Duration::from_secs(8);
+const GROK_MAX_USAGE_BUDGET: std::time::Duration = std::time::Duration::from_secs(6);
+
+/// `EngineFactory::probe_instance_full`: [probe_instance_with] plus provider-specific usage
+/// probes for Antigravity and Grok within a bounded envelope well under host `PROBE_DEADLINE`.
+/// Registry agents (including MiniMax via `RegistryUsageSink`) and fx return
+/// `ProbeUsageUpdate::Unchanged`.
+pub async fn probe_instance_full(
+    factory: &crate::engine::AcpEngineFactory,
+    target: &goat2_engine_api::ProviderTarget,
+    options: &goat2_engine_api::ProbeOptions,
+) -> Result<goat2_engine_api::ProbeOutcome, goat2_engine_api::EngineError> {
+    let started = std::time::Instant::now();
+    let factory = instance_factory(factory, target)?;
+    let config = factory.probe_config().clone();
+    match factory.flavor().driver() {
+        "antigravity" => {
+            let probe = antigravity::check_antigravity_provider_with(&factory, &config, options);
+            let remaining = PROBE_FULL_ENVELOPE.saturating_sub(started.elapsed());
+            let usage = if remaining < MIN_USAGE_BUDGET {
+                goat2_engine_api::ProbeUsageUpdate::Unchanged
+            } else {
+                crate::usage_antigravity::probe_antigravity_usage(
+                    &factory,
+                    &target.instance_id,
+                    &probe,
+                    remaining.min(ANTIGRAVITY_MAX_USAGE_BUDGET),
+                )
+                .await
+            };
+            Ok(goat2_engine_api::ProbeOutcome { probe, usage })
+        }
+        "grok" => {
+            let probe = grok::check_grok_provider_status(&factory, &config).await;
+            let remaining = PROBE_FULL_ENVELOPE.saturating_sub(started.elapsed());
+            let usage = if remaining < MIN_USAGE_BUDGET {
+                goat2_engine_api::ProbeUsageUpdate::Unchanged
+            } else {
+                crate::usage_grok::probe_grok_usage(
+                    &factory,
+                    &config,
+                    &target.instance_id,
+                    &probe,
+                    remaining.min(GROK_MAX_USAGE_BUDGET),
+                )
+                .await
+            };
+            Ok(goat2_engine_api::ProbeOutcome { probe, usage })
+        }
+        _ => {
+            let probe = probe_provider(&factory).await;
+            Ok(goat2_engine_api::ProbeOutcome {
+                probe,
+                usage: goat2_engine_api::ProbeUsageUpdate::Unchanged,
+            })
+        }
+    }
+}
+
 /// [probe_instance] for a registry agent, with everything the check found (the advertised
 /// sign-in methods, the inspection) beside the row.
 pub async fn probe_registry_instance(

@@ -175,8 +175,12 @@ pub(crate) fn remove_antigravity_auth(
     extra_home: Option<&Path>,
 ) {
     lock(&ANTIGRAVITY_AUTH_CONFIGS).remove(&(data_dir.to_path_buf(), instance_id.to_owned()));
+    let dirs = instance_directories(data_dir, instance_id);
+    goat2_engine_acp::usage_antigravity::clear_cached_token(&dirs.profile);
+    if let Some(home) = extra_home {
+        goat2_engine_acp::usage_antigravity::clear_cached_token(home);
+    }
     if let Some(accounts) = lock(&ANTIGRAVITY_ACCOUNTS).get(data_dir).cloned() {
-        let dirs = instance_directories(data_dir, instance_id);
         accounts.remove_profile(&dirs.profile);
         if let Some(home) = extra_home {
             accounts.remove_profile(home);

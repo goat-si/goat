@@ -16,8 +16,8 @@ use std::path::PathBuf;
 use goat2_contracts::{
     ChatAttachment, EngineConfig, EngineItemLocator, EngineRef, EngineTurnRef, InputId, ItemId,
     ProviderAuthMethod, ProviderAuthState, ProviderCapabilities, ProviderInstallState,
-    ProviderInstanceId, ProviderProbeResult, ProviderSetup, RequestKind, RunId, ThreadId, TurnItem,
-    TurnItemStatus,
+    ProviderInstanceId, ProviderProbeResult, ProviderSetup, ProviderUsageSnapshot, RequestKind,
+    RunId, ThreadId, TurnItem, TurnItemStatus,
 };
 use tokio::sync::mpsc;
 
@@ -617,6 +617,21 @@ pub trait EngineFactory: Send + Sync + 'static {
         self.probe_instance(target).await
     }
 
+    /// [Self::probe_instance_with] plus an optional usage-limits update ([ProbeUsageUpdate]).
+    /// Strictly additive: the default delegates to [Self::probe_instance_with] and reports
+    /// [ProbeUsageUpdate::Unchanged], so existing drivers keep working unchanged.
+    async fn probe_instance_full(
+        &self,
+        target: &ProviderTarget,
+        options: &ProbeOptions,
+    ) -> Result<ProbeOutcome, EngineError> {
+        let probe = self.probe_instance_with(target, options).await?;
+        Ok(ProbeOutcome {
+            probe,
+            usage: ProbeUsageUpdate::Unchanged,
+        })
+    }
+
     /// One-shot structured text generation with a provider instance (v1 `ProviderInstance
     /// .textGeneration`, apps/server/src/textGeneration/*): the model answers `request.prompt` with
     /// one JSON value matching `request.output_schema`, outside any thread and without tools that
@@ -798,6 +813,26 @@ impl std::fmt::Debug for ProviderTarget {
             .field("shared_home", &set(&self.shared_home))
             .finish()
     }
+}
+
+/// Usage-limits side effect returned alongside a provider probe
+/// ([EngineFactory::probe_instance_full]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ProbeUsageUpdate {
+    /// Leave any previously recorded usage for this instance untouched (default for
+    /// session-driven drivers and ACP registry agents that report via `RegistryUsageSink`).
+    Unchanged,
+    /// Record a new usage snapshot for this instance (honoring the host's pre-probe epoch).
+    Snapshot(ProviderUsageSnapshot),
+    /// Clear any previously recorded usage for this instance (e.g. signed out or unsupported).
+    Clear,
+}
+
+/// Combined status and optional usage-limits outcome of [EngineFactory::probe_instance_full].
+#[derive(Debug, Clone)]
+pub struct ProbeOutcome {
+    pub probe: ProviderProbeResult,
+    pub usage: ProbeUsageUpdate,
 }
 
 /// What the person asked of one provider probe ([EngineFactory::probe_instance_with]).

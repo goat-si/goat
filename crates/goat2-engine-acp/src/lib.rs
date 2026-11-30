@@ -23,6 +23,8 @@ pub mod subagents;
 pub(crate) mod test_script;
 pub mod text_generation;
 pub mod tool_redaction;
+pub mod usage_antigravity;
+pub mod usage_grok;
 pub mod wire;
 
 pub use engine::{

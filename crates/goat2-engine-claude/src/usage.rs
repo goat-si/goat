@@ -9,8 +9,348 @@
 
 use std::path::{Path, PathBuf};
 
-use goat2_contracts::{ThreadTokenUsageSnapshot, TokenUsageCost};
+use goat2_contracts::{
+    ProviderInstanceId, ProviderUsageSnapshot, ProviderUsageStatus, ProviderUsageWindow,
+    ThreadTokenUsageSnapshot, TokenUsageCost, UsageWindowKind,
+};
 use serde_json::{Map, Value};
+
+/// v1 `claudeUsageLimits.ts:19-20`: five-hour session and seven-day weekly window lengths.
+pub const SESSION_WINDOW_MINS: u64 = 5 * 60;
+pub const WEEKLY_WINDOW_MINS: u64 = 7 * 24 * 60;
+
+/// v1 `claudeUsageLimits.ts:30`: streamed bucket type for model-scoped overage allowances.
+const OVERAGE_INCLUDED_EVENT_TYPE: &str = "seven_day_overage_included";
+const SCOPED_WINDOW_PREFIX: &str = "seven_day_";
+
+/// Probed display names reused when live `rate_limit_event` frames arrive for model-scoped buckets
+/// (v1 `ClaudeScopedLimitNames`, `claudeUsageLimits.ts:41-43`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClaudeScopedLimitNames {
+    pub overage_included: Option<String>,
+}
+
+/// Result of parsing Claude's `get_usage` control response (v1 `claudeUsageResponseToLimits`,
+/// `claudeUsageLimits.ts:169-215`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ClaudeUsageProbeOutcome {
+    /// Rate limits are supported for this account (snapshot may have `status: Unavailable` if
+    /// `rate_limits_available` was true without a `rate_limits` payload).
+    Snapshot {
+        snapshot: ProviderUsageSnapshot,
+        names: ClaudeScopedLimitNames,
+    },
+    /// Account does not expose subscription rate limits (`rate_limits_available: false`).
+    Unsupported,
+}
+
+/// Clamp a percentage to `[0.0, 100.0]` (v1 `clampPercent`).
+pub fn clamp_percent(value: f64) -> f64 {
+    value.clamp(0.0, 100.0)
+}
+
+/// v1 `scopeToken` (`claudeUsageLimits.ts:50`): lowercase, non-alphanumeric runs -> `_`.
+pub fn scope_token(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut in_sep = false;
+    for ch in name.chars() {
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_alphanumeric() {
+            out.push(lower);
+            in_sep = false;
+        } else if !in_sep {
+            out.push('_');
+            in_sep = true;
+        }
+    }
+    out
+}
+
+/// v1 `scopedWindowId` (`claudeUsageLimits.ts:52-54`).
+pub fn scoped_window_id(display_name: &str) -> String {
+    format!("{SCOPED_WINDOW_PREFIX}{}", scope_token(display_name))
+}
+
+fn make_standard_window(
+    id: &str,
+    used_percent: f64,
+    resets_at: Option<String>,
+) -> Option<ProviderUsageWindow> {
+    let (kind, label, window_duration_mins) = match id {
+        "five_hour" => (UsageWindowKind::Session, "Session", SESSION_WINDOW_MINS),
+        "seven_day" => (UsageWindowKind::Weekly, "Weekly", WEEKLY_WINDOW_MINS),
+        _ => return None,
+    };
+    Some(ProviderUsageWindow {
+        id: id.to_owned(),
+        kind,
+        label: label.to_owned(),
+        model_ids: None,
+        used_percent: clamp_percent(used_percent),
+        resets_at,
+        window_duration_mins: Some(window_duration_mins),
+        exhausted: None,
+        observed_at: None,
+    })
+}
+
+fn scoped_window(
+    display_name: &str,
+    used_percent: f64,
+    resets_at: Option<String>,
+) -> ProviderUsageWindow {
+    ProviderUsageWindow {
+        id: scoped_window_id(display_name),
+        kind: UsageWindowKind::Weekly,
+        label: format!("Weekly · {display_name}"),
+        model_ids: None,
+        used_percent: clamp_percent(used_percent),
+        resets_at,
+        window_duration_mins: Some(WEEKLY_WINDOW_MINS),
+        exhausted: None,
+        observed_at: None,
+    }
+}
+
+fn percent_from_amounts(used: Option<f64>, limit: Option<f64>) -> Option<f64> {
+    let (used, limit) = (used?, limit?);
+    if !used.is_finite() || !limit.is_finite() || used < 0.0 || limit <= 0.0 {
+        return None;
+    }
+    let percent = (used / limit) * 100.0;
+    percent.is_finite().then(|| clamp_percent(percent))
+}
+
+fn read_spend_money(value: Option<&Value>) -> Option<(u64, &str, u64)> {
+    let obj = value?.as_object()?;
+    let amount_minor = obj.get("amount_minor")?.as_u64()?;
+    let currency = obj
+        .get("currency")?
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let exponent = obj.get("exponent")?.as_u64()?;
+    Some((amount_minor, currency, exponent))
+}
+
+/// v1 `readSpendPercent` (`claudeUsageLimits.ts:90-111`).
+fn read_spend_percent(rate_limits: &Map<String, Value>) -> Option<f64> {
+    if let Some(spend) = rate_limits.get("spend").and_then(Value::as_object)
+        && spend.get("enabled").and_then(Value::as_bool) == Some(true)
+        && let (Some((used_minor, used_cur, used_exp)), Some((limit_minor, limit_cur, limit_exp))) = (
+            read_spend_money(spend.get("used")),
+            read_spend_money(spend.get("limit")),
+        )
+        && used_cur == limit_cur
+        && used_exp == limit_exp
+        && let Some(percent) =
+            percent_from_amounts(Some(used_minor as f64), Some(limit_minor as f64))
+    {
+        return Some(percent);
+    }
+
+    let extra = rate_limits.get("extra_usage")?.as_object()?;
+    if extra.get("is_enabled").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    let percent = percent_from_amounts(
+        extra.get("used_credits").and_then(Value::as_f64),
+        extra.get("monthly_limit").and_then(Value::as_f64),
+    )
+    .or_else(|| extra.get("utilization").and_then(Value::as_f64))?;
+    (percent.is_finite() && percent >= 0.0).then(|| clamp_percent(percent))
+}
+
+/// Unavailable usage snapshot when a probe fails transiently on an authenticated account.
+pub fn unavailable_usage_snapshot(
+    provider_instance_id: ProviderInstanceId,
+    checked_at: String,
+) -> ProviderUsageSnapshot {
+    ProviderUsageSnapshot {
+        provider_instance_id,
+        account_id: None,
+        checked_at,
+        windows: Vec::new(),
+        status: Some(ProviderUsageStatus::Unavailable),
+    }
+}
+
+/// Parse `get_usage` control response (percentages are already `0..=100`;
+/// v1 `claudeUsageResponseToLimits`, `claudeUsageLimits.ts:169-215`).
+pub fn claude_usage_response_to_outcome(
+    provider_instance_id: ProviderInstanceId,
+    response: &Value,
+    checked_at: String,
+) -> ClaudeUsageProbeOutcome {
+    let available = response
+        .get("rate_limits_available")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !available {
+        return ClaudeUsageProbeOutcome::Unsupported;
+    }
+    let Some(rate_limits) = response.get("rate_limits").and_then(Value::as_object) else {
+        return ClaudeUsageProbeOutcome::Snapshot {
+            snapshot: unavailable_usage_snapshot(provider_instance_id, checked_at),
+            names: ClaudeScopedLimitNames::default(),
+        };
+    };
+
+    let mut windows = Vec::new();
+    for id in ["five_hour", "seven_day"] {
+        let Some(entry) = rate_limits.get(id).and_then(Value::as_object) else {
+            continue;
+        };
+        let Some(utilization) = entry
+            .get("utilization")
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite())
+        else {
+            continue;
+        };
+        let resets_at = entry
+            .get("resets_at")
+            .and_then(Value::as_str)
+            .and_then(crate::util::normalize_rfc3339);
+        if let Some(window) = make_standard_window(id, utilization, resets_at) {
+            windows.push(window);
+        }
+    }
+
+    let mut overage_included: Option<String> = None;
+    if let Some(model_scoped) = rate_limits.get("model_scoped").and_then(Value::as_array) {
+        for entry in model_scoped {
+            let Some(obj) = entry.as_object() else {
+                continue;
+            };
+            let Some(display_name) = obj.get("display_name").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(utilization) = obj
+                .get("utilization")
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite())
+            else {
+                continue;
+            };
+            let resets_at = obj
+                .get("resets_at")
+                .and_then(Value::as_str)
+                .and_then(crate::util::normalize_rfc3339);
+            windows.push(scoped_window(display_name, utilization, resets_at));
+            if overage_included.is_none() {
+                overage_included = Some(display_name.to_owned());
+            }
+        }
+    }
+
+    if let Some(spend_percent) = read_spend_percent(rate_limits) {
+        windows.push(ProviderUsageWindow {
+            id: "monthly_spend".to_owned(),
+            kind: UsageWindowKind::Monthly,
+            label: "Monthly spend".to_owned(),
+            model_ids: None,
+            used_percent: spend_percent,
+            resets_at: None,
+            window_duration_mins: None,
+            exhausted: None,
+            observed_at: None,
+        });
+    }
+
+    sort_usage_windows(&mut windows);
+
+    ClaudeUsageProbeOutcome::Snapshot {
+        snapshot: ProviderUsageSnapshot {
+            provider_instance_id,
+            account_id: None,
+            checked_at,
+            windows,
+            status: None,
+        },
+        names: ClaudeScopedLimitNames { overage_included },
+    }
+}
+
+fn usage_window_kind_order(kind: &UsageWindowKind) -> u8 {
+    match kind {
+        UsageWindowKind::Session => 0,
+        UsageWindowKind::Weekly => 1,
+        UsageWindowKind::Monthly => 2,
+        _ => 3,
+    }
+}
+
+/// Sort windows canonically (`Session < Weekly < Monthly < Other`, then `id`), matching GOAT v1
+/// `sortWindows` (`packages/provider-core/src/server/usageLimits.ts:17-23`).
+pub fn sort_usage_windows(windows: &mut [ProviderUsageWindow]) {
+    windows.sort_by(|left, right| {
+        usage_window_kind_order(&left.kind)
+            .cmp(&usage_window_kind_order(&right.kind))
+            .then_with(|| left.id.cmp(&right.id))
+    });
+}
+
+/// Parse a streamed `rate_limit_event.rate_limit_info` object (`utilization` is `0.0..=1.0`,
+/// multiplied by `100.0`; `resetsAt`/`resets_at` is epoch seconds or RFC 3339).
+/// v1 `claudeRateLimitEventToUpdate` (`claudeUsageLimits.ts:154-166`).
+pub fn claude_rate_limit_event_to_window(
+    info: &Value,
+    names: &ClaudeScopedLimitNames,
+) -> Option<ProviderUsageWindow> {
+    let rate_limit_type = info
+        .get("rateLimitType")
+        .or_else(|| info.get("rate_limit_type"))
+        .and_then(Value::as_str)?;
+    let utilization = info
+        .get("utilization")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite())?;
+    let used_percent = utilization * 100.0;
+    let resets_at = info
+        .get("resetsAt")
+        .or_else(|| info.get("resets_at"))
+        .and_then(|value| match value {
+            Value::Number(num) => {
+                let secs = num.as_f64()?;
+                (secs.is_finite() && secs > 0.0)
+                    .then(|| crate::util::rfc3339_ms((secs * 1000.0).round() as i64))
+            }
+            Value::String(text) => crate::util::normalize_rfc3339(text),
+            _ => None,
+        });
+    if let Some(window) = make_standard_window(rate_limit_type, used_percent, resets_at.clone()) {
+        return Some(window);
+    }
+    if rate_limit_type == OVERAGE_INCLUDED_EVENT_TYPE
+        && let Some(display_name) = names.overage_included.as_deref()
+    {
+        return Some(scoped_window(display_name, used_percent, resets_at));
+    }
+    None
+}
+
+/// Merge an updated window into a retained window list by `id`, preserving `resets_at` and
+/// `window_duration_mins` when absent on the sparse update and maintaining canonical sort order
+/// (v1 `applyUsageLimitsUpdate`, `packages/provider-core/src/server/usageLimits.ts:55-70`).
+pub fn merge_usage_window(
+    windows: &mut Vec<ProviderUsageWindow>,
+    mut updated: ProviderUsageWindow,
+) {
+    updated.used_percent = clamp_percent(updated.used_percent);
+    if let Some(existing) = windows.iter_mut().find(|w| w.id == updated.id) {
+        if updated.resets_at.is_none() {
+            updated.resets_at = existing.resets_at.clone();
+        }
+        if updated.window_duration_mins.is_none() {
+            updated.window_duration_mins = existing.window_duration_mins;
+        }
+        *existing = updated;
+    } else {
+        windows.push(updated);
+    }
+    sort_usage_windows(windows);
+}
 
 /// v1 CLAUDE_AUTO_COMPACT_RESERVE_TOKENS: Claude compacts 33,000 tokens short of the window.
 const AUTO_COMPACT_RESERVE_TOKENS: u64 = 33_000;
@@ -477,5 +817,227 @@ mod tests {
         let snap = snapshot(&UsageSample::Message(usage), Some(200_000), None).unwrap();
         assert_eq!(snap.used_tokens, 257);
         assert_eq!(snap.cached_input_tokens, Some(50));
+    }
+
+    #[test]
+    fn get_usage_response_maps_standard_scoped_and_spend_windows() {
+        let checked_at = "2026-07-18T10:00:00.000Z".to_string();
+        let response = serde_json::json!({
+            "rate_limits_available": true,
+            "rate_limits": {
+                "five_hour": { "utilization": 54, "resets_at": "2026-07-18T14:39:00Z" },
+                "seven_day": { "utilization": 18.4, "resets_at": "2026-07-24T08:59:00+00:00" },
+                "model_scoped": [
+                    { "display_name": "Ghost", "utilization": null, "resets_at": null },
+                    { "display_name": "Fable Pro", "utilization": 73, "resets_at": "2026-07-24T08:59:00Z" }
+                ],
+                "spend": {
+                    "enabled": true,
+                    "used": { "amount_minor": 4631, "currency": "USD", "exponent": 2 },
+                    "limit": { "amount_minor": 50000, "currency": "USD", "exponent": 2 }
+                }
+            }
+        });
+        let outcome = claude_usage_response_to_outcome(
+            ProviderInstanceId::new("claudeAgent"),
+            &response,
+            checked_at.clone(),
+        );
+        let ClaudeUsageProbeOutcome::Snapshot { snapshot, names } = outcome else {
+            panic!("expected snapshot");
+        };
+        assert_eq!(names.overage_included.as_deref(), Some("Fable Pro"));
+        assert_eq!(snapshot.status, None);
+        assert_eq!(snapshot.checked_at, checked_at);
+        assert_eq!(snapshot.windows.len(), 4);
+
+        assert_eq!(snapshot.windows[0].id, "five_hour");
+        assert_eq!(snapshot.windows[0].kind, UsageWindowKind::Session);
+        assert_eq!(snapshot.windows[0].label, "Session");
+        assert_eq!(snapshot.windows[0].used_percent, 54.0);
+        assert_eq!(snapshot.windows[0].window_duration_mins, Some(300));
+        assert_eq!(
+            snapshot.windows[0].resets_at.as_deref(),
+            Some("2026-07-18T14:39:00.000Z")
+        );
+
+        assert_eq!(snapshot.windows[1].id, "seven_day");
+        assert_eq!(snapshot.windows[1].kind, UsageWindowKind::Weekly);
+        assert_eq!(snapshot.windows[1].used_percent, 18.4);
+        assert_eq!(snapshot.windows[1].window_duration_mins, Some(10080));
+        assert_eq!(
+            snapshot.windows[1].resets_at.as_deref(),
+            Some("2026-07-24T08:59:00.000Z")
+        );
+
+        assert_eq!(snapshot.windows[2].id, "seven_day_fable_pro");
+        assert_eq!(snapshot.windows[2].kind, UsageWindowKind::Weekly);
+        assert_eq!(snapshot.windows[2].label, "Weekly · Fable Pro");
+        assert_eq!(snapshot.windows[2].used_percent, 73.0);
+
+        assert_eq!(snapshot.windows[3].id, "monthly_spend");
+        assert_eq!(snapshot.windows[3].kind, UsageWindowKind::Monthly);
+        assert_eq!(snapshot.windows[3].label, "Monthly spend");
+        assert!((snapshot.windows[3].used_percent - 9.262).abs() < 1e-6);
+
+        // Unsupported and missing rate_limits cases.
+        let unsupported = claude_usage_response_to_outcome(
+            ProviderInstanceId::new("claudeAgent"),
+            &serde_json::json!({ "rate_limits_available": false }),
+            checked_at.clone(),
+        );
+        assert_eq!(unsupported, ClaudeUsageProbeOutcome::Unsupported);
+
+        let missing = claude_usage_response_to_outcome(
+            ProviderInstanceId::new("claudeAgent"),
+            &serde_json::json!({ "rate_limits_available": true }),
+            checked_at,
+        );
+        match missing {
+            ClaudeUsageProbeOutcome::Snapshot { snapshot, .. } => {
+                assert_eq!(snapshot.status, Some(ProviderUsageStatus::Unavailable));
+                assert!(snapshot.windows.is_empty());
+            }
+            _ => panic!("expected unavailable snapshot"),
+        }
+    }
+
+    #[test]
+    fn rate_limit_event_scales_fraction_and_merges_windows() {
+        let no_names = ClaudeScopedLimitNames::default();
+        let w_session = claude_rate_limit_event_to_window(
+            &serde_json::json!({
+                "status": "allowed",
+                "rateLimitType": "five_hour",
+                "utilization": 0.425,
+                "resetsAt": 1784385540
+            }),
+            &no_names,
+        )
+        .expect("five_hour window");
+        assert_eq!(w_session.id, "five_hour");
+        assert_eq!(w_session.used_percent, 42.5);
+        assert_eq!(w_session.window_duration_mins, Some(300));
+        assert!(w_session.resets_at.as_deref().unwrap().ends_with('Z'));
+
+        // Unnamed overage bucket is dropped until probed.
+        assert!(
+            claude_rate_limit_event_to_window(
+                &serde_json::json!({
+                    "rate_limit_type": "seven_day_overage_included",
+                    "utilization": 0.6
+                }),
+                &no_names
+            )
+            .is_none()
+        );
+
+        let named = ClaudeScopedLimitNames {
+            overage_included: Some("Sonnet".into()),
+        };
+        let w_overage = claude_rate_limit_event_to_window(
+            &serde_json::json!({
+                "rate_limit_type": "seven_day_overage_included",
+                "utilization": 0.6
+            }),
+            &named,
+        )
+        .expect("named overage window");
+        assert_eq!(w_overage.id, "seven_day_sonnet");
+        assert_eq!(w_overage.label, "Weekly · Sonnet");
+        assert_eq!(w_overage.used_percent, 60.0);
+
+        let mut merged = Vec::new();
+        merge_usage_window(&mut merged, w_session);
+        merge_usage_window(&mut merged, w_overage);
+        let w_session_updated = claude_rate_limit_event_to_window(
+            &serde_json::json!({
+                "rateLimitType": "five_hour",
+                "utilization": 0.91
+            }),
+            &named,
+        )
+        .unwrap();
+        assert_eq!(w_session_updated.resets_at, None);
+        let original_resets_at = merged[0].resets_at.clone();
+        assert!(original_resets_at.is_some());
+        merge_usage_window(&mut merged, w_session_updated);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].id, "five_hour");
+        assert_eq!(merged[0].used_percent, 91.0);
+        assert_eq!(
+            merged[0].resets_at, original_resets_at,
+            "sparse rate_limit_event without resetsAt must preserve existing resets_at"
+        );
+        assert_eq!(merged[1].id, "seven_day_sonnet");
+
+        // Canonical sort order: Session < Weekly (by id) < Monthly < Other.
+        let mut out_of_order = Vec::new();
+        merge_usage_window(
+            &mut out_of_order,
+            ProviderUsageWindow {
+                id: "monthly_spend".into(),
+                kind: UsageWindowKind::Monthly,
+                label: "Monthly spend".into(),
+                model_ids: None,
+                used_percent: 10.0,
+                resets_at: None,
+                window_duration_mins: None,
+                exhausted: None,
+                observed_at: None,
+            },
+        );
+        merge_usage_window(
+            &mut out_of_order,
+            ProviderUsageWindow {
+                id: "seven_day_sonnet".into(),
+                kind: UsageWindowKind::Weekly,
+                label: "Weekly · Sonnet".into(),
+                model_ids: None,
+                used_percent: 20.0,
+                resets_at: None,
+                window_duration_mins: Some(WEEKLY_WINDOW_MINS),
+                exhausted: None,
+                observed_at: None,
+            },
+        );
+        merge_usage_window(
+            &mut out_of_order,
+            ProviderUsageWindow {
+                id: "seven_day".into(),
+                kind: UsageWindowKind::Weekly,
+                label: "Weekly".into(),
+                model_ids: None,
+                used_percent: 15.0,
+                resets_at: None,
+                window_duration_mins: Some(WEEKLY_WINDOW_MINS),
+                exhausted: None,
+                observed_at: None,
+            },
+        );
+        merge_usage_window(
+            &mut out_of_order,
+            ProviderUsageWindow {
+                id: "five_hour".into(),
+                kind: UsageWindowKind::Session,
+                label: "Session".into(),
+                model_ids: None,
+                used_percent: 5.0,
+                resets_at: None,
+                window_duration_mins: Some(SESSION_WINDOW_MINS),
+                exhausted: None,
+                observed_at: None,
+            },
+        );
+        let ids: Vec<&str> = out_of_order.iter().map(|w| w.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "five_hour",
+                "seven_day",
+                "seven_day_sonnet",
+                "monthly_spend"
+            ]
+        );
     }
 }

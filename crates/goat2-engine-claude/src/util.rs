@@ -44,6 +44,120 @@ pub fn rfc3339_after(after: std::time::Duration) -> String {
     rfc3339_ms(now_ms().saturating_add(after.as_millis() as i64))
 }
 
+fn is_leap_year(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap_year(year) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = month + if month > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+/// Parse a strict RFC 3339 / ISO-8601 timestamp with timezone (`Z` or `±HH:MM`) into UTC
+/// milliseconds since the Unix epoch. Rejects surrounding whitespace and impossible calendar dates.
+pub fn parse_rfc3339_ms(value: &str) -> Option<i64> {
+    if value.is_empty() || value != value.trim() || !value.is_ascii() {
+        return None;
+    }
+    let bytes = value.as_bytes();
+    if bytes.len() < 17 || bytes[4] != b'-' || bytes[7] != b'-' || !matches!(bytes[10], b'T' | b't')
+    {
+        return None;
+    }
+    let year: i64 = value[0..4].parse().ok()?;
+    let month: i64 = value[5..7].parse().ok()?;
+    let day: i64 = value[8..10].parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=days_in_month(year, month)).contains(&day) {
+        return None;
+    }
+    let rest = &value[11..];
+    if rest.len() < 6 || rest.as_bytes()[2] != b':' {
+        return None;
+    }
+    let hour: i64 = rest[0..2].parse().ok()?;
+    let minute: i64 = rest[3..5].parse().ok()?;
+    let mut pos = 5usize;
+    let second: i64 = if rest.as_bytes().get(pos) == Some(&b':') {
+        if rest.len() < pos + 3 {
+            return None;
+        }
+        let sec: i64 = rest[pos + 1..pos + 3].parse().ok()?;
+        pos += 3;
+        sec
+    } else {
+        0
+    };
+    let mut frac_ms: i64 = 0;
+    if rest.as_bytes().get(pos) == Some(&b'.') {
+        pos += 1;
+        let start = pos;
+        while pos < rest.len() && rest.as_bytes()[pos].is_ascii_digit() {
+            pos += 1;
+        }
+        if pos == start {
+            return None;
+        }
+        let frac = &rest[start..pos];
+        let mut digits = [b'0'; 3];
+        for (i, b) in frac.bytes().take(3).enumerate() {
+            digits[i] = b;
+        }
+        frac_ms = std::str::from_utf8(&digits).ok()?.parse().ok()?;
+    }
+    let tz = &rest[pos..];
+    let tz_offset_secs: i64 = if tz == "Z" || tz == "z" {
+        0
+    } else if tz.len() == 6 && matches!(tz.as_bytes()[0], b'+' | b'-') && tz.as_bytes()[3] == b':' {
+        let tz_h: i64 = tz[1..3].parse().ok()?;
+        let tz_m: i64 = tz[4..6].parse().ok()?;
+        if !(0..=23).contains(&tz_h) || !(0..=59).contains(&tz_m) {
+            return None;
+        }
+        let sign = if tz.as_bytes()[0] == b'-' { -1 } else { 1 };
+        sign * (tz_h * 3600 + tz_m * 60)
+    } else {
+        return None;
+    };
+    let (hour_secs, extra_day) = if hour == 24 && minute == 0 && second == 0 && frac_ms == 0 {
+        (0, 1)
+    } else if (0..=23).contains(&hour) && (0..=59).contains(&minute) && (0..=60).contains(&second) {
+        (hour * 3600 + minute * 60 + second.min(59), 0)
+    } else {
+        return None;
+    };
+    let days = days_from_civil(year, month, day) + extra_day;
+    let total_secs = days
+        .checked_mul(86_400)?
+        .checked_add(hour_secs)?
+        .checked_sub(tz_offset_secs)?;
+    total_secs.checked_mul(1000)?.checked_add(frac_ms)
+}
+
+/// Normalize a valid RFC 3339 timestamp to canonical UTC (`YYYY-MM-DDTHH:MM:SS.sssZ`).
+pub fn normalize_rfc3339(value: &str) -> Option<String> {
+    parse_rfc3339_ms(value).map(rfc3339_ms)
+}
+
 /// A random UUID v4 string.
 pub fn uuid() -> String {
     uuid::Uuid::new_v4().to_string()
