@@ -1529,6 +1529,28 @@ test("an answer's single newlines render as line breaks, in the thread view and 
   await expect(page.locator("[data-bot-markdown] p", { hasText: "three" }).last().locator("br")).toHaveCount(2);
 });
 
+test("an answer's single tildes stay literal, ~~double~~ still strikes, in the thread view and the bot chat (owner 2026-11-30, GOAT 2 delta to v1's GFM default)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  const tl = page.locator("[data-timeline=t-billing]");
+  await fakeAppend(page, "t-billing", { type: "item.completed", runId: "run-b2", engineLocator: null,
+    item: item("t-billing", "run-b2", "it-tilde", T0, { type: "assistant_message", messageId: "m-tilde", text: "1만~2만 줄, 3~4일", streaming: false }) });
+  const ranges = tl.locator("p", { hasText: "1만~2만 줄, 3~4일" }).last();
+  await expect(ranges).toBeVisible();
+  await expect(ranges.locator("del")).toHaveCount(0);
+  await fakeAppend(page, "t-billing", { type: "item.completed", runId: "run-b2", engineLocator: null,
+    item: item("t-billing", "run-b2", "it-strike", T0, { type: "assistant_message", messageId: "m-strike", text: "keep ~~gone~~ here, and 5~6 stays", streaming: false }) });
+  const strike = tl.locator("p", { hasText: "5~6 stays" }).last();
+  await expect(strike.locator("del")).toHaveText("gone");
+  await expect(strike.locator("del")).toHaveCount(1);
+
+  await open(page, "2R-1");
+  await fakeAppend(page, "t-reviewer", { type: "item.completed", runId: "run-r9", engineLocator: null,
+    item: item("t-reviewer", "run-r9", "it-bot-tilde", T0, { type: "assistant_message", messageId: "m-bot-tilde", text: "~12월이면 ~12일", streaming: false }) });
+  const bot = page.locator("[data-bot-markdown] p", { hasText: "~12월이면 ~12일" }).last();
+  await expect(bot).toBeVisible();
+  await expect(bot.locator("del")).toHaveCount(0);
+});
+
 test("the rail's account avatar replaces the settings gear: its menu opens each live Settings section and shows the build (owner 2026-11-30)", async ({ page }) => {
   await open(page, "2R-1");
   const avatar = page.getByRole("button", { name: "Account and settings" });

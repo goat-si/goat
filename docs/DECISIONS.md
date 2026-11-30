@@ -153,6 +153,10 @@ Newest at the bottom.
   soft breaks as spaces except in "★ Insight" blocks (`packages/shared/src/markdownPipeline.ts:770`); GOAT 2 passes
   `lineBreaks` for every assistant answer, so "one item per line" output shows one item per line. Code blocks, tables and
   lists are unchanged.
+- **Assistant answers keep single tildes literal** (owner, 2026-11-30): deliberate GOAT 2 difference from v1, whose
+  assistant markdown uses remark-gfm defaults (`packages/shared/src/markdownPipeline.ts:273/:289`), so '1만~2만 줄' struck
+  the text between two tildes. GOAT 2's assistant lists set `singleTilde: false` like v1's user list; `~~double~~` still
+  strikes. See docs/parity/answer-tildes.md.
 - **UI without a Paper board is built now** (owner, 2026-11-30): screens that have a Paper board follow it; screens without one
   (Settings sub-pages projects / storage / source-control / integrations (Skills & MCP) / relay, ConfirmDialogHost,
   ToastProvider, CustomSnoozeDialog, AddProjectToMachineDialog, ThreadFindBar, BotSettings / BotMemory editing, banners and
