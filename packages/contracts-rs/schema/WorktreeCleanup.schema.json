@@ -1,0 +1,110 @@
+{
+  "$defs": {
+    "WorktreeCleanupRules": {
+      "properties": {
+        "worktreeAfterDays": {
+          "format": "uint32",
+          "maximum": 3650,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "worktreeKeepRecent": {
+          "default": null,
+          "format": "uint32",
+          "maximum": 1000,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "worktreeKeepWhen": {
+          "$ref": "#/$defs/WorktreeKeepWhen",
+          "default": "uncommitted-changes"
+        },
+        "worktreeOnArchive": {
+          "default": false,
+          "type": "boolean"
+        },
+        "worktreeOnDelete": {
+          "type": "boolean"
+        },
+        "worktreeOnMerge": {
+          "type": "boolean"
+        },
+        "worktreeSettledAfterDays": {
+          "default": null,
+          "format": "uint32",
+          "maximum": 3650,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "worktreeSnapshotChanges": {
+          "default": false,
+          "type": "boolean"
+        },
+        "worktreeUnchanged": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "worktreeAfterDays",
+        "worktreeOnMerge",
+        "worktreeOnDelete",
+        "worktreeUnchanged"
+      ],
+      "type": "object"
+    },
+    "WorktreeKeepWhen": {
+      "anyOf": [
+        {
+          "enum": [
+            "any-local-files",
+            "uncommitted-changes",
+            "tracked-changes"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Per-host cleanup mode; an absent override uses host-wide settings.",
+  "oneOf": [
+    {
+      "properties": {
+        "mode": {
+          "const": "off",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "mode": {
+          "const": "custom",
+          "type": "string"
+        },
+        "rules": {
+          "$ref": "#/$defs/WorktreeCleanupRules"
+        }
+      },
+      "required": [
+        "mode",
+        "rules"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "WorktreeCleanup"
+}

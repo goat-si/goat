@@ -1,0 +1,12 @@
+{
+  "kind": "worktree",
+  "outcome": "kept",
+  "reason": "pending preview",
+  "path": "/work/x",
+  "projectPath": "/work",
+  "threadId": "t",
+  "threadTitle": "thread",
+  "bytes": 0,
+  "files": 0,
+  "planned": true
+}

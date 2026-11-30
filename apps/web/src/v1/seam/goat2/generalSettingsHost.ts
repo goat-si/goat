@@ -31,6 +31,7 @@ export const DEFAULT_HOST_SETTINGS: HostSettings = {
   enableAgentThemeWrites: false,
   disabledBuiltInSkills: [],
   mcpServers: {},
+  storageCleanup: { worktreeKeepWhen: "uncommitted-changes", worktreeAfterDays: 7, worktreeSettledAfterDays: null, worktreeOnMerge: true, worktreeOnDelete: true, worktreeUnchanged: false, worktreeOnArchive: true, worktreeSnapshotChanges: true, worktreeKeepRecent: 15, worktreeCleanupPreview: true, worktreeSnapshotDays: 30 },
   // v1 DEFAULT_SNOOZE_PRESETS and the usage-limit snooze switches (C5-32); P5-U wires the UI.
   snoozePresets: [
     { kind: "after", minutes: 60 },

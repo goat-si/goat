@@ -1101,6 +1101,21 @@
       ],
       "type": "object"
     },
+    "CleanupPath": {
+      "maxLength": 4096,
+      "minLength": 0,
+      "type": "string"
+    },
+    "CleanupPreviewId": {
+      "maxLength": 256,
+      "minLength": 1,
+      "type": "string"
+    },
+    "CleanupText": {
+      "maxLength": 1024,
+      "minLength": 0,
+      "type": "string"
+    },
     "CloudSourceRestriction": {
       "description": "v1 `OrchestrationV2CloudSourceRestriction`.",
       "enum": [
@@ -1425,6 +1440,9 @@
           "maxItems": 256,
           "type": "array"
         },
+        "storageCleanupReport": {
+          "$ref": "#/$defs/StorageCleanupReport"
+        },
         "terminal": {
           "anyOf": [
             {
@@ -1455,6 +1473,12 @@
               "type": "null"
             }
           ]
+        },
+        "threadWorkspaceRestore": {
+          "$ref": "#/$defs/ThreadWorkspaceRestoreResult"
+        },
+        "threadWorkspaceStatus": {
+          "$ref": "#/$defs/ThreadWorkspaceStatus"
         },
         "turnItem": {
           "anyOf": [
@@ -3549,6 +3573,23 @@
           "maxItems": 8,
           "type": "array"
         },
+        "storageCleanup": {
+          "$ref": "#/$defs/StorageCleanupSettings",
+          "default": {
+            "worktreeAfterDays": 7,
+            "worktreeCleanupPreview": true,
+            "worktreeKeepRecent": 15,
+            "worktreeKeepWhen": "uncommitted-changes",
+            "worktreeOnArchive": true,
+            "worktreeOnDelete": true,
+            "worktreeOnMerge": true,
+            "worktreeSettledAfterDays": null,
+            "worktreeSnapshotChanges": true,
+            "worktreeSnapshotDays": 30,
+            "worktreeUnchanged": false
+          },
+          "description": "Worktree cleanup policy; an older settings file receives the owner defaults."
+        },
         "textGenerationModelSelection": {
           "$ref": "#/$defs/ModelSelection",
           "default": {
@@ -3568,6 +3609,10 @@
           "description": "Extra instructions for generated thread titles (v1 `threadTitleInstructions`,\nsettings.ts:1331, a TrimmedString defaulting to \"\"). Trimmed of ECMAScript whitespace on\nread like v1; at most [THREAD_TITLE_INSTRUCTIONS_MAX_UTF16] UTF-16 units after trimming\n(a GOAT 2 bound; the schema's maxLength counts code points and applies before trimming, so\na padded value serde accepts can fail the schema; serde is authoritative).",
           "maxLength": 4096,
           "type": "string"
+        },
+        "worktreeCleanup": {
+          "$ref": "#/$defs/WorktreeCleanup",
+          "description": "Absent uses storage_cleanup rules; v1's null reads as absent."
         }
       },
       "type": "object"
@@ -8173,6 +8218,290 @@
         }
       ]
     },
+    "StorageCleanupCounts": {
+      "properties": {
+        "failed": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kept": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "removed": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "removed",
+        "kept",
+        "failed"
+      ],
+      "type": "object"
+    },
+    "StorageCleanupKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "worktree",
+            "browser-artifacts",
+            "logs"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "StorageCleanupOutcome": {
+      "anyOf": [
+        {
+          "enum": [
+            "removed",
+            "kept",
+            "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "StorageCleanupReport": {
+      "properties": {
+        "bytesFreed": {
+          "default": 0,
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "counts": {
+          "$ref": "#/$defs/StorageCleanupCounts"
+        },
+        "entries": {
+          "description": "At most 200 entries, which serialize to at most 4 MiB (checked on read and write). The\nreport's other fields are bounded and small (timestamps, counts, an optional preview), so a\nwhole report stays far below [crate::limits::HOST_FRAME_MAX_BYTES].",
+          "items": {
+            "$ref": "#/$defs/StorageCleanupReportEntry"
+          },
+          "maxItems": 200,
+          "type": "array"
+        },
+        "finishedAt": {
+          "$ref": "#/$defs/IsoDateTime"
+        },
+        "omittedCount": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "startedAt": {
+          "$ref": "#/$defs/IsoDateTime"
+        },
+        "trigger": {
+          "$ref": "#/$defs/StorageCleanupTrigger"
+        },
+        "worktreePreview": {
+          "$ref": "#/$defs/WorktreeCleanupPreview"
+        }
+      },
+      "required": [
+        "trigger",
+        "startedAt",
+        "finishedAt",
+        "entries",
+        "counts",
+        "omittedCount"
+      ],
+      "type": "object"
+    },
+    "StorageCleanupReportEntry": {
+      "properties": {
+        "bytes": {
+          "default": null,
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "files": {
+          "default": null,
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/StorageCleanupKind"
+        },
+        "outcome": {
+          "$ref": "#/$defs/StorageCleanupOutcome"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CleanupPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "planned": {
+          "type": "boolean"
+        },
+        "projectPath": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CleanupPath"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "reason": {
+          "$ref": "#/$defs/CleanupText"
+        },
+        "snapshotRef": {
+          "$ref": "#/$defs/CleanupText"
+        },
+        "threadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "threadTitle": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CleanupText"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "outcome",
+        "reason",
+        "path",
+        "threadId",
+        "threadTitle"
+      ],
+      "type": "object"
+    },
+    "StorageCleanupSettings": {
+      "description": "Host-wide worktree cleanup settings. Missing fields read as the owner's defaults.",
+      "properties": {
+        "worktreeAfterDays": {
+          "default": 7,
+          "format": "uint32",
+          "maximum": 3650,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "worktreeCleanupPreview": {
+          "default": true,
+          "type": "boolean"
+        },
+        "worktreeKeepRecent": {
+          "default": 15,
+          "format": "uint32",
+          "maximum": 1000,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "worktreeKeepWhen": {
+          "$ref": "#/$defs/WorktreeKeepWhen",
+          "default": "uncommitted-changes"
+        },
+        "worktreeOnArchive": {
+          "default": true,
+          "type": "boolean"
+        },
+        "worktreeOnDelete": {
+          "default": true,
+          "type": "boolean"
+        },
+        "worktreeOnMerge": {
+          "default": true,
+          "type": "boolean"
+        },
+        "worktreeSettledAfterDays": {
+          "default": null,
+          "format": "uint32",
+          "maximum": 3650,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "worktreeSnapshotChanges": {
+          "default": true,
+          "type": "boolean"
+        },
+        "worktreeSnapshotDays": {
+          "default": 30,
+          "format": "uint32",
+          "maximum": 3650,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "worktreeUnchanged": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "StorageCleanupTrigger": {
+      "anyOf": [
+        {
+          "enum": [
+            "automatic",
+            "manual"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "StreamingCapabilities": {
       "description": "v1 `OrchestrationV2StreamingCapabilities`.",
       "properties": {
@@ -9270,6 +9599,110 @@
         "baseRef",
         "managed",
         "preparation"
+      ],
+      "type": "object"
+    },
+    "ThreadWorkspaceRestoreResult": {
+      "properties": {
+        "branch": {
+          "$ref": "#/$defs/CleanupText"
+        },
+        "headSha": {
+          "$ref": "#/$defs/CleanupText"
+        },
+        "restoredFrom": {
+          "$ref": "#/$defs/WorkspaceRestoredFrom"
+        },
+        "setupScript": {
+          "$ref": "#/$defs/WorkspaceSetupScript"
+        },
+        "startedFrom": {
+          "$ref": "#/$defs/WorkspaceStartedFrom"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "worktreePath": {
+          "$ref": "#/$defs/CleanupPath"
+        }
+      },
+      "required": [
+        "threadId",
+        "worktreePath",
+        "branch",
+        "headSha",
+        "restoredFrom",
+        "setupScript"
+      ],
+      "type": "object"
+    },
+    "ThreadWorkspaceState": {
+      "anyOf": [
+        {
+          "enum": [
+            "present",
+            "cleaned",
+            "missing",
+            "none"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ThreadWorkspaceStatus": {
+      "properties": {
+        "branch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CleanupText"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "recreatable": {
+          "type": "boolean"
+        },
+        "setupIncomplete": {
+          "type": "boolean"
+        },
+        "snapshot": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorktreeSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/ThreadWorkspaceState"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "worktreePath": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CleanupPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "threadId",
+        "state",
+        "worktreePath",
+        "branch",
+        "snapshot"
       ],
       "type": "object"
     },
@@ -10939,6 +11372,54 @@
       "maxLength": 2000,
       "type": "string"
     },
+    "WorkspaceRestoredFrom": {
+      "anyOf": [
+        {
+          "enum": [
+            "present",
+            "snapshot",
+            "branch",
+            "remote-branch",
+            "base",
+            "fresh"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "WorkspaceSetupScript": {
+      "anyOf": [
+        {
+          "enum": [
+            "started",
+            "none",
+            "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "WorkspaceStartedFrom": {
+      "anyOf": [
+        {
+          "enum": [
+            "branch",
+            "remote-branch",
+            "base"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "WorkspaceTextEncoding": {
       "anyOf": [
         {
@@ -10975,6 +11456,145 @@
       ],
       "type": "object"
     },
+    "WorktreeCleanup": {
+      "description": "Per-host cleanup mode; an absent override uses host-wide settings.",
+      "oneOf": [
+        {
+          "properties": {
+            "mode": {
+              "const": "off",
+              "type": "string"
+            }
+          },
+          "required": [
+            "mode"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "mode": {
+              "const": "custom",
+              "type": "string"
+            },
+            "rules": {
+              "$ref": "#/$defs/WorktreeCleanupRules"
+            }
+          },
+          "required": [
+            "mode",
+            "rules"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "WorktreeCleanupPreview": {
+      "properties": {
+        "activatesAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IsoDateTime"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/CleanupPreviewId"
+        },
+        "plannedCount": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "requiresConfirmation": {
+          "type": "boolean"
+        },
+        "seenAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IsoDateTime"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "startedAt": {
+          "$ref": "#/$defs/IsoDateTime"
+        }
+      },
+      "required": [
+        "id",
+        "plannedCount",
+        "startedAt",
+        "seenAt",
+        "activatesAt",
+        "requiresConfirmation"
+      ],
+      "type": "object"
+    },
+    "WorktreeCleanupRules": {
+      "properties": {
+        "worktreeAfterDays": {
+          "format": "uint32",
+          "maximum": 3650,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "worktreeKeepRecent": {
+          "default": null,
+          "format": "uint32",
+          "maximum": 1000,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "worktreeKeepWhen": {
+          "$ref": "#/$defs/WorktreeKeepWhen",
+          "default": "uncommitted-changes"
+        },
+        "worktreeOnArchive": {
+          "default": false,
+          "type": "boolean"
+        },
+        "worktreeOnDelete": {
+          "type": "boolean"
+        },
+        "worktreeOnMerge": {
+          "type": "boolean"
+        },
+        "worktreeSettledAfterDays": {
+          "default": null,
+          "format": "uint32",
+          "maximum": 3650,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "worktreeSnapshotChanges": {
+          "default": false,
+          "type": "boolean"
+        },
+        "worktreeUnchanged": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "worktreeAfterDays",
+        "worktreeOnMerge",
+        "worktreeOnDelete",
+        "worktreeUnchanged"
+      ],
+      "type": "object"
+    },
     "WorktreeContinuationDelivery": {
       "anyOf": [
         {
@@ -10983,6 +11603,21 @@
             "queued",
             "steered",
             "restarted"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "WorktreeKeepWhen": {
+      "anyOf": [
+        {
+          "enum": [
+            "any-local-files",
+            "uncommitted-changes",
+            "tracked-changes"
           ],
           "type": "string"
         },
@@ -11284,11 +11919,89 @@
           "type": "string"
         }
       ]
+    },
+    "WorktreeSnapshot": {
+      "properties": {
+        "baseRef": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CleanupText"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "branch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CleanupText"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "createdAt": {
+          "$ref": "#/$defs/IsoDateTime"
+        },
+        "headSha": {
+          "$ref": "#/$defs/CleanupText"
+        },
+        "reason": {
+          "$ref": "#/$defs/CleanupText"
+        },
+        "snapshotRef": {
+          "$ref": "#/$defs/CleanupText"
+        },
+        "snapshotSha": {
+          "$ref": "#/$defs/CleanupText"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "worktreePath": {
+          "$ref": "#/$defs/CleanupPath"
+        }
+      },
+      "required": [
+        "threadId",
+        "worktreePath",
+        "branch",
+        "baseRef",
+        "headSha",
+        "snapshotRef",
+        "snapshotSha",
+        "createdAt",
+        "reason"
+      ],
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "Frames the host sends.\n\nNo frame is larger than [crate::limits::HOST_FRAME_MAX_BYTES] serialized (C5-28): a frame that\nwould be is replaced by an `error` frame with code `payload_too_large` (a subscription) or a\n`command_result` error (a command), never sent cut.",
   "oneOf": [
+    {
+      "additionalProperties": false,
+      "description": "Latest cleanup report; omitted when no report has been made.",
+      "properties": {
+        "report": {
+          "$ref": "#/$defs/StorageCleanupReport"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "storage_cleanup_report",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId"
+      ],
+      "type": "object"
+    },
     {
       "description": "Entire live fleet snapshot, sent on subscribe and whenever it changes; never stored.",
       "properties": {

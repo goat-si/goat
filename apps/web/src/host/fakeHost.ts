@@ -157,6 +157,7 @@ export class FakeHost implements Transport {
     enableAgentThemeWrites: false,
     disabledBuiltInSkills: [],
     mcpServers: {},
+    storageCleanup: { worktreeKeepWhen: "uncommitted-changes", worktreeAfterDays: 7, worktreeSettledAfterDays: null, worktreeOnMerge: true, worktreeOnDelete: true, worktreeUnchanged: false, worktreeOnArchive: true, worktreeSnapshotChanges: true, worktreeKeepRecent: 15, worktreeCleanupPreview: true, worktreeSnapshotDays: 30 },
     // v1 DEFAULT_SNOOZE_PRESETS and the usage-limit snooze switches (C5-32).
     snoozePresets: [
       { kind: "after", minutes: 60 },
@@ -466,6 +467,9 @@ export class FakeHost implements Transport {
       case "terminal_input":
         this.terminals.input(frame);
         return;
+      case "subscribe_storage_cleanup":
+        this.emit({ type: "error", subId: frame.subId, code: "not_available", message: "storage cleanup is not available on this host yet" });
+        return;
       case "subscribe_phones":
         if (!this.phonesServed) {
           // the real host answers the same until it serves phones (R-D; host_status.phones says when it does)
@@ -545,7 +549,8 @@ export class FakeHost implements Transport {
     // A take over is state-free and repeatable, like the real host: its key is reserved with its
     // arguments (another command reusing it conflicts) but every call is answered afresh. stop_agents
     // likewise (ClientFrame StopAgents): a retry runs again and reports the current state.
-    if (frame.type === "handoff_take_over" || frame.type === "stop_agents") {
+    // get_thread_workspace_status is a read reserved the same way (C5-37 review P1).
+    if (frame.type === "handoff_take_over" || frame.type === "stop_agents" || frame.type === "get_thread_workspace_status") {
       const result = this.run(frame);
       if (!seen) this.results.set(clientRequestId, { args: key, result, rerun: true });
       this.emit({ ...result, reqId } as CommandResult);
@@ -555,7 +560,7 @@ export class FakeHost implements Transport {
     // Like goat2-host (core/commands.rs dedupe, e2a1add82a9): a refusal for a passing condition that applied
     // nothing (the session's terminal UI holding the thread) keeps the request id reserved for these arguments
     // but reruns on a retry with the same id, so Resend works once the terminal UI closes.
-    const passing = !result.ok && result.error?.message === TUI_HOLDS;
+    const passing = !result.ok && (result.error?.message === TUI_HOLDS || (result.error?.reason === "not_available" && (frame.type === "run_storage_cleanup" || frame.type === "respond_worktree_cleanup_preview" || frame.type === "restore_thread_workspace")));
     this.results.set(clientRequestId, { args: key, result, ...(passing ? { rerun: true } : {}) });
     this.emit({ ...result, reqId } as CommandResult);
   }
@@ -671,6 +676,11 @@ export class FakeHost implements Transport {
       case "forget_machine":
       case "trust_machine":
         return this.fail("not_available", "Remote machines are not available in this demo.");
+      case "run_storage_cleanup":
+      case "respond_worktree_cleanup_preview":
+      case "get_thread_workspace_status":
+      case "restore_thread_workspace":
+        return this.fail("not_available", "storage cleanup is not available on this host yet");
       case "create_phone_invite":
         if (!this.phonesServed) return this.fail("not_available", "Phones are not available in this demo.");
         this.phoneInvite = { inviteId: `demo-invite-${String(++this.phoneSeq).padStart(4, "0")}`, qr: "goat-pair-demo", expiresAt: new Date(Date.now() + 600_000).toISOString() };
@@ -1100,6 +1110,26 @@ export class FakeHost implements Transport {
         if (frame.agentToolListing !== undefined) this.settings = { ...this.settings, agentToolListing: frame.agentToolListing };
         if (frame.enableAgentThemeWrites !== undefined) this.settings = { ...this.settings, enableAgentThemeWrites: frame.enableAgentThemeWrites };
         if (frame.disabledBuiltInSkills !== undefined) this.settings = { ...this.settings, disabledBuiltInSkills: [...frame.disabledBuiltInSkills] };
+        if (frame.storageCleanup !== undefined) this.settings = { ...this.settings, storageCleanup: { ...this.settings.storageCleanup, ...frame.storageCleanup } };
+        if (frame.worktreeCleanup !== undefined) {
+          if (frame.worktreeCleanup === null) {
+            const { worktreeCleanup: _previous, ...remaining } = this.settings;
+            this.settings = remaining;
+          } else if (frame.worktreeCleanup.mode === "off") {
+            this.settings = { ...this.settings, worktreeCleanup: { mode: "off" } };
+          } else {
+            const current = this.settings.worktreeCleanup;
+            const global = this.settings.storageCleanup;
+            const source = current?.mode === "custom" ? current.rules : {
+              worktreeKeepWhen: global.worktreeKeepWhen, worktreeAfterDays: global.worktreeAfterDays,
+              worktreeSettledAfterDays: global.worktreeSettledAfterDays, worktreeOnMerge: global.worktreeOnMerge,
+              worktreeOnDelete: global.worktreeOnDelete, worktreeUnchanged: global.worktreeUnchanged,
+              worktreeOnArchive: global.worktreeOnArchive, worktreeSnapshotChanges: global.worktreeSnapshotChanges,
+              worktreeKeepRecent: global.worktreeKeepRecent,
+            };
+            this.settings = { ...this.settings, worktreeCleanup: { mode: "custom", rules: { ...source, ...frame.worktreeCleanup.rules } } };
+          }
+        }
         if (frame.snoozePresets !== undefined) this.settings = { ...this.settings, snoozePresets: [...frame.snoozePresets] };
         if (frame.snoozeLimitedThreads !== undefined) this.settings = { ...this.settings, snoozeLimitedThreads: frame.snoozeLimitedThreads };
         if (frame.autoResumeLimitedThreads !== undefined) this.settings = { ...this.settings, autoResumeLimitedThreads: frame.autoResumeLimitedThreads };

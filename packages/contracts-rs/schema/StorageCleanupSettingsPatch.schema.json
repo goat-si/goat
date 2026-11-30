@@ -1,0 +1,76 @@
+{
+  "$defs": {
+    "WorktreeKeepWhenKnown": {
+      "enum": [
+        "any-local-files",
+        "uncommitted-changes",
+        "tracked-changes"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A closed update: absent leaves a value alone; null clears nullable values.",
+  "properties": {
+    "worktreeAfterDays": {
+      "format": "uint32",
+      "maximum": 3650,
+      "minimum": 1,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "worktreeCleanupPreview": {
+      "type": "boolean"
+    },
+    "worktreeKeepRecent": {
+      "format": "uint32",
+      "maximum": 1000,
+      "minimum": 1,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "worktreeKeepWhen": {
+      "$ref": "#/$defs/WorktreeKeepWhenKnown"
+    },
+    "worktreeOnArchive": {
+      "type": "boolean"
+    },
+    "worktreeOnDelete": {
+      "type": "boolean"
+    },
+    "worktreeOnMerge": {
+      "type": "boolean"
+    },
+    "worktreeSettledAfterDays": {
+      "format": "uint32",
+      "maximum": 3650,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "worktreeSnapshotChanges": {
+      "type": "boolean"
+    },
+    "worktreeSnapshotDays": {
+      "format": "uint32",
+      "maximum": 3650,
+      "minimum": 1,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "worktreeUnchanged": {
+      "type": "boolean"
+    }
+  },
+  "title": "StorageCleanupSettingsPatch",
+  "type": "object"
+}

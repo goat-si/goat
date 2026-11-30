@@ -1,0 +1,7 @@
+{
+  "type": "respond_worktree_cleanup_preview",
+  "reqId": "r",
+  "clientRequestId": "k",
+  "previewId": "p",
+  "response": "other"
+}

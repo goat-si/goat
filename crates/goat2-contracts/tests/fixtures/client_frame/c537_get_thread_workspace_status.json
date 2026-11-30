@@ -1,0 +1,6 @@
+{
+  "type": "get_thread_workspace_status",
+  "reqId": "r",
+  "clientRequestId": "k",
+  "threadId": "t"
+}

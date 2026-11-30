@@ -803,6 +803,10 @@ async fn connection(socket: WebSocket, app: App) {
                                     None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
                                 }
                             }
+                            ClientFrame::SubscribeStorageCleanup { sub_id } => {
+                                subs.remove(&sub_id);
+                                error(&tx,Some(sub_id),None,"not_available","storage cleanup is not available on this host yet");
+                            }
                             // R-D phones: the feed exists once this host serves phones (slices 3-4)
                             ClientFrame::SubscribePhones { sub_id } => {
                                 subs.remove(&sub_id);

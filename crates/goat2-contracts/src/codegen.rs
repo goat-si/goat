@@ -28,8 +28,20 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 111] = [
+pub const ROOTS: [&str; 123] = [
     "MeshCache",
+    "StorageCleanupSettings",
+    "StorageCleanupReport",
+    "ThreadWorkspaceStatus",
+    "ThreadWorkspaceRestoreResult",
+    "WorktreeCleanupPreview",
+    "WorktreeSnapshot",
+    "ThreadWorkspaceRestoreFailure",
+    "WorktreeCleanup",
+    "WorktreeCleanupRules",
+    "WorktreeCleanupPatch",
+    "StorageCleanupSettingsPatch",
+    "StorageCleanupReportEntry",
     "PhoneRow",
     "PhoneInvite",
     "AttachmentUploadRequest",
@@ -207,6 +219,18 @@ pub fn render_typescript() -> Result<Files, String> {
     let result = (|| {
         export::<MemberRole>(&cfg)?;
         export::<MeshCache>(&cfg)?;
+        export::<StorageCleanupSettings>(&cfg)?;
+        export::<StorageCleanupReport>(&cfg)?;
+        export::<ThreadWorkspaceStatus>(&cfg)?;
+        export::<ThreadWorkspaceRestoreResult>(&cfg)?;
+        export::<WorktreeCleanupPreview>(&cfg)?;
+        export::<WorktreeSnapshot>(&cfg)?;
+        export::<ThreadWorkspaceRestoreFailure>(&cfg)?;
+        export::<WorktreeCleanup>(&cfg)?;
+        export::<WorktreeCleanupRules>(&cfg)?;
+        export::<WorktreeCleanupPatch>(&cfg)?;
+        export::<StorageCleanupSettingsPatch>(&cfg)?;
+        export::<StorageCleanupReportEntry>(&cfg)?;
         export::<PhoneRow>(&cfg)?;
         export::<PhoneInvite>(&cfg)?;
         export::<AttachmentImageMimeType>(&cfg)?;
@@ -393,6 +417,9 @@ pub fn render_limits() -> String {
         INBOX_UNREADABLE_IDS_MAX,
         MAX_SNOOZE_PRESETS,
         MAX_SNOOZE_PRESET_MINUTES,
+        DEFAULT_WORKTREE_KEEP_RECENT,
+        DEFAULT_WORKTREE_AFTER_DAYS,
+        DEFAULT_WORKTREE_SNAPSHOT_DAYS,
         INBOX_SNAPSHOT_ID_MAX_CHARS,
         PING_INTERVAL_SECS,
         MESH_HELLO_WAIT_SECS,
@@ -527,6 +554,18 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ProjectUpdateInput>(&mut files, "ProjectUpdateInput");
     schema_file::<HostFrame>(&mut files, "HostFrame");
     schema_file::<MeshCache>(&mut files, "MeshCache");
+    schema_file::<StorageCleanupSettings>(&mut files, "StorageCleanupSettings");
+    schema_file::<StorageCleanupReport>(&mut files, "StorageCleanupReport");
+    schema_file::<ThreadWorkspaceStatus>(&mut files, "ThreadWorkspaceStatus");
+    schema_file::<ThreadWorkspaceRestoreResult>(&mut files, "ThreadWorkspaceRestoreResult");
+    schema_file::<WorktreeCleanupPreview>(&mut files, "WorktreeCleanupPreview");
+    schema_file::<WorktreeSnapshot>(&mut files, "WorktreeSnapshot");
+    schema_file::<ThreadWorkspaceRestoreFailure>(&mut files, "ThreadWorkspaceRestoreFailure");
+    schema_file::<WorktreeCleanup>(&mut files, "WorktreeCleanup");
+    schema_file::<WorktreeCleanupRules>(&mut files, "WorktreeCleanupRules");
+    schema_file::<WorktreeCleanupPatch>(&mut files, "WorktreeCleanupPatch");
+    schema_file::<StorageCleanupSettingsPatch>(&mut files, "StorageCleanupSettingsPatch");
+    schema_file::<StorageCleanupReportEntry>(&mut files, "StorageCleanupReportEntry");
     schema_file::<PhoneRow>(&mut files, "PhoneRow");
     schema_file::<PhoneInvite>(&mut files, "PhoneInvite");
     schema_file::<AttachmentUploadRequest>(&mut files, "AttachmentUploadRequest");
@@ -674,6 +713,18 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "fleet_snapshot",
         "fleet_alert",
         "fleet_summary",
+        "storage_cleanup_settings",
+        "storage_cleanup_report",
+        "thread_workspace_status",
+        "thread_workspace_restore_result",
+        "worktree_cleanup_preview",
+        "worktree_snapshot",
+        "thread_workspace_restore_failure",
+        "worktree_cleanup",
+        "worktree_cleanup_rules",
+        "worktree_cleanup_patch",
+        "storage_cleanup_settings_patch",
+        "storage_cleanup_report_entry",
         "phone_row",
         "phone_invite",
         "attachment_upload_request",

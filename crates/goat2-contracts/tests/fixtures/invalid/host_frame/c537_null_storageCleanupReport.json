@@ -1,0 +1,8 @@
+{
+  "type": "command_result",
+  "reqId": "r",
+  "ok": true,
+  "value": {
+    "storageCleanupReport": null
+  }
+}

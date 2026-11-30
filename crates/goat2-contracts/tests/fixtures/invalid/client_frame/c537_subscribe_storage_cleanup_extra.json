@@ -1,0 +1,5 @@
+{
+  "type": "subscribe_storage_cleanup",
+  "subId": "s",
+  "extra": true
+}

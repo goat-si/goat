@@ -34,6 +34,7 @@ import type { ScreenRelayRequestId } from "./ScreenRelayRequestId.ts";
 import type { ScreenRelayThreadKey } from "./ScreenRelayThreadKey.ts";
 import type { ScreenTabRequest } from "./ScreenTabRequest.ts";
 import type { ServerProviderEntry } from "./ServerProviderEntry.ts";
+import type { StorageCleanupReport } from "./StorageCleanupReport.ts";
 import type { TerminalCursor } from "./TerminalCursor.ts";
 import type { TerminalExitReason } from "./TerminalExitReason.ts";
 import type { ThreadCard } from "./ThreadCard.ts";
@@ -49,7 +50,7 @@ import type { TurnItem } from "./TurnItem.ts";
  * would be is replaced by an `error` frame with code `payload_too_large` (a subscription) or a
  * `command_result` error (a command), never sent cut.
  */
-export type HostFrame = { "type": "fleet", subId: string, snapshot: FleetSnapshot, } | { "type": "host_status", subId: string, pressure: HostPressure, disk: HostDiskPressure, admission: HostAdmission,
+export type HostFrame = { "type": "storage_cleanup_report", subId: string, report?: StorageCleanupReport, } | { "type": "fleet", subId: string, snapshot: FleetSnapshot, } | { "type": "host_status", subId: string, pressure: HostPressure, disk: HostDiskPressure, admission: HostAdmission,
 /**
  * Present when this host serves phones (R-D): R-E's pairing controls stay Planned without it. Absent-only.
  */

@@ -1,0 +1,137 @@
+{
+  "$defs": {
+    "CleanupPath": {
+      "maxLength": 4096,
+      "minLength": 0,
+      "type": "string"
+    },
+    "CleanupText": {
+      "maxLength": 1024,
+      "minLength": 0,
+      "type": "string"
+    },
+    "StorageCleanupKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "worktree",
+            "browser-artifacts",
+            "logs"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "StorageCleanupOutcome": {
+      "anyOf": [
+        {
+          "enum": [
+            "removed",
+            "kept",
+            "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "bytes": {
+      "default": null,
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "files": {
+      "default": null,
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "kind": {
+      "$ref": "#/$defs/StorageCleanupKind"
+    },
+    "outcome": {
+      "$ref": "#/$defs/StorageCleanupOutcome"
+    },
+    "path": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CleanupPath"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "planned": {
+      "type": "boolean"
+    },
+    "projectPath": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CleanupPath"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "reason": {
+      "$ref": "#/$defs/CleanupText"
+    },
+    "snapshotRef": {
+      "$ref": "#/$defs/CleanupText"
+    },
+    "threadId": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ThreadId"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "threadTitle": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CleanupText"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "kind",
+    "outcome",
+    "reason",
+    "path",
+    "threadId",
+    "threadTitle"
+  ],
+  "title": "StorageCleanupReportEntry",
+  "type": "object"
+}

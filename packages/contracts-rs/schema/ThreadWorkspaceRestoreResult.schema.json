@@ -1,0 +1,100 @@
+{
+  "$defs": {
+    "CleanupPath": {
+      "maxLength": 4096,
+      "minLength": 0,
+      "type": "string"
+    },
+    "CleanupText": {
+      "maxLength": 1024,
+      "minLength": 0,
+      "type": "string"
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    },
+    "WorkspaceRestoredFrom": {
+      "anyOf": [
+        {
+          "enum": [
+            "present",
+            "snapshot",
+            "branch",
+            "remote-branch",
+            "base",
+            "fresh"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "WorkspaceSetupScript": {
+      "anyOf": [
+        {
+          "enum": [
+            "started",
+            "none",
+            "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "WorkspaceStartedFrom": {
+      "anyOf": [
+        {
+          "enum": [
+            "branch",
+            "remote-branch",
+            "base"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "branch": {
+      "$ref": "#/$defs/CleanupText"
+    },
+    "headSha": {
+      "$ref": "#/$defs/CleanupText"
+    },
+    "restoredFrom": {
+      "$ref": "#/$defs/WorkspaceRestoredFrom"
+    },
+    "setupScript": {
+      "$ref": "#/$defs/WorkspaceSetupScript"
+    },
+    "startedFrom": {
+      "$ref": "#/$defs/WorkspaceStartedFrom"
+    },
+    "threadId": {
+      "$ref": "#/$defs/ThreadId"
+    },
+    "worktreePath": {
+      "$ref": "#/$defs/CleanupPath"
+    }
+  },
+  "required": [
+    "threadId",
+    "worktreePath",
+    "branch",
+    "headSha",
+    "restoredFrom",
+    "setupScript"
+  ],
+  "title": "ThreadWorkspaceRestoreResult",
+  "type": "object"
+}

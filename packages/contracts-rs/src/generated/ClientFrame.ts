@@ -6,6 +6,8 @@ import type { BotFace } from "./BotFace.ts";
 import type { BotId } from "./BotId.ts";
 import type { CardCursor } from "./CardCursor.ts";
 import type { ChatAttachmentInput } from "./ChatAttachmentInput.ts";
+import type { CleanupPreviewId } from "./CleanupPreviewId.ts";
+import type { CleanupPreviewResponse } from "./CleanupPreviewResponse.ts";
 import type { ClosedModelSelection } from "./ClosedModelSelection.ts";
 import type { DiffScope } from "./DiffScope.ts";
 import type { FollowUpModeKnown } from "./FollowUpModeKnown.ts";
@@ -46,6 +48,7 @@ import type { SecretRequestAnswer } from "./SecretRequestAnswer.ts";
 import type { SnoozePresetInput } from "./SnoozePresetInput.ts";
 import type { StartMode } from "./StartMode.ts";
 import type { StopAgentTarget } from "./StopAgentTarget.ts";
+import type { StorageCleanupSettingsPatch } from "./StorageCleanupSettingsPatch.ts";
 import type { TerminalCursor } from "./TerminalCursor.ts";
 import type { ThreadCursor } from "./ThreadCursor.ts";
 import type { ThreadEnvModeKnown } from "./ThreadEnvModeKnown.ts";
@@ -53,8 +56,10 @@ import type { ThreadId } from "./ThreadId.ts";
 import type { ThreadKindKnown } from "./ThreadKindKnown.ts";
 import type { VcsRefKind } from "./VcsRefKind.ts";
 import type { WorkspaceFileRange } from "./WorkspaceFileRange.ts";
+import type { WorkspaceRestoreMode } from "./WorkspaceRestoreMode.ts";
 import type { WorkspaceStrategy } from "./WorkspaceStrategy.ts";
 import type { WorkspaceTextFormat } from "./WorkspaceTextFormat.ts";
+import type { WorktreeCleanupPatch } from "./WorktreeCleanupPatch.ts";
 import type { JsonValue } from "./serde_json/JsonValue.ts";
 
 /**
@@ -71,7 +76,7 @@ import type { JsonValue } from "./serde_json/JsonValue.ts";
  * envelopes small. JSON Schema counts code points rather than UTF-16 units; serde is
  * authoritative.
  */
-export type ClientFrame = { "type": "open_machine", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "set_machine_interest", reqId: string, clientRequestId: string, machine: MachineRef, level: MachineInterest, } | { "type": "subscribe_fleet", subId: string, } | { "type": "subscribe_phones", subId: string, } | { "type": "subscribe_providers", subId: string, } | { "type": "subscribe_inbox", subId: string,
+export type ClientFrame = { "type": "open_machine", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "set_machine_interest", reqId: string, clientRequestId: string, machine: MachineRef, level: MachineInterest, } | { "type": "subscribe_fleet", subId: string, } | { "type": "subscribe_phones", subId: string, } | { "type": "subscribe_storage_cleanup", subId: string, } | { "type": "run_storage_cleanup", reqId: string, clientRequestId: string, } | { "type": "respond_worktree_cleanup_preview", reqId: string, clientRequestId: string, previewId: CleanupPreviewId, response: CleanupPreviewResponse, } | { "type": "get_thread_workspace_status", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "restore_thread_workspace", reqId: string, clientRequestId: string, threadId: ThreadId, mode: WorkspaceRestoreMode, } | { "type": "subscribe_providers", subId: string, } | { "type": "subscribe_inbox", subId: string,
 /**
  * `true`: this client understands `inbox` frames with `part` (C5-20; absent-only, null is
  * invalid). Absent or `false`: the host sends every `inbox` frame whole, as before, and
@@ -100,6 +105,14 @@ pinned?: boolean,
  * Archived projects leave pickers; threads and files are kept.
  */
 archived?: boolean, } | { "type": "delete_project", reqId: string, clientRequestId: string, projectId: ProjectId, force?: boolean, } | { "type": "open_project_folder", reqId: string, clientRequestId: string, workspaceRoot: string, } | { "type": "subscribe_host_status", subId: string, } | { "type": "update_settings", reqId: string, clientRequestId: string, goatBotAlerts?: GoatBotAlertsKnown,
+/**
+ * Absent leaves cleanup settings unchanged.
+ */
+storageCleanup?: StorageCleanupSettingsPatch,
+/**
+ * Null clears the override; absent leaves it unchanged.
+ */
+worktreeCleanup?: WorktreeCleanupPatch | null,
 /**
  * Replaces [crate::HostSettings::snooze_presets] (C5-32; at most
  * [crate::limits::MAX_SNOOZE_PRESETS], known days only; `[]` empties the menu as in v1).

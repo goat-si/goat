@@ -1,0 +1,11 @@
+{
+  "threadId": "t",
+  "worktreePath": "/work/t",
+  "branch": "topic",
+  "baseRef": null,
+  "headSha": "a",
+  "snapshotRef": "refs/goat/snapshots/t/1",
+  "snapshotSha": "b",
+  "createdAt": "2026-11-30T00:00:00Z",
+  "reason": "cleanup"
+}

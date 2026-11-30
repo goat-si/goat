@@ -119,6 +119,23 @@
           "maxItems": 8,
           "type": "array"
         },
+        "storageCleanup": {
+          "$ref": "#/$defs/StorageCleanupSettings",
+          "default": {
+            "worktreeAfterDays": 7,
+            "worktreeCleanupPreview": true,
+            "worktreeKeepRecent": 15,
+            "worktreeKeepWhen": "uncommitted-changes",
+            "worktreeOnArchive": true,
+            "worktreeOnDelete": true,
+            "worktreeOnMerge": true,
+            "worktreeSettledAfterDays": null,
+            "worktreeSnapshotChanges": true,
+            "worktreeSnapshotDays": 30,
+            "worktreeUnchanged": false
+          },
+          "description": "Worktree cleanup policy; an older settings file receives the owner defaults."
+        },
         "textGenerationModelSelection": {
           "$ref": "#/$defs/ModelSelection",
           "default": {
@@ -138,6 +155,10 @@
           "description": "Extra instructions for generated thread titles (v1 `threadTitleInstructions`,\nsettings.ts:1331, a TrimmedString defaulting to \"\"). Trimmed of ECMAScript whitespace on\nread like v1; at most [THREAD_TITLE_INSTRUCTIONS_MAX_UTF16] UTF-16 units after trimming\n(a GOAT 2 bound; the schema's maxLength counts code points and applies before trimming, so\na padded value serde accepts can fail the schema; serde is authoritative).",
           "maxLength": 4096,
           "type": "string"
+        },
+        "worktreeCleanup": {
+          "$ref": "#/$defs/WorktreeCleanup",
+          "description": "Absent uses storage_cleanup rules; v1's null reads as absent."
         }
       },
       "type": "object"
@@ -360,6 +381,186 @@
             "friday",
             "saturday",
             "sunday"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "StorageCleanupSettings": {
+      "description": "Host-wide worktree cleanup settings. Missing fields read as the owner's defaults.",
+      "properties": {
+        "worktreeAfterDays": {
+          "default": 7,
+          "format": "uint32",
+          "maximum": 3650,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "worktreeCleanupPreview": {
+          "default": true,
+          "type": "boolean"
+        },
+        "worktreeKeepRecent": {
+          "default": 15,
+          "format": "uint32",
+          "maximum": 1000,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "worktreeKeepWhen": {
+          "$ref": "#/$defs/WorktreeKeepWhen",
+          "default": "uncommitted-changes"
+        },
+        "worktreeOnArchive": {
+          "default": true,
+          "type": "boolean"
+        },
+        "worktreeOnDelete": {
+          "default": true,
+          "type": "boolean"
+        },
+        "worktreeOnMerge": {
+          "default": true,
+          "type": "boolean"
+        },
+        "worktreeSettledAfterDays": {
+          "default": null,
+          "format": "uint32",
+          "maximum": 3650,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "worktreeSnapshotChanges": {
+          "default": true,
+          "type": "boolean"
+        },
+        "worktreeSnapshotDays": {
+          "default": 30,
+          "format": "uint32",
+          "maximum": 3650,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "worktreeUnchanged": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "WorktreeCleanup": {
+      "description": "Per-host cleanup mode; an absent override uses host-wide settings.",
+      "oneOf": [
+        {
+          "properties": {
+            "mode": {
+              "const": "off",
+              "type": "string"
+            }
+          },
+          "required": [
+            "mode"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "mode": {
+              "const": "custom",
+              "type": "string"
+            },
+            "rules": {
+              "$ref": "#/$defs/WorktreeCleanupRules"
+            }
+          },
+          "required": [
+            "mode",
+            "rules"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "WorktreeCleanupRules": {
+      "properties": {
+        "worktreeAfterDays": {
+          "format": "uint32",
+          "maximum": 3650,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "worktreeKeepRecent": {
+          "default": null,
+          "format": "uint32",
+          "maximum": 1000,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "worktreeKeepWhen": {
+          "$ref": "#/$defs/WorktreeKeepWhen",
+          "default": "uncommitted-changes"
+        },
+        "worktreeOnArchive": {
+          "default": false,
+          "type": "boolean"
+        },
+        "worktreeOnDelete": {
+          "type": "boolean"
+        },
+        "worktreeOnMerge": {
+          "type": "boolean"
+        },
+        "worktreeSettledAfterDays": {
+          "default": null,
+          "format": "uint32",
+          "maximum": 3650,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "worktreeSnapshotChanges": {
+          "default": false,
+          "type": "boolean"
+        },
+        "worktreeUnchanged": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "worktreeAfterDays",
+        "worktreeOnMerge",
+        "worktreeOnDelete",
+        "worktreeUnchanged"
+      ],
+      "type": "object"
+    },
+    "WorktreeKeepWhen": {
+      "anyOf": [
+        {
+          "enum": [
+            "any-local-files",
+            "uncommitted-changes",
+            "tracked-changes"
           ],
           "type": "string"
         },

@@ -1,0 +1,8 @@
+{
+  "type": "update_settings",
+  "reqId": "r",
+  "clientRequestId": "k",
+  "storageCleanup": {
+    "worktreeAfterDays": 3651
+  }
+}

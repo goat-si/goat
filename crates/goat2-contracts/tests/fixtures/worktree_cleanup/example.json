@@ -1,0 +1,14 @@
+{
+  "mode": "custom",
+  "rules": {
+    "worktreeKeepWhen": "uncommitted-changes",
+    "worktreeAfterDays": 7,
+    "worktreeSettledAfterDays": null,
+    "worktreeOnMerge": true,
+    "worktreeOnDelete": true,
+    "worktreeUnchanged": false,
+    "worktreeOnArchive": true,
+    "worktreeSnapshotChanges": true,
+    "worktreeKeepRecent": 15
+  }
+}

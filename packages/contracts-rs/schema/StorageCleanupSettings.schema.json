@@ -1,0 +1,93 @@
+{
+  "$defs": {
+    "WorktreeKeepWhen": {
+      "anyOf": [
+        {
+          "enum": [
+            "any-local-files",
+            "uncommitted-changes",
+            "tracked-changes"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Host-wide worktree cleanup settings. Missing fields read as the owner's defaults.",
+  "properties": {
+    "worktreeAfterDays": {
+      "default": 7,
+      "format": "uint32",
+      "maximum": 3650,
+      "minimum": 1,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "worktreeCleanupPreview": {
+      "default": true,
+      "type": "boolean"
+    },
+    "worktreeKeepRecent": {
+      "default": 15,
+      "format": "uint32",
+      "maximum": 1000,
+      "minimum": 1,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "worktreeKeepWhen": {
+      "$ref": "#/$defs/WorktreeKeepWhen",
+      "default": "uncommitted-changes"
+    },
+    "worktreeOnArchive": {
+      "default": true,
+      "type": "boolean"
+    },
+    "worktreeOnDelete": {
+      "default": true,
+      "type": "boolean"
+    },
+    "worktreeOnMerge": {
+      "default": true,
+      "type": "boolean"
+    },
+    "worktreeSettledAfterDays": {
+      "default": null,
+      "format": "uint32",
+      "maximum": 3650,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "worktreeSnapshotChanges": {
+      "default": true,
+      "type": "boolean"
+    },
+    "worktreeSnapshotDays": {
+      "default": 30,
+      "format": "uint32",
+      "maximum": 3650,
+      "minimum": 1,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "worktreeUnchanged": {
+      "default": false,
+      "type": "boolean"
+    }
+  },
+  "title": "StorageCleanupSettings",
+  "type": "object"
+}

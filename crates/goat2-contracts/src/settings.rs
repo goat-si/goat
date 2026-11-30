@@ -71,6 +71,18 @@ pub struct HostSettings {
     /// raw secret values live exclusively in `<dataDir>/secrets` via `FileSecretStore`.
     #[serde(default)]
     pub mcp_servers: BTreeMap<String, McpServerConfig>,
+    /// Worktree cleanup policy; an older settings file receives the owner defaults.
+    #[serde(default)]
+    pub storage_cleanup: crate::storage_cleanup::StorageCleanupSettings,
+    /// Absent uses storage_cleanup rules; v1's null reads as absent.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::storage_cleanup::WorktreeCleanup")]
+    pub worktree_cleanup: Option<crate::storage_cleanup::WorktreeCleanup>,
     /// The snooze menu (C5-32; v1 `snoozePresets`, snoozePresets.ts:44-48 @916b5ccc1b2): at most
     /// [crate::limits::MAX_SNOOZE_PRESETS] presets in menu order. Default v1's five
     /// ([crate::default_snooze_presets]), so a settings.json written before this field reads as the
@@ -159,6 +171,8 @@ impl Default for HostSettings {
             enable_agent_theme_writes: false,
             disabled_built_in_skills: Vec::new(),
             mcp_servers: BTreeMap::new(),
+            storage_cleanup: Default::default(),
+            worktree_cleanup: None,
             snooze_presets: crate::snooze::default_snooze_presets(),
             snooze_limited_threads: false,
             auto_resume_limited_threads: false,
@@ -177,7 +191,68 @@ pub struct HostSettingsFile {
     #[ts(type = "1")]
     #[schemars(with = "u32", extend("const" = 1))]
     pub version: u32,
+    #[serde(deserialize_with = "read_file_settings")]
     pub settings: HostSettings,
+}
+
+// File-only compatibility for v1's null override. Decode through a typed struct so duplicate
+// known fields still fail rather than being silently collapsed by an intermediate JSON map.
+fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSettings, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct FileSettings {
+        #[serde(default = "default_goat_bot_alerts")]
+        goat_bot_alerts: GoatBotAlerts,
+        #[serde(default = "default_true")]
+        new_worktrees_start_from_origin: bool,
+        #[serde(default = "default_text_generation_model_selection")]
+        text_generation_model_selection: ModelSelection,
+        #[serde(default, deserialize_with = "title_instructions::deserialize")]
+        thread_title_instructions: String,
+        #[serde(default)]
+        disabled_global_skills: Vec<String>,
+        #[serde(default)]
+        agent_tool_listing: AgentToolListing,
+        #[serde(default)]
+        enable_agent_theme_writes: bool,
+        #[serde(default)]
+        disabled_built_in_skills: Vec<String>,
+        #[serde(default)]
+        mcp_servers: BTreeMap<String, McpServerConfig>,
+        #[serde(default)]
+        storage_cleanup: crate::storage_cleanup::StorageCleanupSettings,
+        #[serde(default)]
+        worktree_cleanup: Option<crate::storage_cleanup::WorktreeCleanup>,
+        #[serde(
+            default = "crate::snooze::default_snooze_presets",
+            deserialize_with = "crate::snooze::list::deserialize"
+        )]
+        snooze_presets: Vec<crate::SnoozePreset>,
+        #[serde(default)]
+        snooze_limited_threads: bool,
+        #[serde(default)]
+        auto_resume_limited_threads: bool,
+        #[serde(default = "default_true")]
+        keep_awake_while_agents_work: bool,
+    }
+    let f = FileSettings::deserialize(d)?;
+    Ok(HostSettings {
+        goat_bot_alerts: f.goat_bot_alerts,
+        new_worktrees_start_from_origin: f.new_worktrees_start_from_origin,
+        text_generation_model_selection: f.text_generation_model_selection,
+        thread_title_instructions: f.thread_title_instructions,
+        disabled_global_skills: f.disabled_global_skills,
+        agent_tool_listing: f.agent_tool_listing,
+        enable_agent_theme_writes: f.enable_agent_theme_writes,
+        disabled_built_in_skills: f.disabled_built_in_skills,
+        mcp_servers: f.mcp_servers,
+        storage_cleanup: f.storage_cleanup,
+        worktree_cleanup: f.worktree_cleanup,
+        snooze_presets: f.snooze_presets,
+        snooze_limited_threads: f.snooze_limited_threads,
+        auto_resume_limited_threads: f.auto_resume_limited_threads,
+        keep_awake_while_agents_work: f.keep_awake_while_agents_work,
+    })
 }
 
 mod host_settings_file_version {

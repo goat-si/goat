@@ -215,6 +215,18 @@
       ],
       "type": "string"
     },
+    "CleanupPreviewId": {
+      "maxLength": 256,
+      "minLength": 1,
+      "type": "string"
+    },
+    "CleanupPreviewResponse": {
+      "enum": [
+        "seen",
+        "confirm"
+      ],
+      "type": "string"
+    },
     "ClosedMachineRef": {
       "additionalProperties": false,
       "properties": {
@@ -1643,6 +1655,70 @@
         }
       ]
     },
+    "StorageCleanupSettingsPatch": {
+      "additionalProperties": false,
+      "description": "A closed update: absent leaves a value alone; null clears nullable values.",
+      "properties": {
+        "worktreeAfterDays": {
+          "format": "uint32",
+          "maximum": 3650,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "worktreeCleanupPreview": {
+          "type": "boolean"
+        },
+        "worktreeKeepRecent": {
+          "format": "uint32",
+          "maximum": 1000,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "worktreeKeepWhen": {
+          "$ref": "#/$defs/WorktreeKeepWhenKnown"
+        },
+        "worktreeOnArchive": {
+          "type": "boolean"
+        },
+        "worktreeOnDelete": {
+          "type": "boolean"
+        },
+        "worktreeOnMerge": {
+          "type": "boolean"
+        },
+        "worktreeSettledAfterDays": {
+          "format": "uint32",
+          "maximum": 3650,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "worktreeSnapshotChanges": {
+          "type": "boolean"
+        },
+        "worktreeSnapshotDays": {
+          "format": "uint32",
+          "maximum": 3650,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "worktreeUnchanged": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "TerminalCursor": {
       "description": "Where a reader is in a terminal's output. `position` counts bytes of the attach named by `epoch`;\na cursor from another attach makes the host replay from the start with `reset`.",
       "properties": {
@@ -1752,6 +1828,13 @@
         }
       ]
     },
+    "WorkspaceRestoreMode": {
+      "enum": [
+        "restore",
+        "fresh"
+      ],
+      "type": "string"
+    },
     "WorkspaceStrategy": {
       "description": "Existing worktrees map to workspace mode worktree with managed=false; engine.cwd is\nworktreePath ?? root. Omitted worktree defaults are selected by the host.",
       "oneOf": [
@@ -1857,6 +1940,99 @@
         "lineEnding"
       ],
       "type": "object"
+    },
+    "WorktreeCleanupPatch": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "const": "off",
+              "type": "string"
+            }
+          },
+          "required": [
+            "mode"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "const": "custom",
+              "type": "string"
+            },
+            "rules": {
+              "$ref": "#/$defs/WorktreeCleanupRulesPatch"
+            }
+          },
+          "required": [
+            "mode",
+            "rules"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "WorktreeCleanupRulesPatch": {
+      "additionalProperties": false,
+      "properties": {
+        "worktreeAfterDays": {
+          "format": "uint32",
+          "maximum": 3650,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "worktreeKeepRecent": {
+          "format": "uint32",
+          "maximum": 1000,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "worktreeKeepWhen": {
+          "$ref": "#/$defs/WorktreeKeepWhenKnown"
+        },
+        "worktreeOnArchive": {
+          "type": "boolean"
+        },
+        "worktreeOnDelete": {
+          "type": "boolean"
+        },
+        "worktreeOnMerge": {
+          "type": "boolean"
+        },
+        "worktreeSettledAfterDays": {
+          "format": "uint32",
+          "maximum": 3650,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "worktreeSnapshotChanges": {
+          "type": "boolean"
+        },
+        "worktreeUnchanged": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "WorktreeKeepWhenKnown": {
+      "enum": [
+        "any-local-files",
+        "uncommitted-changes",
+        "tracked-changes"
+      ],
+      "type": "string"
     },
     "WorktreeSubmodulesKnown": {
       "enum": [
@@ -1971,6 +2147,150 @@
       "required": [
         "type",
         "subId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Subscribe to the latest whole cleanup report; absent report means none yet.",
+      "properties": {
+        "subId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "subscribe_storage_cleanup",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Run a cleanup now.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "run_storage_cleanup",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Seen records that the notice was shown; confirm starts removal. A stale preview answers conflict / preview_changed.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "previewId": {
+          "$ref": "#/$defs/CleanupPreviewId"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "response": {
+          "$ref": "#/$defs/CleanupPreviewResponse"
+        },
+        "type": {
+          "const": "respond_worktree_cleanup_preview",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "previewId",
+        "response"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "A read: the same key asks again, without replay.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "get_thread_workspace_status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Refusals: busy and snapshot_conflict -> conflict; not_a_worktree_thread -> failed_precondition; project_unavailable and thread_not_found -> not_found; git_failed, setup_failed, verify_failed -> internal or unavailable.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/WorkspaceRestoreMode"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "restore_thread_workspace",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "mode"
       ],
       "type": "object"
     },
@@ -2389,6 +2709,10 @@
           "maxItems": 8,
           "type": "array"
         },
+        "storageCleanup": {
+          "$ref": "#/$defs/StorageCleanupSettingsPatch",
+          "description": "Absent leaves cleanup settings unchanged."
+        },
         "textGenerationModelSelection": {
           "$ref": "#/$defs/ModelSelection",
           "description": "Sets [crate::HostSettings::text_generation_model_selection]. Absent leaves it; null is\ninvalid."
@@ -2401,6 +2725,17 @@
         "type": {
           "const": "update_settings",
           "type": "string"
+        },
+        "worktreeCleanup": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorktreeCleanupPatch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Null clears the override; absent leaves it unchanged."
         }
       },
       "required": [

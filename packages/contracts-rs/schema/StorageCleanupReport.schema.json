@@ -1,0 +1,285 @@
+{
+  "$defs": {
+    "CleanupPath": {
+      "maxLength": 4096,
+      "minLength": 0,
+      "type": "string"
+    },
+    "CleanupPreviewId": {
+      "maxLength": 256,
+      "minLength": 1,
+      "type": "string"
+    },
+    "CleanupText": {
+      "maxLength": 1024,
+      "minLength": 0,
+      "type": "string"
+    },
+    "IsoDateTime": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+      "type": "string"
+    },
+    "StorageCleanupCounts": {
+      "properties": {
+        "failed": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kept": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "removed": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "removed",
+        "kept",
+        "failed"
+      ],
+      "type": "object"
+    },
+    "StorageCleanupKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "worktree",
+            "browser-artifacts",
+            "logs"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "StorageCleanupOutcome": {
+      "anyOf": [
+        {
+          "enum": [
+            "removed",
+            "kept",
+            "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "StorageCleanupReportEntry": {
+      "properties": {
+        "bytes": {
+          "default": null,
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "files": {
+          "default": null,
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/StorageCleanupKind"
+        },
+        "outcome": {
+          "$ref": "#/$defs/StorageCleanupOutcome"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CleanupPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "planned": {
+          "type": "boolean"
+        },
+        "projectPath": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CleanupPath"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "reason": {
+          "$ref": "#/$defs/CleanupText"
+        },
+        "snapshotRef": {
+          "$ref": "#/$defs/CleanupText"
+        },
+        "threadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "threadTitle": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CleanupText"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "outcome",
+        "reason",
+        "path",
+        "threadId",
+        "threadTitle"
+      ],
+      "type": "object"
+    },
+    "StorageCleanupTrigger": {
+      "anyOf": [
+        {
+          "enum": [
+            "automatic",
+            "manual"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    },
+    "WorktreeCleanupPreview": {
+      "properties": {
+        "activatesAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IsoDateTime"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/CleanupPreviewId"
+        },
+        "plannedCount": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "requiresConfirmation": {
+          "type": "boolean"
+        },
+        "seenAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IsoDateTime"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "startedAt": {
+          "$ref": "#/$defs/IsoDateTime"
+        }
+      },
+      "required": [
+        "id",
+        "plannedCount",
+        "startedAt",
+        "seenAt",
+        "activatesAt",
+        "requiresConfirmation"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "bytesFreed": {
+      "default": 0,
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "counts": {
+      "$ref": "#/$defs/StorageCleanupCounts"
+    },
+    "entries": {
+      "description": "At most 200 entries, which serialize to at most 4 MiB (checked on read and write). The\nreport's other fields are bounded and small (timestamps, counts, an optional preview), so a\nwhole report stays far below [crate::limits::HOST_FRAME_MAX_BYTES].",
+      "items": {
+        "$ref": "#/$defs/StorageCleanupReportEntry"
+      },
+      "maxItems": 200,
+      "type": "array"
+    },
+    "finishedAt": {
+      "$ref": "#/$defs/IsoDateTime"
+    },
+    "omittedCount": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "startedAt": {
+      "$ref": "#/$defs/IsoDateTime"
+    },
+    "trigger": {
+      "$ref": "#/$defs/StorageCleanupTrigger"
+    },
+    "worktreePreview": {
+      "$ref": "#/$defs/WorktreeCleanupPreview"
+    }
+  },
+  "required": [
+    "trigger",
+    "startedAt",
+    "finishedAt",
+    "entries",
+    "counts",
+    "omittedCount"
+  ],
+  "title": "StorageCleanupReport",
+  "type": "object"
+}

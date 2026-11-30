@@ -4,6 +4,8 @@ import type { GoatBotAlerts } from "./GoatBotAlerts.ts";
 import type { McpServerConfig } from "./McpServerConfig.ts";
 import type { ModelSelection } from "./ModelSelection.ts";
 import type { SnoozePreset } from "./SnoozePreset.ts";
+import type { StorageCleanupSettings } from "./StorageCleanupSettings.ts";
+import type { WorktreeCleanup } from "./WorktreeCleanup.ts";
 
 /**
  * Settings the host applies. Each field has a default, so a file written by an older build reads.
@@ -65,6 +67,14 @@ disabledBuiltInSkills: Array<string>,
  * raw secret values live exclusively in `<dataDir>/secrets` via `FileSecretStore`.
  */
 mcpServers: { [key in string]: McpServerConfig },
+/**
+ * Worktree cleanup policy; an older settings file receives the owner defaults.
+ */
+storageCleanup: StorageCleanupSettings,
+/**
+ * Absent uses storage_cleanup rules; v1's null reads as absent.
+ */
+worktreeCleanup?: WorktreeCleanup,
 /**
  * The snooze menu (C5-32; v1 `snoozePresets`, snoozePresets.ts:44-48 @916b5ccc1b2): at most
  * [crate::limits::MAX_SNOOZE_PRESETS] presets in menu order. Default v1's five

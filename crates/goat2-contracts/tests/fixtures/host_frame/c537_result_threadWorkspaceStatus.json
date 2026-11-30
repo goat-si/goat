@@ -1,0 +1,15 @@
+{
+  "type": "command_result",
+  "reqId": "r",
+  "ok": true,
+  "value": {
+    "threadWorkspaceStatus": {
+      "threadId": "t",
+      "state": "missing",
+      "worktreePath": "/work/x",
+      "branch": "topic",
+      "snapshot": null,
+      "recreatable": true
+    }
+  }
+}

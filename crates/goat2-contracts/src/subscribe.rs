@@ -395,6 +395,63 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         sub_id: String,
     },
+    /// Subscribe to the latest whole cleanup report; absent report means none yet.
+    #[serde(deserialize_with = "closed_subscribe_storage_cleanup")]
+    #[schemars(extend("additionalProperties" = false))]
+    SubscribeStorageCleanup {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        sub_id: String,
+    },
+    /// Run a cleanup now.
+    #[serde(deserialize_with = "closed_run_storage_cleanup")]
+    #[schemars(extend("additionalProperties" = false))]
+    RunStorageCleanup {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+    },
+    /// Seen records that the notice was shown; confirm starts removal. A stale preview answers conflict / preview_changed.
+    #[serde(deserialize_with = "closed_respond_worktree_cleanup_preview")]
+    #[schemars(extend("additionalProperties" = false))]
+    RespondWorktreeCleanupPreview {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        preview_id: crate::storage_cleanup::CleanupPreviewId,
+        response: crate::storage_cleanup::CleanupPreviewResponse,
+    },
+    /// A read: the same key asks again, without replay.
+    #[serde(deserialize_with = "closed_get_thread_workspace_status")]
+    #[schemars(extend("additionalProperties" = false))]
+    GetThreadWorkspaceStatus {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
+    },
+    /// Refusals: busy and snapshot_conflict -> conflict; not_a_worktree_thread -> failed_precondition; project_unavailable and thread_not_found -> not_found; git_failed, setup_failed, verify_failed -> internal or unavailable.
+    #[serde(deserialize_with = "closed_restore_thread_workspace")]
+    #[schemars(extend("additionalProperties" = false))]
+    RestoreThreadWorkspace {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
+        mode: crate::storage_cleanup::WorkspaceRestoreMode,
+    },
     SubscribeProviders {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
@@ -661,6 +718,24 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         goat_bot_alerts: Option<crate::attention::GoatBotAlertsKnown>,
+        /// Absent leaves cleanup settings unchanged.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "cleanup_patch_present"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::storage_cleanup::StorageCleanupSettingsPatch")]
+        storage_cleanup: Option<crate::storage_cleanup::StorageCleanupSettingsPatch>,
+        /// Null clears the override; absent leaves it unchanged.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "cleanup_patch_nullable"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "Option<crate::storage_cleanup::WorktreeCleanupPatch>")]
+        worktree_cleanup: Option<Option<crate::storage_cleanup::WorktreeCleanupPatch>>,
         /// Replaces [crate::HostSettings::snooze_presets] (C5-32; at most
         /// [crate::limits::MAX_SNOOZE_PRESETS], known days only; `[]` empties the menu as in v1).
         /// Absent leaves it; null is invalid.
@@ -2522,6 +2597,18 @@ impl ClientFrame {
             | Self::SendInput {
                 client_request_id, ..
             }
+            | Self::RunStorageCleanup {
+                client_request_id, ..
+            }
+            | Self::RespondWorktreeCleanupPreview {
+                client_request_id, ..
+            }
+            | Self::GetThreadWorkspaceStatus {
+                client_request_id, ..
+            }
+            | Self::RestoreThreadWorkspace {
+                client_request_id, ..
+            }
             | Self::UpdateSettings {
                 client_request_id, ..
             }
@@ -2773,6 +2860,30 @@ pub enum StartMode {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandValue {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::storage_cleanup::StorageCleanupReport")]
+    pub storage_cleanup_report: Option<crate::storage_cleanup::StorageCleanupReport>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::storage_cleanup::ThreadWorkspaceStatus")]
+    pub thread_workspace_status: Option<crate::storage_cleanup::ThreadWorkspaceStatus>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::storage_cleanup::ThreadWorkspaceRestoreResult")]
+    pub thread_workspace_restore: Option<crate::storage_cleanup::ThreadWorkspaceRestoreResult>,
     /// Result of handoff_worktree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -3046,6 +3157,20 @@ pub struct CommandError {
 )]
 #[allow(clippy::large_enum_variant)] // Keep the established command_result Rust API.
 pub enum HostFrame {
+    /// Latest cleanup report; omitted when no report has been made.
+    #[serde(deserialize_with = "closed_storage_cleanup_report")]
+    #[schemars(extend("additionalProperties" = false))]
+    StorageCleanupReport {
+        sub_id: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::storage_cleanup::StorageCleanupReport")]
+        report: Option<crate::storage_cleanup::StorageCleanupReport>,
+    },
     /// Entire live fleet snapshot, sent on subscribe and whenever it changes; never stored.
     Fleet {
         sub_id: String,
@@ -3729,6 +3854,21 @@ pub enum HostFrame {
     },
 }
 
+fn cleanup_patch_present<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<crate::storage_cleanup::StorageCleanupSettingsPatch>, D::Error> {
+    crate::storage_cleanup::StorageCleanupSettingsPatch::deserialize(d)
+        .map(Some)
+        .map_err(|_| serde::de::Error::custom("invalid client frame"))
+}
+fn cleanup_patch_nullable<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Option<crate::storage_cleanup::WorktreeCleanupPatch>>, D::Error> {
+    Option::<crate::storage_cleanup::WorktreeCleanupPatch>::deserialize(d)
+        .map(Some)
+        .map_err(|_| serde::de::Error::custom("invalid client frame"))
+}
+
 pub(crate) fn client_frame_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     let id =
         String::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
@@ -3906,6 +4046,29 @@ closed_frame!(closed_phone_pairing_ended, (String, String, crate::PhonePairingOu
     #[serde(deserialize_with = "crate::phone::read_phone_id")] pairing_id: String,
     outcome: crate::PhonePairingOutcome
 }, |r: Raw| (r.sub_id, r.pairing_id, r.outcome));
+closed_frame!(closed_subscribe_storage_cleanup, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
+closed_frame!(closed_storage_cleanup_report, (String, Option<crate::storage_cleanup::StorageCleanupReport>), { sub_id: String, #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] report: Option<crate::storage_cleanup::StorageCleanupReport> }, |r: Raw| (r.sub_id, r.report));
+closed_frame!(closed_run_storage_cleanup, (String, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String
+}, |r: Raw| (r.req_id, r.client_request_id));
+closed_frame!(closed_respond_worktree_cleanup_preview, (String, String, crate::storage_cleanup::CleanupPreviewId, crate::storage_cleanup::CleanupPreviewResponse), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    preview_id: crate::storage_cleanup::CleanupPreviewId,
+    response: crate::storage_cleanup::CleanupPreviewResponse
+}, |r: Raw| (r.req_id, r.client_request_id, r.preview_id, r.response));
+closed_frame!(closed_get_thread_workspace_status, (String, String, ThreadId), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    thread_id: ThreadId
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
+closed_frame!(closed_restore_thread_workspace, (String, String, ThreadId, crate::storage_cleanup::WorkspaceRestoreMode), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    thread_id: ThreadId,
+    mode: crate::storage_cleanup::WorkspaceRestoreMode
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.mode));
 closed_frame!(closed_subscribe_phones, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_create_phone_invite, (String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String

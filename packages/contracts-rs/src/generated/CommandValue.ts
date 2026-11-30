@@ -22,8 +22,11 @@ import type { ProviderInstallState } from "./ProviderInstallState.ts";
 import type { RequestId } from "./RequestId.ts";
 import type { RunId } from "./RunId.ts";
 import type { StopAgentResult } from "./StopAgentResult.ts";
+import type { StorageCleanupReport } from "./StorageCleanupReport.ts";
 import type { TerminalSummary } from "./TerminalSummary.ts";
 import type { ThreadId } from "./ThreadId.ts";
+import type { ThreadWorkspaceRestoreResult } from "./ThreadWorkspaceRestoreResult.ts";
+import type { ThreadWorkspaceStatus } from "./ThreadWorkspaceStatus.ts";
 import type { TurnItem } from "./TurnItem.ts";
 import type { VcsListRefsResult } from "./VcsListRefsResult.ts";
 import type { WorkspaceFile } from "./WorkspaceFile.ts";
@@ -35,7 +38,7 @@ import type { WorktreeMcpHandoffResult } from "./WorktreeMcpHandoffResult.ts";
 /**
  * `command_result.value`: ids the command created or touched.
  */
-export type CommandValue = {
+export type CommandValue = { storageCleanupReport?: StorageCleanupReport, threadWorkspaceStatus?: ThreadWorkspaceStatus, threadWorkspaceRestore?: ThreadWorkspaceRestoreResult,
 /**
  * Result of handoff_worktree.
  */

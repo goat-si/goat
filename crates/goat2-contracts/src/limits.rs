@@ -251,3 +251,8 @@ pub const ENGINE_GROUP_MEMORY_LIMIT_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 pub const ENGINE_MEMORY_SAMPLE_SECS: u64 = 10;
 /// Warn when a process group passes this share of [ENGINE_GROUP_MEMORY_LIMIT_BYTES].
 pub const ENGINE_MEMORY_WARN_PERCENT: u8 = 80;
+
+/// Owner defaults for worktree cleanup (C5-37).
+pub const DEFAULT_WORKTREE_KEEP_RECENT: u32 = 15;
+pub const DEFAULT_WORKTREE_AFTER_DAYS: u32 = 7;
+pub const DEFAULT_WORKTREE_SNAPSHOT_DAYS: u32 = 30;

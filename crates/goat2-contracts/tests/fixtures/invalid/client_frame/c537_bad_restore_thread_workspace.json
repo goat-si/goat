@@ -1,0 +1,7 @@
+{
+  "type": "restore_thread_workspace",
+  "reqId": "r",
+  "clientRequestId": "k",
+  "threadId": "t",
+  "mode": "other"
+}

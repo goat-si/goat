@@ -1,0 +1,8 @@
+{
+  "threadId": "t",
+  "worktreePath": "/work/x",
+  "branch": "topic",
+  "headSha": "abc",
+  "restoredFrom": "branch",
+  "setupScript": "none"
+}

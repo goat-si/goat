@@ -96,6 +96,26 @@ fn client_ids_are_nonempty_and_bounded_in_utf16() {
             json!({"type":"subscribe_providers","subId":"s"}),
             vec!["subId"],
         ),
+        (
+            json!({"type":"subscribe_storage_cleanup","subId":"s"}),
+            vec!["subId"],
+        ),
+        (
+            json!({"type":"run_storage_cleanup","reqId":"r","clientRequestId":"c"}),
+            vec!["reqId", "clientRequestId"],
+        ),
+        (
+            json!({"type":"respond_worktree_cleanup_preview","reqId":"r","clientRequestId":"c","previewId":"p","response":"seen"}),
+            vec!["reqId", "clientRequestId"],
+        ),
+        (
+            json!({"type":"get_thread_workspace_status","reqId":"r","clientRequestId":"c","threadId":"t"}),
+            vec!["reqId", "clientRequestId"],
+        ),
+        (
+            json!({"type":"restore_thread_workspace","reqId":"r","clientRequestId":"c","threadId":"t","mode":"restore"}),
+            vec!["reqId", "clientRequestId"],
+        ),
         (json!({"type":"subscribe_fleet","subId":"s"}), vec!["subId"]),
     ] {
         for field in fields {

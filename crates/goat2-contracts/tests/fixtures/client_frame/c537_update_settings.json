@@ -1,0 +1,14 @@
+{
+  "type": "update_settings",
+  "reqId": "r",
+  "clientRequestId": "k",
+  "storageCleanup": {
+    "worktreeAfterDays": null
+  },
+  "worktreeCleanup": {
+    "mode": "custom",
+    "rules": {
+      "worktreeOnMerge": true
+    }
+  }
+}

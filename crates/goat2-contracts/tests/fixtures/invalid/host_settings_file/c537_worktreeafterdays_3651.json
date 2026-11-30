@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "settings": {
+    "storageCleanup": {
+      "worktreeAfterDays": 3651
+    }
+  }
+}

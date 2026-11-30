@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "enum": [
+        "busy",
+        "not_a_worktree_thread",
+        "project_unavailable",
+        "git_failed",
+        "snapshot_conflict",
+        "setup_failed",
+        "verify_failed"
+      ],
+      "type": "string"
+    },
+    {
+      "type": "string"
+    }
+  ],
+  "title": "ThreadWorkspaceRestoreFailure"
+}

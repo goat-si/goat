@@ -772,6 +772,15 @@ async fn handle_merge_back_inner(
             "clientRequestId is empty",
         ));
     }
+    // A status lookup is a read: its key is reserved with its arguments like the files reads (another
+    // command or other arguments under it conflict), and each identical use asks again (review P1).
+    if matches!(frame, Command::GetThreadWorkspaceStatus { .. }) {
+        crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
+        return Err(command_error(
+            Reason::NotAvailable,
+            "storage cleanup is not available on this host yet",
+        ));
+    }
     if matches!(frame, Command::MergeBack { .. }) {
         let guard = host.inner.command_lock.lock().await;
         let (mut receiver, deduped) = {
@@ -1775,6 +1784,13 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             Reason::NotAvailable,
             "attachments on a new thread are not available on this host yet",
         )),
+        Command::RunStorageCleanup { .. }
+        | Command::RespondWorktreeCleanupPreview { .. }
+        | Command::GetThreadWorkspaceStatus { .. }
+        | Command::RestoreThreadWorkspace { .. } => Err(Refused::passing(
+            Reason::NotAvailable,
+            "storage cleanup is not available on this host yet",
+        )),
         // C5-36: a URL to PUT one attachment's bytes to (assets/uploads.rs). The thread's upload
         // record keeps the answer, so the same key replays it after a restart or once the command
         // cache let it go, also after the URL expired; other arguments under it are a conflict.
@@ -2717,6 +2733,8 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             agent_tool_listing,
             enable_agent_theme_writes,
             disabled_built_in_skills,
+            storage_cleanup,
+            worktree_cleanup,
             snooze_presets,
             snooze_limited_threads,
             auto_resume_limited_threads,
@@ -2749,6 +2767,26 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                     }
                     if let Some(disabled) = disabled_built_in_skills {
                         s.disabled_built_in_skills = disabled;
+                    }
+                    if let Some(patch) = storage_cleanup {
+                        patch.apply(&mut s.storage_cleanup);
+                    }
+                    if let Some(patch) = worktree_cleanup {
+                        use goat2_contracts::storage_cleanup::{
+                            WorktreeCleanup, WorktreeCleanupPatch, WorktreeCleanupRules,
+                        };
+                        s.worktree_cleanup = match patch {
+                            None => None,
+                            Some(WorktreeCleanupPatch::Off) => Some(WorktreeCleanup::Off),
+                            Some(WorktreeCleanupPatch::Custom { rules }) => {
+                                let mut current = match s.worktree_cleanup.take() {
+                                    Some(WorktreeCleanup::Custom { rules }) => rules,
+                                    _ => WorktreeCleanupRules::from(&s.storage_cleanup),
+                                };
+                                rules.apply(&mut current);
+                                Some(WorktreeCleanup::Custom { rules: current })
+                            }
+                        };
                     }
                     // C5-32: snooze presets and usage-limit snooze settings (v1 SnoozeSettingsPatchFields).
                     if let Some(presets) = snooze_presets {

@@ -1,0 +1,97 @@
+{
+  "$defs": {
+    "WorktreeCleanupRulesPatch": {
+      "additionalProperties": false,
+      "properties": {
+        "worktreeAfterDays": {
+          "format": "uint32",
+          "maximum": 3650,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "worktreeKeepRecent": {
+          "format": "uint32",
+          "maximum": 1000,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "worktreeKeepWhen": {
+          "$ref": "#/$defs/WorktreeKeepWhenKnown"
+        },
+        "worktreeOnArchive": {
+          "type": "boolean"
+        },
+        "worktreeOnDelete": {
+          "type": "boolean"
+        },
+        "worktreeOnMerge": {
+          "type": "boolean"
+        },
+        "worktreeSettledAfterDays": {
+          "format": "uint32",
+          "maximum": 3650,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "worktreeSnapshotChanges": {
+          "type": "boolean"
+        },
+        "worktreeUnchanged": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "WorktreeKeepWhenKnown": {
+      "enum": [
+        "any-local-files",
+        "uncommitted-changes",
+        "tracked-changes"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "oneOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "const": "off",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "const": "custom",
+          "type": "string"
+        },
+        "rules": {
+          "$ref": "#/$defs/WorktreeCleanupRulesPatch"
+        }
+      },
+      "required": [
+        "mode",
+        "rules"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "WorktreeCleanupPatch"
+}

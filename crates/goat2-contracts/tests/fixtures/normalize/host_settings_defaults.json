@@ -52,7 +52,20 @@
       ],
       "snoozeLimitedThreads": false,
       "autoResumeLimitedThreads": false,
-      "keepAwakeWhileAgentsWork": true
+      "keepAwakeWhileAgentsWork": true,
+      "storageCleanup": {
+        "worktreeKeepWhen": "uncommitted-changes",
+        "worktreeAfterDays": 7,
+        "worktreeSettledAfterDays": null,
+        "worktreeOnMerge": true,
+        "worktreeOnDelete": true,
+        "worktreeUnchanged": false,
+        "worktreeOnArchive": true,
+        "worktreeSnapshotChanges": true,
+        "worktreeKeepRecent": 15,
+        "worktreeCleanupPreview": true,
+        "worktreeSnapshotDays": 30
+      }
     }
   }
 }

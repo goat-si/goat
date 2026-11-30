@@ -472,6 +472,113 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
         .await;
         assert_eq!(res["error"]["reason"], "not_available", "{res}");
     }
+    // Cleanup commands pass not_available, including the second use of the same key.
+    for (kind, extra) in [
+        ("run_storage_cleanup", json!({})),
+        (
+            "respond_worktree_cleanup_preview",
+            json!({"previewId":"p","response":"seen"}),
+        ),
+        ("get_thread_workspace_status", json!({"threadId":"t"})),
+        (
+            "restore_thread_workspace",
+            json!({"threadId":"t","mode":"restore"}),
+        ),
+    ] {
+        for attempt in 0..2 {
+            let req = format!("{kind}-{attempt}");
+            let mut frame = json!({"type":kind,"reqId":req,"clientRequestId":kind});
+            frame
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            ws.send(Message::text(frame.to_string())).await.unwrap();
+            let response = until(&mut ws, &mut all, |f| {
+                f["type"] == "command_result" && f["reqId"] == req
+            })
+            .await;
+            assert_eq!(response["error"]["reason"], "not_available", "{response}");
+        }
+    }
+    // A workspace status read reserves its key with its arguments (C5-37 review P1): the same key
+    // for another thread, or for a command, is an idempotency_conflict; an identical read reran above.
+    ws.send(Message::text(json!({"type":"get_thread_workspace_status","reqId":"status-other","clientRequestId":"get_thread_workspace_status","threadId":"another"}).to_string())).await.unwrap();
+    let other_status = until(&mut ws, &mut all, |f| {
+        f["type"] == "command_result" && f["reqId"] == "status-other"
+    })
+    .await;
+    assert_eq!(
+        other_status["error"]["reason"], "idempotency_conflict",
+        "{other_status}"
+    );
+    ws.send(Message::text(json!({"type":"run_storage_cleanup","reqId":"status-as-run","clientRequestId":"get_thread_workspace_status"}).to_string())).await.unwrap();
+    let as_run = until(&mut ws, &mut all, |f| {
+        f["type"] == "command_result" && f["reqId"] == "status-as-run"
+    })
+    .await;
+    assert_eq!(
+        as_run["error"]["reason"], "idempotency_conflict",
+        "{as_run}"
+    );
+    ws.send(Message::text(json!({"type":"get_thread_workspace_status","reqId":"run-as-status","clientRequestId":"run_storage_cleanup","threadId":"t"}).to_string())).await.unwrap();
+    let as_status = until(&mut ws, &mut all, |f| {
+        f["type"] == "command_result" && f["reqId"] == "run-as-status"
+    })
+    .await;
+    assert_eq!(
+        as_status["error"]["reason"], "idempotency_conflict",
+        "{as_status}"
+    );
+    ws.send(Message::text(
+        json!({"type":"subscribe_storage_cleanup","subId":"cleanup"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let cleanup = until(&mut ws, &mut all, |f| f["subId"] == "cleanup").await;
+    assert_eq!(cleanup["type"], "error");
+    assert_eq!(cleanup["code"], "not_available");
+    // Update merges nullable storage fields and custom rules, then null clears the override.
+    ws.send(Message::text(json!({"type":"update_settings","reqId":"cleanup-update","clientRequestId":"cleanup-update","storageCleanup":{"worktreeAfterDays":null},"worktreeCleanup":{"mode":"custom","rules":{"worktreeOnMerge":false}}}).to_string())).await.unwrap();
+    let updated = until(&mut ws, &mut all, |f| {
+        f["type"] == "command_result" && f["reqId"] == "cleanup-update"
+    })
+    .await;
+    assert_eq!(updated["ok"], true, "{updated}");
+    ws.send(Message::text(
+        json!({"type":"subscribe_settings","subId":"cleanup-settings"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let settings = until(&mut ws, &mut all, |f| {
+        f["type"] == "settings" && f["subId"] == "cleanup-settings"
+    })
+    .await;
+    assert!(settings["settings"]["storageCleanup"]["worktreeAfterDays"].is_null());
+    assert_eq!(
+        settings["settings"]["storageCleanup"]["worktreeKeepRecent"],
+        15
+    );
+    assert_eq!(
+        settings["settings"]["worktreeCleanup"]["rules"]["worktreeOnMerge"],
+        false
+    );
+    assert!(settings["settings"]["worktreeCleanup"]["rules"]["worktreeAfterDays"].is_null());
+    ws.send(Message::text(json!({"type":"update_settings","reqId":"cleanup-clear","clientRequestId":"cleanup-clear","worktreeCleanup":null}).to_string())).await.unwrap();
+    let cleared = until(&mut ws, &mut all, |f| {
+        f["type"] == "command_result" && f["reqId"] == "cleanup-clear"
+    })
+    .await;
+    assert_eq!(cleared["ok"], true, "{cleared}");
+    ws.send(Message::text(
+        json!({"type":"subscribe_settings","subId":"cleanup-cleared"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let settings = until(&mut ws, &mut all, |f| {
+        f["type"] == "settings" && f["subId"] == "cleanup-cleared"
+    })
+    .await;
+    assert!(settings["settings"].get("worktreeCleanup").is_none());
     // C5-36: attachment uploads are served (tests/attachment_upload.rs); a thread this host does
     // not hold is thread_not_found, the same on a resend
     for req in ["upload", "upload-same"] {

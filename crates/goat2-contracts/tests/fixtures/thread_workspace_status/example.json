@@ -1,0 +1,8 @@
+{
+  "threadId": "t",
+  "state": "missing",
+  "worktreePath": "/work/x",
+  "branch": "topic",
+  "snapshot": null,
+  "recreatable": true
+}

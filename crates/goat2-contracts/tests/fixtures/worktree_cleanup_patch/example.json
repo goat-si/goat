@@ -1,0 +1,6 @@
+{
+  "mode": "custom",
+  "rules": {
+    "worktreeAfterDays": null
+  }
+}

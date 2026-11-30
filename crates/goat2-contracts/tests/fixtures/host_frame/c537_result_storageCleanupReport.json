@@ -1,0 +1,41 @@
+{
+  "type": "command_result",
+  "reqId": "r",
+  "ok": true,
+  "value": {
+    "storageCleanupReport": {
+      "trigger": "automatic",
+      "startedAt": "2026-11-30T00:00:00Z",
+      "finishedAt": "2026-11-30T00:00:00Z",
+      "entries": [
+        {
+          "kind": "worktree",
+          "outcome": "kept",
+          "reason": "pending preview",
+          "path": "/work/x",
+          "projectPath": "/work",
+          "threadId": "t",
+          "threadTitle": "thread",
+          "bytes": 0,
+          "files": 0,
+          "planned": true
+        }
+      ],
+      "counts": {
+        "removed": 0,
+        "kept": 1,
+        "failed": 0
+      },
+      "omittedCount": 0,
+      "bytesFreed": 0,
+      "worktreePreview": {
+        "id": "preview-1",
+        "plannedCount": 1,
+        "startedAt": "2026-11-30T00:00:00Z",
+        "seenAt": null,
+        "activatesAt": null,
+        "requiresConfirmation": true
+      }
+    }
+  }
+}
