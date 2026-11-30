@@ -43,3 +43,5 @@ pub mod util;
 pub mod vcs_refs;
 pub mod worktree;
 pub mod ws;
+
+pub mod service;

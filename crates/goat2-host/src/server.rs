@@ -1444,6 +1444,31 @@ pub fn status(data_dir: &Path) -> serde_json::Value {
     })
 }
 
+/// A host record and its health response, for identifying a service without sending signals.
+pub(crate) fn service_host(data_dir: &Path, timeout: std::time::Duration) -> serde_json::Value {
+    let path = data_dir.join("host.json");
+    if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink()) {
+        return json!({"running": false, "owner": "unknown"});
+    }
+    let Some(raw) = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+    else {
+        return json!({"running": false, "owner": "unknown"});
+    };
+    let owner = raw["owner"].as_str().unwrap_or("unknown");
+    let Some(record) = read_host_json(&path) else {
+        return json!({"running": false, "owner": owner, "pid": raw["pid"]});
+    };
+    let health =
+        LocalConn::open(record.port, timeout).and_then(|mut c| c.request("GET", "/health", None));
+    let answering = matches!(health, Some((200, ref h)) if h["pid"].as_u64() == Some(u64::from(record.pid))
+        && h["instance"].as_str() == Some(record.instance.as_str()) && !record.instance.is_empty()
+        && h["owner"].as_str() == Some(owner) && h["dataDir"].as_str() == data_dir.to_str()
+        && record.data_dir == data_dir.to_string_lossy());
+    json!({"running": answering, "owner": owner, "pid": record.pid, "dataDir": record.data_dir})
+}
+
 /// Driver kind (v1 ProviderDriverKind slug) -> factory; each gets a default instance named after
 /// it. The fake engine stands in for Codex alone.
 fn built_in_factories(
@@ -1501,7 +1526,7 @@ fn parse_max_runs(value: Option<&str>) -> Result<Option<usize>, String> {
         None | Some("") => Ok(None),
         Some(v) => match v.parse::<usize>() {
             Ok(n) if (1..=max).contains(&n) => Ok(Some(n)),
-            _ => Err(format!("GOAT2_MAX_RUNS: expected 1..={max}, got {v:?}")),
+            _ => Err(format!("GOAT2_MAX_RUNS: expected 1..={max}")),
         },
     }
 }
@@ -1516,11 +1541,8 @@ fn auto_settle_after_from_env() -> Result<Option<Option<std::time::Duration>>, S
 fn parse_auto_settle_after(
     raw: Option<&std::ffi::OsStr>,
 ) -> Result<Option<Option<std::time::Duration>>, String> {
-    let refuse = || {
-        format!(
-            "GOAT2_AUTO_SETTLE_AFTER_SECS: expected a positive number of seconds or off, got {raw:?}"
-        )
-    };
+    let refuse =
+        || "GOAT2_AUTO_SETTLE_AFTER_SECS: expected a positive number of seconds or off".to_owned();
     let value = match raw {
         None => return Ok(None),
         Some(raw) => raw.to_str().ok_or_else(refuse)?,
@@ -1537,6 +1559,15 @@ fn parse_auto_settle_after(
 
 #[cfg(all(test, unix))]
 mod tests {
+    #[test]
+    fn service_environment_configuration_errors_never_echo_values() {
+        let secret = "config-secret-canary";
+        let max = super::parse_max_runs(Some(secret)).unwrap_err();
+        let settle =
+            super::parse_auto_settle_after(Some(std::ffi::OsStr::new(secret))).unwrap_err();
+        assert!(max.contains("GOAT2_MAX_RUNS") && !max.contains(secret));
+        assert!(settle.contains("GOAT2_AUTO_SETTLE_AFTER_SECS") && !settle.contains(secret));
+    }
 
     /// host.json's secrets never reach Debug output, directly or through StartError.
     #[test]

@@ -25,6 +25,18 @@ Design sources: PRD Part 1 (`goat-si/goat2-design` `prd-src/part1/{runtime,stora
 - `goat2-host` (the app starts it; owner `app`, exits when stdin closes), `goat2-host serve`
   (headless or service; owner `service`, stdin ignored), `goat2-host status` (exit 0 only when
   the `host.json` server answers as itself), `goat2-host version`.
+- Linux: `goat2-host service install [--no-start] [--data-dir D] [--allow-dev-binary]`,
+  `goat2-host service status|restart|uninstall [--data-dir D]` manages a systemd user unit.
+  Installing requires a user manager and lingering; the data directory survives uninstall.
+  A development binary in a temporary or Cargo target directory requires `--allow-dev-binary`.
+  The `goat2` alias accepts the same arguments. macOS and Windows service management is not yet supported.
+  The service reads `<data-dir>/service.env` at every start: `KEY=VALUE` entries accept quotes
+  and comments and are literal, with no shell expansion. `PATH`, `HOME`, `GOAT_HOME`,
+  `GOAT_BOOT_SERVICE_UNIT`, `GOAT_SERVICE_LAUNCHER_CONTEXT`, `GOAT2_HOST_OWNER`,
+  `GOAT2_SERVICE_UNIT`, `GOAT2_APP_OWNER_ID`, `GOAT2_SHELL_ENV`, and `GOAT2_DATA_DIR` are
+  protected (case-insensitive); settings such as `GOAT2_HOST_PORT` and `GOAT2_CODEX_BIN` may be set. Missing files are ignored; other read errors stop startup.
+  Service commands serialize on a unit lock and use atomic rename operations to detect a
+  unit replaced at the final file-operation boundary.
 - The store lock refuses a second host for the same data dir before it signals or writes
   anything; `goat2-host` then exits 75 and the app attaches to the running one.
 - 127.0.0.1 clients always reach this host (GOAT v1's 127.0.0.1 vs *:PORT takeover). Unix: the host

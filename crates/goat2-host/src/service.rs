@@ -1,0 +1,348 @@
+//! Service definition rendering and Linux user-service management.
+//! Derived from v1 bootService.ts:95-205 and Pen service_task.go:27-79 @ 916b5ccc1b2.
+
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
+
+pub mod env;
+pub mod systemd;
+
+/// Which service manager this OS uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Manager {
+    Launchd,
+    Systemd,
+    Task,
+}
+
+impl Manager {
+    pub fn for_this_os() -> Option<Self> {
+        match std::env::consts::OS {
+            "macos" => Some(Self::Launchd),
+            "linux" => Some(Self::Systemd),
+            "windows" => Some(Self::Task),
+            _ => None,
+        }
+    }
+}
+
+/// What a service starts.
+#[derive(Debug, Clone)]
+pub struct Spec {
+    pub exe: PathBuf,
+    pub data_dir: PathBuf,
+    pub port: u16,
+    /// PATH for the server and the agent CLIs it starts.
+    pub path_env: String,
+}
+
+fn home() -> Option<PathBuf> {
+    crate::config::home_dir()
+}
+
+/// Every definition file this module writes carries this text; a file at our path without it is
+/// someone else's and is never overwritten or removed.
+const MARKER: &str = "GOAT 2 server (goat2-host service)";
+
+/// `None` for the default data dir (`~/.goat2`), else 8 hex of its path's SHA-256.
+pub fn suffix(data_dir: &Path) -> Option<String> {
+    if home().is_some_and(|h| h.join(".goat2") == data_dir) {
+        return None;
+    }
+    let digest = Sha256::digest(data_dir.to_string_lossy().as_bytes());
+    Some(digest[..4].iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Launchd label, with a data-directory hash for non-default directories.
+pub fn label(data_dir: &Path) -> String {
+    match suffix(data_dir) {
+        None => "si.goat.goat2-host".to_owned(),
+        Some(s) => format!("si.goat.goat2-host.{s}"),
+    }
+}
+
+/// systemd unit and Windows task base name, distinct from v1 and Pen.
+pub fn unit_base(data_dir: &Path) -> String {
+    match suffix(data_dir) {
+        None => "goat2-host".to_owned(),
+        Some(s) => format!("goat2-host-{s}"),
+    }
+}
+
+fn bad_text(s: &str) -> bool {
+    s.chars().any(|c| (c as u32) < 0x20 || c == '\u{7f}')
+}
+
+fn xml_text(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// systemd quoted word (Pen `systemdWord`): \\ and \" inside double quotes, %% for a literal %.
+fn systemd_word(s: &str) -> String {
+    format!(
+        "\"{}\"",
+        s.replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('%', "%%")
+    )
+}
+
+fn args(spec: &Spec) -> Vec<String> {
+    let mut out = vec![
+        "serve".to_owned(),
+        "--wait".to_owned(),
+        "--data-dir".to_owned(),
+        spec.data_dir.to_string_lossy().into_owned(),
+    ];
+    if spec.port != 0 {
+        out.extend(["--port".to_owned(), spec.port.to_string()]);
+    }
+    out
+}
+
+fn check(spec: &Spec, forbidden: &[char], what: &str) -> Result<(), String> {
+    if bad_text(&spec.path_env) {
+        return Err(format!(
+            "cannot write a {what} with this PATH: it has control characters (a newline would split the {what})"
+        ));
+    }
+    for path in [&spec.exe, &spec.data_dir] {
+        if !path.is_absolute() {
+            return Err(format!(
+                "{what} requires an absolute path: {}",
+                path.display()
+            ));
+        }
+        let Some(value) = path.to_str() else {
+            return Err(format!(
+                "cannot write a {what} that starts {path:?} exactly (not UTF-8); use a path without such bytes"
+            ));
+        };
+        if bad_text(value) || value.contains(forbidden) {
+            return Err(format!(
+                "cannot write a {what} that starts {value:?} exactly (control characters or {forbidden:?}); use a path without them"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// launchd property list (v1 `si.goat.pen.plist`).
+pub fn render_plist(spec: &Spec) -> Result<String, String> {
+    check(spec, &[], "launchd job")?;
+    let label = label(&spec.data_dir);
+    let mut program = vec![spec.exe.to_string_lossy().into_owned()];
+    program.extend(args(spec));
+    let program: String = program
+        .iter()
+        .map(|a| format!("\t\t<string>{}</string>\n", xml_text(a)))
+        .collect();
+    let log = spec.data_dir.join("service.log");
+    let log = xml_text(&log.to_string_lossy());
+    let path_env = xml_text(&spec.path_env);
+    Ok(format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- {MARKER} -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>{label}</string>
+	<key>ProgramArguments</key>
+	<array>
+{program}	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>{path_env}</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>5</integer>
+	<key>ExitTimeOut</key>
+	<integer>90</integer>
+	<key>StandardOutPath</key>
+	<string>{log}</string>
+	<key>StandardErrorPath</key>
+	<string>{log}</string>
+</dict>
+</plist>
+"#
+    ))
+}
+
+/// systemd user unit (v1 `pen.service`). systemd expands `$` in ExecStart arguments, so a path
+/// with `$` is refused (as Pen does).
+pub fn render_unit(spec: &Spec) -> Result<String, String> {
+    check(spec, &['$'], "systemd unit")?;
+    let mut words = vec![systemd_word(&spec.exe.to_string_lossy())];
+    words.extend(args(spec).iter().map(|a| systemd_word(a)));
+    let exec = words.join(" ");
+    let path_env = systemd_word(&format!("PATH={}", spec.path_env));
+    let unit_name = format!("{}.service", unit_base(&spec.data_dir));
+    Ok(format!(
+        "# goat2-host service: data-dir={}\n[Unit]\nDescription={MARKER}\nAfter=network-online.target\nWants=network-online.target\nStartLimitIntervalSec=300\nStartLimitBurst=5\n\n[Service]\nWorkingDirectory=%h\nExecStart={exec}\nEnvironment={path_env}\nEnvironment=GOAT2_HOST_OWNER=service\nEnvironment=GOAT2_SERVICE_UNIT={unit_name}\nKillMode=mixed\nOOMPolicy=continue\nCPUWeight=1000\nIOWeight=1000\nMemoryLow=1536M\nManagedOOMPreference=avoid\nRestart=always\nRestartSec=5\nStandardOutput=append:{}\nStandardError=append:{}\n\n[Install]\nWantedBy=default.target\n",
+        spec.data_dir.display(),
+        spec.data_dir
+            .join("service.log")
+            .to_string_lossy()
+            .replace('%', "%%"),
+        spec.data_dir
+            .join("service.log")
+            .to_string_lossy()
+            .replace('%', "%%")
+    ))
+}
+
+/// Task Scheduler definition (v1 `pen-task.xml`). Task Scheduler expands %VAR% without an escape,
+/// so a path with % is refused (as Pen does).
+pub fn render_task(spec: &Spec, account: &str) -> Result<String, String> {
+    check(spec, &['%', '"'], "task")?;
+    let arguments: Vec<String> = args(spec).iter().map(|a| win_quote(a)).collect();
+    let (exe, user, arguments) = (
+        xml_text(&spec.exe.to_string_lossy()),
+        xml_text(account),
+        xml_text(&arguments.join(" ")),
+    );
+    Ok(format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>{MARKER}</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <UserId>{user}</UserId>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>{user}</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>false</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <IdleSettings>
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>5</Priority>
+    <RestartOnFailure>
+      <Interval>PT1M</Interval>
+      <Count>999</Count>
+    </RestartOnFailure>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{exe}</Command>
+      <Arguments>{arguments}</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+"#
+    ))
+}
+
+/// One Windows command-line argument (CommandLineToArgvW rules): quoted, backslashes doubled only
+/// where they precede a quote, including the closing one (`D:\` becomes `"D:\\"`).
+pub fn win_quote(arg: &str) -> String {
+    let mut out = String::from("\"");
+    let mut backslashes = 0;
+    for c in arg.chars() {
+        match c {
+            '\\' => backslashes += 1,
+            '"' => {
+                out.push_str(&"\\".repeat(backslashes * 2 + 1));
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                out.push_str(&"\\".repeat(backslashes));
+                out.push(c);
+                backslashes = 0;
+            }
+        }
+    }
+    out.push_str(&"\\".repeat(backslashes * 2));
+    out.push('"');
+    out
+}
+
+/// Windows task name: `<base>-<short account>-<hash>` (v1 `taskName`: task names are machine-wide).
+pub fn task_name(data_dir: &Path, account: &str) -> String {
+    let short = account
+        .rsplit('\\')
+        .next()
+        .unwrap_or(account)
+        .to_lowercase();
+    let mut name = String::new();
+    let mut dash = false;
+    for c in short.chars() {
+        if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+            name.push(c);
+            dash = false;
+        } else if !dash {
+            name.push('-');
+            dash = true;
+        }
+    }
+    let digest = Sha256::digest(account.to_lowercase().as_bytes());
+    let hash: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
+    format!("{}-{name}-{hash}", unit_base(data_dir))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn names_are_stable_and_distinct_from_v1_and_pen() {
+        let d = home().unwrap().join(".goat2");
+        assert_eq!(unit_base(&d), "goat2-host");
+        assert_eq!(label(&d), "si.goat.goat2-host");
+        let other = d.join("other");
+        assert_ne!(unit_base(&d), unit_base(&other));
+        assert_eq!(unit_base(&other), unit_base(&other));
+    }
+    #[test]
+    fn service_definitions_quote_paths_and_keep_v1_restart_settings() {
+        let spec = Spec {
+            exe: "/opt/a b/host".into(),
+            data_dir: "/home/a b/data%".into(),
+            port: 0,
+            path_env: "/usr/bin:/bin".into(),
+        };
+        let unit = render_unit(&spec).unwrap();
+        assert!(unit.contains(
+            "ExecStart=\"/opt/a b/host\" \"serve\" \"--wait\" \"--data-dir\" \"/home/a b/data%%\""
+        ));
+        assert!(unit.contains("WorkingDirectory=%h"));
+        assert!(unit.contains("IOWeight=1000"));
+        assert!(unit.contains("ManagedOOMPreference=avoid"));
+        assert!(unit.contains("KillMode=mixed"));
+        assert!(unit.contains("Restart=always\nRestartSec=5"));
+        let plist = render_plist(&spec).unwrap();
+        assert!(plist.contains("<key>ExitTimeOut</key>\n\t<integer>90</integer>"));
+        assert!(render_task(&spec, "EXAMPLE\\user").is_err());
+    }
+}

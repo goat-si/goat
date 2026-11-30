@@ -52,6 +52,11 @@ pub enum Command {
     /// service units run): while another host serves the data dir, wait for it to leave instead
     /// of exiting 75.
     Run { cfg: HostConfig, wait: bool },
+    /// Manage the per-user service.
+    Service {
+        command: crate::service::systemd::ServiceCommand,
+        data_dir: PathBuf,
+    },
     /// Print `{"version": ...}`.
     Version,
     /// Print whether a live server answers for the data dir (exit 0) or not (exit 1).
@@ -92,7 +97,7 @@ impl Command {
     pub fn from_env_and_args(args: impl IntoIterator<Item = String>) -> Result<Self, String> {
         let mut args: Vec<String> = args.into_iter().collect();
         let verb = match args.first().map(String::as_str) {
-            Some(v @ ("serve" | "status" | "version" | "stop")) => {
+            Some(v @ ("serve" | "status" | "version" | "stop" | "service")) => {
                 let v = v.to_owned();
                 args.remove(0);
                 Some(v)
@@ -100,6 +105,10 @@ impl Command {
             _ => None,
         };
         match verb.as_deref() {
+            Some("service") => {
+                let (command, data_dir) = crate::service::systemd::parse_args(args)?;
+                Ok(Self::Service { command, data_dir })
+            }
             Some("version") if args.is_empty() => Ok(Self::Version),
             Some("version") => Err(format!("unknown argument {}", args[0])),
             Some("status") => Ok(Self::Status {
@@ -153,7 +162,7 @@ impl HostConfig {
         let owner = match std::env::var("GOAT2_HOST_OWNER").as_deref() {
             Ok("app") | Err(_) => HostOwner::App,
             Ok("service") => HostOwner::Service,
-            Ok(other) => return Err(format!("GOAT2_HOST_OWNER: unknown owner {other}")),
+            Ok(_) => return Err("GOAT2_HOST_OWNER: unknown owner".into()),
         };
         let owner_id = match std::env::var("GOAT2_APP_OWNER_ID") {
             Ok(id) if id.is_empty() => None,
@@ -175,7 +184,7 @@ impl HostConfig {
         let engine = match std::env::var("GOAT2_ENGINE").as_deref() {
             Ok("fake") => EngineChoice::Fake,
             Ok("codex") | Err(_) => EngineChoice::Codex,
-            Ok(other) => return Err(format!("GOAT2_ENGINE: unknown engine {other}")),
+            Ok(_) => return Err("GOAT2_ENGINE: unknown engine".into()),
         };
         let program = |name: &str| {
             std::env::var_os(name)
@@ -211,8 +220,7 @@ impl HostConfig {
                 .join(".goat2"),
         };
         // Absolute, so the attachment paths named to an engine resolve from any thread cwd.
-        let data_dir =
-            std::path::absolute(&data_dir).map_err(|e| format!("data dir {data_dir:?}: {e}"))?;
+        let data_dir = std::path::absolute(&data_dir).map_err(|e| format!("data dir: {e}"))?;
         Ok(Self {
             data_dir,
             port: port.unwrap_or(0),

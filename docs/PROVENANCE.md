@@ -1305,6 +1305,16 @@ Perf audit (lift): v1 `answer` loads the thread's turn items and runs twice per 
 
 ## One server per machine (lane R-L, 2026-11-29)
 
+Service management (Linux; launchd and Task Scheduler management are future slices):
+
+| GOAT 2 | GOAT 1 source | Adaptation |
+|---|---|---|
+| `crates/goat2-host/src/service.rs` renderers and names | `apps/server/src/cloud/bootService.ts:95-205`; `apps/pen/internal/cli/service_task.go:27-79` @ 916b5ccc1b2 | Separate per-data-directory names and `serve --wait`; launchd and systemd restart settings, logging, and Windows interactive least-privilege task. Systemd user-manager operations use an injected runner with deadlines, verify the complete owned unit before mutation, and match systemd MainPID to the answering service-owned host. |
+| `crates/goat2-host/src/service/systemd.rs` user-manager prerequisite and operations | `apps/server/src/cloud/bootService.ts:615-683` @ 916b5ccc1b2 | Adapted: check the user manager and linger, request linger and recheck, refuse foreign units, and verify systemd PID against host identity. GOAT 2 adds per-data-directory names, bounded calls and keeps data on uninstall. |
+| `crates/goat2-host/src/service/env.rs` and `main.rs` service environment | `apps/server/src/serviceLauncher.ts:104-131` and `docs/user/background-service.md:65-87` @ 916b5ccc1b2 | Adapted: literal dotenv values are re-read on each unit start, with HOME and explicit GOAT2_ identity/management variables additionally protected; GOAT2_HOST_PORT and GOAT2_CODEX_BIN remain configurable; ignored names are logged without values. |
+| `crates/goat2-host/src/service.rs` systemd policy | `apps/server/src/cloud/bootService.ts:104-136` @ 916b5ccc1b2 | Start limits, OOMPolicy, CPUWeight, and MemoryLow copied for the user unit. WorkingDirectory, IOWeight and ManagedOOMPreference are included; `systemd-analyze --user verify` accepted these settings on this machine (their practical cgroup effect depends on delegation and ownership). |
+
+
 Source: GOAT v1 `~/Developer/goat` at `916b5ccc1b2` (`git show 916b5ccc1b2:<path>`).
 
 | GOAT 2 path | v1 source @ 916b5ccc1b2 | How |

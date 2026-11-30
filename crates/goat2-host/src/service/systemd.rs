@@ -1,0 +1,1983 @@
+//! Linux per-user service management. All manager invocations pass through `ManagerRunner`.
+use super::{Spec, render_unit, unit_base};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServiceCommand {
+    Install {
+        no_start: bool,
+        allow_dev_binary: bool,
+    },
+    Status,
+    Restart,
+    Uninstall,
+}
+
+pub fn parse_args(mut args: Vec<String>) -> Result<(ServiceCommand, PathBuf), String> {
+    if args.is_empty() {
+        return Err("service needs install, status, restart or uninstall".into());
+    }
+    let verb = args.remove(0);
+    let mut dir = std::env::var_os("GOAT2_DATA_DIR").map(PathBuf::from);
+    let (mut no_start, mut allow_dev) = (false, false);
+    let mut it = args.into_iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--data-dir" => dir = Some(it.next().ok_or("--data-dir needs a value")?.into()),
+            "--no-start" if verb == "install" => no_start = true,
+            "--allow-dev-binary" if verb == "install" => allow_dev = true,
+            _ => return Err(format!("unknown service argument {arg}")),
+        }
+    }
+    let command = match verb.as_str() {
+        "install" => ServiceCommand::Install {
+            no_start,
+            allow_dev_binary: allow_dev,
+        },
+        "status" => ServiceCommand::Status,
+        "restart" => ServiceCommand::Restart,
+        "uninstall" => ServiceCommand::Uninstall,
+        _ => return Err(format!("unknown service command {verb}")),
+    };
+    let dir = dir
+        .or_else(|| super::home().map(|h| h.join(".goat2")))
+        .ok_or("no HOME for data directory")?;
+    let dir = std::path::absolute(&dir).map_err(|e| format!("data dir: {e}"))?;
+    Ok((command, dir))
+}
+
+#[derive(Debug)]
+pub enum RunError {
+    Timeout,
+    Spawn(String),
+    Failed(String),
+}
+#[derive(Debug)]
+pub struct Output {
+    pub stdout: String,
+}
+pub trait ManagerRunner {
+    fn run(&self, program: &str, args: &[&str], timeout: Duration) -> Result<Output, RunError>;
+    fn before_boundary(&self, _operation: &str, _unit: &Path) {}
+    fn host_status(&self, dir: &Path, timeout: Duration) -> Value {
+        crate::server::service_host(dir, timeout)
+    }
+    fn verification_timeout(&self) -> Duration {
+        Duration::from_secs(15)
+    }
+}
+
+pub struct ProcessRunner;
+impl ManagerRunner for ProcessRunner {
+    fn run(&self, program: &str, args: &[&str], timeout: Duration) -> Result<Output, RunError> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| RunError::Spawn(e.to_string()))?;
+        rt.block_on(async {
+            let mut cmd = tokio::process::Command::new(program);
+            cmd.args(args)
+                .kill_on_drop(true)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            let child = cmd.spawn().map_err(|e| RunError::Spawn(e.to_string()))?;
+            let output = tokio::time::timeout(timeout, child.wait_with_output())
+                .await
+                .map_err(|_| RunError::Timeout)?
+                .map_err(|e| RunError::Spawn(e.to_string()))?;
+            if !output.status.success() {
+                return Err(RunError::Failed(format!(
+                    "{program} {}: {}",
+                    args.join(" "),
+                    String::from_utf8_lossy(&output.stderr).trim()
+                )));
+            }
+            Ok(Output {
+                stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            })
+        })
+    }
+}
+
+struct Context<'a> {
+    runner: &'a dyn ManagerRunner,
+    deadline: Instant,
+    dir: &'a Path,
+    unit_path: PathBuf,
+    unit: String,
+    user: String,
+}
+impl Context<'_> {
+    fn remaining(&self) -> Result<Duration, String> {
+        self.deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| "service command timed out after 60 seconds".into())
+    }
+    fn run(&self, program: &str, args: &[&str]) -> Result<String, String> {
+        let timeout = self.remaining()?.min(Duration::from_secs(10));
+        self.runner
+            .run(program, args, timeout)
+            .map(|o| o.stdout)
+            .map_err(|e| format!("{program} {}: {e:?}", args.join(" ")))
+    }
+    fn prerequisites(&self) -> Result<(), String> {
+        self.run("systemctl", &["--user", "show-environment"])?;
+        let linger = || {
+            self.run(
+                "loginctl",
+                &["show-user", &self.user, "-p", "Linger", "--value"],
+            )
+        };
+        if linger().is_ok_and(|s| s.trim() == "yes") {
+            return Ok(());
+        }
+        self.run(
+            "loginctl",
+            &["enable-linger", "--no-ask-password", &self.user],
+        )
+        .map_err(|e| {
+            format!(
+                "lingering is not enabled; run sudo loginctl enable-linger {}: {e}",
+                self.user
+            )
+        })?;
+        if !linger().is_ok_and(|s| s.trim() == "yes") {
+            return Err(format!(
+                "lingering is not enabled; run sudo loginctl enable-linger {}",
+                self.user
+            ));
+        }
+        Ok(())
+    }
+    fn definition(&self) -> Result<bool, String> {
+        let metadata = match std::fs::symlink_metadata(&self.unit_path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(format!("{}: {e}", self.unit_path.display())),
+        };
+        if !metadata.is_file() || metadata.file_type().is_symlink() {
+            return Err("service unit is not a regular file; refusing to change it".into());
+        }
+        let body = std::fs::read_to_string(&self.unit_path).map_err(|e| e.to_string())?;
+        if !validate_definition(&body, self.dir) {
+            return Err(format!(
+                "{} is a foreign or unparsable service definition; refusing to change it",
+                self.unit_path.display()
+            ));
+        }
+        Ok(true)
+    }
+    fn no_dropins(&self) -> Result<(), String> {
+        let drops = self.run(
+            "systemctl",
+            &["--user", "show", "-p", "DropInPaths", "--value", &self.unit],
+        )?;
+        if !drops.trim().is_empty() {
+            return Err("service has systemd drop-ins; refusing to change it".into());
+        }
+        Ok(())
+    }
+    fn verify_fragment(&self) -> Result<(), String> {
+        let fragment = self.run(
+            "systemctl",
+            &[
+                "--user",
+                "show",
+                "-p",
+                "FragmentPath",
+                "--value",
+                &self.unit,
+            ],
+        )?;
+        if Path::new(fragment.trim()) != self.unit_path {
+            return Err(format!(
+                "systemd has a different or missing loaded definition for {}; refusing change",
+                self.unit
+            ));
+        }
+        self.no_dropins()?;
+        Ok(())
+    }
+    fn disk_body(&self) -> Result<String, String> {
+        if !self.definition()? {
+            return Err("service definition is missing".into());
+        }
+        std::fs::read_to_string(&self.unit_path).map_err(|e| e.to_string())
+    }
+    fn unchanged(&self, expected: &str) -> Result<(), String> {
+        if self.disk_body()? != expected {
+            return Err("service definition changed during command; refusing change".into());
+        }
+        Ok(())
+    }
+    fn verify_loaded(&self) -> Result<(), String> {
+        let body = self.disk_body()?;
+        // Prove the currently loaded job before a reload can replace its definition.
+        let load = self.run(
+            "systemctl",
+            &["--user", "show", "-p", "LoadState", "--value", &self.unit],
+        )?;
+        let active = self.run(
+            "systemctl",
+            &["--user", "show", "-p", "ActiveState", "--value", &self.unit],
+        )?;
+        let fragment = self.run(
+            "systemctl",
+            &[
+                "--user",
+                "show",
+                "-p",
+                "FragmentPath",
+                "--value",
+                &self.unit,
+            ],
+        )?;
+        let absent = load.trim() == "not-found"
+            && matches!(active.trim(), "inactive" | "dead")
+            && fragment.trim().is_empty();
+        if !absent {
+            self.verify_fragment()?;
+            self.verify_loaded_values(None)?;
+        }
+        self.unchanged(&body)?;
+        let reload = self.run(
+            "systemctl",
+            &[
+                "--user",
+                "show",
+                "-p",
+                "NeedDaemonReload",
+                "--value",
+                &self.unit,
+            ],
+        )?;
+        match reload.trim() {
+            "yes" => {
+                self.run("systemctl", &["--user", "daemon-reload"])?;
+            }
+            "no" => {}
+            _ => return Err("cannot determine whether systemd needs a reload".into()),
+        }
+        self.unchanged(&body)?;
+        self.verify_fragment()?;
+        self.verify_loaded_values(Some(&body))?;
+        self.unchanged(&body)
+    }
+    /// Verify the job independently of an on-disk unit, including its typed argument vector.
+    fn verify_loaded_values(&self, body: Option<&str>) -> Result<(), String> {
+        let data = self.dir.to_str().ok_or("data directory is not UTF-8")?;
+        let loaded = self.run(
+            "systemctl",
+            &["--user", "show", "-p", "ExecStart", "--value", &self.unit],
+        )?;
+        if loaded.trim().is_empty() {
+            return Err("systemd has no loaded ExecStart; refusing change".into());
+        }
+        // `systemctl show` flattens argv, so it cannot prove argument boundaries for paths
+        // containing spaces. The typed D-Bus property is authoritative for the exact argv.
+        let object = format!(
+            "/org/freedesktop/systemd1/unit/{}",
+            bus_unit_path(&self.unit)
+        );
+        let structured = self.run(
+            "busctl",
+            &[
+                "--user",
+                "--json=short",
+                "get-property",
+                "org.freedesktop.systemd1",
+                &object,
+                "org.freedesktop.systemd1.Service",
+                "ExecStart",
+            ],
+        )?;
+        let property: Value = serde_json::from_str(&structured)
+            .map_err(|_| "cannot parse systemd ExecStart property")?;
+        let entries = property["data"]
+            .as_array()
+            .ok_or("invalid systemd ExecStart property")?;
+        let entry = entries
+            .first()
+            .and_then(Value::as_array)
+            .filter(|_| entries.len() == 1)
+            .ok_or("multiple or invalid systemd ExecStart entries")?;
+        let exe = entry
+            .first()
+            .and_then(Value::as_str)
+            .ok_or("systemd has no executable")?;
+        if !Path::new(exe).is_absolute()
+            || Path::new(exe).file_name().and_then(|s| s.to_str()) != Some("goat2-host")
+        {
+            return Err("systemd loaded a foreign ExecStart executable; refusing change".into());
+        }
+        if let Some(body) = body {
+            let exec = body
+                .lines()
+                .find_map(|s| s.strip_prefix("ExecStart="))
+                .ok_or("unit has no ExecStart")?;
+            let (disk_exe, _) = unquote_first(exec).ok_or("invalid unit executable")?;
+            if disk_exe != exe {
+                return Err(
+                    "systemd loaded a foreign ExecStart executable; refusing change".into(),
+                );
+            }
+        }
+        let expected = json!([exe, "serve", "--wait", "--data-dir", data]);
+        if property["type"] != "a(sasbttttuii)"
+            || entry.get(1) != Some(&expected)
+            || entry.get(2) != Some(&json!(false))
+        {
+            return Err(
+                "systemd loaded a foreign ExecStart argument vector; refusing change".into(),
+            );
+        }
+        let env = self.run(
+            "systemctl",
+            &["--user", "show", "-p", "Environment", "--value", &self.unit],
+        )?;
+        let unit_marker = format!("GOAT2_SERVICE_UNIT={}", self.unit);
+        let env_words = parse_words(env.trim()).ok_or("cannot parse loaded systemd Environment")?;
+        let path_env = env_words
+            .iter()
+            .find(|e| e.starts_with("PATH="))
+            .ok_or("loaded unit has no PATH")?;
+        if let Some(body) = body {
+            let expected_env = body
+                .lines()
+                .find_map(|s| s.strip_prefix("Environment="))
+                .and_then(unquote_first)
+                .map(|v| v.0)
+                .ok_or("invalid unit environment")?;
+            if path_env != &expected_env {
+                return Err("systemd loaded a foreign PATH; refusing change".into());
+            }
+        }
+        if env_words.len() != 3
+            || !env_words.contains(&unit_marker)
+            || !env_words.contains(&"GOAT2_HOST_OWNER=service".to_owned())
+        {
+            return Err("systemd loaded a foreign Environment; refusing change".into());
+        }
+        Ok(())
+    }
+    fn mutate(&self, verb: &str) -> Result<(), String> {
+        if !self.definition()? {
+            return Err("service definition is missing; refusing manager change".into());
+        }
+        // An unrecognised owner cannot be assumed to belong to this job.
+        let path = self.dir.join("host.json");
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if !meta.is_file() || meta.file_type().is_symlink() => {
+                return Err("host.json is not a regular file; refusing manager change".into());
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err("host.json cannot be inspected; refusing manager change".into()),
+        }
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                let owner = serde_json::from_slice::<Value>(&bytes)
+                    .ok()
+                    .and_then(|v| v["owner"].as_str().map(str::to_owned));
+                if !matches!(owner.as_deref(), Some("app" | "service"))
+                    || crate::server::read_host_json(&path).is_none()
+                {
+                    return Err(
+                        "host.json has an unknown owner or invalid record; refusing manager change"
+                            .into(),
+                    );
+                }
+            }
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && std::fs::symlink_metadata(&path)
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) => {}
+            Err(_) => return Err("host.json cannot be read; refusing manager change".into()),
+        }
+        self.verify_loaded()?;
+        self.run("systemctl", &["--user", verb, &self.unit])?;
+        Ok(())
+    }
+    fn report_with(&self, host: Value) -> Result<Value, String> {
+        let installed = self.definition()?;
+        if !installed {
+            return Ok(
+                json!({"installed":false,"running":false,"state":"not installed","server":host}),
+            );
+        }
+        let output = self.run(
+            "systemctl",
+            &[
+                "--user",
+                "show",
+                "-p",
+                "ActiveState",
+                "-p",
+                "MainPID",
+                &self.unit,
+            ],
+        )?;
+        let active = output.lines().any(|l| l == "ActiveState=active");
+        let pid = output
+            .lines()
+            .find_map(|l| l.strip_prefix("MainPID=")?.parse::<u64>().ok())
+            .unwrap_or(0);
+        let running = active
+            && pid != 0
+            && host["running"] == true
+            && host["owner"] == "service"
+            && host["pid"].as_u64() == Some(pid)
+            && host["dataDir"].as_str() == self.dir.to_str();
+        let state = if running {
+            "running"
+        } else if host["running"] == true {
+            "held by another host"
+        } else {
+            "inactive"
+        };
+        Ok(
+            json!({"installed":true,"running":running,"state":state,"manager":"systemd","name":self.unit,"mainPid":pid,"server":host}),
+        )
+    }
+    fn report(&self) -> Result<Value, String> {
+        let timeout = self.remaining()?.min(Duration::from_secs(2));
+        self.report_with(self.runner.host_status(self.dir, timeout))
+    }
+}
+
+// The only accepted grammar is our own complete rendered unit. This rejects overrides,
+// multiple ExecStart directives, foreign commands and malformed quoted words.
+fn unquote_first(s: &str) -> Option<(String, &str)> {
+    let s = s.strip_prefix('"')?;
+    let mut result = String::new();
+    let mut chars = s.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '"' => return Some((result, &s[i + 1..])),
+            '\\' => {
+                let (_, next) = chars.next()?;
+                if next != '\\' && next != '"' {
+                    return None;
+                }
+                result.push(next);
+            }
+            '%' => {
+                if chars.next()?.1 != '%' {
+                    return None;
+                }
+                result.push('%');
+            }
+            _ => result.push(c),
+        }
+    }
+    None
+}
+fn bus_unit_path(unit: &str) -> String {
+    let mut out = String::new();
+    for byte in unit.bytes() {
+        if byte.is_ascii_alphanumeric() {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("_{byte:02x}"));
+        }
+    }
+    out
+}
+fn parse_words(input: &str) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    let mut word = String::new();
+    let mut quote = None;
+    let mut escaped = false;
+    let mut active = false;
+    for ch in input.chars() {
+        if escaped {
+            word.push(ch);
+            escaped = false;
+            active = true;
+            continue;
+        }
+        match ch {
+            '\\' => {
+                escaped = true;
+                active = true;
+            }
+            '\"' | '\'' if quote == Some(ch) => {
+                quote = None;
+                active = true;
+            }
+            '\"' | '\'' if quote.is_none() => {
+                quote = Some(ch);
+                active = true;
+            }
+            c if c.is_whitespace() && quote.is_none() => {
+                if active {
+                    out.push(std::mem::take(&mut word));
+                    active = false;
+                }
+            }
+            _ => {
+                word.push(ch);
+                active = true;
+            }
+        }
+    }
+    if escaped || quote.is_some() {
+        return None;
+    }
+    if active {
+        out.push(word);
+    }
+    Some(out)
+}
+fn validate_definition(body: &str, dir: &Path) -> bool {
+    let Some(exec) = body.lines().find_map(|s| s.strip_prefix("ExecStart=")) else {
+        return false;
+    };
+    let Some((exe, _)) = unquote_first(exec) else {
+        return false;
+    };
+    let exe = PathBuf::from(exe);
+    if !exe.is_absolute() || exe.file_name().and_then(|s| s.to_str()) != Some("goat2-host") {
+        return false;
+    }
+    let Some(env) = body.lines().find_map(|s| s.strip_prefix("Environment=")) else {
+        return false;
+    };
+    let Some((env, rest)) = unquote_first(env) else {
+        return false;
+    };
+    if !rest.is_empty() {
+        return false;
+    }
+    let Some(path_env) = env.strip_prefix("PATH=") else {
+        return false;
+    };
+    let spec = Spec {
+        exe,
+        data_dir: dir.to_path_buf(),
+        port: 0,
+        path_env: path_env.to_owned(),
+    };
+    render_unit(&spec).is_ok_and(|expected| body == expected)
+}
+fn unit_dir() -> Result<PathBuf, String> {
+    Ok(std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| super::home().map(|h| h.join(".config")))
+        .ok_or("no HOME")?
+        .join("systemd/user"))
+}
+fn bad_binary(exe: &Path) -> bool {
+    exe.starts_with("/tmp")
+        || exe.starts_with("/var/tmp")
+        || exe.starts_with(std::env::temp_dir())
+        || exe.components().any(|c| c.as_os_str() == "target")
+}
+pub fn dispatch(command: ServiceCommand, dir: &Path, os: &str) -> Result<Value, (i32, String)> {
+    if os != "linux" {
+        return Err((2, "not supported on this OS yet".into()));
+    }
+    let exe = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .map_err(|e| (1, e.to_string()))?;
+    let user = std::env::var("USER").map_err(|_| (1, "USER is not set".into()))?;
+    execute(
+        &ProcessRunner,
+        command,
+        dir,
+        &unit_dir().map_err(|e| (1, e))?,
+        &exe,
+        &user,
+        &std::env::var("PATH").unwrap_or_default(),
+    )
+    .map_err(|e| (1, e))
+}
+// Advisory lock serializes GOAT commands. An unrelated editor that ignores it is outside this guarantee.
+#[cfg(unix)]
+fn lock_unit(path: &Path, deadline: Instant) -> Result<std::fs::File, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|e| format!("service lock: {e}"))?;
+    if !f.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err("service lock is not a regular file".into());
+    }
+    use std::os::fd::AsRawFd;
+    loop {
+        // SAFETY: f is an open descriptor owned by this scope.
+        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(f);
+        }
+        let e = std::io::Error::last_os_error();
+        if e.kind() != std::io::ErrorKind::WouldBlock {
+            return Err(format!("service lock: {e}"));
+        }
+        if Instant::now() >= deadline {
+            return Err("service lock timed out".into());
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+#[cfg(not(unix))]
+fn lock_unit(_: &Path, _: Instant) -> Result<std::fs::File, String> {
+    Err("service management is not supported on this OS".into())
+}
+#[cfg(target_os = "linux")]
+fn atomic_rename(from: &Path, to: &Path, flags: u32) -> Result<(), String> {
+    use std::os::unix::ffi::OsStrExt;
+    let from =
+        std::ffi::CString::new(from.as_os_str().as_bytes()).map_err(|_| "NUL in unit path")?;
+    let to = std::ffi::CString::new(to.as_os_str().as_bytes()).map_err(|_| "NUL in unit path")?;
+    // SAFETY: both pointers reference live NUL-terminated paths; renameat2 copies them.
+    let rc = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            flags,
+        )
+    };
+    if rc == 0 {
+        return Ok(());
+    }
+    let e = std::io::Error::last_os_error();
+    if matches!(
+        e.raw_os_error(),
+        Some(libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP)
+    ) {
+        Err(format!(
+            "filesystem does not support safe atomic service-unit rename: {e}"
+        ))
+    } else {
+        Err(format!("atomic service-unit rename: {e}"))
+    }
+}
+#[cfg(not(target_os = "linux"))]
+fn atomic_rename(_: &Path, _: &Path, _: u32) -> Result<(), String> {
+    Err("safe atomic service-unit rename is unsupported on this OS".into())
+}
+
+struct UnitSnapshot {
+    body: String,
+    #[cfg(unix)]
+    _held: std::fs::File,
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+}
+#[cfg(unix)]
+fn snapshot_unit(path: &Path, dir: &Path) -> Result<UnitSnapshot, String> {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|e| format!("open unit: {e}"))?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("unit is not a regular file".into());
+    }
+    let mut body = String::new();
+    file.read_to_string(&mut body).map_err(|e| e.to_string())?;
+    if !validate_definition(&body, dir) {
+        return Err("foreign or unparsable unit".into());
+    }
+    Ok(UnitSnapshot {
+        body,
+        device: meta.dev(),
+        inode: meta.ino(),
+        _held: file,
+    })
+}
+#[cfg(not(unix))]
+fn snapshot_unit(_: &Path, _: &Path) -> Result<UnitSnapshot, String> {
+    Err("safe unit verification is unsupported on this OS".into())
+}
+
+#[cfg(unix)]
+fn displaced_matches(path: &Path, original: &UnitSnapshot, dir: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        return false;
+    }
+    snapshot_unit(path, dir).is_ok_and(|moved| {
+        moved.device == original.device
+            && moved.inode == original.inode
+            && moved.body == original.body
+    })
+}
+#[cfg(not(unix))]
+fn displaced_matches(_: &Path, _: &UnitSnapshot, _: &Path) -> bool {
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn replace_unit(
+    ctx: &Context<'_>,
+    tmp: &Path,
+    original: Option<&UnitSnapshot>,
+) -> Result<(), String> {
+    ctx.runner.before_boundary(
+        if original.is_some() {
+            "replace"
+        } else {
+            "create"
+        },
+        &ctx.unit_path,
+    );
+    if let Some(original) = original {
+        if let Err(e) = atomic_rename(tmp, &ctx.unit_path, libc::RENAME_EXCHANGE) {
+            return Err(format!(
+                "{e}; preserve {} and {}",
+                ctx.unit_path.display(),
+                tmp.display()
+            ));
+        }
+        if !displaced_matches(tmp, original, ctx.dir) {
+            ctx.runner.before_boundary("rollback", &ctx.unit_path);
+            if let Err(e) = atomic_rename(tmp, &ctx.unit_path, libc::RENAME_EXCHANGE) {
+                return Err(format!(
+                    "unit changed; rollback failed; preserve {} and {}: {e}",
+                    ctx.unit_path.display(),
+                    tmp.display()
+                ));
+            }
+            // Another editor may have replaced the public entry during rollback.
+            // Retain both entries; never unlink an uncertain displaced file.
+            return Err(format!(
+                "service definition changed at replacement; refusing change; preserve {} and {}",
+                ctx.unit_path.display(),
+                tmp.display()
+            ));
+        }
+        std::fs::remove_file(tmp).map_err(|e| format!("remove replaced unit: {e}"))?;
+    } else {
+        if let Err(e) = atomic_rename(tmp, &ctx.unit_path, libc::RENAME_NOREPLACE) {
+            return Err(format!(
+                "{e}; preserve {} and {}",
+                ctx.unit_path.display(),
+                tmp.display()
+            ));
+        }
+    }
+    Ok(())
+}
+#[cfg(not(target_os = "linux"))]
+fn replace_unit(_: &Context<'_>, _: &Path, _: Option<&UnitSnapshot>) -> Result<(), String> {
+    Err("safe atomic service-unit rename is unsupported on this OS".into())
+}
+
+#[cfg(target_os = "linux")]
+fn remove_unit(ctx: &Context<'_>, original: &UnitSnapshot) -> Result<(), String> {
+    let dir = ctx.unit_path.parent().ok_or("unit has no parent")?;
+    let saved = dir.join(format!(
+        ".goat2-remove-{}.tmp",
+        uuid::Uuid::new_v4().simple()
+    ));
+    ctx.runner.before_boundary("remove", &ctx.unit_path);
+    atomic_rename(&ctx.unit_path, &saved, libc::RENAME_NOREPLACE)?;
+    if !displaced_matches(&saved, original, ctx.dir) {
+        if let Err(e) = atomic_rename(&saved, &ctx.unit_path, libc::RENAME_NOREPLACE) {
+            return Err(format!(
+                "unit changed; rollback failed, preserve {}: {e}",
+                saved.display()
+            ));
+        }
+        return Err("service definition changed at removal; refusing change".into());
+    }
+    std::fs::remove_file(saved).map_err(|e| format!("remove unit: {e}"))
+}
+#[cfg(not(target_os = "linux"))]
+fn remove_unit(_: &Context<'_>, _: &UnitSnapshot) -> Result<(), String> {
+    Err("safe atomic service-unit rename is unsupported on this OS".into())
+}
+
+fn execute(
+    runner: &dyn ManagerRunner,
+    command: ServiceCommand,
+    dir: &Path,
+    unit_dir: &Path,
+    exe: &Path,
+    user: &str,
+    path_env: &str,
+) -> Result<Value, String> {
+    let ctx = Context {
+        runner,
+        deadline: Instant::now() + Duration::from_secs(60),
+        dir,
+        unit_path: unit_dir.join(format!("{}.service", unit_base(dir))),
+        unit: format!("{}.service", unit_base(dir)),
+        user: user.into(),
+    };
+    std::fs::create_dir_all(unit_dir).map_err(|e| e.to_string())?;
+    let _lock = lock_unit(
+        &unit_dir.join(format!(".{}.goat2.lock", ctx.unit)),
+        ctx.deadline,
+    )?;
+    match command {
+        ServiceCommand::Status => ctx.report(),
+        ServiceCommand::Install {
+            no_start,
+            allow_dev_binary,
+        } => {
+            if !allow_dev_binary && bad_binary(exe) {
+                return Err("refusing binary under a temporary or cargo target directory; use --allow-dev-binary".into());
+            }
+            let spec = Spec {
+                exe: exe.to_path_buf(),
+                data_dir: dir.to_path_buf(),
+                port: 0,
+                path_env: path_env.into(),
+            };
+            let body = render_unit(&spec)?;
+            if !validate_definition(&body, dir) {
+                return Err("executable must be named goat2-host".into());
+            }
+            // Refuse foreign units before even enabling linger.
+            let existing = ctx.definition()?;
+            let original = if existing {
+                Some(snapshot_unit(&ctx.unit_path, dir)?)
+            } else {
+                None
+            };
+            if existing {
+                ctx.verify_loaded()?;
+            } else {
+                let load = ctx.run(
+                    "systemctl",
+                    &["--user", "show", "-p", "LoadState", "--value", &ctx.unit],
+                )?;
+                let active = ctx.run(
+                    "systemctl",
+                    &["--user", "show", "-p", "ActiveState", "--value", &ctx.unit],
+                )?;
+                let fragment = ctx.run(
+                    "systemctl",
+                    &["--user", "show", "-p", "FragmentPath", "--value", &ctx.unit],
+                )?;
+                let absent = load.trim() == "not-found"
+                    && matches!(active.trim(), "inactive" | "dead")
+                    && fragment.trim().is_empty();
+                if !absent {
+                    ctx.verify_fragment()?;
+                    ctx.verify_loaded_values(None)?;
+                }
+            }
+            // Refuse an unexpectedly loaded unit from a different file.
+            let fragment = ctx.run(
+                "systemctl",
+                &["--user", "show", "-p", "FragmentPath", "--value", &ctx.unit],
+            )?;
+            let fragment = fragment.trim();
+            if !fragment.is_empty() && Path::new(fragment) != ctx.unit_path {
+                return Err(format!(
+                    "service name belongs to another definition {fragment}"
+                ));
+            }
+            ctx.no_dropins()?;
+            ctx.prerequisites()?;
+            std::fs::create_dir_all(unit_dir).map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            if let Some(original) = &original {
+                ctx.unchanged(&original.body)?;
+            }
+            let tmp = unit_dir.join(format!(
+                ".{}.goat2-conflict-{}",
+                ctx.unit,
+                uuid::Uuid::new_v4().simple()
+            ));
+            use std::io::Write;
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o644);
+            }
+            let mut file = options.open(&tmp).map_err(|e| e.to_string())?;
+            if let Err(e) = file.write_all(body.as_bytes()) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e.to_string());
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if let Err(e) = file.set_permissions(std::fs::Permissions::from_mode(0o644)) {
+                    drop(file);
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(e.to_string());
+                }
+            }
+            drop(file);
+            replace_unit(&ctx, &tmp, original.as_ref())?;
+            ctx.run("systemctl", &["--user", "daemon-reload"])?;
+            ctx.mutate("enable")?;
+            if no_start {
+                return ctx.report();
+            }
+            ctx.mutate("restart")?;
+            verify_running(&ctx)
+        }
+        ServiceCommand::Restart => {
+            ctx.definition()?
+                .then_some(())
+                .ok_or("service is not installed")?;
+            ctx.verify_loaded()?;
+            ctx.prerequisites()?;
+            ctx.mutate("restart")?;
+            verify_running(&ctx)
+        }
+        ServiceCommand::Uninstall => {
+            if !ctx.definition()? {
+                return Ok(json!({"installed": false, "running":false}));
+            }
+            let original = snapshot_unit(&ctx.unit_path, dir)?;
+            ctx.verify_loaded()?;
+            ctx.prerequisites()?;
+            ctx.mutate("stop")?;
+            ctx.mutate("disable")?;
+            ctx.unchanged(&original.body)?;
+            remove_unit(&ctx, &original)?;
+            ctx.run("systemctl", &["--user", "daemon-reload"])?;
+            Ok(json!({"installed":false,"running":false}))
+        }
+    }
+}
+
+fn verify_running(ctx: &Context<'_>) -> Result<Value, String> {
+    let until = Instant::now() + ctx.runner.verification_timeout();
+    loop {
+        let report = ctx.report()?;
+        if report["running"] == true {
+            return Ok(report);
+        }
+        if Instant::now() >= until {
+            return Err(format!("service did not verify as running: {report}"));
+        }
+        std::thread::sleep(Duration::from_millis(200).min(ctx.remaining()?));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+    struct Fake {
+        calls: Mutex<Vec<String>>,
+        linger: bool,
+        pid: u32,
+        active: Mutex<bool>,
+        fragment: Mutex<String>,
+        dropins: Mutex<String>,
+        loaded_exec: Mutex<Option<String>>,
+        loaded_argv: Mutex<Option<Value>>,
+        host: Mutex<Option<Value>>,
+        change_on_disable: Mutex<Option<String>>,
+        loaded_without_file: Mutex<bool>,
+        needs_reload: Mutex<bool>,
+        rollback_action: Mutex<Option<String>>,
+        boundary: Mutex<Option<(String, String)>>,
+    }
+    impl ManagerRunner for Fake {
+        fn run(&self, program: &str, args: &[&str], timeout: Duration) -> Result<Output, RunError> {
+            assert!(timeout <= Duration::from_secs(10));
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("{program} {}", args.join(" ")));
+            if args.contains(&"disable")
+                && let Some(body) = self.change_on_disable.lock().unwrap().take()
+            {
+                std::fs::write(self.fragment.lock().unwrap().as_str(), body).unwrap();
+            }
+            let stdout = if program == "busctl" && *self.loaded_without_file.lock().unwrap() {
+                json!({"type":"a(sasbttttuii)", "data": [["/bin/foreign", ["/bin/foreign"], false, 0, 0, 0, 0, 0, 0, 0]]}).to_string()
+            } else if program == "busctl" {
+                let body = std::fs::read_to_string(self.fragment.lock().unwrap().as_str()).unwrap();
+                let (exe, _) = unquote_first(
+                    body.lines()
+                        .find_map(|l| l.strip_prefix("ExecStart="))
+                        .unwrap(),
+                )
+                .unwrap();
+                let dir = body
+                    .lines()
+                    .find_map(|l| l.strip_prefix("# goat2-host service: data-dir="))
+                    .unwrap();
+                let argv = self
+                    .loaded_argv
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .unwrap_or_else(|| json!([exe, "serve", "--wait", "--data-dir", dir]));
+                if self.loaded_exec.lock().unwrap().is_some() {
+                    json!({"type":"a(sasbttttuii)", "data": [["/bin/foreign", ["/bin/foreign"], false, 0, 0, 0, 0, 0, 0, 0]]}).to_string()
+                } else {
+                    json!({"type":"a(sasbttttuii)", "data": [[exe, argv, false, 0, 0, 0, 0, 0, 0, 0]]}).to_string()
+                }
+            } else if args.contains(&"LoadState") {
+                let path = self.fragment.lock().unwrap().clone();
+                if *self.loaded_without_file.lock().unwrap()
+                    || Path::new(&path).exists()
+                    || path.starts_with("/elsewhere/")
+                {
+                    "loaded".into()
+                } else {
+                    "not-found".into()
+                }
+            } else if args.contains(&"ActiveState") && args.contains(&"--value") {
+                let path = self.fragment.lock().unwrap().clone();
+                if *self.loaded_without_file.lock().unwrap() || Path::new(&path).exists() {
+                    "active".into()
+                } else {
+                    "inactive".into()
+                }
+            } else if args.contains(&"NeedDaemonReload") {
+                if *self.needs_reload.lock().unwrap() {
+                    "yes".into()
+                } else {
+                    "no".into()
+                }
+            } else if args.contains(&"ExecStart") {
+                if let Some(value) = self.loaded_exec.lock().unwrap().clone() {
+                    value
+                } else {
+                    let body =
+                        std::fs::read_to_string(self.fragment.lock().unwrap().as_str()).unwrap();
+                    let (exe, _) = unquote_first(
+                        body.lines()
+                            .find_map(|l| l.strip_prefix("ExecStart="))
+                            .unwrap(),
+                    )
+                    .unwrap();
+                    let dir = body
+                        .lines()
+                        .find_map(|l| l.strip_prefix("# goat2-host service: data-dir="))
+                        .unwrap();
+                    format!(
+                        "{{ path={exe} ; argv[]={exe} serve --wait --data-dir {dir} ; ignore_errors=no ; }}"
+                    )
+                }
+            } else if args.contains(&"Environment") {
+                let path = self.fragment.lock().unwrap().clone();
+                let body = std::fs::read_to_string(&path).unwrap();
+                let (env, _) = unquote_first(
+                    body.lines()
+                        .find_map(|l| l.strip_prefix("Environment="))
+                        .unwrap(),
+                )
+                .unwrap();
+                let unit = Path::new(&path).file_name().unwrap().to_string_lossy();
+                format!("\"{env}\" GOAT2_HOST_OWNER=service GOAT2_SERVICE_UNIT={unit}")
+            } else if args.contains(&"DropInPaths") {
+                self.dropins.lock().unwrap().clone()
+            } else if args.contains(&"FragmentPath") {
+                let path = self.fragment.lock().unwrap().clone();
+                if *self.loaded_without_file.lock().unwrap()
+                    || Path::new(&path).exists()
+                    || path.starts_with("/elsewhere/")
+                {
+                    path
+                } else {
+                    String::new()
+                }
+            } else if args.contains(&"Linger") {
+                if self.linger {
+                    "yes".into()
+                } else {
+                    "no".into()
+                }
+            } else if args.contains(&"ActiveState") {
+                format!(
+                    "ActiveState={}\nMainPID={}\n",
+                    if *self.active.lock().unwrap() {
+                        "active"
+                    } else {
+                        "inactive"
+                    },
+                    self.pid
+                )
+            } else {
+                String::new()
+            };
+            Ok(Output { stdout })
+        }
+        fn before_boundary(&self, operation: &str, unit: &Path) {
+            if operation == "rollback"
+                && let Some(action) = self.rollback_action.lock().unwrap().take()
+            {
+                if action == "REMOVE" {
+                    std::fs::remove_file(unit).unwrap();
+                } else {
+                    let replacement = unit.parent().unwrap().join("second-editor");
+                    std::fs::write(&replacement, action).unwrap();
+                    std::fs::rename(replacement, unit).unwrap();
+                }
+                return;
+            }
+            let mut hook = self.boundary.lock().unwrap();
+            if hook.as_ref().is_some_and(|(op, _)| op == operation) {
+                let (_, value) = hook.take().unwrap();
+                if value == "IDENTICAL-SWAP" {
+                    let body = std::fs::read(unit).unwrap();
+                    let alternate = unit.parent().unwrap().join("identical-swap");
+                    std::fs::write(&alternate, body).unwrap();
+                    std::fs::rename(alternate, unit).unwrap();
+                    return;
+                }
+                #[cfg(unix)]
+                if value == "SYMLINK-SWAP" {
+                    if std::fs::symlink_metadata(unit).is_ok() {
+                        std::fs::remove_file(unit).unwrap();
+                    }
+                    std::os::unix::fs::symlink(unit.parent().unwrap().join("foreign-target"), unit)
+                        .unwrap();
+                    return;
+                }
+                std::fs::write(unit, value).unwrap();
+            }
+        }
+        fn host_status(&self, dir: &Path, _: Duration) -> Value {
+            self.host
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| json!({"running": false, "owner": "unknown", "dataDir": dir}))
+        }
+        fn verification_timeout(&self) -> Duration {
+            Duration::ZERO
+        }
+    }
+    fn fixture() -> tempfile::TempDir {
+        let root =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/service-test-fixtures");
+        std::fs::create_dir_all(&root).unwrap();
+        tempfile::tempdir_in(root).unwrap()
+    }
+    fn fake(pid: u32, linger: bool) -> Fake {
+        Fake {
+            calls: Mutex::new(Vec::new()),
+            linger,
+            pid,
+            active: Mutex::new(true),
+            fragment: Mutex::new(String::new()),
+            dropins: Mutex::new(String::new()),
+            loaded_exec: Mutex::new(None),
+            loaded_argv: Mutex::new(None),
+            host: Mutex::new(None),
+            change_on_disable: Mutex::new(None),
+            loaded_without_file: Mutex::new(false),
+            needs_reload: Mutex::new(false),
+            rollback_action: Mutex::new(None),
+            boundary: Mutex::new(None),
+        }
+    }
+    fn spec(dir: &Path) -> Spec {
+        Spec {
+            exe: "/opt/goat2-host".into(),
+            data_dir: dir.into(),
+            port: 0,
+            path_env: "/usr/bin:/bin".into(),
+        }
+    }
+    fn ctx<'a>(runner: &'a Fake, root: &'a Path, dir: &'a Path) -> Context<'a> {
+        *runner.fragment.lock().unwrap() = root
+            .join(format!("{}.service", unit_base(dir)))
+            .display()
+            .to_string();
+        Context {
+            runner,
+            deadline: Instant::now() + Duration::from_secs(60),
+            dir,
+            unit_path: root.join(format!("{}.service", unit_base(dir))),
+            unit: format!("{}.service", unit_base(dir)),
+            user: "test".into(),
+        }
+    }
+    #[test]
+    fn finding_3_foreign_unit_refuses_before_any_manager_change() {
+        let f = fixture();
+        let dir = f.path().join("data");
+        let r = fake(0, true);
+        let c = ctx(&r, f.path(), &dir);
+        std::fs::write(&c.unit_path, "[Service]\nExecStart=/bin/foreign\n").unwrap();
+        for cmd in [
+            ServiceCommand::Uninstall,
+            ServiceCommand::Restart,
+            ServiceCommand::Install {
+                no_start: false,
+                allow_dev_binary: true,
+            },
+        ] {
+            assert!(
+                execute(
+                    &r,
+                    cmd,
+                    &dir,
+                    f.path(),
+                    Path::new("/opt/goat2-host"),
+                    "test",
+                    "/bin"
+                )
+                .unwrap_err()
+                .contains("foreign")
+            );
+        }
+        assert!(r.calls.lock().unwrap().is_empty());
+        assert_eq!(
+            std::fs::read_to_string(&c.unit_path).unwrap(),
+            "[Service]\nExecStart=/bin/foreign\n"
+        );
+    }
+    #[test]
+    fn finding_3_loaded_foreign_fragment_refuses_before_linger_or_writes() {
+        let f = fixture();
+        let dir = f.path().join("data");
+        let units = f.path().join("units");
+        let r = fake(0, false);
+        *r.fragment.lock().unwrap() = "/elsewhere/foreign.service".into();
+        let result = execute(
+            &r,
+            ServiceCommand::Install {
+                no_start: true,
+                allow_dev_binary: true,
+            },
+            &dir,
+            &units,
+            Path::new("/opt/goat2-host"),
+            "test",
+            "/bin",
+        );
+        assert!(result.unwrap_err().contains("different"));
+        assert!(!units.join(format!("{}.service", unit_base(&dir))).exists());
+        assert!(!dir.exists());
+        assert!(
+            r.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|c| !c.contains("enable-linger"))
+        );
+    }
+    #[test]
+    fn finding_3_restart_and_uninstall_refuse_foreign_loaded_fragment() {
+        let f = fixture();
+        let dir = f.path().join("data");
+        let r = fake(0, false);
+        let c = ctx(&r, f.path(), &dir);
+        std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+        *r.fragment.lock().unwrap() = "/elsewhere/foreign.service".into();
+        for command in [ServiceCommand::Restart, ServiceCommand::Uninstall] {
+            assert!(
+                execute(
+                    &r,
+                    command,
+                    &dir,
+                    f.path(),
+                    Path::new("/opt/goat2-host"),
+                    "test",
+                    "/bin"
+                )
+                .unwrap_err()
+                .contains("different")
+            );
+        }
+        assert!(c.unit_path.exists());
+        assert!(
+            r.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|call| !call.contains("enable-linger")
+                    && !call.contains("--user stop")
+                    && !call.contains("--user restart"))
+        );
+    }
+    #[test]
+    fn finding_3_refuses_loaded_dropins_before_changing_the_job() {
+        let f = fixture();
+        let dir = f.path().join("data");
+        let r = fake(0, false);
+        let c = ctx(&r, f.path(), &dir);
+        std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+        *r.dropins.lock().unwrap() = "/foreign/override.conf".into();
+        assert!(
+            execute(
+                &r,
+                ServiceCommand::Uninstall,
+                &dir,
+                f.path(),
+                Path::new("/opt/goat2-host"),
+                "test",
+                "/bin"
+            )
+            .unwrap_err()
+            .contains("drop-ins")
+        );
+        assert!(c.unit_path.exists());
+        assert!(
+            r.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|c| !c.contains("enable-linger") && !c.contains("--user stop"))
+        );
+    }
+    #[test]
+    fn finding_3_rejects_extra_directives_and_wrong_data_dir() {
+        let f = fixture();
+        let dir = f.path().join("data");
+        let body = render_unit(&spec(&dir)).unwrap();
+        assert!(validate_definition(&body, &dir));
+        assert!(!validate_definition(
+            &(body.clone() + "ExecStart=/bin/foreign\n"),
+            &dir
+        ));
+        assert!(!validate_definition(&body, &f.path().join("other")));
+    }
+    #[test]
+    fn finding_5_app_owner_and_zero_main_pid_are_not_service_running() {
+        let f = fixture();
+        let dir = f.path().join("data");
+        let r = fake(41, true);
+        let c = ctx(&r, f.path(), &dir);
+        std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+        let host = json!({"running":true,"owner":"app","pid":41,"dataDir":dir});
+        let report = c.report_with(host).unwrap();
+        assert_eq!(report["running"], false);
+        assert_eq!(report["state"], "held by another host");
+        let zero = fake(0, true);
+        let c = ctx(&zero, f.path(), &dir);
+        let host = json!({"running":true,"owner":"service","pid":41,"dataDir":dir});
+        assert_eq!(c.report_with(host).unwrap()["running"], false);
+    }
+    #[test]
+    fn finding_9_timeout_is_propagated_and_command_deadline_is_enforced() {
+        struct TimeoutRunner;
+        impl ManagerRunner for TimeoutRunner {
+            fn run(&self, _: &str, _: &[&str], timeout: Duration) -> Result<Output, RunError> {
+                assert!(timeout <= Duration::from_secs(10));
+                Err(RunError::Timeout)
+            }
+        }
+        let f = fixture();
+        let r = TimeoutRunner;
+        let mut c = Context {
+            runner: &r,
+            deadline: Instant::now() + Duration::from_secs(60),
+            dir: f.path(),
+            unit_path: f.path().join("unit"),
+            unit: "unit".into(),
+            user: "test".into(),
+        };
+        assert!(
+            c.run("systemctl", &["--user", "show-environment"])
+                .unwrap_err()
+                .contains("Timeout")
+        );
+        c.deadline = Instant::now();
+        assert!(
+            c.run("systemctl", &["--user", "show-environment"])
+                .unwrap_err()
+                .contains("timed out")
+        );
+    }
+    #[test]
+    fn linger_is_checked_before_file_changes_and_manager_mutations() {
+        let f = fixture();
+        let dir = f.path().join("data");
+        let unitdir = f.path().join("units");
+        let r = fake(0, false);
+        let result = execute(
+            &r,
+            ServiceCommand::Install {
+                no_start: true,
+                allow_dev_binary: true,
+            },
+            &dir,
+            &unitdir,
+            Path::new("/opt/goat2-host"),
+            "test",
+            "/bin",
+        );
+        assert!(result.unwrap_err().contains("enable-linger"));
+        assert!(
+            !unitdir
+                .join(format!("{}.service", unit_base(&dir)))
+                .exists()
+        );
+        assert!(!dir.exists());
+        let calls = r.calls.lock().unwrap();
+        let manager = calls
+            .iter()
+            .position(|s| s.contains("show-environment"))
+            .unwrap();
+        let linger = calls.iter().position(|s| s.contains("show-user")).unwrap();
+        let enable = calls
+            .iter()
+            .position(|s| s.contains("enable-linger"))
+            .unwrap();
+        assert!(manager < linger && linger < enable);
+        assert!(!calls.iter().any(|c| c.contains("daemon-reload")));
+    }
+    #[test]
+    fn uninstall_removes_only_the_verified_unit_and_keeps_data() {
+        let f = fixture();
+        let dir = f.path().join("data");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("keep"), "data").unwrap();
+        let r = fake(0, true);
+        let c = ctx(&r, f.path(), &dir);
+        std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+        execute(
+            &r,
+            ServiceCommand::Uninstall,
+            &dir,
+            f.path(),
+            Path::new("/opt/goat2-host"),
+            "test",
+            "/bin",
+        )
+        .unwrap();
+        assert!(!c.unit_path.exists());
+        assert_eq!(std::fs::read_to_string(dir.join("keep")).unwrap(), "data");
+        let calls = r.calls.lock().unwrap();
+        assert!(calls.iter().any(|s| s.contains("--user stop")));
+        assert!(calls.iter().any(|s| s.contains("--user disable")));
+    }
+    #[test]
+    fn install_no_start_registers_without_starting() {
+        let f = fixture();
+        let dir = f.path().join("data");
+        let units = f.path().join("units");
+        let r = fake(0, true);
+        *r.fragment.lock().unwrap() = units
+            .join(format!("{}.service", unit_base(&dir)))
+            .display()
+            .to_string();
+        let report = execute(
+            &r,
+            ServiceCommand::Install {
+                no_start: true,
+                allow_dev_binary: false,
+            },
+            &dir,
+            &units,
+            Path::new("/opt/goat2-host"),
+            "test",
+            "/bin",
+        )
+        .unwrap();
+        assert_eq!(report["installed"], true);
+        assert_eq!(report["running"], false);
+        let calls = r.calls.lock().unwrap();
+        assert!(calls.iter().any(|c| c.contains("--user enable")));
+        assert!(
+            !calls
+                .iter()
+                .any(|c| c.contains("--user restart") || c.contains("--user start"))
+        );
+    }
+    #[test]
+    fn unknown_owner_refuses_mutating_the_job() {
+        let f = fixture();
+        let dir = f.path().join("data");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("host.json"), r#"{"owner":"future","pid":41}"#).unwrap();
+        let r = fake(41, true);
+        let c = ctx(&r, f.path(), &dir);
+        std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+        assert!(c.mutate("restart").unwrap_err().contains("unknown owner"));
+        assert!(r.calls.lock().unwrap().is_empty());
+    }
+    #[test]
+    fn review3_contested_rollback_preserves_second_edit_and_names_both_paths() {
+        let f = fixture();
+        let dir = f.path().join("data");
+        let r = fake(0, true);
+        let c = ctx(&r, f.path(), &dir);
+        std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+        *r.boundary.lock().unwrap() = Some(("replace".into(), "first editor".into()));
+        *r.rollback_action.lock().unwrap() = Some("second editor".into());
+        let err = execute(
+            &r,
+            ServiceCommand::Install {
+                no_start: true,
+                allow_dev_binary: true,
+            },
+            &dir,
+            f.path(),
+            Path::new("/opt/goat2-host"),
+            "test",
+            "/usr/bin:/bin",
+        )
+        .unwrap_err();
+        let conflict = std::fs::read_dir(f.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| {
+                p.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .contains("goat2-conflict-")
+            })
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&c.unit_path).unwrap(),
+            "first editor"
+        );
+        assert_eq!(std::fs::read_to_string(&conflict).unwrap(), "second editor");
+        assert!(
+            err.contains(&c.unit_path.display().to_string())
+                && err.contains(&conflict.display().to_string())
+        );
+    }
+    #[test]
+    fn review3_failed_rollback_preserves_displaced_foreign_file() {
+        let f = fixture();
+        let dir = f.path().join("data");
+        let r = fake(0, true);
+        let c = ctx(&r, f.path(), &dir);
+        std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+        *r.boundary.lock().unwrap() = Some(("replace".into(), "foreign entry".into()));
+        *r.rollback_action.lock().unwrap() = Some("REMOVE".into());
+        let err = execute(
+            &r,
+            ServiceCommand::Install {
+                no_start: true,
+                allow_dev_binary: true,
+            },
+            &dir,
+            f.path(),
+            Path::new("/opt/goat2-host"),
+            "test",
+            "/usr/bin:/bin",
+        )
+        .unwrap_err();
+        let conflict = std::fs::read_dir(f.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| {
+                p.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .contains("goat2-conflict-")
+            })
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&conflict).unwrap(), "foreign entry");
+        assert!(
+            err.contains("rollback failed")
+                && err.contains(&c.unit_path.display().to_string())
+                && err.contains(&conflict.display().to_string())
+        );
+    }
+    #[test]
+    fn review3_foreign_loaded_job_is_refused_before_daemon_reload() {
+        let f = fixture();
+        let dir = f.path().join("data");
+        let r = fake(41, true);
+        let c = ctx(&r, f.path(), &dir);
+        std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+        *r.needs_reload.lock().unwrap() = true;
+        *r.loaded_exec.lock().unwrap() =
+            Some("{ path=/bin/foreign ; argv[]=/bin/foreign ; }".into());
+        let err = execute(
+            &r,
+            ServiceCommand::Restart,
+            &dir,
+            f.path(),
+            Path::new("/opt/goat2-host"),
+            "test",
+            "/bin",
+        )
+        .unwrap_err();
+        assert!(err.contains("foreign"));
+        assert!(
+            r.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|c| !c.contains("daemon-reload")
+                    && !c.contains("--user restart")
+                    && !c.contains("--user stop"))
+        );
+    }
+    #[test]
+    fn review2_loaded_foreign_job_without_file_is_refused() {
+        let f = fixture();
+        let dir = f.path().join("data");
+        let r = fake(0, true);
+        let c = ctx(&r, f.path(), &dir);
+        *r.loaded_without_file.lock().unwrap() = true;
+        *r.loaded_exec.lock().unwrap() =
+            Some("{ path=/bin/foreign ; argv[]=/bin/foreign ; }".into());
+        let err = execute(
+            &r,
+            ServiceCommand::Install {
+                no_start: false,
+                allow_dev_binary: true,
+            },
+            &dir,
+            f.path(),
+            Path::new("/opt/goat2-host"),
+            "test",
+            "/bin",
+        )
+        .unwrap_err();
+        assert!(err.contains("foreign"));
+        assert!(!c.unit_path.exists());
+        assert!(
+            r.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|c| !c.contains("--user enable")
+                    && !c.contains("--user restart")
+                    && !c.contains("daemon-reload"))
+        );
+    }
+    #[test]
+    fn review2_atomic_boundaries_preserve_racing_foreign_entries() {
+        for op in ["replace", "remove", "create"] {
+            let f = fixture();
+            let dir = f.path().join("data");
+            let r = fake(0, true);
+            let c = ctx(&r, f.path(), &dir);
+            if op != "create" {
+                std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+            }
+            *r.boundary.lock().unwrap() = Some((op.into(), "foreign at boundary".into()));
+            let cmd = if op == "remove" {
+                ServiceCommand::Uninstall
+            } else {
+                ServiceCommand::Install {
+                    no_start: true,
+                    allow_dev_binary: true,
+                }
+            };
+            assert!(
+                execute(
+                    &r,
+                    cmd,
+                    &dir,
+                    f.path(),
+                    Path::new("/opt/goat2-host"),
+                    "test",
+                    "/usr/bin:/bin"
+                )
+                .is_err(),
+                "{op}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&c.unit_path).unwrap(),
+                "foreign at boundary",
+                "{op}"
+            );
+        }
+    }
+    #[cfg(unix)]
+    #[test]
+    fn review2_atomic_boundaries_refuse_symlink_swaps() {
+        for op in ["replace", "remove", "create"] {
+            let f = fixture();
+            let dir = f.path().join("data");
+            let r = fake(0, true);
+            let c = ctx(&r, f.path(), &dir);
+            std::fs::write(f.path().join("foreign-target"), "untouched").unwrap();
+            if op != "create" {
+                std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+            }
+            *r.boundary.lock().unwrap() = Some((op.into(), "SYMLINK-SWAP".into()));
+            let cmd = if op == "remove" {
+                ServiceCommand::Uninstall
+            } else {
+                ServiceCommand::Install {
+                    no_start: true,
+                    allow_dev_binary: true,
+                }
+            };
+            assert!(
+                execute(
+                    &r,
+                    cmd,
+                    &dir,
+                    f.path(),
+                    Path::new("/opt/goat2-host"),
+                    "test",
+                    "/usr/bin:/bin"
+                )
+                .is_err(),
+                "{op}"
+            );
+            assert!(
+                std::fs::symlink_metadata(&c.unit_path)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+            assert_eq!(
+                std::fs::read_to_string(f.path().join("foreign-target")).unwrap(),
+                "untouched"
+            );
+        }
+    }
+    #[cfg(unix)]
+    #[test]
+    fn review2_atomic_boundaries_refuse_identical_content_replacements() {
+        use std::os::unix::fs::MetadataExt;
+        for op in ["replace", "remove"] {
+            let f = fixture();
+            let dir = f.path().join("data");
+            let r = fake(0, true);
+            let c = ctx(&r, f.path(), &dir);
+            let body = render_unit(&spec(&dir)).unwrap();
+            std::fs::write(&c.unit_path, &body).unwrap();
+            let old_ino = std::fs::metadata(&c.unit_path).unwrap().ino();
+            *r.boundary.lock().unwrap() = Some((op.into(), "IDENTICAL-SWAP".into()));
+            let cmd = if op == "remove" {
+                ServiceCommand::Uninstall
+            } else {
+                ServiceCommand::Install {
+                    no_start: true,
+                    allow_dev_binary: true,
+                }
+            };
+            assert!(
+                execute(
+                    &r,
+                    cmd,
+                    &dir,
+                    f.path(),
+                    Path::new("/opt/goat2-host"),
+                    "test",
+                    "/usr/bin:/bin"
+                )
+                .is_err(),
+                "{op}"
+            );
+            assert_eq!(std::fs::read_to_string(&c.unit_path).unwrap(), body);
+            assert_ne!(std::fs::metadata(&c.unit_path).unwrap().ino(), old_ino);
+        }
+    }
+    #[test]
+    fn review1_stale_loaded_foreign_definition_is_refused() {
+        let f = fixture();
+        let dir = f.path().join("data");
+        let r = fake(41, true);
+        let c = ctx(&r, f.path(), &dir);
+        std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+        *r.loaded_exec.lock().unwrap() =
+            Some("{ path=/bin/foreign ; argv[]=/bin/foreign ; }".into());
+        let result = execute(
+            &r,
+            ServiceCommand::Restart,
+            &dir,
+            f.path(),
+            Path::new("/opt/goat2-host"),
+            "test",
+            "/bin",
+        );
+        assert!(result.unwrap_err().contains("foreign ExecStart"));
+        assert!(
+            r.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|c| !c.contains("--user restart")
+                    && !c.contains("--user stop")
+                    && !c.contains("--user disable"))
+        );
+    }
+    #[test]
+    fn review1_structured_argv_refuses_ambiguous_loaded_arguments() {
+        let f = fixture();
+        let dir = f.path().join("data with space");
+        let r = fake(0, true);
+        let c = ctx(&r, f.path(), &dir);
+        std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+        *r.loaded_argv.lock().unwrap() = Some(json!([
+            "/opt/goat2-host",
+            "serve",
+            "--wait",
+            "--data-dir",
+            f.path().join("data"),
+            "with",
+            "space"
+        ]));
+        assert!(
+            execute(
+                &r,
+                ServiceCommand::Restart,
+                &dir,
+                f.path(),
+                Path::new("/opt/goat2-host"),
+                "test",
+                "/bin"
+            )
+            .unwrap_err()
+            .contains("argument vector")
+        );
+        assert!(
+            r.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|c| !c.contains("--user restart"))
+        );
+    }
+    #[test]
+    fn review1_changed_disk_unit_before_remove_is_refused() {
+        let f = fixture();
+        let dir = f.path().join("data");
+        let r = fake(0, true);
+        let c = ctx(&r, f.path(), &dir);
+        std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+        *r.change_on_disable.lock().unwrap() = Some("foreign replacement".into());
+        let err = execute(
+            &r,
+            ServiceCommand::Uninstall,
+            &dir,
+            f.path(),
+            Path::new("/opt/goat2-host"),
+            "test",
+            "/bin",
+        )
+        .unwrap_err();
+        assert!(err.contains("foreign") || err.contains("changed"));
+        assert_eq!(
+            std::fs::read_to_string(c.unit_path).unwrap(),
+            "foreign replacement"
+        );
+    }
+    #[test]
+    fn review1_restart_refuses_inactive_app_owner_and_mismatched_pid() {
+        let f = fixture();
+        let dir = f.path().join("data");
+        let r = fake(41, true);
+        let c = ctx(&r, f.path(), &dir);
+        std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+        for (index, host) in [
+            json!({"running":false,"owner":"unknown"}),
+            json!({"running":true,"owner":"app","pid":41,"dataDir":dir}),
+            json!({"running":true,"owner":"service","pid":42,"dataDir":dir}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            *r.active.lock().unwrap() = index != 0;
+            *r.host.lock().unwrap() = Some(host);
+            assert!(
+                execute(
+                    &r,
+                    ServiceCommand::Restart,
+                    &dir,
+                    f.path(),
+                    Path::new("/opt/goat2-host"),
+                    "test",
+                    "/bin"
+                )
+                .unwrap_err()
+                .contains("did not verify")
+            );
+        }
+    }
+    #[test]
+    fn review1_commands_take_exclusive_lock() {
+        let f = fixture();
+        let path = f.path().join("lock");
+        let _held = lock_unit(&path, Instant::now() + Duration::from_secs(1)).unwrap();
+        assert!(
+            lock_unit(&path, Instant::now())
+                .unwrap_err()
+                .contains("timed out")
+        );
+    }
+    #[cfg(unix)]
+    #[test]
+    fn review1_unit_mode_is_0644_even_with_zero_umask() {
+        if std::env::var_os("GOAT2_TEST_UMASK_CHILD").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "service::systemd::tests::review1_unit_mode_is_0644_even_with_zero_umask",
+                ])
+                .env("GOAT2_TEST_UMASK_CHILD", "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        // SAFETY: this is a dedicated single-test subprocess, with no other threads using umask.
+        unsafe {
+            libc::umask(0);
+        }
+        use std::os::unix::fs::PermissionsExt;
+        let f = fixture();
+        let dir = f.path().join("data");
+        let units = f.path().join("units");
+        let r = fake(0, true);
+        *r.fragment.lock().unwrap() = units
+            .join(format!("{}.service", unit_base(&dir)))
+            .display()
+            .to_string();
+        execute(
+            &r,
+            ServiceCommand::Install {
+                no_start: true,
+                allow_dev_binary: true,
+            },
+            &dir,
+            &units,
+            Path::new("/opt/goat2-host"),
+            "test",
+            "/bin",
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::metadata(units.join(format!("{}.service", unit_base(&dir))))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o644
+        );
+    }
+    #[test]
+    fn unsupported_os_and_alias_independent_parser() {
+        for os in ["macos", "windows"] {
+            assert_eq!(
+                dispatch(ServiceCommand::Status, Path::new("/x"), os).unwrap_err(),
+                (2, "not supported on this OS yet".into())
+            );
+        }
+        // Command::from_env_and_args receives arguments after argv[0], so the goat2 alias is identical.
+        let command = crate::config::Command::from_env_and_args(
+            ["service", "status", "--data-dir", "/x"]
+                .into_iter()
+                .map(str::to_owned),
+        )
+        .unwrap();
+        assert!(matches!(
+            command,
+            crate::config::Command::Service {
+                command: ServiceCommand::Status,
+                ..
+            }
+        ));
+    }
+}
