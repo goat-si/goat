@@ -74,6 +74,7 @@ async fn decision_history_keeps_each_requests_own_card_when_item_ids_repeat() {
     }
     let card = t.host.store().card(&id).unwrap();
     let prompts: Vec<Option<String>> = goat2_host::bot::decisions::closed(&t.host, &card)
+        .unwrap()
         .into_iter()
         .map(|d| d.pending.and_then(|p| p.approval).and_then(|a| a.prompt))
         .collect();

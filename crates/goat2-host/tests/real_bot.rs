@@ -369,6 +369,8 @@ async fn real_codex_bot_done_criteria() {
     let card = host.store().card(&bot).unwrap();
     assert_eq!(card.open_asks, 1, "the rail count rose by one");
     let counted = goat2_host::bot::decisions::inbox(&host)
+        .unwrap()
+        .items
         .into_iter()
         .filter(|i| i.counted)
         .count();
@@ -384,6 +386,8 @@ async fn real_codex_bot_done_criteria() {
     let running = start(dir.path()).await;
     let host = running.host.clone();
     let item = goat2_host::bot::decisions::inbox(&host)
+        .unwrap()
+        .items
         .into_iter()
         .find(|i| i.dock.as_ref().is_some_and(|d| d.thread_id == bot))
         .expect("the card survives a restart");

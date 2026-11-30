@@ -127,6 +127,11 @@ pub trait ThreadStore: Send + Sync + 'static {
         Ok(self.card(id))
     }
     fn fold(&self, id: &ThreadId) -> Option<Fold>;
+    /// [ThreadStore::fold] with a failed read returned as an error instead of `None`, for
+    /// callers that must tell a deleted thread from an unreadable one (the inbox).
+    fn fold_checked(&self, id: &ThreadId) -> StoreResult<Option<Fold>> {
+        Ok(self.fold(id))
+    }
     /// Every card, ordered by `cardSeq`.
     fn cards(&self) -> Vec<ThreadCard>;
     /// Cards with `cardSeq` after the cursor; every card + a reset when the cursor is from
@@ -392,6 +397,10 @@ impl ThreadStore for LaneAStore {
 
     fn fold(&self, id: &ThreadId) -> Option<Fold> {
         self.store.fold(id).ok().flatten()
+    }
+
+    fn fold_checked(&self, id: &ThreadId) -> StoreResult<Option<Fold>> {
+        self.store.fold(id)
     }
 
     fn cards(&self) -> Vec<ThreadCard> {

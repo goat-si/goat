@@ -166,6 +166,10 @@ impl ThreadStore for SearchingStore {
         self.inner.fold(id)
     }
 
+    fn fold_checked(&self, id: &ThreadId) -> StoreResult<Option<goat2_contracts::Fold>> {
+        self.inner.fold_checked(id)
+    }
+
     fn cards(&self) -> Vec<ThreadCard> {
         self.inner.cards()
     }

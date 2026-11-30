@@ -312,7 +312,13 @@ impl Seen {
 
 /// One recompute: every card first when `read_cards`, then the inbox (in that order: a change
 /// between the two is in the list or arrives as an update the map has not seen yet).
-fn compute(host: &Host, read_cards: bool) -> (Option<(Seen, u64)>, Vec<DecisionItem>) {
+/// One recompute: the cards it read (when asked) and the items, or why they could not be read.
+type Computed = (
+    Option<(Seen, u64)>,
+    Result<Vec<DecisionItem>, crate::bot::decisions::InboxError>,
+);
+
+fn compute(host: &Host, read_cards: bool) -> Computed {
     let feed = &host.inner.inbox_feed;
     feed.computes_started.fetch_add(1, Ordering::SeqCst);
     // Always on a blocking thread (spawn_blocking), where a blocking read is allowed.
@@ -327,7 +333,20 @@ fn compute(host: &Host, read_cards: bool) -> (Option<(Seen, u64)>, Vec<DecisionI
         let read = host.store().cards_after(None);
         (Seen::from_cards(&read.cards), read.cursor.card_seq)
     });
-    let mut items = crate::bot::decisions::inbox(host);
+    let mut items = match crate::bot::decisions::inbox(host) {
+        Ok(read) => {
+            // Damaged threads cost only their own items (lane E's notice carries them to
+            // clients next).
+            if !read.unreadable.is_empty() {
+                tracing::warn!(
+                    threads = read.unreadable.len(),
+                    "inbox: some threads' decisions cannot be read (damaged log)"
+                );
+            }
+            read.items
+        }
+        Err(err) => return (seen, Err(err)),
+    };
     // C5-21: the wire copy is clamped to the DecisionItem bounds before the change check (these
     // are fresh copies; requests are answered against the stored request, never this copy).
     for item in &mut items {
@@ -342,7 +361,7 @@ fn compute(host: &Host, read_cards: bool) -> (Option<(Seen, u64)>, Vec<DecisionI
         items = items.len(),
         "inbox recomputed"
     );
-    (seen, items)
+    (seen, Ok(items))
 }
 
 /// Hook (host start): computes the first list (so the first subscriber reads it at once) and
@@ -357,7 +376,13 @@ pub(crate) async fn start(host: &Host) {
     let poked = *pokes.borrow_and_update();
     let h = host.clone();
     let (seen, items) = match tokio::task::spawn_blocking(move || compute(&h, true)).await {
-        Ok((read, items)) => (read.unwrap_or_default(), items),
+        Ok((read, Ok(items))) => (read.unwrap_or_default(), items),
+        // A failed read is said, never shown as an empty inbox's truth: the next change
+        // recomputes (lane E adds bounded retries and the client notice).
+        Ok((_, Err(err))) => {
+            tracing::error!(%err, "the first inbox read failed; the feed starts empty");
+            (Default::default(), Vec::new())
+        }
         Err(err) => {
             tracing::error!(%err, "the first inbox read failed; the feed starts empty");
             (Default::default(), Vec::new())
@@ -380,7 +405,7 @@ pub(crate) async fn start(host: &Host) {
     host.track(&task);
 }
 
-type Job = tokio::task::JoinHandle<(Option<(Seen, u64)>, Vec<DecisionItem>)>;
+type Job = tokio::task::JoinHandle<Computed>;
 
 async fn run(
     host: Host,
@@ -442,7 +467,10 @@ async fn run(
                 job = None;
                 host.inner.inbox_feed.job.lock().expect("inbox job").take();
                 match done {
-                    Ok((read, items)) => {
+                    Ok((_, Err(err))) => {
+                        tracing::error!(%err, "an inbox recompute could not read; the last list stays");
+                    }
+                    Ok((read, Ok(items))) => {
                         if let Some((read, newest)) = read {
                             seen.merge(read);
                             card_hw = card_hw.max(newest);
