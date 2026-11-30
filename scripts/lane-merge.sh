@@ -48,7 +48,11 @@ markers() { git grep -n -E '^(<<<<<<<|\|\|\|\|\|\|\||=======|>>>>>>>)( |$)' -- .
 pen_gate() {
   grep -q '^pen/' <<<"$(git diff --name-only "${BASE:-HEAD~1}" HEAD)" || return 0
   command -v go >/dev/null || { echo "pen/ changed but go is not installed on this machine"; return 1; }
-  ( cd pen && [ -z "$(gofmt -l .)" ] && go vet ./... && go test ./... )
+  ( cd pen && [ -z "$(gofmt -l .)" ] && go vet ./... && go test ./... ) || return 1
+  # The phone's Pen client (owner 2026-11-30, PRD part9/stack §5) must build for both phones: gomobile binds pen/mobile;
+  # until gomobile is on every gate machine, a cross-build of the package stands in for it.
+  ( cd pen && GOOS=android GOARCH=arm64 go build ./mobile && GOOS=ios GOARCH=arm64 go build ./mobile ) ||
+    { echo "pen/mobile does not build for android/arm64 or ios/arm64"; return 1; }
 }
 # apps/mobile (Part 9, Expo/RN, v1 toolchain package-local) and packages/v1/* (the v1 closure only mobile imports):
 # pnpm -r typecheck below already covers them; this adds the mobile unit tests (vite-plus, ~1 min) when the

@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/hkdf"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -96,6 +97,25 @@ func InviteID(secret []byte) string {
 func PairSAS(h []byte) []byte {
 	sum := sha256.Sum256(append([]byte("goat-pair/1 sas"), h...))
 	return sum[:]
+}
+
+// ServiceInviteID is a service invite's id I: base64url(SHA-256("goat2-pen/1 service invite" || S)[0..12]), from the
+// invite's secret S (contract "Service invites"; the program and the phone derive it, the node only receives it).
+func ServiceInviteID(secret []byte) string {
+	sum := sha256.Sum256(append([]byte(state.Proto()+"/1 service invite"), secret...))
+	return ident.B64.EncodeToString(sum[:12])
+}
+
+// ServicePSK is a service invite's psk P: HKDF-SHA256(S, salt empty, info "goat2-pen/1 service psk" || nodeId ||
+// noisePub || name, 32).
+func ServicePSK(secret []byte, nodeID string, noisePub []byte, name string) ([]byte, error) {
+	info := append(append([]byte(state.Proto()+"/1 service psk"+nodeID), noisePub...), name...)
+	return hkdf.Key(sha256.New, secret, nil, string(info), 32)
+}
+
+// PairCode is the six-digit code a pairing shows on both ends: the first 8 bytes of sas, big-endian, modulo 1,000,000.
+func PairCode(sas []byte) string {
+	return fmt.Sprintf("%06d", binary.BigEndian.Uint64(sas[:8])%1_000_000)
 }
 
 // JoinPSK is HKDF-SHA256(secret, salt empty, info "goat2-pen/1 join psk" || nodeId || noisePub, 32).

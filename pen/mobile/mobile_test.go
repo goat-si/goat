@@ -1,0 +1,243 @@
+package mobile
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"io"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/goat-si/goat/apps/pen/internal/ident"
+	"github.com/goat-si/goat/apps/pen/internal/relay"
+	"github.com/goat-si/goat/apps/pen/internal/relaytest"
+	"github.com/goat-si/goat/apps/pen/internal/session"
+	"github.com/goat-si/goat/apps/pen/internal/stream"
+	"github.com/goat-si/goat/apps/pen/internal/wire"
+)
+
+// fakeNode answers on a test relay as a node whose program "goat" echoes: a service-pair handshake with the invite's
+// psk, and afterwards plain sessions from the paired key only. It reports each pairing's handshake hash.
+func fakeNode(t *testing.T, ctx context.Context, rs *relaytest.Server, secret []byte) (*ident.Identity, chan []byte) {
+	t.Helper()
+	node, err := ident.Generate(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	up := relay.NewUplink(rs.URL, node)
+	go up.Run(ctx)
+	if err := rs.WaitOnline(ctx, node.NodeID()); err != nil {
+		t.Fatal(err)
+	}
+	psk, err := session.ServicePSK(secret, node.NodeID(), node.NoisePub, "goat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inviteID := session.ServiceInviteID(secret)
+	hashes := make(chan []byte, 4)
+	var paired []byte
+	go func() {
+		for {
+			conn, err := up.Accept(ctx)
+			if err != nil {
+				return
+			}
+			go func() {
+				sec, err := session.Respond(ctx, conn, node, node.NodeID(), func(kind byte, remote []byte, p session.Payload) ([]byte, error) {
+					switch {
+					case kind == session.KindJoin && p.Stream == "service-pair" && p.Invite == inviteID && p.Name == "goat":
+						paired = append([]byte(nil), remote...)
+						return psk, nil
+					case kind == session.KindSession && p.Stream == "service" && bytes.Equal(remote, paired):
+						return nil, nil
+					}
+					return nil, &relay.CloseError{Code: wire.CodeNotAdmitted}
+				})
+				if err != nil {
+					return
+				}
+				if sec.Kind == session.KindJoin {
+					hashes <- sec.HandshakeHash
+				}
+				switch sec.Payload.Name {
+				case "greet": // says hi and finishes at once, never waiting for the phone's side
+					stream.Splice(ctx, sec, strings.NewReader("hi"), io.Discard, nil)
+				case "flood": // sends far more than the phone queues, then the session is cut
+					go func() {
+						time.Sleep(100 * time.Millisecond)
+						sec.Close(wire.CodeOffline)
+					}()
+					stream.Splice(ctx, sec, bytes.NewReader(make([]byte, 8<<20)), io.Discard, nil)
+				default:
+					r, w := io.Pipe()
+					stream.Splice(ctx, sec, r, w, w.Close) // echo
+				}
+			}()
+		}
+	}()
+	return node, hashes
+}
+
+func roundTrip(t *testing.T, s *Stream, msg string) {
+	t.Helper()
+	if err := s.Send([]byte(msg)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	var got []byte
+	for {
+		b, err := s.Recv()
+		if err != nil {
+			if err != io.EOF {
+				t.Fatalf("recv: %v", err)
+			}
+			break
+		}
+		got = append(got, b...)
+	}
+	if string(got) != msg {
+		t.Fatalf("echo %q, want %q", got, msg)
+	}
+}
+
+// A phone pairs from an invite secret (its code matches the node's), then dials the service as the paired key; an
+// unpaired key is refused.
+func TestPairThenDial(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	secret := make([]byte, 32)
+	rand.Read(secret)
+	nodeID, hashes := fakeNode(t, ctx, rs, secret)
+	node, err := NewNode(nodeID.NodeID(), ident.B64.EncodeToString(nodeID.NoisePub), rs.URL+"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	phone, err := NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The keychain round trip.
+	if phone, err = IdentityFromSecret(phone.Secret()); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Pair(phone, node, "goat", secret, 10000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := <-hashes
+	if want := session.PairCode(session.PairSAS(h)); s.Code() != want || len(s.Code()) != 6 {
+		t.Fatalf("phone code %q, node code %q", s.Code(), want)
+	}
+	roundTrip(t, s, "paired")
+	s.Close()
+
+	d, err := Dial(phone, node, "goat", 10000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Code() != "" {
+		t.Fatalf("a dial has code %q", d.Code())
+	}
+	roundTrip(t, d, "listed")
+	d.Close()
+
+	stranger, _ := NewIdentity()
+	if _, err := Dial(stranger, node, "goat", 10000); err == nil {
+		t.Fatal("an unpaired key was let in")
+	}
+	if _, err := Pair(phone, node, "goat", make([]byte, 32), 10000); err == nil {
+		t.Fatal("a wrong invite secret paired")
+	}
+}
+
+func TestNodeAndIdentityInputs(t *testing.T) {
+	if _, err := NewNode("bad", "x", "http://r"); err == nil {
+		t.Fatal("a bad node id was taken")
+	}
+	if _, err := IdentityFromSecret(make([]byte, 10)); err == nil {
+		t.Fatal("a short secret was taken")
+	}
+}
+
+// pairedPhone pairs a fresh phone with a fake node and returns both ends.
+func pairedPhone(t *testing.T, ctx context.Context) (*Identity, *Node) {
+	t.Helper()
+	rs := relaytest.New()
+	t.Cleanup(rs.Close)
+	secret := make([]byte, 32)
+	rand.Read(secret)
+	nid, _ := fakeNode(t, ctx, rs, secret)
+	node, err := NewNode(nid.NodeID(), ident.B64.EncodeToString(nid.NoisePub), rs.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	phone, _ := NewIdentity()
+	s, err := Pair(phone, node, "goat", secret, 10000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	return phone, node
+}
+
+// A program that finishes its output ends Recv at once, while this side still has its own side open.
+func TestRecvEndsWhenTheProgramFinishesFirst(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	phone, node := pairedPhone(t, ctx)
+	s, err := Dial(phone, node, "greet", 10000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	got := make(chan string, 1)
+	go func() {
+		var b []byte
+		for {
+			p, err := s.Recv()
+			if err != nil {
+				got <- string(b) + "|" + err.Error()
+				return
+			}
+			b = append(b, p...)
+		}
+	}()
+	select {
+	case g := <-got:
+		if g != "hi|EOF" {
+			t.Fatalf("recv %q, want hi then EOF", g)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Recv still waits after the program finished (this side never closed its write)")
+	}
+}
+
+// A session cut while the phone is not reading ends Recv with an error, never a panic.
+func TestACutSessionWhileNotReadingEndsRecvCleanly(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	phone, node := pairedPhone(t, ctx)
+	s, err := Dial(phone, node, "flood", 10000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(400 * time.Millisecond) // the queue fills and the session is cut meanwhile
+	for {
+		if _, err := s.Recv(); err != nil {
+			break
+		}
+	}
+	// Nothing follows the end: later reads keep answering the end, never more bytes.
+	for range 5 {
+		time.Sleep(20 * time.Millisecond)
+		if b, err := s.Recv(); err == nil {
+			t.Fatalf("Recv gave %d bytes after it had answered the end", len(b))
+		}
+	}
+	s.Close()
+}
