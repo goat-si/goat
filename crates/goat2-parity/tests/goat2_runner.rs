@@ -8,6 +8,12 @@ use goat2_parity::{
 use std::path::{Path, PathBuf};
 
 fn run(scenario: &Path) -> Option<ObservedTrace> {
+    run_with(scenario, &[])
+}
+
+/// One runner process over a scenario, with extra environment for it.
+fn run_with(scenario: &Path, env: &[(&str, &str)]) -> Option<ObservedTrace> {
+    static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let runner = PathBuf::from(env!("CARGO_BIN_EXE_goat2-parity-goat2-runner"));
     if !runner.with_file_name("goat2-host").is_file() {
         // A missing host must not turn these tests into silent passes (review on b62d034):
@@ -22,12 +28,15 @@ fn run(scenario: &Path) -> Option<ObservedTrace> {
             "goat2-host is not built next to the runner: run cargo build -p goat2-host --bins first (cargo test --workspace builds it), or set GOAT2_PARITY_ALLOW_SKIP=1 to skip"
         );
     }
+    // Two tests may run one scenario at once: each run writes its own trace.
     let out = std::env::temp_dir().join(format!(
-        "goat2-runner-test-{}-{}.json",
+        "goat2-runner-test-{}-{}-{}.json",
         std::process::id(),
+        RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         scenario.file_name().unwrap().to_string_lossy()
     ));
     let status = std::process::Command::new(&runner)
+        .envs(env.iter().copied())
         .arg("--scenario")
         .arg(scenario)
         .arg("--out")
@@ -49,6 +58,21 @@ fn simple_turn_passes_on_goat2() {
     let dir = scenarios().join("simple_turn");
     let Some(trace) = run(&dir) else { return };
     assert_eq!(trace.target, "goat2");
+    assert_eq!(trace.outcome, Outcome::Ok, "{trace:?}");
+    assert!(trace.streams["codex"].consumed_all, "{trace:?}");
+    let report = compare(&LoadedScenario::load(&dir).unwrap(), &trace);
+    assert!(report.passed(), "{report:?}");
+}
+
+/// A thread's lines that arrive after QUIET (a loaded host answering the subscription late) are
+/// still waited for: the run must not end with no events (lane G Dev gate, 8e214cbc2928:
+/// simple_turn and a_wrong_prompt ended with events [] and the recording half consumed).
+#[test]
+fn a_late_subscription_still_sees_the_whole_turn() {
+    let dir = scenarios().join("simple_turn");
+    let Some(trace) = run_with(&dir, &[("GOAT2_PARITY_SUBSCRIBE_DELAY_MS", "1500")]) else {
+        return;
+    };
     assert_eq!(trace.outcome, Outcome::Ok, "{trace:?}");
     assert!(trace.streams["codex"].consumed_all, "{trace:?}");
     let report = compare(&LoadedScenario::load(&dir).unwrap(), &trace);
