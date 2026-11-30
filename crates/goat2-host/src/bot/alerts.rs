@@ -605,7 +605,13 @@ fn prune_events(events: &mut Vec<ChannelAttentionEvent>) -> Option<u64> {
             removed = removed.max(Some(e.sequence));
         }
     }
-    removed
+    // Retention goes by occurred_at (wall clock), numbers by arrival: after a clock step back a
+    // removed event can carry a higher number than one still kept. lost_through must never pass
+    // a number the store still delivers, so it stops below the lowest kept one.
+    match (removed, events.iter().map(|e| e.sequence).min()) {
+        (Some(r), Some(low)) if r >= low => Some(low.saturating_sub(1)),
+        (removed, _) => removed,
+    }
 }
 
 /// The bot a thread works for: its own bot thread, or the bot thread that started this worker.
@@ -797,6 +803,23 @@ mod tests {
         a.next = next;
         a.reserved = Arc::new(AtomicU64::new(next + SEQ_BLOCK));
         a.requested = next + SEQ_BLOCK;
+    }
+
+    /// Lane E 1: once events wait, a new one goes behind them, so sequences follow arrival.
+    #[test]
+    fn lost_through_never_passes_a_kept_event_after_a_clock_step_back() {
+        // cc-02 P3: sequence 4 is stamped older than sequence 3 (the clock stepped back).
+        let mut a = Alerts::default();
+        loaded_from(&mut a, 10);
+        let mut kept = ev("kept");
+        kept.sequence = 3;
+        let mut old = ev("old");
+        old.sequence = 4;
+        old.occurred_at = "2000-01-01T00:00:00.000Z".into();
+        a.events = vec![kept, old];
+        assert!(prune(&mut a));
+        assert_eq!(a.events.len(), 1);
+        assert_eq!(a.lost_through, 2, "3 is still delivered");
     }
 
     /// Lane E 1: once events wait, a new one goes behind them, so sequences follow arrival.
