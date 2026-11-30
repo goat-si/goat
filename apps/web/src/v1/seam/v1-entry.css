@@ -28,6 +28,45 @@
   color: #111113;
 }
 
+/* Wave 6-W3: live dark mode, chat width, diff color scheme, and high-contrast hooks inside [data-v1].
+   Selectors lead with [data-v1] so v1-css-scope.js preserves them unchanged while matching <html> attributes. */
+[data-v1]:is(.dark, .dark *) [data-bot-calm-timeline] {
+  background-color: var(--background);
+}
+
+[data-v1]:is(.dark, .dark *) [data-bot-calm-timeline] .chat-markdown {
+  color: var(--foreground);
+}
+
+[data-v1]:is([data-chat-width="wide"] *) {
+  --chat-content-max-width: 72rem;
+}
+
+[data-v1]:is([data-chat-width="full"] *) {
+  --chat-content-max-width: 100%;
+}
+
+[data-v1]:is([data-diff-color-scheme="blue-orange"] *) {
+  --diff-addition: var(--blue);
+  --diff-deletion: light-dark(var(--color-orange-600), var(--color-orange-400));
+  --diff-addition-foreground: var(--diff-addition);
+  --diff-deletion-foreground: var(--diff-deletion);
+  --diffs-addition-color-override: var(--diff-addition);
+  --diffs-deletion-color-override: var(--diff-deletion);
+  --trees-status-added-override: var(--diff-addition);
+  --trees-status-deleted-override: var(--diff-deletion);
+  --trees-status-untracked-override: var(--diff-addition);
+  --trees-git-added-color-override: var(--diff-addition);
+  --trees-git-deleted-color-override: var(--diff-deletion);
+  --trees-git-untracked-color-override: var(--diff-addition);
+}
+
+[data-v1]:is([data-high-contrast="true"] *) {
+  --appearance-contrast-base: 100%;
+  --appearance-contrast-boost: 35%;
+  --appearance-contrast-border-boost: 22%;
+}
+
 /* Timeline minimap (v1 TimelineMinimap.tsx): Jun 2026-11-30 "hover-only". v1 keeps the strips visible whenever the
    side gutter is >= 48px (timelineMinimapGeometry.ts TIMELINE_MINIMAP_PERSISTENT_GUTTER), which read as a stray
    "☰/=" beside the first message. GOAT 2 shows them only while the rail is hovered or focused, the same opacity and

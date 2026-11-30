@@ -26,6 +26,7 @@ import { SETTINGS_ARCHIVED_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, 
 import { ProjectsSettingsMain } from "./settings/ProjectsSettingsPage.tsx";
 import { SETTINGS_GROUPS, SettingsNav, settingsSection } from "./settings/SettingsNav.tsx";
 import { PlannedSettingsPage } from "./settings/PlannedSettingsPage.tsx";
+import { AppearanceSettingsMain, SETTINGS_APPEARANCE_PATH } from "./settings/AppearanceSettingsPage.tsx";
 import { NotificationsSettingsMain, SETTINGS_NOTIFICATIONS_PATH } from "./settings/NotificationsPage.tsx";
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
 import { closeThreadRightPanelTab, GeneralSettingsScreen, Goat2BrowserHost, installProviderPort, isConfirmDialogActive, RailAccountMenu, setV1Location, setV1Navigator, SkillsMcpSettingsScreen, toggleThreadDiffPanel, toggleThreadRightPanel, useV1InboxSummary, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1InboxScreen, V1ThreadTimeline } from "@v1/surfaces";
@@ -250,11 +251,11 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     ? <P.TopLeft lights={lights} nav={<P.NavButtons {...navProps} />} bell={<P.Bell button={plannedProps("notifications")} count={null} />} />
     : <P.TopLeftCollapsed lights={lights} nav={<P.NavButtonsCollapsed {...navProps} />} />;
   const stamp = build ? (
-    <span data-build-stamp="" title={`${build.branch} · built ${build.builtAt}`} style={{ color: "#8F8F8F", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 11, lineHeight: "16px", marginRight: 8, whiteSpace: "nowrap" }}>
+    <span data-build-stamp="" title={`${build.branch} · built ${build.builtAt}`} style={{ color: "var(--goat2-faint, #8F8F8F)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 11, lineHeight: "16px", marginRight: 8, whiteSpace: "nowrap" }}>
       {build.commit.slice(0, 7)}{build.dirty ? "+" : ""} · {build.branch}
     </span>
   ) : demo ? (
-    <span data-demo-tag="" title="No GOAT host is connected: this prototype runs a demo host in the page." style={{ color: "#8F8F8F", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 11, lineHeight: "16px", marginRight: 8, padding: "0 6px", borderRadius: 4, background: "#F3F3F3" }}>{import.meta.env.VITE_GOAT2_COMMIT ? `Demo · ${import.meta.env.VITE_GOAT2_COMMIT}` : "Demo"}</span>
+    <span data-demo-tag="" title="No GOAT host is connected: this prototype runs a demo host in the page." style={{ color: "var(--goat2-faint, #8F8F8F)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 11, lineHeight: "16px", marginRight: 8, padding: "0 6px", borderRadius: 4, background: "var(--goat2-surface-muted, #F3F3F3)" }}>{import.meta.env.VITE_GOAT2_COMMIT ? `Demo · ${import.meta.env.VITE_GOAT2_COMMIT}` : "Demo"}</span>
   ) : null;
   const topRight = (
     <P.TopRight>
@@ -314,7 +315,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     return (
       <div data-desktop={desktop ? "" : undefined} style={{ height: "100%" }}>
         <FleetMode ui={ui} setUi={setUi} rail={rail}
-          top={<P.TopBar>{topLeft}<P.TopRight><span style={{ color: "#0D0D0D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 14, fontWeight: 600 }}>Fleet</span><span /></P.TopRight></P.TopBar>} />
+          top={<P.TopBar>{topLeft}<P.TopRight><span style={{ color: "var(--goat2-ink, #0D0D0D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 14, fontWeight: 600 }}>Fleet</span><span /></P.TopRight></P.TopBar>} />
       </div>
     );
   }
@@ -342,12 +343,14 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
           ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<BotSettingsPage bot={settingsBot} />} />
           : ui.settingsPath === SETTINGS_GENERAL_PATH
           ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={
-              <V1Boundary data-settings-page="general" style={{ backgroundColor: "#FFFFFF", display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0, overflow: "auto", paddingBlock: 28 }}>
+              <V1Boundary data-settings-page="general" style={{ backgroundColor: "var(--background)", display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0, overflow: "auto", paddingBlock: 28 }}>
                 <GeneralSettingsScreen />
               </V1Boundary>} />
+          : ui.settingsPath === SETTINGS_APPEARANCE_PATH
+            ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<AppearanceSettingsMain />} />
           : ui.settingsPath === SETTINGS_INTEGRATIONS_PATH
           ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={
-              <V1Boundary data-settings-page="integrations" style={{ backgroundColor: "#FFFFFF", display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0, overflow: "auto", paddingBlock: 28 }}>
+              <V1Boundary data-settings-page="integrations" style={{ backgroundColor: "var(--background)", display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0, overflow: "auto", paddingBlock: 28 }}>
                 <SkillsMcpSettingsScreen />
               </V1Boundary>} />
           : ui.settingsPath === SETTINGS_NOTIFICATIONS_PATH
@@ -474,30 +477,30 @@ function RailSearchPopover({ rows, railBots, onAdd, onClose }: { rows: BotRowDat
   const list = rows.filter((r) => r.name.toLowerCase().includes(q.trim().toLowerCase()));
   // Values from 1KL4-1 (rail "…" → search popover).
   return (
-    <div ref={ref} role="dialog" aria-label="Add a bot to the rail" data-rail-search="" style={{ position: "absolute", left: 36, top: -64, zIndex: 20, width: 280, background: "#FFFFFF", borderRadius: 12, boxShadow: "#ECECEC 0px 0px 0px 1px, #0000001A 0px 8px 24px", padding: 8, boxSizing: "border-box", fontFamily: '"SF Pro", system-ui, sans-serif' }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 8, height: 34, borderRadius: 8, background: "#F3F3F3", paddingInline: 10 }}>
-        <svg width="14" height="14" viewBox="0 0 24 24"><circle cx="11.5" cy="11.5" r="9.5" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" /><path d="M18.217 18.218L22 22" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" /></svg>
-        <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search bots" style={{ all: "unset", flex: 1, fontSize: 14, lineHeight: "20px", color: "#0D0D0D" }} />
+    <div ref={ref} role="dialog" aria-label="Add a bot to the rail" data-rail-search="" style={{ position: "absolute", left: 36, top: -64, zIndex: 20, width: 280, background: "var(--goat2-surface, #FFFFFF)", borderRadius: 12, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px, #0000001A 0px 8px 24px", padding: 8, boxSizing: "border-box", fontFamily: '"SF Pro", system-ui, sans-serif' }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, height: 34, borderRadius: 8, background: "var(--goat2-surface-muted, #F3F3F3)", paddingInline: 10 }}>
+        <svg width="14" height="14" viewBox="0 0 24 24"><circle cx="11.5" cy="11.5" r="9.5" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="1.75" strokeLinecap="round" /><path d="M18.217 18.218L22 22" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="1.75" strokeLinecap="round" /></svg>
+        <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search bots" style={{ all: "unset", flex: 1, fontSize: 14, lineHeight: "20px", color: "var(--goat2-ink, #0D0D0D)" }} />
       </div>
-      <div style={{ color: "#8F8F8F", fontSize: 12, lineHeight: "16px", padding: "10px 10px 6px" }}>Add to rail</div>
+      <div style={{ color: "var(--goat2-faint, #8F8F8F)", fontSize: 12, lineHeight: "16px", padding: "10px 10px 6px" }}>Add to rail</div>
       {list.map((r) => {
         const onRail = r.role === "main" || railBots.includes(r.botId);
         return (
           <div key={r.botId} {...btn(onRail ? `${r.name} is on the rail` : `Add ${r.name} to the rail`, () => { if (!onRail) onAdd(r.botId); })} data-rail-option={r.botId}
             style={{ display: "flex", alignItems: "center", gap: 10, height: 44, borderRadius: 8, paddingInline: 8, background: "transparent" }}
-            onPointerEnter={(e) => { e.currentTarget.style.background = "#F3F3F3"; }} onPointerLeave={(e) => { e.currentTarget.style.background = "transparent"; }}>
+            onPointerEnter={(e) => { e.currentTarget.style.background = "var(--goat2-surface-muted, #F3F3F3)"; }} onPointerLeave={(e) => { e.currentTarget.style.background = "transparent"; }}>
             <Face bot={r} size={28} />
             <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontSize: 13, lineHeight: "16px", color: "#0D0D0D" }}>{r.name}</div>
-              <div style={{ fontSize: 12, lineHeight: "16px", color: "#8F8F8F", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{r.role === "main" ? "Main bot · always on the rail" : r.line}</div>
+              <div style={{ fontSize: 13, lineHeight: "16px", color: "var(--goat2-ink, #0D0D0D)" }}>{r.name}</div>
+              <div style={{ fontSize: 12, lineHeight: "16px", color: "var(--goat2-faint, #8F8F8F)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{r.role === "main" ? "Main bot · always on the rail" : r.line}</div>
             </div>
             {onRail
-              ? <svg width="14" height="14" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7" fill="none" stroke="#0D0D0D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
-              : <svg width="14" height="14" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" /></svg>}
+              ? <svg width="14" height="14" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7" fill="none" stroke="var(--goat2-ink, #0D0D0D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+              : <svg width="14" height="14" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" /></svg>}
           </div>
         );
       })}
-      <div style={{ borderTop: "1px solid #ECECEC", margin: "6px 2px 0", padding: "10px 8px 4px", color: "#8F8F8F", fontSize: 12, lineHeight: "16px" }}>Only the main bot is on the rail by default.</div>
+      <div style={{ borderTop: "1px solid var(--goat2-border, #ECECEC)", margin: "6px 2px 0", padding: "10px 8px 4px", color: "var(--goat2-faint, #8F8F8F)", fontSize: 12, lineHeight: "16px" }}>Only the main bot is on the rail by default.</div>
     </div>
   );
 }

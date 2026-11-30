@@ -4,10 +4,13 @@ import "./app.css";
 // v1 CSS scoped to [data-v1] (postcss.config.js); loaded with the app so the bot-home baselines prove it leaks nothing.
 import "./v1/index.css";
 import "./v1/seam/v1-entry.css";
+import { initializeAppearance } from "@v1/surfaces";
 import { App } from "./App.tsx";
 import { HostProvider, createHostFromLocation } from "./host/HostProvider.tsx";
 import { UiStore } from "./ui-state/uiState.ts";
 import { sceneUi } from "./scenes.ts";
+
+initializeAppearance();
 
 const host = createHostFromLocation();
 const scene = new URLSearchParams(location.search).get("fake");

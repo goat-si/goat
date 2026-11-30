@@ -1,7 +1,69 @@
 /* Global rules for generated board parts (apps/web/src/paper/parts.tsx). Values come from the boards;
    these only switch states the static export draws once (active/selected) and fit the 1440×900 frame
    to the window. */
-html, body, #root { margin: 0; height: 100%; }
+:root {
+  --goat2-bg: #FFFFFF;
+  --goat2-surface: #FFFFFF;
+  --goat2-sidebar: #F7F7F7;
+  --goat2-surface-muted: #F3F3F3;
+  --goat2-input-bg: #EDEDED;
+  --goat2-row-selected: #EAEAEA;
+  --goat2-selected-strong: #E8E8E8;
+  --goat2-ink: #0D0D0D;
+  --goat2-ink-secondary: #3C3C3C;
+  --goat2-muted: #5D5D5D;
+  --goat2-faint: #8F8F8F;
+  --goat2-border: #ECECEC;
+  --goat2-border-strong: #DADADA;
+  --goat2-line: #F0F0F0;
+  --goat2-card-border: #E2E2E2;
+  --goat2-toggle-off: #D9D9D9;
+  --goat2-primary-ink: #FFFFFF;
+  --goat2-accent-blue: #0169CC;
+}
+
+html.dark {
+  --goat2-bg: #141414;
+  --goat2-surface: #181818;
+  --goat2-sidebar: #141414;
+  --goat2-surface-muted: #212121;
+  --goat2-input-bg: #242424;
+  --goat2-row-selected: #282828;
+  --goat2-selected-strong: #2A2A2A;
+  --goat2-ink: #ECECEC;
+  --goat2-ink-secondary: #D4D4D4;
+  --goat2-muted: #AFAFAF;
+  --goat2-faint: #8F8F8F;
+  --goat2-border: rgb(255 255 255 / 10%);
+  --goat2-border-strong: rgb(255 255 255 / 18%);
+  --goat2-line: rgb(255 255 255 / 10%);
+  --goat2-card-border: rgb(255 255 255 / 12%);
+  --goat2-toggle-off: #3E3E3E;
+  --goat2-primary-ink: #0D0D0D;
+  --goat2-accent-blue: #339CFF;
+}
+
+html[data-high-contrast="true"] {
+  --goat2-muted: #2E2E2E;
+  --goat2-faint: #4A4A4A;
+  --goat2-border: #BDBDBD;
+  --goat2-border-strong: #8F8F8F;
+  --goat2-line: #CCCCCC;
+  --goat2-card-border: #A8A8A8;
+}
+
+html.dark[data-high-contrast="true"] {
+  --goat2-ink: #FFFFFF;
+  --goat2-ink-secondary: #F2F2F2;
+  --goat2-muted: #D6D6D6;
+  --goat2-faint: #B8B8B8;
+  --goat2-border: rgb(255 255 255 / 26%);
+  --goat2-border-strong: rgb(255 255 255 / 38%);
+  --goat2-line: rgb(255 255 255 / 24%);
+  --goat2-card-border: rgb(255 255 255 / 28%);
+}
+
+html, body, #root { margin: 0; height: 100%; background-color: var(--goat2-bg); color: var(--goat2-ink); }
 body { overflow: hidden; }
 [data-frame] { width: 100vw !important; height: 100vh !important; }
 [data-frame] > div { width: 100% !important; height: 100% !important; }
@@ -13,6 +75,56 @@ body { overflow: hidden; }
 [data-spin] { animation: goat2-spin 0.9s linear infinite; transform-origin: 50% 50%; }
 @keyframes goat2-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { [data-spin] { animation: none; } }
+
+/* Wave 6-W3: user-selected reduced motion disables UI/bot/panel animations and transitions everywhere. */
+html[data-reduced-motion="true"] *,
+html[data-reduced-motion="true"] *::before,
+html[data-reduced-motion="true"] *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
+}
+
+/* Wave 6-W3: dark-mode overrides for generated Paper shell chrome (light mode stays 100% untouched). */
+html.dark [data-frame],
+html.dark [data-frame] > div {
+  background-color: var(--goat2-bg) !important;
+  color: var(--goat2-ink);
+}
+html.dark [data-card] {
+  background-color: var(--goat2-surface) !important;
+  border-color: var(--goat2-card-border) !important;
+  color: var(--goat2-ink);
+}
+html.dark [data-sidebar] {
+  background-color: var(--goat2-sidebar) !important;
+  border-color: var(--goat2-border) !important;
+  color: var(--goat2-ink);
+}
+html.dark [data-selected="true"] {
+  background-color: var(--goat2-selected-strong) !important;
+  box-shadow: rgb(255 255 255 / 12%) 0px 0px 0px 1px inset, rgb(0 0 0 / 35%) 0px 1px 2px !important;
+}
+html.dark [data-topbar] {
+  color: var(--goat2-ink);
+}
+html.dark [data-topbar] svg path[stroke="#0D0D0D"],
+html.dark [data-topbar] svg circle[stroke="#0D0D0D"],
+html.dark [data-topbar] svg rect[stroke="#0D0D0D"],
+html.dark [data-frame] > div > div > div:first-child svg path[stroke="#0D0D0D"] {
+  stroke: var(--goat2-ink);
+}
+html.dark [data-topbar] svg path[stroke="#5D5D5D"],
+html.dark [data-frame] > div > div > div:first-child svg path[stroke="#5D5D5D"] {
+  stroke: var(--goat2-muted);
+}
+html.dark [data-settings-page] {
+  background-color: var(--goat2-surface) !important;
+  color: var(--goat2-ink);
+}
+html.dark textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
+
 /* Desktop shell (hiddenInset): the top bar moves the window; controls stay clickable. */
 [data-desktop] [data-topbar] { -webkit-app-region: drag; }
 [data-desktop] [data-topbar] [role="button"], [data-desktop] [data-topbar] button, [data-desktop] [data-topbar] input,

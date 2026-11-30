@@ -5,6 +5,7 @@
 import { useLocation } from "@tanstack/react-router";
 
 const LEADS: Readonly<Record<string, { readonly title: string; readonly text: string }>> = {
+  "/settings/appearance": { title: "Appearance", text: "Theme, contrast, reading width, typography, and motion for this device." },
   "/settings/providers": { title: "Providers", text: "The coding agents GOAT runs, with their accounts and models." },
   "/settings/goat-bot": { title: "GOAT Bot", text: "GOAT Bot answers your messages and starts work for you." },
 };

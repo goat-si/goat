@@ -10,6 +10,8 @@ import { V1Fixture as Fixture } from "../fixture/V1Fixture.tsx";
 import { setGoat2Location, setGoat2Navigator } from "../npm/tanstack-react-router";
 import { installProviderPort as installPort, type ProviderPort } from "./providerPort";
 import { ProvidersSettingsScreen as ProvidersScreen } from "./ProvidersSettingsScreen";
+import { AppearanceSettingsScreen as AppearanceScreen } from "./AppearanceSettingsScreen";
+import { initializeAppearance as initializeAppearanceFn } from "../hooks/useAppearancePrefs";
 import { GeneralSettingsScreen as GeneralScreen } from "./GeneralSettingsScreen";
 import { SkillsMcpSettingsScreen as SkillsMcpScreen } from "./SkillsMcpSettingsScreen";
 import { SettingsNavFrame } from "./SettingsNavFrame";
@@ -123,6 +125,8 @@ export const V1QRCodeSvg: typeof Api.V1QRCodeSvg = QRCodeSvg;
 // so the boundary accepts the plain GOAT 2 shape.
 export const installProviderPort: typeof Api.installProviderPort = (port) => installPort(port as ProviderPort | null);
 export const ProvidersSettingsScreen: typeof Api.ProvidersSettingsScreen = ProvidersScreen;
+export const AppearanceSettingsScreen: typeof Api.AppearanceSettingsScreen = AppearanceScreen;
+export const initializeAppearance: typeof Api.initializeAppearance = initializeAppearanceFn;
 export const GeneralSettingsScreen: typeof Api.GeneralSettingsScreen = GeneralScreen;
 export const SkillsMcpSettingsScreen: typeof Api.SkillsMcpSettingsScreen = SkillsMcpScreen;
 export const SettingsSidebarNav: typeof Api.SettingsSidebarNav = SettingsNavFrame;

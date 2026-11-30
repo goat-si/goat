@@ -19,6 +19,7 @@ import type { OpenTurnDiff } from "../../diffPanelStore.ts";
 import { ComposerHandleContext, useThreadComposerHandleRef } from "../../composerHandleContext.ts";
 import { useChangesScopeStore } from "../../state/review.ts";
 import { useClientSettings } from "../../hooks/useSettings.ts";
+import { useRenderedAppearance } from "../../hooks/useTheme.ts";
 import { ExpandedImageDialog } from "../../components/chat/ExpandedImageDialog.tsx";
 import type { ExpandedImagePreview } from "../../components/chat/ExpandedImagePreview.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
@@ -116,6 +117,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   const [isAtEnd, setIsAtEnd] = useState(true);
   const [contentOverflows, setContentOverflows] = useState(false);
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
+  const resolvedTheme = useRenderedAppearance();
 
   // Register the column's composer form with v1's composerReplyTarget registry so AssistantReplyButton works.
   useEffect(() => {
@@ -274,7 +276,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
             onImageExpand={setExpandedImage}
             activeThreadEnvironmentId={GOAT2_ENVIRONMENT_ID}
             markdownCwd={cwd}
-            resolvedTheme="light"
+            resolvedTheme={resolvedTheme}
             timestampFormat={timestampFormat}
             workspaceRoot={cwd}
             anchorMessageId={null}

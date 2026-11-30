@@ -8,13 +8,13 @@ import {
   ServerIcon, Settings2Icon, SnapShotIcon, FolderIcon,
 } from "../v1/components/solar/index.tsx";
 import { FAINT, INK, text } from "../providers/ui.tsx";
-import { SETTINGS_ARCHIVED_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_INTEGRATIONS_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_PROJECTS_PATH } from "./SettingsMode.tsx";
+import { SETTINGS_APPEARANCE_PATH, SETTINGS_ARCHIVED_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_INTEGRATIONS_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_PROJECTS_PATH } from "./SettingsMode.tsx";
 
 export interface SettingsSection { path: string; label: string; icon: ComponentType<{ size?: number }>; live: boolean }
 export const SETTINGS_GROUPS: ReadonlyArray<{ label: string; sections: ReadonlyArray<SettingsSection> }> = [
   { label: "General", sections: [
     { path: SETTINGS_GENERAL_PATH, label: "General", icon: Settings2Icon, live: true },
-    { path: "/settings/appearance", label: "Appearance", icon: PaletteIcon, live: false },
+    { path: SETTINGS_APPEARANCE_PATH, label: "Appearance", icon: PaletteIcon, live: true },
     { path: "/settings/notifications", label: "Notifications", icon: BellIcon, live: true },
     { path: "/settings/keybindings", label: "Shortcuts", icon: KeyboardIcon, live: false },
   ] },
@@ -55,13 +55,13 @@ export function SettingsNav({ path, onOpen }: { path: string; onOpen: (path: str
   const groups = SETTINGS_GROUPS.map((g) => ({ ...g, sections: g.sections.filter((s) => !q || s.label.toLowerCase().includes(q) || g.label.toLowerCase().includes(q)) }))
     .filter((g) => g.sections.length > 0);
   return (
-    <nav aria-label="Settings" data-settings-nav="" style={{ alignSelf: "stretch", backgroundColor: "#F7F7F7", borderRight: "1px solid #ECECEC", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, paddingBottom: 8, paddingInline: 8, paddingTop: 10, width: 256, minHeight: 0, overflow: "auto" }}>
-      <label style={{ alignItems: "center", backgroundColor: "#EDEDED", borderRadius: 8, display: "flex", flexShrink: 0, gap: 8, height: 32, paddingInline: 10 }}>
+    <nav aria-label="Settings" data-settings-nav="" style={{ alignSelf: "stretch", backgroundColor: "var(--goat2-sidebar, #F7F7F7)", borderRight: "1px solid var(--goat2-border, #ECECEC)", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, paddingBottom: 8, paddingInline: 8, paddingTop: 10, width: 256, minHeight: 0, overflow: "auto" }}>
+      <label style={{ alignItems: "center", backgroundColor: "var(--goat2-input-bg, #EDEDED)", borderRadius: 8, display: "flex", flexShrink: 0, gap: 8, height: 32, paddingInline: 10 }}>
         <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke={FAINT} strokeWidth="2" /><path d="m20 20-3.5-3.5" stroke={FAINT} strokeWidth="2" strokeLinecap="round" /></svg>
         <input ref={input} aria-label="Search settings" placeholder="Search settings" value={query} onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Escape") { setQuery(""); input.current?.blur(); } if (e.key === "Enter" && groups[0]) onOpen(groups[0].sections[0]!.path); }}
           style={{ all: "unset", flex: 1, minWidth: 0, fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13, lineHeight: "16px", color: INK }} />
-        <span aria-hidden="true" style={{ border: "1px solid #DADADA", borderRadius: 4, paddingBlock: 1, paddingInline: 5, ...text(11, FAINT), lineHeight: "14px" }}>/</span>
+        <span aria-hidden="true" style={{ border: "1px solid var(--goat2-border-strong, #DADADA)", borderRadius: 4, paddingBlock: 1, paddingInline: 5, ...text(11, FAINT), lineHeight: "14px" }}>/</span>
       </label>
       <div style={{ display: "flex", flexDirection: "column", gap: 1 }}>
         {groups.map((g) => (
@@ -72,10 +72,10 @@ export function SettingsNav({ path, onOpen }: { path: string; onOpen: (path: str
               const Icon = s.icon;
               return (
                 <button key={s.path} type="button" aria-current={on ? "page" : undefined} onClick={() => onOpen(s.path)}
-                  style={{ all: "unset", boxSizing: "border-box", alignItems: "center", borderRadius: 8, display: "flex", flexShrink: 0, gap: 10, height: 30, paddingInline: 8, cursor: "pointer", color: on ? INK : "#5D5D5D",
-                    ...(on ? { backgroundColor: "#EAEAEA" } : {}) }}>
+                  style={{ all: "unset", boxSizing: "border-box", alignItems: "center", borderRadius: 8, display: "flex", flexShrink: 0, gap: 10, height: 30, paddingInline: 8, cursor: "pointer", color: on ? INK : "var(--goat2-muted, #5D5D5D)",
+                    ...(on ? { backgroundColor: "var(--goat2-row-selected, #EAEAEA)" } : {}) }}>
                   <Icon size={16} />
-                  <span style={{ fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13, lineHeight: "16px", color: on ? INK : "#3C3C3C", ...(on ? { fontWeight: 500 } : {}) }}>{s.label}</span>
+                  <span style={{ fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13, lineHeight: "16px", color: on ? INK : "var(--goat2-ink-secondary, #3C3C3C)", ...(on ? { fontWeight: 500 } : {}) }}>{s.label}</span>
                 </button>
               );
             })}

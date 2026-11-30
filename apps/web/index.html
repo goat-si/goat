@@ -1,6 +1,28 @@
 <!doctype html>
 <html lang="en">
-  <head><meta charset="UTF-8" /><title>GOAT 2</title>    <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <head>
+    <meta charset="UTF-8" />
+    <title>GOAT 2</title>
+    <script>
+      (() => {
+        try {
+          const raw = window.localStorage.getItem("goat2:theme");
+          const mode = raw === "light" || raw === "dark" || raw === "system" ? raw : "system";
+          const dark =
+            mode === "dark" ||
+            (mode === "system" &&
+              typeof window.matchMedia === "function" &&
+              window.matchMedia("(prefers-color-scheme: dark)").matches);
+          const resolved = dark ? "dark" : "light";
+          const root = document.documentElement;
+          root.classList.toggle("dark", dark);
+          root.setAttribute("data-theme", resolved);
+          root.setAttribute("data-theme-mode", mode);
+          root.style.colorScheme = resolved;
+        } catch {}
+      })();
+    </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet" />
   </head>

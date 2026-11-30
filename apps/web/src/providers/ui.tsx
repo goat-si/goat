@@ -6,7 +6,7 @@ import { DOT_COLOR, type Dot } from "./view.ts";
 import "./focus.css";
 
 export const FONT = '"SF Pro", system-ui, sans-serif';
-export const INK = "#0D0D0D", MUTED = "#5D5D5D", FAINT = "#8F8F8F", LINE = "#F0F0F0";
+export const INK = "var(--goat2-ink, #0D0D0D)", MUTED = "var(--goat2-muted, #5D5D5D)", FAINT = "var(--goat2-faint, #8F8F8F)", LINE = "var(--goat2-line, #F0F0F0)";
 export const text = (size: 11 | 12 | 13 | 14 | 15 | 18 | 20, color = INK, weight?: 500 | 600): CSSProperties => ({
   fontFamily: FONT, fontSize: size, color, lineHeight: { 11: "15px", 12: "17px", 13: "18px", 14: "20px", 15: "21px", 18: "25px", 20: "28px" }[size],
   ...(weight ? { fontWeight: weight } : {}),
@@ -19,8 +19,8 @@ export function Button({ children, primary, onClick, disabled, title, label }: {
     <button type="button" onClick={onClick} disabled={disabled} title={title} aria-label={label}
       style={{ all: "unset", boxSizing: "border-box", display: "flex", alignItems: "center", height: 28, paddingInline: 12, borderRadius: 8, cursor: disabled ? "default" : "pointer",
         opacity: disabled ? 0.5 : 1, flexShrink: 0,
-        ...(primary ? { backgroundColor: INK } : { boxShadow: "#DFDFDF 0px 0px 0px 1px inset" }) }}>
-      <span style={{ ...text(13, primary ? "#FFFFFF" : INK, 500), lineHeight: "16px", whiteSpace: "nowrap" }}>{children}</span>
+        ...(primary ? { backgroundColor: INK } : { boxShadow: "var(--goat2-border-strong, #DFDFDF) 0px 0px 0px 1px inset" }) }}>
+      <span style={{ ...text(13, primary ? "var(--goat2-primary-ink, #FFFFFF)" : INK, 500), lineHeight: "16px", whiteSpace: "nowrap" }}>{children}</span>
     </button>
   );
 }
@@ -33,8 +33,8 @@ export function Toggle({ on, onChange, disabled, label, title }: { on: boolean; 
   return (
     <button type="button" role="switch" aria-checked={on} aria-label={label} title={title} disabled={disabled} onClick={() => onChange?.(!on)}
       style={{ all: "unset", boxSizing: "border-box", display: "flex", alignItems: "center", justifyContent: on ? "end" : "start", flexShrink: 0, height: 18, width: 30, padding: 2,
-        borderRadius: 99, backgroundColor: on ? INK : "#D9D9D9", cursor: disabled ? "default" : "pointer", opacity: disabled ? 0.6 : 1 }}>
-      <span style={{ backgroundColor: "#FFFFFF", borderRadius: 99, height: 14, width: 14 }} />
+        borderRadius: 99, backgroundColor: on ? INK : "var(--goat2-toggle-off, #D9D9D9)", cursor: disabled ? "default" : "pointer", opacity: disabled ? 0.6 : 1 }}>
+      <span style={{ backgroundColor: "var(--goat2-primary-ink, #FFFFFF)", borderRadius: 99, height: 14, width: 14 }} />
     </button>
   );
 }
@@ -45,7 +45,7 @@ export function Logo({ icon, tile, size = 16 }: { icon: { driver: string } | { u
     ? <span style={{ backgroundImage: `url("${icon.url}")`, backgroundPosition: "50%", backgroundRepeat: "no-repeat", backgroundSize: "contain", height: size, width: size, flexShrink: 0 }} />
     : <ProviderGlyph driver={icon.driver} size={size} />;
   if (!tile) return <span style={{ display: "flex", flexShrink: 0, height: size, width: size, alignItems: "center", justifyContent: "center" }}>{mark}</span>;
-  return <span style={{ alignItems: "center", backgroundColor: "#F3F3F3", borderRadius: 8, display: "flex", flexShrink: 0, height: tile, width: tile, justifyContent: "center" }}>{mark}</span>;
+  return <span style={{ alignItems: "center", backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: 8, display: "flex", flexShrink: 0, height: tile, width: tile, justifyContent: "center" }}>{mark}</span>;
 }
 
 export function Section({ title, children, last, label }: { title: string; children: ReactNode; last?: boolean; label?: string }) {

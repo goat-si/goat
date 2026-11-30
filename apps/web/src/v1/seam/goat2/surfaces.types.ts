@@ -191,6 +191,12 @@ export declare const SettingsSidebarNav: ComponentType<{ pathname: string; place
 /** Settings > Providers (v1 ProviderSettingsPanel for GOAT 2's environment); instanceId focuses one provider. */
 export declare const ProvidersSettingsScreen: ComponentType<{ instanceId?: string }>;
 
+/** Settings > Appearance (Wave 6-W3, Part 6): reactive theme mode, contrast, diff colors, typography, and motion. */
+export declare const AppearanceSettingsScreen: ComponentType;
+
+/** Bootstraps the reactive theme store and live appearance CSS variables on document.documentElement. */
+export declare function initializeAppearance(): void;
+
 /** Settings > General: v1's tool-call visibility row (Show all / Hide successful / Hide all / Zen) for this browser. */
 export declare const GeneralSettingsScreen: ComponentType;
 
