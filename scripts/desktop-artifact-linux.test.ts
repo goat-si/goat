@@ -1,4 +1,4 @@
-import { assert, it } from "vitest";
+import { assert, it } from "@effect/vitest";
 import { configureLinuxArchives } from "./desktop-artifact-linux.ts";
 
 it("sorts amd64 deb data for standalone and AppImage release builds", () => {
