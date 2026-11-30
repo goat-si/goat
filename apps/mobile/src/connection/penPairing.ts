@@ -15,9 +15,10 @@ const refusedByNode = (error: unknown) =>
 // Pen 2 derives the invite PSK from its channel's protocol name, so a Dev app and a release machine (or the reverse)
 // meet as a 4401 refusal at dial. v1's flow reports any dial failure as unreachable; this names the real causes.
 const REFUSED_INVITE = "the machine refused this invite: it was used, expired or cancelled, or the machine runs a different GOAT channel (Dev or release) than this app";
-// A 409's reason is shown as is only when it is one the host is known to send. GOAT 1 @ 916b5ccc1b2 has no pairing
-// server; the one reason its flow names is "mismatch" (pairingFlow.test.ts:244). R-D's host follows v1.
-const KNOWN_REFUSALS: ReadonlySet<string> = new Set(["mismatch"]);
+// A 409's reason is shown as is only when it is one the host is known to send: "mismatch", the one reason v1's flow
+// names (pairingFlow.test.ts:244 @ 916b5ccc1b2), and the goat2 host's refusing phone_pairing_ended outcomes (R-D):
+// "declined" (the person said no), "expired" (invite or pairing timed out, or a newer QR replaced it), "full" (8 phones).
+const KNOWN_REFUSALS: ReadonlySet<string> = new Set(["mismatch", "declined", "expired", "full"]);
 const REFUSED_PAIRING = "the machine refused this pairing";
 
 /** v1's record with each private key replaced by the SecureStore item that holds it (goat.pen.key.<publicKey>). */

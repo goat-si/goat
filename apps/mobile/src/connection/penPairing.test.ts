@@ -90,8 +90,10 @@ describe("Pen mobile pairing", () => {
     expect(JSON.stringify([s.views, warn.mock.calls, error.mock.calls])).not.toContain(toBase64Url(secret));
     expect(s.keys.size).toBe(0);
     warn.mockRestore(); error.mockRestore();
-    const known = setup([{ status: 409, body: JSON.stringify({ reason: "mismatch" }) }]);
-    expect(await known.client.pair(qr)).toEqual({ tag: "refused", reason: "mismatch" });
+    for (const reason of ["mismatch", "declined", "expired", "full"]) {
+      const known = setup([{ status: 409, body: JSON.stringify({ reason }) }]);
+      expect(await known.client.pair(qr)).toEqual({ tag: "refused", reason });
+    }
   });
 
   it("stores one item per node and the private key only in its key item", async () => {
