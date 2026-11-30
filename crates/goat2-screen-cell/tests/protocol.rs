@@ -109,6 +109,83 @@ fn persistent_state_reset_and_distinct_undefined() {
 }
 
 #[test]
+fn expired_reset_preserves_state_and_declarations() {
+    let mut p = Process::new();
+    p.cell(
+        "init",
+        "screen.state.n = 41; let kept = 2; 1",
+        false,
+        deadline(5000),
+    );
+    assert_eq!(p.next()["status"], "completed");
+    p.cell(
+        "expired-reset",
+        "screen.state.n = 0",
+        true,
+        deadline(0).saturating_sub(1),
+    );
+    assert_eq!(p.next()["status"], "deadline");
+    p.cell("check", "screen.state.n + kept", false, deadline(5000));
+    let out = p.next();
+    assert_eq!(out["value"], 43, "{out}");
+}
+
+#[test]
+fn observation_descriptors_and_handles_survive_guest_conversion() {
+    let mut p = Process::new();
+    p.cell("observe", "const tab = await screen.tab(); let checks = []; for (const debug of [false,true]) { screen.debug = debug; const obs = await tab.observe(); checks.push(obs instanceof Object, obs.indexedText === 'hello', typeof obs.ref === 'function', !Object.keys(obs).includes('ref'), !Object.keys(obs).includes('indexedText'), Object.keys(obs).includes('targetRef') === debug, Object.getOwnPropertyDescriptor(obs,'ref').writable === false); const handle = obs.ref(1); await tab.click(handle); } checks", false, deadline(5000));
+    let bind = p.next();
+    let reference = json!({"id":"tab-1", "kind":"tab", "environmentId":"env", "runId":"run", "turnId":"turn", "generation":1});
+    p.send(json!({"t":"reply", "cellId":"observe", "callId":bind["callId"], "result":{"v":{"targetRef":reference}}}));
+    for _ in 0..2 {
+        let call = p.next();
+        assert_eq!(call["method"], "observe", "{call}");
+        let element = json!({"targetId":"tab-1", "observationId":"obs", "index":1});
+        p.send(json!({"t":"reply", "cellId":"observe", "callId":call["callId"], "result":{"v":{"targetRef":reference,"observationId":"obs","indexedText":"hello","elements":[{"index":1,"ref":element}]}}}));
+        let click = p.next();
+        assert_eq!(click["method"], "click", "{click}");
+        assert_eq!(click["args"][0]["ref"], element, "{click}");
+        p.reply("observe", click["callId"].as_u64().unwrap());
+    }
+    let out = p.next();
+    assert_eq!(
+        out["value"],
+        json!([
+            true, true, true, true, true, true, true, true, true, true, true, true, true, true
+        ]),
+        "{out}"
+    );
+}
+
+#[test]
+fn target_surfaces_and_exposed_data_use_guest_prototypes() {
+    for (method, code, kind) in [
+        ("select_tab", "screen.tab()", "tab"),
+        (
+            "bind_app",
+            "screen.app({bundle_id:'example',window_id:1})",
+            "app",
+        ),
+    ] {
+        let mut p = Process::new();
+        let code = format!(
+            "const target = await {code}; [target instanceof Object, target.targetRef instanceof Object, target.capabilities instanceof Array, Object.keys(target).includes('targetRef'), Object.keys(target).includes('capabilities'), target.capabilities.includes('observe'), typeof target.observe === 'function']"
+        );
+        p.cell("surface", &code, false, deadline(5000));
+        let bind = p.next();
+        assert_eq!(bind["method"], method, "{bind}");
+        let reference = json!({"id":"target-1", "kind":kind, "environmentId":"env", "runId":"run", "turnId":"turn", "generation":1});
+        p.send(json!({"t":"reply", "cellId":"surface", "callId":bind["callId"], "result":{"v":{"targetRef":reference}}}));
+        let out = p.next();
+        assert_eq!(
+            out["value"],
+            json!([true, true, true, true, true, true, true]),
+            "{out}"
+        );
+    }
+}
+
+#[test]
 fn calls_are_bounded_and_stale_replies_ignored() {
     let mut p = Process::new();
     p.cell("calls", "let valid = true; for (let i=0; i<16; i++) valid &&= (await screen.listTabs()).length === 0; try { await screen.listTabs(); valid = false } catch (e) {} valid", false, deadline(5000));

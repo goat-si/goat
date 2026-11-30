@@ -234,10 +234,16 @@ const __guestThen = __guestPromise.prototype.then;
 const __guestValue = (value) => {
   if (value === null || typeof value !== 'object' || __surfaces.has(value) || __handles.has(value)) return value;
   const array = Array.isArray(value);
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== null && prototype !== Object.prototype && prototype !== Array.prototype &&
+      prototype !== __guestObjectPrototype && prototype !== __guestArrayPrototype) return value;
   const copy = array ? [] : Object.create(__guestObjectPrototype);
   if (array) Object.setPrototypeOf(copy, __guestArrayPrototype);
-  for (const key of Object.keys(value))
-    Object.defineProperty(copy, key, {value: __guestValue(value[key]), enumerable: true, writable: true, configurable: true});
+  for (const key of Reflect.ownKeys(value)) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if ('value' in descriptor) descriptor.value = __guestValue(descriptor.value);
+    Object.defineProperty(copy, key, descriptor);
+  }
   const binding = __referenceKeys.get(value);
   if (binding !== undefined) __referenceKeys.set(copy, binding);
   return copy;
@@ -363,6 +369,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
   if (bindingKey === undefined) throw new ScreenError('unknown_outcome', 'Target binding was not retained; observe before retrying.', false);
   let ref = __freeze({ ...(binding.targetRef ?? binding) });
   __referenceKeys.set(ref, bindingKey);
+  let guestRef = __freeze(__guestValue(ref));
   let currentWindowId = extraProps.windowId;
   let currentNote = note;
   const tab = ref.kind === 'tab';
@@ -527,6 +534,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
         observation.targetRef.generation > ref.generation) {
       ref = __freeze({ ...observation.targetRef });
       __referenceKeys.set(ref, bindingKey);
+      guestRef = __freeze(__guestValue(ref));
       if (seen.image) { seen.image = undefined; seen.replaced = true; }
       const sheetMatch = typeof observation.scope === 'string' ? /^sheet \d+ of window (\d+)/.exec(observation.scope) : null;
       if (sheetMatch) {
@@ -876,10 +884,12 @@ const __target = (binding, note, owner, extraProps = {}) => {
   }
   Object.defineProperties(surface, {
     generation: { get: () => ref.generation, enumerable: true },
-    targetRef: { get: () => ref, enumerable: true },
+    targetRef: { get: () => guestRef, enumerable: true },
     note: { get: () => currentNote, enumerable: true },
     ...(!tab ? { windowId: { get: () => currentWindowId, enumerable: true } } : {}),
   });
+  surface.capabilities = __guestValue(surface.capabilities);
+  Object.setPrototypeOf(surface, __guestObjectPrototype);
   __surfaces.add(surface);
   return Object.freeze(surface);
 };

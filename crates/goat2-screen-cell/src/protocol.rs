@@ -637,8 +637,11 @@ fn cell_deadline(
     absolute_ms: u64,
     wall_ms: u64,
     rebuild: impl FnOnce() -> io::Result<()>,
-    clock: impl FnOnce() -> (u64, Instant),
+    mut clock: impl FnMut() -> (u64, Instant),
 ) -> io::Result<Option<Instant>> {
+    if clock().0 >= absolute_ms {
+        return Ok(None);
+    }
     rebuild()?;
     let (now, instant) = clock();
     let remaining = absolute_ms.saturating_sub(now).min(wall_ms);
