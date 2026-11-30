@@ -342,6 +342,7 @@ pub fn render_limits() -> String {
         REQUEST_CONTEXT_MAX_CHARS,
         LOG_FORMAT_VERSION,
         CARD_FILE_FORMAT_VERSION,
+        HOST_FRAME_MAX_BYTES,
         MAX_SAFE_WIRE_INTEGER,
         CARD_TITLE_MAX_CHARS,
         NEEDS_YOU_SUMMARY_MAX_CHARS,

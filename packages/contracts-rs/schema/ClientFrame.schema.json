@@ -2862,7 +2862,7 @@
       "type": "object"
     },
     {
-      "description": "Older lines for scroll-back: up to `limit` lines with `seq < before`.",
+      "description": "Older lines for scroll-back: up to `limit` lines with `seq < before`.\nA page also stops before [crate::limits::REPLAY_MAX_BYTES] of encoded lines (v1\nthreadHistoryPaging.ts:16-21 @ 916b5ccc1b2), except that its first line always goes, so a\npage stays under [crate::limits::HOST_FRAME_MAX_BYTES].",
       "properties": {
         "before": {
           "format": "uint64",

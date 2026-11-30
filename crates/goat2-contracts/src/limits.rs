@@ -122,6 +122,20 @@ pub const CLIENT_FRAME_ID_MAX_UTF16: usize = 256;
 /// Largest client WebSocket message (and frame) the host accepts. Client frames carry text only;
 /// attachment bytes travel as blob references, so this bounds a pasted prompt.
 pub const WS_MAX_CLIENT_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
+/// Largest frame (one serialized JSON message) a host sends (C5-28; M-A and R-D for the phone and
+/// relay paths, lane E): the mirror of [WS_MAX_CLIENT_MESSAGE_BYTES]. A host never sends a frame
+/// above it.
+/// 1. Each producer keeps its frames under the cap by its own budget: `read_page` and the replay
+///    on subscribe stop at [REPLAY_MAX_BYTES] of encoded lines, inbox parts at
+///    [INBOX_PART_MAX_BYTES], file contents at [WORKSPACE_FILE_CONTENTS_MAX_BYTES], git status at
+///    [WORKSPACE_GIT_STATUS_MAX_PATH_BYTES], command output goes as a tail in pieces, and text
+///    above [BLOB_THRESHOLD_BYTES] is kept in a blob.
+/// 2. A frame that would still be over the cap is never sent truncated. A subscription's frame
+///    becomes an `error` frame for that `subId` with code `payload_too_large` and fixed text; the
+///    subscription stays open and continues with its next frame where it can. A command's answer
+///    becomes `command_result` with `resource_exhausted` / `payload_too_large`. The host logs it.
+/// 3. A single unit over the cap (one log line, one item) is refused the same way and never cut.
+pub const HOST_FRAME_MAX_BYTES: usize = 8 * 1024 * 1024;
 /// Terminal grid bounds for `terminal_open`, `subscribe_terminal` and `terminal_resize`
 /// (v1 `packages/contracts/src/terminal.ts:164-169` @916b5ccc1b2).
 pub const TERMINAL_COLS_MAX: u16 = 1000;

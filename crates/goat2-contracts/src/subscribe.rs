@@ -1058,6 +1058,9 @@ pub enum ClientFrame {
         sub_id: String,
     },
     /// Older lines for scroll-back: up to `limit` lines with `seq < before`.
+    /// A page also stops before [crate::limits::REPLAY_MAX_BYTES] of encoded lines (v1
+    /// threadHistoryPaging.ts:16-21 @ 916b5ccc1b2), except that its first line always goes, so a
+    /// page stays under [crate::limits::HOST_FRAME_MAX_BYTES].
     ReadPage {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
@@ -2530,6 +2533,9 @@ pub enum AgentSurfaceErrorCode {
 ///   (stale notes revision; planned, not sent yet);
 /// - `resource_exhausted` / `child_budget`;
 /// - `invalid_request` / `invalid_request`, `payload_too_large`;
+/// - `resource_exhausted` / `payload_too_large`: the answer would have been over
+///   [crate::limits::HOST_FRAME_MAX_BYTES] (C5-28), so it was not sent; the same request gets
+///   the same answer, so narrow it;
 /// - `unavailable` / `not_available` (the command's host module has not landed yet);
 /// - `unknown_outcome` / `unknown_outcome`;
 /// - `internal` / `internal`.
@@ -2570,6 +2576,10 @@ pub struct CommandError {
 }
 
 /// Frames the host sends.
+///
+/// No frame is larger than [crate::limits::HOST_FRAME_MAX_BYTES] serialized (C5-28): a frame that
+/// would be is replaced by an `error` frame with code `payload_too_large` (a subscription) or a
+/// `command_result` error (a command), never sent cut.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(
     tag = "type",
@@ -3004,6 +3014,9 @@ pub enum HostFrame {
         thread_id: ThreadId,
         patch: crate::vcs::DiffPatch,
     },
+    /// A refusal or failure tied to a subscription (`subId`) or a request (`reqId`). Codes include
+    /// `payload_too_large` (C5-28): the frame for that subscription would have been over
+    /// [crate::limits::HOST_FRAME_MAX_BYTES], so it was not sent; the subscription stays open.
     Error {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
