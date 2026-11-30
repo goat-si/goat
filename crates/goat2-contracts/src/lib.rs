@@ -13,6 +13,7 @@ pub(crate) use open_enum::open_enum;
 
 pub mod attention;
 pub mod bot;
+pub mod browse;
 pub mod capabilities;
 pub mod card;
 pub mod codegen;
@@ -57,6 +58,7 @@ pub mod worktrees_directory;
 
 pub use attention::*;
 pub use bot::*;
+pub use browse::*;
 pub use capabilities::*;
 pub use card::*;
 pub use cursor::*;

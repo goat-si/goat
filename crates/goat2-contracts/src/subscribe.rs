@@ -837,6 +837,19 @@ pub enum ClientFrame {
         client_request_id: String,
         thread_id: ThreadId,
         item_id: ItemId,
+        /// The run whose `item.completed` to return (C5-27). Item ids can repeat across runs in
+        /// older logs (ACP before P2-B's fix); pass `runId` to address one turn's item. Absent:
+        /// the newest `item.completed` with that `itemId`, as before. Absent-only (null invalid),
+        /// 1..=256 UTF-16 units like the other client frame ids (serde; the schema's `maxLength`
+        /// counts code points, so it admits up to 256 supplementary characters that serde refuses).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "optional_client_run_id"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1, max = 256))]
+        run_id: Option<RunId>,
     },
     /// Mint a URL for one of the thread's attachments (html-render and McpApp frames load it).
     /// Answer: `command_result` with `assetUrl`; code `not_found` with reason `thread_not_found` for a
@@ -1058,6 +1071,13 @@ pub enum ClientFrame {
         sub_id: String,
     },
     /// Older lines for scroll-back: up to `limit` lines with `seq < before`.
+    /// A page also stops before [crate::limits::REPLAY_MAX_BYTES] of encoded lines (v1
+    /// threadHistoryPaging.ts:16-21 @ 916b5ccc1b2), except that its first line always goes, so a
+    /// page is at most that budget plus one line. Item text above the blob threshold is kept in a
+    /// blob, so a line near [crate::limits::HOST_FRAME_MAX_BYTES] is not expected. If a page's first
+    /// line would still put the page over the cap, the request gets an `error` frame with its
+    /// `reqId` and code `payload_too_large` (C5-28 rule 3). Known limit: scroll-back cannot pass that
+    /// line; nothing is cut or skipped silently.
     ReadPage {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
@@ -1252,6 +1272,59 @@ pub enum ClientFrame {
         client_request_id: String,
         cwd: String,
         directory_path: String,
+    },
+    /// Browse the host's folders by a typed path (C5-23, P5-U's Add project; v1 `filesystem.browse`,
+    /// `FilesystemBrowseInput` filesystem.ts:29-33 @ 916b5ccc1b2). Closed. `partialPath` and `cwd`
+    /// are trimmed (ECMAScript whitespace, as v1 `TrimmedNonEmptyString`), non-empty and at most
+    /// [crate::limits::BROWSE_PATH_MAX_UTF16] UTF-16 units (serde is authoritative; the schema's
+    /// `maxLength` counts code points before trimming). Answer: `command_result` with
+    /// `directoryBrowse`.
+    ///
+    /// The host follows v1 `WorkspaceEntries.ts` (`resolveBrowseTarget` :131-155, `browse`
+    /// :245-310): `~`, `~/` and `~\` expand to the host's home, in `partialPath` and in `cwd`
+    /// (not `~user`); `/` and `\` are both separators on every host. A relative `partialPath`
+    /// (`.`, `..`, or starting with `./`, `../`, `.\`, `..\`) resolves against `cwd`; without
+    /// `cwd` it is refused. GOAT 2: so is a bare name such as `foo` without `cwd` (v1 resolved it
+    /// against the server process's folder); with `cwd` it resolves against `cwd`. A `partialPath`
+    /// that ends in a separator, or is `~`, lists that folder; any other lists its parent, keeping
+    /// names that start with the last segment of the resolved path, compared case-insensitively
+    /// (no Unicode normalization: a client filters its own results too). Entries starting with `.`
+    /// are listed only when a folder is listed (separator or `~`) or the prefix starts with `.`.
+    /// Only folders and symlinks to folders are listed: a symlink's target is checked with a 1 s
+    /// timeout, at most 2 checks at once on the whole host, and a link past that limit or that does
+    /// not answer is left out. Entries are sorted by name in natural order (case-insensitive, runs
+    /// of digits compared as numbers; GOAT 2's fixed stand-in for v1's `localeCompare` with
+    /// `numeric: true`). A folder the host may not read (EACCES, EPERM) answers an empty list. At
+    /// most [crate::limits::BROWSE_ENTRIES_MAX] entries are kept, the first in that order, with
+    /// `truncated` set; a client that sees `truncated` while it filters a listed folder itself sends
+    /// the typed name without the trailing separator, so the host does the filtering.
+    ///
+    /// Refusals (`code` / `reason`; v1 `FilesystemBrowseFailure`): `invalid_request` /
+    /// `windows_path_unsupported` (a Windows `partialPath` on a host that is not Windows; `cwd` is
+    /// not checked), `failed_precondition` / `current_project_required` (a relative or bare
+    /// `partialPath` without `cwd`), `not_found` / `path_missing` (the folder does not exist; v1's
+    /// `pathMissing` flag on `read_directory_failed`), `failed_precondition` /
+    /// `read_directory_failed` (any other read failure, as the files module refuses an unreadable
+    /// folder). A message never carries the path. It is a read: the `clientRequestId` is reserved
+    /// with its arguments (another command or other arguments on it are an `idempotency_conflict`),
+    /// but each identical frame reads afresh and is never replayed. A host build that does not
+    /// serve it yet answers `unavailable` / `not_available` (passing: a resend runs again once it
+    /// does).
+    #[serde(deserialize_with = "closed_browse_directory")]
+    #[schemars(extend("additionalProperties" = false))]
+    BrowseDirectory {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[schemars(length(min = 1, max = 512), regex(pattern = r"\S"))]
+        partial_path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1, max = 512), regex(pattern = r"\S"))]
+        cwd: Option<String>,
     },
     /// Read a file of a workspace (lane P3-F; v1 `projects.readFile`, `ProjectReadFileInput`
     /// project.ts:454-460 @ 916b5ccc1b2). `relativePath` is relative to `cwd`, or an absolute host
@@ -2280,6 +2353,9 @@ impl ClientFrame {
             | Self::WorkspaceListEntries {
                 client_request_id, ..
             }
+            | Self::BrowseDirectory {
+                client_request_id, ..
+            }
             | Self::WorkspaceReadFile {
                 client_request_id, ..
             }
@@ -2434,6 +2510,15 @@ pub struct CommandValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub workspace_listing: Option<crate::workspace_files::WorkspaceListing>,
+    /// `browse_directory`: the folder listed and its matching child folders (C5-23).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::browse::DirectoryBrowse")]
+    pub directory_browse: Option<crate::browse::DirectoryBrowse>,
     /// `workspace_read_file`: the file's text (or one page of it).
     #[serde(
         default,
@@ -2535,6 +2620,9 @@ pub enum AgentSurfaceErrorCode {
 ///   (stale notes revision; planned, not sent yet);
 /// - `resource_exhausted` / `child_budget`;
 /// - `invalid_request` / `invalid_request`, `payload_too_large`;
+/// - `resource_exhausted` / `payload_too_large`: the answer would have been over
+///   [crate::limits::HOST_FRAME_MAX_BYTES] (C5-28), so it was not sent; the same request gets
+///   the same answer, so narrow it;
 /// - `unavailable` / `not_available` (the command's host module has not landed yet);
 /// - `unknown_outcome` / `unknown_outcome`;
 /// - `internal` / `internal`.
@@ -2575,6 +2663,10 @@ pub struct CommandError {
 }
 
 /// Frames the host sends.
+///
+/// No frame is larger than [crate::limits::HOST_FRAME_MAX_BYTES] serialized (C5-28): a frame that
+/// would be is replaced by an `error` frame with code `payload_too_large` (a subscription) or a
+/// `command_result` error (a command), never sent cut.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(
     tag = "type",
@@ -3021,6 +3113,9 @@ pub enum HostFrame {
         thread_id: ThreadId,
         patch: crate::vcs::DiffPatch,
     },
+    /// A refusal or failure tied to a subscription (`subId`) or a request (`reqId`). Codes include
+    /// `payload_too_large` (C5-28): the frame for that subscription would have been over
+    /// [crate::limits::HOST_FRAME_MAX_BYTES], so it was not sent; the subscription stays open.
     Error {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
@@ -3116,6 +3211,12 @@ pub(crate) fn present_client_frame_id<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<Option<String>, D::Error> {
     client_frame_id(d).map(Some)
+}
+
+fn optional_client_run_id<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<RunId>, D::Error> {
+    client_frame_id(d).map(|id| Some(RunId(id)))
 }
 
 fn merge_thread_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ThreadId, D::Error> {
@@ -3473,6 +3574,41 @@ type WorkspaceReadFileFields = (
     Option<bool>,
     Option<crate::workspace_files::WorkspaceFileRange>,
 );
+/// A `browse_directory` path: trimmed of ECMAScript whitespace (v1 `TrimmedNonEmptyString`), then
+/// non-empty and at most [crate::limits::BROWSE_PATH_MAX_UTF16] UTF-16 units.
+fn browse_path(raw: String) -> Option<String> {
+    let trimmed = raw.trim_matches(crate::serde_util::is_ecmascript_whitespace);
+    let units = trimmed.encode_utf16().count();
+    (1..=crate::limits::BROWSE_PATH_MAX_UTF16)
+        .contains(&units)
+        .then(|| trimmed.to_owned())
+}
+
+/// `browse_directory` is closed; both paths are trimmed and bounded (no value is echoed on refusal).
+fn closed_browse_directory<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<(String, String, String, Option<String>), D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        partial_path: String,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        cwd: Option<String>,
+    }
+    let invalid = || serde::de::Error::custom("invalid client frame");
+    let r = Raw::deserialize(d).map_err(|_| invalid())?;
+    let partial_path = browse_path(r.partial_path).ok_or_else(invalid)?;
+    let cwd = match r.cwd {
+        Some(cwd) => Some(browse_path(cwd).ok_or_else(invalid)?),
+        None => None,
+    };
+    Ok((r.req_id, r.client_request_id, partial_path, cwd))
+}
+
 /// `workspace_read_file` is closed; the path and range are bounded (no value is echoed on refusal).
 fn closed_workspace_read_file<'de, D: serde::Deserializer<'de>>(
     d: D,

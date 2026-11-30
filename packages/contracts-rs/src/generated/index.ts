@@ -89,6 +89,8 @@ export type * from "./DiffListState.ts";
 export type * from "./DiffPatch.ts";
 export type * from "./DiffScope.ts";
 export type * from "./DirectRoute.ts";
+export type * from "./DirectoryBrowse.ts";
+export type * from "./DirectoryBrowseEntry.ts";
 export type * from "./EngineAttempt.ts";
 export type * from "./EngineChoice.ts";
 export type * from "./EngineConfig.ts";

@@ -7,6 +7,7 @@ import type { Epoch } from "./Epoch.ts";
 import type { FollowUpMode } from "./FollowUpMode.ts";
 import type { ForkedFrom } from "./ForkedFrom.ts";
 import type { HandoffPending } from "./HandoffPending.ts";
+import type { IsoDateTime } from "./IsoDateTime.ts";
 import type { LastTitleRegeneration } from "./LastTitleRegeneration.ts";
 import type { LatestRunOutcome } from "./LatestRunOutcome.ts";
 import type { MachineRef } from "./MachineRef.ts";
@@ -89,6 +90,14 @@ sideChatOf?: ThreadId, engine: EngineConfig, engineRef: EngineRef | null, status
  * and end republish the card, so the cards stream carries it.
  */
 activeRunId?: RunId,
+/**
+ * When the run in `activeRunId` started (C5-25, lane F: the live "Working 3m" on lists): the
+ * `run.started` line's `at`, copied from `Fold.activeRunStartedAt` like `activeRunId`, and
+ * cleared with it. Absent-only; null is invalid. Absent while a run is active means unknown:
+ * a store before lane A's fold of this field, an active run resumed from a checkpoint written
+ * before it, or a relayed card (as for `activeRunId`). A client then shows plain "Working".
+ */
+activeRunStartedAt?: IsoDateTime,
 /**
  * Start of the last answer, at most [CARD_EXCERPT_MAX_CHARS] characters (v1
  * `latestAnswerExcerpt`).

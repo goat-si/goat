@@ -37,6 +37,10 @@ import type { TurnItem } from "./TurnItem.ts";
 
 /**
  * Frames the host sends.
+ *
+ * No frame is larger than [crate::limits::HOST_FRAME_MAX_BYTES] serialized (C5-28): a frame that
+ * would be is replaced by an `error` frame with code `payload_too_large` (a subscription) or a
+ * `command_result` error (a command), never sent cut.
  */
 export type HostFrame = { "type": "fleet", subId: string, snapshot: FleetSnapshot, } | { "type": "host_status", subId: string, pressure: HostPressure, disk: HostDiskPressure, admission: HostAdmission, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "providers", subId: string, providers: Array<ServerProviderEntry>,
 /**

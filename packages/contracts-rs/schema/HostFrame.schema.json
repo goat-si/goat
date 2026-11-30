@@ -1146,7 +1146,7 @@
       ]
     },
     "CommandError": {
-      "description": "`command_result.error`, the v1 `AgentSurfaceError` shape.\n\nReasons the host uses (code / reason), as `goat2-host` `api/commands.rs` `Reason::code` maps them:\n- `not_found` / `thread_not_found`, `request_not_found`, `bot_not_found`, `attachment_not_found`\n  (`create_asset_url`), `provider_not_found`;\n- `permission_denied` / `not_allowed`;\n- `failed_precondition` / `steer_refused` (a steer refused at admission, nothing sent),\n  `restart_required`, `driver_unavailable`;\n- `conflict` / `idempotency_conflict` (same `clientRequestId`, different arguments), `not_queued` (the\n  input left the queue, or `reorder_queued` did not list exactly the queued inputs), `stale_run` (the\n  thread received another run before settlement, v1 Orchestrator.ts:2801-2806), and `notes_changed`\n  (stale notes revision; planned, not sent yet);\n- `resource_exhausted` / `child_budget`;\n- `invalid_request` / `invalid_request`, `payload_too_large`;\n- `unavailable` / `not_available` (the command's host module has not landed yet);\n- `unknown_outcome` / `unknown_outcome`;\n- `internal` / `internal`.\n\n`workspace_read_file` and `workspace_write_file` refuse with a v1\n`ProjectFileFailure` tag as `reason` (project.ts:482-491 @ 916b5ccc1b2; an open domain, so a\nnewer host may add tags), as `goat2-host` `files/file_io.rs` `FileFailure` maps them:\n`permission_denied` / `workspace_path_outside_root`, `resolved_path_outside_root`;\n`failed_precondition` / `path_not_file`, `binary_file`, `unsupported_text_format`;\n`conflict` / `changed_on_disk`; `not_found` / `deleted_on_disk`; `internal` / `operation_failed`.\nMessages never include the path or contents.\n`workspace_asset_url` is not served yet: once its `clientRequestId` is reserved it is answered\n`unavailable` / `not_available`; a reservation that fails (for example `conflict` /\n`idempotency_conflict`) is answered with that reservation error instead.\n\n`workspace_list_entries` refuses with the listing's own reasons (`files/paths.rs` `FilesError`):\n`invalid_request` / `invalid_request` (root not absolute); `not_found` / `workspace_root_not_found`;\n`failed_precondition` / `workspace_root_not_directory`; `internal` / `workspace_root_stat_failed`;\n`not_found` / `directory_list_failed` (the folder is gone) or `failed_precondition` /\n`directory_list_failed` (a path outside the workspace or inside `.git`, not a folder, or a folder\nthat could not be read).\n\nThe project frames (`create_project`, `update_project`, `delete_project`,\n`open_project_folder`) refuse with the reasons listed on `create_project`: `project_not_found`,\n`project_conflict`, `project_not_empty`, `project_invalid` and `project_operation`.",
+      "description": "`command_result.error`, the v1 `AgentSurfaceError` shape.\n\nReasons the host uses (code / reason), as `goat2-host` `api/commands.rs` `Reason::code` maps them:\n- `not_found` / `thread_not_found`, `request_not_found`, `bot_not_found`, `attachment_not_found`\n  (`create_asset_url`), `provider_not_found`;\n- `permission_denied` / `not_allowed`;\n- `failed_precondition` / `steer_refused` (a steer refused at admission, nothing sent),\n  `restart_required`, `driver_unavailable`;\n- `conflict` / `idempotency_conflict` (same `clientRequestId`, different arguments), `not_queued` (the\n  input left the queue, or `reorder_queued` did not list exactly the queued inputs), `stale_run` (the\n  thread received another run before settlement, v1 Orchestrator.ts:2801-2806), and `notes_changed`\n  (stale notes revision; planned, not sent yet);\n- `resource_exhausted` / `child_budget`;\n- `invalid_request` / `invalid_request`, `payload_too_large`;\n- `resource_exhausted` / `payload_too_large`: the answer would have been over\n  [crate::limits::HOST_FRAME_MAX_BYTES] (C5-28), so it was not sent; the same request gets\n  the same answer, so narrow it;\n- `unavailable` / `not_available` (the command's host module has not landed yet);\n- `unknown_outcome` / `unknown_outcome`;\n- `internal` / `internal`.\n\n`workspace_read_file` and `workspace_write_file` refuse with a v1\n`ProjectFileFailure` tag as `reason` (project.ts:482-491 @ 916b5ccc1b2; an open domain, so a\nnewer host may add tags), as `goat2-host` `files/file_io.rs` `FileFailure` maps them:\n`permission_denied` / `workspace_path_outside_root`, `resolved_path_outside_root`;\n`failed_precondition` / `path_not_file`, `binary_file`, `unsupported_text_format`;\n`conflict` / `changed_on_disk`; `not_found` / `deleted_on_disk`; `internal` / `operation_failed`.\nMessages never include the path or contents.\n`workspace_asset_url` is not served yet: once its `clientRequestId` is reserved it is answered\n`unavailable` / `not_available`; a reservation that fails (for example `conflict` /\n`idempotency_conflict`) is answered with that reservation error instead.\n\n`workspace_list_entries` refuses with the listing's own reasons (`files/paths.rs` `FilesError`):\n`invalid_request` / `invalid_request` (root not absolute); `not_found` / `workspace_root_not_found`;\n`failed_precondition` / `workspace_root_not_directory`; `internal` / `workspace_root_stat_failed`;\n`not_found` / `directory_list_failed` (the folder is gone) or `failed_precondition` /\n`directory_list_failed` (a path outside the workspace or inside `.git`, not a folder, or a folder\nthat could not be read).\n\nThe project frames (`create_project`, `update_project`, `delete_project`,\n`open_project_folder`) refuse with the reasons listed on `create_project`: `project_not_found`,\n`project_conflict`, `project_not_empty`, `project_invalid` and `project_operation`.",
       "properties": {
         "code": {
           "$ref": "#/$defs/AgentSurfaceErrorCode"
@@ -1228,6 +1228,10 @@
             "boolean",
             "null"
           ]
+        },
+        "directoryBrowse": {
+          "$ref": "#/$defs/DirectoryBrowse",
+          "description": "`browse_directory`: the folder listed and its matching child folders (C5-23)."
         },
         "globalSkills": {
           "anyOf": [
@@ -2215,6 +2219,48 @@
         }
       ]
     },
+    "DirectoryBrowse": {
+      "description": "`command_result.value.directoryBrowse` (v1 `FilesystemBrowseResult`): the folder that was listed\nand its child folders that match the typed prefix.",
+      "properties": {
+        "entries": {
+          "description": "Child folders (and symlinks to folders) whose names start with the typed prefix, in natural\norder; at most [crate::limits::BROWSE_ENTRIES_MAX], the first in that order (a host rule).",
+          "items": {
+            "$ref": "#/$defs/DirectoryBrowseEntry"
+          },
+          "type": "array"
+        },
+        "parentPath": {
+          "description": "The folder listed, absolute, `~` already expanded by the host.",
+          "type": "string"
+        },
+        "truncated": {
+          "const": true,
+          "description": "`true` when the host left entries out to stay within\n[crate::limits::BROWSE_ENTRIES_MAX] (GOAT 2; v1 had no bound). Absent otherwise, never\n`false` or null."
+        }
+      },
+      "required": [
+        "parentPath",
+        "entries"
+      ],
+      "type": "object"
+    },
+    "DirectoryBrowseEntry": {
+      "description": "v1 `FilesystemBrowseEntry`.",
+      "properties": {
+        "fullPath": {
+          "description": "Absolute path of the folder: what the client sends on (for example as\n`open_project_folder.workspaceRoot`).",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "fullPath"
+      ],
+      "type": "object"
+    },
     "EngineConfig": {
       "description": "Engine settings for a thread, with v1 `OrchestrationV2AppThread` field names.",
       "properties": {
@@ -2682,6 +2728,10 @@
         "activeRunReachedEngine": {
           "description": "True once `run.accepted`, an `item.completed` or `request.opened` for the active run, or\n`input.delivered {as: turn, outcome: accepted}` for one of its inputs is folded (steer\ndeliveries do not count). Restart settlement: true -> `interrupted`, false -> `unknown`.",
           "type": "boolean"
+        },
+        "activeRunStartedAt": {
+          "$ref": "#/$defs/IsoDateTime",
+          "description": "The active run's `run.started` `at` (C5-25): set with `activeRunId` and cleared with it\n(`run.finished`, restart settlement). Absent-only; null is invalid; checkpoints written\nbefore this field read as absent, which means unknown while a run is active."
         },
         "counters": {
           "$ref": "#/$defs/FoldCounters"
@@ -4083,7 +4133,7 @@
           "type": "integer"
         },
         "v": {
-          "description": "Line format version: [LOG_FORMAT_VERSION], or\n[crate::limits::PROVIDER_SWITCHED_LINE_VERSION] on a `provider.switched` line\n([LogEvent::line_version]; [LogLine::new] sets it).",
+          "description": "Line format version: [LOG_FORMAT_VERSION], or\n[crate::limits::PROVIDER_SWITCHED_LINE_VERSION] on a `provider.switched` line and on a\n`checkpoint` whose fold holds a pending handoff ([LogEvent::line_version]; [LogLine::new]\nsets it).",
           "format": "uint32",
           "maximum": 4294967295,
           "minimum": 0,
@@ -7823,6 +7873,10 @@
           "$ref": "#/$defs/RunId",
           "description": "Active run for per-row lifecycle, absent-only. A child with status `needs_you` and an\nactive run is still running; `latestRunOutcome` describes only the last finished run.\n\nPopulated by the store since goat2 9c135e0: set from Fold.activeRunId in refresh_counts\n(also when a card is loaded, so cached and old cards are corrected), present while a run is\nactive (including `needs_you` mid-run), cleared by restart settlement. So on a card a\ncurrent host serves, absence means no active run. On a relayed card (`machine` is set)\nabsence is unknown: MeshHello carries no protocol bump or capability for this field, so a\nclient cannot tell whether the originating machine's store sets it.\n\nPersisted in card.json and checkpoints (not wire-only). Once populated, the store\nrecomputes it on every load, so a stale stored value does not survive, and run start\nand end republish the card, so the cards stream carries it."
         },
+        "activeRunStartedAt": {
+          "$ref": "#/$defs/IsoDateTime",
+          "description": "When the run in `activeRunId` started (C5-25, lane F: the live \"Working 3m\" on lists): the\n`run.started` line's `at`, copied from `Fold.activeRunStartedAt` like `activeRunId`, and\ncleared with it. Absent-only; null is invalid. Absent while a run is active means unknown:\na store before lane A's fold of this field, an active run resumed from a checkpoint written\nbefore it, or a relayed card (as for `activeRunId`). A client then shows plain \"Working\"."
+        },
         "appliedSeq": {
           "description": "Last `goat.jsonl` seq folded into this card, at most [crate::limits::MAX_SAFE_WIRE_INTEGER].",
           "format": "uint64",
@@ -10691,7 +10745,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Frames the host sends.",
+  "description": "Frames the host sends.\n\nNo frame is larger than [crate::limits::HOST_FRAME_MAX_BYTES] serialized (C5-28): a frame that\nwould be is replaced by an `error` frame with code `payload_too_large` (a subscription) or a\n`command_result` error (a command), never sent cut.",
   "oneOf": [
     {
       "description": "Entire live fleet snapshot, sent on subscribe and whenever it changes; never stored.",
@@ -11358,6 +11412,7 @@
       "type": "object"
     },
     {
+      "description": "A refusal or failure tied to a subscription (`subId`) or a request (`reqId`). Codes include\n`payload_too_large` (C5-28): the frame for that subscription would have been over\n[crate::limits::HOST_FRAME_MAX_BYTES], so it was not sent; the subscription stays open.",
       "properties": {
         "code": {
           "type": "string"

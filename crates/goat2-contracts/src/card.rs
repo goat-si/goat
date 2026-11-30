@@ -515,6 +515,19 @@ pub struct ThreadCard {
     #[ts(optional)]
     #[schemars(with = "RunId")]
     pub active_run_id: Option<RunId>,
+    /// When the run in `activeRunId` started (C5-25, lane F: the live "Working 3m" on lists): the
+    /// `run.started` line's `at`, copied from `Fold.activeRunStartedAt` like `activeRunId`, and
+    /// cleared with it. Absent-only; null is invalid. Absent while a run is active means unknown:
+    /// a store before lane A's fold of this field, an active run resumed from a checkpoint written
+    /// before it, or a relayed card (as for `activeRunId`). A client then shows plain "Working".
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::IsoDateTime")]
+    pub active_run_started_at: Option<crate::IsoDateTime>,
     /// Start of the last answer, at most [CARD_EXCERPT_MAX_CHARS] characters (v1
     /// `latestAnswerExcerpt`).
     pub latest_answer_excerpt: String,
@@ -650,7 +663,9 @@ pub struct ThreadCard {
     pub open_resends: Option<u32>,
 }
 
-/// `threads/<threadId>/card.json`: `{"v":1,"card":ThreadCard,"fold":Fold}`, replaced atomically.
+/// `threads/<threadId>/card.json`: `{"v":1,"card":ThreadCard,"fold":Fold}`, replaced atomically. `v` is
+/// [crate::limits::CARD_FILE_PENDING_HANDOFF_VERSION] (2) while the fold holds a pending handoff
+/// ([CardFile::version_for]; C5-24); the card index row stores the same document.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CardFile {

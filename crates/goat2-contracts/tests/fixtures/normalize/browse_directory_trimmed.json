@@ -1,0 +1,15 @@
+{
+  "root": "client_frame",
+  "input": {
+    "type": "browse_directory",
+    "reqId": "r",
+    "clientRequestId": "c",
+    "partialPath": " ~/Developer/\t"
+  },
+  "output": {
+    "type": "browse_directory",
+    "reqId": "r",
+    "clientRequestId": "c",
+    "partialPath": "~/Developer/"
+  }
+}

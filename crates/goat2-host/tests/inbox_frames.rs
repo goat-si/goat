@@ -674,3 +674,44 @@ async fn an_invalid_device_id_turns_the_fleet_feed_off_with_its_reason() {
         "not a valid id\n"
     );
 }
+
+/// C5-23: browse_directory answers a passing not_available until P3-F serves it: a resend with the
+/// same key runs again, and the path never comes back in the answer.
+#[tokio::test]
+async fn browse_directory_is_not_available_until_served_and_never_echoes_the_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeEngine::new(FakeScript::default());
+    let cfg = HostConfig {
+        data_dir: dir.path().to_path_buf(),
+        port: 0,
+        ui_token: Some("ui-secret".into()),
+        engine: EngineChoice::Fake,
+        codex_bin: None,
+        claude_bin: None,
+        grok_bin: None,
+        fx_bin: None,
+        antigravity_bin: None,
+        exit_on_stdin_close: false,
+        owner: Default::default(),
+        owner_id: None,
+    };
+    let running = goat2_host::server::start_with_engine(cfg, Some(Arc::new(fake)))
+        .await
+        .unwrap();
+    let ready = running.ready.clone();
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("{}?token=ui-secret", ready.ws_url))
+        .await
+        .unwrap();
+    let mut all = Vec::new();
+    for req in ["browse-1", "browse-2"] {
+        let frame = json!({"type":"browse_directory","reqId":req,"clientRequestId":"c523-browse","partialPath":"~/sentinel-secret-folder/"});
+        ws.send(Message::text(frame.to_string())).await.unwrap();
+        let res = until(&mut ws, &mut all, |f| {
+            f["type"] == "command_result" && f["reqId"] == req
+        })
+        .await;
+        assert_eq!(res["ok"], false, "{res}");
+        assert_eq!(res["error"]["reason"], "not_available", "{res}");
+        assert!(!res.to_string().contains("sentinel-secret-folder"), "{res}");
+    }
+}

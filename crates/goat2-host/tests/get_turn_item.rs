@@ -119,6 +119,7 @@ impl Fixture {
                 client_request_id: key.into(),
                 thread_id: self.thread.clone(),
                 item_id: id.into(),
+                run_id: None,
             })
             .await
     }
@@ -417,4 +418,33 @@ async fn arguments_and_output_share_the_detail_budget() {
             .as_str()
             .is_some_and(|s| s.ends_with("output truncated for transport"))
     );
+}
+
+/// C5-27: until the host addresses an item by run, a runId read is refused (passing
+/// not_available), never answered with the newest item under another run.
+#[tokio::test]
+async fn a_run_addressed_read_is_refused_until_the_host_serves_it() {
+    let f = Fixture::new().await;
+    f.append(
+        f.item(
+            "dup",
+            TurnItemBody::Reasoning {
+                text: "x".into(),
+                streaming: false,
+            },
+        ),
+        None,
+    );
+    let err = f
+        .host
+        .command(ClientFrame::GetTurnItem {
+            req_id: "get-run".into(),
+            client_request_id: "get-run".into(),
+            thread_id: f.thread.clone(),
+            item_id: "dup".into(),
+            run_id: Some("run-other".into()),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.reason, "not_available");
 }

@@ -139,6 +139,31 @@ pub const CLIENT_FRAME_ID_MAX_UTF16: usize = 256;
 /// Largest client WebSocket message (and frame) the host accepts. Client frames carry text only;
 /// attachment bytes travel as blob references, so this bounds a pasted prompt.
 pub const WS_MAX_CLIENT_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
+/// Largest frame (one serialized JSON message) a host sends (C5-28; M-A and R-D for the phone and
+/// relay paths, lane E): the mirror of [WS_MAX_CLIENT_MESSAGE_BYTES]. A host never sends a frame
+/// above it.
+/// 1. Each producer keeps its frames under the cap by its own budget: `read_page` and the replay
+///    on subscribe stop at [REPLAY_MAX_BYTES] of encoded lines, inbox parts at
+///    [INBOX_PART_MAX_BYTES], file contents at [WORKSPACE_FILE_CONTENTS_MAX_BYTES], git status at
+///    [WORKSPACE_GIT_STATUS_MAX_PATH_BYTES], command output goes as a tail in pieces, and an
+///    item's text above [BLOB_THRESHOLD_BYTES] is kept in a blob. These budgets have documented
+///    exceptions: a page's first line and an inbox part's single item may be larger than their
+///    budget, replay over its budget falls back to a snapshot, and only item text fields are
+///    blobbed (other large event fields are not). Rules 2 and 3 catch whatever still exceeds the
+///    cap.
+/// 2. A frame that would still be over the cap is never sent truncated. A subscription's frame
+///    becomes an `error` frame for that `subId` with code `payload_too_large` and fixed text; the
+///    subscription stays open and continues with its next frame where it can. A command's answer
+///    becomes `command_result` with `resource_exhausted` / `payload_too_large`. A reply to a
+///    request answered by its own frame (`read_page`'s `page`, `vcs_diff`, `vcs_patch`) becomes an
+///    `error` frame carrying that `reqId` with code `payload_too_large`, which settles the request.
+///    The host logs it.
+/// 3. A single unit over the cap (one log line, one item) is refused the same way and never cut.
+/// 4. In a multi-part sequence (inbox parts, C5-20), a part over the cap ends that snapshot with the
+///    error frame and no later part of it is sent, so "never a skipped part" holds; as C5-20 says
+///    for any part a host cannot send, that `acceptParts` subscription then ends (the client
+///    subscribes again with a new `subId`).
+pub const HOST_FRAME_MAX_BYTES: usize = 8 * 1024 * 1024;
 /// Terminal grid bounds for `terminal_open`, `subscribe_terminal` and `terminal_resize`
 /// (v1 `packages/contracts/src/terminal.ts:164-169` @916b5ccc1b2).
 pub const TERMINAL_COLS_MAX: u16 = 1000;
@@ -162,6 +187,12 @@ pub const WORKSPACE_FILE_PATH_MAX_UTF16: usize = 512;
 pub const WORKSPACE_FILE_CONTENTS_MAX_BYTES: usize = 1024 * 1024;
 /// A file `version` (and `expectedVersion`): opaque, at most this many bytes.
 pub const WORKSPACE_FILE_VERSION_MAX_BYTES: usize = 128;
+/// `browse_directory` `partialPath` and `cwd`, in UTF-16 units after trimming (v1
+/// `FILESYSTEM_PATH_MAX_LENGTH`, filesystem.ts:4 @ 916b5ccc1b2).
+pub const BROWSE_PATH_MAX_UTF16: usize = 512;
+/// Entries in one `directoryBrowse` answer; past it the host sets `truncated` (GOAT 2; v1 had
+/// no bound).
+pub const BROWSE_ENTRIES_MAX: usize = 1000;
 /// `workspace_git_status` (lane P3-F): most changed paths one answer carries, and most UTF-8 bytes of
 /// paths among them (so the answer stays far under one frame). Past either the answer is
 /// `truncated`: the tree colours what it got.

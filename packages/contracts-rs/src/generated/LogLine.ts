@@ -23,8 +23,9 @@ import type { UserNotified } from "./UserNotified.ts";
 export type LogLine = {
 /**
  * Line format version: [LOG_FORMAT_VERSION], or
- * [crate::limits::PROVIDER_SWITCHED_LINE_VERSION] on a `provider.switched` line
- * ([LogEvent::line_version]; [LogLine::new] sets it).
+ * [crate::limits::PROVIDER_SWITCHED_LINE_VERSION] on a `provider.switched` line and on a
+ * `checkpoint` whose fold holds a pending handoff ([LogEvent::line_version]; [LogLine::new]
+ * sets it).
  */
 v: number,
 /**

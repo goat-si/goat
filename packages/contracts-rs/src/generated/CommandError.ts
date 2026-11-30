@@ -17,6 +17,9 @@ import type { JsonValue } from "./serde_json/JsonValue.ts";
  *   (stale notes revision; planned, not sent yet);
  * - `resource_exhausted` / `child_budget`;
  * - `invalid_request` / `invalid_request`, `payload_too_large`;
+ * - `resource_exhausted` / `payload_too_large`: the answer would have been over
+ *   [crate::limits::HOST_FRAME_MAX_BYTES] (C5-28), so it was not sent; the same request gets
+ *   the same answer, so narrow it;
  * - `unavailable` / `not_available` (the command's host module has not landed yet);
  * - `unknown_outcome` / `unknown_outcome`;
  * - `internal` / `internal`.

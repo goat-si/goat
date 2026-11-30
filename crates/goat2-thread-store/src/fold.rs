@@ -37,6 +37,7 @@ pub fn initial(
         status: ThreadStatus::Idle,
         needs_you: None,
         active_run_id: None,
+        active_run_started_at: None,
         latest_answer_excerpt: String::new(),
         children: ChildCounts::default(),
         follow_up_mode: created.follow_up_mode.clone(),

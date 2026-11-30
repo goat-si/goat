@@ -2261,6 +2261,12 @@
           "minLength": 1,
           "type": "string"
         },
+        "runId": {
+          "description": "The run whose `item.completed` to return (C5-27). Item ids can repeat across runs in\nolder logs (ACP before P2-B's fix); pass `runId` to address one turn's item. Absent:\nthe newest `item.completed` with that `itemId`, as before. Absent-only (null invalid),\n1..=256 UTF-16 units like the other client frame ids (serde; the schema's `maxLength`\ncounts code points, so it admits up to 256 supplementary characters that serde refuses).",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
         "threadId": {
           "$ref": "#/$defs/ThreadId"
         },
@@ -2862,7 +2868,7 @@
       "type": "object"
     },
     {
-      "description": "Older lines for scroll-back: up to `limit` lines with `seq < before`.",
+      "description": "Older lines for scroll-back: up to `limit` lines with `seq < before`.\nA page also stops before [crate::limits::REPLAY_MAX_BYTES] of encoded lines (v1\nthreadHistoryPaging.ts:16-21 @ 916b5ccc1b2), except that its first line always goes, so a\npage is at most that budget plus one line. Item text above the blob threshold is kept in a\nblob, so a line near [crate::limits::HOST_FRAME_MAX_BYTES] is not expected. If a page's first\nline would still put the page over the cap, the request gets an `error` frame with its\n`reqId` and code `payload_too_large` (C5-28 rule 3). Known limit: scroll-back cannot pass that\nline; nothing is cut or skipped silently.",
       "properties": {
         "before": {
           "format": "uint64",
@@ -3364,6 +3370,45 @@
         "clientRequestId",
         "cwd",
         "directoryPath"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Browse the host's folders by a typed path (C5-23, P5-U's Add project; v1 `filesystem.browse`,\n`FilesystemBrowseInput` filesystem.ts:29-33 @ 916b5ccc1b2). Closed. `partialPath` and `cwd`\nare trimmed (ECMAScript whitespace, as v1 `TrimmedNonEmptyString`), non-empty and at most\n[crate::limits::BROWSE_PATH_MAX_UTF16] UTF-16 units (serde is authoritative; the schema's\n`maxLength` counts code points before trimming). Answer: `command_result` with\n`directoryBrowse`.\n\nThe host follows v1 `WorkspaceEntries.ts` (`resolveBrowseTarget` :131-155, `browse`\n:245-310): `~`, `~/` and `~\\` expand to the host's home, in `partialPath` and in `cwd`\n(not `~user`); `/` and `\\` are both separators on every host. A relative `partialPath`\n(`.`, `..`, or starting with `./`, `../`, `.\\`, `..\\`) resolves against `cwd`; without\n`cwd` it is refused. GOAT 2: so is a bare name such as `foo` without `cwd` (v1 resolved it\nagainst the server process's folder); with `cwd` it resolves against `cwd`. A `partialPath`\nthat ends in a separator, or is `~`, lists that folder; any other lists its parent, keeping\nnames that start with the last segment of the resolved path, compared case-insensitively\n(no Unicode normalization: a client filters its own results too). Entries starting with `.`\nare listed only when a folder is listed (separator or `~`) or the prefix starts with `.`.\nOnly folders and symlinks to folders are listed: a symlink's target is checked with a 1 s\ntimeout, at most 2 checks at once on the whole host, and a link past that limit or that does\nnot answer is left out. Entries are sorted by name in natural order (case-insensitive, runs\nof digits compared as numbers; GOAT 2's fixed stand-in for v1's `localeCompare` with\n`numeric: true`). A folder the host may not read (EACCES, EPERM) answers an empty list. At\nmost [crate::limits::BROWSE_ENTRIES_MAX] entries are kept, the first in that order, with\n`truncated` set; a client that sees `truncated` while it filters a listed folder itself sends\nthe typed name without the trailing separator, so the host does the filtering.\n\nRefusals (`code` / `reason`; v1 `FilesystemBrowseFailure`): `invalid_request` /\n`windows_path_unsupported` (a Windows `partialPath` on a host that is not Windows; `cwd` is\nnot checked), `failed_precondition` / `current_project_required` (a relative or bare\n`partialPath` without `cwd`), `not_found` / `path_missing` (the folder does not exist; v1's\n`pathMissing` flag on `read_directory_failed`), `failed_precondition` /\n`read_directory_failed` (any other read failure, as the files module refuses an unreadable\nfolder). A message never carries the path. It is a read: the `clientRequestId` is reserved\nwith its arguments (another command or other arguments on it are an `idempotency_conflict`),\nbut each identical frame reads afresh and is never replayed. A host build that does not\nserve it yet answers `unavailable` / `not_available` (passing: a resend runs again once it\ndoes).",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "maxLength": 512,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "partialPath": {
+          "maxLength": 512,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "browse_directory",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "partialPath"
       ],
       "type": "object"
     },

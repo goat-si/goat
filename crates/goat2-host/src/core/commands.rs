@@ -1543,6 +1543,11 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             Reason::NotAvailable,
             "remote machines are not available yet",
         )),
+        // C5-23: P3-F's files module serves it (v1 filesystem.browse); until then a passing refusal.
+        Command::BrowseDirectory { .. } => Err(Refused::passing(
+            Reason::NotAvailable,
+            "browsing the host's folders is not available in this host build yet",
+        )),
         Command::TerminalOpenTui {
             thread_id,
             cols,
@@ -2315,6 +2320,14 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             accepted: Some(accept_url_auth(host, &instance_id, &elicitation_id).await),
             ..Default::default()
         }),
+        // C5-27: lane E's host slice answers a run-addressed read; until then a passing refusal,
+        // never the newest item under another run.
+        Command::GetTurnItem {
+            run_id: Some(_), ..
+        } => Err(Refused::passing(
+            Reason::NotAvailable,
+            "reading a turn item by run is not available in this host build yet",
+        )),
         Command::GetTurnItem {
             thread_id, item_id, ..
         } => get_turn_item(host, &thread_id, &item_id)

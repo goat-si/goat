@@ -557,6 +557,8 @@ export class FakeHost implements Transport {
       case "forget_machine":
       case "trust_machine":
         return this.fail("not_available", "Remote machines are not available in this demo.");
+      case "browse_directory":
+        return this.fail("not_available", "Browsing the host's folders is not available in this demo.");
       case "open_machine":
       case "set_machine_interest":
         return frame.machine.nodeId === "demo-local"
@@ -859,6 +861,10 @@ export class FakeHost implements Transport {
       case "get_turn_item": {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
+        // As the real host until it serves run-addressed reads (C5-27): never another run's item.
+        if (frame.runId !== undefined) {
+          return this.fail("not_available", "reading a turn item by run is not available in the demo host yet");
+        }
         const item = t.lines.flatMap((l) => (l.type === "item.completed" && l.item.id === frame.itemId ? [l.item] : []))[0];
         if (!item) return this.unavailable("item_not_found", "not_found", "No such item.");
         // As the real host: an omitted output it cannot read back (no engine detail) is not available.

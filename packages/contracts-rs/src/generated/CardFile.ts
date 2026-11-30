@@ -3,6 +3,8 @@ import type { Fold } from "./Fold.ts";
 import type { ThreadCard } from "./ThreadCard.ts";
 
 /**
- * `threads/<threadId>/card.json`: `{"v":1,"card":ThreadCard,"fold":Fold}`, replaced atomically.
+ * `threads/<threadId>/card.json`: `{"v":1,"card":ThreadCard,"fold":Fold}`, replaced atomically. `v` is
+ * [crate::limits::CARD_FILE_PENDING_HANDOFF_VERSION] (2) while the fold holds a pending handoff
+ * ([CardFile::version_for]; C5-24); the card index row stores the same document.
  */
 export type CardFile = { v: number, card: ThreadCard, fold: Fold, };
