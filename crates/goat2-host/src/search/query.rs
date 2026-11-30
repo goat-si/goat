@@ -80,8 +80,8 @@ impl SearchIndex {
 /// Matches, their thread order keys (updated ms, card seq, id), and whether rows were capped.
 type Found = (Vec<SearchMatch>, Vec<OrderKey>, bool);
 
-/// Newest first: the thread's last update, then its card seq (the store's single counter, so
-/// threads updated in the same millisecond keep the order they were written in), then the id.
+/// Newest first: the thread's last update to the microsecond, then its card seq (the store's
+/// single counter, for threads updated in the same microsecond), then the id.
 type OrderKey = (i64, i64, String);
 
 /// Message and title matches for a query with a long word (v1 `ThreadSearch.search` hit rules).
@@ -120,7 +120,7 @@ fn word_matches(
     let mut order: Vec<OrderKey> = Vec::with_capacity(best.len());
     for (id, hit) in best {
         seen.insert(id.clone());
-        order.push((hit.row.thread.updated_ms, hit.row.thread.card_seq, id));
+        order.push((hit.row.thread.updated_us, hit.row.thread.card_seq, id));
         let source = if hit.row.role == "user" {
             ThreadSearchSource::User
         } else {
@@ -209,14 +209,14 @@ struct ThreadRow {
     project_id: Option<String>,
     status: String,
     updated_at: String,
-    updated_ms: i64,
     archived: bool,
     card_seq: i64,
+    updated_us: i64,
 }
 
 impl ThreadRow {
     fn order_key(&self) -> OrderKey {
-        (self.updated_ms, self.card_seq, self.thread_id.clone())
+        (self.updated_us, self.card_seq, self.thread_id.clone())
     }
 
     fn into_match(
@@ -250,7 +250,7 @@ struct MessageRow {
 }
 
 const THREAD_COLUMNS: &str = "t.thread_id, t.title, t.project_id, t.status, t.updated_at, \
-     t.updated_ms, t.archived, t.card_seq";
+     t.updated_us, t.archived, t.card_seq";
 
 fn thread_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadRow> {
     Ok(ThreadRow {
@@ -259,7 +259,7 @@ fn thread_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadRow> {
         project_id: r.get(2)?,
         status: r.get(3)?,
         updated_at: r.get(4)?,
-        updated_ms: r.get(5)?,
+        updated_us: r.get(5)?,
         archived: r.get(6)?,
         card_seq: r.get(7)?,
     })
