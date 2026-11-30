@@ -1,4 +1,5 @@
 use super::super::home::PenChannel;
+use super::super::key::encode_key32;
 use super::*;
 use std::path::{Path, PathBuf};
 
@@ -219,4 +220,205 @@ async fn a_report_says_whether_its_bytes_may_have_been_counted() {
         report_on(a, &report(), soon()).await,
         Err(ReportError::NotCounted(ControlError::Timeout))
     ));
+}
+
+/// A control socket stand-in for ops: answers the register line, then for each op line it reads, writes the next
+/// scripted lines (an answer and any events after it), and records the op lines it read.
+fn op_node(
+    script: Vec<Vec<String>>,
+) -> (
+    tokio::io::DuplexStream,
+    tokio::sync::mpsc::UnboundedReceiver<String>,
+) {
+    let (a, b) = tokio::io::duplex(1 << 16);
+    let (seen_tx, seen) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut r = BufReader::new(b);
+        let mut line = String::new();
+        r.read_line(&mut line).await.unwrap();
+        r.get_mut()
+            .write_all(b"{\"t\":\"registered\",\"id\":\"r1\",\"name\":\"goat2\",\"port\":1}\n")
+            .await
+            .unwrap();
+        for lines in script {
+            let mut op = String::new();
+            if r.read_line(&mut op).await.unwrap() == 0 {
+                return;
+            }
+            let _ = seen_tx.send(op);
+            for l in lines {
+                r.get_mut()
+                    .write_all(format!("{l}\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+        }
+        let mut rest = String::new();
+        let _ = r.read_line(&mut rest).await;
+    });
+    (a, seen)
+}
+
+const KEY: &str = "ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY";
+const ID: &str = "dddddddddddddddddddddddddd";
+
+/// The ops are the contract's exact lines, answered in order; invite events reach the events channel.
+#[tokio::test]
+async fn ops_send_the_contract_lines_and_read_their_answers_in_order() {
+    let (s, mut seen) = op_node(vec![
+        vec![r#"{"t":"clients","gen":3}"#.into()],
+        vec![
+            r#"{"t":"invite","id":"0Fh_z1uKAGoODu_-"}"#.into(),
+            r#"{"t":"invite-exhausted","id":"0Fh_z1uKAGoODu_-"}"#.into(),
+            r#"{"t":"invite-burned","id":"0Fh_z1uKAGoODu_-"}"#.into(),
+        ],
+        vec![r#"{"t":"invite-cancelled","id":"0Fh_z1uKAGoODu_-","was":"burned"}"#.into()],
+    ]);
+    let mut reg = register_on(s, "goat2", 1, &ServiceKey::random())
+        .await
+        .unwrap();
+    reg.set_clients(3, &[(ID.into(), KEY.into())])
+        .await
+        .unwrap();
+    let line: serde_json::Value = serde_json::from_str(&seen.recv().await.unwrap()).unwrap();
+    assert_eq!(
+        line,
+        serde_json::json!({"op":"service.clients","gen":3,"clients":[{"id":ID,"noisePub":KEY}]})
+    );
+    reg.invite("0Fh_z1uKAGoODu_-", &[0x22; 32], 1_800_000_000_000)
+        .await
+        .unwrap();
+    let line: serde_json::Value = serde_json::from_str(&seen.recv().await.unwrap()).unwrap();
+    assert_eq!(line["op"], "service.invite");
+    assert_eq!(line["psk"], encode_key32(&[0x22; 32]));
+    assert_eq!(line["expiresAt"], 1_800_000_000_000u64);
+    assert_eq!(
+        reg.events.recv().await,
+        Some(RegistrationEvent::InviteExhausted {
+            id: "0Fh_z1uKAGoODu_-".into()
+        })
+    );
+    assert_eq!(
+        reg.events.recv().await,
+        Some(RegistrationEvent::InviteBurned {
+            id: "0Fh_z1uKAGoODu_-".into()
+        })
+    );
+    assert_eq!(
+        reg.cancel_invite("0Fh_z1uKAGoODu_-").await,
+        Ok(InviteWas::Burned)
+    );
+}
+
+/// A refusal changes nothing and never echoes the line (it can hold a psk); bad input never reaches the node.
+#[tokio::test]
+async fn a_refused_op_shows_no_psk_and_invalid_ops_are_not_sent() {
+    let (s, mut seen) = op_node(vec![vec![
+        r#"{"t":"refused","op":"service.invite","id":"0Fh_z1uKAGoODu_-","reason":"psk IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI is bad"}"#.into(),
+    ]]);
+    let reg = register_on(s, "goat2", 1, &ServiceKey::random())
+        .await
+        .unwrap();
+    assert_eq!(reg.set_clients(0, &[]).await, Err(OpError::Invalid("gen")));
+    let nine: Vec<_> = (0..9).map(|_| (ID.to_owned(), KEY.to_owned())).collect();
+    assert_eq!(
+        reg.set_clients(1, &nine).await,
+        Err(OpError::Invalid("clients"))
+    );
+    assert_eq!(
+        reg.invite("short", &[0x22; 32], 1).await,
+        Err(OpError::Invalid("invite id"))
+    );
+    let e = reg
+        .invite("0Fh_z1uKAGoODu_-", &[0x22; 32], 1)
+        .await
+        .unwrap_err();
+    assert_eq!(e, OpError::Refused);
+    assert!(!format!("{e} {e:?}").contains("IiIi"));
+    // only the one valid op reached the node
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&seen.recv().await.unwrap()).unwrap()["op"],
+        "service.invite"
+    );
+}
+
+/// An op answered by nothing in time leaves the registration broken: a late answer is never read as a later op's.
+#[tokio::test(start_paused = true)]
+async fn an_unanswered_op_breaks_the_registration() {
+    let (s, _seen) = op_node(vec![vec![]]);
+    let reg = register_on(s, "goat2", 1, &ServiceKey::random())
+        .await
+        .unwrap();
+    assert_eq!(reg.set_clients(1, &[]).await, Err(OpError::Timeout));
+    assert_eq!(reg.set_clients(2, &[]).await, Err(OpError::Closed));
+}
+
+/// cc-03 P2 on 59980607fed: an op whose caller gave up after its line went out (here an outer timeout drops the
+/// future) leaves the registration broken; the late answer is never read as the next op's. Before the fix the next
+/// invite returned Ok from the late answer although the node refused it.
+#[tokio::test]
+async fn a_dropped_op_breaks_the_registration_and_never_lends_its_answer() {
+    let (a, b) = tokio::io::duplex(1 << 16);
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let mut r = BufReader::new(b);
+        let mut line = String::new();
+        r.read_line(&mut line).await.unwrap();
+        r.get_mut()
+            .write_all(b"{\"t\":\"registered\",\"id\":\"r1\",\"name\":\"goat2\",\"port\":1}\n")
+            .await
+            .unwrap();
+        let mut op = String::new();
+        r.read_line(&mut op).await.unwrap();
+        let _ = release_rx.await;
+        r.get_mut()
+            .write_all(b"{\"t\":\"invite\",\"id\":\"0Fh_z1uKAGoODu_-\"}\n")
+            .await
+            .unwrap();
+        // whatever comes next is refused
+        loop {
+            let mut next = String::new();
+            if r.read_line(&mut next).await.unwrap_or(0) == 0 {
+                return;
+            }
+            r.get_mut()
+                .write_all(b"{\"t\":\"refused\",\"op\":\"service.invite\",\"reason\":\"no\"}\n")
+                .await
+                .unwrap();
+        }
+    });
+    let reg = register_on(a, "goat2", 1, &ServiceKey::random())
+        .await
+        .unwrap();
+    let gave_up = tokio::time::timeout(
+        Duration::from_millis(50),
+        reg.invite("0Fh_z1uKAGoODu_-", &[0x22; 32], 1_800_000_000_000),
+    )
+    .await;
+    assert!(
+        gave_up.is_err(),
+        "the caller gave up after the line went out"
+    );
+    let _ = release_tx.send(());
+    assert_eq!(
+        reg.invite("0Fh_z1uKAGoODu_-", &[0x22; 32], 1_800_000_000_000)
+            .await,
+        Err(OpError::Closed)
+    );
+}
+
+/// A refusal naming another op is not this op's answer: the registration breaks.
+#[tokio::test]
+async fn a_refusal_of_another_op_breaks_the_registration() {
+    let (s, _seen) = op_node(vec![vec![
+        r#"{"t":"refused","op":"service.clients","reason":"no"}"#.into(),
+    ]]);
+    let reg = register_on(s, "goat2", 1, &ServiceKey::random())
+        .await
+        .unwrap();
+    assert_eq!(
+        reg.invite("0Fh_z1uKAGoODu_-", &[0x22; 32], 1).await,
+        Err(OpError::Unexpected)
+    );
+    assert_eq!(reg.set_clients(1, &[]).await, Err(OpError::Closed));
 }

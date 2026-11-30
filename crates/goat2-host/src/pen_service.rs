@@ -163,7 +163,10 @@ async fn session(
                 }
             }
             event = registration.events.recv() => match event {
-                Some(RegistrationEvent::Line(_)) => {}
+                // this host makes no service invite yet (R-D phones slice 3b), so invite events cannot come
+                Some(RegistrationEvent::Line(_))
+                | Some(RegistrationEvent::InviteExhausted { .. })
+                | Some(RegistrationEvent::InviteBurned { .. }) => {}
                 Some(RegistrationEvent::Replaced { .. }) | Some(RegistrationEvent::Closed) | None => return Ok(()),
             },
         }

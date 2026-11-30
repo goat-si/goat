@@ -99,6 +99,10 @@ async fn read_answer<R: tokio::io::AsyncBufRead + Unpin>(
 pub enum RegistrationEvent {
     /// A newer registration of the same name took it over (`{"t":"replaced","id":R}`).
     Replaced { id: String },
+    /// The live service invite answered its 4th pairing message 1 (CONTRACT "Service invites").
+    InviteExhausted { id: String },
+    /// A pairing confirmed and burned the live service invite.
+    InviteBurned { id: String },
     /// The node closed the connection (it stopped, or a write to this holder failed).
     Closed,
     /// Any other line (v1.3 answers to ops on the registration), passed through.
@@ -112,7 +116,184 @@ pub struct Registration {
     pub name: String,
     pub port: u16,
     pub events: mpsc::Receiver<RegistrationEvent>,
+    ops: tokio::sync::Mutex<Ops>,
     task: tokio::task::JoinHandle<()>,
+}
+
+/// The holder's side of the ops on a registration (CONTRACT "Ops on the registration"): one op at a time, each
+/// answered in order. An op whose answer did not come in time leaves the registration broken (a late answer would
+/// be read as the next op's), so every later op fails until the caller registers again.
+struct Ops {
+    write: Box<dyn tokio::io::AsyncWrite + Unpin + Send>,
+    answers: mpsc::Receiver<serde_json::Value>,
+    broken: bool,
+}
+
+/// An op on a registration did not apply. Never carries the line or the node's text: an op line can hold a psk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum OpError {
+    #[error("the node refused the op")]
+    Refused,
+    #[error("the node answered the op unexpectedly")]
+    Unexpected,
+    #[error("the node did not answer the op in time")]
+    Timeout,
+    #[error("the registration ended")]
+    Closed,
+    #[error("invalid op: {0}")]
+    Invalid(&'static str),
+}
+
+/// What service.invite.cancel found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InviteWas {
+    Live,
+    Burned,
+    Absent,
+}
+
+/// An op's answer within this deadline (the node answers at once; its own writes to the holder give up after 5 s).
+const OP_DEADLINE: Duration = Duration::from_secs(5);
+/// Pen's limits for the ops (CONTRACT "Ops on the registration").
+const MAX_CLIENTS: usize = 8;
+const MAX_GEN: u64 = (1 << 53) - 1;
+
+fn is_client_id(s: &str) -> bool {
+    s.len() == 26
+        && s.bytes()
+            .all(|c| c.is_ascii_lowercase() || (b'2'..=b'7').contains(&c))
+}
+fn is_invite_id(s: &str) -> bool {
+    use base64::Engine as _;
+    let e = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    s.len() == 16
+        && e.decode(s)
+            .is_ok_and(|b| b.len() == 12 && e.encode(&b) == s)
+}
+
+impl Registration {
+    /// One op: write its line, read the next answer, accept it only if `check` does. The registration is marked
+    /// broken before the write and cleared only once a matching answer was read, so an op whose caller gave up after
+    /// its line went out (a dropped future, an outer timeout), that timed out, or that got another op's answer leaves
+    /// it broken: a late answer is never read as a later op's (cc-03 review of 59980607fed, P2). A refusal of this
+    /// op is an answer too: nothing changed and the registration stays usable.
+    async fn op<T>(
+        &self,
+        name: &str,
+        line: serde_json::Value,
+        check: impl FnOnce(&serde_json::Value) -> Option<T>,
+    ) -> Result<T, OpError> {
+        let mut ops = self.ops.lock().await;
+        if ops.broken {
+            return Err(OpError::Closed);
+        }
+        let mut bytes = serde_json::to_vec(&line).expect("a JSON value serializes");
+        bytes.push(b'\n');
+        ops.broken = true;
+        let Ops { write, answers, .. } = &mut *ops;
+        let answer = tokio::time::timeout(OP_DEADLINE, async {
+            write.write_all(&bytes).await.map_err(|_| OpError::Closed)?;
+            answers.recv().await.ok_or(OpError::Closed)
+        })
+        .await
+        .map_err(|_| OpError::Timeout)??;
+        let t = answer.get("t").and_then(|t| t.as_str());
+        if t == Some("refused") {
+            if answer.get("op").and_then(|o| o.as_str()) == Some(name) {
+                ops.broken = false;
+                return Err(OpError::Refused);
+            }
+            return Err(OpError::Unexpected);
+        }
+        let value = check(&answer).ok_or(OpError::Unexpected)?;
+        ops.broken = false;
+        Ok(value)
+    }
+
+    /// service.clients: replaces the whole list of phones this registration admits. `generation` (the line's gen) must
+    /// exceed every gen this registration applied; clients are (list id, Noise key) pairs, at most 8. Answered only
+    /// after the node closed every session of a key the list dropped.
+    pub async fn set_clients(
+        &self,
+        generation: u64,
+        clients: &[(String, String)],
+    ) -> Result<(), OpError> {
+        if !(1..=MAX_GEN).contains(&generation) {
+            return Err(OpError::Invalid("gen"));
+        }
+        if clients.len() > MAX_CLIENTS
+            || !clients
+                .iter()
+                .all(|(id, key)| is_client_id(id) && super::key::decode_key32(key).is_some())
+        {
+            return Err(OpError::Invalid("clients"));
+        }
+        let list: Vec<_> = clients
+            .iter()
+            .map(|(id, key)| serde_json::json!({"id": id, "noisePub": key}))
+            .collect();
+        self.op(
+            "service.clients",
+            serde_json::json!({"op": "service.clients", "gen": generation, "clients": list}),
+            |v| {
+                (v.get("t").and_then(|t| t.as_str()) == Some("clients")
+                    && v.get("gen").and_then(|g| g.as_u64()) == Some(generation))
+                .then_some(())
+            },
+        )
+        .await
+    }
+
+    /// service.invite: this registration's one live invite (a new one replaces it). `expires_at_ms` is milliseconds
+    /// since the epoch, at most 10 minutes ahead of the node's clock.
+    pub async fn invite(
+        &self,
+        id: &str,
+        psk: &[u8; 32],
+        expires_at_ms: u64,
+    ) -> Result<(), OpError> {
+        if !is_invite_id(id) {
+            return Err(OpError::Invalid("invite id"));
+        }
+        if !(1..=MAX_GEN).contains(&expires_at_ms) {
+            return Err(OpError::Invalid("expiry"));
+        }
+        self.op(
+            "service.invite",
+            serde_json::json!({"op": "service.invite", "id": id, "psk": super::key::encode_key32(psk), "expiresAt": expires_at_ms}),
+            |v| {
+                (v.get("t").and_then(|t| t.as_str()) == Some("invite")
+                    && v.get("id").and_then(|i| i.as_str()) == Some(id))
+                .then_some(())
+            },
+        )
+        .await
+    }
+
+    /// service.invite.cancel: forgets the invite if this registration holds it.
+    pub async fn cancel_invite(&self, id: &str) -> Result<InviteWas, OpError> {
+        if !is_invite_id(id) {
+            return Err(OpError::Invalid("invite id"));
+        }
+        self.op(
+            "service.invite.cancel",
+            serde_json::json!({"op": "service.invite.cancel", "id": id}),
+            |v| {
+                if v.get("t").and_then(|t| t.as_str()) != Some("invite-cancelled")
+                    || v.get("id").and_then(|i| i.as_str()) != Some(id)
+                {
+                    return None;
+                }
+                match v.get("was").and_then(|w| w.as_str()) {
+                    Some("live") => Some(InviteWas::Live),
+                    Some("burned") => Some(InviteWas::Burned),
+                    Some("absent") => Some(InviteWas::Absent),
+                    _ => None,
+                }
+            },
+        )
+        .await
+    }
 }
 
 impl Drop for Registration {
@@ -157,7 +338,8 @@ pub(crate) async fn register_on<S>(
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
-    let mut r = BufReader::new(stream);
+    let (read, mut write) = tokio::io::split(stream);
+    let mut r = BufReader::new(read);
     let mut req = serde_json::to_vec(&RegisterRequest {
         op: "service.register",
         name,
@@ -167,7 +349,7 @@ where
     .expect("plain struct serializes");
     req.push(b'\n');
     let answer = tokio::time::timeout(REGISTER_DEADLINE, async {
-        r.get_mut().write_all(&req).await?;
+        write.write_all(&req).await?;
         read_answer(&mut r).await
     })
     .await
@@ -192,20 +374,33 @@ where
         ));
     };
     let (tx, events) = mpsc::channel(16);
+    // answers to ops go to the op in flight (the node answers every op, in order); everything else is an event
+    let (answers_tx, answers) = mpsc::channel(4);
     let task = tokio::spawn(async move {
         loop {
             let ev = match read_answer(&mut r).await {
                 Ok(None) | Err(ControlError::Io(_)) => RegistrationEvent::Closed,
-                Ok(Some(v)) if v.get("t").and_then(|t| t.as_str()) == Some("replaced") => {
-                    RegistrationEvent::Replaced {
-                        id: v
-                            .get("id")
+                Ok(Some(v)) => {
+                    let t = v.get("t").and_then(|t| t.as_str()).unwrap_or_default();
+                    let id = || {
+                        v.get("id")
                             .and_then(|i| i.as_str())
                             .unwrap_or_default()
-                            .to_owned(),
+                            .to_owned()
+                    };
+                    match t {
+                        "clients" | "invite" | "invite-cancelled" | "refused" => {
+                            if answers_tx.send(v).await.is_err() {
+                                return;
+                            }
+                            continue;
+                        }
+                        "replaced" => RegistrationEvent::Replaced { id: id() },
+                        "invite-exhausted" => RegistrationEvent::InviteExhausted { id: id() },
+                        "invite-burned" => RegistrationEvent::InviteBurned { id: id() },
+                        _ => RegistrationEvent::Line(v),
                     }
                 }
-                Ok(Some(v)) => RegistrationEvent::Line(v),
                 Err(e) => RegistrationEvent::Line(serde_json::json!({ "error": e.to_string() })),
             };
             let end = matches!(
@@ -222,6 +417,11 @@ where
         name: name.to_owned(),
         port,
         events,
+        ops: tokio::sync::Mutex::new(Ops {
+            write: Box::new(write),
+            answers,
+            broken: false,
+        }),
         task,
     })
 }
