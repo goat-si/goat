@@ -265,7 +265,20 @@ cannot be served (goat2-host restarted, so its projection has a new generation, 
 keeps) or the machine left the mesh. Phase 2 therefore counts machine-scoped resets apart from full ones and fails
 any of them outside a phase that causes one: `/epoch {nodeId}`, `/drop` of remote links and the overflow catch-up
 cause none. A remote leaving the mesh (one reset for that machine, no cards after it, gone from the next fleet frame)
-becomes its own phase once goat2-host can drop a remote at run time.
+is its own phase, `remote-leave`: the runner calls goat2-host's `POST /debug/mesh/remove {nodeId}` (behind the
+same test switch; R-D slice S10), and the gate expects exactly one machine-scoped reset for that machine with no
+card of it after (S10's promise). That the machine is gone from the next fleet frame is gated only when the fleet
+frame listed the remotes before the remove; that listing is R-E's goat2-fleet wiring (today the real host answers
+`subscribe_fleet` with `not_available`), and until then the check is reported as not measured.
+
+Which subscription sees remote cards (R-D, 2026-11-30): only a `subscribe_cards` with `includeRemote: true` gets the
+remote machines' cards and their machine-scoped resets; without it a client sees local cards only, as today. The
+app's web client does not set it yet: lane F must first apply a machine-scoped `cards_reset` to that machine only
+(a client that treats every `cards_reset` as full must not set `includeRemote`). So in phase 2 the runner's
+observer client subscribes with `includeRemote: true`, and the host-side gates (batch windows, resume cursors,
+resets, reconnect jitter and the 4-dial limit) read that subscription. The renderer gates (long tasks, delays,
+hidden CPU, the reset render) say something about 30 machines only once the app subscribes with `includeRemote`;
+until then phase 2 reports them as not measured against the mesh.
 
 The control endpoint then belongs to the fake remotes: `/drop` cuts the UI socket or the
 remote links, and `/metrics` adds per-machine reconnect times so the 4-at-once limit and the jitter can be gated.
