@@ -566,9 +566,10 @@ pub trait McpHost: Send + Sync + 'static {
         thread: &ThreadId,
         handoff_id: &str,
     ) -> Result<HandoffObservation, SurfaceError>;
-    /// Read-only authorization: does not use a key or cause an effect. A retry authorized
-    /// at admission may receive the already-admitted result; a revocation after admission
-    /// does not retract it.
+    /// Read-only authorization: does not use a key or cause an effect, and refuses with the
+    /// same error the execution check in thread_organize would. A retry authorized at
+    /// admission may receive the already-admitted result; a revocation after admission does
+    /// not retract it.
     async fn authorize_thread_organize(
         &self,
         caller: &Caller,
