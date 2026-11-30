@@ -105,7 +105,8 @@ function Bar({ value, dim }: { readonly value: number | null; readonly dim: bool
       <div style={{ backgroundColor: "var(--goat2-surface-muted, #EEEEEE)", borderRadius: 999, boxSizing: "border-box", flex: "1 1 0%", height: 4, minWidth: 0, overflow: "clip" }}>
         <div style={{ backgroundColor: INK, boxSizing: "border-box", height: 4, width: `${value ?? 0}%` }} />
       </div>
-      <div style={{ ...text(12, 17, MUTED), flexShrink: 0, textAlign: "right", width: 30 }}>{value === null ? "—" : `${value}%`}</div>
+      {/* G27: "100%" fits on one line (the board's 30px held two digits only); tabular figures keep the three bars aligned. */}
+      <div data-fleet-percent="" style={{ ...text(12, 17, MUTED), flexShrink: 0, fontVariantNumeric: "tabular-nums", textAlign: "right", whiteSpace: "nowrap", width: 36 }}>{value === null ? "—" : `${value}%`}</div>
     </div>
   );
 }

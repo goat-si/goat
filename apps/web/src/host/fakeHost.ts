@@ -212,6 +212,12 @@ export class FakeHost implements Transport {
    * nodes, one claiming that machine's device id (holder) and one with no holder. The demo still answers trust_machine
    * and forget_machine not_available. */
   private fleetAlerts = false;
+  /** e2e (G27): demo machines with given load per core and memory share instead of this device's sample. */
+  private fleetRows: ReadonlyArray<{ name: string; loadPerCore: number; memoryShare: number }> | null = null;
+  showFleetRows(rows: ReadonlyArray<{ name: string; loadPerCore: number; memoryShare: number }>) {
+    this.fleetRows = rows;
+    for (const subId of this.fleetSubs) this.emit({ type: "fleet", subId, snapshot: this.fleetSnapshot() });
+  }
 
   /** R-D phones as goat2-host serves them (e2e/fleet.spec.ts): host_status.phones, the list, one live invite, waiting
    * pairings. Off until servePhones(), as on a host without Pen. */
@@ -265,6 +271,15 @@ export class FakeHost implements Transport {
         disk: { level: "ok" as const, since, availableBytes: 412 * 2 ** 30, totalBytes: 994 * 2 ** 30 }, maxThreads: null, heavySlots: 0,
         pressure: { level: "ok" as const, since, reasons: [], loadPerCore: 0.31, eventLoopDelayMs: null },
         admission: { running: 2, waiting: 0, waitingThreadIds: [], maxRuns: null } } };
+    if (this.fleetRows !== null) {
+      const total = 16 * 2 ** 30, disk = 1000 * 2 ** 30;
+      return { machines: this.fleetRows.map((row, i) => ({
+        status: { machine: { nodeId: i === 0 ? "demo-local" : `demo-row-${i}`, name: row.name }, state: "online" as const, version: "0.0.0+demo" },
+        sample: { ...local.sample, loadPerCore: row.loadPerCore, memoryUsedBytes: Math.round(total * row.memoryShare), memoryTotalBytes: total,
+          disk: { ...local.sample.disk, availableBytes: Math.round(disk * (1 - row.memoryShare)), totalBytes: disk },
+          pressure: { ...local.sample.pressure, loadPerCore: row.loadPerCore } },
+      })) };
+    }
     if (!this.fleetAlerts) return { machines: [local] };
     const mini = { nodeId: "5d1c2a64-3f0e-4c8e-9a52-1b2c3d4e5f60", name: "Mac mini" };
     const unknown = (penNodeId: string) => ({ nodeId: penNodeId, name: "Unknown machine" });

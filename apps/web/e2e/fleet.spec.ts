@@ -223,3 +223,24 @@ test("Pair a device (R-D phones): QR, the phone's code, accept, decline, remove"
   const cancelled = (await sent("cancel_phone_invite")).map((f) => f.inviteId);
   expect(new Set(cancelled).size).toBe(2);
 });
+
+test("G27: 100% and 7% fit on one line and the three bars stay aligned, light and dark", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  for (const scheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.goto("/?fake=1");
+    await page.getByTitle("Fleet").click();
+    await page.evaluate(() => (window as unknown as { __goat2FakeHost: { showFleetRows(rows: unknown[]): void } }).__goat2FakeHost
+      .showFleetRows([{ name: "Full Mac", loadPerCore: 1, memoryShare: 1 }, { name: "Quiet Mac", loadPerCore: 0.07, memoryShare: 0.07 }]));
+    const rows = page.locator("[data-fleet-screen]").getByRole("table").getByRole("row");
+    await expect(rows).toHaveCount(3);
+    await expect(rows.nth(1).locator("[data-fleet-percent]")).toHaveText(["100%", "100%", "100%"]);
+    await expect(rows.nth(2).locator("[data-fleet-percent]")).toHaveText(["7%", "7%", "7%"]);
+    // One line each (line height 17), and each column's label starts where the other row's does.
+    const boxes = async (i: number) => Promise.all((await rows.nth(i).locator("[data-fleet-percent]").all()).map(async (l) => (await l.boundingBox())!));
+    const [full, quiet] = [await boxes(1), await boxes(2)];
+    for (const b of [...full, ...quiet]) expect(b.height).toBeLessThanOrEqual(17);
+    full.forEach((b, i) => { expect(b.x).toBe(quiet[i]!.x); expect(b.width).toBe(quiet[i]!.width); });
+    await page.locator("[data-fleet-screen]").getByRole("table").screenshot({ path: join(out, `fleet-g27-${scheme}.png`) });
+  }
+});
