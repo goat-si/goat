@@ -11,7 +11,7 @@ use goat2_engine_api::{
     EngineEvent, EngineHandle, EngineInput, RequestAnswer, SteerResult, SteerStatus, TurnOutcome,
     TurnStartResult,
 };
-use serde_json::{Map, json};
+use serde_json::{Map, Value, json};
 use support::*;
 
 const MODEL: &str = "claude-sonnet-5-5";
@@ -2288,5 +2288,74 @@ async fn a_running_tool_ends_with_its_interrupted_turn() {
         .unwrap();
     assert!(ended < finished_at, "ended before TurnFinished");
     assert_eq!(finished(&events), TurnOutcome::Interrupted);
+    handle.session.shutdown().await;
+}
+
+/// A goat_call to GOAT's server keeps only its target, and a finished dynamic tool keeps the
+/// compact metadata of its output (v1 compactDynamicToolOutput), so an html.render row survives
+/// (P3-R). The running row has the target and no metadata; a target or metadata the secret rules
+/// would change is dropped; a refused call (spellings disagree) keeps no target.
+#[tokio::test]
+async fn goat_call_keeps_its_target_and_the_page_it_rendered() {
+    let run = Run::new("wire/goat_call_html_render.ndjson");
+    let mut handle = run.start(MODEL, RuntimeMode::FullAccess, None).await;
+    turn(&handle, "Show a chart.", MODEL, RuntimeMode::FullAccess).await;
+    let events = until_finished(&mut handle).await;
+    assert_eq!(finished(&events), TurnOutcome::Done);
+    let dynamic = |item: &goat2_contracts::TurnItem| match &item.body {
+        TurnItemBody::DynamicTool {
+            input, output_meta, ..
+        } => (input.clone(), output_meta.clone()),
+        other => panic!("{other:?}"),
+    };
+    let started = |id: &str| {
+        events
+            .iter()
+            .find_map(|e| match e {
+                EngineEvent::ItemStarted { item, .. } if item.id.as_str() == id => {
+                    Some(dynamic(item))
+                }
+                _ => None,
+            })
+            .expect("running row")
+    };
+    let completed = |id: &str| {
+        events
+            .iter()
+            .find_map(|e| match e {
+                EngineEvent::ItemCompleted { item, .. } if item.id.as_str() == id => {
+                    Some(dynamic(item))
+                }
+                _ => None,
+            })
+            .expect("finished row")
+    };
+    // html.render: target only (no args), and the page it rendered.
+    let (input, meta) = started("toolu_g1");
+    assert_eq!(input, json!({"path": "html.render"}));
+    assert!(meta.is_none(), "a running row has no metadata");
+    let (input, meta) = completed("toolu_g1");
+    assert_eq!(input, json!({"path": "html.render"}));
+    let meta = serde_json::to_value(meta.expect("metadata")).unwrap();
+    assert_eq!(
+        meta["htmlRender"],
+        json!({"attachmentId": "att-1", "title": "Sales", "height": 320})
+    );
+    assert!(!meta.to_string().contains("Private body"), "{meta}");
+    // A target and metadata carrying the GOAT bearer are dropped.
+    let (input, meta) = completed("toolu_g2");
+    assert_eq!(input, Value::Null);
+    assert!(meta.is_none(), "{meta:?}");
+    assert_eq!(started("toolu_g2").0, Value::Null);
+    // Spellings that disagree: the server refused it, no target; its metadata stays.
+    let (input, meta) = completed("toolu_g3");
+    assert_eq!(input, Value::Null);
+    assert_eq!(
+        serde_json::to_value(meta.expect("metadata")).unwrap()["threadId"],
+        json!("thread-9")
+    );
+    let all = format!("{events:?}");
+    assert!(!all.contains(MCP_TOKEN), "token in an event");
+    assert!(!all.contains("secret body"), "goat_call args kept");
     handle.session.shutdown().await;
 }
