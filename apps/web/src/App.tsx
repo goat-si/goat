@@ -1,3 +1,4 @@
+import { PermissionsSettingsMain, SETTINGS_PERMISSIONS_PATH, permissionsAvailable } from "./settings/PermissionsPage.tsx";
 // GOAT 2 web UI. Layout and every visual value come from the Paper boards through generated parts
 // (src/paper/parts.tsx, scripts/paper-parts.py); this file only wires data and interaction.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -324,7 +325,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         <P.RailRoutines button={plannedProps("routines")} />
         <P.RailMachines button={btn("Fleet", () => setUi({ mode: "fleet" }), { "data-active": ui.mode === "fleet", title: "Fleet", ...(ui.mode === "fleet" ? { "aria-current": "page" as const } : {}) })} />
       </>}
-      bottom={<><P.RailSearch button={btn("Search & commands (⌘K)", () => openPalette(), { title: "Search & commands (⌘K)", "data-command-palette-trigger": "" })} /><RailAccountMenu sections={LIVE_SETTINGS_SECTIONS} active={ui.mode === "settings"}
+      bottom={<><P.RailSearch button={btn("Search & commands (⌘K)", () => openPalette(), { title: "Search & commands (⌘K)", "data-command-palette-trigger": "" })} /><RailAccountMenu sections={LIVE_SETTINGS_SECTIONS.filter((section) => section.path !== SETTINGS_PERMISSIONS_PATH || permissionsAvailable())} active={ui.mode === "settings"}
         build={build ? `${build.commit.slice(0, 7)}${build.dirty ? "+" : ""} · ${build.branch}` : demo ? "Demo" : null}
         onOpen={(path) => setUi({ mode: "settings", settingsPath: path, settingsSearch: {} })} /></>}
     />
@@ -421,6 +422,8 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
             <V1Boundary data-settings-page="integrations" style={{ backgroundColor: "var(--background)", display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0, overflow: "auto", paddingBlock: 28 }}>
               <SkillsMcpSettingsScreen />
             </V1Boundary>} />
+        : ui.settingsPath === SETTINGS_PERMISSIONS_PATH && permissionsAvailable()
+          ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<PermissionsSettingsMain />} />
         : ui.settingsPath === SETTINGS_NOTIFICATIONS_PATH
           ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<NotificationsSettingsMain />} />
         : ui.settingsPath === SETTINGS_KEYBINDINGS_PATH

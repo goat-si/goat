@@ -1,3 +1,4 @@
+import { withManyThreads } from "./demoManyThreads.ts";
 // React access to the HostClient (useSyncExternalStore). Host choice: preload `window.goat2Host` or
 // `?host=&token=` → real host; `?fake=<scene>` → fake host (verification); otherwise, only in the browser
 // prototype, the fake host in demo mode with a visible "Demo" tag.
@@ -41,7 +42,7 @@ export function createHostFromLocation(loc: Location = window.location): HostCon
     return { client, now: () => new Date(), desktop: false, build: null };
   }
   const scene = fakeScene ?? "demo";
-  const world = scene === "1OXX-1" ? withQueue(demoWorld()) : scene === "v1-rows" ? withPlanAndCompaction(demoWorld()) : scene === "v1-interrupted" ? withInterruptedRun(demoWorld())
+  const world = scene === "many-threads" ? withManyThreads(demoWorld()) : scene === "1OXX-1" ? withQueue(demoWorld()) : scene === "v1-rows" ? withPlanAndCompaction(demoWorld()) : scene === "v1-interrupted" ? withInterruptedRun(demoWorld())
     : scene === "v1-toolcalls" ? withExploredReads(demoWorld()) : scene === "v1-minimap" ? withMinimapTurns(demoWorld()) : scene === "v1-inspector" ? withOmittedOutput(demoWorld()) : scene === "v1-live-output" ? withLiveCommand(demoWorld()) : scene === "v1-html-render" ? withHtmlRender(demoWorld()) : scene === "v1-html-lost" ? withLostHtmlRender(demoWorld()) : demoWorld();
   // Scenes freeze the boards' clock so times read as on the boards; the prototype demo keeps real time.
   const frozen = fakeScene !== null;

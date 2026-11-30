@@ -162,10 +162,10 @@ func NewWithLimits(l relayserver.Limits) *Server {
 			s.Log.Emit("socket_close", "role", role, "node", nodeID)
 			s.open.Add(-1)
 		},
-		OnRead: func(nodeID, role string, text bool, n int) {
+		OnRead: func(nodeID, role string, text bool, n int, sid uint32, kind string) {
 			if s.Log != nil {
 				s.Log.Add("bytes_from_"+role, int64(n))
-				s.Log.Emit("msg", "role", role, "node", nodeID, "text", text, "bytes", n)
+				s.Log.Emit("msg", "role", role, "node", nodeID, "text", text, "bytes", n, "sid", sid, "kind", kind)
 			}
 		},
 		OnMessage: func(nodeID, role string, text bool) {

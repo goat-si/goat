@@ -55,6 +55,8 @@ export declare const ThreadSidebarList: ComponentType<{
   readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
   readonly activeThreadId: string | null;
   readonly foldOpen: boolean;
+  readonly snoozedOpen: boolean;
+  readonly onSnoozedOpenChange: (open: boolean) => void;
   readonly onFoldOpenChange: (open: boolean) => void;
   readonly onOpenThread: (threadId: string) => void;
   readonly onPin: (threadId: string, orderKey: string | null) => void;

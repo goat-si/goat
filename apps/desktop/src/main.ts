@@ -1,3 +1,4 @@
+import { systemSettingsUrl } from "./permissions/systemSettings.ts";
 import { IPC_CHANNELS } from "./ipcChannels.ts";
 // GOAT 2 Electron shell (structure/10_processes.md): main owns windows only. It attaches to this
 // machine's running goat2-host (host.json, one server per machine: PRD /lifecycle) or starts one as
@@ -1319,3 +1320,11 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
     quitFromSignal = true;
     app.quit();
   });
+
+ipcMain.handle(IPC_CHANNELS.OPEN_SYSTEM_SETTINGS, async (event, pane: unknown) => {
+  if (!trustedInvoke(event)) return false;
+  const url = systemSettingsUrl(pane);
+  if (process.platform !== "darwin" || url === null) return false;
+  await shell.openExternal(url);
+  return true;
+});

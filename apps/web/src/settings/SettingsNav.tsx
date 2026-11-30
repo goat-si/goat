@@ -10,11 +10,14 @@ import {
 import { FAINT, INK, text } from "../providers/ui.tsx";
 import { SETTINGS_ABOUT_PATH, SETTINGS_APPEARANCE_PATH, SETTINGS_ARCHIVED_PATH, SETTINGS_DEVELOPER_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_INTEGRATIONS_PATH, SETTINGS_KEYBINDINGS_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_PROJECTS_PATH } from "./SettingsMode.tsx";
 
+import { SETTINGS_PERMISSIONS_PATH, permissionsAvailable } from "./PermissionsPage.tsx";
+
 export interface SettingsSection { path: string; label: string; icon: ComponentType<{ size?: number }>; live: boolean }
 export const SETTINGS_GROUPS: ReadonlyArray<{ label: string; sections: ReadonlyArray<SettingsSection> }> = [
   { label: "General", sections: [
     { path: SETTINGS_GENERAL_PATH, label: "General", icon: Settings2Icon, live: true },
     { path: SETTINGS_APPEARANCE_PATH, label: "Appearance", icon: PaletteIcon, live: true },
+    { path: SETTINGS_PERMISSIONS_PATH, label: "Permissions", icon: Settings2Icon, live: true },
     { path: "/settings/notifications", label: "Notifications", icon: BellIcon, live: true },
     { path: SETTINGS_KEYBINDINGS_PATH, label: "Shortcuts", icon: KeyboardIcon, live: true },
   ] },
@@ -52,7 +55,7 @@ export function SettingsNav({ path, onOpen }: { path: string; onOpen: (path: str
     return () => window.removeEventListener("keydown", onKey);
   }, []);
   const q = query.trim().toLowerCase();
-  const groups = SETTINGS_GROUPS.map((g) => ({ ...g, sections: g.sections.filter((s) => !q || s.label.toLowerCase().includes(q) || g.label.toLowerCase().includes(q)) }))
+  const groups = SETTINGS_GROUPS.map((g) => ({ ...g, sections: g.sections.filter((s) => (s.path !== SETTINGS_PERMISSIONS_PATH || permissionsAvailable()) && (!q || s.label.toLowerCase().includes(q) || g.label.toLowerCase().includes(q))) }))
     .filter((g) => g.sections.length > 0);
   return (
     <nav aria-label="Settings" data-settings-nav="" style={{ alignSelf: "stretch", backgroundColor: "var(--goat2-sidebar, #F7F7F7)", borderRight: "1px solid var(--goat2-border, #ECECEC)", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, paddingBottom: 8, paddingInline: 8, paddingTop: 10, width: 256, minHeight: 0, overflow: "auto" }}>

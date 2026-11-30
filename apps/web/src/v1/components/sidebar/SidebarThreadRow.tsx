@@ -1263,7 +1263,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       snoozeMenuOpen && "hidden",
                     )}
                   >
-                    {topStatus ? (
+                    {/* GOAT 2 (owner decision:04058a1b): GOAT 2 draws every row as the two-line card, also in the
+                      Snoozed shelf, so the card's status slot carries the wake label v1's slim shelf row shows. */}
+                    {variantAction === "unsnooze" && props.snoozeWakeLabelText !== null ? (
+                      <span className="inline-flex items-center gap-1 text-info-foreground">
+                        <AlarmClockIcon aria-hidden className="size-3.5 shrink-0" />
+                        {props.snoozeWakeLabelText}
+                      </span>
+                    ) : topStatus ? (
                       isWokeStatus ? (
                         <Tooltip>
                           <TooltipTrigger
