@@ -192,7 +192,9 @@ for round in 1 2 3 4; do
 done
 [ -n "${PUSHED:-}" ] || { echo "gave up after 4 rounds; rerun"; exit 1; }
 # Owner rule 2026-11-30: host changes get a post-merge run on the other OS.
-if grep -q '^crates/goat2-host/' <<<"$(git diff --name-only "$BASE" HEAD 2>/dev/null)"; then
+# HEAD~1..HEAD is this squash alone: on the fast path $BASE is the old goat2, and BASE..HEAD would also count the commits
+# other lanes landed meanwhile (M-A 5c40cbd96a got a goat2-host reminder for 6 files it never touched).
+if grep -q '^crates/goat2-host/' <<<"$(git diff --name-only HEAD~1 HEAD 2>/dev/null)"; then
   if [ "$(uname)" = Linux ]; then echo "REMINDER: this merge touched goat2-host from Linux: run 'cargo build -p goat2-screen-cell && cargo test -p goat2-host' on macbookpro2 at $(git rev-parse --short HEAD) within the hour (PART1 Fast merge item 5)."
   else echo "REMINDER: this merge touched goat2-host from macOS: run 'cargo build -p goat2-screen-cell && cargo test -p goat2-host' on pen-linux at $(git rev-parse --short HEAD) within the hour (PART1 Fast merge item 5)."; fi
 fi
