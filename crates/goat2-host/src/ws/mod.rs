@@ -342,6 +342,8 @@ fn over_cap_refusal(
             !t.is_empty() && t.len() <= 64 && t.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
         })
         .unwrap_or("unknown");
+    #[cfg(test)]
+    tests::OVER_CAP_WARNINGS.with(|n| n.set(n.get() + 1));
     tracing::warn!(
         frame_type = %frame_type,
         bytes,
@@ -7033,8 +7035,21 @@ mod tests {
         // an_inbox_part_over_the_cap_ends_the_snapshot_and_the_subscription.
     }
 
+    thread_local! {
+        /// Over-cap warnings [over_cap_refusal] logged on this thread: the check of "it was
+        /// logged" that does not depend on tracing's callsite interest cache.
+        pub(super) static OVER_CAP_WARNINGS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+
     /// Warnings logged on this thread while the guard lives (a tokio test runs the host's tasks
     /// on its own thread).
+    ///
+    /// tracing-core caches each callsite's interest process-wide. While one dispatcher is
+    /// registered it takes a shortcut: a callsite first hit on another thread (another test, no
+    /// subscriber there) asks only that thread's default, caches `never`, and this capture then
+    /// never sees the event (tracing-core 0.1.36 `callsite.rs`, `Dispatchers::rebuilder` /
+    /// `has_just_one`). [interest_keeper] keeps a second dispatcher registered, so every rebuild
+    /// asks all live dispatchers, this capture included.
     #[derive(Clone, Default)]
     struct WarnLog(Arc<std::sync::Mutex<Vec<u8>>>);
     impl std::io::Write for WarnLog {
@@ -7048,6 +7063,7 @@ mod tests {
     }
     impl WarnLog {
         fn capture() -> (Self, tracing::subscriber::DefaultGuard) {
+            interest_keeper();
             let log = Self::default();
             let writer = log.clone();
             let subscriber = tracing_subscriber::fmt()
@@ -7060,6 +7076,50 @@ mod tests {
         fn text(&self) -> String {
             String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
         }
+    }
+
+    /// A dispatcher that is registered for the whole test process and enabled for nothing (see
+    /// [WarnLog]): with it, tracing-core never takes its one-dispatcher shortcut, and a callsite
+    /// is cached `never` only when every live dispatcher says never.
+    fn interest_keeper() {
+        static KEEPER: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
+        KEEPER.get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new()));
+    }
+
+    /// The over-cap warning of a command answer (reqId "big") reaches the capture with its type,
+    /// size and ids, never its content; asserted on this thread's counter first.
+    fn assert_an_over_cap_answer_is_logged_without_its_content(log: &WarnLog) {
+        let warnings = OVER_CAP_WARNINGS.with(std::cell::Cell::get);
+        let bytes = limits::HOST_FRAME_MAX_BYTES + 1;
+        let id_bytes = bytes - stop_answer_overhead("big");
+        let value = CommandValue {
+            thread_id: Some(ThreadId::new(format!(
+                "{ANSWER_MARK}{}",
+                "x".repeat(id_bytes - ANSWER_MARK.len())
+            ))),
+            ..Default::default()
+        };
+        let text = serde_json::to_string(&HostFrame::command_ok("big", value)).unwrap();
+        assert_eq!(text.len(), bytes);
+        let sent: Value = serde_json::from_str(&within_frame_cap(text)).unwrap();
+        assert_eq!(sent["error"]["reason"], "payload_too_large", "{sent}");
+        assert_eq!(
+            OVER_CAP_WARNINGS.with(std::cell::Cell::get),
+            warnings + 1,
+            "the refusal logs one warning"
+        );
+        let log = log.text();
+        assert!(
+            log.contains("frame_type=command_result")
+                && log.contains(&format!("bytes={bytes}"))
+                && log.contains("req_id=Some(\"big\")"),
+            "{log}"
+        );
+        assert!(
+            !log.contains(ANSWER_MARK) && !log.contains("xxxxxxxx"),
+            "the log holds frame content: {}",
+            &log[..log.len().min(500)]
+        );
     }
 
     /// The fixed refusal of a subscription's frame over the host frame cap (C5-28).
@@ -7167,31 +7227,23 @@ mod tests {
     #[test]
     fn an_over_cap_frame_is_logged_without_its_content() {
         let (log, _guard) = WarnLog::capture();
-        let bytes = limits::HOST_FRAME_MAX_BYTES + 1;
-        let id_bytes = bytes - stop_answer_overhead("big");
-        let value = CommandValue {
-            thread_id: Some(ThreadId::new(format!(
-                "{ANSWER_MARK}{}",
-                "x".repeat(id_bytes - ANSWER_MARK.len())
-            ))),
-            ..Default::default()
-        };
-        let text = serde_json::to_string(&HostFrame::command_ok("big", value)).unwrap();
-        assert_eq!(text.len(), bytes);
-        let sent: Value = serde_json::from_str(&within_frame_cap(text)).unwrap();
-        assert_eq!(sent["error"]["reason"], "payload_too_large", "{sent}");
-        let log = log.text();
-        assert!(
-            log.contains("frame_type=command_result")
-                && log.contains(&format!("bytes={bytes}"))
-                && log.contains("req_id=Some(\"big\")"),
-            "{log}"
-        );
-        assert!(
-            !log.contains(ANSWER_MARK) && !log.contains("xxxxxxxx"),
-            "the log holds frame content: {}",
-            &log[..log.len().min(500)]
-        );
+        assert_an_over_cap_answer_is_logged_without_its_content(&log);
+    }
+
+    /// The flake behind the test above (lane G, goat2 03e13d051347): the capture is the only
+    /// dispatcher and another thread, with no subscriber, hits the warning's callsite first.
+    /// Without [interest_keeper] tracing caches `never` for it and the capture stays empty.
+    /// Deterministic only in a process where nothing hit the callsite yet:
+    /// `cargo test -p goat2-host --lib -- --exact ws::tests::the_over_cap_warning_is_captured_after_another_thread_registers_it`.
+    #[test]
+    fn the_over_cap_warning_is_captured_after_another_thread_registers_it() {
+        let (log, _guard) = WarnLog::capture();
+        std::thread::spawn(|| {
+            over_cap_refusal(Some("command_result"), 0, None, Some("elsewhere".into()));
+        })
+        .join()
+        .unwrap();
+        assert_an_over_cap_answer_is_logged_without_its_content(&log);
     }
 
     /// C5-28: a frame exactly at the cap goes out whole.
@@ -7540,25 +7592,7 @@ mod tests {
     /// kept events still go out.
     #[tokio::test]
     async fn an_attention_gap_is_logged_with_its_size() {
-        #[derive(Clone, Default)]
-        struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
-        impl std::io::Write for Captured {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(buf);
-                Ok(buf.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        let captured = Captured::default();
-        let writer = captured.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(move || writer.clone())
-            .with_ansi(false)
-            .with_max_level(tracing::Level::WARN)
-            .finish();
-        let _log = tracing::subscriber::set_default(subscriber);
+        let (captured, _log) = WarnLog::capture();
         let (_dir, host, url) = setup().await;
         host.serves_attention
             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -7591,7 +7625,7 @@ mod tests {
         // Without afterSequence the client asked for every kept event: no gap to report.
         write(&mut ws, json!({"type":"subscribe_attention","subId":"all"})).await;
         assert_eq!(sequences(&read(&mut ws).await), [10, 11, 12]);
-        let log = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+        let log = captured.text();
         assert!(
             log.contains("sub_id=zero") && log.contains("missed=9"),
             "{log}"
