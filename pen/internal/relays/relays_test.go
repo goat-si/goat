@@ -1,0 +1,54 @@
+package relays
+
+import (
+	"regexp"
+	"testing"
+
+	"github.com/goat-si/goat/apps/pen/internal/state"
+)
+
+// GOAT 1's normalizeRelayOrigin (packages/pen-protocol/src/client/pairing.ts @ 916b5ccc1b2) and its QR length bound.
+var (
+	origin = regexp.MustCompile(`^https://([^/?#@:]+)(:443)?/?$`)
+	host   = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$`)
+)
+
+// Every listed relay passes the phone's pairing QR rules, so a host never offers one the phone refuses.
+func TestEveryListedRelayIsOneAPairingQRAccepts(t *testing.T) {
+	for name, text := range map[string]string{"release.txt": release, "dev.txt": dev} {
+		list := Parse(text)
+		if len(list) == 0 {
+			t.Fatalf("%s lists no relay", name)
+		}
+		seen := map[string]bool{}
+		for _, u := range list {
+			m := origin.FindStringSubmatch(u)
+			if m == nil || !host.MatchString(m[1]) || len(u) > 64 {
+				t.Fatalf("%s: %q is not https on 443 with no path, a lowercase host, at most 64 bytes", name, u)
+			}
+			if seen[m[1]] {
+				t.Fatalf("%s names %s twice", name, m[1])
+			}
+			seen[m[1]] = true
+		}
+	}
+}
+
+func TestParseSkipsCommentsAndBlankLines(t *testing.T) {
+	got := Parse("# head\n\n https://a.example  # trailing\nhttps://b.example\n")
+	if len(got) != 2 || got[0] != "https://a.example" || got[1] != "https://b.example" {
+		t.Fatalf("parsed %q", got)
+	}
+}
+
+func TestListIsTheBuildsChannelsFile(t *testing.T) {
+	defer func(c string) { state.Channel = c }(state.Channel)
+	state.Channel = ""
+	if got := List(); len(got) == 0 || got[0] != Parse(release)[0] {
+		t.Fatalf("release List %q", got)
+	}
+	state.Channel = "dev"
+	if got := List(); len(got) == 0 || got[0] != Parse(dev)[0] {
+		t.Fatalf("dev List %q", got)
+	}
+}

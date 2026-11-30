@@ -1,0 +1,4 @@
+# Pen 2 relays a release client may dial (pen/internal/relays/relays.go). One URL per line: https, port 443, no path,
+# at most 64 bytes. A phone refuses a pairing QR naming a relay outside this list; add a relay here before any node
+# of this channel uses it.
+https://goat2-pen-relay.pos090001.workers.dev

@@ -20,6 +20,7 @@ import (
 	"github.com/goat-si/goat/apps/pen/internal/ident"
 	"github.com/goat-si/goat/apps/pen/internal/pathrace"
 	"github.com/goat-si/goat/apps/pen/internal/relay"
+	"github.com/goat-si/goat/apps/pen/internal/relays"
 	"github.com/goat-si/goat/apps/pen/internal/session"
 	"github.com/goat-si/goat/apps/pen/internal/stream"
 	"github.com/goat-si/goat/apps/pen/internal/wire"
@@ -74,6 +75,10 @@ func IdentityFromNoiseKey(noisePriv []byte) (*Identity, error) {
 
 // NoisePub is the phone's Noise public key, base64url without padding: the key a node lists for it.
 func (i *Identity) NoisePub() string { return ident.B64.EncodeToString(i.id.NoisePub) }
+
+// AllowedRelays is the relays this build's channel may dial (pen/internal/relays), one URL per line: the compiled list a
+// pairing QR check accepts relays from (GOAT 1's decodePairQr compiledRelays).
+func AllowedRelays() string { return strings.Join(relays.List(), "\n") }
 
 // Node is the node a phone talks to: its id, its Noise public key (base64url) and its relays.
 type Node struct {
