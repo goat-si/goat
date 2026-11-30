@@ -45,5 +45,7 @@ thread <id>] ..."`.
 | E host (continues) | `goat2_host` | `goat2-host` | - | hosts the new drivers behind the trait, chooses steer/restart from flags, probes on demand |
 | G desktop (continues) | `goat2_desktop` | `apps/desktop`, `scripts/` | v1 provider binary resolution | bundles `apps/engine-helper`, Dev build after merges |
 
+**Engine helper size (owner 2026-11-30).** The Dev app's `engine-helper` was 337 MB (effect three times = 230 MB, plus `.d.ts` / `.map` / `src/` and pnpm's duplicate `.pnpm/@*` hash layout). P2-S and G ship it only through `scripts/stage-engine-helper.sh` (one `effect`, no hash layout, no maps/types/src/docs, ~57 MB, budget `GOAT2_ENGINE_HELPER_MAX_MB`=100). Rules: a new dependency of `apps/engine-helper` that brings a second `effect` version fails the stage script, so pin it to the catalog `effect` in `apps/engine-helper/package.json`; never copy `node_modules` from a bare `pnpm deploy`; keep the signed-app load check (cursor, opencode, muse + SDKs) in `build-dev-app.sh`. A headless/VM install of `goat2-host` does not include the helper by default (PRD part4/plan.md, `engine-helper-size`).
+
 A (thread_store) continues small: additive card fields for bots (`openAsks`, `unread`) and the bot notes folder.
 B (engine_codex) finishes Part 1, then only adds `capabilities()` / instructions for Codex.

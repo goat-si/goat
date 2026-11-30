@@ -12,6 +12,10 @@ crates/goat2-engine-sdk (HelperFactory), which implements goat2-engine-api over 
 - Entry: node apps/engine-helper/src/main.ts (Node >= 22.18 strips types; GOAT 2 pins 26.12.1).
   SDK packages stay in node_modules beside the entry (the Cursor SDK loads Webpack chunks and
   native modules from disk, v1 provider-cursor/src/server/sdk.ts:1-6).
+- Shipping: stage with `scripts/stage-engine-helper.sh <out>` (not a bare `pnpm deploy`): one `effect`
+  (this package depends on the catalog `effect` so `@opencode/client`'s exact optional peer
+  `effect@4.0.1` does not install a second copy), pnpm's `.pnpm/@*` hash dirs dropped, `*.map`, `*.d.ts`,
+  effect `src/` and docs removed; 337 MB -> ~57 MB (2026-11-30), budget 100 MB.
 - stdout carries protocol lines only. The helper re-routes console.* and stray
   process.stdout.write to stderr before any SDK loads. stderr is diagnostics; the host keeps a
   tail and never logs credentials from it.

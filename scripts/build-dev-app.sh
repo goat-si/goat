@@ -411,14 +411,11 @@ pnpm --filter @goat2/desktop build
 (cd apps/desktop && node --test src/preview/secretRedactionDist.test.ts)
 # Lane P2-S: the SDK engine helper (Cursor, OpenCode, Muse) ships as package.json + dist/ +
 # production node_modules with the SDKs unbundled (the Cursor SDK loads Webpack chunks and native
-# modules from disk). pnpm deploy --prod gives that tree without the workspace dev dependencies.
-echo "==> apps/engine-helper (tsc, pnpm deploy --prod)"
-rm -rf apps/engine-helper/dist
-pnpm --filter @goat2/engine-helper build
+# modules from disk). scripts/stage-engine-helper.sh makes that tree slim: one effect, no pnpm hash
+# layout, no .map/.d.ts/src/docs, and a size budget (PRD part2/engine-helper-size.md).
+echo "==> apps/engine-helper (tsc, pnpm deploy --prod, prune)"
 HELPER_DEPLOY="$REPO/build/engine-helper-deploy"
-rm -rf "$HELPER_DEPLOY"
-pnpm --filter @goat2/engine-helper deploy --prod "$HELPER_DEPLOY"
-[[ -f "$HELPER_DEPLOY/dist/main.js" ]] || { echo "engine helper build has no dist/main.js" >&2; exit 1; }
+"$REPO/scripts/stage-engine-helper.sh" "$HELPER_DEPLOY"
 
 # Lane P3-T terminal: herdr-core `hc`, run by goat2-host (terminal::paths looks beside goat2-host,
 # so Contents/Resources/bin/hc). The release tarball is fetched by URL and must match this SHA-256,
