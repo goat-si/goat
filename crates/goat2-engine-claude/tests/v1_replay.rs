@@ -308,16 +308,28 @@ async fn approval_accept_runs_the_command() {
     assert_eq!(outcome(&rest), TurnOutcome::Done);
     let command = rest.iter().find_map(|e| match e {
         EngineEvent::ItemCompleted { item, .. } => match &item.body {
-            TurnItemBody::CommandExecution { input, .. } => {
-                Some((input.clone(), item.status.clone()))
-            }
+            TurnItemBody::CommandExecution {
+                input,
+                output,
+                output_omitted,
+                ..
+            } => Some((
+                input.clone(),
+                item.status.clone(),
+                output.clone(),
+                *output_omitted,
+            )),
             _ => None,
         },
         _ => None,
     });
-    let (command, status) = command.expect("command item");
+    let (command, status, output, omitted) = command.expect("command item");
     assert!(command.starts_with("printf"));
     assert_eq!(status, TurnItemStatus::Completed);
+    // The final output stays on the item for the store's blob (owner 2026-12-01): blank
+    // stdout/stderr fall back to the result text, as v1 claudeCommandOutputText.
+    assert_eq!(output.as_deref(), Some("(Bash completed with no output)"));
+    assert_eq!(omitted, None);
     handle.session.shutdown().await;
     run.assert_replayed(1);
 }

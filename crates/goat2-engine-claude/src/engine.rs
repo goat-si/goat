@@ -853,6 +853,22 @@ impl Inner {
         util::redact_secrets_with_extra(text, &self.mcp_token, &self.extra_secret_needles)
     }
 
+    /// [Self::redact_secrets] over every string and object key of a JSON value.
+    fn redact_value(&self, value: Value) -> Value {
+        match value {
+            Value::String(text) => Value::String(self.redact_secrets(&text)),
+            Value::Array(items) => {
+                Value::Array(items.into_iter().map(|v| self.redact_value(v)).collect())
+            }
+            Value::Object(map) => Value::Object(
+                map.into_iter()
+                    .map(|(key, v)| (self.redact_secrets(&key), self.redact_value(v)))
+                    .collect(),
+            ),
+            other => other,
+        }
+    }
+
     /// Every reason that leaves the driver is redacted: Claude's errors can echo request headers.
     fn emit(&self, mut event: EngineEvent) {
         let redact = |text: &mut String| *text = self.redact_secrets(text);
@@ -2580,8 +2596,24 @@ impl Inner {
             return;
         }
         let mut body = items::tool_body(&call.name, &call.input, structured, is_error);
-        if let TurnItemBody::DynamicTool { output_meta, .. } = &mut body {
-            *output_meta = self.output_meta(items::stored_output(content, structured));
+        // The tool's final output stays on the item (owner 2026-12-01, docs/lanes/PART1.md data
+        // rules): the store keeps it, redacted and capped, as the item's blob. Only this driver
+        // knows the GOAT bearer and the instance's secrets, so they are scrubbed here.
+        match &mut body {
+            TurnItemBody::CommandExecution { output, .. } => {
+                *output = items::command_output_text(content, structured)
+                    .map(|text| self.redact_secrets(&text));
+            }
+            TurnItemBody::DynamicTool {
+                output,
+                output_meta,
+                ..
+            } => {
+                let stored = items::stored_output(content, structured);
+                *output_meta = self.output_meta(stored);
+                *output = stored.cloned().map(|value| self.redact_value(value));
+            }
+            _ => {}
         }
         self.scrub_goat_target(&mut body);
         let mut item = self.item(state, &turn_id, tool_id, Some(tool_id), status, body);

@@ -2357,5 +2357,37 @@ async fn goat_call_keeps_its_target_and_the_page_it_rendered() {
     let all = format!("{events:?}");
     assert!(!all.contains(MCP_TOKEN), "token in an event");
     assert!(!all.contains("secret body"), "goat_call args kept");
+    // The tool's final output stays on the finished item for the store's blob (owner
+    // 2026-12-01), redacted: the GOAT bearer in toolu_g2's result never leaves the driver.
+    let output = |id: &str| {
+        events
+            .iter()
+            .find_map(|e| match e {
+                EngineEvent::ItemCompleted { item, .. } if item.id.as_str() == id => {
+                    match &item.body {
+                        TurnItemBody::DynamicTool {
+                            output,
+                            output_omitted,
+                            ..
+                        } => Some((output.clone(), *output_omitted)),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            })
+            .expect("finished row")
+    };
+    let (kept, omitted) = output("toolu_g1");
+    let kept = kept.expect("output kept");
+    assert_eq!(kept[0]["type"], "text");
+    assert!(kept.to_string().contains("Private body"), "{kept}");
+    assert_eq!(omitted, None);
+    let (scrubbed, _) = output("toolu_g2");
+    assert!(
+        scrubbed
+            .expect("output kept")
+            .to_string()
+            .contains("[redacted]")
+    );
     handle.session.shutdown().await;
 }

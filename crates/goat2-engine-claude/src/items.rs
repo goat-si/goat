@@ -132,7 +132,7 @@ pub fn tool_body(
             input: command_input(tool_name, input),
             command_actions: None,
             output: None,
-            output_omitted: Some(true),
+            output_omitted: None,
             output_indicates_failure: is_error.then_some(true),
             exit_code: None,
         },
@@ -184,7 +184,7 @@ pub fn tool_body(
                 input.clone()
             },
             output: None,
-            output_omitted: Some(true),
+            output_omitted: None,
             tool_summary: None,
             output_meta: None,
         },
@@ -207,6 +207,76 @@ pub fn stored_output<'a>(
     structured: Option<&'a Value>,
 ) -> Option<&'a Value> {
     structured.filter(|s| !s.is_null()).or(content)
+}
+
+/// v1 `claudeCommandOutputText` (ClaudeToolFrames.ts:366-384): a command's final output text.
+/// A structured result's `stdout` then `stderr` (each kept only when it has non-blank text, with a
+/// newline between them when stdout lacks one); when both are blank, the result block's text; any
+/// other output as v1 `claudeNativeToolOutputText` (a string as is, anything else as JSON). None
+/// when that is empty.
+pub fn command_output_text(content: Option<&Value>, structured: Option<&Value>) -> Option<String> {
+    let value = stored_output(content, structured)?;
+    if let Value::Object(map) = value {
+        let stdout = map.get("stdout").and_then(Value::as_str);
+        let stderr = map.get("stderr").and_then(Value::as_str);
+        if stdout.is_some() || stderr.is_some() {
+            let out = stdout.filter(|s| !s.trim().is_empty()).unwrap_or("");
+            let err = stderr.filter(|s| !s.trim().is_empty()).unwrap_or("");
+            let text = if !out.is_empty() && !err.is_empty() && !out.ends_with('\n') {
+                format!("{out}\n{err}")
+            } else {
+                format!("{out}{err}")
+            };
+            if !text.is_empty() {
+                return Some(text);
+            }
+            let fallback = content.map(tool_result_text).unwrap_or_default();
+            return (structured.is_some_and(|s| !s.is_null()) && !fallback.is_empty())
+                .then_some(fallback);
+        }
+    }
+    let text = match value {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    };
+    (!text.is_empty()).then_some(text)
+}
+
+#[cfg(test)]
+mod output_tests {
+    use super::*;
+
+    #[test]
+    fn command_output_joins_stdout_and_stderr_like_v1() {
+        let content = json!("ignored");
+        let joined = json!({"stdout": "out", "stderr": "err"});
+        assert_eq!(
+            command_output_text(Some(&content), Some(&joined)).as_deref(),
+            Some("out\nerr")
+        );
+        let newline = json!({"stdout": "out\n", "stderr": "err"});
+        assert_eq!(
+            command_output_text(Some(&content), Some(&newline)).as_deref(),
+            Some("out\nerr")
+        );
+        let blank_err = json!({"stdout": "out", "stderr": "  "});
+        assert_eq!(
+            command_output_text(Some(&content), Some(&blank_err)).as_deref(),
+            Some("out")
+        );
+        // No structured result: the block's content, a string as is, anything else as JSON.
+        assert_eq!(
+            command_output_text(Some(&json!("plain")), None).as_deref(),
+            Some("plain")
+        );
+        let blocks = json!([{"type": "text", "text": "a"}]);
+        assert_eq!(
+            command_output_text(Some(&blocks), None),
+            Some(blocks.to_string())
+        );
+        assert_eq!(command_output_text(Some(&json!("")), None), None);
+        assert_eq!(command_output_text(None, None), None);
+    }
 }
 
 /// v1 `claudeFileChangeLineCounts`: `+`/`-` lines in the structured patch.
