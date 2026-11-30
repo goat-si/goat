@@ -6,13 +6,7 @@ use std::{
 };
 
 fn binary() -> PathBuf {
-    std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join(format!("goat2-screen-cell{}", std::env::consts::EXE_SUFFIX))
+    goat2_host::screen::test_support::ensure_helper()
 }
 
 fn deadline(ms: u64) -> u64 {

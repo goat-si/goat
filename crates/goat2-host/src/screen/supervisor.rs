@@ -107,13 +107,7 @@ mod tests {
     }
 
     fn path() -> PathBuf {
-        std::env::current_exe()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join(format!("goat2-screen-cell{}", std::env::consts::EXE_SUFFIX))
+        crate::screen::test_support::ensure_helper()
     }
     fn request<'a>(id: &'a str, code: &'a str, reset: bool) -> CellRequest<'a> {
         CellRequest {

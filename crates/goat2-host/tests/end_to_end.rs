@@ -55,6 +55,8 @@ async fn mcp(url: &str, token: &str, method: &str, params: Value) -> (u16, Value
 
 #[tokio::test]
 async fn ui_and_agent_paths_through_the_real_server() {
+    // The host resolves the screen helper at target/<profile>/goat2-screen-cell.
+    goat2_host::screen::test_support::ensure_helper();
     let dir = tempfile::tempdir().unwrap();
     let fake = FakeEngine::new(FakeScript {
         auto_finish: false,
