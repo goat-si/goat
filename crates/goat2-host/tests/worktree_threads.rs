@@ -98,6 +98,7 @@ fn strategy(json: serde_json::Value) -> WorkspaceStrategy {
 async fn start(t: &T, key: &str, cwd: &Path, ws: WorkspaceStrategy) -> ThreadId {
     t.host
         .command(ClientFrame::StartThread {
+            attachments: None,
             req_id: format!("r-{key}"),
             client_request_id: key.into(),
             kind: ThreadKind::User,
@@ -490,6 +491,7 @@ async fn a_parent_stopping_a_child_while_its_worktree_is_prepared_keeps_the_chil
     let parent = t
         .host
         .command(ClientFrame::StartThread {
+            attachments: None,
             req_id: "r-parent".into(),
             client_request_id: "parent".into(),
             kind: ThreadKind::User,
@@ -518,6 +520,7 @@ async fn a_parent_stopping_a_child_while_its_worktree_is_prepared_keeps_the_chil
     let child = t
         .host
         .command(ClientFrame::StartThread {
+            attachments: None,
             req_id: "r-child".into(),
             client_request_id: "child".into(),
             kind: ThreadKind::Worker,
@@ -1005,6 +1008,7 @@ async fn a_draft_thread_gets_its_worktree_from_its_first_message() {
     let id = t
         .host
         .command(ClientFrame::StartThread {
+            attachments: None,
             req_id: "r-draft".into(),
             client_request_id: "draft".into(),
             kind: ThreadKind::User,
@@ -1070,6 +1074,7 @@ async fn a_draft_thread_gets_its_worktree_from_its_first_message() {
     let plain = t
         .host
         .command(ClientFrame::StartThread {
+            attachments: None,
             req_id: "r-plain".into(),
             client_request_id: "plain".into(),
             kind: ThreadKind::User,
@@ -1124,6 +1129,7 @@ async fn a_first_send_refused_after_its_workspace_was_recorded_can_be_sent_again
     let id = t
         .host
         .command(ClientFrame::StartThread {
+            attachments: None,
             req_id: "r-draft".into(),
             client_request_id: "draft".into(),
             kind: ThreadKind::User,
@@ -1233,6 +1239,7 @@ async fn start_thread_in_a_project_starts_in_its_folder_refuses_unknown_or_archi
         serde_json::from_value(serde_json::json!(s)).unwrap()
     };
     let frame = |key: &str, project: Option<&str>| ClientFrame::StartThread {
+        attachments: None,
         req_id: format!("r-{key}"),
         client_request_id: key.into(),
         kind: ThreadKind::User,
@@ -1380,6 +1387,7 @@ async fn a_launch_that_cannot_be_saved_fails_the_start_and_an_unreadable_one_fai
     let refused = t
         .host
         .command(ClientFrame::StartThread {
+            attachments: None,
             req_id: "r-nosave".into(),
             client_request_id: "nosave".into(),
             kind: ThreadKind::User,

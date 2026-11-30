@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The answer to `create_attachment_upload_url` (v1 `AttachmentCreateUploadUrlResult`,\nassets.ts:140-148): the new attachment's id (1..=256), the path to POST the bytes to\n(`/api/attachments/upload/<token>`, at most 4096 characters, relative to the host's HTTP\norigin), and when that path stops working, in Unix milliseconds\n([crate::limits::ATTACHMENT_UPLOAD_URL_TTL_MS] after it was made). Checked on read.",
+  "properties": {
+    "attachmentId": {
+      "maxLength": 256,
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "expiresAt": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "relativeUrl": {
+      "maxLength": 4096,
+      "pattern": "^/api/attachments/upload/(?!\\.{1,2}$)[\\w.-]+$",
+      "type": "string"
+    }
+  },
+  "required": [
+    "attachmentId",
+    "relativeUrl",
+    "expiresAt"
+  ],
+  "title": "AttachmentUploadUrl",
+  "type": "object"
+}

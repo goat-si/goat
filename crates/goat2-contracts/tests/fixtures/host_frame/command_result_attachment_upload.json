@@ -1,0 +1,12 @@
+{
+  "type": "command_result",
+  "reqId": "r",
+  "ok": true,
+  "value": {
+    "attachmentUpload": {
+      "attachmentId": "att-1",
+      "relativeUrl": "/api/attachments/upload/tok_ABC-1.x",
+      "expiresAt": 1764560400000
+    }
+  }
+}

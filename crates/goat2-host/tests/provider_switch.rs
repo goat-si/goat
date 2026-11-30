@@ -91,6 +91,7 @@ async fn eventually(what: &str, f: impl Fn() -> bool) {
 
 async fn started_thread(host: &Host) -> ThreadId {
     host.command(ClientFrame::StartThread {
+        attachments: None,
         machine: None,
         project_id: None,
         req_id: "r".into(),

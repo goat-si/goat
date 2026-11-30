@@ -1,0 +1,12 @@
+{
+  "type": "create_attachment_upload_url",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "threadId": "t1",
+  "attachment": {
+    "type": "image",
+    "name": "screenshot.png",
+    "mimeType": "image/png",
+    "sizeBytes": 10485761
+  }
+}

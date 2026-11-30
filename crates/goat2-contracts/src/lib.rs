@@ -11,6 +11,7 @@
 mod open_enum;
 pub(crate) use open_enum::open_enum;
 
+pub mod attachment_upload;
 pub mod attention;
 pub mod bot;
 pub mod browse;
@@ -60,6 +61,9 @@ pub mod workspace;
 pub mod workspace_files;
 pub mod worktrees_directory;
 
+pub use attachment_upload::{
+    AttachmentImageMimeType, AttachmentUploadRequest, AttachmentUploadUrl,
+};
 pub use attention::*;
 pub use bot::*;
 pub use browse::*;

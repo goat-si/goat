@@ -1,0 +1,12 @@
+{
+  "type": "create_attachment_upload_url",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "threadId": null,
+  "attachment": {
+    "type": "file",
+    "name": "notes.txt",
+    "mimeType": "text/plain",
+    "sizeBytes": 12
+  }
+}

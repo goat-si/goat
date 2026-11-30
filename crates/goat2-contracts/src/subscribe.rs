@@ -934,6 +934,48 @@ pub enum ClientFrame {
         thread_id: ThreadId,
         attachment_id: String,
     },
+    /// Ask for a URL to upload one attachment's bytes to (C5-36; v1 `attachment.createUploadUrl`,
+    /// assets.ts:110-148 @916b5ccc1b2). Answer: `command_result` with `attachmentUpload`
+    /// ({attachmentId, relativeUrl, expiresAt}); `not_found` / `thread_not_found` for a missing
+    /// thread (when one is named); `not_available` (passing) on a host that does not serve uploads
+    /// yet. The same
+    /// `clientRequestId` replays the same answer, also after the URL expired (its PUT then fails);
+    /// a client that needs a fresh URL sends a new `clientRequestId` and gets a new attachment id.
+    /// The upload itself is host HTTP, not a frame: `POST <relativeUrl>` (v1's method,
+    /// attachmentUploadQueue.ts:166, `Content-Type` the attachment's MIME type; the host also takes
+    /// `PUT` the same way) on the host's HTTP origin (same CORS as `/api/assets`), the body exactly
+    /// `sizeBytes` raw bytes, before `expiresAt`.
+    /// Answers: 200 with the [crate::ChatAttachment] to name in `send_input` (its `blob` set by the
+    /// host); 400 when the body is not exactly `sizeBytes`; 401 or 404 for a bad or expired token;
+    /// 409 when other bytes were already uploaded under it (the same bytes again answer the same);
+    /// 413 when a declared `Content-Length` passes `sizeBytes` (answered before reading the body; v1
+    /// answered 400), and when a streamed body passes it (the host stops reading there); 503 with `Retry-After: 1` while the host is busy with 4 uploads (the
+    /// client retries) (v1 AttachmentUpload.ts:141-248). The bytes land in the thread's
+    /// blobs (for a draft upload, once an input binds it to a thread); an upload no input names is
+    /// removed after
+    /// [crate::limits::PENDING_ATTACHMENT_MAX_AGE_MS]. Local UI only until the phone router serves
+    /// the PUT route (R-D). Closed; bad input gets one fixed error that never echoes it.
+    #[serde(deserialize_with = "closed_create_attachment_upload_url")]
+    #[schemars(extend("additionalProperties" = false))]
+    CreateAttachmentUploadUrl {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        /// The thread the bytes are for. Absent for a new-thread draft (v1 minted per environment,
+        /// attachmentUploadQueue.ts:287): the upload is then bound to the thread of the first
+        /// `send_input` or `start_thread` that names its id, atomically with accepting that input; any other thread
+        /// naming it later is refused (`invalid_request`, fixed text), as is a thread naming an
+        /// upload minted for a different thread. An unbound upload's token covers only the
+        /// attachment's own id, type, name, MIME type and size. Absent-only; null is invalid.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        attachment: crate::AttachmentUploadRequest,
+    },
     /// One request from the McpApp of a finished tool call (`itemId`). Answer: `command_result`
     /// with `mcpCallTool`, `mcpToolInfo` or `mcpReadResource` (ok for `update_model_context`); a
     /// refusal's `error.reason` is a [crate::McpAppRequestErrorReason] value.
@@ -1574,6 +1616,18 @@ pub enum ClientFrame {
             skip_serializing_if = "Option::is_none",
             deserialize_with = "known_attachments"
         )]
+        /// Attachments to send with the text. One uploaded through `create_attachment_upload_url`
+        /// (C5-36) is named by `{type, id: attachmentId, name, mimeType, sizeBytes}`; `blob` may be
+        /// left out (the upload's answer carries it, and it must match if sent). From lane E's upload
+        /// slice on (not yet in goat2-host) the host resolves the bytes and metadata from its own
+        /// record of that thread's upload by `id`, and refuses with `invalid_request` (fixed text): an
+        /// attachment whose `type`, `name`, `mimeType`, `sizeBytes` or `blob` differ from what the
+        /// upload answered; the same id twice in one input; more than
+        /// [crate::limits::ATTACHMENTS_PER_INPUT_MAX] attachments; more than
+        /// [crate::limits::ATTACHMENT_IMAGE_BYTES_PER_INPUT_MAX] image bytes (images and files whose MIME
+        /// type is a supported image type, from the stored sizes). An id with no finished upload for that thread is
+        /// `not_found` / `attachment_not_uploaded`. A client never picks a blob path, and checks the same
+        /// limits before it sends.
         #[ts(optional, as = "Option<Vec<ChatAttachmentInput>>")]
         #[schemars(with = "Option<Vec<ChatAttachmentInput>>")]
         attachments: Option<Vec<ChatAttachment>>,
@@ -1735,6 +1789,17 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         text: Option<String>,
+        /// Attachments for the first message, with `text` (C5-36): the same shape and rules as
+        /// `send_input`'s `attachments`, including draft uploads minted without a thread, which
+        /// this start binds to the new thread. `null` reads as absent, as for `send_input`.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "known_attachments"
+        )]
+        #[ts(optional, as = "Option<Vec<ChatAttachmentInput>>")]
+        #[schemars(with = "Option<Vec<ChatAttachmentInput>>")]
+        attachments: Option<Vec<ChatAttachment>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         mode: Option<StartMode>,
@@ -2559,6 +2624,9 @@ impl ClientFrame {
             | Self::CancelPhoneInvite {
                 client_request_id, ..
             }
+            | Self::CreateAttachmentUploadUrl {
+                client_request_id, ..
+            }
             | Self::RemovePhones {
                 client_request_id, ..
             }
@@ -2742,6 +2810,15 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::PhoneInvite")]
     pub phone_invite: Option<crate::PhoneInvite>,
+    /// `create_attachment_upload_url` (C5-36): where to POST the bytes. Absent-only; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::AttachmentUploadUrl")]
+    pub attachment_upload: Option<crate::AttachmentUploadUrl>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -2903,7 +2980,8 @@ pub enum AgentSurfaceErrorCode {
 ///
 /// Reasons the host uses (code / reason), as `goat2-host` `api/commands.rs` `Reason::code` maps them:
 /// - `not_found` / `thread_not_found`, `request_not_found`, `bot_not_found`, `attachment_not_found`
-///   (`create_asset_url`), `provider_not_found`;
+///   (`create_asset_url`), `attachment_not_uploaded` (an attachment id with no finished upload,
+///   C5-36), `provider_not_found`;
 /// - `permission_denied` / `not_allowed`;
 /// - `failed_precondition` / `steer_refused` (a steer refused at admission, nothing sent),
 ///   `restart_required`, `driver_unavailable`;
@@ -4046,6 +4124,11 @@ closed_frame!(closed_set_auto_settle, (String, String, ThreadId, bool), {
 closed_frame!(closed_create_asset_url, (String, String, ThreadId, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, attachment_id: String
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.attachment_id));
+closed_frame!(closed_create_attachment_upload_url, (String, String, Option<ThreadId>, crate::AttachmentUploadRequest), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] thread_id: Option<ThreadId>,
+    attachment: crate::AttachmentUploadRequest
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.attachment));
 closed_frame!(closed_mcp_app_request, (String, String, ThreadId, ItemId, crate::mcp_app::McpAppRequestBody), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, item_id: ItemId,
     request: crate::mcp_app::McpAppRequestBody

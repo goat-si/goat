@@ -28,10 +28,12 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 109] = [
+pub const ROOTS: [&str; 111] = [
     "MeshCache",
     "PhoneRow",
     "PhoneInvite",
+    "AttachmentUploadRequest",
+    "AttachmentUploadUrl",
     "MeshCacheEntry",
     "ThreadStartMcpInput",
     "MachineRef",
@@ -207,6 +209,9 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<MeshCache>(&cfg)?;
         export::<PhoneRow>(&cfg)?;
         export::<PhoneInvite>(&cfg)?;
+        export::<AttachmentImageMimeType>(&cfg)?;
+        export::<AttachmentUploadRequest>(&cfg)?;
+        export::<AttachmentUploadUrl>(&cfg)?;
         export::<MeshCacheEntry>(&cfg)?;
         export::<ThreadStartMcpInput>(&cfg)?;
         export::<MachineRef>(&cfg)?;
@@ -403,6 +408,14 @@ pub fn render_limits() -> String {
         BROWSE_ENTRIES_MAX,
         WORKSPACE_GIT_STATUS_MAX_ENTRIES,
         WORKSPACE_GIT_STATUS_MAX_PATH_BYTES,
+        ATTACHMENT_UPLOAD_URL_TTL_MS,
+        PENDING_ATTACHMENT_MAX_AGE_MS,
+        ATTACHMENT_IMAGE_MAX_BYTES,
+        ATTACHMENT_FILE_MAX_BYTES,
+        ATTACHMENT_NAME_MAX_CHARS,
+        ATTACHMENT_FILE_MIME_TYPE_MAX_CHARS,
+        ATTACHMENTS_PER_INPUT_MAX,
+        ATTACHMENT_IMAGE_BYTES_PER_INPUT_MAX,
     );
     let tags = LogEvent::TYPE_TAGS
         .iter()
@@ -516,6 +529,8 @@ pub fn render_json_schemas() -> Files {
     schema_file::<MeshCache>(&mut files, "MeshCache");
     schema_file::<PhoneRow>(&mut files, "PhoneRow");
     schema_file::<PhoneInvite>(&mut files, "PhoneInvite");
+    schema_file::<AttachmentUploadRequest>(&mut files, "AttachmentUploadRequest");
+    schema_file::<AttachmentUploadUrl>(&mut files, "AttachmentUploadUrl");
     schema_file::<MeshCacheEntry>(&mut files, "MeshCacheEntry");
     schema_file::<ThreadStartMcpInput>(&mut files, "ThreadStartMcpInput");
     schema_file::<MachineRef>(&mut files, "MachineRef");
@@ -661,6 +676,8 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "fleet_summary",
         "phone_row",
         "phone_invite",
+        "attachment_upload_request",
+        "attachment_upload_url",
         "mesh_hello",
         "peer_frame",
         "host_json_file",

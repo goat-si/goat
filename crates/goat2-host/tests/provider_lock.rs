@@ -46,6 +46,7 @@ fn selection(instance: &str, model: &str) -> ModelSelection {
 
 async fn started_thread(host: &Host) -> ThreadId {
     host.command(ClientFrame::StartThread {
+        attachments: None,
         machine: None,
         req_id: "r".into(),
         client_request_id: "start".into(),
@@ -139,6 +140,7 @@ async fn an_empty_thread_moves_to_another_instance_and_starts_there() {
     // No input yet: the thread can still move.
     let id = host
         .command(ClientFrame::StartThread {
+            attachments: None,
             machine: None,
             req_id: "r".into(),
             client_request_id: "empty".into(),
@@ -214,6 +216,7 @@ async fn an_empty_thread_does_not_move_to_a_turned_off_instance() {
     .unwrap();
     let id = host
         .command(ClientFrame::StartThread {
+            attachments: None,
             machine: None,
             req_id: "r".into(),
             client_request_id: "empty".into(),
@@ -489,6 +492,7 @@ async fn a_move_with_a_model_only_another_driver_lists_is_refused() {
     .await;
     let id = host
         .command(ClientFrame::StartThread {
+            attachments: None,
             machine: None,
             req_id: "r".into(),
             client_request_id: "empty".into(),

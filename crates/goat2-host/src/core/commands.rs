@@ -69,12 +69,17 @@ impl DedupeEntry {
                         && *text == rebuilt.text
                         && attachments.as_deref().unwrap_or(&[]) == rebuilt.attachments.as_slice()
                 }
+                // C5-36: a resent start with other attachments is not this start (review P1)
                 Command::StartThread {
-                    text, project_id, ..
+                    text,
+                    project_id,
+                    attachments,
+                    ..
                 } => {
                     rebuilt.first_input
                         && text.as_deref() == Some(rebuilt.text.as_str())
                         && *project_id == rebuilt.project_id
+                        && attachments.as_deref().unwrap_or(&[]) == rebuilt.attachments.as_slice()
                 }
                 _ => false,
             };
@@ -598,6 +603,17 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
 }
 
 pub(crate) async fn handle_merge_back_for(
+    host: &Host,
+    frame: Command,
+    caller_run: Option<CallerRun>,
+) -> CommandReply {
+    // The command future is large (every command's state machine plus CommandValue); boxing it keeps
+    // it off the caller's stack, so a caller's own future stays small (C5-36: merge_back tests had
+    // reached the 2 MiB test-thread stack on Linux debug builds).
+    Box::pin(handle_merge_back_inner(host, frame, caller_run)).await
+}
+
+async fn handle_merge_back_inner(
     host: &Host,
     frame: Command,
     caller_run: Option<CallerRun>,
@@ -1615,8 +1631,22 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             Reason::NotAvailable,
             "remote machines are not available yet",
         )),
+        // C5-36: lane E's upload slice serves attachments on a new thread's first message; until
+        // then they are refused (passing) rather than dropped.
+        Command::StartThread {
+            attachments: Some(files),
+            ..
+        } if !files.is_empty() => Err(Refused::passing(
+            Reason::NotAvailable,
+            "attachments on a new thread are not available on this host yet",
+        )),
         // R-D phones: reached only on a host that serves no phones (with phones the command path above makes it)
         // slice 4's host part serves cancel_phone_invite; until then it passes, so a resend runs again then
+        // C5-36: lane E's host slice serves attachment uploads; until then it passes, so a resend runs again
+        Command::CreateAttachmentUploadUrl { .. } => Err(Refused::passing(
+            Reason::NotAvailable,
+            "attachment uploads are not available on this host yet",
+        )),
         Command::CreatePhoneInvite { .. } | Command::CancelPhoneInvite { .. } => {
             Err(Refused::passing(
                 Reason::NotAvailable,
@@ -3770,6 +3800,44 @@ fn handoff_take_over(
 #[cfg(test)]
 mod dedupe_tests {
     use super::*;
+
+    /// C5-36 review P1: a start recovered from the log after a restart matches a resend only when
+    /// its attachments are the same too.
+    #[test]
+    fn a_recovered_start_matches_only_the_same_attachments() {
+        let file = |id: &str| -> goat2_contracts::ChatAttachment {
+            serde_json::from_value(serde_json::json!({"type":"file","id":id,"name":"n.txt",
+                "mimeType":"text/plain","sizeBytes":3}))
+            .unwrap()
+        };
+        let entry = |files: Vec<goat2_contracts::ChatAttachment>| DedupeEntry {
+            args: None,
+            rebuilt: Some(RebuiltInput {
+                thread_id: "t".into(),
+                text: "hi".into(),
+                attachments: files,
+                first_input: true,
+                project_id: None,
+            }),
+            reply: Ok(CommandValue::default()),
+            rerun: false,
+        };
+        let start = |files: Option<Vec<goat2_contracts::ChatAttachment>>| -> Command {
+            let mut v = serde_json::json!({"type":"start_thread","reqId":"r","clientRequestId":"k",
+                "kind":"user","text":"hi"});
+            if let Some(files) = files {
+                v["attachments"] = serde_json::to_value(files).unwrap();
+            }
+            serde_json::from_value(v).unwrap()
+        };
+        let args = serde_json::Value::Null;
+        assert!(entry(vec![]).matches(&start(None), &args));
+        assert!(entry(vec![]).matches(&start(Some(vec![])), &args));
+        assert!(!entry(vec![]).matches(&start(Some(vec![file("a")])), &args));
+        assert!(entry(vec![file("a")]).matches(&start(Some(vec![file("a")])), &args));
+        assert!(!entry(vec![file("a")]).matches(&start(Some(vec![file("b")])), &args));
+        assert!(!entry(vec![file("a")]).matches(&start(None), &args));
+    }
 
     #[tokio::test]
     async fn simultaneous_merge_requests_join_or_conflict() {

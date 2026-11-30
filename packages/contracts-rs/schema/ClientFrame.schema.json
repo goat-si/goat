@@ -14,6 +14,86 @@
       ],
       "type": "string"
     },
+    "AttachmentImageMimeType": {
+      "description": "An image type the providers take (v1 `PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES`,\nchatAttachment.ts:18-23). Closed: a command names a type this build can send.",
+      "enum": [
+        "image/gif",
+        "image/jpeg",
+        "image/png",
+        "image/webp"
+      ],
+      "type": "string"
+    },
+    "AttachmentUploadRequest": {
+      "description": "What `create_attachment_upload_url` asks to upload (v1 `AttachmentCreateUploadUrlInput`,\nassets.ts:115-138). `name` is trimmed and 1..=[ATTACHMENT_NAME_MAX_CHARS] UTF-16 units after\ntrimming; `sizeBytes` is the exact byte count the upload must carry, at least 1 and at most\n[ATTACHMENT_IMAGE_MAX_BYTES] for an image or [ATTACHMENT_FILE_MAX_BYTES] for a file; a file's\n`mimeType` is trimmed and 1..=[ATTACHMENT_FILE_MIME_TYPE_MAX_CHARS] UTF-16 units. `type` is\nrequired (v1 let an image leave it out). Closed; checked by serde on read with one fixed error\nthat never echoes input (the schema counts code points and cannot trim, see PROVENANCE).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "mimeType": {
+              "$ref": "#/$defs/AttachmentImageMimeType"
+            },
+            "name": {
+              "maxLength": 255,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "sizeBytes": {
+              "format": "uint64",
+              "maximum": 10485760,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "type": {
+              "const": "image",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "name",
+            "mimeType",
+            "sizeBytes"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "mimeType": {
+              "maxLength": 100,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "name": {
+              "maxLength": 255,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "sizeBytes": {
+              "format": "uint64",
+              "maximum": 52428800,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "type": {
+              "const": "file",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "name",
+            "mimeType",
+            "sizeBytes"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "BlobRef": {
       "description": "Where a large body or attachment lives inside the thread folder.",
       "properties": {
@@ -2727,6 +2807,40 @@
     },
     {
       "additionalProperties": false,
+      "description": "Ask for a URL to upload one attachment's bytes to (C5-36; v1 `attachment.createUploadUrl`,\nassets.ts:110-148 @916b5ccc1b2). Answer: `command_result` with `attachmentUpload`\n({attachmentId, relativeUrl, expiresAt}); `not_found` / `thread_not_found` for a missing\nthread (when one is named); `not_available` (passing) on a host that does not serve uploads\nyet. The same\n`clientRequestId` replays the same answer, also after the URL expired (its PUT then fails);\na client that needs a fresh URL sends a new `clientRequestId` and gets a new attachment id.\nThe upload itself is host HTTP, not a frame: `POST <relativeUrl>` (v1's method,\nattachmentUploadQueue.ts:166, `Content-Type` the attachment's MIME type; the host also takes\n`PUT` the same way) on the host's HTTP origin (same CORS as `/api/assets`), the body exactly\n`sizeBytes` raw bytes, before `expiresAt`.\nAnswers: 200 with the [crate::ChatAttachment] to name in `send_input` (its `blob` set by the\nhost); 400 when the body is not exactly `sizeBytes`; 401 or 404 for a bad or expired token;\n409 when other bytes were already uploaded under it (the same bytes again answer the same);\n413 when a declared `Content-Length` passes `sizeBytes` (answered before reading the body; v1\nanswered 400), and when a streamed body passes it (the host stops reading there); 503 with `Retry-After: 1` while the host is busy with 4 uploads (the\nclient retries) (v1 AttachmentUpload.ts:141-248). The bytes land in the thread's\nblobs (for a draft upload, once an input binds it to a thread); an upload no input names is\nremoved after\n[crate::limits::PENDING_ATTACHMENT_MAX_AGE_MS]. Local UI only until the phone router serves\nthe PUT route (R-D). Closed; bad input gets one fixed error that never echoes it.",
+      "properties": {
+        "attachment": {
+          "$ref": "#/$defs/AttachmentUploadRequest"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId",
+          "description": "The thread the bytes are for. Absent for a new-thread draft (v1 minted per environment,\nattachmentUploadQueue.ts:287): the upload is then bound to the thread of the first\n`send_input` or `start_thread` that names its id, atomically with accepting that input; any other thread\nnaming it later is refused (`invalid_request`, fixed text), as is a thread naming an\nupload minted for a different thread. An unbound upload's token covers only the\nattachment's own id, type, name, MIME type and size. Absent-only; null is invalid."
+        },
+        "type": {
+          "const": "create_attachment_upload_url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "attachment"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "One request from the McpApp of a finished tool call (`itemId`). Answer: `command_result`\nwith `mcpCallTool`, `mcpToolInfo` or `mcpReadResource` (ok for `update_model_context`); a\nrefusal's `error.reason` is a [crate::McpAppRequestErrorReason] value.",
       "properties": {
         "clientRequestId": {
@@ -4109,6 +4223,7 @@
       "description": "Put an input in a thread's mailbox. `mode` is the sender's request; `interrupt` only from\nthe explicit \"stop and send\" button.",
       "properties": {
         "attachments": {
+          "description": "Attachments to send with the text. One uploaded through `create_attachment_upload_url`\n(C5-36) is named by `{type, id: attachmentId, name, mimeType, sizeBytes}`; `blob` may be\nleft out (the upload's answer carries it, and it must match if sent). From lane E's upload\nslice on (not yet in goat2-host) the host resolves the bytes and metadata from its own\nrecord of that thread's upload by `id`, and refuses with `invalid_request` (fixed text): an\nattachment whose `type`, `name`, `mimeType`, `sizeBytes` or `blob` differ from what the\nupload answered; the same id twice in one input; more than\n[crate::limits::ATTACHMENTS_PER_INPUT_MAX] attachments; more than\n[crate::limits::ATTACHMENT_IMAGE_BYTES_PER_INPUT_MAX] image bytes (images and files whose MIME\ntype is a supported image type, from the stored sizes). An id with no finished upload for that thread is\n`not_found` / `attachment_not_uploaded`. A client never picks a blob path, and checks the same\nlimits before it sends.",
           "items": {
             "$ref": "#/$defs/ChatAttachmentInput"
           },
@@ -4246,6 +4361,16 @@
     {
       "description": "Create a thread, optionally with its first input.",
       "properties": {
+        "attachments": {
+          "description": "Attachments for the first message, with `text` (C5-36): the same shape and rules as\n`send_input`'s `attachments`, including draft uploads minted without a thread, which\nthis start binds to the new thread. `null` reads as absent, as for `send_input`.",
+          "items": {
+            "$ref": "#/$defs/ChatAttachmentInput"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "botId": {
           "anyOf": [
             {

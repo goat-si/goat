@@ -1,0 +1,21 @@
+{
+  "clientRequestId": "example",
+  "kind": "bot",
+  "reqId": "example",
+  "type": "start_thread",
+  "modelSelection": {
+    "instanceId": "codex",
+    "model": "example"
+  },
+  "runtimeMode": "auto",
+  "text": "see attached",
+  "attachments": [
+    {
+      "type": "file",
+      "id": "att-1",
+      "name": "notes.txt",
+      "mimeType": "text/plain",
+      "sizeBytes": 12
+    }
+  ]
+}

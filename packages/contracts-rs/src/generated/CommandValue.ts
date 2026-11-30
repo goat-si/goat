@@ -2,6 +2,7 @@
 import type { AcpRegistryPrepareResult } from "./AcpRegistryPrepareResult.ts";
 import type { AcpRegistrySearchResult } from "./AcpRegistrySearchResult.ts";
 import type { AssetUrl } from "./AssetUrl.ts";
+import type { AttachmentUploadUrl } from "./AttachmentUploadUrl.ts";
 import type { BotId } from "./BotId.ts";
 import type { BotProfile } from "./BotProfile.ts";
 import type { ChannelListBotNotesResult } from "./ChannelListBotNotesResult.ts";
@@ -42,7 +43,11 @@ worktreeHandoff?: WorktreeMcpHandoffResult, installState?: ProviderInstallState,
 /**
  * Result of create_phone_invite (R-D). Holds the invite secret: local UI socket only, never logged. Absent-only.
  */
-phoneInvite?: PhoneInvite, threadId?: ThreadId, botId?: BotId, inputId?: InputId, runId?: RunId, requestId?: RequestId,
+phoneInvite?: PhoneInvite,
+/**
+ * `create_attachment_upload_url` (C5-36): where to POST the bytes. Absent-only; null is invalid.
+ */
+attachmentUpload?: AttachmentUploadUrl, threadId?: ThreadId, botId?: BotId, inputId?: InputId, runId?: RunId, requestId?: RequestId,
 /**
  * True when this `clientRequestId` was already applied and the earlier result is returned. A
  * refusal of a passing condition is not kept this way: its retry runs again ([ClientFrame]).

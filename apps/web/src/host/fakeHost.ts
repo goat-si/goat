@@ -640,6 +640,8 @@ export class FakeHost implements Transport {
           if (frame.accept) this.emitPhones();
           return this.ok();
         }
+      case "create_attachment_upload_url":
+        return this.fail("not_available", "Attachment uploads are not available in this demo.");
       case "cancel_phone_invite":
         if (!this.phonesServed) return this.fail("not_available", "Phones are not available in this demo.");
         if (this.phoneInvite?.inviteId === frame.inviteId) {
@@ -912,6 +914,7 @@ export class FakeHost implements Transport {
         return this.ok({ threadId: t.card.id });
       }
       case "start_thread": {
+        if (frame.attachments?.length) return this.fail("not_available", "Attachments on a new thread are not available in this demo.");
         if (frame.machine && frame.machine.nodeId !== "demo-local") return this.fail("not_available", "This machine is not available in the demo.");
         const id = `t-${frame.clientRequestId}`;
         const main = frame.sideChatOf ? this.world.threads[frame.sideChatOf]?.card : undefined;

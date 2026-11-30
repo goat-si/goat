@@ -7,7 +7,8 @@ import type { JsonValue } from "./serde_json/JsonValue.ts";
  *
  * Reasons the host uses (code / reason), as `goat2-host` `api/commands.rs` `Reason::code` maps them:
  * - `not_found` / `thread_not_found`, `request_not_found`, `bot_not_found`, `attachment_not_found`
- *   (`create_asset_url`), `provider_not_found`;
+ *   (`create_asset_url`), `attachment_not_uploaded` (an attachment id with no finished upload,
+ *   C5-36), `provider_not_found`;
  * - `permission_denied` / `not_allowed`;
  * - `failed_precondition` / `steer_refused` (a steer refused at admission, nothing sent),
  *   `restart_required`, `driver_unavailable`;

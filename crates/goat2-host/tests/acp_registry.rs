@@ -366,6 +366,7 @@ async fn start_thread(host: &Host, instance: &str, text: &str) -> ThreadId {
     command(
         host,
         ClientFrame::StartThread {
+            attachments: None,
             machine: None,
             req_id: "r".into(),
             client_request_id: key(),

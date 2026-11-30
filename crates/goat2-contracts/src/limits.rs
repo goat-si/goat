@@ -219,6 +219,25 @@ pub const BROWSE_ENTRIES_MAX: usize = 1000;
 /// `truncated`: the tree colours what it got.
 pub const WORKSPACE_GIT_STATUS_MAX_ENTRIES: usize = 5000;
 pub const WORKSPACE_GIT_STATUS_MAX_PATH_BYTES: usize = 1024 * 1024;
+/// C5-36 attachment upload (v1 @916b5ccc1b2): an upload URL works this long (assets.ts:110
+/// `ATTACHMENT_UPLOAD_URL_TTL_MS`).
+pub const ATTACHMENT_UPLOAD_URL_TTL_MS: u64 = 10 * 60_000;
+/// An uploaded attachment no input names is removed after this long (v1 attachmentStore.ts:26
+/// `PENDING_ATTACHMENT_MAX_AGE_MS`).
+pub const PENDING_ATTACHMENT_MAX_AGE_MS: u64 = 24 * 60 * 60 * 1000;
+/// Largest image a client may upload (v1 chatAttachment.ts:15 `PROVIDER_SEND_TURN_MAX_IMAGE_BYTES`).
+pub const ATTACHMENT_IMAGE_MAX_BYTES: u64 = 10 * 1024 * 1024;
+/// Largest file a client may upload (v1 chatAttachment.ts:17 `PROVIDER_SEND_TURN_MAX_FILE_BYTES`).
+pub const ATTACHMENT_FILE_MAX_BYTES: u64 = 50 * 1024 * 1024;
+/// An attachment name's most UTF-16 units after trimming (v1 assets.ts:117).
+pub const ATTACHMENT_NAME_MAX_CHARS: usize = 255;
+/// A file attachment's MIME type's most UTF-16 units after trimming (v1 assets.ts:128).
+pub const ATTACHMENT_FILE_MIME_TYPE_MAX_CHARS: usize = 100;
+/// Most attachments one input carries (v1 chatAttachment.ts:14 `PROVIDER_SEND_TURN_MAX_ATTACHMENTS`).
+pub const ATTACHMENTS_PER_INPUT_MAX: usize = 100;
+/// Most image bytes one input carries, counting files whose MIME type is a supported image type (v1
+/// chatAttachment.ts:16 `PROVIDER_SEND_TURN_MAX_TOTAL_IMAGE_BYTES`, checked at :222).
+pub const ATTACHMENT_IMAGE_BYTES_PER_INPUT_MAX: u64 = 80 * 1024 * 1024;
 /// UI connection ping interval.
 pub const PING_INTERVAL_SECS: u64 = 30;
 /// A host linking a peer waits at most this long for the peer stream's first frame, mesh_hello (R-D).

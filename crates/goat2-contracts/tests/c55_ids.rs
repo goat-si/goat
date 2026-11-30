@@ -63,6 +63,11 @@ fn client_ids_are_nonempty_and_bounded_in_utf16() {
             vec!["reqId", "clientRequestId"],
         ),
         (
+            json!({"type":"create_attachment_upload_url","reqId":"r","clientRequestId":"c","threadId":"t",
+                "attachment":{"type":"image","name":"a.png","mimeType":"image/png","sizeBytes":10}}),
+            vec!["reqId", "clientRequestId"],
+        ),
+        (
             json!({"type":"remove_phones","reqId":"r","clientRequestId":"c","phoneIds":["aaaaaaaaaaaaaaaaaaaaaaaaaa"]}),
             vec!["reqId", "clientRequestId"],
         ),
