@@ -495,7 +495,7 @@ export const MAX_INSPECTED_FACTOR = 4;
 /** Entries a tab keeps for logs() (v1: 200 per stream, three streams). */
 export const LOG_BUFFER = 600;
 
-const HTTP_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "CONNECT", "TRACE"]);
+export const HTTP_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "CONNECT", "TRACE"]);
 
 /** A URL without credentials, query values or fragment (v1 S/ServerBrowserDiagnostics.ts:45-72); unparsable -> "". */
 export function scrubLogUrl(raw: string, maxChars: number = DEFAULT_LOGS_LIMITS.maxUrlChars): string {
@@ -524,7 +524,9 @@ const LINE_COL = /(:\d+){1,2}$/;
  */
 export function scrubUrlsInText(text: string, maxUrlChars: number = DEFAULT_LOGS_LIMITS.maxUrlChars): string {
   return text.replace(URL_IN_TEXT, (found) => {
-    const location = LINE_COL.exec(found)?.[0] ?? "";
+    // :line:col is kept only for a URL without query or fragment: in a query it can be part of a value (review P3).
+    const tail = LINE_COL.exec(found)?.[0] ?? "";
+    const location = tail && !/[?#]/.test(found.slice(0, -tail.length)) ? tail : "";
     const base = location ? found.slice(0, -location.length) : found;
     const scrubbed = scrubLogUrl(base, maxUrlChars);
     return (scrubbed === "" ? "[url]" : scrubbed) + location;

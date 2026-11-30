@@ -295,7 +295,10 @@ test("URLs inside log text are scrubbed like network URLs, :line:col kept (revie
   const text = "TypeError at https://cdn.example/app.js?sig=Zk3pQ9vLmN2xR7tY&X-Amz-Signature=abc:12:34 and https://u:p4ssw0rd@host.example/x#access_token=ya29xyz";
   const out = scrubUrlsInText(text);
   for (const leak of ["Zk3pQ9vLmN2xR7tY", "X-Amz-Signature=abc", "p4ssw0rd", "ya29xyz"]) assert.ok(!out.includes(leak), out);
-  assert.ok(out.includes("https://cdn.example/app.js?sig=&X-Amz-Signature=:12:34"), out);
+  // With a query, a trailing :n:n may be part of a value: it goes with the URL (review P3 on 3870994).
+  assert.ok(out.includes("https://cdn.example/app.js?sig=&X-Amz-Signature=") && !out.includes(":12:34"), out);
+  assert.equal(scrubUrlsInText("at https://cdn.example/app.js:12:34"), "at https://cdn.example/app.js:12:34");
+  assert.ok(!scrubUrlsInText("https://a.example/?auth=user:84392017:55120934").includes("84392017"));
   const logs = finalizeLogs({ ref, entries: [{ seq: 1, timestamp: 1, kind: "exception", text }], dropped: 0, since: 0 }, masking);
   assert.ok(!JSON.stringify(logs).includes("Zk3pQ9vLmN2xR7tY"));
   assert.ok(scrubUrlsInText("see https://a.example/" + "x".repeat(10_000)).includes("[url]"));

@@ -32,6 +32,7 @@ import {
   finalizeLogs,
   MASK_LOOKAHEAD,
   finalizeObservation,
+  HTTP_METHODS,
   LOG_BUFFER,
   logsSlots,
   observationSlots,
@@ -221,7 +222,7 @@ export function createAutomationPorts(deps: {
       } else if (method === "Network.requestWillBeSent") {
         const request = (p["request"] ?? {}) as { url?: string; method?: string };
         if (typeof p["requestId"] === "string" && typeof request.url === "string" && request.url.length <= DEFAULT_LOGS_LIMITS.maxUrlChars) {
-          requests.set(p["requestId"], { url: request.url, method: request.method ?? "GET" });
+          requests.set(p["requestId"], { url: request.url, method: HTTP_METHODS.has((request.method ?? "GET").toUpperCase()) ? (request.method ?? "GET") : "OTHER" });
           if (requests.size > MAX_TRACKED_REQUESTS) requests.delete(requests.keys().next().value as string);
         }
       } else if (method === "Network.responseReceived") {
