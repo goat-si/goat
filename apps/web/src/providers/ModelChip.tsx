@@ -354,9 +354,11 @@ function TraitSwitch({ on, label, onChange }: { on: boolean; label: string; onCh
 
 /**
  * The picker panel (picker v2, proposal image design/proposals/model-list-effort-speed.png): v1's provider rail
- * (ModelPickerSidebar: favourites, providers with red status dots, + to add), search and the model list in the middle
- * (ModelPickerContent: stars, a check on the selected model), the effort column on the right and the speed row below.
- * Picking a model keeps the panel open so effort and speed follow it.
+ * (ModelPickerSidebar: favourites, providers with red status dots, + to add), search and the whole catalog in the middle
+ * (ModelPickerContent: one scrolling list, a section per rail entry - Favorites, then each provider in rail order - stars,
+ * a check on the selected model), the effort column on the right and the speed row below. A rail icon jumps to its
+ * section and the rail follows the scroll position (owner 2026-11-30); search filters across every section. Picking a
+ * model keeps the panel open so effort and speed follow it.
  */
 export function ModelPicker({ entries, selection, width, onPick, onClose, locked = null }: {
   entries: ServerProviderEntry[]; selection: Selection; width: number; onPick: (s: Selection) => void; onClose: () => void; locked?: ProviderLock | null;
@@ -367,39 +369,81 @@ export function ModelPicker({ entries, selection, width, onPick, onClose, locked
     const added = addedProviders(entries, []).filter((e) => e.enabled);
     return [...added.filter((e) => matchesProviderLock(e, locked)), ...added.filter((e) => !matchesProviderLock(e, locked))];
   }, [entries, locked]);
-  const [tab, setTab] = useState<string>(providers.some((p) => p.instanceId === selection.instanceId && matchesProviderLock(p, locked)) ? selection.instanceId : "favorites");
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
-  const tabEntry = providers.find((p) => p.instanceId === tab);
-  const tabNeed = !q && tabEntry ? needsYou(tabEntry) : null;
-  const rows: Array<{ entry: ServerProviderEntry; model: ServerProviderModel }> = [];
-  for (const p of providers) {
-    // A locked-out provider that needs you still opens its sign-in panel (owner 2026-11-30); its models show below it,
-    // greyed and not pickable, as the thread keeps its provider.
-    if (!matchesProviderLock(p, locked) && !(!q && tab === p.instanceId && needsYou(p))) continue;
-    if (!q && tab !== "favorites" && p.instanceId !== tab) continue;
-    for (const m of p.probe.models) {
-      if (tab === "favorites" && !q && !favorites.includes(favoriteKey(p.instanceId, m.slug))) continue;
-      if (q && !`${m.name} ${m.slug} ${title(p)}`.toLowerCase().includes(q)) continue;
-      rows.push({ entry: p, model: m });
+  type Row = { entry: ServerProviderEntry; model: ServerProviderModel };
+  type Section = { key: string; title: string; entry: ServerProviderEntry | null; need: ReturnType<typeof needsYou>; rows: Row[] };
+  const sections: Section[] = [];
+  if (!q) {
+    const favRows: Row[] = [];
+    for (const p of providers) {
+      if (!matchesProviderLock(p, locked)) continue;
+      for (const m of p.probe.models) if (favorites.includes(favoriteKey(p.instanceId, m.slug))) favRows.push({ entry: p, model: m });
     }
+    if (favRows.length > 0) sections.push({ key: "favorites", title: "Favorites", entry: null, need: null, rows: favRows });
   }
-  const header = q ? "Results" : tab === "favorites" || !tabEntry ? "Favorites" : title(tabEntry);
+  for (const p of providers) {
+    const need = needsYou(p);
+    // A locked-out provider is listed only when it needs you: its section offers the sign-in (owner 2026-11-30), its
+    // models greyed and not pickable, as the thread keeps its provider. Search never reaches a locked-out provider.
+    if (!matchesProviderLock(p, locked) && (q || !need)) continue;
+    const rows = p.probe.models.filter((m) => !q || `${m.name} ${m.slug} ${title(p)}`.toLowerCase().includes(q)).map((model) => ({ entry: p, model }));
+    if (q && rows.length === 0) continue;
+    sections.push({ key: p.instanceId, title: title(p), entry: p, need: q ? null : need, rows });
+  }
+  const initial = providers.some((p) => p.instanceId === selection.instanceId && matchesProviderLock(p, locked)) ? selection.instanceId : (sections[0]?.key ?? "favorites");
+  const [active, setActive] = useState<string>(initial);
+  const scroller = useRef<HTMLDivElement>(null);
+  const sectionEls = useRef(new Map<string, HTMLElement>());
+  const jumped = useRef<string | null>(null);
+  const jump = (key: string) => {
+    setActive(key);
+    const box = scroller.current;
+    if (!box) return;
+    const el = sectionEls.current.get(key);
+    jumped.current = key;
+    box.scrollTop = key === "favorites" || !el ? 0 : el.offsetTop;
+  };
+  // Open on the selected model's provider.
+  useEffect(() => { if (initial !== "favorites") jump(initial); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const onScroll = () => {
+    const box = scroller.current;
+    if (!box) return;
+    // A jump near the end cannot bring its section to the top: the jumped-to section stays highlighted.
+    if (jumped.current && box.scrollTop + box.clientHeight >= box.scrollHeight - 1) return;
+    jumped.current = null;
+    let key = sections[0]?.key ?? "favorites";
+    for (const s of sections) { const el = sectionEls.current.get(s.key); if (el && el.offsetTop <= box.scrollTop + 8) key = s.key; }
+    setActive(key);
+  };
+  // Arrow keys move through every pickable row of the whole list (from the search field too).
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    const buttons = [...(scroller.current?.querySelectorAll<HTMLButtonElement>("button[data-model-row]:not(:disabled)") ?? [])];
+    if (buttons.length === 0) return;
+    e.preventDefault();
+    const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    const next = at < 0 ? (e.key === "ArrowDown" ? 0 : buttons.length - 1) : Math.min(buttons.length - 1, Math.max(0, at + (e.key === "ArrowDown" ? 1 : -1)));
+    buttons[next]?.focus();
+    buttons[next]?.scrollIntoView({ block: "nearest" });
+  };
   const current = entries.find((e) => e.instanceId === selection.instanceId)?.probe.models.find((m) => m.slug === selection.model);
   const pick = (entry: ServerProviderEntry, model: ServerProviderModel) => {
     if (entry.instanceId === selection.instanceId && model.slug === selection.model) return;
     // A model with a Fast switch goes out with Fast stated, as the chip shows it (v1 withImplicitFastModeDefault).
     onPick(persisted({ instanceId: entry.instanceId, model: model.slug }, model));
   };
+  const headerStyle = { ...text(11, FAINT, 500), letterSpacing: "0.04em", lineHeight: "15px", textTransform: "uppercase" } as const;
   return (
-    <div role="dialog" aria-label="Choose a model" data-model-panel="" style={{ backgroundColor: "#FFFFFF", borderRadius: 12, boxShadow: "#ECECEC 0px 0px 0px 1px, #0000001A 0px 12px 32px", display: "flex", maxHeight: 440, minHeight: 265, overflow: "clip", width }}>
+    <div role="dialog" aria-label="Choose a model" data-model-panel="" style={{ backgroundColor: "#FFFFFF", borderRadius: 12, boxShadow: "#ECECEC 0px 0px 0px 1px, #0000001A 0px 12px 32px", display: "flex", height: 360, overflow: "clip", width }}>
       <div role="group" aria-label="Providers" style={{ alignItems: "center", borderRight: `1px solid ${LINE}`, boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, gap: 4, overflowY: "auto", paddingBlock: 6, width: 40 }}>
-        <RailButton label="Favorites" active={tab === "favorites"} onClick={() => setTab("favorites")}><Star filled size={12} /></RailButton>
+        <RailButton label="Favorites" active={active === "favorites"} onClick={() => jump("favorites")}><Star filled size={12} /></RailButton>
         <div style={{ backgroundColor: "#ECECEC", flexShrink: 0, height: 1, marginBlock: 0.5, width: 16 }} />
         {providers.map((p) => (
           // v1 ModelPickerSidebar.tsx:149-155: an unavailable provider says why first, then a locked-out one gives the lock's reason.
           <RailButton key={p.instanceId} label={needsYou(p) ? `${title(p)} (needs you)` : matchesProviderLock(p, locked) ? title(p) : lockedProviderReason(p)}
-            active={tab === p.instanceId} onClick={() => setTab(p.instanceId)} needs={needsYou(p) !== null} lockedOut={!matchesProviderLock(p, locked)}
+            active={active === p.instanceId} onClick={() => { if (q) setQuery(""); requestAnimationFrame(() => jump(p.instanceId)); setActive(p.instanceId); }}
+            needs={needsYou(p) !== null} lockedOut={!matchesProviderLock(p, locked)}
             description={needsYou(p) && !matchesProviderLock(p, locked) ? lockedProviderReason(p) : undefined}>
             <Logo icon={iconOf(p)} size={14} />
           </RailButton>
@@ -411,42 +455,45 @@ export function ModelPicker({ entries, selection, width, onPick, onClose, locked
       </div>
       <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
         <div style={{ display: "flex", flex: "1 1 0%", minHeight: 0 }}>
-          <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0, padding: 7, paddingBottom: 4 }}>
-            {tabNeed && tabEntry ? (
-              <NeedsYouPanel entry={tabEntry} need={tabNeed} onDone={onClose} />
-            ) : (
-              <>
-                <label style={{ alignItems: "center", backgroundColor: "#F3F3F3", borderRadius: 6, display: "flex", flexShrink: 0, gap: 7, height: 27, paddingInline: 8 }}>
-                  <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke={FAINT} strokeWidth="2.2" /><path d="m20 20-3.5-3.5" stroke={FAINT} strokeWidth="2.2" strokeLinecap="round" /></svg>
-                  <input autoFocus aria-label="Search models" placeholder="Search models" value={query} onChange={(e) => setQuery(e.target.value)} style={{ all: "unset", flex: 1, minWidth: 0, ...text(13) }} />
-                </label>
-                <div style={{ flexShrink: 0, paddingBottom: 1, paddingInline: 9, paddingTop: 9 }}>
-                  <div style={{ ...text(11, FAINT, 500), letterSpacing: "0.04em", lineHeight: "15px", textTransform: "uppercase" }}>{header}</div>
-                </div>
-              </>
-            )}
-            <div role="list" aria-label="Models" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0, overflow: "auto" }}>
-              {rows.map(({ entry, model }) => {
-                const selected = entry.instanceId === selection.instanceId && model.slug === selection.model;
-                const fav = favorites.includes(favoriteKey(entry.instanceId, model.slug));
-                const lockedOut = !matchesProviderLock(entry, locked);
-                const blocked = lockedOut || needsYou(entry) !== null;
-                return (
-                  <div key={`${entry.instanceId}/${model.slug}`} role="listitem"
-                    style={{ alignItems: "center", borderRadius: 6, display: "flex", flexShrink: 0, gap: 10, height: 27, paddingInline: 8, ...(selected ? { backgroundColor: "#F3F3F3" } : {}), opacity: blocked ? 0.5 : 1 }}>
-                    <button type="button" aria-pressed={selected} disabled={blocked} onClick={() => pick(entry, model)} title={lockedOut ? lockedProviderReason(entry) : blocked ? `${title(entry)} needs you first.` : undefined}
-                      style={{ all: "unset", flex: "1 1 0%", minWidth: 0, cursor: blocked ? "default" : "pointer", ...text(13, INK), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                      {model.name}{q || tab === "favorites" ? <span style={{ color: FAINT }}> · {title(entry)}</span> : null}
-                    </button>
-                    <button type="button" aria-label={fav ? `Remove ${model.name} from favorites` : `Add ${model.name} to favorites`} aria-pressed={fav}
-                      onClick={() => toggleFavorite(favoriteKey(entry.instanceId, model.slug))} style={{ all: "unset", cursor: "pointer", display: "flex", width: 11 }}>
-                      <Star filled={fav} size={11} />
-                    </button>
-                    <span style={{ display: "flex", width: 11 }}>{selected ? <svg width="11" height="11" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5" fill="none" stroke={INK} strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" /></svg> : null}</span>
+          <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0, padding: 7, paddingBottom: 0 }}>
+            <label style={{ alignItems: "center", backgroundColor: "#F3F3F3", borderRadius: 6, display: "flex", flexShrink: 0, gap: 7, height: 27, paddingInline: 8 }}>
+              <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke={FAINT} strokeWidth="2.2" /><path d="m20 20-3.5-3.5" stroke={FAINT} strokeWidth="2.2" strokeLinecap="round" /></svg>
+              <input autoFocus aria-label="Search models" placeholder="Search models" value={query} onKeyDown={onKeyDown}
+                onChange={(e) => { setQuery(e.target.value); if (scroller.current) scroller.current.scrollTop = 0; }} style={{ all: "unset", flex: 1, minWidth: 0, ...text(13) }} />
+            </label>
+            <div ref={scroller} data-model-list="" onScroll={onScroll} onKeyDown={onKeyDown}
+              style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0, overflow: "auto", paddingBottom: 6, position: "relative" }}>
+              {sections.map((s) => (
+                <div key={s.key} role="group" aria-label={s.title} data-model-section={s.key}
+                  ref={(el) => { if (el) sectionEls.current.set(s.key, el); else sectionEls.current.delete(s.key); }}>
+                  <div style={{ paddingBottom: 1, paddingInline: 9, paddingTop: 9 }}><div style={headerStyle}>{s.title}</div></div>
+                  {s.need && s.entry ? <NeedsYouPanel entry={s.entry} need={s.need} onDone={onClose} /> : null}
+                  <div role="list" aria-label={`${s.title} models`} style={{ display: "flex", flexDirection: "column" }}>
+                    {s.rows.map(({ entry, model }) => {
+                      const selected = entry.instanceId === selection.instanceId && model.slug === selection.model;
+                      const fav = favorites.includes(favoriteKey(entry.instanceId, model.slug));
+                      const lockedOut = !matchesProviderLock(entry, locked);
+                      const blocked = lockedOut || needsYou(entry) !== null;
+                      return (
+                        <div key={`${entry.instanceId}/${model.slug}`} role="listitem"
+                          style={{ alignItems: "center", borderRadius: 6, display: "flex", flexShrink: 0, gap: 10, height: 27, paddingInline: 8, ...(selected ? { backgroundColor: "#F3F3F3" } : {}), opacity: blocked ? 0.5 : 1 }}>
+                          <button type="button" data-model-row="" aria-pressed={selected} disabled={blocked} onClick={() => pick(entry, model)} title={lockedOut ? lockedProviderReason(entry) : blocked ? `${title(entry)} needs you first.` : undefined}
+                            style={{ all: "unset", flex: "1 1 0%", minWidth: 0, cursor: blocked ? "default" : "pointer", ...text(13, INK), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                            {model.name}{s.key === "favorites" ? <span style={{ color: FAINT }}> · {title(entry)}</span> : null}
+                          </button>
+                          <button type="button" aria-label={fav ? `Remove ${model.name} from favorites` : `Add ${model.name} to favorites`} aria-pressed={fav}
+                            onClick={() => toggleFavorite(favoriteKey(entry.instanceId, model.slug))} style={{ all: "unset", cursor: "pointer", display: "flex", width: 11 }}>
+                            <Star filled={fav} size={11} />
+                          </button>
+                          <span style={{ display: "flex", width: 11 }}>{selected ? <svg width="11" height="11" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5" fill="none" stroke={INK} strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" /></svg> : null}</span>
+                        </div>
+                      );
+                    })}
+                    {s.rows.length === 0 && !s.need ? <div style={{ ...text(12, FAINT), padding: "4px 9px" }}>This provider has not reported its models yet.</div> : null}
                   </div>
-                );
-              })}
-              {rows.length === 0 && !tabNeed ? <div style={{ ...text(12, FAINT), padding: "8px 9px" }}>{tab === "favorites" && !q ? "Star a model to keep it here." : q ? "No model matches." : "This provider has not reported its models yet."}</div> : null}
+                </div>
+              ))}
+              {sections.length === 0 ? <div style={{ ...text(12, FAINT), padding: "8px 9px" }}>{q ? "No model matches." : "Star a model to keep it here."}</div> : null}
             </div>
           </div>
           <EffortColumn selection={selection} model={current} onPick={onPick} />
@@ -457,6 +504,7 @@ export function ModelPicker({ entries, selection, width, onPick, onClose, locked
     </div>
   );
 }
+
 
 
 /**

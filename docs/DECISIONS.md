@@ -194,3 +194,9 @@ Newest at the bottom.
   desktop bot home and the mobile Bots tab, one row of up to 3 compact cards across all machines: things that need you first
   (blue dot, the question in one line, Answer), then running threads (live "Working 3m", machine, provider logo). Tap opens it.
   Hidden when nothing needs you and nothing runs. No new data: it reads the existing cards/inbox feeds.
+- **Model picker lists the whole catalog** (owner 2026-11-30, from Jun's screenshot of picker v2 showing only the selected
+  rail provider's models): with an empty search the list holds every enabled provider's models in one scrolling list, a
+  header per provider in rail order (Favorites first, then providers; a locked-out provider only when it needs sign-in).
+  A rail icon jumps to its section and the rail selection follows the scroll position; search filters across every
+  section, still a header per provider; arrow keys move through the whole list. The provider lock, the current model's
+  check, stars, the effort column and the speed row stay as before. `apps/web/src/providers/ModelChip.tsx`.
