@@ -143,7 +143,7 @@ kache (and CI, `CI` set) builds normally, only slower.
   | `auto_recover_min_free_bytes` | set, sized per machine (e.g. "40GiB") |
   | `auto_recover_targets` | `true` |
   | `auto_clean_superseded_executables` | `2` |
-  | `auto_clean_unused_units_days` | `7` |
+  | `auto_clean_unused_units_days` | `1`-`7` (fleet default `1` since 2026-11-30, keeps disks free) |
   | `auto_clean_orphaned_targets` | `true` |
 
 - `scripts/dev-machine-check.sh` checks all of this and prints what is missing with the commands to
