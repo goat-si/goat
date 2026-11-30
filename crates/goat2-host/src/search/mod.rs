@@ -49,7 +49,7 @@ pub use wrapper::{SearchingStore, catch_up_at_start};
 /// The index file in the data dir.
 pub const FILE_NAME: &str = "search.sqlite";
 /// Bumped when the tables change; another value recreates the file (it is a cache).
-const SCHEMA_VERSION: &str = "3";
+const SCHEMA_VERSION: &str = "4";
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -81,7 +81,10 @@ CREATE TABLE IF NOT EXISTS messages (
   created_at TEXT NOT NULL,
   text TEXT NOT NULL,
   indexed INTEGER NOT NULL,
-  UNIQUE (thread_id, message_id)
+  -- An assistant message's run (empty for a person's message): an engine can reuse a message id
+  -- in a later run (ACP item ids restart with the agent), and each run's answer stays.
+  run_id TEXT NOT NULL DEFAULT '',
+  UNIQUE (thread_id, message_id, run_id)
 );
 -- v1 069_ThreadMessageSearch.ts:24: contentless trigram table keyed by the messages rowid.
 CREATE VIRTUAL TABLE IF NOT EXISTS message_search USING fts5(
@@ -725,9 +728,11 @@ enum Op {
     /// An input reached the engine: it becomes searchable (unless its text is a placeholder).
     /// `text` is its text from before the append, for an input with no pending row.
     Deliver { id: String, text: Option<String> },
-    /// A finished message, replacing an earlier copy with the same id.
+    /// A finished message, replacing an earlier copy with the same id in the same run (an
+    /// assistant message's `run`; empty for a person's message, keyed by its input id).
     Finished {
         id: String,
+        run: String,
         role: &'static str,
         text: String,
     },
@@ -768,19 +773,19 @@ fn ops_of(
             vec![deliver(&d.input_id)]
         }
         LogEvent::ItemCompleted(done) => {
-            let (role, message_id, text) = match &done.item.body {
+            let (role, message_id, text, run) = match &done.item.body {
                 TurnItemBody::AssistantMessage {
                     message_id,
                     text,
                     streaming: false,
                     ..
-                } => ("assistant", message_id, text),
+                } => ("assistant", message_id, text, done.run_id.to_string()),
                 TurnItemBody::UserMessage {
                     created_by: Actor::User,
                     message_id,
                     text,
                     ..
-                } => ("user", message_id, text),
+                } => ("user", message_id, text, String::new()),
                 _ => return Ok(vec![]),
             };
             let full = match &done.blob {
@@ -795,6 +800,7 @@ fn ops_of(
             } else {
                 vec![Op::Finished {
                     id: message_id.to_string(),
+                    run,
                     role,
                     text: rules::indexed_text(&full),
                 }]
@@ -811,7 +817,8 @@ fn apply_ops(tx: &Transaction<'_>, thread: &str, at: &str, ops: &[Op]) -> Search
             Op::Accept { id, text } => {
                 let exists = tx
                     .query_row(
-                        "SELECT 1 FROM messages WHERE thread_id = ?1 AND message_id = ?2",
+                        "SELECT 1 FROM messages WHERE thread_id = ?1 AND message_id = ?2
+                           AND run_id = ''",
                         params![thread, id],
                         |_| Ok(()),
                     )
@@ -831,14 +838,14 @@ fn apply_ops(tx: &Transaction<'_>, thread: &str, at: &str, ops: &[Op]) -> Search
             Op::Edit { id, text } => {
                 tx.execute(
                     "UPDATE messages SET text = ?3 WHERE thread_id = ?1 AND message_id = ?2
-                       AND indexed = 0",
+                       AND run_id = '' AND indexed = 0",
                     params![thread, id, text],
                 )?;
             }
             Op::Cancel { id } => {
                 tx.execute(
                     "DELETE FROM messages WHERE thread_id = ?1 AND message_id = ?2
-                       AND indexed = 0",
+                       AND run_id = '' AND indexed = 0",
                     params![thread, id],
                 )?;
             }
@@ -846,7 +853,7 @@ fn apply_ops(tx: &Transaction<'_>, thread: &str, at: &str, ops: &[Op]) -> Search
                 let row: Option<(i64, String, bool)> = tx
                     .query_row(
                         "SELECT rowid, text, indexed FROM messages WHERE thread_id = ?1
-                           AND message_id = ?2",
+                           AND message_id = ?2 AND run_id = ''",
                         params![thread, id],
                         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                     )
@@ -886,14 +893,19 @@ fn apply_ops(tx: &Transaction<'_>, thread: &str, at: &str, ops: &[Op]) -> Search
                     }
                 }
             }
-            Op::Finished { id, role, text } => {
-                delete_message(tx, thread, id)?;
+            Op::Finished {
+                id,
+                run,
+                role,
+                text,
+            } => {
+                delete_message(tx, thread, id, run)?;
                 let rowid = alloc_rowid(tx, at)?;
                 tx.execute(
                     "INSERT INTO messages
-                       (rowid, thread_id, message_id, role, created_at, text, indexed)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)",
-                    params![rowid, thread, id, role, at, text],
+                       (rowid, thread_id, message_id, role, created_at, text, indexed, run_id)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7)",
+                    params![rowid, thread, id, role, at, text, run],
                 )?;
                 tx.execute(
                     "INSERT INTO message_search (rowid, text) VALUES (?1, ?2)",
@@ -910,11 +922,12 @@ fn is_message_text(text: &str) -> bool {
     !text.trim().is_empty() && !rules::is_placeholder(text)
 }
 
-fn delete_message(conn: &Connection, thread: &str, id: &str) -> SearchResult<()> {
+fn delete_message(conn: &Connection, thread: &str, id: &str, run: &str) -> SearchResult<()> {
     let old: Option<(i64, bool)> = conn
         .query_row(
-            "SELECT rowid, indexed FROM messages WHERE thread_id = ?1 AND message_id = ?2",
-            params![thread, id],
+            "SELECT rowid, indexed FROM messages WHERE thread_id = ?1 AND message_id = ?2
+               AND run_id = ?3",
+            params![thread, id, run],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;

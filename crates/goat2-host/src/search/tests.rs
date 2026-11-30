@@ -2223,3 +2223,53 @@ fn threads_updated_within_one_millisecond_order_by_the_later_update_not_the_card
         "backfill order"
     );
 }
+
+/// An answer whose message id is fixed (ACP sets it from the item id, which can repeat).
+fn answer_as(thread: &ThreadId, run: &str, message: &str, text: &str) -> LogEvent {
+    let mut event = answer(thread, run, text);
+    if let LogEvent::ItemCompleted(done) = &mut event
+        && let goat2_contracts::TurnItemBody::AssistantMessage { message_id, .. } =
+            &mut done.item.body
+    {
+        *message_id = goat2_contracts::MessageId::new(message.to_owned());
+    }
+    event
+}
+
+#[test]
+fn an_answer_id_reused_by_a_later_run_keeps_both_answers_live_and_after_a_backfill() {
+    // Lane E: ACP item ids restart with the agent, so a later run can finish a message with an
+    // id an earlier run already used (Jun's Dev thread: 16 of 165 ids reused by 2-7 runs).
+    let w = World::new();
+    let t = w.thread("t", "t", None);
+    for (n, text) in [
+        (1, "the first stonechat answer"),
+        (2, "the second wheatear answer"),
+    ] {
+        let (inp, run) = (format!("in{n}"), format!("r{n}"));
+        w.store()
+            .append(
+                &t,
+                vec![
+                    input(&inp, "ask again"),
+                    run_started(&run, &[&inp]),
+                    answer_as(&t, &run, "msg-reused", text),
+                    run_finished(&run),
+                ],
+            )
+            .unwrap();
+    }
+    assert_eq!(w.find("stonechat"), vec!["t".to_owned()], "live, first run");
+    assert_eq!(w.find("wheatear"), vec!["t".to_owned()], "live, second run");
+    w.index().rebuild(&**w.store().inner()).unwrap();
+    assert_eq!(
+        w.find("stonechat"),
+        vec!["t".to_owned()],
+        "backfill, first run"
+    );
+    assert_eq!(
+        w.find("wheatear"),
+        vec!["t".to_owned()],
+        "backfill, second run"
+    );
+}

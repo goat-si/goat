@@ -116,6 +116,8 @@ pub(crate) struct State {
 /// A message as the whole log leaves it.
 struct SimMessage {
     id: String,
+    /// An assistant message's run; empty for a person's message.
+    run: String,
     role: &'static str,
     at: String,
     text: String,
@@ -126,6 +128,7 @@ struct SimMessage {
 /// The messages a thread's log leaves, in log order (the same ops as live indexing).
 fn simulate(items: &[Prepared]) -> Vec<SimMessage> {
     let mut messages: Vec<SimMessage> = Vec::new();
+    // Keyed like the index rows: a person's messages by input id, answers by (id, run).
     let mut by_id: HashMap<String, usize> = HashMap::new();
     for item in items {
         for op in &item.ops {
@@ -135,6 +138,7 @@ fn simulate(items: &[Prepared]) -> Vec<SimMessage> {
                         by_id.insert(id.clone(), messages.len());
                         messages.push(SimMessage {
                             id: id.clone(),
+                            run: String::new(),
                             role: "user",
                             at: item.at.clone(),
                             text: text.clone(),
@@ -173,6 +177,7 @@ fn simulate(items: &[Prepared]) -> Vec<SimMessage> {
                             by_id.insert(id.clone(), messages.len());
                             messages.push(SimMessage {
                                 id: id.clone(),
+                                run: String::new(),
                                 role: "user",
                                 at: item.at.clone(),
                                 text: text.clone(),
@@ -182,13 +187,24 @@ fn simulate(items: &[Prepared]) -> Vec<SimMessage> {
                         }
                     }
                 },
-                Op::Finished { id, role, text } => {
-                    if let Some(i) = by_id.remove(id) {
+                Op::Finished {
+                    id,
+                    run,
+                    role,
+                    text,
+                } => {
+                    let key = if run.is_empty() {
+                        id.clone()
+                    } else {
+                        format!("{id}\u{0}{run}")
+                    };
+                    if let Some(i) = by_id.remove(&key) {
                         messages[i].gone = true;
                     }
-                    by_id.insert(id.clone(), messages.len());
+                    by_id.insert(key, messages.len());
                     messages.push(SimMessage {
                         id: id.clone(),
+                        run: run.clone(),
                         role,
                         at: item.at.clone(),
                         text: text.clone(),
@@ -472,8 +488,17 @@ impl SearchIndex {
                 };
                 tx.execute(
                     "INSERT INTO messages (rowid, thread_id, message_id, role, created_at, text,
-                       indexed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    params![rowid, id.as_str(), m.id, m.role, m.at, m.text, m.indexed],
+                       indexed, run_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![
+                        rowid,
+                        id.as_str(),
+                        m.id,
+                        m.role,
+                        m.at,
+                        m.text,
+                        m.indexed,
+                        m.run
+                    ],
                 )?;
                 if m.indexed {
                     tx.execute(
