@@ -27,7 +27,6 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import type { ThreadMoveDestination } from "./threadOrder";
 import type { EnvironmentProject, EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
 import type { EnvironmentThreadSearchMatch } from "@goat/client-runtime/state/thread-search";
-import { resolveThreadWorkingStartedAt } from "@goat/client-runtime/state/models";
 import { AuthOrchestrationOperateScope, type EnvironmentMachineKind } from "@goat/contracts";
 import { canSnooze } from "@goat/client-runtime/state/thread-settled";
 import type { MenuAction } from "@react-native-menu/menu";
@@ -81,7 +80,6 @@ import { liftedThreadListV2Status, type LaunchLift } from "./threadListV2LaunchF
 import { QueuedMessageIcon } from "./queued-message-icon";
 import { shouldRecedeThreadRow } from "./thread-row-emphasis";
 import { ThreadSearchMatchExcerpt } from "./thread-search-match";
-import { ThreadListV2Duration } from "./thread-list-pane-clock";
 import {
   TITLE_FAVICON_SIZE,
   TITLE_FAVICON_OFFSET,
@@ -911,25 +909,19 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
             </Pressable>
           ) : statusLabel ? (
             <View className="flex-row items-center gap-1">
-              <Text
-                className={cn(
-                  "text-xs font-goat-bold",
-                  (status === "working" || status === "waiting") && "tabular-nums",
-                  selected ? selectedThreadRowColors.foregroundClassName : statusLabel.className,
-                )}
-              >
-                {statusLabel.label}
-                {status === "working" || status === "waiting" ? (
-                  <ThreadListV2Duration
-                    environmentId={thread.environmentId}
-                    startedAt={
-                      status === "working"
-                        ? resolveThreadWorkingStartedAt(thread)
-                        : (thread.latestRun?.completedAt ?? null)
-                    }
-                  />
-                ) : null}
-              </Text>
+              {/* Icon only, like GOAT 1 desktop's SidebarThreadRow (apps/web/src/components/sidebar/
+                  SidebarThreadRow.tsx:1335-1343 @ 916b5ccc1b2): only Approval and Input keep a visible label.
+                  The row's accessibility label still carries the full status text. */}
+              {status === "approval" || status === "input" ? (
+                <Text
+                  className={cn(
+                    "text-xs font-goat-bold",
+                    selected ? selectedThreadRowColors.foregroundClassName : statusLabel.className,
+                  )}
+                >
+                  {statusLabel.label}
+                </Text>
+              ) : null}
               {status === "working" ? (
                 <ThreadListV2WorkingSpinner
                   tintClassName={
