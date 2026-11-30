@@ -1512,15 +1512,60 @@ mod tests {
 
     use std::os::unix::process::CommandExt;
 
-    /// A process group whose leader's command name is `name` (a symlink to sleep).
+    /// A process group whose leader's command name (the `comm` in [process_identity]) is `name`,
+    /// alive until killed (about 30 s at most). Panics if the leader does not stay alive.
+    ///
+    /// Linux: a shell script named `name` that sleeps about 30 s, one second at a time (the
+    /// kernel names a script's process after the script).
+    /// Never a symlink to /bin/sleep there: uutils coreutils (Ubuntu 26.04's /bin/sleep, one multicall
+    /// binary) picks the utility from the name it was run by and exits at once ("Requested utility
+    /// `codex` does not match executable name"). Never `exec sleep` either: that renames the leader.
+    /// macOS: ps names a script's process after its interpreter (/bin/sh), so the leader is
+    /// /bin/sleep run through a symlink named `name` (ps shows that link's path).
     fn group_named(dir: &Path, name: &str) -> std::process::Child {
-        let link = dir.join(name);
-        let _ = std::os::unix::fs::symlink("/bin/sleep", &link);
-        std::process::Command::new(&link)
-            .arg("30")
-            .process_group(0)
-            .spawn()
-            .unwrap()
+        let path = dir.join(name);
+        #[cfg(target_os = "linux")]
+        let mut command = {
+            use std::os::unix::fs::PermissionsExt;
+            // About 30 s, like the macOS leader's sleep 30: a test that panics before its own
+            // cleanup leaves no group behind for good.
+            std::fs::write(
+                &path,
+                "#!/bin/sh\ni=0\nwhile [ $i -lt 30 ]; do sleep 1; i=$((i + 1)); done\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::process::Command::new(&path)
+        };
+        #[cfg(not(target_os = "linux"))]
+        let mut command = {
+            std::os::unix::fs::symlink("/bin/sleep", &path).unwrap();
+            let mut command = std::process::Command::new(&path);
+            command.arg("30");
+            command
+        };
+        command.process_group(0);
+        // A script just written can be briefly busy (ETXTBSY) while a process another test forked
+        // at that moment still holds the write descriptor; try again a few times.
+        let mut tries = 0;
+        let mut child = loop {
+            match command.spawn() {
+                Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) && tries < 50 => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                spawned => break spawned.unwrap(),
+            }
+        };
+        // Tests that expect the group to survive (or to be killed) mean nothing if it already
+        // exited on its own.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "{name} ({}) exited right after spawning",
+            path.display()
+        );
+        child
     }
 
     fn alive(child: &mut std::process::Child) -> bool {
@@ -1573,9 +1618,12 @@ mod tests {
             pgid: child.id() as i32,
             identity: process_identity(child.id() as i32).unwrap(),
         };
-        // `other` stands for a reused group id: same pgid, different leader identity.
+        // `other` stands for a reused group id: same pgid and start time, but the leader recorded
+        // was a `codex` engine. Only the command name tells them apart.
         let mut reused = record(&other);
-        reused.identity = format!("{} (recorded earlier)", reused.identity);
+        let now = reused.identity.clone();
+        reused.identity = now.replace("sleepy", "codex");
+        assert_ne!(reused.identity, now, "the identity names the leader: {now}");
         let previous = HostJson {
             pid: 1,
             pgid: 1,
