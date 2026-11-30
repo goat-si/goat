@@ -15,10 +15,13 @@
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom } from "effect/reactivity";
-import type { EnvironmentId, ProjectListEntriesInput, ProjectReadFileInput, ProjectWriteFileInput, ProjectWriteFileResult } from "@goat/contracts";
+import type { EnvironmentId, ProjectId, ProjectListEntriesInput, ProjectReadFileInput, ProjectWriteFileInput, ProjectWriteFileResult } from "@goat/contracts";
 import type { AtomCommand } from "@goat/client-runtime/state/runtime";
 
 import { listWorkspaceEntries, readWorkspaceFile, writeWorkspaceFile } from "../goat2/files/hostFiles.ts";
+import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
+import { readNewThreadDraft, setGoat2HostProjects } from "../goat2/newThreadDraft";
+import { currentPalettePort, recordCreatedProjectAlias } from "../goat2/palette/palettePort";
 
 type Target<I> = { readonly environmentId: EnvironmentId; readonly input: I };
 
@@ -70,4 +73,57 @@ export const projectEnvironment = {
       }
     },
   } satisfies AtomCommand<Target<ProjectWriteFileInput>, ProjectWriteFileResult, Error>,
+  // G20: v1 CommandPalette adds a project by calling projectEnvironment.create -> handleNewThread.
+  // Bridges onto GOAT 2's host open_project_folder command via PaletteHostPort.
+  create: {
+    label: "project:create",
+    run: async (_registry, target: Target<{
+      readonly projectId: ProjectId;
+      readonly title: string;
+      readonly workspaceRoot: string;
+      readonly createWorkspaceRootIfMissing?: boolean;
+      readonly defaultModelSelection?: unknown;
+    }>) => {
+      if (target.environmentId !== GOAT2_ENVIRONMENT_ID) {
+        return AsyncResult.failure(Cause.fail(new Error("Unknown environment.")));
+      }
+      const port = currentPalettePort();
+      if (!port) {
+        return AsyncResult.failure(Cause.fail(new Error("Host connection is not available.")));
+      }
+      const unavailable = port.projectsUnavailable();
+      if (unavailable !== null) {
+        return AsyncResult.failure(Cause.fail(new Error(`Projects are not available yet: ${unavailable}`)));
+      }
+      try {
+        const opened = await port.openProjectFolder(target.input.workspaceRoot);
+        if ("error" in opened) {
+          return AsyncResult.failure(Cause.fail(new Error(opened.error)));
+        }
+        recordCreatedProjectAlias(target.input.projectId, opened);
+        const draft = readNewThreadDraft();
+        if (!draft.hostProjects.some((project) => project.id === opened.project.id)) {
+          setGoat2HostProjects([...draft.hostProjects, opened.project], draft.projectsUnavailable);
+        }
+        return AsyncResult.success(undefined);
+      } catch (e) {
+        return AsyncResult.failure(Cause.fail(asError(e)));
+      }
+    },
+  } satisfies AtomCommand<
+    Target<{
+      readonly projectId: ProjectId;
+      readonly title: string;
+      readonly workspaceRoot: string;
+      readonly createWorkspaceRootIfMissing?: boolean;
+      readonly defaultModelSelection?: unknown;
+    }>,
+    void,
+    Error
+  >,
+  update: {
+    label: "project:update",
+    run: async (_registry, _target: Target<unknown>) =>
+      AsyncResult.failure(Cause.fail(new Error("Updating projects from the palette is not available yet."))),
+  } satisfies AtomCommand<Target<unknown>, void, Error>,
 };

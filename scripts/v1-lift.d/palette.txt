@@ -1,0 +1,38 @@
+# G20: Verbatim GOAT 1 CommandPalette cluster (@916b5ccc1b2), built on P5-U's palette_add_project.txt.
+apps/web/src/components/CommandPalette.tsx
+apps/web/src/components/CommandPalette.logic.ts
+apps/web/src/components/CommandPalette.escape.ts
+apps/web/src/components/CommandPalette.drag.ts
+apps/web/src/components/CommandPaletteResults.tsx
+apps/web/src/components/CommandPaletteThreadItems.tsx
+apps/web/src/components/CommandPaletteProjectItems.tsx
+apps/web/src/components/CommandPaletteProjectSummaries.tsx
+apps/web/src/components/CommandPaletteThemeItems.tsx
+apps/web/src/components/CommandPaletteThreadActions.tsx
+apps/web/src/components/CommandPaletteFooter.tsx
+apps/web/src/components/CommandPaletteContent.tsx
+apps/web/src/components/CommandPaletteDialog.tsx
+apps/web/src/components/CommandPaletteAddProject.tsx
+apps/web/src/components/CommandPaletteClonePickedFolder.ts
+apps/web/src/components/commandPaletteFindItems.tsx
+apps/web/src/components/commandPaletteRightPanelItem.tsx
+apps/web/src/components/useCommandPaletteOpenRequests.ts
+apps/web/src/components/useCommandPaletteSettingsItems.ts
+
+# Zero-unmet-dep local helpers used by the CommandPalette cluster.
+apps/web/src/components/AddProjectSourceSetupBadge.tsx
+apps/web/src/components/ThreadCommandSubtitle.tsx
+apps/web/src/components/Sidebar.pointer.ts
+apps/web/src/components/chat/threadContextDrag.ts
+apps/web/src/components/chat/ThreadContextDragGhost.tsx
+apps/web/src/components/chat/threadContextDrop.logic.ts
+apps/web/src/lib/projectPaths.ts
+apps/web/src/lib/panelMenuActions.ts
+apps/web/src/wslPaths.ts
+
+# Shared & client-runtime pure exports used by the CommandPalette cluster.
+pkg:@goat/client-runtime/operations/projects
+pkg:@goat/client-runtime/thread-pull-request-compatibility
+pkg:@goat/client-runtime/thread-reference
+pkg:@goat/shared/cloneUrl
+pkg:@goat/shared/themePalettes

@@ -95,6 +95,9 @@
       "@goat/client-runtime/model-traits": [
         "./src/v1/packages/client-runtime/src/modelTraits.ts"
       ],
+      "@goat/client-runtime/operations/projects": [
+        "./src/v1/packages/client-runtime/src/operations/projects.ts"
+      ],
       "@goat/client-runtime/provider-instance-ids": [
         "./src/v1/packages/client-runtime/src/providerInstanceIds.ts"
       ],
@@ -239,8 +242,14 @@
       "@goat/client-runtime/storage-migration": [
         "./src/v1/packages/client-runtime/src/storageMigration.ts"
       ],
+      "@goat/client-runtime/thread-pull-request-compatibility": [
+        "./src/v1/packages/client-runtime/src/threadPullRequestCompatibility.ts"
+      ],
       "@goat/client-runtime/thread-pull-requests": [
         "./src/v1/packages/client-runtime/src/threadPullRequests.ts"
+      ],
+      "@goat/client-runtime/thread-reference": [
+        "./src/v1/packages/client-runtime/src/threadReference.ts"
       ],
       "@goat/client-runtime/user-message": [
         "./src/v1/packages/client-runtime/src/userMessage.ts"
@@ -373,6 +382,9 @@
       ],
       "@goat/shared/claudeCompaction": [
         "./src/v1/packages/shared/src/claudeCompaction.ts"
+      ],
+      "@goat/shared/cloneUrl": [
+        "./src/v1/packages/shared/src/cloneUrl.ts"
       ],
       "@goat/shared/codexArtifactTemplates": [
         "./src/v1/packages/shared/src/codexArtifactTemplates.ts"
@@ -538,6 +550,9 @@
       ],
       "@goat/shared/textDirection": [
         "./src/v1/packages/shared/src/textDirection.ts"
+      ],
+      "@goat/shared/themePalettes": [
+        "./src/v1/packages/shared/src/themePalettes.ts"
       ],
       "@goat/shared/threadFindText": [
         "./src/v1/packages/shared/src/threadFindText.ts"

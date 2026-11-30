@@ -2859,3 +2859,68 @@ Sources read from GOAT v1 (`goat-si/goat` `@916b5ccc1b2`, MIT). Pure TS/Web; zer
 |---|---|---|
 | `apps/web/src/palette/{CommandPalette.tsx,items.ts,search.ts,commandPalette.test.tsx}` | `apps/web/src/components/{CommandPalette.tsx,CommandPaletteContent.tsx,CommandPaletteResults.tsx,CommandPaletteThreadItems.tsx}` | adapted: portaled accessible dialog (`role="dialog"`, `aria-modal`, `role="combobox"`, `role="listbox"`, `role="option"`, `aria-selected`) themed with GOAT 2 light/dark CSS tokens (`app.css`), keyboard navigation (`ArrowUp`/`ArrowDown`/`Enter`/`Escape`), focus capture/restore, instant local fuzzy search across `HostState.cards` + debounced P5-S-compatible host thread search adapter with honest offline/error fallback (no failure caching), projects, quick actions (including live `useTheme` switching and `AddProjectPalette` delegation), and live Settings quick-jump |
 | `apps/web/src/ui-state/{shortcuts.ts,shortcuts.test.ts}`, `apps/web/src/App.tsx`, `apps/web/src/v1/seam/goat2/{surfaces.ts,surfaces.types.ts}` | `packages/shared/src/keybindings.ts` (`commandPalette.toggle`) | adapted: binds global `Cmd+K` / `Ctrl+K` (`open_command_palette`) across inputs/composer while keeping `Escape` scoped to closing the palette without triggering `stop_turn` and leaving `Cmd+F` untouched for `ThreadFindBar`; wires `<P.RailSearch>` and `<P.SidebarSearch>` triggers to open `CommandPalette` |
+
+## G20: Replace Custom Cmd+K Palette with GOAT 1's Verbatim `v1-lift` `CommandPalette` (Neon Worker 30 `goat2_neon_g20_v1_command_palette`, 2026-11-30)
+
+Owner ruling (Aside): replace the custom Wave 6-W2 palette (`c50d19d6e62`) and duplicate P5-U `AddProjectPalette` with GOAT 1's verbatim `CommandPalette` (`goat-si/goat` `@916b5ccc1b2`, MIT) via `scripts/v1-lift.d/palette.txt`, mounted once at app root (`<V1CommandPalette>`), keeping the host search adapter (`apps/web/src/v1/seam/goat2/palette/search.ts`) as the seam v1's `useThreadSearch` calls. Pure TS/Web; zero Rust edits; `python3 scripts/v1-lift.py --check` = 0 problems.
+
+### Deleted Custom / Duplicate Palette Files
+- Deleted `apps/web/src/palette/CommandPalette.tsx`, `apps/web/src/palette/items.ts`, `apps/web/src/palette/commandPalette.test.tsx` (custom Wave 6-W2 palette replaced by verbatim v1 `CommandPalette`; `apps/web/src/palette/search.ts` re-homed to `apps/web/src/v1/seam/goat2/palette/search.ts`).
+- Deleted `apps/web/src/v1/seam/goat2/palette/AddProjectPalette.tsx` and removed its duplicate mount from `apps/web/src/threads/ThreadMode.tsx` (unified into the single app-root `<V1CommandPalette>`).
+
+### Verbatim Lifted Files (`scripts/v1-lift.d/palette.txt`, `@916b5ccc1b2`, byte-identical)
+
+| GOAT 2 path (`apps/web/src/v1/...`) | v1 source (`@916b5ccc1b2`) | How |
+|---|---|---|
+| `components/CommandPalette.tsx` | `apps/web/src/components/CommandPalette.tsx` | verbatim (`v1-lift.d/palette.txt`) |
+| `components/CommandPalette.logic.ts` | `apps/web/src/components/CommandPalette.logic.ts` | verbatim (`v1-lift.d/palette.txt`) |
+| `components/CommandPalette.escape.ts` | `apps/web/src/components/CommandPalette.escape.ts` | verbatim (`v1-lift.d/palette.txt`) |
+| `components/CommandPalette.drag.ts` | `apps/web/src/components/CommandPalette.drag.ts` | verbatim (`v1-lift.d/palette.txt`) |
+| `components/CommandPaletteResults.tsx` | `apps/web/src/components/CommandPaletteResults.tsx` | verbatim (`v1-lift.d/palette.txt`) |
+| `components/CommandPaletteThreadItems.tsx` | `apps/web/src/components/CommandPaletteThreadItems.tsx` | verbatim (`v1-lift.d/palette.txt`) |
+| `components/CommandPaletteProjectItems.tsx` | `apps/web/src/components/CommandPaletteProjectItems.tsx` | verbatim (`v1-lift.d/palette.txt`) |
+| `components/CommandPaletteProjectSummaries.tsx` | `apps/web/src/components/CommandPaletteProjectSummaries.tsx` | verbatim (`v1-lift.d/palette.txt`) |
+| `components/CommandPaletteThemeItems.tsx` | `apps/web/src/components/CommandPaletteThemeItems.tsx` | verbatim (`v1-lift.d/palette.txt`) |
+| `components/CommandPaletteThreadActions.tsx` | `apps/web/src/components/CommandPaletteThreadActions.tsx` | verbatim (`v1-lift.d/palette.txt`) |
+| `components/CommandPaletteFooter.tsx` | `apps/web/src/components/CommandPaletteFooter.tsx` | verbatim (`v1-lift.d/palette.txt`) |
+| `components/CommandPaletteContent.tsx` | `apps/web/src/components/CommandPaletteContent.tsx` | verbatim (`v1-lift.d/palette.txt`) |
+| `components/CommandPaletteDialog.tsx` | `apps/web/src/components/CommandPaletteDialog.tsx` | verbatim (`v1-lift.d/palette.txt`) |
+| `components/CommandPaletteAddProject.tsx` | `apps/web/src/components/CommandPaletteAddProject.tsx` | verbatim (`v1-lift.d/palette.txt`) |
+| `components/CommandPaletteClonePickedFolder.ts` | `apps/web/src/components/CommandPaletteClonePickedFolder.ts` | verbatim (`v1-lift.d/palette.txt`) |
+| `components/commandPaletteFindItems.tsx` | `apps/web/src/components/commandPaletteFindItems.tsx` | verbatim (`v1-lift.d/palette.txt`) |
+| `components/commandPaletteRightPanelItem.tsx` | `apps/web/src/components/commandPaletteRightPanelItem.tsx` | verbatim (`v1-lift.d/palette.txt`) |
+| `components/useCommandPaletteOpenRequests.ts` | `apps/web/src/components/useCommandPaletteOpenRequests.ts` | verbatim (`v1-lift.d/palette.txt`) |
+| `components/useCommandPaletteSettingsItems.ts` | `apps/web/src/components/useCommandPaletteSettingsItems.ts` | verbatim (`v1-lift.d/palette.txt`) |
+| `components/AddProjectSourceSetupBadge.tsx` | `apps/web/src/components/AddProjectSourceSetupBadge.tsx` | verbatim (`v1-lift.d/palette.txt`) |
+| `components/ThreadCommandSubtitle.tsx` | `apps/web/src/components/ThreadCommandSubtitle.tsx` | verbatim (`v1-lift.d/palette.txt`) |
+| `components/Sidebar.pointer.ts` | `apps/web/src/components/Sidebar.pointer.ts` | verbatim (`v1-lift.d/palette.txt`) |
+| `components/chat/threadContextDrag.ts` | `apps/web/src/components/chat/threadContextDrag.ts` | verbatim (`v1-lift.d/palette.txt`) |
+| `components/chat/ThreadContextDragGhost.tsx` | `apps/web/src/components/chat/ThreadContextDragGhost.tsx` | verbatim (`v1-lift.d/palette.txt`) |
+| `components/chat/threadContextDrop.logic.ts` | `apps/web/src/components/chat/threadContextDrop.logic.ts` | verbatim (`v1-lift.d/palette.txt`) |
+| `lib/projectPaths.ts` | `apps/web/src/lib/projectPaths.ts` | verbatim (`v1-lift.d/palette.txt`) |
+| `lib/panelMenuActions.ts` | `apps/web/src/lib/panelMenuActions.ts` | verbatim (`v1-lift.d/palette.txt`) |
+| `wslPaths.ts` | `apps/web/src/wslPaths.ts` | verbatim (`v1-lift.d/palette.txt`) |
+| `packages/client-runtime/src/operations/projects.ts` | `packages/client-runtime/src/operations/projects.ts` (`pkg:@goat/client-runtime/operations/projects`) | verbatim (`v1-lift.d/palette.txt`) |
+| `packages/client-runtime/src/threadPullRequestCompatibility.ts` | `packages/client-runtime/src/threadPullRequestCompatibility.ts` (`pkg:@goat/client-runtime/thread-pull-request-compatibility`) | verbatim (`v1-lift.d/palette.txt`) |
+| `packages/client-runtime/src/threadReference.ts` | `packages/client-runtime/src/threadReference.ts` (`pkg:@goat/client-runtime/thread-reference`) | verbatim (`v1-lift.d/palette.txt`) |
+| `packages/shared/src/cloneUrl.ts` | `packages/shared/src/cloneUrl.ts` (`pkg:@goat/shared/cloneUrl`) | verbatim (`v1-lift.d/palette.txt`) |
+| `packages/shared/src/themePalettes.ts` | `packages/shared/src/themePalettes.ts` (`pkg:@goat/shared/themePalettes`) | verbatim (`v1-lift.d/palette.txt`) |
+
+### Bridged / Extended Seams (`apps/web/src/v1/seam/...`)
+
+| GOAT 2 seam | v1 source (`@916b5ccc1b2`) | How |
+|---|---|---|
+| `seam/goat2/palette/{V1CommandPalette.tsx,palettePort.ts,search.ts,v1CommandPalette.test.tsx,search.test.ts}` | `apps/web/src/components/CommandPalette.tsx` | single app-root mount (`<V1CommandPalette>`) installing `PaletteHostPort` (host `browse_directory`, `open_project_folder`, `HostState.cards`, `searchThreads`, bots, navigation, right-panel menu bus) |
+| `seam/state/queries.ts` (`useThreadSearch`) | `apps/web/src/state/queries.ts` | bridges v1 `useThreadSearch` onto `seam/goat2/palette/search.ts` (`usePaletteRemoteThreadSearch`) |
+| `seam/state/entities.ts` (`useThreadShells`, `waitForProject`) | `apps/web/src/state/entities.ts` | maps live non-bot `HostState.cards` through `cardShell` so v1 `CommandPaletteThreadItems` & `CommandPaletteLookups` search all local threads |
+| `seam/state/filesystem.ts` (`filesystemEnvironment.browse`, `useFilesystemReadAccess`) | `apps/web/src/state/filesystem.ts` | bridges folder browsing onto host `browse_directory` via `PaletteHostPort`, surfacing `not_available` refusals via `useFilesystemReadAccess` |
+| `seam/state/projects.ts` (`projectEnvironment.create`, `projectEnvironment.update`) | `apps/web/src/state/projects.ts` | bridges Add Project creation onto host `open_project_folder` via `PaletteHostPort` with client-to-host `projectId` alias handoff |
+| `seam/packages/client-runtime/src/state/filesystem.ts` | `packages/client-runtime/src/state/filesystem.ts` | adds `filterFilesystemBrowseEntries`, `getFilesystemBrowseTabCompletion` (reusing `seam/goat2/palette/browse.ts`), `canPreloadBrowsePath`, `createBrowseNavigationCoordinator` |
+| `seam/hooks/useTheme.ts` | `apps/web/src/hooks/useTheme.ts` | adds `appearanceMode`, `setAppearanceMode`, `setThemeHalf` so lifted `CommandPaletteThemeItems` switches GOAT 2's live System/Light/Dark theme |
+| `seam/themePalette.ts`, `seam/components/settings/ThemePreviewCircles.tsx`, `seam/components/settings/themeEditorStore.ts`, `seam/hooks/{useCustomThemes.ts,useEnvironmentTheme.ts}` | `apps/web/src/themePalette.ts`, `apps/web/src/components/settings/{ThemePreviewCircles.tsx,themeEditorStore.ts}`, `apps/web/src/hooks/{useCustomThemes.ts,useEnvironmentTheme.ts}` | culori-free theme lookup & preview circles over `@goat/shared/themePalettes`; honest toast stub for theme editor; empty custom/env theme lists |
+| `seam/components/settings/{settingsSearch.ts,useAvailableSettingsSearchItems.ts}` | `apps/web/src/components/settings/{settingsSearch.ts,useAvailableSettingsSearchItems.ts}` | exports `settingsForThisPlatform` and indexes all live GOAT 2 settings pages (General, Appearance, Providers, GOAT Bot, Projects, Skills & MCP, Notifications, Machines, Archived Threads) |
+| `seam/state/{server.ts,environments.ts,threads.ts,session.ts,sourceControl.ts}` | `apps/web/src/state/{server.ts,environments.ts,threads.ts,session.ts,sourceControl.ts}` | populates `primaryServerKeybindingsAtom` with `DEFAULT_RESOLVED_KEYBINDINGS` and exports `primaryServerProvidersAtom`, `threadEnvironment.visit`, `readEnvironmentProxiedByHub`, `connection.phase` from `PaletteHostPort`, and empty/unavailable `sourceControlEnvironment` |
+| `seam/hooks/{useHandleNewThread.ts,useProjectGroupUpdate.ts,useNewProject.ts,useForkPaletteItems.tsx,useOpenPanelPullRequestUrl.ts,useSshWorkspaceFetchBack.ts,useThreadActionMenu.ts}` | `apps/web/src/hooks/...` | bridges `useHandleNewThread` (with existing-project latest-thread opening and new-thread targeting), `reportProjectFailure`, and minimal no-op/unavailable stubs for unbridged v1 palette actions |
+| `seam/components/goatBot/{goatBotPaletteItems.tsx,useGoatBotTaskSearch.tsx,goatBotPaletteNewBot.ts,goatBotThreadFollowMenu.ts,GoatBotTemplatePicker.tsx}` | `apps/web/src/components/goatBot/...` | bridges live GOAT 2 bots from `PaletteHostPort` into CommandPalette search & navigation; minimal empty stubs for unbridged bot template/task/follow flows |
+| `seam/components/{BranchToolbar.logic.ts,promoteThread.ts}`, `seam/components/chat/{ChatComposer.tsx,guestShareAvailability.ts,guestShareDialogState.ts,sshThreadHandoffActionBus.ts}`, `seam/components/promptLinks/copyPromptLink.ts`, `seam/components/files/ProjectFilePicker.tsx`, `seam/components/search/ProjectContentSearchDialog.tsx`, `seam/components/preview/{browserClaimPaletteItem.tsx,findAvailability.ts}`, `seam/components/pullRequest/{LinkPullRequestDialog.tsx,pullRequestListPreferences.ts}`, `seam/components/settings/MemorySettings.logic.ts`, `seam/components/sidebar/SidebarViewToggles.tsx`, `seam/connection/{desktopLocal.ts,useDesktopLocalBootstraps.ts}`, `seam/lib/copyThreadReference.ts`, `seam/{globalAgentRoute.ts,globalAgentStore.ts}`, `seam/notes/notesPaletteItems.tsx`, `seam/rpc/notes/atoms.ts`, `seam/packages/client-runtime/src/connection/{index.ts,presentation.ts}` | matching v1 modules (`@916b5ccc1b2`) | thin type-safe bridges and honest stubs keeping verbatim lifted `CommandPalette` cluster compiling and running with zero edits to lifted files |
+| `apps/web/src/App.tsx`, `apps/web/src/threads/ThreadMode.tsx`, `apps/web/src/v1/seam/goat2/{surfaces.ts,surfaces.types.ts}` | — | mounts one single `<V1CommandPalette>` at app root, publishes host projects globally (`usePublishHostProjects`), delegates `Cmd+K` exclusively to v1 `CommandPalette` (blocked only while `isConfirmDialogActive()`), routes bot/thread/settings/inbox navigation via `setV1Navigator`, and removes the duplicate `AddProjectPalette` mount |

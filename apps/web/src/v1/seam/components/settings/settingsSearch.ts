@@ -11,6 +11,8 @@ export type SettingsPath =
   | "/settings/general"
   | "/settings/diagnostics"
   | "/settings/appearance"
+  | "/settings/notifications"
+  | "/settings/machines"
   | "/settings/keybindings"
   | "/settings/snap-shot"
   | "/settings/providers"
@@ -77,6 +79,8 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/projects": msg("Project"),
   "/settings/general": msg("General"),
   "/settings/appearance": msg("Appearance"),
+  "/settings/notifications": msg("Notifications"),
+  "/settings/machines": msg("Machines"),
   "/settings/keybindings": msg("Keybindings"),
   "/settings/snap-shot": msg("SnapShots"),
   "/settings/providers": msg("Providers"),
@@ -96,7 +100,10 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
 const PROVIDER_ROWS = {
   providers: { id: "providers", title: "Providers" },
   "provider-health-interval": { id: "provider-health-interval", title: "Provider health checks" },
-  // P5-N: the Thread notifications row (v1 settingsSearch.ts:531-536).
+} as const;
+
+// P5-N: the Thread notifications row (v1 settingsSearch.ts:531-536), routed to live /settings/notifications.
+const NOTIFICATION_ROWS = {
   "thread-notifications": { id: "thread-notifications", title: "Thread notifications" },
 } as const;
 
@@ -105,14 +112,18 @@ const TIMELINE_ROWS = {
   "tool-call-visibility": { id: "tool-call-visibility", title: msg("Tool calls in chat") },
 } as const;
 
-export type SettingsSearchItemId = keyof typeof PROVIDER_ROWS | keyof typeof TIMELINE_ROWS | (string & {});
+export type SettingsSearchItemId =
+  | keyof typeof PROVIDER_ROWS
+  | keyof typeof NOTIFICATION_ROWS
+  | keyof typeof TIMELINE_ROWS
+  | (string & {});
 
 export function searchableSetting(id: SettingsSearchItemId): { readonly id: string; readonly title: string } {
-  const row = ({ ...PROVIDER_ROWS, ...TIMELINE_ROWS } as Record<string, { id: string; title: string }>)[id];
+  const row = ({ ...PROVIDER_ROWS, ...NOTIFICATION_ROWS, ...TIMELINE_ROWS } as Record<string, { id: string; title: string }>)[id];
   return row ?? { id, title: id };
 }
 
-// The seam indexes the two rows already exposed to the provider settings page.
+// The seam indexes the two rows exposed to the provider settings page.
 export const PROVIDER_SEARCH_ITEMS: ReadonlyArray<SettingsSearchItem> = Object.values(PROVIDER_ROWS).map(
   (row) => ({
     ...row,
@@ -123,13 +134,72 @@ export const PROVIDER_SEARCH_ITEMS: ReadonlyArray<SettingsSearchItem> = Object.v
   }),
 );
 
+// Live GOAT 2 settings pages indexed for CommandPalette settings search (G20).
+export const LIVE_SETTINGS_SEARCH_ITEMS: ReadonlyArray<SettingsSearchItem> = [
+  ...PROVIDER_SEARCH_ITEMS,
+  {
+    id: "general",
+    title: "General",
+    to: "/settings/general",
+    searchTerms: ["general", "defaults", "composer", "snooze", "display", "model", "text generation"],
+  },
+  {
+    id: "appearance",
+    title: "Appearance",
+    to: "/settings/appearance",
+    searchTerms: ["appearance", "theme", "dark", "light", "system", "contrast", "diff colors", "typography", "font", "motion"],
+  },
+  {
+    id: "goat-bot",
+    title: "GOAT Bot",
+    to: "/settings/goat-bot",
+    searchTerms: ["goat bot", "bot", "assistant", "model", "purpose"],
+  },
+  {
+    id: "projects",
+    title: "Projects",
+    to: "/settings/projects",
+    searchTerms: ["projects", "workspace", "scripts", "default model"],
+  },
+  {
+    id: "integrations",
+    title: "Skills & MCP",
+    to: "/settings/integrations",
+    searchTerms: ["integrations", "skills", "mcp", "servers", "tools"],
+  },
+  {
+    id: "notifications",
+    title: "Notifications",
+    to: "/settings/notifications",
+    searchTerms: ["notifications", "alerts", "sound", "dock badge"],
+  },
+  {
+    ...NOTIFICATION_ROWS["thread-notifications"],
+    to: "/settings/notifications",
+    targetId: "thread-notifications",
+    searchTerms: ["thread notifications", "notifications", "alerts", "sound", "dock badge", "completed", "needs you"],
+  },
+  {
+    id: "machines",
+    title: "Machines",
+    to: "/settings/machines",
+    searchTerms: ["machines", "connections", "fleet", "remote", "pairing", "phone"],
+  },
+  {
+    id: "archived",
+    title: "Archived Threads",
+    to: "/settings/archived",
+    searchTerms: ["archived", "threads", "restore", "unarchive"],
+  },
+];
+
 export function isSettingsOverviewVisible(search: SettingsScopeSearch): boolean {
   const target = validateSettingsScopeSearch({ ...search });
   return Boolean(target.project);
 }
 
-// These provider rows have no platform restrictions.
-function settingsForThisPlatform(items: ReadonlyArray<SettingsSearchItem>): ReadonlyArray<SettingsSearchItem> {
+// These rows have no platform restrictions unless an item supplies isVisible.
+export function settingsForThisPlatform(items: ReadonlyArray<SettingsSearchItem>): ReadonlyArray<SettingsSearchItem> {
   return items.filter((item) => item.isVisible?.() ?? true);
 }
 

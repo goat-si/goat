@@ -1,13 +1,28 @@
-// Seam for v1 apps/web/src/hooks/useThreadRouteTarget.ts (goat 916b5ccc1b2): GOAT 2 does not use v1's router, so
-// toasts never scope themselves to a v1 thread route. The type is v1's (threadRoutes.ts:8-20).
-import type { ScopedThreadRef } from "@goat/contracts";
+// Seam (G20) for v1 apps/web/src/hooks/useThreadRouteTarget.ts (goat 916b5ccc1b2):
+// Reflects the active thread from PaletteHostPort so CommandPalette exposes thread-scoped actions
+// (such as "Toggle right panel") and thread toasts auto-dismiss when viewing that thread.
+import { ThreadId, type ScopedThreadRef } from "@goat/contracts";
+import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { useMemo } from "react";
 
 import type { DraftId } from "../composerDraftStore";
+import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
+import { usePalettePort } from "../goat2/palette/palettePort";
 
 export type ThreadRouteTarget =
   | { kind: "server"; threadRef: ScopedThreadRef }
   | { kind: "draft"; draftId: DraftId };
 
 export function useThreadRouteTarget(): ThreadRouteTarget | null {
-  return null;
+  const activeThreadId = usePalettePort()?.activeThreadId ?? null;
+  return useMemo<ThreadRouteTarget | null>(
+    () =>
+      activeThreadId
+        ? {
+            kind: "server",
+            threadRef: scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(activeThreadId)),
+          }
+        : null,
+    [activeThreadId],
+  );
 }

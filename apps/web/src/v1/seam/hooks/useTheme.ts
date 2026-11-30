@@ -5,6 +5,7 @@
 // GOAT 2's shell CSS and lifted [data-v1] @variant dark rules switch live together.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { useSyncExternalStore } from "react";
+import { toastManager } from "../../components/ui/toast";
 
 export type ThemeMode = "system" | "light" | "dark";
 export type ResolvedAppearance = "light" | "dark";
@@ -200,8 +201,19 @@ export function getThemeMode(): ThemeMode {
 /** Updates theme mode, applies DOM classes/attributes immediately, and persists to localStorage.
  * Returns false if localStorage persistence threw (e.g. SecurityError / QuotaExceededError),
  * while still applying the appearance live for the current session. */
-export function setTheme(next: ThemeMode): boolean {
-  const normalized = parseThemeMode(next) ?? DEFAULT_THEME_MODE;
+export function setTheme(next: ThemeMode | (string & {})): boolean {
+  const parsed = parseThemeMode(next);
+  if (parsed === null) {
+    // Named color palettes (e.g. Ember/Iris) are not yet installed in GOAT 2's theme token engine;
+    // inform the user honestly instead of silently doing nothing.
+    toastManager.add({
+      type: "info",
+      title: "Color palettes are not available yet",
+      description: "Switch between System, Light, and Dark in Settings › Appearance.",
+    });
+    return true;
+  }
+  const normalized = parsed;
   const previous = cachedSnapshot ?? getThemeSnapshot();
   currentMode = normalized;
   let persisted = true;
@@ -216,6 +228,14 @@ export function setTheme(next: ThemeMode): boolean {
   applyThemeToDocument(snapshot.theme, snapshot.resolvedTheme);
   emitChanges(previous, snapshot);
   return persisted;
+}
+
+export function setAppearanceMode(next: ThemeMode): boolean {
+  return setTheme(next);
+}
+
+export function setThemeHalf(mode: ResolvedAppearance, _themeId: string): boolean {
+  return setTheme(mode);
 }
 
 export function subscribeTheme(listener: () => void): () => void {
@@ -253,12 +273,16 @@ export function useRenderedAppearance(): ResolvedAppearance {
 
 // P3-W (lifted RightPanelTabs.tsx reads resolvedTheme for file tab icons).
 // P3-F (lifted FontViewer / DocumentPages read theme, resolvedTheme, and themeHalves).
+// G20 (lifted CommandPalette & CommandPaletteThemeItems read appearanceMode, setAppearanceMode, setThemeHalf).
 export function useTheme(): {
   readonly theme: ThemeMode;
   readonly resolvedTheme: ResolvedAppearance;
   readonly systemDark: boolean;
-  readonly setTheme: (next: ThemeMode) => boolean;
-  readonly themeHalves: null;
+  readonly appearanceMode: ThemeMode;
+  readonly setTheme: (next: ThemeMode | (string & {})) => boolean;
+  readonly setAppearanceMode: (next: ThemeMode) => boolean;
+  readonly setThemeHalf: (mode: ResolvedAppearance, themeId: string) => boolean;
+  readonly themeHalves: Readonly<Record<ResolvedAppearance, string | null>> | null;
 } {
   const snapshot = useSyncExternalStore(
     subscribeTheme,
@@ -269,7 +293,10 @@ export function useTheme(): {
     theme: snapshot.theme,
     resolvedTheme: snapshot.resolvedTheme,
     systemDark: snapshot.systemDark,
+    appearanceMode: snapshot.theme,
     setTheme,
+    setAppearanceMode,
+    setThemeHalf,
     themeHalves: snapshot.themeHalves,
   };
 }

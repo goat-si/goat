@@ -3,10 +3,16 @@
 // (ChatComposer.tsx:336, 364-365, 374-387, 444-447; ComposerForkCommand is hooks/useForkThread.ts:300-303). GOAT 2's
 // composer is seam goat2/composer/V1ThreadComposer.tsx. Listed in docs/PROVENANCE.md (v1 bridge table).
 import type { ChatAttachment as ContractChatAttachment, ModelSelection } from "@goat/contracts";
+import type { ComposerHandle } from "../../composerHandleContext";
 
 export interface ComposerForkCommand {
   readonly description: string;
   readonly run: () => void;
+}
+
+export interface ChatComposerHandle extends ComposerHandle {
+  readonly isModelPickerOpen: () => boolean;
+  readonly getPromptText?: () => string;
 }
 
 export interface ChatComposerProps {

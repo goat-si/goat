@@ -57,6 +57,10 @@ export function connectionStatusTitle(connection: EnvironmentConnectionPresentat
   return connection.phase === "error" && connection.error ? connection.error : PHASE_TEXT[connection.phase];
 }
 
+export function connectionStatusText(connection: EnvironmentConnectionPresentation): string {
+  return connectionStatusTitle(connection);
+}
+
 /** The primary target has no alternate routes in GOAT 2. */
 export function connectionRoutes(_entry: ConnectionCatalogEntry): ReadonlyArray<ConnectionRoute> {
   return [];

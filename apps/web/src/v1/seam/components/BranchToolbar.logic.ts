@@ -20,3 +20,14 @@ export function resolveLocalCheckoutBranchMismatch(input: {
   }
   return { threadBranch: activeThreadBranch, currentBranch: currentGitBranch };
 }
+
+/** G20 (lifted CommandPalette): label for an environment option in the Add Project picker. */
+export function resolveEnvironmentOptionLabel(input: {
+  readonly isPrimary: boolean;
+  readonly environmentId: string;
+  readonly runtimeLabel: string;
+}): string {
+  const trimmed = input.runtimeLabel.trim();
+  if (trimmed.length > 0) return trimmed;
+  return input.isPrimary ? "Local" : input.environmentId;
+}

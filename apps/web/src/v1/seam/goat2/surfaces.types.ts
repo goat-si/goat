@@ -82,23 +82,55 @@ export declare const ThreadSidebarList: ComponentType<{
 }>;
 /** The new thread's hero: v1's draft hero (DraftHeroHeadline) with its project picker (owner new-thread brief part 1). */
 export declare const NewThreadHero: ComponentType;
-/** Thread mode's handler for v1's Add project (gap G4): folder picker, open_project_folder, then the project's latest open
- * thread or a new thread in it, with v1's toasts (seam goat2/addProject.ts). */
-export declare function useAddProjectRequests(deps: {
+export interface PaletteBotEntry {
+  readonly botId: string;
+  readonly name: string;
+  readonly purpose: string;
+  readonly role: string;
+  readonly threadId: string | null;
+}
+export type HostThreadSearcher = (
+  request: {
+    readonly query: string;
+    readonly projectId?: string;
+    readonly includeArchived?: boolean;
+    readonly limit?: number;
+    readonly offset?: number;
+  },
+  signal?: AbortSignal,
+) => Promise<{
+  readonly matches: ReadonlyArray<{
+    readonly threadId: string;
+    readonly projectId?: string | null;
+    readonly title: string;
+    readonly status?: string;
+    readonly updatedAt: string;
+    readonly archived?: boolean;
+    readonly source: string;
+    readonly snippet?: string;
+    readonly messageId?: string | null;
+    readonly messageCreatedAt?: string | null;
+  }>;
+  readonly hasMore?: boolean;
+  readonly indexComplete?: boolean;
+  readonly indexProgress?: { readonly indexed: number; readonly total: number } | null;
+}>;
+export declare function resolveHostThreadSearcher(client: unknown): HostThreadSearcher | null;
+/** G20: Single app-root mount of GOAT 1's verbatim lifted CommandPalette (@916b5ccc1b2). */
+export declare const V1CommandPalette: ComponentType<{
+  readonly browse: (partialPath: string, cwd?: string) => Promise<import("@goat2/contracts-rs").DirectoryBrowse | { readonly error: { readonly code?: string; readonly reason?: string; readonly message: string } }>;
   readonly openProjectFolder: (workspaceRoot: string) => Promise<{ readonly project: import("@goat2/contracts-rs").Project; readonly created: boolean } | { readonly error: string }>;
   readonly cards: () => Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
   readonly openThread: (threadId: string) => void;
   readonly openNewThread: () => void;
+  readonly openBot: (botId: string) => void;
   readonly projectsUnavailable: () => string | null;
-}): void;
-export declare const AddProjectPalette: ComponentType<{
-  readonly browse: (partialPath: string, cwd?: string) => Promise<import("@goat2/contracts-rs").DirectoryBrowse | { error: { code?: string; reason?: string; message: string } }>;
-  readonly openProjectFolder: (workspaceRoot: string) => Promise<{ project: import("@goat2/contracts-rs").Project; created: boolean } | { error: string }>;
-  readonly cards: () => Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
-  readonly openThread: (threadId: string) => void;
-  readonly openNewThread: () => void;
-  readonly projectsUnavailable: () => string | null;
+  readonly searcher: HostThreadSearcher | null;
+  readonly connected: boolean;
+  readonly bots: ReadonlyArray<PaletteBotEntry>;
   readonly cwd?: string | null;
+  readonly activeThreadId?: string | null;
+  readonly onToggleRightPanel?: () => void;
 }>;
 /** The new thread's v1 BranchToolbar under the composer (workspace mode, ref; owner new-thread brief part 1 slice 2). */
 export declare const NewThreadToolbar: ComponentType;
@@ -195,10 +227,13 @@ export declare function useTheme(): {
   readonly theme: ThemeMode;
   readonly resolvedTheme: ResolvedAppearance;
   readonly systemDark: boolean;
-  readonly setTheme: (next: ThemeMode) => boolean;
-  readonly themeHalves: null;
+  readonly appearanceMode: ThemeMode;
+  readonly setTheme: (next: ThemeMode | (string & {})) => boolean;
+  readonly setAppearanceMode: (next: ThemeMode) => boolean;
+  readonly setThemeHalf: (mode: ResolvedAppearance, themeId: string) => boolean;
+  readonly themeHalves: Readonly<Record<ResolvedAppearance, string | null>> | null;
 };
-export declare function setTheme(next: ThemeMode): boolean;
+export declare function setTheme(next: ThemeMode | (string & {})): boolean;
 
 /** GOAT 2 view of v1's commandPaletteBus (preserves P5-U AddProjectPalette `open: "add-project"`). */
 export interface CommandPaletteBusDetail {

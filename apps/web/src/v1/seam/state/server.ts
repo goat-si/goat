@@ -32,6 +32,7 @@ import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { applyServerSettingsPatch } from "@goat/shared/serverSettings";
+import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat/shared/keybindings";
 import { officialAcpRegistryIconUrlForAgentId } from "@goat/contracts";
 
 import type { AtomCommand, AtomCommandResult, EnvironmentAtomCommand } from "@goat/client-runtime/state/runtime";
@@ -280,6 +281,8 @@ export interface Goat2ServerConfig {
   /** P3-T project scripts (ProjectScriptsControl reads script shortcuts here): GOAT 2 has no keybindings file yet, so
    * absent and v1's `?? DEFAULT_RESOLVED_KEYBINDINGS` applies. */
   readonly keybindings?: undefined;
+  readonly newProjectsRoot?: string | null;
+  readonly threadFind?: boolean;
   readonly environment: {
     readonly environmentId: EnvironmentId;
     readonly label: string;
@@ -289,6 +292,10 @@ export interface Goat2ServerConfig {
       readonly modelCatalogRefresh: boolean;
       readonly projectProviderInstanceOverrides: boolean;
       readonly providerInstancePreconditions: boolean;
+      readonly pullRequests?: boolean;
+      readonly threadPullRequests?: boolean;
+      readonly projectCloneTracking?: boolean;
+      readonly memory?: { readonly protocolVersion?: number } | null;
     };
   };
   readonly providers: ReadonlyArray<ServerProvider>;
@@ -428,8 +435,15 @@ export const serverEnvironment = {
   ),
 };
 
-/** GOAT 2 has no keybindings file yet; v1 defaults resolve inside the lifted keybindings module. */
-export const primaryServerKeybindingsAtom: Atom.Atom<ResolvedKeybindingsConfig> = Atom.make<ResolvedKeybindingsConfig>([]);
+/** GOAT 2 has no custom keybindings file yet; default v1 shortcuts (Cmd+K, etc.) resolve from DEFAULT_RESOLVED_KEYBINDINGS. */
+export const primaryServerKeybindingsAtom: Atom.Atom<ResolvedKeybindingsConfig> = Atom.make<ResolvedKeybindingsConfig>(
+  DEFAULT_RESOLVED_KEYBINDINGS,
+);
+
+/** G20 (lifted CommandPaletteThreadItems): primary environment's provider list. */
+export const primaryServerProvidersAtom: Atom.Atom<ReadonlyArray<ServerProvider>> = Atom.make(
+  (get) => get(providersValueAtom(GOAT2_ENVIRONMENT_ID)) ?? EMPTY_SERVER_PROVIDERS,
+);
 
 /** v1 state/server.ts:220-227 also reuses a list whose only change is checkedAt; GOAT 2 passes the list through. */
 export const providersIgnoringCheckedAtAtom = Atom.family((environmentId: EnvironmentId) =>

@@ -1,14 +1,58 @@
-// Seam (lane F, owner new-thread brief part 1) for v1 apps/web/src/hooks/useHandleNewThread.ts @916b5ccc1b2: v1's handler
-// opens (or reuses) a project's draft thread and routes to it (634 lines over v1's draft store and router). GOAT 2's
-// new thread is one draft in thread mode, so opening a project's draft targets that draft at the project
-// (seam goat2/newThreadDraft.ts); thread mode is already showing it.
-import type { ScopedProjectRef } from "@goat/contracts";
-import { targetNewThread } from "../goat2/newThreadDraft";
+// Seam (lane F, G20 CommandPalette) for v1 apps/web/src/hooks/useHandleNewThread.ts @916b5ccc1b2:
+// Targets GOAT 2's new thread draft at the chosen project and navigates to new thread mode.
+// When called immediately after projectEnvironment.create (Add Project in CommandPalette), resolves the
+// host-assigned projectId and opens the project's latest unsettled thread if the folder was already a project.
+import { ProjectId, type ScopedProjectRef } from "@goat/contracts";
+import { scopeProjectRef } from "@goat/client-runtime/environment";
+import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import { latestOpenThreadOf } from "../goat2/addProject";
+import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
+import { newThreadDraftSession, targetNewThread, useNewThreadDraft } from "../goat2/newThreadDraft";
+import { consumeCreatedProjectAlias, currentPalettePort, usePalettePort } from "../goat2/palette/palettePort";
+import { cardShell } from "../goat2/sidebar/cardShell";
 
 export type NewThreadHandler = (projectRef: ScopedProjectRef, options?: unknown) => Promise<void>;
 
-const handleNewThread: NewThreadHandler = async (projectRef) => { targetNewThread(projectRef); };
+const handleNewThread: NewThreadHandler = async (projectRef) => {
+  const port = currentPalettePort();
+  const alias = consumeCreatedProjectAlias(projectRef.projectId);
+  if (alias !== null) {
+    if (!alias.created && port !== null) {
+      const latest = latestOpenThreadOf(port.cards(), alias.project.id);
+      if (latest !== null) {
+        port.openThread(latest.id);
+        return;
+      }
+    }
+    targetNewThread(scopeProjectRef(GOAT2_ENVIRONMENT_ID, ProjectId.make(alias.project.id)));
+    port?.openNewThread();
+    return;
+  }
+  targetNewThread(projectRef);
+  port?.openNewThread();
+};
 
 export function useNewThreadHandler(): NewThreadHandler {
   return handleNewThread;
+}
+
+export function useHandleNewThread(): {
+  readonly activeDraftThread: ReturnType<typeof newThreadDraftSession> | null;
+  readonly activeThread: EnvironmentThreadShell | null;
+  readonly defaultProjectRef: ScopedProjectRef | null;
+  readonly handleNewThread: NewThreadHandler;
+} {
+  useNewThreadDraft();
+  const port = usePalettePort();
+  const draft = newThreadDraftSession();
+  const activeThreadId = port?.activeThreadId ?? null;
+  const cards = port?.cards() ?? {};
+  const activeCard = activeThreadId ? cards[activeThreadId] ?? null : null;
+  const activeThread = activeCard && activeCard.kind !== "bot" ? cardShell(activeCard, cards) : null;
+  return {
+    activeDraftThread: activeThread === null ? draft : null,
+    activeThread,
+    defaultProjectRef: scopeProjectRef(draft.environmentId, draft.projectId),
+    handleNewThread,
+  };
 }
