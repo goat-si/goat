@@ -26,6 +26,7 @@ use crate::api::{
     McpGrant, McpHost, NextCall, ReportResultArgs, RequestAskArgs, SurfaceError, SurfaceResult,
     ThreadListArgs, ThreadReadArgs, ThreadSendArgs, ThreadStartArgs, ThreadStopArgs,
     ThreadWaitArgs, UserSendArgs, WorkspaceListArgs, WorkspaceReadArgs, WorkspaceSearchArgs,
+    WorkspaceWriteArgs,
 };
 use crate::util::new_id;
 
@@ -261,6 +262,35 @@ impl Host {
         Ok((root, known))
     }
 
+    fn workspace_write_root(
+        &self,
+        caller: &Caller,
+        args: &WorkspaceWriteArgs,
+    ) -> Result<(String, Vec<std::path::PathBuf>), Box<SurfaceResult>> {
+        let root =
+            self.workspace_root(caller, args.thread_id.as_ref(), args.project_id.as_ref())?;
+        let card = self.inner.store.card(&caller.thread_id).ok_or_else(|| {
+            Box::new(err(
+                ErrorCode::NotFound,
+                "thread_not_found",
+                "calling thread not found",
+            ))
+        })?;
+        if !matches!(
+            card.engine.runtime_mode,
+            goat2_contracts::RuntimeMode::AutoAcceptEdits
+                | goat2_contracts::RuntimeMode::Auto
+                | goat2_contracts::RuntimeMode::FullAccess
+        ) {
+            return Err(Box::new(err(
+                ErrorCode::PermissionDenied,
+                "edit_mode_required",
+                "An edit-permitting runtime mode is required",
+            )));
+        }
+        Ok(root)
+    }
+
     async fn wait_child(
         &self,
         caller: &Caller,
@@ -408,6 +438,191 @@ impl McpHost for Host {
         {
             Ok(result) => result,
             Err(_) => internal("Workspace search failed"),
+        }
+    }
+
+    async fn authorize_workspace_write(
+        &self,
+        caller: &Caller,
+        args: &WorkspaceWriteArgs,
+    ) -> Result<(), SurfaceError> {
+        self.workspace_write_root(caller, args)
+            .map(|_| ())
+            .map_err(|failure| match *failure {
+                SurfaceResult::Error { error } => error,
+                _ => SurfaceError::new(
+                    ErrorCode::Internal,
+                    "internal",
+                    "Authorization failed",
+                    false,
+                ),
+            })
+    }
+
+    async fn workspace_write(&self, caller: &Caller, args: WorkspaceWriteArgs) -> SurfaceResult {
+        use crate::files::file_io::{self, FileFailure};
+        use crate::mcp::workspace_path::{
+            AgentPathError, agent_workspace_path, valid_agent_relative_path,
+        };
+        if !args.valid()
+            || args.client_request_id.is_empty()
+            || args.contents.len() > 32768
+            || args.path.len() > 4096
+            || args.path.trim().is_empty()
+            || !valid_agent_relative_path(&args.path, false)
+        {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "Invalid workspace write",
+            );
+        }
+        let (root, known) = match self.workspace_write_root(caller, &args) {
+            Ok(root) => root,
+            Err(e) => return *e,
+        };
+        let internal_dir = self.inner.opts.data_dir.clone();
+        match tokio::task::spawn_blocking(move || {
+            if !file_io::known_workspace(&root, &known) {
+                return err(
+                    ErrorCode::PermissionDenied,
+                    "workspace_path_outside_root",
+                    "Unknown workspace",
+                );
+            }
+            let target = match agent_workspace_path(std::path::Path::new(&root), &args.path, true) {
+                Ok(target) => target,
+                Err(e) => return agent_path_refusal(e),
+            };
+            if let Ok(internal) = std::fs::canonicalize(&internal_dir)
+                && target.path.starts_with(&internal)
+                && !target.path.starts_with(internal.join("worktrees"))
+            {
+                return err(
+                    ErrorCode::PermissionDenied,
+                    "workspace_path_outside_root",
+                    "Private host data",
+                );
+            }
+            let Some(relative) = target
+                .path
+                .strip_prefix(&target.root)
+                .ok()
+                .and_then(|p| p.to_str())
+                .map(|p| p.replace(std::path::MAIN_SEPARATOR, "/"))
+                .filter(|p| !p.is_empty())
+            else {
+                return agent_path_refusal(AgentPathError::Invalid);
+            };
+            let Some(cwd) = target.root.to_str() else {
+                return agent_path_refusal(AgentPathError::Invalid);
+            };
+            let format = if let Some(version) = args.expected_version.as_deref() {
+                let range = goat2_contracts::workspace_files::WorkspaceFileRange {
+                    offset: 0,
+                    length: 32768,
+                };
+                match file_io::read_anchored(
+                    &target.root,
+                    &relative,
+                    Some(range),
+                    Some(&internal_dir),
+                    256 * 1024 - 4096,
+                ) {
+                    Ok(file) if file.version.as_deref() == Some(version) => {
+                        if file.text_format.as_ref().is_some_and(|format| {
+                            format.encoding
+                                != goat2_contracts::workspace_files::WorkspaceTextEncoding::Utf8
+                                || format.line_ending
+                                    == goat2_contracts::workspace_files::WorkspaceLineEnding::Mixed
+                        }) {
+                            return err(
+                                ErrorCode::FailedPrecondition,
+                                "unsupported_text_format",
+                                "This text format cannot be saved safely",
+                            );
+                        }
+                        args.text_format.clone().or(file.text_format)
+                    }
+                    Ok(_) | Err(FileFailure::DeletedOnDisk) => {
+                        return err(
+                            ErrorCode::Conflict,
+                            "changed_on_disk",
+                            "The file changed or was deleted. Read it again before saving.",
+                        );
+                    }
+                    Err(failure) => {
+                        let e = failure.to_command_error();
+                        return err(e.code, &e.reason, e.message);
+                    }
+                }
+            } else {
+                args.text_format.clone()
+            };
+            let encoded_size = match &format {
+                None => args.contents.len(),
+                Some(format) => {
+                    let normalized = args.contents.replace("\r\n", "\n").replace('\r', "\n");
+                    let extra = if format.line_ending
+                        == goat2_contracts::workspace_files::WorkspaceLineEnding::Crlf
+                    {
+                        normalized.bytes().filter(|b| *b == b'\n').count()
+                    } else {
+                        0
+                    };
+                    normalized.len() + extra + if format.bom { 3 } else { 0 }
+                }
+            };
+            if encoded_size > 32768 {
+                return err(
+                    ErrorCode::InvalidRequest,
+                    "invalid_params",
+                    "Encoded contents exceed 32768 bytes",
+                );
+            }
+            let result = match args.expected_version.as_deref() {
+                None => file_io::create(cwd, &relative, &args.contents, format.as_ref()),
+                Some(version) => file_io::write(
+                    cwd,
+                    &relative,
+                    &args.contents,
+                    Some(version),
+                    format.as_ref(),
+                ),
+            };
+            match result {
+                Ok(written) => match written.version {
+                    Some(version) => SurfaceResult::ok(
+                        json!({"path": written.relative_path, "version": version}),
+                    ),
+                    None => err(
+                        ErrorCode::Internal,
+                        "outcome_unknown",
+                        "The saved file has no version",
+                    ),
+                },
+                Err(failure) => {
+                    let conflict = matches!(
+                        failure,
+                        FileFailure::ChangedOnDisk | FileFailure::DeletedOnDisk
+                    );
+                    let e = failure.to_command_error();
+                    err(
+                        if conflict {
+                            ErrorCode::Conflict
+                        } else {
+                            e.code
+                        },
+                        &e.reason,
+                        e.message,
+                    )
+                }
+            }
+        })
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => internal("Workspace write failed"),
         }
     }
 
