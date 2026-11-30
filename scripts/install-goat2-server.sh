@@ -30,7 +30,7 @@ fetch() { if command -v curl >/dev/null 2>&1; then curl -fsSL "$1" -o "$2"; elif
 # Private staging is on the same filesystem as the final versions for atomic rename.
 mkdir -p "$prefix/versions"
 work=$(mktemp -d "$prefix/versions/.install.XXXXXXXX") || fail 'cannot create staging directory'
-trap 'rm -rf "$work"' EXIT
+trap '[ -z "${link:-}" ] || rm -f "$link"; rm -rf "$work"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 if [ -z "$archive$binary" ]; then
@@ -81,11 +81,34 @@ else mv "$work/version" "$target" || fail 'cannot install version'; fi
 # Resolve relative prefixes before linking from a different directory.
 target=$(CDPATH= cd "$target" && pwd -P)
 bin=$HOME/.local/bin; mkdir -p "$bin"
+versions=$(CDPATH= cd "$prefix/versions" && pwd -P)
+# Follow each link, resolving its parent physically. Broken and cyclic links fail closed.
+owned_launcher() (
+ candidate=$1; hops=0
+ while [ -L "$candidate" ]; do
+  [ "$hops" -lt 40 ] || exit 1
+  parent=$(CDPATH= cd "$(dirname "$candidate")" 2>/dev/null && pwd -P) || exit 1
+  link_target=$(readlink "$candidate") || exit 1
+  case $link_target in /*) candidate=$link_target;; *) candidate=$parent/$link_target;; esac
+  hops=$((hops + 1))
+ done
+ [ -f "$candidate" ] || exit 1
+ parent=$(CDPATH= cd "$(dirname "$candidate")" 2>/dev/null && pwd -P) || exit 1
+ case $parent/$(basename "$candidate") in "$versions"/*) exit 0;; *) exit 1;; esac
+)
+# Validate both slots before changing either, then check again immediately before switching.
+check_launcher() {
+ path=$1
+ if [ -e "$path" ] || [ -L "$path" ]; then
+  [ -L "$path" ] && owned_launcher "$path" || fail "another launcher is already at $path; it was left unchanged"
+ fi
+}
+for name in goat2-host goat2; do check_launcher "$bin/$name"; done
 for name in goat2-host goat2; do
- if [ -e "$bin/$name" ] && [ ! -L "$bin/$name" ]; then fail "$bin/$name already exists and is not a symlink"; fi
  link=$(mktemp "$bin/.goat2-link.XXXXXXXX") || fail "cannot stage launcher"
  rm -f "$link"
  ln -s "$target/$name" "$link" || fail "cannot stage launcher"
+ check_launcher "$bin/$name"
  mv -f "$link" "$bin/$name" || { rm -f "$link"; fail "cannot switch launcher"; }
 done
 host=$bin/goat2-host

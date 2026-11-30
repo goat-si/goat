@@ -87,13 +87,26 @@ try {
   } else { Move-Item -LiteralPath $stage -Destination $target }
   $hostExe = Join-Path $target 'goat2-host.exe'
   $bin = Join-Path $Prefix 'bin'; New-Item -ItemType Directory -Force -Path $bin | Out-Null
-  # A cmd shim is replaced as a file, not an executable held open by a running host.
-  # File.Replace is atomic when a previous launcher exists. No task is ended or restarted.
+  # Only our marked regular shims may be replaced. Check both slots first so a
+  # foreign second launcher cannot leave the first launcher switched on refusal.
+  $marker = '@rem GOAT2-HOST INSTALLER SHIM v1'
+  function Assert-OwnedShim([string]$path) {
+    if (Test-Path -LiteralPath $path) {
+      $item = Get-Item -LiteralPath $path -Force
+      if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { Fail "another launcher is already at $path; it was left unchanged" }
+      $first = Get-Content -LiteralPath $path -TotalCount 1
+      if ($first -cne $marker) { Fail "another launcher is already at $path; it was left unchanged" }
+    }
+  }
+  foreach ($name in @('goat2-host', 'goat2')) { Assert-OwnedShim (Join-Path $bin "$name.cmd") }
   foreach ($name in @('goat2-host', 'goat2')) {
     $shim = Join-Path $bin "$name.cmd"; $new = Join-Path $bin ('.' + $name + '-' + [Guid]::NewGuid().ToString('N') + '.cmd')
     # The validated version is ASCII, while %~dp0 expands the Unicode prefix at runtime.
-    [IO.File]::WriteAllText($new, "@echo off`r`n`"%~dp0..\versions\$Version\goat2-host.exe`" %*`r`n", [Text.Encoding]::ASCII)
-    if (Test-Path -LiteralPath $shim) { [IO.File]::Replace($new, $shim, $null) } else { [IO.File]::Move($new, $shim) }
+    [IO.File]::WriteAllText($new, "$marker`r`n@echo off`r`n`"%~dp0..\versions\$Version\goat2-host.exe`" %*`r`n", [Text.Encoding]::ASCII)
+    try {
+      Assert-OwnedShim $shim
+      if (Test-Path -LiteralPath $shim) { [IO.File]::Replace($new, $shim, $null) } else { [IO.File]::Move($new, $shim) }
+    } finally { if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Force } }
   }
   $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
   if (($userPath -split ';') -notcontains $bin) { [Environment]::SetEnvironmentVariable('Path', (($userPath, $bin | Where-Object { $_ }) -join ';'), 'User') }

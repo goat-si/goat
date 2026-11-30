@@ -3085,3 +3085,9 @@ files had been adapted from another project's transport document; no source code
   zero shared runs of four normalized non-trivial lines; the few shared single lines are generic idioms (base64url
   helpers, a type guard, test-server promises, Noise function names).
 - Also removed: the attribution lines in `pen/scripts/build.sh` (the generated NOTICE) and the entry in `NOTICE`.
+
+## R-L2 S5b: launcher ownership (@916b5ccc1b2)
+
+| GOAT 2 | GOAT 1 | Treatment |
+|---|---|---|
+| `scripts/install-goat2-server.sh`, `scripts/install-goat2-server.ps1` | `scripts/install.sh:314-337` | Adapted the refusal to replace an unrelated launcher: shell resolves links under the selected versions directory; Windows requires an installer marker. |

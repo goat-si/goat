@@ -37,6 +37,27 @@ install --archive "$scratch/host.tar.gz" --version v1 --no-service
 [ -x "$HOME/.local/bin/goat2-host" ] && [ ! -f "$HOME/service.log" ]
 install --archive "$scratch/host.tar.gz" --version v1 --no-service
 [ -x "$HOME/.local/bin/goat2" ]
+# Owned links may move to a different installed version.
+install --archive "$scratch/host.tar.gz" --version v2 --no-service
+case $(readlink "$HOME/.local/bin/goat2-host") in */versions/v2/goat2-host) ;; *) echo 'owned launcher was not switched' >&2; exit 1;; esac
+case $(readlink "$HOME/.local/bin/goat2") in */versions/v2/goat2) ;; *) echo 'owned alias was not switched' >&2; exit 1;; esac
+# Foreign links in either slot are left untouched; the other slot is not switched.
+foreign=$scratch/foreign-host
+printf '%s\n' foreign > "$foreign"
+for slot in goat2-host goat2; do
+ other=goat2; [ "$slot" = goat2 ] && other=goat2-host
+ original_other=$(readlink "$HOME/.local/bin/$other")
+ rm "$HOME/.local/bin/$slot"
+ ln -s "$foreign" "$HOME/.local/bin/$slot"
+ if install --archive "$scratch/host.tar.gz" --version v1 --no-service; then echo 'foreign launcher accepted' >&2; exit 1; fi
+ grep -Fq "$HOME/.local/bin/$slot" "$scratch/out"
+ [ "$(readlink "$HOME/.local/bin/$slot")" = "$foreign" ]
+ [ "$(readlink "$HOME/.local/bin/$other")" = "$original_other" ]
+ rm "$HOME/.local/bin/$slot"
+ ln -s "$HOME/.local/share/goat2-host/versions/v2/$slot" "$HOME/.local/bin/$slot"
+done
+install --archive "$scratch/host.tar.gz" --version v1 --no-service
+case $(readlink "$HOME/.local/bin/goat2-host") in */versions/v1/goat2-host) ;; *) echo 'owned launcher did not return to v1' >&2; exit 1;; esac
 # A GOAT 1 pen must never be called, even if it is the only pen on PATH.
 mkdir "$scratch/bin"
 cat > "$scratch/bin/pen" <<'PEN'
