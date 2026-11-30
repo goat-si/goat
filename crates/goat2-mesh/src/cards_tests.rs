@@ -48,8 +48,10 @@ fn cards_are_renumbered_tagged_with_their_machine_and_caught_up_by_range() {
     assert_eq!(p.seq(), 3);
     assert!(p.cards().iter().all(|c| c.machine == Some(machine())));
     let g = p.generation().clone();
-    // a stale or repeated card of the machine changes nothing
-    assert!(p.changed(card("a", 10, "old", T)).is_empty());
+    // a stale or repeated card of the machine changes nothing (a same-seq card with other content is a C5-3
+    // replace: a_same_seq_republish_replaces_the_held_card)
+    assert!(p.changed(card("a", 9, "old", T)).is_empty());
+    assert!(p.changed(card("a", 10, "t", T)).is_empty());
     assert_eq!(ids(&p.changed(card("b", 20, "b2", T))), ["+b@4"]);
     assert_eq!(ids(&p.removed(ThreadId::new("a"), 21)), ["-a@5"]);
     assert_eq!(ids(&p.catch_up(&g, 3).unwrap()), ["+b@4", "-a@5"]);
@@ -462,4 +464,31 @@ fn committed_replays_are_counted_and_cut_ones_are_not() {
     p.changed(card("a", 1, "t", T));
     p.caught_up(Epoch::new("remote-2"), 1);
     assert_eq!(p.replays(), 2);
+}
+
+/// C5-3 (lane E, goat2 49a5cb333fc): a card republished at the same cardSeq with other content (the fence, a
+/// mark_read refresh) replaces the held one and goes on as a change; an identical repeat changes nothing; during a
+/// replay the staged card is replaced.
+#[test]
+fn a_same_seq_republish_replaces_the_held_card() {
+    let mut p = MachineCards::new(machine(), cap(100));
+    live(&mut p, &[("a", 10)]);
+    assert!(
+        p.changed(card("a", 10, "t", T)).is_empty(),
+        "an identical repeat changes nothing"
+    );
+    let out = p.changed(card("a", 10, "fenced", T));
+    assert_eq!(ids(&out), ["+a@2"]);
+    assert_eq!(p.cards()[0].title, "fenced");
+    assert!(
+        p.changed(card("a", 9, "older", T)).is_empty(),
+        "an older seq is still refused"
+    );
+    // replay: the staged card is replaced by the same seq's newer content
+    p.begin_replay();
+    assert!(p.changed(card("a", 10, "staged", T)).is_empty());
+    assert!(p.changed(card("a", 10, "staged again", T)).is_empty());
+    let out = p.caught_up(Epoch::new("remote-1"), 10);
+    assert_eq!(ids(&out), ["+a@3"]);
+    assert_eq!(p.cards()[0].title, "staged again");
 }
