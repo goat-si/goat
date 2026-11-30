@@ -2,24 +2,117 @@ import { fromBase64Url, toBase64Url } from "../../../../packages/v1/pen-protocol
 import { runPairing, resumePairing, noteSessionIssued, type PairingDeps, type PairingRecord, type PairingStore, type PairingView, type PairResponse } from "../../../../packages/v1/pen-protocol/src/client/pairingFlow";
 import type { Clock, Random } from "../../../../packages/v1/pen-protocol/src/client/runtime";
 import { allowedPenRelays, decodeMobilePenPairQr, loadPenRelays } from "./penRelays";
-import { createPenMachines, type PenMachineStorage } from "./penMachines";
+import { createPenMachines } from "./penMachines";
+import { nodeItems, PEN_KEY_PREFIX, serialized, validNodeId, type SecureItems } from "./penSecureItems";
 import type { Goat2PenConnectionTarget } from "@goat/client-runtime/connection";
 
 type NativePen = typeof import("@goat/mobile-pen-native");
-type SecureStorage = PenMachineStorage & { removeItem(key: string): Promise<void> };
 type Identity = { deviceId: string; environmentId: string; label: string };
-const pairingStores = new WeakMap<SecureStorage, PairingStore>();
-const pairingBusy = new WeakSet<SecureStorage>();
-const validNodeId = (nodeId: string) => /^[a-z2-7]{25}[aeimquy4]$/.test(nodeId);
-const refusedByNode = (error: unknown) => error instanceof Error && error.message.includes("the node refused this phone (4401)");
+const pairingBusy = new WeakSet<SecureItems>();
+// Native rejects a node's 4401 refusal at dial with this code (penbridge RefusedCode, mapped by Swift and Kotlin).
+const refusedByNode = (error: unknown) =>
+  typeof error === "object" && error !== null && (error as { code?: unknown }).code === "ERR_PEN_REFUSED";
 // Pen 2 derives the invite PSK from its channel's protocol name, so a Dev app and a release machine (or the reverse)
 // meet as a 4401 refusal at dial. v1's flow reports any dial failure as unreachable; this names the real causes.
 const REFUSED_INVITE = "the machine refused this invite: it was used, expired or cancelled, or the machine runs a different GOAT channel (Dev or release) than this app";
+// A 409's reason is shown as is only when it is one the host is known to send. GOAT 1 @ 916b5ccc1b2 has no pairing
+// server; the one reason its flow names is "mismatch" (pairingFlow.test.ts:244). R-D's host follows v1.
+const KNOWN_REFUSALS: ReadonlySet<string> = new Set(["mismatch"]);
+const REFUSED_PAIRING = "the machine refused this pairing";
+
+/** v1's record with each private key replaced by the SecureStore item that holds it (goat.pen.key.<publicKey>). */
+type StoredKey = { readonly publicKey: string; readonly privateKeyRef: string };
+type StoredSlot = { readonly key: StoredKey } & Record<string, unknown>;
+type StoredRecord = Partial<Record<Slot, StoredSlot>>;
+type Slot = "pending" | "current" | "previous";
+const SLOTS: readonly Slot[] = ["pending", "current", "previous"];
+const keyRef = (publicKey: string) => PEN_KEY_PREFIX + publicKey;
+const refsOf = (record: StoredRecord | undefined) =>
+  new Set(SLOTS.flatMap((slot) => record?.[slot] ? [record[slot].key.privateKeyRef] : []));
+
+interface PairingKeys {
+  store: PairingStore;
+  ids(): Promise<string[]>;
+  /** Deletes those key items no pairing record and no machine refers to. */
+  sweep(candidates: Iterable<string>): Promise<void>;
+}
+const pairingStores = new WeakMap<SecureItems, PairingKeys>();
+
+/**
+ * v1's PairingStore over one SecureStore item per node (goat.pen.pairing.<nodeId>, listed by goat.pen.pairings). Each
+ * private key lives only in its key item, the one a machine's phoneKeyRef names; a new key's item is written before the
+ * record that refers to it, and a key is deleted only after no record or machine refers to it.
+ */
+function createPairingKeys(storage: SecureItems, phoneKeys: SecureItems, machineRefs: () => Promise<string[]>): PairingKeys {
+  const items = nodeItems(storage, "goat.pen.pairings", "goat.pen.pairing.", "Pen pairing record");
+  const write = <T>(operation: () => Promise<T>) => serialized(storage, "pen-pairings", operation);
+  const readStored = async (nodeId: string): Promise<StoredRecord | undefined> => {
+    const raw = await items.get(nodeId);
+    if (raw === null) return undefined;
+    const record = JSON.parse(raw) as StoredRecord;
+    for (const slot of SLOTS) {
+      const key = record[slot]?.key;
+      if (key && (typeof key.publicKey !== "string" || key.privateKeyRef !== keyRef(key.publicKey) || "privateKey" in key)) {
+        throw new Error("Pen pairing record is damaged");
+      }
+    }
+    return record;
+  };
+  const sweep = async (candidates: Iterable<string>) => {
+    const unused = new Set(candidates);
+    if (unused.size === 0) return;
+    for (const nodeId of await items.ids()) for (const ref of refsOf(await readStored(nodeId))) unused.delete(ref);
+    for (const ref of await machineRefs()) unused.delete(ref);
+    for (const ref of unused) await phoneKeys.removeItem(ref);
+  };
+  const store: PairingStore = {
+    async load(nodeId) {
+      const stored = await readStored(nodeId);
+      if (stored === undefined) return undefined;
+      const record: Record<string, unknown> = {};
+      for (const slot of SLOTS) {
+        const entry = stored[slot];
+        if (!entry) continue;
+        const privateKey = await phoneKeys.getItem(entry.key.privateKeyRef);
+        if (privateKey === null) throw new Error("stored Pen key is missing");
+        record[slot] = { ...entry, key: { privateKey, publicKey: entry.key.publicKey } };
+      }
+      return record as PairingRecord;
+    },
+    save: (nodeId, record) => write(async () => {
+      const before = refsOf(await readStored(nodeId));
+      const stored: StoredRecord = {};
+      const newKeys: Array<[string, string]> = [];
+      for (const slot of SLOTS) {
+        const entry = record[slot];
+        if (!entry) continue;
+        const privateKeyRef = keyRef(entry.key.publicKey);
+        if (!before.has(privateKeyRef)) newKeys.push([privateKeyRef, entry.key.privateKey]);
+        stored[slot] = { ...entry, key: { publicKey: entry.key.publicKey, privateKeyRef } };
+      }
+      const value = JSON.stringify(stored);
+      // A record that cannot be stored leaves no key item behind.
+      await items.check(nodeId, value);
+      for (const [ref, privateKey] of newKeys) await phoneKeys.setItem(ref, privateKey);
+      await items.set(nodeId, value);
+      const after = refsOf(stored);
+      await sweep([...before].filter((ref) => !after.has(ref)));
+    }),
+    remove: (nodeId) => write(async () => {
+      const before = refsOf(await readStored(nodeId));
+      await items.remove(nodeId);
+      await sweep(before);
+    }),
+  };
+  return { store, ids: () => items.ids(), sweep: (candidates) => write(() => sweep(candidates)) };
+}
 
 export interface PenPairingOptions {
   native: NativePen;
-  storage: SecureStorage;
-  storePhoneKey(ref: string, value: string): Promise<void>;
+  /** Pairing records and machines, one item per node. */
+  storage: SecureItems;
+  /** The Noise private keys under goat.pen.key.<publicKey>, the store native reads a machine's phoneKeyRef from. */
+  phoneKeys: SecureItems;
   register(target: Goat2PenConnectionTarget): Promise<void>;
   random: Random;
   clock: Clock;
@@ -33,31 +126,13 @@ export interface PenPairingOptions {
 export function createPenPairing(options: PenPairingOptions) {
   const filter = async (relays: readonly string[]) => allowedPenRelays(await (options.relays ?? loadPenRelays)(), relays);
   const machines = createPenMachines(options.storage, options.register, filter);
-  const recordKey = "goat.pen.pairings.v1";
-  const readRecords = async (): Promise<Record<string, PairingRecord>> => {
-    const raw = await options.storage.getItem(recordKey);
-    return raw === null ? {} : JSON.parse(raw) as Record<string, PairingRecord>;
-  };
-  let store = pairingStores.get(options.storage);
-  if (!store) {
-    let queue: Promise<void> = Promise.resolve();
-    const update = async (nodeId: string, record?: PairingRecord) => {
-      const write = queue.catch(() => undefined).then(async () => {
-        const records = await readRecords();
-        if (record === undefined) delete records[nodeId]; else records[nodeId] = record;
-        await options.storage.setItem(recordKey, JSON.stringify(records));
-      });
-      queue = write;
-      await write;
-    };
-    store = {
-      async load(nodeId) { return (await readRecords())[nodeId]; },
-      async save(nodeId, record) { await update(nodeId, record); },
-      async remove(nodeId) { await update(nodeId); },
-    };
-    pairingStores.set(options.storage, store);
+  let keys = pairingStores.get(options.storage);
+  if (!keys) {
+    keys = createPairingKeys(options.storage, options.phoneKeys, async () => (await machines.list()).map((machine) => machine.phoneKeyRef));
+    pairingStores.set(options.storage, keys);
   }
-  const pairingStore: PairingStore = store;
+  const pairingKeys = keys;
+  const pairingStore = pairingKeys.store;
   let identity: Identity | undefined;
   let probedKey: Uint8Array | undefined;
   let refusedAtDial = false;
@@ -93,10 +168,8 @@ export function createPenPairing(options: PenPairingOptions) {
           let body: unknown;
           try { body = JSON.parse(result.body); } catch { throw new Error("invalid pairing refusal"); }
           if (body === null || typeof body !== "object" || typeof (body as Record<string, unknown>).reason !== "string") throw new Error("invalid pairing refusal");
-          const reason = (body as { reason: string }).reason
-            .replaceAll(toBase64Url(key.privateKey), "[redacted]")
-            .replaceAll(toBase64Url(qr.secret), "[redacted]");
-          return { status: 409, reason };
+          const reason = (body as { reason: string }).reason;
+          return { status: 409, reason: KNOWN_REFUSALS.has(reason) ? reason : REFUSED_PAIRING };
         }
         if (result.status === 200) {
           let parsed: unknown;
@@ -135,13 +208,15 @@ export function createPenPairing(options: PenPairingOptions) {
     if (view.tag !== "paired") return view;
     const current = (await pairingStore.load(nodeId))?.current;
     if (!current) throw new Error("paired Pen key is unavailable");
-    const phoneKeyRef = `goat.pen.key.${current.key.publicKey}`;
-    await options.storePhoneKey(phoneKeyRef, current.key.privateKey);
+    // The pairing store already holds the key under this item: load() just read it from there.
+    const phoneKeyRef = keyRef(current.key.publicKey);
     const relays = await filter(current.server.relays);
     const existing = await machines.load(nodeId);
     const retained = existing?.phoneKeyRef === phoneKeyRef ? existing : undefined;
     await machines.put({ ...retained, ...current.server, relays, phoneKeyRef, pairedAt: retained?.pairedAt ?? options.clock.now(),
       ...(current.deviceId === null ? {} : { deviceId: current.deviceId }) });
+    // The machine's earlier key goes once no pairing record keeps it either (a replacement keeps it as previous).
+    if (existing && existing.phoneKeyRef !== phoneKeyRef) await pairingKeys.sweep([existing.phoneKeyRef]);
     const knownIdentity = identity ?? (retained?.environmentId && retained.label
       ? { environmentId: retained.environmentId, label: retained.label }
       : undefined);
@@ -156,7 +231,7 @@ export function createPenPairing(options: PenPairingOptions) {
       async load(nodeId: string) { try { return await machines.load(nodeId); } catch { throw new Error("could not load Pen machine"); } },
     },
     async pairingNodeIds() {
-      try { return Object.keys(await readRecords()); } catch { throw new Error("could not load Pen pairings"); }
+      try { return await pairingKeys.ids(); } catch { throw new Error("could not load Pen pairings"); }
     },
     async pair(input: string | Uint8Array): Promise<PairingView> {
       if (pairingBusy.has(options.storage)) throw new Error("Pen pairing already in progress");
@@ -200,8 +275,7 @@ export function createPenPairing(options: PenPairingOptions) {
     async noteMachineSession(nodeId: string, phoneKeyRef: string, deviceId?: string) {
       if (!validNodeId(nodeId)) throw new Error("invalid Pen node id");
       try {
-        const prefix = "goat.pen.key.";
-        const key = phoneKeyRef.startsWith(prefix) ? fromBase64Url(phoneKeyRef.slice(prefix.length)) : null;
+        const key = phoneKeyRef.startsWith(PEN_KEY_PREFIX) ? fromBase64Url(phoneKeyRef.slice(PEN_KEY_PREFIX.length)) : null;
         if (!key || key.length !== 32) throw new Error("key unavailable");
         await noteSessionIssued({ store: pairingStore }, nodeId, key, deviceId);
       } catch { throw new Error("could not record Pen machine session"); }

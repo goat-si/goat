@@ -26,7 +26,13 @@ const registerPen = createRuntimeCommand(connectionAtomRuntime, {
 export async function createMobilePenPairing(show: (view: PairingView) => void) {
   const native = await import("@goat/mobile-pen-native");
   return createPenPairing({
-    native, storage: secureStore, storePhoneKey: (ref, value) => SecureStore.setItemAsync(ref, value),
+    native, storage: secureStore,
+    // Raw SecureStore: platform.ts reads a machine's phoneKeyRef with expo-secure-store's getItemAsync.
+    phoneKeys: {
+      getItem: (ref) => SecureStore.getItemAsync(ref),
+      setItem: (ref, value) => SecureStore.setItemAsync(ref, value),
+      removeItem: (ref) => SecureStore.deleteItemAsync(ref),
+    },
     async register(target) {
       const result = await registerPen.run(appAtomRegistry, target);
       if (!AsyncResult.isSuccess(result) || !result.value) throw new Error("could not register Pen machine");

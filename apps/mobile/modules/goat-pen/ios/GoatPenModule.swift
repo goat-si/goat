@@ -18,6 +18,11 @@ private func makeIdentity(_ secret: Data) throws -> MobileIdentity {
   return id
 }
 private func failed() -> NSError { NSError(domain: "GoatPen", code: 1, userInfo: [NSLocalizedDescriptionKey: "invalid native Pen result"]) }
+// penbridge.RefusedCode starts the message of a node's 4401 refusal (gomobile puts err.Error() in the description).
+private func openFailure(_ error: Error) -> (String, String) {
+  let message = error.localizedDescription
+  return (message.hasPrefix("ERR_PEN_REFUSED: ") ? "ERR_PEN_REFUSED" : "ERR_PEN_OPEN", message)
+}
 
 public class GoatPenModule: Module {
   private let lock = NSLock()
@@ -75,7 +80,8 @@ public class GoatPenModule: Module {
           promise.resolve(["pairingId": id, "code": stream.code(), "sas": stream.sas(), "handshakeHash": encodeKey(hash)])
         } catch {
           self.lock.lock(); if self.opens[requestId] === op { self.opens.removeValue(forKey: requestId) }; self.lock.unlock()
-          promise.reject("ERR_PEN_OPEN", error.localizedDescription)
+          let (code, message) = openFailure(error)
+          promise.reject(code, message)
         }
       }
     }
@@ -109,7 +115,8 @@ public class GoatPenModule: Module {
           promise.resolve(id)
         } catch {
           self.lock.lock(); if self.opens[requestId] === op { self.opens.removeValue(forKey: requestId) }; self.lock.unlock()
-          promise.reject("ERR_PEN_OPEN", error.localizedDescription)
+          let (code, message) = openFailure(error)
+          promise.reject(code, message)
         }
       }
     }

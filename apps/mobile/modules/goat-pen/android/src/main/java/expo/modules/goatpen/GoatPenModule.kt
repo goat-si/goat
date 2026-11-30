@@ -23,6 +23,8 @@ class GoatPenModule : Module() {
   private fun encode(b: ByteArray): String = Base64.encodeToString(b, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
   private fun makeIdentity(secret: ByteArray) = Penbridge.makeIdentity(secret)
   private data class Target(val id: mobile.Identity, val node: mobile.Node, val service: String, val timeout: Long)
+  // penbridge.RefusedCode starts the message of a node's 4401 refusal (gomobile puts err.Error() in the message).
+  private fun openCode(e: Exception) = if (e.message?.startsWith("ERR_PEN_REFUSED: ") == true) "ERR_PEN_REFUSED" else "ERR_PEN_OPEN"
   private fun target(options: Map<String, Any>): Target {
     val identity = makeIdentity(decode(options["noiseKey"] as String))
     val node = Mobile.newNode(options["nodeId"] as String, options["noisePub"] as String, (options["relays"] as List<*>).joinToString("\n"))
@@ -55,7 +57,7 @@ class GoatPenModule : Module() {
           promise.resolve(mapOf("pairingId" to id, "code" to stream.code(), "sas" to stream.sas(), "handshakeHash" to encode(hash)))
         } catch (e: Exception) {
           synchronized(lock) { if (opens[requestId] === op) opens.remove(requestId) }
-          promise.reject("ERR_PEN_OPEN", e.message, e)
+          promise.reject(openCode(e), e.message, e)
         }
         finally { synchronized(lock) { if (opens[requestId] === op) opens.remove(requestId) } }
       }
@@ -81,7 +83,7 @@ class GoatPenModule : Module() {
           promise.resolve(id)
         } catch (e: Exception) {
           synchronized(lock) { if (opens[requestId] === op) opens.remove(requestId) }
-          promise.reject("ERR_PEN_OPEN", e.message, e)
+          promise.reject(openCode(e), e.message, e)
         }
         finally { synchronized(lock) { if (opens[requestId] === op) opens.remove(requestId) } }
       }

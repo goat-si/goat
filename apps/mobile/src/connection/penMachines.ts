@@ -1,6 +1,7 @@
 import { Goat2PenConnectionTarget } from "@goat/client-runtime/connection";
 import { EnvironmentId } from "@goat/contracts";
 import * as Schema from "effect/Schema";
+import { nodeItems, serialized, type SecureItems } from "./penSecureItems";
 
 export interface PenMachine {
   nodeId: string;
@@ -13,42 +14,51 @@ export interface PenMachine {
   label?: string;
 }
 
-export interface PenMachineStorage {
-  getItem(key: string): Promise<string | null>;
-  setItem(key: string, value: string): Promise<void>;
-}
+export type PenMachineStorage = SecureItems;
 
-const MACHINE_LIST_KEY = "goat.pen.machines.v1";
-let writeQueue: Promise<void> = Promise.resolve();
+/** One SecureStore item per machine (goat.pen.machine.<nodeId>), listed by goat.pen.machines. */
+export const MACHINE_INDEX_KEY = "goat.pen.machines";
+export const MACHINE_KEY_PREFIX = "goat.pen.machine.";
 
 export function createPenMachines(storage: PenMachineStorage, register: (target: Goat2PenConnectionTarget) => Promise<void>, filter: (relays: readonly string[]) => Promise<string[]>) {
-  const list = async (): Promise<PenMachine[]> => {
-    const raw = await storage.getItem(MACHINE_LIST_KEY);
-    return raw === null ? [] : JSON.parse(raw) as PenMachine[];
+  const items = nodeItems(storage, MACHINE_INDEX_KEY, MACHINE_KEY_PREFIX, "Pen machine record");
+  const write = <T>(operation: () => Promise<T>) => serialized(storage, "pen-machines", operation);
+  const read = async (nodeId: string): Promise<PenMachine | undefined> => {
+    const raw = await items.get(nodeId);
+    if (raw === null) return undefined;
+    const machine = JSON.parse(raw) as PenMachine;
+    if (machine.nodeId !== nodeId) throw new Error("Pen machine record is damaged");
+    return machine;
   };
-  const load = async (nodeId: string) => (await list()).find((machine) => machine.nodeId === nodeId);
+  const list = async (): Promise<PenMachine[]> => {
+    const machines: PenMachine[] = [];
+    for (const nodeId of await items.ids()) {
+      const machine = await read(nodeId);
+      if (!machine) throw new Error("Pen machine record is missing");
+      machines.push(machine);
+    }
+    return machines;
+  };
   const put = async (machine: PenMachine) => {
     const safe = { ...machine, relays: await filter(machine.relays) };
-    const write = writeQueue.catch(() => undefined).then(async () => {
-      const current = await list();
-      await storage.setItem(MACHINE_LIST_KEY, JSON.stringify([...current.filter((item) => item.nodeId !== safe.nodeId), safe]));
-    });
-    writeQueue = write;
-    await write;
+    await write(() => items.set(safe.nodeId, JSON.stringify(safe)));
   };
   const completeMachineIdentity = async (nodeId: string, identity: { environmentId: string; label: string }) => {
-    const machine = await load(nodeId);
-    if (!machine) throw new Error("Pen machine is unavailable");
     const environmentId = Schema.decodeUnknownSync(EnvironmentId)(identity.environmentId);
     if (!identity.label.trim()) throw new Error("Pen machine label is empty");
-    const relays = await filter(machine.relays);
-    const completed = { ...machine, relays, environmentId, label: identity.label };
-    await put(completed);
+    // Read, merge and write in one queued step, so a put queued before this one is merged, never overwritten.
+    const completed = await write(async () => {
+      const machine = await read(nodeId);
+      if (!machine) throw new Error("Pen machine is unavailable");
+      const next = { ...machine, relays: await filter(machine.relays), environmentId, label: identity.label };
+      await items.set(nodeId, JSON.stringify(next));
+      return next;
+    });
     await register(new Goat2PenConnectionTarget({
       environmentId, label: identity.label, connectionId: `pen:${nodeId}`, nodeId,
-      noisePub: machine.noisePub, relays, phoneKeyRef: machine.phoneKeyRef,
+      noisePub: completed.noisePub, relays: completed.relays, phoneKeyRef: completed.phoneKeyRef,
     }));
     return completed;
   };
-  return { list, load, put, completeMachineIdentity };
+  return { list, load: read, put, completeMachineIdentity };
 }

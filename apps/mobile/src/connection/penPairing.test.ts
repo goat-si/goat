@@ -9,6 +9,8 @@ const secret = new Uint8Array(32).fill(2);
 const qr = encodePairQr({ nodeId, serverNoisePub: new Uint8Array(32).fill(1), secret, expiresAt: 2000000000, relays: [relay] });
 const hash = toBase64Url(new Uint8Array(32).fill(3));
 const answer = { deviceId: "device-1", environmentId: "env-1", label: "Mac" };
+/** What expo-modules-core gives JS for promise.reject("ERR_PEN_REFUSED", message): a CodedError. */
+const refused = (message = "ERR_PEN_REFUSED: refused") => Object.assign(new Error(message), { code: "ERR_PEN_REFUSED" });
 
 function setup(polls: Array<{status: number; body: string} | Error>, probe?: () => Promise<string>) {
   const values = new Map<string, string>();
@@ -16,6 +18,7 @@ function setup(polls: Array<{status: number; body: string} | Error>, probe?: () 
   const targets: Array<any> = [];
   const views: Array<any> = [];
   let count = 0;
+  const random = { fill: 4 };
   const native = {
     pair: vi.fn(async (_options: { noiseKey: string }) => ({ pairingId: "pair", code: "000000", sas: "", handshakeHash: hash })),
     pairRequest: vi.fn(async (_id: string, method: string) => {
@@ -29,35 +32,39 @@ function setup(polls: Array<{status: number; body: string} | Error>, probe?: () 
     openSocket: vi.fn(async (_options: { relays: string[] }) => probe ? probe() : "socket"),
     closeSocket: vi.fn(async () => {}),
   };
-  const storage = { getItem: async (key: string) => values.get(key) ?? null,
-    setItem: async (key: string, value: string) => { values.set(key, value); },
-    removeItem: async (key: string) => { values.delete(key); } };
+  const items = (map: Map<string, string>) => ({ getItem: async (key: string) => map.get(key) ?? null,
+    setItem: async (key: string, value: string) => { map.set(key, value); },
+    removeItem: async (key: string) => { map.delete(key); } });
+  const storage = items(values);
   const client = createPenPairing({ native: native as never, storage,
-    storePhoneKey: async (key, value) => { keys.set(key, value); },
+    phoneKeys: items(keys),
     register: async (target) => { targets.push(target); },
-    random: (n) => new Uint8Array(n).fill(4),
+    random: (n) => new Uint8Array(n).fill(random.fill),
     clock: { now: Date.now, setTimer: (ms, fn) => { const timer = setTimeout(fn, ms); return { cancel: () => clearTimeout(timer) }; } },
     device: { name: "Phone", platform: "ios", appVersion: "1" },
     show: (view) => views.push(view), relays: async () => [relay], requestId: () => `r${++count}`,
   });
-  return { client, native, keys, targets, views, values };
+  return { client, native, keys, targets, views, values, random };
 }
+
+const pendingRecord = (publicKey: string) => JSON.stringify({ pending: { key: { publicKey, privateKeyRef: `goat.pen.key.${publicKey}` },
+  stage: "pre-202", server: { nodeId, noisePub: toBase64Url(new Uint8Array(32).fill(1)), relays: [relay] }, startedAt: 1 } });
 
 afterEach(() => vi.useRealTimers());
 
 describe("Pen mobile pairing", () => {
-  it("names the invite and channel causes when the node refuses the dial (4401)", async () => {
+  it("names the invite and channel causes when native rejects the dial with ERR_PEN_REFUSED", async () => {
     const s = setup([]);
-    s.native.pair.mockRejectedValueOnce(new Error("the node refused this phone (4401): the invite is spent, expired or cancelled, or this phone is not listed"));
+    s.native.pair.mockRejectedValueOnce(refused());
     const view = await s.client.pair(qr);
     expect(view).toMatchObject({ tag: "not-paired", reason: expect.stringContaining("different GOAT channel") });
     expect(s.views.at(-1)).toEqual(view);
     expect(s.targets).toHaveLength(0);
   });
 
-  it("keeps v1's unreachable reason for other dial failures", async () => {
+  it("keeps v1's unreachable reason for other dial failures, whatever their text", async () => {
     const s = setup([]);
-    s.native.pair.mockRejectedValueOnce(new Error("dial timeout"));
+    s.native.pair.mockRejectedValueOnce(Object.assign(new Error("the node refused this phone (4401)"), { code: "ERR_PEN_OPEN" }));
     expect(await s.client.pair(qr)).toEqual({ tag: "not-paired", reason: "could not reach the server for pairing" });
   });
 
@@ -74,14 +81,72 @@ describe("Pen mobile pairing", () => {
     expect(await s.client.machines.load(nodeId)).toMatchObject(answer);
   });
 
-  it("does not save a refused request or leak a response secret", async () => {
+  it("does not save a refused request and shows only known refusal reasons", async () => {
     const s = setup([{ status: 409, body: JSON.stringify({ reason: `denied ${toBase64Url(secret)}` }) }]);
     const warn = vi.spyOn(console, "warn");
     const error = vi.spyOn(console, "error");
-    expect(await s.client.pair(qr)).toEqual({ tag: "refused", reason: "denied [redacted]" });
+    expect(await s.client.pair(qr)).toEqual({ tag: "refused", reason: "the machine refused this pairing" });
     expect(await s.client.machines.load(nodeId)).toBeUndefined();
     expect(JSON.stringify([s.views, warn.mock.calls, error.mock.calls])).not.toContain(toBase64Url(secret));
+    expect(s.keys.size).toBe(0);
     warn.mockRestore(); error.mockRestore();
+    const known = setup([{ status: 409, body: JSON.stringify({ reason: "mismatch" }) }]);
+    expect(await known.client.pair(qr)).toEqual({ tag: "refused", reason: "mismatch" });
+  });
+
+  it("stores one item per node and the private key only in its key item", async () => {
+    const s = setup([{ status: 200, body: JSON.stringify(answer) }]);
+    await s.client.pair(qr);
+    const noiseKey = s.native.pair.mock.calls[0]![0].noiseKey;
+    const machine = await s.client.machines.load(nodeId);
+    expect([...s.values.keys()].sort()).toEqual([`goat.pen.machine.${nodeId}`, "goat.pen.machines", `goat.pen.pairing.${nodeId}`, "goat.pen.pairings"]);
+    expect(JSON.parse(s.values.get("goat.pen.pairings")!)).toEqual([nodeId]);
+    expect(JSON.parse(s.values.get(`goat.pen.pairing.${nodeId}`)!).current.key).toEqual({
+      publicKey: machine!.phoneKeyRef.slice("goat.pen.key.".length), privateKeyRef: machine!.phoneKeyRef });
+    expect([...s.values.values()].join()).not.toContain(noiseKey);
+    expect([...s.keys]).toEqual([[machine!.phoneKeyRef, noiseKey]]);
+    expect(await s.client.pairingNodeIds()).toEqual([nodeId]);
+  });
+
+  it("deletes a dropped key item unless a machine still refers to it", async () => {
+    const publicKey = toBase64Url(new Uint8Array(32).fill(9));
+    const ref = `goat.pen.key.${publicKey}`;
+    const dropped = setup([]);
+    dropped.values.set(`goat.pen.pairing.${nodeId}`, pendingRecord(publicKey));
+    dropped.values.set("goat.pen.pairings", JSON.stringify([nodeId]));
+    dropped.keys.set(ref, toBase64Url(new Uint8Array(32).fill(8)));
+    expect(await dropped.client.resume(nodeId)).toMatchObject({ tag: "not-paired" });
+    expect(dropped.keys.size).toBe(0);
+    expect(await dropped.client.pairingNodeIds()).toEqual([]);
+
+    const kept = setup([]);
+    kept.values.set(`goat.pen.pairing.${nodeId}`, pendingRecord(publicKey));
+    kept.values.set("goat.pen.pairings", JSON.stringify([nodeId]));
+    kept.values.set(`goat.pen.machine.${nodeId}`, JSON.stringify({ nodeId, noisePub: "pub", relays: [relay], phoneKeyRef: ref, pairedAt: 1 }));
+    kept.values.set("goat.pen.machines", JSON.stringify([nodeId]));
+    kept.keys.set(ref, "private");
+    expect(await kept.client.resume(nodeId)).toMatchObject({ tag: "not-paired" });
+    expect(kept.keys.get(ref)).toBe("private");
+  });
+
+  it("keeps the current key and deletes a refused replacement's key", async () => {
+    const s = setup([{ status: 200, body: JSON.stringify(answer) }, { status: 409, body: JSON.stringify({ reason: "mismatch" }) }]);
+    await s.client.pair(qr);
+    const { phoneKeyRef } = (await s.client.machines.load(nodeId))!;
+    s.random.fill = 5;
+    expect(await s.client.pair(qr)).toEqual({ tag: "refused", reason: "mismatch" });
+    expect(s.native.pair.mock.calls[1]![0].noiseKey).not.toBe(s.native.pair.mock.calls[0]![0].noiseKey);
+    expect([...s.keys.keys()]).toEqual([phoneKeyRef]);
+  });
+
+  it("fails plainly when an index would pass SecureStore's 2048-byte value limit", async () => {
+    const s = setup([{ status: 200, body: JSON.stringify(answer) }]);
+    const others = Array.from({ length: 70 }, (_, i) => `b${"a".repeat(23)}${"abcdefghijklmnopqrstuvwxyz"[i % 26]}${"aeimquy4"[Math.floor(i / 26)]}`);
+    s.values.set("goat.pen.pairings", JSON.stringify(others));
+    await expect(s.client.pair(qr)).resolves.toEqual({ tag: "not-paired", reason: "this phone could not store its key" });
+    expect(JSON.parse(s.values.get("goat.pen.pairings")!)).toEqual(others);
+    expect(s.values.has(`goat.pen.pairing.${nodeId}`)).toBe(false);
+    expect(s.keys.size).toBe(0);
   });
 
   it("records a probe-confirmed key with identity pending, then completes it", async () => {
@@ -101,7 +166,7 @@ describe("Pen mobile pairing", () => {
     let firstProbe!: () => void;
     const started = new Promise<void>((resolve) => { firstProbe = resolve; });
     const s = setup([new Error("network")], async () => {
-      if (++probes === 1) { firstProbe(); throw new Error("the node refused this phone (4401): not listed"); }
+      if (++probes === 1) { firstProbe(); throw refused(); }
       return "socket";
     });
     const pending = s.client.pair(qr);
@@ -118,7 +183,7 @@ describe("Pen mobile pairing", () => {
     const started = new Promise<void>((resolve) => { firstProbe = resolve; });
     const s = setup([new Error("network")], async () => {
       firstProbe();
-      throw new Error("the node refused this phone (4401): not listed");
+      throw refused();
     });
     const pending = s.client.pair(qr);
     await started;
