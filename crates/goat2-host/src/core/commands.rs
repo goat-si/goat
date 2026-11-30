@@ -2260,6 +2260,14 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             accepted: Some(accept_url_auth(host, &instance_id, &elicitation_id).await),
             ..Default::default()
         }),
+        // C5-27: lane E's host slice answers a run-addressed read; until then a passing refusal,
+        // never the newest item under another run.
+        Command::GetTurnItem {
+            run_id: Some(_), ..
+        } => Err(Refused::passing(
+            Reason::NotAvailable,
+            "reading a turn item by run is not available in this host build yet",
+        )),
         Command::GetTurnItem {
             thread_id, item_id, ..
         } => get_turn_item(host, &thread_id, &item_id)

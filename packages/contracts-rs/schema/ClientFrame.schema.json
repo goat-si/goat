@@ -1991,6 +1991,12 @@
           "minLength": 1,
           "type": "string"
         },
+        "runId": {
+          "description": "The run whose `item.completed` to return (C5-27). Item ids can repeat across runs in\nolder logs (ACP before P2-B's fix); pass `runId` to address one turn's item. Absent:\nthe newest `item.completed` with that `itemId`, as before. Absent-only (null invalid),\n1..=256 UTF-16 units like the other client frame ids.",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
         "threadId": {
           "$ref": "#/$defs/ThreadId"
         },

@@ -758,6 +758,18 @@ pub enum ClientFrame {
         client_request_id: String,
         thread_id: ThreadId,
         item_id: ItemId,
+        /// The run whose `item.completed` to return (C5-27). Item ids can repeat across runs in
+        /// older logs (ACP before P2-B's fix); pass `runId` to address one turn's item. Absent:
+        /// the newest `item.completed` with that `itemId`, as before. Absent-only (null invalid),
+        /// 1..=256 UTF-16 units like the other client frame ids.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "optional_client_run_id"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1, max = 256))]
+        run_id: Option<RunId>,
     },
     /// Mint a URL for one of the thread's attachments (html-render and McpApp frames load it).
     /// Answer: `command_result` with `assetUrl`; code `not_found` with reason `thread_not_found` for a
@@ -2990,6 +3002,12 @@ pub(crate) fn present_client_frame_id<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<Option<String>, D::Error> {
     client_frame_id(d).map(Some)
+}
+
+fn optional_client_run_id<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<RunId>, D::Error> {
+    client_frame_id(d).map(|id| Some(RunId(id)))
 }
 
 fn merge_thread_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ThreadId, D::Error> {

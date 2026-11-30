@@ -540,6 +540,15 @@ export const client_frame__get_turn_item = {
   "type": "get_turn_item"
 } satisfies ClientFrame;
 
+export const client_frame__get_turn_item_run = {
+  "clientRequestId": "c",
+  "itemId": "i",
+  "reqId": "r",
+  "runId": "run-2",
+  "threadId": "t",
+  "type": "get_turn_item"
+} satisfies ClientFrame;
+
 export const client_frame__handoff_take_over = {
   "clientRequestId": "c",
   "reqId": "r",
