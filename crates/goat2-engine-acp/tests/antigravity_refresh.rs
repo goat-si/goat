@@ -128,6 +128,8 @@ impl Rig {
             launch: None,
             home: None,
             shared_home: None,
+            server_url: None,
+            server_password: None,
         };
         self.factory
             .probe_instance_with(&target, &options)

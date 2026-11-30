@@ -15,6 +15,9 @@ pub const HOME_PATH: &str = "homePath";
 pub const SHADOW_HOME_PATH: &str = "shadowHomePath";
 pub const LAUNCH_ARGS: &str = "launchArgs";
 pub const AUTO_COMPACT_WINDOW: &str = "autoCompactWindow";
+// OpenCode external-server settings (v1 OpenCodeSettings, provider-opencode/src/settings.ts:31-52).
+pub const SERVER_URL: &str = "serverUrl";
+pub const SERVER_PASSWORD: &str = "serverPassword";
 // Antigravity auth settings (v1 AntigravitySettings, AntigravityDriver.ts:167-173).
 pub const AUTH_METHOD: &str = "authMethod";
 pub const API_KEY: &str = "apiKey";
@@ -27,8 +30,21 @@ pub const COMMAND_ARGS: &str = "commandArgs";
 pub const AUTH_METHOD_ID: &str = "authMethodId";
 pub const DISTRIBUTION: &str = "distribution";
 pub const READ_MINIMAX_CODE_QUOTA: &str = "readMiniMaxCodeQuota";
+/// Namespace prefix inside `provider-secrets.json` (0600) for secret config values so they are
+/// never stored in `provider-instances.json` and never passed to child process environments.
+pub(crate) const SECRET_CONFIG_PREFIX: &str = "__config__:";
 /// Environment variables per instance.
 const MAX_VARIABLES: usize = 32;
+
+/// Config keys whose values are write-only secrets stored in `provider-secrets.json` (0600)
+/// rather than `provider-instances.json`, and always digested in command dedupe caches
+/// (v1 `providerConfigSecrets.ts:9-15`).
+pub(crate) fn is_secret_config_key(driver: &str, key: &str) -> bool {
+    matches!(
+        (driver, key),
+        ("opencode", SERVER_PASSWORD) | ("antigravity", API_KEY)
+    )
+}
 
 /// Config keys a GOAT 2 driver honours today (v1 settings.ts per driver). Others are refused
 /// until a driver reads them.
@@ -36,6 +52,7 @@ fn allowed_keys(driver: &str) -> &'static [&'static str] {
     match driver {
         "codex" => &[BINARY_PATH, HOME_PATH, SHADOW_HOME_PATH, LAUNCH_ARGS],
         "claudeAgent" => &[BINARY_PATH, HOME_PATH, LAUNCH_ARGS, AUTO_COMPACT_WINDOW],
+        "opencode" => &[BINARY_PATH, LAUNCH_ARGS, SERVER_URL, SERVER_PASSWORD],
         "antigravity" => &[
             BINARY_PATH,
             LAUNCH_ARGS,
@@ -116,6 +133,17 @@ fn validate_value(driver: &str, key: &str, value: &str) -> Result<String, String
             }
             Ok(value.to_owned())
         }
+        ("opencode", SERVER_URL) => {
+            validate_opencode_server_url(value)
+                .map_err(|why| format!("config key {key}: {why}"))?;
+            Ok(value.to_owned())
+        }
+        ("opencode", SERVER_PASSWORD) => {
+            if value.contains(['\r', '\n']) {
+                return Err(format!("config key {key}: must be a single line"));
+            }
+            Ok(value.to_owned())
+        }
         ("antigravity", AUTH_METHOD) => {
             if goat2_engine_acp::agents::antigravity_auth::AntigravityAuthMethod::from_id(value)
                 .is_none()
@@ -187,6 +215,23 @@ fn validate_value(driver: &str, key: &str, value: &str) -> Result<String, String
     }
 }
 
+/// Validate OpenCode external `serverUrl` (v1 `versionProbe.ts:107-113`): trimmed non-empty
+/// `http://` or `https://` URL with a host, no whitespace/control characters, and no embedded
+/// userinfo credentials (credentials belong in `serverPassword` stored in 0600 secrets).
+pub fn validate_opencode_server_url(value: &str) -> Result<(), &'static str> {
+    if value.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("must be a valid http:// or https:// URL");
+    }
+    let parsed = url::Url::parse(value).map_err(|_| "must be a valid http:// or https:// URL")?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host().is_none() {
+        return Err("must be a valid http:// or https:// URL");
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("must not contain embedded credentials; use serverPassword instead");
+    }
+    Ok(())
+}
+
 /// Validate Claude `autoCompactWindow` (v1 `CLAUDE_AUTO_COMPACT_WINDOW_PATTERN` in
 /// `packages/contracts/src/settings.ts:615,675-686`): base-10 integer in `100_000..=1_000_000`
 /// with no leading zeros, signs, or decimals.
@@ -255,7 +300,9 @@ pub fn expand_home(value: &str) -> Option<PathBuf> {
 
 /// Names the host or a driver sets itself: never overridden by a person.
 fn reserved(name: &str) -> bool {
-    name.starts_with("GOAT2_") || matches!(name, "CODEX_HOME" | "CLAUDE_CONFIG_DIR" | "PATH")
+    name.starts_with("GOAT2_")
+        || name.starts_with(SECRET_CONFIG_PREFIX)
+        || matches!(name, "CODEX_HOME" | "CLAUDE_CONFIG_DIR" | "PATH")
 }
 
 /// The instance's variables after `patch` (null removes one).
@@ -639,6 +686,135 @@ mod tests {
         let err =
             apply_config("codex", true, &BTreeMap::new(), &patch(Some("300000"))).unwrap_err();
         assert!(err.contains(AUTO_COMPACT_WINDOW), "{err}");
+    }
+
+    #[test]
+    fn opencode_server_settings_validate_without_echoing_values() {
+        let patch = |pairs: &[(&str, Option<&str>)]| {
+            ProviderConfigPatch(
+                pairs
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), v.map(str::to_owned)))
+                    .collect(),
+            )
+        };
+
+        assert!(is_secret_config_key("opencode", SERVER_PASSWORD));
+        assert!(is_secret_config_key("antigravity", API_KEY));
+        assert!(!is_secret_config_key("opencode", SERVER_URL));
+        assert!(!is_secret_config_key("codex", SERVER_PASSWORD));
+
+        for valid_url in [
+            "http://127.0.0.1:4096",
+            "https://opencode.internal:8443/prefix",
+            "  http://[::1]:4096/  ",
+        ] {
+            let applied = apply_config(
+                "opencode",
+                true,
+                &BTreeMap::new(),
+                &patch(&[
+                    (SERVER_URL, Some(valid_url)),
+                    (SERVER_PASSWORD, Some("s3cr3t-pw-value")),
+                ]),
+            )
+            .unwrap();
+            assert_eq!(
+                applied.get(SERVER_URL).map(String::as_str),
+                Some(valid_url.trim())
+            );
+            assert_eq!(
+                applied.get(SERVER_PASSWORD).map(String::as_str),
+                Some("s3cr3t-pw-value")
+            );
+        }
+
+        // Clearing via null or whitespace removes the keys.
+        let seeded = BTreeMap::from([
+            (SERVER_URL.to_owned(), "http://127.0.0.1:4096".to_owned()),
+            (SERVER_PASSWORD.to_owned(), "pw-12345678".to_owned()),
+        ]);
+        assert!(
+            apply_config(
+                "opencode",
+                true,
+                &seeded,
+                &patch(&[(SERVER_URL, None), (SERVER_PASSWORD, Some("   "))]),
+            )
+            .unwrap()
+            .is_empty()
+        );
+
+        for invalid_url in [
+            "ftp://127.0.0.1:4096",
+            "ws://127.0.0.1:4096",
+            "not-a-url",
+            "http://127.0.0.1:4096/a b",
+            "http://127.0.0.1:4096\nInjected: 1",
+            "http://user:embedded-pw@127.0.0.1:4096",
+            "https://token-only@opencode.example",
+            "http://127.0.0.1:4096\0x",
+        ] {
+            let err = apply_config(
+                "opencode",
+                true,
+                &BTreeMap::new(),
+                &patch(&[(SERVER_URL, Some(invalid_url))]),
+            )
+            .unwrap_err();
+            assert!(err.contains(SERVER_URL), "{invalid_url}: {err}");
+            assert!(!err.contains("embedded-pw"), "{err}");
+            assert!(!err.contains("token-only"), "{err}");
+            assert!(!err.contains("Injected"), "{err}");
+            assert!(!err.contains("127.0.0.1"), "{err}");
+        }
+
+        for invalid_pw in ["line1\nline2-secret", "line1\rline2-secret", "nul\0secret"] {
+            let err = apply_config(
+                "opencode",
+                true,
+                &BTreeMap::new(),
+                &patch(&[(SERVER_PASSWORD, Some(invalid_pw))]),
+            )
+            .unwrap_err();
+            assert!(err.contains(SERVER_PASSWORD), "{err}");
+            assert!(!err.contains("line1"), "{err}");
+            assert!(!err.contains("line2-secret"), "{err}");
+            assert!(!err.contains("nul"), "{err}");
+        }
+
+        // Non-opencode drivers reject serverUrl and serverPassword.
+        assert!(
+            apply_config(
+                "codex",
+                true,
+                &BTreeMap::new(),
+                &patch(&[(SERVER_URL, Some("http://127.0.0.1:4096"))]),
+            )
+            .is_err()
+        );
+        assert!(
+            apply_config(
+                "codex",
+                true,
+                &BTreeMap::new(),
+                &patch(&[(SERVER_PASSWORD, Some("pw-12345678"))]),
+            )
+            .is_err()
+        );
+
+        // Reserved prefix prevents user env vars from colliding with secret config storage.
+        assert!(
+            apply_environment(
+                &BTreeMap::new(),
+                &[ProviderEnvironmentPatch {
+                    name: format!("{SECRET_CONFIG_PREFIX}{SERVER_PASSWORD}"),
+                    value: Some("spoofed".to_owned()),
+                    sensitive: Some(true),
+                }],
+            )
+            .is_err()
+        );
     }
 }
 

@@ -75,6 +75,8 @@ fn spec(
             }),
             home: None,
             shared_home: None,
+            server_url: None,
+            server_password: None,
         }),
         external_mcp_servers: Vec::new(),
     }

@@ -5,6 +5,7 @@ import { isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
 import { OpenCode, type V2Event } from "@opencode/client";
 import type { LaunchSpec } from "../../protocol.ts";
+import { basicAuthHeader, externalServerUrl, passwordRedactionSecrets } from "../opencode/runtime.ts";
 import { classifyOpenCodeCliVersion } from "./select.ts";
 
 export type OpenCode2Client = ReturnType<typeof OpenCode.make>;
@@ -95,10 +96,12 @@ async function launchOwned(cwd: string, launch: LaunchSpec | null, password: str
   } catch (error) { await close(); throw error; }
 }
 
-/** Starts one owned server, verifies its actual version, and accepts one SSE subscription. */
+/** Starts one owned server (or connects to an external `serverUrl`), verifies its actual version, and accepts one SSE subscription. */
 export async function startOpenCode2Runtime(options: {
   cwd: string;
   launch: LaunchSpec | null;
+  serverUrl?: string | null;
+  serverPassword?: string | null;
   signal?: AbortSignal;
   startupTimeoutMs?: number;
 }): Promise<OpenCode2Runtime> {
@@ -112,7 +115,9 @@ export async function startOpenCode2Runtime(options: {
     controller.signal.addEventListener("abort", rejectAbort, { once: true });
     if (controller.signal.aborted) rejectAbort();
   });
-  const password = randomBytes(32).toString("base64url");
+  const extUrl = externalServerUrl(options);
+  const password = extUrl ? (options.serverPassword ?? "") : randomBytes(32).toString("base64url");
+  const authHeader = password ? basicAuthHeader(password) : undefined;
   let server: OpenCode2FakeServer | undefined;
   let closing: Promise<void> | undefined;
   let closed = false;
@@ -135,26 +140,42 @@ export async function startOpenCode2Runtime(options: {
     catch { throw new Error("OpenCode 2 server cleanup failed"); }
   })();
   try {
-    const fakePath = options.launch?.env?.GOAT2_ENGINE_HELPER_SDK_OPENCODE2 ?? process.env.GOAT2_ENGINE_HELPER_SDK_OPENCODE2;
     let fake: OpenCode2FakeModule | undefined;
-    if (fakePath) {
-      if (!isAbsolute(fakePath)) throw new Error("Invalid OpenCode 2 fake module path");
-      fake = await Promise.race([import(pathToFileURL(fakePath).href) as Promise<OpenCode2FakeModule>, aborted]);
-      if (typeof fake.startFakeServer !== "function") throw new Error("Invalid OpenCode 2 fake module");
+    if (extUrl) {
+      const parsed = URL.parse(extUrl);
+      if (!parsed || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) {
+        throw new Error("The OpenCode server URL is not a valid http:// or https:// URL.");
+      }
+      // External server mode: connect directly, never spawn or terminate the server.
+      server = {
+        url: extUrl,
+        close() { /* never terminate an external server */ },
+        onExit() { /* external server lifecycle is not owned by GOAT */ },
+      };
+    } else {
+      const fakePath = options.launch?.env?.GOAT2_ENGINE_HELPER_SDK_OPENCODE2 ?? process.env.GOAT2_ENGINE_HELPER_SDK_OPENCODE2;
+      if (fakePath) {
+        if (!isAbsolute(fakePath)) throw new Error("Invalid OpenCode 2 fake module path");
+        fake = await Promise.race([import(pathToFileURL(fakePath).href) as Promise<OpenCode2FakeModule>, aborted]);
+        if (typeof fake.startFakeServer !== "function") throw new Error("Invalid OpenCode 2 fake module");
+      }
+      const pending = fake ? fake.startFakeServer({ cwd: options.cwd, launch: options.launch, password, signal: controller.signal }) : launchOwned(options.cwd, options.launch, password, controller.signal);
+      // A fake may finish acquiring a process after cancellation; it still owns cleanup.
+      void pending.then((late) => { if (controller.signal.aborted && !server) void Promise.resolve(late.close()).catch(() => {}); }, () => {});
+      server = await Promise.race([pending, aborted]);
     }
-    const pending = fake ? fake.startFakeServer({ cwd: options.cwd, launch: options.launch, password, signal: controller.signal }) : launchOwned(options.cwd, options.launch, password, controller.signal);
-    // A fake may finish acquiring a process after cancellation; it still owns cleanup.
-    void pending.then((late) => { if (controller.signal.aborted && !server) void Promise.resolve(late.close()).catch(() => {}); }, () => {});
-    server = await Promise.race([pending, aborted]);
     server.onExit(processExited);
     if (controller.signal.aborted) throw processFailure ?? new Error("OpenCode 2 startup cancelled or timed out");
+    const serverBaseUrl = new URL(server.url);
+    const serverBasePath = serverBaseUrl.pathname.replace(/\/+$/, "");
+    const eventPathname = `${serverBasePath}/api/event`;
     type Attempt = { accepted: PromiseWithResolvers<void>; requests: number };
     let attempt: Attempt | undefined;
     let eventRequestInFlight = false;
     const transport = server.fetch ?? globalThis.fetch;
     const wrappedFetch: typeof fetch = async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : input.toString());
-      const isEvent = url.pathname === "/api/event" && (init?.method ?? (input instanceof Request ? input.method : "GET")) === "GET";
+      const isEvent = url.pathname === eventPathname && (init?.method ?? (input instanceof Request ? input.method : "GET")) === "GET";
       const current = attempt;
       if (isEvent && (!current || ++current.requests !== 1)) throw new Error("Duplicate event subscription");
       if (isEvent && eventRequestInFlight) throw new Error("Previous event request is still closing");
@@ -175,13 +196,18 @@ export async function startOpenCode2Runtime(options: {
         return response;
       } finally { if (isEvent) eventRequestInFlight = false; }
     };
-    const authHeader = `Basic ${Buffer.from(`opencode:${password}`, "utf8").toString("base64")}`;
-    const client = (fake?.makeClient ?? OpenCode.make)({ baseUrl: server.url, headers: { Authorization: authHeader }, fetch: wrappedFetch });
+    const authHeaders = authHeader ? { Authorization: authHeader } : undefined;
+    const client = (fake?.makeClient ?? OpenCode.make)({
+      baseUrl: server.url,
+      ...(authHeaders ? { headers: authHeaders } : {}),
+      fetch: wrappedFetch,
+    });
     const fetchServer = (pathAndQuery: string, init?: { signal?: AbortSignal }) => {
-      const targetUrl = new URL(pathAndQuery, server!.url);
+      const relPath = pathAndQuery.startsWith("/") ? pathAndQuery : `/${pathAndQuery}`;
+      const targetUrl = new URL(`${serverBasePath}${relPath}`, serverBaseUrl.origin);
       return wrappedFetch(targetUrl, {
         method: "GET",
-        headers: { Authorization: authHeader },
+        ...(authHeaders ? { headers: authHeaders } : {}),
         redirect: "manual",
         ...(init?.signal ? { signal: init.signal } : {}),
       });
@@ -283,7 +309,7 @@ export async function startOpenCode2Runtime(options: {
     };
     const events = await openStream();
     options.signal?.removeEventListener("abort", abortExternal);
-    return { client, version: info.version, redactionSecrets: [password], events, failure: failure.promise, reconnect: openStream, fetchServer, close };
+    return { client, version: info.version, redactionSecrets: passwordRedactionSecrets(password), events, failure: failure.promise, reconnect: openStream, fetchServer, close };
   } catch {
     await close().catch(() => {});
     throw processFailure ?? new Error("OpenCode 2 runtime could not start or verify its event subscription");

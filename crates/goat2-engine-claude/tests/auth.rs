@@ -35,6 +35,8 @@ fn target(name: &str) -> (ProviderTarget, PathBuf) {
             launch: None,
             home: Some(home.clone()),
             shared_home: None,
+            server_url: None,
+            server_password: None,
         },
         home,
     )

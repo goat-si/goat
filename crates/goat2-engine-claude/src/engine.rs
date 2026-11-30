@@ -4321,6 +4321,8 @@ for line in sys.stdin:
             launch: None,
             home: None,
             shared_home: None,
+            server_url: None,
+            server_password: None,
         };
         let probe_out = factory
             .probe_instance_full(&target, &ProbeOptions::default())
@@ -4453,6 +4455,8 @@ for line in sys.stdin:
             launch: None,
             home: None,
             shared_home: None,
+            server_url: None,
+            server_password: None,
         };
         let spec = SessionSpec {
             thread_id: ThreadId::from("thr-claude-pre-probe"),
@@ -4613,6 +4617,8 @@ for line in sys.stdin:
             launch: None,
             home: None,
             shared_home: None,
+            server_url: None,
+            server_password: None,
         };
         let probe_out = factory
             .probe_instance_full(&target, &ProbeOptions::default())
@@ -4756,6 +4762,8 @@ for line in sys.stdin:
             launch: None,
             home: None,
             shared_home: None,
+            server_url: None,
+            server_password: None,
         };
 
         // 1. Initial Bedrock probe caches `claude-opus-4-6 -> us.anthropic.claude-opus-4-6-v1`.
@@ -4909,6 +4917,8 @@ for line in sys.stdin:
             launch: None,
             home: None,
             shared_home: None,
+            server_url: None,
+            server_password: None,
         };
         let spec = SessionSpec {
             thread_id: ThreadId::from("thr-claude-p2-1"),

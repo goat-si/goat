@@ -785,6 +785,8 @@ async fn an_instance_probe_runs_codex_in_its_own_overlay_home() {
         }),
         home: Some(instance.clone()),
         shared_home: Some(shared.clone()),
+        server_url: None,
+        server_password: None,
     };
     let p = f.probe_instance(&target).await.unwrap();
     assert_eq!(p.status, ServerProviderState::Ready, "{:?}", p.message);
@@ -843,6 +845,8 @@ async fn the_default_instance_probe_keeps_the_shared_home() {
         launch: None,
         home: None,
         shared_home: None,
+        server_url: None,
+        server_password: None,
     };
     let p = f.probe_instance(&target).await.unwrap();
     assert_eq!(p.status, ServerProviderState::Ready, "{:?}", p.message);
@@ -872,6 +876,8 @@ async fn an_instance_home_that_cannot_be_laid_out_fails_without_naming_it() {
         launch: None,
         home: Some(instance.clone()),
         shared_home: Some(shared),
+        server_url: None,
+        server_password: None,
     };
     let p = f.probe_instance(&target).await.unwrap();
     assert_eq!(p.status, ServerProviderState::Error);
@@ -909,6 +915,8 @@ async fn an_instance_probe_redacts_its_home_and_asks_to_sign_in_this_instance() 
         }),
         home: Some(instance.clone()),
         shared_home: Some(root.join("shared")),
+        server_url: None,
+        server_password: None,
     };
     // No login: the instance's own sign-in, no path, no `codex login` hint.
     let mut e = handshake(None);
@@ -979,6 +987,8 @@ async fn an_instance_environment_cannot_move_the_shared_home() {
         }),
         home: Some(instance.clone()),
         shared_home: None,
+        server_url: None,
+        server_password: None,
     };
     let p = f.probe_instance(&target).await.unwrap();
     assert_eq!(p.status, ServerProviderState::Ready, "{:?}", p.message);
@@ -1024,6 +1034,8 @@ async fn an_instance_binary_inside_its_home_is_reported_without_the_path() {
         }),
         home: Some(instance.clone()),
         shared_home: Some(root.join("shared")),
+        server_url: None,
+        server_password: None,
     };
     let page = json!({"data": [model("gpt-6.1-terra", true, json!({}))]});
     let p = factory(api_key_catalog(page))
@@ -1070,6 +1082,8 @@ async fn an_instance_catalog_never_shows_its_home() {
         }),
         home: Some(instance.clone()),
         shared_home: Some(root.join("shared")),
+        server_url: None,
+        server_password: None,
     };
     let p = factory(api_key_catalog(page))
         .probe_instance(&target)

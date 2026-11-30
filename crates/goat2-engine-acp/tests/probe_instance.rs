@@ -41,6 +41,8 @@ fn target(launch: Option<LaunchSpec>, home: Option<&Path>) -> ProviderTarget {
         launch,
         home: home.map(Path::to_path_buf),
         shared_home: None,
+        server_url: None,
+        server_password: None,
     }
 }
 
@@ -584,6 +586,8 @@ async fn antigravity_signs_in_from_settings_with_the_cli_code() {
         launch: None,
         home: None,
         shared_home: None,
+        server_url: None,
+        server_password: None,
     };
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let started = factory.auth_start(&instance, None, tx).await.unwrap();
@@ -707,6 +711,8 @@ async fn a_cancelled_sign_in_check_leaves_refresh_working() {
         launch: None,
         home: None,
         shared_home: None,
+        server_url: None,
+        server_password: None,
     };
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let started_flow = factory.auth_start(&instance, None, tx).await.unwrap();

@@ -47,6 +47,8 @@ fn target(instance_id: &str, env: BTreeMap<String, String>) -> ProviderTarget {
         }),
         home: None,
         shared_home: None,
+        server_url: None,
+        server_password: None,
     }
 }
 

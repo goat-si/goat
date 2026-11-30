@@ -57,6 +57,8 @@ fn spec(id: &str) -> SessionSpec {
             }),
             home: None,
             shared_home: None,
+            server_url: None,
+            server_password: None,
         }),
         external_mcp_servers: Vec::new(),
     }
@@ -1027,6 +1029,8 @@ async fn probe_instance_uses_the_instance_binary() {
         }),
         home: None,
         shared_home: None,
+        server_url: None,
+        server_password: None,
     };
     let probe = factory.probe_instance(&instance).await.expect("probe");
     assert!(probe.installed);

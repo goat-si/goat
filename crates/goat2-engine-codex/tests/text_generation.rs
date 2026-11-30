@@ -78,6 +78,8 @@ fn target() -> ProviderTarget {
         launch: None,
         home: None,
         shared_home: None,
+        server_url: None,
+        server_password: None,
     }
 }
 

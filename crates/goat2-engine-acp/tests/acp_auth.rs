@@ -133,6 +133,8 @@ fn blank_grok_target(instance_id: &str) -> ProviderTarget {
         }),
         home: None,
         shared_home: None,
+        server_url: None,
+        server_password: None,
     }
 }
 
@@ -270,6 +272,8 @@ async fn grok_sign_in_verifies_key_stores_0600_injects_into_session_and_logout_r
             }),
             home: None,
             shared_home: None,
+            server_url: None,
+            server_password: None,
         }),
         external_mcp_servers: Vec::new(),
     };
@@ -295,6 +299,8 @@ async fn grok_sign_in_verifies_key_stores_0600_injects_into_session_and_logout_r
         }),
         home: None,
         shared_home: None,
+        server_url: None,
+        server_password: None,
     };
     let (tx, _rx) = mpsc::unbounded_channel();
     let err = factory.auth_start(&env_target, None, tx).await.unwrap_err();
@@ -381,6 +387,8 @@ async fn antigravity_logout_calls_acp_logout_and_marks_profile_signed_out() {
         }),
         home: None,
         shared_home: None,
+        server_url: None,
+        server_password: None,
     };
     let state = factory.auth_logout(&target).await.unwrap();
     assert_eq!(state.phase, ProviderAuthPhase::Idle);
@@ -428,6 +436,8 @@ async fn antigravity_logout_refuses_when_agent_lacks_logout_capability() {
         }),
         home: None,
         shared_home: None,
+        server_url: None,
+        server_password: None,
     };
     let err = factory.auth_logout(&target).await.unwrap_err();
     assert_eq!(
@@ -473,6 +483,8 @@ async fn antigravity_four_auth_modes_configure_profile_probe_and_direct_credenti
         }),
         home: None,
         shared_home: None,
+        server_url: None,
+        server_password: None,
     };
     let probed = f_missing.probe_instance(&target).await.unwrap();
     assert_eq!(probed.status, ServerProviderState::Error);
@@ -600,6 +612,8 @@ exec '{mock}' "$@"
         launch: None,
         home: None,
         shared_home: None,
+        server_url: None,
+        server_password: None,
     };
 
     // 1. Discovery keeps terminal methods on Unix and advertises clientCapabilities.auth.terminal.
@@ -719,6 +733,8 @@ exec '{mock}' "$@"
         launch: None,
         home: None,
         shared_home: None,
+        server_url: None,
+        server_password: None,
     };
     let methods = sign_in::discover_methods(&factory, &target, dir.path())
         .await
@@ -791,6 +807,8 @@ exec '{mock}' "$@"
         launch: None,
         home: None,
         shared_home: None,
+        server_url: None,
+        server_password: None,
     };
     let methods = sign_in::discover_methods(&cancel_factory, &cancel_target, dir.path())
         .await
@@ -887,6 +905,8 @@ exec '{mock}' "$@"
         launch: None,
         home: None,
         shared_home: None,
+        server_url: None,
+        server_password: None,
     };
     let methods = sign_in::discover_methods(&factory, &target, dir.path())
         .await

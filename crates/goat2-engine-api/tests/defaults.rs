@@ -128,6 +128,8 @@ async fn probe_instance_with_defaults_to_probe_instance() {
         launch: None,
         home: None,
         shared_home: None,
+        server_url: None,
+        server_password: None,
     };
     for options in [ProbeOptions::default(), reload] {
         match InstanceProbeFactory
@@ -180,6 +182,8 @@ async fn probe_instance_full_defaults_to_unchanged_usage() {
         launch: None,
         home: None,
         shared_home: None,
+        server_url: None,
+        server_password: None,
     };
     let outcome = OkProbeFactory
         .probe_instance_full(&target, &ProbeOptions::default())

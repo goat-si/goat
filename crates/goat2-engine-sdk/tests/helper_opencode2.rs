@@ -34,6 +34,8 @@ fn spec(model: &ModelSelection, launch: Option<LaunchSpec>) -> SessionSpec {
             launch: Some(launch),
             home: None,
             shared_home: None,
+            server_url: None,
+            server_password: None,
         }),
         external_mcp_servers: Vec::new(),
     }
@@ -190,6 +192,8 @@ async fn instance_probe_uses_its_launch_environment() {
         }),
         home: None,
         shared_home: None,
+        server_url: None,
+        server_password: None,
     };
     let probe = factory
         .probe_instance(&target)

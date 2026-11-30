@@ -8,7 +8,7 @@ import { goatRemoteMcpConfig } from "./goatMcpConfig.ts";
 import { childPermissionRules, ownsSubagentDeny, parentPermissionBases, permissionRules, permissionUpdateNeeded, questionId, resumePermissionRules } from "./permissions.ts";
 import { projectTool } from "./project.ts";
 import { safeHost } from "./redact.ts";
-import { client, startServer, verifyServerVersion, type Sdk, type Server } from "./runtime.ts";
+import { client, passwordRedactionSecrets, startServer, verifyServerVersion, type Sdk, type Server } from "./runtime.ts";
 import { promptParts } from "./attachments.ts";
 import { contextUsage, type Usage } from "./turnUsage.ts";
 
@@ -67,8 +67,9 @@ export class OpenCodeSession implements EngineSession {
     this.config = { modelSelection: params.modelSelection, runtimeMode: params.runtimeMode };
   }
   static async create(module: Sdk, params: InitializeParams, host: EngineHost): Promise<OpenCodeSession> {
-    const server = await startServer(module, params.cwd, params.launch);
+    const server = await startServer(module, params.cwd, params.launch, params);
     const abortEvents = new AbortController();
+    const secrets = passwordRedactionSecrets(server.password);
     try {
       const api = client(module, server, params.cwd);
       await verifyServerVersion(api);
@@ -89,10 +90,10 @@ export class OpenCodeSession implements EngineSession {
       if (params.resume) await OpenCodeSession.requireIdle(api, [response.data.id, ...children.map((child) => child.id)]);
       if (params.resume) {
         const { droppedUnverifiedAllows, ...desired } = resumePermissionRules(params.runtimeMode, response.data.permission ?? [], response.data.metadata);
-        if (droppedUnverifiedAllows) safeHost(host, params).log("warn", `OpenCode session ${response.data.id}: unverified allow overrides were dropped`);
+        if (droppedUnverifiedAllows) safeHost(host, params, secrets).log("warn", `OpenCode session ${response.data.id}: unverified allow overrides were dropped`);
         if (permissionUpdateNeeded(response.data.permission ?? [], response.data.metadata, desired)) await api.session.update({ sessionID: response.data.id, ...desired }, { throwOnError: true });
       }
-      const session = new OpenCodeSession(api, server, params, safeHost(host, params, [server.password]), response.data.id, abortEvents);
+      const session = new OpenCodeSession(api, server, params, safeHost(host, params, secrets), response.data.id, abortEvents);
       if (params.resume) session.subagentsDenied = ownsSubagentDeny(response.data.permission ?? [], response.data.metadata);
       server.onExit(() => { if (!session.closed) session.broken("OpenCode server exited"); });
       if (params.resume) await session.restoreChildren(children);

@@ -483,6 +483,8 @@ async fn cursor_auth_browser_oauth_probe_and_logout_flow() {
         launch: None,
         home: None,
         shared_home: None,
+        server_url: None,
+        server_password: None,
     };
 
     // 1. Advertises browser auth method
@@ -594,6 +596,8 @@ async fn cursor_auth_cancel_stops_flow_without_saving_credential() {
         launch: None,
         home: None,
         shared_home: None,
+        server_url: None,
+        server_password: None,
     };
 
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -650,6 +654,8 @@ async fn cursor_probe_env_precedence_and_keychain_fallback_and_redaction() {
         launch: None,
         home: None,
         shared_home: None,
+        server_url: None,
+        server_password: None,
     };
     let kc_probe = kc_factory
         .probe_instance(&target)
@@ -681,6 +687,8 @@ async fn cursor_probe_env_precedence_and_keychain_fallback_and_redaction() {
         }),
         home: None,
         shared_home: None,
+        server_url: None,
+        server_password: None,
     };
     let env_probe = kc_factory
         .probe_instance(&env_target)
@@ -745,6 +753,8 @@ async fn dropping_helper_factory_cancels_active_auth_flow_and_closes_updates() {
         launch: None,
         home: None,
         shared_home: None,
+        server_url: None,
+        server_password: None,
     };
 
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -799,6 +809,8 @@ async fn second_auth_start_cancels_previous_flow_before_starting_replacement() {
         launch: None,
         home: None,
         shared_home: None,
+        server_url: None,
+        server_password: None,
     };
 
     let (tx1, mut rx1) = mpsc::unbounded_channel();
@@ -829,6 +841,8 @@ async fn second_auth_start_cancels_previous_flow_before_starting_replacement() {
         }),
         home: None,
         shared_home: None,
+        server_url: None,
+        server_password: None,
     };
     let (tx2, mut rx2) = mpsc::unbounded_channel();
     let second = factory

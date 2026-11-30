@@ -5,8 +5,9 @@ import type { EngineHost } from "../../engine.ts";
 import type { ProbeParams, ProbeResult } from "../../protocol.ts";
 import { capabilitiesForOpenCode2 } from "./capabilities.ts";
 import { modelVariantCapabilities } from "./modelRef.ts";
+import { externalServerUrl } from "../opencode/runtime.ts";
 import { startOpenCode2Runtime, type OpenCode2Runtime } from "./runtime.ts";
-import { classifyOpenCodeCliVersion, type ProbedOpenCode } from "./select.ts";
+import { classifyOpenCodeCliVersion, selectOpenCodeRuntime, type ProbedOpenCode } from "./select.ts";
 import {
   OPENCODE_USAGE_TIMEOUT_MS,
   readOpenCodeGoUsageLimits,
@@ -19,7 +20,12 @@ const exec = promisify(execFile);
 type ProbeRuntime = Pick<OpenCode2Runtime, "client" | "version" | "close" | "fetchServer">;
 export interface OpenCode2ProbeDependencies {
   select?: (params: ProbeParams) => Promise<ProbedOpenCode>;
-  startRuntime?: (options: { cwd: string; launch: ProbeParams["launch"] }) => Promise<ProbeRuntime>;
+  startRuntime?: (options: {
+    cwd: string;
+    launch: ProbeParams["launch"];
+    serverUrl?: string | null;
+    serverPassword?: string | null;
+  }) => Promise<ProbeRuntime>;
   readGoUsage?: (options: ReadOpenCodeGoUsageOptions) => Promise<OpenCodeUsageOutcome>;
   now?: () => number;
   sleep?: (milliseconds: number, signal: AbortSignal) => Promise<void>;
@@ -110,14 +116,24 @@ function projectModels(catalog: CatalogModel[], names: Map<string, string>): Ser
 
 /** Standalone v2 probe. Selection precedes startup; the running server version is authoritative. */
 export async function probeOpenCode2(params: ProbeParams, host: Pick<EngineHost, "now">, dependencies: OpenCode2ProbeDependencies = {}): Promise<ProbeResult> {
-  let installed = false;
+  const extUrl = externalServerUrl(params);
+  let installed = Boolean(extUrl);
   let version: string | null = null;
   const now = dependencies.now ?? Date.now; const budgetDeadline = (dependencies.startedAt ?? now()) + 25_000;
   const pending = (): ProbeResult => ({ installed, version, status: "warning", auth: { status: "unknown" }, models: [], checkedAt: host.now(), capabilities: capabilitiesForOpenCode2(version!), message: "OpenCode is still starting its plugins; models will appear on the next check." });
   try {
     let selected: ProbedOpenCode;
-    try { selected = await (dependencies.select ?? selectBinary)(params); }
-    catch (error) { installed = (error as NodeJS.ErrnoException)?.code !== "ENOENT"; throw error; }
+    try {
+      selected = await (dependencies.select ?? (extUrl
+        ? (p) => selectOpenCodeRuntime({
+            serverUrl: extUrl,
+            ...(p.serverPassword ? { serverPassword: p.serverPassword } : {}),
+          })
+        : selectBinary))(params);
+    } catch (error) {
+      installed = extUrl ? true : (error as NodeJS.ErrnoException)?.code !== "ENOENT";
+      throw error;
+    }
     installed = true;
     version = selected.version;
     if (selected.generation !== "v2") throw new Error("Not OpenCode 2");
@@ -128,8 +144,20 @@ export async function probeOpenCode2(params: ProbeParams, host: Pick<EngineHost,
     try {
       runtime = await bounded(remaining, startup.signal, (signal) => {
         const pendingStart = dependencies.startRuntime
-          ? dependencies.startRuntime({ cwd, launch: params.launch })
-          : startOpenCode2Runtime({ cwd, launch: params.launch, signal, startupTimeoutMs: Math.min(15_000, remaining) });
+          ? dependencies.startRuntime({
+              cwd,
+              launch: params.launch,
+              ...(params.serverUrl !== undefined ? { serverUrl: params.serverUrl } : {}),
+              ...(params.serverPassword !== undefined ? { serverPassword: params.serverPassword } : {}),
+            })
+          : startOpenCode2Runtime({
+              cwd,
+              launch: params.launch,
+              ...(params.serverUrl !== undefined ? { serverUrl: params.serverUrl } : {}),
+              ...(params.serverPassword !== undefined ? { serverPassword: params.serverPassword } : {}),
+              signal,
+              startupTimeoutMs: Math.min(15_000, remaining),
+            });
         void pendingStart.then((late) => { if (signal.aborted) void late.close().catch(() => {}); }, () => {});
         return pendingStart;
       });
@@ -193,13 +221,13 @@ export async function probeOpenCode2(params: ProbeParams, host: Pick<EngineHost,
         if (serverUsage !== undefined) {
           usageOutcome = serverUsage;
         } else {
-          // Only 404/405/text/html falls back to legacy Go credentials.
+          // Only 404/405/text/html falls back to legacy Go credentials (skip in external-server mode).
           const fake2 = (
             params.launch?.env?.GOAT2_ENGINE_HELPER_SDK_OPENCODE2 ??
             process.env.GOAT2_ENGINE_HELPER_SDK_OPENCODE2
           )?.trim();
           const fallbackRemaining = Math.max(0, budgetDeadline - now());
-          if (fallbackRemaining > 0 && (dependencies.readGoUsage || !fake2)) {
+          if (fallbackRemaining > 0 && (dependencies.readGoUsage || (!fake2 && !extUrl))) {
             usageOutcome = await (dependencies.readGoUsage ?? readOpenCodeGoUsageLimits)({
               providerInstanceId,
               checkedAt,
@@ -232,7 +260,22 @@ export async function probeOpenCode2(params: ProbeParams, host: Pick<EngineHost,
             : { usageClear: true }),
       };
     } finally { await bounded(3_000, startup.signal, () => runtime.close()); }
-  } catch {
+  } catch (error) {
+    if (extUrl) {
+      const detail = error instanceof Error ? error.message.toLowerCase() : "";
+      const unauthorized = detail.includes("401") || detail.includes("unauthorized") || detail.includes("rejected the password");
+      return {
+        installed: true,
+        version,
+        status: "error",
+        auth: { status: unauthorized ? "unauthenticated" : "unknown" },
+        models: [],
+        checkedAt: host.now(),
+        message: unauthorized
+          ? "OpenCode server rejected authentication. Check the server URL and password."
+          : "Couldn't reach the configured OpenCode server. Check that the server is running and the URL is correct.",
+      };
+    }
     return { installed, version, cli: installed ? "present" : "missing", status: "error", auth: { status: "unknown" }, models: [], checkedAt: host.now(), message: "OpenCode could not be probed", ...(installed ? {} : { usageClear: true }) };
   }
 }

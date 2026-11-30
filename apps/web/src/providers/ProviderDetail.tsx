@@ -532,6 +532,27 @@ export function validateAutoCompactWindow(raw: string): string | null {
     : "Enter an integer between 100000 and 1000000 tokens.";
 }
 
+/** Validate OpenCode external `serverUrl` (`http://` or `https://`, no embedded credentials). */
+export function validateOpenCodeServerUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/[\r\n\0\s]/.test(trimmed)) {
+    return "Enter a valid http:// or https:// URL.";
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return "Server URL must start with http:// or https://.";
+    }
+    if (parsed.username || parsed.password) {
+      return "Do not include credentials in the URL; use Server password instead.";
+    }
+    return null;
+  } catch {
+    return "Enter a valid http:// or https:// URL.";
+  }
+}
+
 function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boolean; onToggle: () => void }) {
   const call = useProviderCall();
   const act = useAction();
@@ -540,6 +561,9 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
   const [launchArgs, setLaunchArgs] = useState("");
   const [autoCompactWindow, setAutoCompactWindow] = useState("");
   const [autoCompactError, setAutoCompactError] = useState<string | null>(null);
+  const [opencodeServerUrl, setOpencodeServerUrl] = useState("");
+  const [opencodeServerUrlError, setOpencodeServerUrlError] = useState<string | null>(null);
+  const [opencodeServerPassword, setOpencodeServerPassword] = useState("");
   const [home, setHome] = useState("");
   const [shadowHome, setShadowHome] = useState("");
   const [agyMethod, setAgyMethod] = useState(() => {
@@ -565,7 +589,9 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
   useEffect(() => {
     const t = e.probe.auth.type;
     setAgyMethod(t && ANTIGRAVITY_AUTH_MODES.some(([id]) => id === t) ? t : "oauth-personal");
-    setProgram(""); setLaunchArgs(""); setAutoCompactWindow(""); setAutoCompactError(null); setHome(""); setShadowHome("");
+    setProgram(""); setLaunchArgs(""); setAutoCompactWindow(""); setAutoCompactError(null);
+    setOpencodeServerUrl(""); setOpencodeServerUrlError(null); setOpencodeServerPassword("");
+    setHome(""); setShadowHome("");
     setAgyApiKey(""); setAgyGcpProject(""); setAgyGcpLocation("");
     setAcpCommandPath(""); setAcpCommandArgs(""); setAcpAuthMethodId(""); setAcpDistribution("auto");
     setVarName(""); setVarValue("");
@@ -575,6 +601,7 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
   const homeKey = HOME_KEYS[e.driver];
   const customHome = homeKey ? config.includes(homeKey) : false;
   const isClaude = e.driver === "claudeAgent";
+  const isOpencode = e.driver === "opencode";
   const isCodexExtra = e.driver === "codex" && e.instanceId !== e.driver;
   const isAntigravity = e.driver === "antigravity";
   const isAcp = e.driver === "acpRegistry";
@@ -584,6 +611,7 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
     e.probe.binaryPath ? `Program ${e.probe.binaryPath}` : null,
     config.includes("launchArgs") ? "custom args" : null,
     config.includes("autoCompactWindow") ? "auto-compact" : null,
+    config.includes("serverUrl") ? "external server" : null,
     variables.length ? `${variables.length} variable${variables.length === 1 ? "" : "s"}` : null,
     customHome ? "custom home" : null,
     config.includes("shadowHomePath") ? "shadow home" : null,
@@ -649,6 +677,36 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
                 </div>
               )}
             </Row>
+          ) : null}
+          {isOpencode ? (
+            <>
+              <Row label="Server URL" actions={config.includes("serverUrl")
+                ? <Button onClick={() => { setOpencodeServerUrlError(null); void patch("opencode-url-clear", { config: { serverUrl: null } }); }} disabled={act.busy !== null}>Clear</Button>
+                : <Button onClick={() => {
+                    const trimmed = opencodeServerUrl.trim();
+                    const validationError = validateOpenCodeServerUrl(trimmed);
+                    if (validationError) { setOpencodeServerUrlError(validationError); return; }
+                    setOpencodeServerUrlError(null);
+                    void patch("opencode-url", { config: { serverUrl: trimmed } }).then((ok) => { if (ok) setOpencodeServerUrl(""); });
+                  }} disabled={act.busy !== null || !opencodeServerUrl.trim()}>Set</Button>}>
+                {config.includes("serverUrl") ? (
+                  "Configured"
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                    {field("Server URL", opencodeServerUrl, (v) => {
+                      setOpencodeServerUrl(v);
+                      setOpencodeServerUrlError(v.trim() ? validateOpenCodeServerUrl(v) : null);
+                    }, "http://127.0.0.1:4096")}
+                    <ErrorLine error={opencodeServerUrlError} />
+                  </div>
+                )}
+              </Row>
+              <Row label="Server password" actions={config.includes("serverPassword")
+                ? <Button onClick={() => void patch("opencode-password-clear", { config: { serverPassword: null } })} disabled={act.busy !== null}>Clear</Button>
+                : <Button onClick={() => { const val = opencodeServerPassword.trim(); setOpencodeServerPassword(""); void patch("opencode-password", { config: { serverPassword: val } }); }} disabled={act.busy !== null || !opencodeServerPassword.trim()}>Set</Button>}>
+                {config.includes("serverPassword") ? "Configured" : field("Server password", opencodeServerPassword, setOpencodeServerPassword, "Optional (kept private)", true)}
+              </Row>
+            </>
           ) : null}
           {homeKey ? (
             <Row label="Home folder" actions={customHome

@@ -107,7 +107,12 @@ export class OpenCode2Session implements EngineSession {
     for (const entry of catalog) this.catalog.set(`${entry.providerID}/${entry.id}`, entry);
   }
   static async create(params: InitializeParams, host: EngineHost, wait: OpenCode2Delay = delay): Promise<OpenCode2Session> {
-    const runtime = await startOpenCode2Runtime({ cwd: params.cwd, launch: params.launch });
+    const runtime = await startOpenCode2Runtime({
+      cwd: params.cwd,
+      launch: params.launch,
+      ...(params.serverUrl !== undefined ? { serverUrl: params.serverUrl } : {}),
+      ...(params.serverPassword !== undefined ? { serverPassword: params.serverPassword } : {}),
+    });
     return this.fromRuntime(runtime, params, host, wait);
   }
   static async fromRuntime(runtime: OpenCode2Runtime, params: InitializeParams, host: EngineHost, wait: OpenCode2Delay = delay): Promise<OpenCode2Session> {

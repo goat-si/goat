@@ -66,6 +66,8 @@ async fn launch(stored: Option<&'static str>) -> (Value, Option<String>) {
             }),
             home: None,
             shared_home: None,
+            server_url: None,
+            server_password: None,
         }),
         external_mcp_servers: Vec::new(),
     };

@@ -1946,6 +1946,8 @@ async fn a_replaced_launch_goes_when_its_last_session_ends() {
         launch: None,
         home: None,
         shared_home: None,
+        server_url: None,
+        server_password: None,
     };
     registry.prepare("antigravity-acp".into()).await.unwrap();
     let engine = registry.factory("antigravity-acp");

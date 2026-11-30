@@ -292,7 +292,88 @@ impl HelperFactory {
                 Value::Array(external_mcp_servers),
             );
         }
+        if let Some(target) = spec.instance.as_ref() {
+            insert_external_server(
+                &mut params,
+                target.server_url.as_deref(),
+                target.server_password.as_deref(),
+            );
+        }
         params
+    }
+
+    fn probe_params(
+        &self,
+        instance_id: Option<&str>,
+        home: Option<&Path>,
+        launch: Option<&LaunchSpec>,
+        server_url: Option<&str>,
+        server_password: Option<&str>,
+    ) -> Value {
+        let credential_path = self
+            .credential_path(instance_id, home)
+            .map(|p| p.to_string_lossy().into_owned());
+        let mut params = json!({
+            "protocol": PROTOCOL_VERSION,
+            "engine": self.engine.wire_name(),
+            "cwd": Value::Null,
+            "launch": launch_json(launch),
+            "instanceId": instance_id,
+            "credentialPath": credential_path,
+        });
+        insert_external_server(&mut params, server_url, server_password);
+        params
+    }
+
+    fn generate_text_params(
+        &self,
+        target: &ProviderTarget,
+        request: &goat2_engine_api::TextGenerationRequest,
+    ) -> Value {
+        let credential_path = self
+            .credential_path(Some(target.instance_id.as_str()), target.home.as_deref())
+            .map(|p| p.to_string_lossy().into_owned());
+        let timeout_ms = u64::try_from(request.timeout.as_millis())
+            .unwrap_or(u64::MAX)
+            .max(1);
+        let mut params = json!({
+            "protocol": PROTOCOL_VERSION,
+            "engine": self.engine.wire_name(),
+            "model": request.model,
+            "reasoningEffort": request.reasoning_effort,
+            "prompt": request.prompt,
+            "outputSchema": request.output_schema,
+            "cwd": request.cwd.to_string_lossy(),
+            "timeoutMs": timeout_ms,
+            "launch": launch_json(target.launch.as_ref()),
+            "instanceId": target.instance_id,
+            "credentialPath": credential_path,
+        });
+        insert_external_server(
+            &mut params,
+            target.server_url.as_deref(),
+            target.server_password.as_deref(),
+        );
+        params
+    }
+}
+
+/// Attach optional external-server fields (`serverUrl` and, only when `serverUrl` is present,
+/// `serverPassword`) to helper RPC payloads. Never logs or formats `server_password`.
+fn insert_external_server(
+    params: &mut Value,
+    server_url: Option<&str>,
+    server_password: Option<&str>,
+) {
+    let Some(url) = server_url.map(str::trim).filter(|u| !u.is_empty()) else {
+        return;
+    };
+    let Value::Object(map) = params else {
+        return;
+    };
+    map.insert("serverUrl".into(), Value::String(url.to_owned()));
+    if let Some(password) = server_password.filter(|p| !p.is_empty()) {
+        map.insert("serverPassword".into(), Value::String(password.to_owned()));
     }
 }
 
@@ -388,7 +469,7 @@ impl EngineFactory for HelperFactory {
     /// model checks) and exits. A `capabilities` field next to the probe result replaces the
     /// static capabilities until the next successful probe says otherwise.
     async fn probe(&self) -> Result<ProviderProbeResult, EngineError> {
-        self.probe_full_with(Some(self.driver.driver_kind()), None, None)
+        self.probe_full_with(Some(self.driver.driver_kind()), None, None, None, None)
             .await
             .map(|outcome| outcome.probe)
     }
@@ -404,6 +485,8 @@ impl EngineFactory for HelperFactory {
             Some(target.instance_id.as_str()),
             target.home.as_deref(),
             target.launch.as_ref(),
+            target.server_url.as_deref(),
+            target.server_password.as_deref(),
         )
         .await
         .map(|outcome| outcome.probe)
@@ -420,6 +503,8 @@ impl EngineFactory for HelperFactory {
             Some(target.instance_id.as_str()),
             target.home.as_deref(),
             target.launch.as_ref(),
+            target.server_url.as_deref(),
+            target.server_password.as_deref(),
         )
         .await
     }
@@ -624,19 +709,11 @@ impl HelperFactory {
         instance_id: Option<&str>,
         home: Option<&Path>,
         launch: Option<&LaunchSpec>,
+        server_url: Option<&str>,
+        server_password: Option<&str>,
     ) -> Result<ProbeOutcome, EngineError> {
         let (mut process, client, _inbound) = self.spawn(None)?;
-        let credential_path = self
-            .credential_path(instance_id, home)
-            .map(|p| p.to_string_lossy().into_owned());
-        let params = json!({
-            "protocol": PROTOCOL_VERSION,
-            "engine": self.engine.wire_name(),
-            "cwd": Value::Null,
-            "launch": launch_json(launch),
-            "instanceId": instance_id,
-            "credentialPath": credential_path,
-        });
+        let params = self.probe_params(instance_id, home, launch, server_url, server_password);
         let answer = client.call("probe", params, PROBE_TIMEOUT).await;
         let _ = client.call("shutdown", json!({}), SHUTDOWN_TIMEOUT).await;
         client.connection.close_input().await;
@@ -716,25 +793,7 @@ impl HelperFactory {
         request: goat2_engine_api::TextGenerationRequest,
     ) -> Result<Value, EngineError> {
         let (mut process, client, _inbound) = self.spawn(None)?;
-        let credential_path = self
-            .credential_path(Some(target.instance_id.as_str()), target.home.as_deref())
-            .map(|p| p.to_string_lossy().into_owned());
-        let timeout_ms = u64::try_from(request.timeout.as_millis())
-            .unwrap_or(u64::MAX)
-            .max(1);
-        let params = json!({
-            "protocol": PROTOCOL_VERSION,
-            "engine": self.engine.wire_name(),
-            "model": request.model,
-            "reasoningEffort": request.reasoning_effort,
-            "prompt": request.prompt,
-            "outputSchema": request.output_schema,
-            "cwd": request.cwd.to_string_lossy(),
-            "timeoutMs": timeout_ms,
-            "launch": launch_json(target.launch.as_ref()),
-            "instanceId": target.instance_id,
-            "credentialPath": credential_path,
-        });
+        let params = self.generate_text_params(target, &request);
         let answer = client.call("generate_text", params, request.timeout).await;
         let _ = client.call("shutdown", json!({}), SHUTDOWN_TIMEOUT).await;
         client.connection.close_input().await;
@@ -1875,5 +1934,92 @@ mod auth_tests {
                 }
             ])
         );
+    }
+
+    #[test]
+    fn opencode_external_server_fields_wire_into_initialize_probe_and_generate_text() {
+        use goat2_contracts::{EngineConfig, ModelSelection, RuntimeMode};
+        use goat2_engine_api::{McpEndpoint, TextGenerationRequest};
+
+        let opencode = HelperFactory::new(
+            EngineDriver::Opencode,
+            HelperLaunch::new("node", "helper.js"),
+        )
+        .expect("opencode factory");
+
+        let target = ProviderTarget {
+            instance_id: ProviderInstanceId::from("opencode"),
+            launch: None,
+            home: None,
+            shared_home: None,
+            server_url: Some("http://127.0.0.1:4096".into()),
+            server_password: Some("ext-pw-canary-42".into()),
+        };
+
+        let spec = SessionSpec {
+            thread_id: ThreadId::from("thr_oc"),
+            engine: EngineConfig {
+                provider_instance_id: ProviderInstanceId::from("opencode"),
+                model_selection: ModelSelection {
+                    instance_id: ProviderInstanceId::from("opencode"),
+                    model: "openai/gpt-5".into(),
+                    options: None,
+                },
+                runtime_mode: RuntimeMode::FullAccess,
+                cwd: "/tmp/ws".into(),
+            },
+            resume: None,
+            mcp: McpEndpoint {
+                url: "http://127.0.0.1:4242/mcp".into(),
+                bearer_token: "sdk-goat-tok-01234567".into(),
+            },
+            host_generation: 1,
+            process_generation: 1,
+            instructions: None,
+            instance: Some(target.clone()),
+            external_mcp_servers: Vec::new(),
+        };
+
+        let init = opencode.initialize_params(&spec);
+        assert_eq!(init["serverUrl"], "http://127.0.0.1:4096");
+        assert_eq!(init["serverPassword"], "ext-pw-canary-42");
+
+        let probe = opencode.probe_params(
+            Some(target.instance_id.as_str()),
+            None,
+            None,
+            target.server_url.as_deref(),
+            target.server_password.as_deref(),
+        );
+        assert_eq!(probe["serverUrl"], "http://127.0.0.1:4096");
+        assert_eq!(probe["serverPassword"], "ext-pw-canary-42");
+
+        let gen_req = TextGenerationRequest {
+            thread_id: None,
+            model: "openai/gpt-5".into(),
+            reasoning_effort: None,
+            prompt: "hi".into(),
+            output_schema: json!({"type": "object"}),
+            cwd: PathBuf::from("/tmp/ws"),
+            timeout: Duration::from_secs(30),
+        };
+        let generated = opencode.generate_text_params(&target, &gen_req);
+        assert_eq!(generated["serverUrl"], "http://127.0.0.1:4096");
+        assert_eq!(generated["serverPassword"], "ext-pw-canary-42");
+
+        // Without server_url, server_password is never sent over stdio.
+        let no_url = ProviderTarget {
+            server_url: None,
+            ..target
+        };
+        let probe_no_url = opencode.probe_params(
+            Some("opencode"),
+            None,
+            None,
+            no_url.server_url.as_deref(),
+            no_url.server_password.as_deref(),
+        );
+        assert!(probe_no_url.get("serverUrl").is_none());
+        assert!(probe_no_url.get("serverPassword").is_none());
     }
 }

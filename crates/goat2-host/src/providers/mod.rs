@@ -104,10 +104,15 @@ pub struct ProviderInstance {
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
-    /// v1 per-instance settings (binaryPath, homePath, shadowHomePath, launchArgs), checked per
-    /// driver. Paths: never logged or put on the providers frame.
+    /// v1 per-instance settings (binaryPath, homePath, shadowHomePath, launchArgs, serverUrl),
+    /// checked per driver. Non-secret values only; secret config keys live in `provider-secrets.json`
+    /// and are listed by name in `secret_config`. Never logged or put on the providers frame.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub config: BTreeMap<String, String>,
+    /// Names of secret config keys (e.g. OpenCode `serverPassword`, Antigravity `apiKey`) whose
+    /// values live in `provider-secrets.json` (0600) under `__config__:<key>`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret_config: Vec<String>,
     /// Names of the instance's environment variables; their values live in the secrets file.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub environment: Vec<String>,
@@ -126,6 +131,7 @@ impl std::fmt::Debug for ProviderInstance {
             .field("enabled", &self.enabled)
             .field("display_name", &self.display_name)
             .field("config", &self.config.keys().collect::<Vec<_>>())
+            .field("secret_config", &self.secret_config)
             .field("environment", &self.environment)
             .field("sign_in_environment", &self.sign_in_environment)
             .finish()
@@ -265,10 +271,11 @@ impl Providers {
         };
         for instance in &instances {
             if instance.driver == crate::engine::acp::ANTIGRAVITY {
+                let full_config = merged_config(instance, secrets.get(&instance.instance_id));
                 crate::engine::acp::update_antigravity_auth(
                     data_dir,
                     &instance.instance_id,
-                    &instance.config,
+                    &full_config,
                 );
             }
         }
@@ -355,13 +362,14 @@ impl Providers {
                         sensitive: Some(true),
                     })
                     .collect();
-                let merged = settings::apply_environment(
-                    &state.secrets.get(instance_id).cloned().unwrap_or_default(),
-                    &patch,
-                )?;
-                instance.environment = merged.keys().cloned().collect();
+                let existing_secrets = state.secrets.get(instance_id).cloned().unwrap_or_default();
+                let (mut config_secrets, env_secrets) =
+                    partition_instance_secrets(&existing_secrets);
+                let merged_env = settings::apply_environment(&env_secrets, &patch)?;
+                instance.environment = merged_env.keys().cloned().collect();
+                config_secrets.extend(merged_env);
                 let mut secrets = state.secrets.clone();
-                secrets.insert(instance_id.to_owned(), merged);
+                secrets.insert(instance_id.to_owned(), config_secrets);
                 (instances, secrets, state.settings_version)
             };
             settings::save_private(&self.secrets_path, &secrets)
@@ -1226,7 +1234,7 @@ impl Providers {
             )));
         }
         let _writer = self.writer.lock().expect("provider settings writer");
-        let (instances, secrets, secrets_changed, version) = {
+        let (instances, secrets, secrets_changed, full_config, version) = {
             let state = self.state.lock().expect("providers");
             // Ids name folders, and macOS folders ignore case: two ids that differ only in
             // case would share one home (and its credentials).
@@ -1269,13 +1277,30 @@ impl Providers {
             let signed_in_names = existing
                 .map(|i| i.sign_in_environment.clone())
                 .unwrap_or_default();
-            next.config = settings::apply_config(
+            let existing_secrets = state.secrets.get(&next.instance_id);
+            let current_full_config = existing
+                .map(|i| merged_config(i, existing_secrets))
+                .unwrap_or_default();
+            let full_config = settings::apply_config(
                 &next.driver,
                 next.instance_id == next.driver,
-                &existing.map(|i| i.config.clone()).unwrap_or_default(),
+                &current_full_config,
                 config,
             )
             .map_err(ProviderRefusal::Invalid)?;
+            let mut non_secret_config = BTreeMap::new();
+            let mut secret_config_names = Vec::new();
+            let mut config_secrets = BTreeMap::new();
+            for (k, v) in &full_config {
+                if settings::is_secret_config_key(&next.driver, k) {
+                    secret_config_names.push(k.clone());
+                    config_secrets.insert(secret_config_storage_key(k), v.clone());
+                } else {
+                    non_secret_config.insert(k.clone(), v.clone());
+                }
+            }
+            next.config = non_secret_config;
+            next.secret_config = secret_config_names;
             if next.driver == ACP_REGISTRY
                 && let Some(registry) = self.registry.get()
             {
@@ -1300,20 +1325,16 @@ impl Providers {
                     ));
                 }
             }
-            let values = settings::apply_environment(
-                &state
-                    .secrets
-                    .get(&next.instance_id)
-                    .cloned()
-                    .unwrap_or_default(),
-                environment,
-            )
-            .map_err(ProviderRefusal::Invalid)?;
-            next.environment = values.keys().cloned().collect();
+            let (_, existing_env) = existing_secrets
+                .map(partition_instance_secrets)
+                .unwrap_or_default();
+            let env_values = settings::apply_environment(&existing_env, environment)
+                .map_err(ProviderRefusal::Invalid)?;
+            next.environment = env_values.keys().cloned().collect();
             // Names a sign-in set stay marked while the instance still has them.
             next.sign_in_environment = signed_in_names
                 .into_iter()
-                .filter(|name| values.contains_key(name))
+                .filter(|name| env_values.contains_key(name))
                 .collect();
             match instances
                 .iter_mut()
@@ -1324,14 +1345,22 @@ impl Providers {
             }
             // Values first, then the instance that names them; both atomic. Nothing changes in
             // memory unless both are saved.
+            let mut combined_secrets = env_values;
+            combined_secrets.extend(config_secrets);
             let mut secrets = state.secrets.clone();
-            if values.is_empty() {
+            if combined_secrets.is_empty() {
                 secrets.remove(&next.instance_id);
             } else {
-                secrets.insert(next.instance_id.clone(), values);
+                secrets.insert(next.instance_id.clone(), combined_secrets);
             }
             let changed = secrets != state.secrets;
-            (instances, secrets, changed, state.settings_version)
+            (
+                instances,
+                secrets,
+                changed,
+                full_config,
+                state.settings_version,
+            )
         };
         // Saved with only the writer mutex held (never the state: probes, publishing and
         // refreshes go on meanwhile). Until the apply below, readers see the old settings; the
@@ -1356,7 +1385,7 @@ impl Providers {
                 crate::engine::acp::update_antigravity_auth(
                     &self.data_dir,
                     &next.instance_id,
-                    &next.config,
+                    &full_config,
                 );
             }
             if !next.enabled {
@@ -1784,16 +1813,25 @@ impl Providers {
                 // Names only: values (paths, secrets) never go on the frame.
                 // `readMiniMaxCodeQuota` is exposed iff enabled (`"true"`), so the UI toggle
                 // matches host polling behavior 1:1 even if `"false"` was stored.
-                config: instance
-                    .config
+                config: {
+                    let mut names: std::collections::BTreeSet<String> = instance
+                        .config
+                        .iter()
+                        .filter(|(k, v)| {
+                            k.as_str() != settings::READ_MINIMAX_CODE_QUOTA
+                                || v.trim().eq_ignore_ascii_case("true")
+                        })
+                        .map(|(k, _)| k.clone())
+                        .collect();
+                    names.extend(instance.secret_config.iter().cloned());
+                    names.into_iter().collect()
+                },
+                environment: instance
+                    .environment
                     .iter()
-                    .filter(|(k, v)| {
-                        k.as_str() != settings::READ_MINIMAX_CODE_QUOTA
-                            || v.trim().eq_ignore_ascii_case("true")
-                    })
-                    .map(|(k, _)| k.clone())
+                    .filter(|name| !is_secret_config_storage_key(name))
+                    .cloned()
                     .collect(),
-                environment: instance.environment.clone(),
             });
         }
         out
@@ -2115,15 +2153,30 @@ impl Providers {
             Some(home)
         };
         // Only the variables the instance names: a value left over from a save that failed
-        // halfway is never used.
-        let mut env: BTreeMap<String, String> = {
+        // halfway is never used. Secret config entries (`__config__:<key>`) are explicitly
+        // excluded from child-process environment variables.
+        let (mut env, server_password): (BTreeMap<String, String>, Option<String>) = {
             let state = self.state.lock().expect("providers");
             let values = state.secrets.get(&instance.instance_id);
-            instance
+            let env = instance
                 .environment
                 .iter()
+                .filter(|name| !is_secret_config_storage_key(name))
                 .filter_map(|name| Some((name.clone(), values?.get(name)?.clone())))
-                .collect()
+                .collect();
+            let server_password = if instance.driver == "opencode"
+                && instance
+                    .secret_config
+                    .iter()
+                    .any(|key| key == settings::SERVER_PASSWORD)
+            {
+                values
+                    .and_then(|map| map.get(&secret_config_storage_key(settings::SERVER_PASSWORD)))
+                    .cloned()
+            } else {
+                None
+            };
+            (env, server_password)
         };
         if instance.driver == "claudeAgent"
             && let Some(window) = instance
@@ -2137,6 +2190,11 @@ impl Providers {
                 window.to_owned(),
             );
         }
+        let server_url = if instance.driver == "opencode" {
+            instance.config.get(settings::SERVER_URL).cloned()
+        } else {
+            None
+        };
         let binary = path_of(settings::BINARY_PATH);
         let args = instance
             .config
@@ -2150,8 +2208,48 @@ impl Providers {
             launch,
             home,
             shared_home: path_of(settings::HOME_PATH),
+            server_url,
+            server_password,
         })
     }
+}
+
+pub(crate) fn secret_config_storage_key(key: &str) -> String {
+    format!("{}{key}", settings::SECRET_CONFIG_PREFIX)
+}
+
+fn is_secret_config_storage_key(name: &str) -> bool {
+    name.starts_with(settings::SECRET_CONFIG_PREFIX)
+}
+
+fn partition_instance_secrets(
+    values: &BTreeMap<String, String>,
+) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
+    let mut config_secrets = BTreeMap::new();
+    let mut env_secrets = BTreeMap::new();
+    for (k, v) in values {
+        if is_secret_config_storage_key(k) {
+            config_secrets.insert(k.clone(), v.clone());
+        } else {
+            env_secrets.insert(k.clone(), v.clone());
+        }
+    }
+    (config_secrets, env_secrets)
+}
+
+fn merged_config(
+    instance: &ProviderInstance,
+    secrets: Option<&BTreeMap<String, String>>,
+) -> BTreeMap<String, String> {
+    let mut full = instance.config.clone();
+    if let Some(values) = secrets {
+        for key in &instance.secret_config {
+            if let Some(val) = values.get(&secret_config_storage_key(key)) {
+                full.insert(key.clone(), val.clone());
+            }
+        }
+    }
+    full
 }
 
 /// v1 `ProviderInstanceId` (providerInstance.ts slug): a letter, then letters, digits, `_` or
@@ -3771,6 +3869,233 @@ mod probe_full_usage_tests {
                 .as_ref()
                 .and_then(|l| l.env.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW"))
                 .is_none()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn opencode_server_password_stored_in_0600_secrets_and_never_in_instances_or_env() {
+        let dir = crate::server::test_support::private_tempdir();
+        let path = dir.path().to_path_buf();
+        let opts = HostOptions {
+            memory_sample: Duration::from_secs(3600),
+            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+        };
+        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
+        let stall = crate::stall::StallRecorder::open(&path).unwrap();
+        let fake = Arc::new(crate::engine::fake::FakeEngine::new(
+            crate::engine::fake::FakeScript::default(),
+        ));
+        fake.set_probe(Ok(serde_json::from_value(serde_json::json!({
+            "installed": true, "version": "2.1.0", "status": "ready",
+            "auth": { "status": "authenticated" },
+            "models": [], "checkedAt": "2026-11-30T00:00:00Z"
+        }))
+        .unwrap()));
+        let mut factories: BTreeMap<String, Arc<dyn crate::engine::EngineFactory>> =
+            BTreeMap::new();
+        factories.insert("codex".into(), fake.clone());
+        factories.insert("opencode".into(), fake.clone());
+        let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        let _rx = host.watch_providers();
+        let start = Instant::now();
+        while host.current_providers().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        const PW: &str = "opencode-secret-pw-987654321";
+        let providers = &host.inner.providers;
+        providers
+            .set_instance(
+                &host,
+                ProviderInstance {
+                    instance_id: "opencode".into(),
+                    driver: "opencode".into(),
+                    enabled: true,
+                    ..Default::default()
+                },
+                &goat2_contracts::ProviderConfigPatch(BTreeMap::from([
+                    (
+                        settings::SERVER_URL.to_owned(),
+                        Some("https://opencode.internal:4096".to_owned()),
+                    ),
+                    (settings::SERVER_PASSWORD.to_owned(), Some(PW.to_owned())),
+                ])),
+                &[goat2_contracts::ProviderEnvironmentPatch {
+                    name: "CUSTOM_VAR".to_owned(),
+                    value: Some("custom-val".to_owned()),
+                    sensitive: Some(true),
+                }],
+            )
+            .unwrap();
+
+        // 1. Plaintext password MUST NOT appear in provider-instances.json or wire frames.
+        let instances_raw = std::fs::read_to_string(path.join("provider-instances.json")).unwrap();
+        assert!(
+            !instances_raw.contains(PW),
+            "serverPassword leaked to provider-instances.json: {instances_raw}"
+        );
+        let secrets_path = path.join("provider-secrets.json");
+        let secrets_raw = std::fs::read_to_string(&secrets_path).unwrap();
+        assert!(
+            secrets_raw.contains(PW),
+            "serverPassword missing from secrets"
+        );
+        assert!(secrets_raw.contains("__config__:serverPassword"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&secrets_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "provider-secrets.json must be 0600");
+        }
+
+        let wire = host.current_providers().unwrap();
+        let wire_json = serde_json::to_string(&wire).unwrap();
+        assert!(
+            !wire_json.contains(PW),
+            "serverPassword leaked onto providers wire: {wire_json}"
+        );
+        assert!(
+            !wire_json.contains("__config__:"),
+            "internal secret prefix leaked onto providers wire: {wire_json}"
+        );
+        let entry = wire
+            .iter()
+            .find(|e| e.instance_id.as_str() == "opencode")
+            .unwrap();
+        assert!(entry.config.contains(&settings::SERVER_URL.to_owned()));
+        assert!(entry.config.contains(&settings::SERVER_PASSWORD.to_owned()));
+        assert_eq!(entry.environment, vec!["CUSTOM_VAR".to_owned()]);
+
+        // 2. target_of populates server_url & server_password and excludes __config__: from env.
+        let inst = providers.instance("opencode").unwrap();
+        let target = providers.target_of(&inst).unwrap();
+        assert_eq!(
+            target.server_url.as_deref(),
+            Some("https://opencode.internal:4096")
+        );
+        assert_eq!(target.server_password.as_deref(), Some(PW));
+        let launch_env = &target.launch.as_ref().unwrap().env;
+        assert_eq!(
+            launch_env.get("CUSTOM_VAR").map(String::as_str),
+            Some("custom-val")
+        );
+        assert!(
+            launch_env
+                .keys()
+                .all(|k| !k.starts_with(settings::SECRET_CONFIG_PREFIX) && k != "serverPassword"),
+            "secret config leaked into child env: {launch_env:?}"
+        );
+
+        // 3. Updating serverUrl alone preserves stored serverPassword.
+        providers
+            .set_instance(
+                &host,
+                ProviderInstance {
+                    instance_id: "opencode".into(),
+                    driver: "opencode".into(),
+                    enabled: true,
+                    ..Default::default()
+                },
+                &goat2_contracts::ProviderConfigPatch(BTreeMap::from([(
+                    settings::SERVER_URL.to_owned(),
+                    Some("http://127.0.0.1:4097".to_owned()),
+                )])),
+                &[],
+            )
+            .unwrap();
+        let inst2 = providers.instance("opencode").unwrap();
+        let target2 = providers.target_of(&inst2).unwrap();
+        assert_eq!(target2.server_url.as_deref(), Some("http://127.0.0.1:4097"));
+        assert_eq!(target2.server_password.as_deref(), Some(PW));
+
+        // 4. Reload from disk restores both server_url and server_password.
+        let mut reload_factories: BTreeMap<String, Arc<dyn crate::engine::EngineFactory>> =
+            BTreeMap::new();
+        reload_factories.insert("opencode".into(), fake.clone());
+        let reloaded = Providers::open(&path, reload_factories);
+        let reloaded_inst = reloaded.instance("opencode").unwrap();
+        let reloaded_target = reloaded.target_of(&reloaded_inst).unwrap();
+        assert_eq!(
+            reloaded_target.server_url.as_deref(),
+            Some("http://127.0.0.1:4097")
+        );
+        assert_eq!(reloaded_target.server_password.as_deref(), Some(PW));
+
+        // 5. Clearing serverPassword removes it from secrets, wire config, and target_of.
+        providers
+            .set_instance(
+                &host,
+                ProviderInstance {
+                    instance_id: "opencode".into(),
+                    driver: "opencode".into(),
+                    enabled: true,
+                    ..Default::default()
+                },
+                &goat2_contracts::ProviderConfigPatch(BTreeMap::from([(
+                    settings::SERVER_PASSWORD.to_owned(),
+                    None,
+                )])),
+                &[],
+            )
+            .unwrap();
+        let secrets_after_clear = std::fs::read_to_string(&secrets_path).unwrap();
+        assert!(!secrets_after_clear.contains(PW));
+        assert!(!secrets_after_clear.contains("__config__:serverPassword"));
+        let target3 = providers
+            .target_of(&providers.instance("opencode").unwrap())
+            .unwrap();
+        assert_eq!(target3.server_password, None);
+        assert_eq!(target3.server_url.as_deref(), Some("http://127.0.0.1:4097"));
+        let entry_after = host
+            .current_providers()
+            .unwrap()
+            .into_iter()
+            .find(|e| e.instance_id.as_str() == "opencode")
+            .unwrap();
+        assert!(
+            !entry_after
+                .config
+                .contains(&settings::SERVER_PASSWORD.to_owned())
+        );
+
+        // 6. User-added OpenCode instance: delete_instance cleans up its stored serverPassword.
+        const PW2: &str = "opencode-extra-secret-pw-55555";
+        providers
+            .set_instance(
+                &host,
+                ProviderInstance {
+                    instance_id: "opencode-2".into(),
+                    driver: "opencode".into(),
+                    enabled: true,
+                    ..Default::default()
+                },
+                &goat2_contracts::ProviderConfigPatch(BTreeMap::from([
+                    (
+                        settings::SERVER_URL.to_owned(),
+                        Some("http://127.0.0.1:4098".to_owned()),
+                    ),
+                    (settings::SERVER_PASSWORD.to_owned(), Some(PW2.to_owned())),
+                ])),
+                &[],
+            )
+            .unwrap();
+        assert!(
+            std::fs::read_to_string(&secrets_path)
+                .unwrap()
+                .contains(PW2)
+        );
+        providers.delete_instance(&host, "opencode-2").unwrap();
+        assert!(
+            !std::fs::read_to_string(&secrets_path)
+                .unwrap()
+                .contains(PW2)
         );
     }
 }

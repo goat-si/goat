@@ -1115,6 +1115,8 @@ async fn launch_overrides_apply() {
         }),
         home: None,
         shared_home: None,
+        server_url: None,
+        server_password: None,
     });
     let factory = factory(MockFlavor::new(&[]));
     let started = factory.start_acp(with_launch).await.unwrap();
@@ -1760,6 +1762,8 @@ async fn spawn_failure_shows_home_as_tilde() {
         }),
         home: None,
         shared_home: None,
+        server_url: None,
+        server_password: None,
     });
     let error = match factory(MockFlavor::new(&[])).start(spec).await {
         Ok(_) => panic!("started a missing program"),
@@ -2114,6 +2118,8 @@ async fn mcp_rows_never_show_the_session_token_or_the_private_home() {
         launch: None,
         home: Some(home.clone()),
         shared_home: None,
+        server_url: None,
+        server_password: None,
     });
     let mut handle = start(flavor, spec).await;
     let TurnStartResult::Accepted { turn_id } = handle
@@ -2309,6 +2315,8 @@ async fn an_html_render_title_changed_by_redaction_is_dropped() {
         launch: None,
         home: Some(home.clone()),
         shared_home: None,
+        server_url: None,
+        server_password: None,
     });
     let mut handle = start(flavor, spec).await;
     let TurnStartResult::Accepted { turn_id } = handle

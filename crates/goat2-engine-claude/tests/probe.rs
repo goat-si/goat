@@ -82,6 +82,8 @@ fn target(home: Option<PathBuf>, shared_home: Option<PathBuf>) -> ProviderTarget
         launch: None,
         home,
         shared_home,
+        server_url: None,
+        server_password: None,
     }
 }
 

@@ -72,6 +72,8 @@ async fn helper_factory_generate_text_succeeds_classifies_errors_and_kills_proce
         }),
         home: None,
         shared_home: None,
+        server_url: None,
+        server_password: None,
     };
 
     let answer = factory
@@ -100,6 +102,8 @@ async fn helper_factory_generate_text_succeeds_classifies_errors_and_kills_proce
         }),
         home: None,
         shared_home: None,
+        server_url: None,
+        server_password: None,
     };
     let err = factory
         .generate_text(
@@ -127,6 +131,8 @@ async fn helper_factory_generate_text_succeeds_classifies_errors_and_kills_proce
         }),
         home: None,
         shared_home: None,
+        server_url: None,
+        server_password: None,
     };
     let factory_hang = HelperFactory::fake(
         EngineDriver::Cursor,
@@ -235,6 +241,8 @@ fn fake_pi(profile: PiProfile, mode: &str) -> (PiFactory, PathBuf, ProviderTarge
         }),
         home: None,
         shared_home: None,
+        server_url: None,
+        server_password: None,
     };
     (factory, dir, target)
 }

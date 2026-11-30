@@ -287,6 +287,8 @@ export async function generateOpenCode2Text(
       const runtime = await startOpenCode2Runtime({
         cwd: tempCwd,
         launch: params.launch,
+        ...(params.serverUrl !== undefined ? { serverUrl: params.serverUrl } : {}),
+        ...(params.serverPassword !== undefined ? { serverPassword: params.serverPassword } : {}),
         signal: deadline.signal,
         startupTimeoutMs: Math.min(15_000, Math.max(1_000, params.timeoutMs)),
       });

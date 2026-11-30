@@ -3,7 +3,7 @@ import { promisify } from "node:util";
 import type { EngineModule } from "../../engine.ts";
 import { fakeSdkPath } from "../../sdkLoader.ts";
 import { OpenCodeSession } from "./session.ts";
-import { client, sdk, startServer, verifyServerVersion } from "./runtime.ts";
+import { client, externalServerUrl, sdk, startServer, verifyServerVersion, type OpenCodeServerTarget } from "./runtime.ts";
 import { variantCapabilities } from "./variant.ts";
 import { HelperError } from "../../protocol.ts";
 import { OpenCode2Session } from "../opencode2/session.ts";
@@ -20,6 +20,37 @@ export interface OpenCode1ProbeDependencies {
   readGoUsage?: (options: ReadOpenCodeGoUsageOptions) => Promise<OpenCodeUsageOutcome>;
 }
 
+function externalProbeFailure(error: unknown, checkedAt: string, version: string | null = null): ProbeResult {
+  const detail = error instanceof Error ? error.message : "";
+  const lower = detail.toLowerCase();
+  if (lower.includes("401") || lower.includes("unauthorized") || lower.includes("rejected authentication") || lower.includes("rejected the password")) {
+    return {
+      installed: true,
+      version,
+      status: "error",
+      auth: { status: "unauthenticated" },
+      models: [],
+      checkedAt,
+      message: "OpenCode server rejected authentication. Check the server URL and password.",
+    };
+  }
+  const safeMessage =
+    detail === "The OpenCode server URL is not a valid http:// or https:// URL." ||
+    detail === "The server did not identify itself as OpenCode." ||
+    detail === "OpenCode 1.x server version could not be verified"
+      ? detail
+      : "Couldn't reach the configured OpenCode server. Check that the server is running and the URL is correct.";
+  return {
+    installed: true,
+    version,
+    status: "error",
+    auth: { status: "unknown" },
+    models: [],
+    checkedAt,
+    message: safeMessage,
+  };
+}
+
 // status.ts:945-978 at 916b5ccc1b2: connected providers with models mean ready;
 // no catalog means warning and unknown auth, not necessarily signed out.
 export async function probeOpenCode1(
@@ -27,12 +58,16 @@ export async function probeOpenCode1(
   host: Pick<EngineHost, "now">,
   dependencies: OpenCode1ProbeDependencies = {},
 ): Promise<ProbeResult> {
+  const extUrl = externalServerUrl(params);
   let version: string | null = null;
-  let installed = false;
+  let installed = Boolean(extUrl);
   try {
     const module = await sdk();
-    const usingFakeSdk = Boolean(fakeSdkPath("opencode") && module.startFakeServer);
-    if (usingFakeSdk) { installed = true; version = "1.15.13"; }
+    const usingFakeSdk = !extUrl && Boolean(fakeSdkPath("opencode") && module.startFakeServer);
+    if (extUrl) {
+      // External server mode skips local CLI binary probing; verifyServerVersion below checks health.
+      installed = true;
+    } else if (usingFakeSdk) { installed = true; version = "1.15.13"; }
     else {
       let result: Awaited<ReturnType<typeof exec>>;
       try {
@@ -46,8 +81,8 @@ export async function probeOpenCode1(
       if (!match?.[1]) throw new Error("version");
       version = match[1];
     }
-    if (!version.startsWith("1.")) return { installed: true, version, status: "error", auth: { status: "unknown" }, models: [], checkedAt: host.now(), message: "OpenCode 1.x is required" };
-    const server = await startServer(module, params.cwd ?? process.cwd(), params.launch);
+    if (!extUrl && (!version || !version.startsWith("1."))) return { installed: true, version, status: "error", auth: { status: "unknown" }, models: [], checkedAt: host.now(), message: "OpenCode 1.x is required" };
+    const server = await startServer(module, params.cwd ?? process.cwd(), params.launch, params);
     try {
       const api = client(module, server, params.cwd ?? process.cwd());
       version = await verifyServerVersion(api);
@@ -64,7 +99,7 @@ export async function probeOpenCode1(
           checkedAt,
           environment: { ...process.env, ...params.launch?.env },
         });
-      } else if (!usingFakeSdk) {
+      } else if (!usingFakeSdk && !extUrl) {
         usageOutcome = await readOpenCodeGoUsageLimits({
           providerInstanceId: params.instanceId ?? "opencode",
           checkedAt,
@@ -85,7 +120,8 @@ export async function probeOpenCode1(
             : { usageClear: true }),
       };
     } finally { await server.close(); }
-  } catch {
+  } catch (error) {
+    if (extUrl) return externalProbeFailure(error, host.now(), version);
     return { installed, version, cli: installed ? "present" : "missing", status: "error", auth: { status: "unknown" }, models: [], checkedAt: host.now(), message: "OpenCode could not be probed", ...(installed ? {} : { usageClear: true }) };
   }
 }
@@ -98,8 +134,19 @@ const opencode1Engine: EngineModule = {
   probe: (params, host) => probeOpenCode1(params, host),
 };
 
-// driver.ts:176-240: select from the installed runtime; the spawned server verifies its own version.
-async function generation(cwd: string | null, launch: LaunchSpec | null): Promise<ProbedOpenCode> {
+// driver.ts:176-240: select from the external server or installed runtime; the server verifies its own version.
+async function generation(
+  cwd: string | null,
+  launch: LaunchSpec | null,
+  target?: OpenCodeServerTarget,
+): Promise<ProbedOpenCode> {
+  const extUrl = externalServerUrl(target);
+  if (extUrl) {
+    return selectOpenCodeRuntime({
+      serverUrl: extUrl,
+      ...(target?.serverPassword ? { serverPassword: target.serverPassword } : {}),
+    });
+  }
   const environment = { ...process.env, ...launch?.env };
   const fake2 = environment.GOAT2_ENGINE_HELPER_SDK_OPENCODE2;
   if (fake2?.trim()) return { generation: "v2", version: environment.GOAT2_ENGINE_HELPER_FAKE_OPENCODE2_VERSION || "2.0.28" };
@@ -110,7 +157,7 @@ async function generation(cwd: string | null, launch: LaunchSpec | null): Promis
 export const opencodeEngine: EngineModule = {
   async start(params, host) {
     try {
-      const selected = await generation(params.cwd, params.launch);
+      const selected = await generation(params.cwd, params.launch, params);
       return selected.generation === "v2" ? await OpenCode2Session.create(params, host) : await opencode1Engine.start(params, host);
     } catch (error) {
       if (error instanceof HelperError) throw error;
@@ -119,15 +166,17 @@ export const opencodeEngine: EngineModule = {
   },
   async probe(params, host) {
     const startedAt = Date.now();
+    const extUrl = externalServerUrl(params);
     try {
-      const selected = await generation(params.cwd, params.launch);
+      const selected = await generation(params.cwd, params.launch, params);
       if (selected.generation === "v2") {
-        const fake = ({ ...process.env, ...params.launch?.env }).GOAT2_ENGINE_HELPER_SDK_OPENCODE2;
+        const fake = !extUrl ? ({ ...process.env, ...params.launch?.env }).GOAT2_ENGINE_HELPER_SDK_OPENCODE2 : undefined;
         let clock = 0;
         return await probeOpenCode2(params, host, { select: async () => selected, startedAt: fake?.trim() ? 0 : startedAt, ...(fake?.trim() ? { now: () => clock, sleep: async (milliseconds: number) => { clock += milliseconds; } } : {}) });
       }
       return await opencode1Engine.probe!(params, host);
-    } catch {
+    } catch (error) {
+      if (extUrl) return externalProbeFailure(error, host.now());
       // Preserve v1's installed/missing classification if the CLI did not identify itself.
       return opencode1Engine.probe!(params, host);
     }
@@ -135,7 +184,7 @@ export const opencodeEngine: EngineModule = {
   async generateText(params, host, signal) {
     let selected: ProbedOpenCode;
     try {
-      selected = await generation(params.cwd, params.launch);
+      selected = await generation(params.cwd, params.launch, params);
     } catch (error) {
       if (error instanceof HelperError) throw error;
       throw new HelperError("start_failed", "OpenCode runtime generation could not be selected.");

@@ -189,6 +189,8 @@ async fn registry_agent_never_sees_them(dir: &Path) {
         launch: None,
         home: None,
         shared_home: None,
+        server_url: None,
+        server_password: None,
     };
     let _ = factory.probe_instance(&target).await.unwrap();
     let log = std::fs::read_to_string(&log).unwrap();

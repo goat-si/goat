@@ -1933,6 +1933,8 @@ async fn host_launch_and_instructions_reach_codex() {
         }),
         home: None,
         shared_home: None,
+        server_url: None,
+        server_password: None,
     });
     s.instructions = Some(goat2_engine_api::Instructions {
         append_system_prompt: Some("GOAT rules".into()),
@@ -2045,6 +2047,8 @@ fn instance_target(
         launch: None,
         home: Some(home.to_path_buf()),
         shared_home: Some(shared.to_path_buf()),
+        server_url: None,
+        server_password: None,
     }
 }
 

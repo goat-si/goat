@@ -59,6 +59,8 @@ fn default_target() -> ProviderTarget {
         launch: None,
         home: None,
         shared_home: None,
+        server_url: None,
+        server_password: None,
     }
 }
 
@@ -304,6 +306,8 @@ async fn an_instance_signs_in_inside_its_own_home() {
         launch: None,
         home: Some(root.join("instance")),
         shared_home: Some(root.join("shared")),
+        server_url: None,
+        server_password: None,
     };
     let state = CodexEngineFactory::new(o)
         .auth_logout(&target)

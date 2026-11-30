@@ -100,7 +100,7 @@ export async function generateOpenCode1Text(
   try {
     return await withTempDir("goat2-opencode-text-", async (tempCwd) => {
       const module = await sdk();
-      const server = await startServer(module, tempCwd, params.launch);
+      const server = await startServer(module, tempCwd, params.launch, params);
       let sessionId: string | undefined;
       let serverExited = false;
       const serverExit = new Promise<never>((_, reject) => {

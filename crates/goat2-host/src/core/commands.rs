@@ -536,18 +536,24 @@ fn dedupe_args(frame: &Command) -> Value {
         Command::ProviderAuthRespond { .. } => true,
         // A file save (lane P3-F): the cache never keeps the file's contents, only a digest.
         Command::WorkspaceWriteFile { .. } => true,
-        // Environment values and secret config keys (e.g. Antigravity apiKey) are write-only secrets.
+        // Environment values and secret config keys (e.g. Antigravity apiKey, OpenCode
+        // serverPassword) are write-only secrets.
         Command::SetProviderInstance {
+            driver,
             environment,
             config,
             ..
         } => {
             environment.iter().any(|e| e.value.is_some())
-                || config
-                    .0
-                    .get(crate::providers::settings::API_KEY)
-                    .and_then(Option::as_deref)
-                    .is_some()
+                || config.0.iter().any(|(k, v)| {
+                    v.is_some()
+                        && (crate::providers::settings::is_secret_config_key(driver, k)
+                            || matches!(
+                                k.as_str(),
+                                crate::providers::settings::API_KEY
+                                    | crate::providers::settings::SERVER_PASSWORD
+                            ))
+                })
         }
         // External MCP server upserts carry write-only env/header secrets: digest only.
         Command::UpsertMcpServer { .. } => true,
@@ -4452,6 +4458,39 @@ mod dedupe_tests {
         assert!(!kept.to_string().contains("AIza-SECRET-1"));
         assert_ne!(kept, dedupe_args(&frame(Some("AIza-SECRET-2"))));
         // Clearing apiKey carries no secret value: kept as object.
+        assert!(dedupe_args(&frame(None)).is_object());
+    }
+
+    #[test]
+    fn opencode_config_server_password_is_kept_only_as_a_keyed_digest() {
+        let frame = |password: Option<&str>| Command::SetProviderInstance {
+            req_id: "r".into(),
+            client_request_id: "k".into(),
+            instance_id: "opencode".into(),
+            driver: "opencode".into(),
+            acp_agent_id: None,
+            enabled: true,
+            display_name: None,
+            config: goat2_contracts::ProviderConfigPatch(
+                [
+                    (
+                        crate::providers::settings::SERVER_URL.to_owned(),
+                        Some("http://127.0.0.1:4096".to_owned()),
+                    ),
+                    (
+                        crate::providers::settings::SERVER_PASSWORD.to_owned(),
+                        password.map(str::to_owned),
+                    ),
+                ]
+                .into(),
+            ),
+            environment: Vec::new(),
+        };
+        let kept = dedupe_args(&frame(Some("opencode-pw-SECRET-1")));
+        assert!(kept.is_string(), "expected keyed digest, got {kept}");
+        assert!(!kept.to_string().contains("opencode-pw-SECRET-1"));
+        assert_ne!(kept, dedupe_args(&frame(Some("opencode-pw-SECRET-2"))));
+        // Clearing serverPassword carries no secret value: kept as object.
         assert!(dedupe_args(&frame(None)).is_object());
     }
 

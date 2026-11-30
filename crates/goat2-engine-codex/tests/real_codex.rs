@@ -314,6 +314,8 @@ async fn real_codex_instance_probe_in_an_empty_overlay() {
         launch: None,
         home: Some(root.join("instance")),
         shared_home: Some(root.join("shared")),
+        server_url: None,
+        server_password: None,
     };
     let probe = CodexEngineFactory::new(CodexEngineOptions::default())
         .probe_instance(&target)
@@ -359,6 +361,8 @@ async fn real_codex_sign_in_starts_and_cancels() {
         launch: None,
         home: Some(root.join("instance")),
         shared_home: Some(root.join("shared")),
+        server_url: None,
+        server_password: None,
     };
     let factory = CodexEngineFactory::new(CodexEngineOptions::default());
     for method in ["chatgpt", "chatgpt-device-code"] {

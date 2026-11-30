@@ -59,6 +59,8 @@ fn target(launch: goat2_engine_api::LaunchSpec) -> Option<goat2_engine_api::Prov
         launch: Some(launch),
         home: None,
         shared_home: None,
+        server_url: None,
+        server_password: None,
     })
 }
 
@@ -1024,6 +1026,8 @@ async fn probe_instance_full_maps_snapshot_clear_and_unchanged() {
         }),
         home: None,
         shared_home: None,
+        server_url: None,
+        server_password: None,
     };
 
     // Default: Unchanged
@@ -1145,6 +1149,8 @@ async fn streamed_provider_usage_reaches_host_and_populates_empty_instance_id() 
         launch: None,
         home: None,
         shared_home: None,
+        server_url: None,
+        server_password: None,
     });
     let mut handle = HelperFactory::fake(EngineDriver::Muse, launch())
         .start(session_spec)

@@ -197,10 +197,26 @@ fn lookup_antigravity_auth(data_dir: &Path, instance_id: &str) -> Option<Antigra
     }
     let bytes = std::fs::read(data_dir.join("provider-instances.json")).ok()?;
     let instances: Vec<crate::providers::ProviderInstance> = serde_json::from_slice(&bytes).ok()?;
+    let secrets: BTreeMap<String, BTreeMap<String, String>> =
+        std::fs::read(data_dir.join("provider-secrets.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_slice(&raw).ok())
+            .unwrap_or_default();
     instances
         .into_iter()
         .find(|i| i.instance_id == instance_id && i.driver == ANTIGRAVITY)
-        .map(|i| antigravity_auth_config(&i.config))
+        .map(|i| {
+            let mut config = i.config;
+            if let Some(map) = secrets.get(&i.instance_id) {
+                for key in &i.secret_config {
+                    let storage_key = crate::providers::secret_config_storage_key(key);
+                    if let Some(val) = map.get(&storage_key) {
+                        config.insert(key.clone(), val.clone());
+                    }
+                }
+            }
+            antigravity_auth_config(&config)
+        })
 }
 
 /// Antigravity: the runtime resolved as the driver's own probe resolves it (`GOAT2_ANTIGRAVITY_BIN`,
@@ -2056,6 +2072,8 @@ mod tests {
             launch: None,
             home: None,
             shared_home: None,
+            server_url: None,
+            server_password: None,
         };
         let plain = ProbeOptions::default();
         // Each `refresh()` is one refresh request, as one `refresh_providers` command.
@@ -2201,6 +2219,8 @@ mod tests {
             launch: None,
             home: None,
             shared_home: None,
+            server_url: None,
+            server_password: None,
         };
         engines[0]
             .probe_instance_with(&target, &plain)
@@ -2248,6 +2268,8 @@ mod tests {
             launch: None,
             home: None,
             shared_home: None,
+            server_url: None,
+            server_password: None,
         };
         let methods = factory.auth_methods(&target).await.unwrap();
         assert_eq!(methods.len(), 1);
@@ -2285,12 +2307,16 @@ mod tests {
             launch: None,
             home: None,
             shared_home: None,
+            server_url: None,
+            server_password: None,
         };
         let target_3 = ProviderTarget {
             instance_id: "grok-3".into(),
             launch: None,
             home: None,
             shared_home: None,
+            server_url: None,
+            server_password: None,
         };
         let cmd_default = factory
             .for_target(Some(&target))
@@ -2353,6 +2379,8 @@ mod tests {
             launch: None,
             home: None,
             shared_home: None,
+            server_url: None,
+            server_password: None,
         };
         let methods = factory.auth_methods(&target).await.unwrap();
         assert_eq!(methods[0].id, "gemini-api-key");
@@ -2452,6 +2480,8 @@ for line in sys.stdin:
             launch: None,
             home: None,
             shared_home: None,
+            server_url: None,
+            server_password: None,
         };
         let probed = engine.probe_instance(&target).await.unwrap();
         assert!(probed.installed, "{probed:?}");
@@ -2504,6 +2534,8 @@ for line in sys.stdin:
             launch: None,
             home: None,
             shared_home: None,
+            server_url: None,
+            server_password: None,
         };
         let base_provider = ProviderProbeResult {
             installed: true,

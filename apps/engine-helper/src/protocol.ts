@@ -75,6 +75,10 @@ export interface InitializeParams {
   readonly credentialPath?: string | null;
   /** User-configured external MCP servers resolved by the host for this session. */
   readonly externalMcpServers?: ReadonlyArray<ExternalMcpServer>;
+  /** Optional external server URL (e.g. OpenCode external-server mode). */
+  readonly serverUrl?: string | null;
+  /** Optional external server password (secret; never logged). */
+  readonly serverPassword?: string | null;
 }
 
 /** `probe`: install, version, sign-in state and models without a session. */
@@ -87,6 +91,10 @@ export interface ProbeParams {
   readonly instanceId?: string | null;
   /** Private file path for instance-scoped stored credentials (e.g. Cursor OAuth). */
   readonly credentialPath?: string | null;
+  /** Optional external server URL (e.g. OpenCode external-server mode). */
+  readonly serverUrl?: string | null;
+  /** Optional external server password (secret; never logged). */
+  readonly serverPassword?: string | null;
 }
 
 /** `generate_text`: one-shot structured JSON generation outside any session, without tools. */
@@ -104,6 +112,10 @@ export interface GenerateTextParams {
   readonly instanceId?: string | null;
   /** Private file path for instance-scoped stored credentials (e.g. Cursor OAuth). */
   readonly credentialPath?: string | null;
+  /** Optional external server URL (e.g. OpenCode external-server mode). */
+  readonly serverUrl?: string | null;
+  /** Optional external server password (secret; never logged). */
+  readonly serverPassword?: string | null;
 }
 
 export interface GenerateTextResult {

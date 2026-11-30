@@ -764,6 +764,10 @@ pub struct ProviderTarget {
     pub launch: Option<LaunchSpec>,
     pub home: Option<PathBuf>,
     pub shared_home: Option<PathBuf>,
+    /// Optional external server URL (e.g. OpenCode external-server mode `serverUrl`).
+    pub server_url: Option<String>,
+    /// Optional external server password (e.g. OpenCode `serverPassword`). Redacted in `Debug`.
+    pub server_password: Option<String>,
 }
 
 /// One [EngineFactory::generate_text] call (v1 `TextGenerationOperations.Request`).
@@ -806,11 +810,18 @@ impl std::fmt::Debug for TextGenerationRequest {
 impl std::fmt::Debug for ProviderTarget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let set = |p: &Option<PathBuf>| if p.is_some() { "<set>" } else { "<none>" };
+        let password = if self.server_password.is_some() {
+            "<redacted>"
+        } else {
+            "<none>"
+        };
         f.debug_struct("ProviderTarget")
             .field("instance_id", &self.instance_id)
             .field("launch", &self.launch)
             .field("home", &set(&self.home))
             .field("shared_home", &set(&self.shared_home))
+            .field("server_url", &self.server_url)
+            .field("server_password", &password)
             .finish()
     }
 }
@@ -1014,6 +1025,8 @@ mod launch_spec_tests {
             launch: Some(spec.clone()),
             home: Some("/data/provider-homes/codex-2".into()),
             shared_home: Some("/Users/someone/.codex-work".into()),
+            server_url: None,
+            server_password: None,
         };
         for printed in [
             format!("{spec:?}"),
@@ -1028,6 +1041,33 @@ mod launch_spec_tests {
             assert!(!printed.contains("provider-homes"), "{printed}");
             assert!(!printed.contains(".codex-work"), "{printed}");
         }
+    }
+
+    #[test]
+    fn debug_redacts_server_password() {
+        let with_pw = ProviderTarget {
+            instance_id: "opencode".into(),
+            launch: None,
+            home: None,
+            shared_home: None,
+            server_url: Some("http://127.0.0.1:4096".into()),
+            server_password: Some("super-secret-opencode-pw-99".into()),
+        };
+        for printed in [format!("{with_pw:?}"), format!("{with_pw:#?}")] {
+            assert!(
+                !printed.contains("super-secret-opencode-pw-99"),
+                "server_password leaked in Debug: {printed}"
+            );
+            assert!(printed.contains("http://127.0.0.1:4096"), "{printed}");
+            assert!(printed.contains("<redacted>"), "{printed}");
+        }
+
+        let without_pw = ProviderTarget {
+            server_password: None,
+            ..with_pw
+        };
+        let printed = format!("{without_pw:?}");
+        assert!(printed.contains("server_password: \"<none>\""), "{printed}");
     }
 
     #[test]

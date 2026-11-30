@@ -476,6 +476,8 @@ mod tests {
             launch: Some(launch),
             home: None,
             shared_home: None,
+            server_url: None,
+            server_password: None,
         }
     }
 
