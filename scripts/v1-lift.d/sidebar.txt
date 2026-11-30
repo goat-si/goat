@@ -3,8 +3,8 @@ apps/web/src/components/sidebar/HistoryNavigationButtons.tsx
 apps/web/src/navigationHistory.ts
 apps/web/src/components/threadSidebarWidth.ts
 # structure/72 thread sidebar (owner 2026-11-29: v1 two-line rows, launch fold, priority ranks, settled shelf, motion)
-# adapted (owner 2026-11-30, two-line rows like v1 mobile ThreadListV2 card): one optional mobileCard prop; see docs/PROVENANCE.md
-adapted:apps/web/src/components/sidebar/SidebarThreadRow.tsx 1db33e75e72545f734bf4fa3674b3bd2c6f52a3b8fd237c08e6f568920a2cd97
+# adapted (owner 2026-11-30, rows are GOAT 1 mobile ThreadListV2 card as is): one optional renderCard prop; see docs/PROVENANCE.md
+adapted:apps/web/src/components/sidebar/SidebarThreadRow.tsx b180bb899eedf23fddb1eab4d9ba6c4fe45fd7b6292847d6d98fcede79dcacff
 apps/web/src/components/sidebar/SidebarLaunchGroup.tsx
 apps/web/src/components/sidebar/settledLaunchShelf.ts
 apps/web/src/components/Sidebar.motion.ts
