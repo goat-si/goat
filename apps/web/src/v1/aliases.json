@@ -23,6 +23,7 @@
   "@goat/client-runtime/goatToolSummary": "apps/web/src/v1/packages/client-runtime/src/goatToolSummary.ts",
   "@goat/client-runtime/handoff": "apps/web/src/v1/packages/client-runtime/src/handoff.ts",
   "@goat/client-runtime/hub-devices": "apps/web/src/v1/packages/client-runtime/src/hubDevices.ts",
+  "@goat/client-runtime/locales": "apps/web/src/v1/packages/client-runtime/src/locales.ts",
   "@goat/client-runtime/markdown-images": "apps/web/src/v1/packages/client-runtime/src/markdownImages.ts",
   "@goat/client-runtime/media-actions": "apps/web/src/v1/packages/client-runtime/src/mediaActions.ts",
   "@goat/client-runtime/media-reference": "apps/web/src/v1/packages/client-runtime/src/mediaReference.ts",

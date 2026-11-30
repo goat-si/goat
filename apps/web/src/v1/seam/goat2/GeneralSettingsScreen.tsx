@@ -15,6 +15,8 @@ import {
   type TimestampFormat,
 } from "@goat/contracts/settings";
 import { resolveSnoozePreset, resolveSnoozePresets } from "@goat/client-runtime/state/thread-settled";
+import { nativeLanguageName, SYSTEM_LANGUAGE } from "@goat/client-runtime/locales";
+import { T, useGT } from "gt-react";
 import { useRef, useState, type ReactNode } from "react";
 import {
   SettingResetButton,
@@ -46,6 +48,8 @@ import { toastManager } from "../../components/ui/toast";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { isMacPlatform } from "../../lib/utils";
 import { formatShortTimestamp } from "../../timestampFormat";
+import { SUPPORTED_LOCALES } from "../../i18n/locales";
+import { useFormattingLocale } from "../../i18n/I18nProvider";
 import { updateClientSettings, useClientSettings } from "../hooks/useSettings";
 import {
   DEFAULT_HOST_SETTINGS,
@@ -157,6 +161,7 @@ function GeneralDisplaySection() {
   return (
     <SettingsSection id="general" title="General">
       <ToolCallVisibilityRow />
+      <LanguageRow />
       <SettingsRow
         id="time-format"
         title="Time format"
@@ -385,6 +390,53 @@ function ComposerSettingsSection() {
   );
 }
 
+/** v1 SettingsPanels.tsx:838-880 @916b5ccc1b2 (Display > Language, just above Time format): "System default" follows the
+ * browser languages, the others are shown in their own language; the runtime (src/v1/i18n) applies the choice. */
+function LanguageRow() {
+  const gt = useGT();
+  const language = useClientSettings((s) => s.language);
+  const languageValue = SUPPORTED_LOCALES.includes(language) ? language : SYSTEM_LANGUAGE;
+  return (
+    <SettingsRow
+      id="language"
+      title={gt("Language")}
+      description={<T>System default follows your browser or OS language.</T>}
+      resetAction={
+        language !== DEFAULT_CLIENT_SETTINGS.language ? (
+          <SettingResetButton
+            label={gt("language")}
+            onClick={() => void updateClientSettings({ language: DEFAULT_CLIENT_SETTINGS.language })}
+          />
+        ) : null
+      }
+      control={
+        <Select
+          value={languageValue}
+          onValueChange={(value) => {
+            if (value) void updateClientSettings({ language: value });
+          }}
+        >
+          <SelectTrigger size="sm" className="w-full sm:w-40" aria-label={gt("Language")}>
+            <SelectValue>
+              {languageValue === SYSTEM_LANGUAGE ? gt(TIMESTAMP_FORMAT_LABELS.locale) : nativeLanguageName(languageValue)}
+            </SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="end" alignItemWithTrigger={false}>
+            <SelectItem hideIndicator value={SYSTEM_LANGUAGE}>
+              {gt(TIMESTAMP_FORMAT_LABELS.locale)}
+            </SelectItem>
+            {SUPPORTED_LOCALES.map((locale) => (
+              <SelectItem hideIndicator key={locale} value={locale}>
+                {nativeLanguageName(locale)}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
+      }
+    />
+  );
+}
+
 /** Adapted from GOAT v1 SnoozeSettingsSections.tsx & SnoozePresetsSettings.tsx @916b5ccc1b2. */
 function SnoozeSettingsSections() {
   const snooze = useSnoozeSettings();
@@ -537,7 +589,8 @@ function SnoozePresetsRow(props: {
     return true;
   };
 
-  const locale = typeof navigator !== "undefined" ? navigator.language || "en" : "en";
+  // v1 formats dates in the UI language (useFormattingLocale, calendar.tsx:75 @916b5ccc1b2).
+  const locale = useFormattingLocale() ?? "en";
   const formatTime = (date: Date) => formatShortTimestamp(date.toISOString(), props.timestampFormat, locale);
   const formatLabel = formatSnoozePresetLabel(locale);
 

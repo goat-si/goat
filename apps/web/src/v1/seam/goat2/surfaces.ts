@@ -17,6 +17,7 @@ import {
 } from "./keybindingsStore";
 import { setTheme as setThemeFn, useTheme as useThemeFn } from "../hooks/useTheme";
 import { initializeAppearance as initializeAppearanceFn } from "../hooks/useAppearancePrefs";
+import { V1I18n as I18n } from "./i18n.tsx";
 import {
   onOpenCommandPalette as onOpenCommandPaletteBus,
   openCommandPalette as openCommandPaletteBus,
@@ -165,6 +166,7 @@ export const onOpenCommandPalette: typeof Api.onOpenCommandPalette = (listener) 
     });
   });
 export const initializeAppearance: typeof Api.initializeAppearance = initializeAppearanceFn;
+export const V1I18n: typeof Api.V1I18n = I18n;
 export const GeneralSettingsScreen: typeof Api.GeneralSettingsScreen = GeneralScreen;
 export const SkillsMcpSettingsScreen: typeof Api.SkillsMcpSettingsScreen = SkillsMcpScreen;
 export const V1ThreadTimeline: typeof Api.V1ThreadTimeline = ThreadTimeline;

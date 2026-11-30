@@ -1,2 +1,19 @@
-// Bridge: v1 apps/web/src/i18n/I18nProvider.tsx is replaced by the GOAT 2 seam (docs/PROVENANCE.md bridge table).
-export * from "../seam/i18n/I18nProvider.tsx";
+import { GTProvider } from "gt-react";
+import { useSyncExternalStore, type ReactNode } from "react";
+
+import { getI18nSnapshot, persistGTLocale, subscribeI18n } from "./runtime";
+
+const reloadToSetting = (state: { readonly locale: string }) => persistGTLocale(state.locale);
+
+export function useFormattingLocale(): string | undefined {
+  return useSyncExternalStore(subscribeI18n, getI18nSnapshot).locale;
+}
+
+export function I18nProvider({ children }: { readonly children: ReactNode }) {
+  const { locale, translations } = useSyncExternalStore(subscribeI18n, getI18nSnapshot);
+  return (
+    <GTProvider locale={locale} translations={translations} _reload={reloadToSetting}>
+      {children}
+    </GTProvider>
+  );
+}

@@ -77,6 +77,9 @@
       "@goat/client-runtime/hub-devices": [
         "./src/v1/packages/client-runtime/src/hubDevices.ts"
       ],
+      "@goat/client-runtime/locales": [
+        "./src/v1/packages/client-runtime/src/locales.ts"
+      ],
       "@goat/client-runtime/markdown-images": [
         "./src/v1/packages/client-runtime/src/markdownImages.ts"
       ],

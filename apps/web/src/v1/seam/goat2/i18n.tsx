@@ -1,51 +1,31 @@
-// v1's gt-react setup (apps/web/src/i18n/initializeI18n.ts + I18nProvider.tsx at goat 916b5ccc1b2) for the lifted
-// surfaces. GOAT 2 is English first (owner rule), and English is v1's source text, so no translation chunk is loaded:
-// v1's initializeGTSPA call with only its default locale, and its GTProvider with empty translations.
-import { GTProvider, initializeGT, initializeGTSPA } from "gt-react";
+// P6-I seam: GOAT 1's i18n (apps/web/src/i18n/ at goat 916b5ccc1b2, lifted verbatim to src/v1/i18n/) for GOAT 2.
+// V1I18n is v1's I18nProvider plus v1's one-time startI18n() (v1 appInit.tsx:161): the locale follows the
+// Settings > General > Language client setting (system = browser languages), and each language's catalog loads
+// when first chosen. GOAT 2 mounts it once at the app root (main.tsx, through @v1/surfaces) and again inside every
+// V1Boundary, where it reads the same runtime snapshot, so surfaces and portals rendered apart stay in one language.
+import { initializeGT } from "gt-react";
 import type { ReactNode } from "react";
 
-export const DEFAULT_LOCALE = "en"; // v1 apps/web/gt.config.json defaultLocale
+import { I18nProvider } from "../../i18n/I18nProvider";
+import { DEFAULT_LOCALE } from "../../i18n/locales";
+import { startI18n } from "../../i18n/runtime";
 
-let initialized = false;
-function ensureInitialized() {
-  if (initialized) return;
-  initialized = true;
-  const config = {
-    defaultLocale: DEFAULT_LOCALE,
-    locales: [DEFAULT_LOCALE],
-    locale: DEFAULT_LOCALE,
-    loadTranslations: async () => ({}),
-  };
-  // Under Node/Vitest (including jsdom), gt-react resolves its server entry where initializeGTSPA rejects asynchronously;
-  // call initializeGT synchronously there so GTProvider's I18nCache singleton is ready on first mount.
-  const isNodeRuntime =
-    typeof process !== "undefined" && typeof process.versions === "object" && Boolean(process.versions?.node);
-  if (isNodeRuntime) {
-    try {
-      void initializeGT(config);
-      return;
-    } catch {
-      // fall through to SPA init
-    }
+export { DEFAULT_LOCALE };
+
+let started = false;
+function ensureStarted() {
+  if (started) return;
+  started = true;
+  if (typeof process !== "undefined" && Boolean(process.versions?.node)) {
+    // Under Node (Vitest, jsdom included) gt-react resolves its server entry, whose initializeGTSPA always rejects;
+    // set up GT's singletons with initializeGT there so GTProvider renders English (v1 ran these tests in a browser).
+    void initializeGT({ defaultLocale: DEFAULT_LOCALE, locales: [DEFAULT_LOCALE], loadTranslations: async () => ({}) });
+    return;
   }
-  try {
-    void Promise.resolve(initializeGTSPA(config)).catch(() => {
-      try {
-        void initializeGT(config);
-      } catch {
-        // ignore
-      }
-    });
-  } catch {
-    try {
-      void initializeGT(config);
-    } catch {
-      // ignore
-    }
-  }
+  startI18n();
 }
 
 export function V1I18n({ children }: { children: ReactNode }) {
-  ensureInitialized();
-  return <GTProvider locale={DEFAULT_LOCALE} translations={{}}>{children}</GTProvider>;
+  ensureStarted();
+  return <I18nProvider>{children}</I18nProvider>;
 }

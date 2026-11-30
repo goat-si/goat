@@ -271,6 +271,10 @@ export declare function onOpenCommandPalette(listener: (detail: CommandPaletteBu
 /** Bootstraps the reactive theme store and live appearance CSS variables on document.documentElement. */
 export declare function initializeAppearance(): void;
 
+/** GOAT 1's i18n provider (v1 I18nProvider + startI18n): the UI language follows Settings > General > Language.
+ * Mounted once at the app root; every V1Boundary also carries it. */
+export declare const V1I18n: ComponentType<{ readonly children: ReactNode }>;
+
 /** Settings > General: host general settings, client display/composer/snooze preferences, and unified ModelChip text-generation picker. */
 export declare const GeneralSettingsScreen: ComponentType<{
   readonly renderModelPicker?: (props: {
