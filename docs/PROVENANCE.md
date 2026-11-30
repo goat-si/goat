@@ -2255,6 +2255,6 @@ Cost (measured 2026-11-30, debug build, `tests/inbox_feed.rs` ignored bench, 2,0
 
 | GOAT 2 path | v1 source at `25cd07b7ba5` | How |
 |---|---|---|
-| `crates/goat2-screen-cell/src/prelude.js` | `apps/server/src/screenCode/ScreenTargetPrelude.ts`, `ScreenTabExtrasPrelude.ts` | Adapted JavaScript prelude and screen targets for the Rust QuickJS child; batch admission and native calls cross the bounded stdio bridge. |
+| `crates/goat2-screen-cell/src/prelude.js`, `freeze_intrinsics.js` | `apps/server/src/screenCode/ScreenTargetPrelude.ts`, `ScreenTabExtrasPrelude.ts` | Adapted JavaScript prelude and screen targets for the Rust QuickJS child; batch admission and native calls cross the bounded stdio bridge. GOAT 2 hardens the prelude in a separate realm with frozen intrinsics, snapshots JSON arguments without inherited `toJSON`, and obtains target references from Rust-owned bindings. |
 | `crates/goat2-screen-cell/src/notes.js` | `packages/provider-core/src/server/builtinSkills/computerUseSkillFiles.ts`, `apps/server/src/screenCode/ScreenTargetNotes.ts` | Ported macOS screen-code app notes and name/bundle matching; other platforms have no v1 notes. |
 | `crates/goat2-screen-cell/src/protocol.rs` | `apps/server/src/screenCode/ScreenRunChild.ts`, `ScreenRunLimits.ts` | Adapted process protocol, deadline, host-call correlation and bounds; GOAT 2 caps calls at 16 and uses native QuickJS with OS isolation. |

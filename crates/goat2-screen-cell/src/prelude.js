@@ -5,8 +5,43 @@ const __objectValues = Object.values;
 const __defineProperty = Reflect.defineProperty;
 const __jsonStringify = JSON.stringify;
 const __jsonParse = JSON.parse;
+// Copy own data into null-prototype containers before JSON serialization. In
+// particular, inherited guest toJSON methods never run while building a call.
+const __safeStringify = (value) => {
+  const active = new WeakSet();
+  const copy = (item) => {
+    if (item === null || typeof item !== 'object') {
+      if (typeof item === 'function' || typeof item === 'symbol' || typeof item === 'bigint')
+        throw new TypeError('Arguments must be JSON data.');
+      return item;
+    }
+    if (active.has(item)) throw new TypeError('Arguments must not contain cycles.');
+    active.add(item);
+    const array = Array.isArray(item);
+    const proto = Object.getPrototypeOf(item);
+    if (proto !== null && proto !== Object.prototype && proto !== Array.prototype &&
+        proto !== __guestObjectPrototype && proto !== __guestArrayPrototype)
+      throw new TypeError('Arguments must be plain data.');
+    const result = array ? [] : Object.create(null);
+    if (array) Object.setPrototypeOf(result, null);
+    const keys = Reflect.ownKeys(item);
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      if (typeof key !== 'string') throw new TypeError('Arguments must be plain data.');
+      if (array && key === 'length') continue;
+      const descriptor = Object.getOwnPropertyDescriptor(item, key);
+      if (!descriptor || !('value' in descriptor) || !descriptor.enumerable)
+        throw new TypeError('Arguments must be plain data.');
+      Object.defineProperty(result, key, {value: copy(descriptor.value), enumerable: true, writable: true, configurable: true});
+    }
+    if (array) result.length = Object.getOwnPropertyDescriptor(item, 'length').value;
+    active.delete(item);
+    return result;
+  };
+  return __jsonStringify(copy(value));
+};
 const __valueSnapshot = (value) => {
-  const json = __jsonStringify(value);
+  const json = __safeStringify(value);
   if (json === undefined || __bytes(json) > 65536)
     throw new TypeError('screen.values accepts bounded JSON only');
   const copy = __jsonParse(json);
@@ -22,6 +57,8 @@ const __valueSnapshot = (value) => {
 };
 var __screenValues = Object.create(null);
 var __screenResults = [];
+const __bindingKeys = new WeakMap();
+const __referenceKeys = new WeakMap();
 let __debug = false;
 const __values = new Proxy(__screenValues, {
   set(target, key, value) {
@@ -39,7 +76,7 @@ const __values = new Proxy(__screenValues, {
 class ScreenError extends Error {
   constructor(code, message, nothingSent, host) {
     super(message);
-    this.name = 'ScreenError';
+    Object.defineProperty(this, 'name', { value: 'ScreenError', writable: true, configurable: true });
     this.code = code;
     this.nothingSent = nothingSent;
     if (host)
@@ -50,10 +87,13 @@ class ScreenError extends Error {
 const __error = (raw) => {
   if (raw instanceof ScreenError) return raw;
   let host;
-  try { host = typeof raw === 'string' ? JSON.parse(raw) : undefined; } catch (_) { host = undefined; }
-  if (!host || typeof host.code !== 'string') return new ScreenError('refused', String(raw), true);
-  const mayHaveLanded = host.effectStarted === true || (host.safety && host.safety.possibleCommit === true);
-  const error = new ScreenError(host.code, host.message ?? host.nextStep ?? host.code, !mayHaveLanded, host);
+  try { host = typeof raw === 'string' ? __jsonParse(raw) : undefined; } catch (_) { host = undefined; }
+  if (!host || typeof host.code !== 'string') return new ScreenError('unknown_outcome', String(raw), false);
+  const safety = host.safety;
+  const safe = safety === undefined || (safety !== null && typeof safety === 'object' && !Array.isArray(safety)
+    && (safety.possibleCommit === undefined || safety.possibleCommit === false));
+  const nothingSent = host.effectStarted === false && safe;
+  const error = new ScreenError(host.code, host.message ?? host.nextStep ?? host.code, nothingSent, host);
   // An uncaught host failure reports this receipt verbatim, as the host gave it.
   __rememberReceipt(error, String(raw));
   return error;
@@ -65,7 +105,7 @@ const __remember = (entry) => {
 // The bytes that leave are the bytes checked: a handle in them would reach no element.
 const __jsonCarriesHandle = (json) => {
   let found = false;
-  JSON.parse(json, (key, value) => {
+  __jsonParse(json, (key, value) => {
     if (key === 'elementHandle') found = true;
     return value;
   });
@@ -73,14 +113,17 @@ const __jsonCarriesHandle = (json) => {
 };
 const __handleRefusal = () =>
   new ScreenError('stale_reference', 'Pass an element handle from obs.ref(n) itself as the target argument; a copy, or a handle anywhere else, is refused and nothing was sent.', true);
-const __sendJson = async (method, json) => {
+const __sendJson = async (method, json, bindingKey) => {
   if (json !== undefined && __jsonCarriesHandle(json)) throw __handleRefusal();
   let out;
-  try { out = await __host(method, json); }
+  try { out = await __host(method, json, bindingKey); }
   catch (raw) { throw __error(raw); }
-  return JSON.parse(out);
+  const reply = __jsonParse(out.payload);
+  if (out.bindingKey !== null && out.bindingKey !== undefined && reply.v !== null && typeof reply.v === 'object')
+    __bindingKeys.set(reply.v, out.bindingKey);
+  return reply;
 };
-const __send = async (method, args) => __sendJson(method, JSON.stringify(args));
+const __send = async (method, args, bindingKey) => __sendJson(method, __safeStringify(args), bindingKey);
 // Element input started without awaiting each call waits until the cell's code yields, then goes
 // out as one batch group per run on a target (ScreenBatchGroups); any other call first sends what
 // waits, so the cell's calls keep their order. Each call still gets its own reply. The runtime
@@ -93,26 +136,26 @@ const __flush = () => {
   __queued = [];
   for (let start = 0; start < queued.length;) {
     let end = start + 1;
-    while (end < queued.length && end - start < 16 && queued[end].arg.targetRef.id === queued[start].arg.targetRef.id) end++;
+    while (end < queued.length && end - start < 16 && queued[end].bindingKey === queued[start].bindingKey) end++;
     const group = queued.slice(start, end);
     start = end;
     let jsons;
     try {
       jsons = group.map((entry, index) =>
-        JSON.stringify([group.length > 1 ? { ...entry.arg, batch: { index, size: group.length } } : entry.arg]));
+        __safeStringify([group.length > 1 ? { ...entry.arg, batch: { index, size: group.length } } : entry.arg]));
     } catch (raw) { for (const entry of group) entry.reject(__error(raw)); continue; }
     if (jsons.some((json) => json !== undefined && __jsonCarriesHandle(json))) {
       for (const entry of group) entry.reject(__handleRefusal());
       continue;
     }
     if (group.length > 1) {
-      const admitted = __hostGroup(JSON.stringify(group.map((entry, index) => [entry.method, jsons[index]])));
+      const admitted = __hostGroup(__safeStringify(group.map((entry, index) => [entry.method, jsons[index]])), group[0].bindingKey);
       if (admitted !== true) {
         for (const entry of group) entry.reject(typeof admitted === 'string' ? __error(admitted) : new ScreenError('refused', 'screen call refused', true));
         continue;
       }
     }
-    group.forEach((entry, index) => __sendJson(entry.method, jsons[index]).then(entry.resolve, entry.reject));
+    group.forEach((entry, index) => __sendJson(entry.method, jsons[index], entry.bindingKey).then(entry.resolve, entry.reject));
   }
 };
 // Arguments are plain data, so what is checked is what gets sent: no accessors, hidden or symbol
@@ -132,7 +175,7 @@ const __argProblem = (root, handleOk) => {
     if (seen.size >= 10000) return 'shape';
     seen.add(value);
     const proto = Object.getPrototypeOf(value);
-    if (proto !== Object.prototype && proto !== Array.prototype && proto !== null) return 'shape';
+    if (proto !== Object.prototype && proto !== Array.prototype && proto !== __guestObjectPrototype && proto !== __guestArrayPrototype && proto !== null) return 'shape';
     for (const key of Reflect.ownKeys(value)) {
       if (typeof key === 'symbol') return 'shape';
       if (key === 'elementHandle') return 'handle';
@@ -157,12 +200,12 @@ const __refuseHandles = (value) => __checkArgs([value]);
 const __reply = (method, args) => {
   __refuseHandles(args);
   if (__queued.length > 0) __flush();
-  return __send(method, args);
+  return __send(method, args, __referenceKeys.get(args[0]?.targetRef));
 };
 const __enqueue = (method, arg) => new Promise((resolve, reject) => {
   __refuseHandles(arg);
   if (__queued.length === 0) Promise.resolve().then(() => { if (__queued.length > 0) __flush(); });
-  __queued.push({ method, arg, resolve, reject });
+  __queued.push({ method, arg, resolve, reject, bindingKey: __referenceKeys.get(arg.targetRef) });
 });
 const __tabQuery = (query) =>
   typeof query === 'string' ? (/^[a-z][a-z0-9+.-]*:/i.test(query) ? { url: query } : { tabId: query }) : query;
@@ -172,7 +215,13 @@ const __plain = (value) => {
   const { _timing: _t, _noResult: none, ...rest } = value;
   return none === true ? undefined : rest;
 };
-const __call = async (method, arg) => __plain((await __reply(method, [arg])).v);
+const __call = async (method, arg) => {
+  const reply = await __reply(method, [arg]);
+  const value = __plain(reply.v);
+  const bindingKey = reply.v !== null && typeof reply.v === 'object' ? __bindingKeys.get(reply.v) : undefined;
+  if (bindingKey !== undefined && value !== null && typeof value === 'object') __bindingKeys.set(value, bindingKey);
+  return value;
+};
 const __checked = async (method, arg, queued = false) => {
   try { return await (queued ? __enqueue(method, arg) : __reply(method, [arg])); }
   catch (raw) {
@@ -280,7 +329,10 @@ const __tabExtras = (tab, call, aim, act, seen) => ({
 });
 
 const __target = (binding, note, owner, extraProps = {}) => {
+  const bindingKey = __bindingKeys.get(binding);
+  if (bindingKey === undefined) throw new ScreenError('unknown_outcome', 'Target binding was not retained; observe before retrying.', false);
   let ref = __freeze({ ...(binding.targetRef ?? binding) });
+  __referenceKeys.set(ref, bindingKey);
   let currentWindowId = extraProps.windowId;
   let currentNote = note;
   const tab = ref.kind === 'tab';
@@ -440,8 +492,11 @@ const __target = (binding, note, owner, extraProps = {}) => {
     return implicitRead;
   };
   const remember = (observation) => {
-    if (observation && observation.targetRef && observation.targetRef.id === ref.id && observation.targetRef.generation > ref.generation) {
+    if (observation && observation.targetRef && observation.targetRef.id === ref.id &&
+        ['kind', 'environmentId', 'runId', 'turnId'].every((field) => observation.targetRef[field] === ref[field]) &&
+        observation.targetRef.generation > ref.generation) {
       ref = __freeze({ ...observation.targetRef });
+      __referenceKeys.set(ref, bindingKey);
       if (seen.image) { seen.image = undefined; seen.replaced = true; }
       const sheetMatch = typeof observation.scope === 'string' ? /^sheet \d+ of window (\d+)/.exec(observation.scope) : null;
       if (sheetMatch) {
@@ -780,7 +835,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
         if (arg === null || typeof arg !== 'object') return arg;
         if (__handles.has(arg) && slots.includes(index)) return arg;
         let copy;
-        try { copy = JSON.parse(JSON.stringify(arg)); }
+        try { copy = __jsonParse(__safeStringify(arg)); }
         catch { throw new ScreenError('invalid_argument', 'Arguments are plain data that JSON can carry; nothing was sent.', true); }
         if (__handles.has(arg) || 'elementHandle' in arg || (copy !== null && typeof copy === 'object' && __argProblem(copy, false) === 'handle')) throw __handleRefusal();
         return copy;
@@ -940,7 +995,7 @@ const __launch = async (query = {}) => {
   return reply.v;
 };
 globalThis.ScreenError = ScreenError;
-globalThis.screen = Object.freeze({ values: __values, state: {},
+globalThis.screen = Object.freeze({ values: __values, state: __guestState,
   get debug() { return __debug; }, set debug(value) { __debug = value === true; },
   discover: async () => {
     const result = { apps: [], windows: [], tabs: [], unavailable: {} };

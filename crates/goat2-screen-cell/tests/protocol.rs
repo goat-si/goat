@@ -42,6 +42,9 @@ impl Process {
         assert_eq!(hello["t"], "hello");
         assert_eq!(hello["version"], 1);
         process.send(json!({"t":"boot", "version":1}));
+        let ready = process.next();
+        assert_eq!(ready["t"], "ready", "{ready}");
+        assert_eq!(ready["version"], 1);
         process
     }
 
@@ -169,7 +172,7 @@ fn outstanding_calls_fail_and_pending_limit_is_four() {
 #[test]
 fn deadlines_memory_and_large_output() {
     let mut p = Process::new();
-    // The hello above proves the child has started before arming deadlines.
+    // The ready frame proves boot and isolation completed before arming deadlines.
     p.cell(
         "expired",
         "screen.state.executed = true",
@@ -658,6 +661,20 @@ fn blocked_host_output_does_not_outlive_cell_deadline() {
     assert_eq!(serde_json::from_str::<Value>(&hello).unwrap()["t"], "hello");
     let mut input = child.0.stdin.take().unwrap();
     writeln!(input, "{}", json!({"t":"boot","version":1})).unwrap();
+    input.flush().unwrap();
+    let (ready_tx, ready_rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut ready = String::new();
+        let read = output.read_line(&mut ready);
+        let _ = ready_tx.send((read, ready, output));
+    });
+    let (read, ready, mut output) = ready_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("child ready");
+    read.unwrap();
+    let ready: Value = serde_json::from_str(&ready).unwrap();
+    assert_eq!(ready["t"], "ready", "{ready}");
+    assert_eq!(ready["version"], 1);
     writeln!(input, "{}", json!({"t":"cell","runId":"r","turnId":"t","cellId":"blocked",
         "code":"await Promise.all([screen.openTab({url:'x'.repeat(40000)}), screen.openTab({url:'y'.repeat(40000)})])", "deadlineMs":deadline(500),"limits":{}})).unwrap();
     input.flush().unwrap();

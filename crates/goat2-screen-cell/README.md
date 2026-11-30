@@ -5,6 +5,9 @@ One child serves one thread. It writes `{"t":"hello","version":1}` and expects
 one UTF-8 JSON object followed by a newline, at most 256 KiB before the newline.
 Invalid or oversized input is refused. The host must read output while writing
 input, enforce its own watchdog and terminate the child when the thread ends.
+After runtime setup and successful isolation it writes `{"t":"ready","version":1}`;
+the host must wait for that frame before starting a cell deadline. If isolation
+fails it emits a `fatal` frame and exits.
 
 A cell is `{"t":"cell","runId":"...","turnId":"...","cellId":"...",
 "code":"...","reset":false,"limits":{},"deadlineMs":123}`. The deadline is
@@ -24,6 +27,12 @@ the child, including across resets. The host replies with `{"t":"reply",
 Wrong-cell and unknown-call replies are ignored. Host result and error payloads
 are bounded by the cell's `returnBytes` limit. A batch of actions admitted
 atomically occupies one pending place until all of its replies arrive.
+
+The prelude runs with frozen intrinsics in a private QuickJS realm. Binding
+references come from host replies retained by the Rust child, rather than from
+serialized guest arguments; at most 4096 bindings of 2048 bytes each are kept
+per runtime. A reset clears them. The host must still validate target authority
+when it implements the screen adapters.
 
 Each cell ends with `{"t":"result","cellId":"...","status":"...",...}`.
 Statuses are `completed`, `failed`, `deadline`, `resource_exhausted`, and

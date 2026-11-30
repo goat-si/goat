@@ -15,6 +15,8 @@ use std::{
 };
 
 const FRAME: usize = 256 * 1024;
+const MAX_BINDINGS: usize = 4096;
+const MAX_BINDING_BYTES: usize = 2048;
 const PRELUDE: &str = include_str!("prelude.js");
 const NOTES: &str = include_str!("notes.js");
 
@@ -261,7 +263,9 @@ struct Bridge {
     next_id: u64,
     count: usize,
     limits: Limits,
-    pending: BTreeMap<u64, u64>,
+    pending: BTreeMap<u64, Pending>,
+    bindings: BTreeMap<u64, Json>,
+    next_binding: u64,
     group: Option<Group>,
     output_failed: bool,
     last_host_error: Option<Json>,
@@ -274,25 +278,148 @@ struct Bridge {
     console_truncated: bool,
 }
 struct Group {
-    expected: Vec<(String, String)>,
+    expected: Vec<(String, String, Option<u64>)>,
     index: usize,
     place: u64,
 }
+struct Pending {
+    method: String,
+    place: u64,
+    binding: Option<u64>,
+}
+fn carries_target(value: &Json) -> bool {
+    match value {
+        Json::Object(map) => map.contains_key("targetRef") || map.values().any(carries_target),
+        Json::Array(items) => items.iter().any(carries_target),
+        _ => false,
+    }
+}
 impl Bridge {
     fn pending_places(&self) -> usize {
-        self.pending.values().collect::<BTreeSet<_>>().len()
+        self.pending
+            .values()
+            .map(|p| p.place)
+            .collect::<BTreeSet<_>>()
+            .len()
+    }
+
+    fn arguments(
+        &self,
+        args: &str,
+        binding: Option<u64>,
+    ) -> Result<(Json, Option<Json>), &'static str> {
+        if args.len() > self.limits.args {
+            return Err("screen call limit exceeded");
+        }
+        let mut data: Json = serde_json::from_str(args).map_err(|_| "invalid screen arguments")?;
+        if binding.is_none() && carries_target(&data) {
+            return Err("missing screen binding");
+        }
+        let target = if let Some(key) = binding {
+            let target = self
+                .bindings
+                .get(&key)
+                .ok_or("invalid screen binding")?
+                .clone();
+            data.as_array_mut()
+                .and_then(|a| a.first_mut())
+                .and_then(Json::as_object_mut)
+                .ok_or("invalid screen arguments")?
+                .remove("targetRef");
+            if carries_target(&data) {
+                return Err("nested target reference");
+            }
+            data.as_array_mut()
+                .and_then(|a| a.first_mut())
+                .and_then(Json::as_object_mut)
+                .ok_or("invalid screen arguments")?
+                .insert("targetRef".into(), target.clone());
+            Some(target)
+        } else {
+            None
+        };
+        if serde_json::to_vec(&data)
+            .map_err(|_| "invalid screen arguments")?
+            .len()
+            > self.limits.args
+        {
+            return Err("screen call limit exceeded");
+        }
+        Ok((data, target))
+    }
+
+    fn reply_binding(&mut self, pending: &Pending, envelope: &Json) -> Option<u64> {
+        let value = &envelope["v"];
+        let reference = value.get("targetRef").unwrap_or(value);
+        let id = reference.get("id")?.as_str()?;
+        let generation = reference.get("generation")?.as_u64()?;
+        if id.is_empty()
+            || id.len() > 256
+            || serde_json::to_vec(reference).ok()?.len() > MAX_BINDING_BYTES
+        {
+            return None;
+        }
+        if matches!(
+            pending.method.as_str(),
+            "select_tab" | "open_tab" | "bind_app" | "launch_app"
+        ) {
+            // Keys are passed as JS numbers and must remain exactly representable.
+            if self.bindings.len() >= MAX_BINDINGS || self.next_binding >= (1u64 << 53) - 1 {
+                return None;
+            }
+            self.next_binding += 1;
+            let key = self.next_binding;
+            self.bindings.insert(key, reference.clone());
+            Some(key)
+        } else if matches!(
+            pending.method.as_str(),
+            "observe" | "get_accessibility_tree"
+        ) {
+            let key = pending.binding?;
+            let old = self.bindings.get_mut(&key)?;
+            if old.get("id").and_then(Json::as_str) == Some(id)
+                && ["kind", "environmentId", "runId", "turnId"]
+                    .iter()
+                    .all(|field| old.get(*field) == reference.get(*field))
+                && old
+                    .get("generation")
+                    .and_then(Json::as_u64)
+                    .is_some_and(|n| generation > n)
+            {
+                *old = reference.clone();
+            }
+            None
+        } else {
+            None
+        }
     }
 }
 struct Engine {
-    dispatch: Persistent<Function<'static>>,
-    receipt: Persistent<Function<'static>>,
+    dispatch: Option<Persistent<Function<'static>>>,
+    receipt: Option<Persistent<Function<'static>>>,
     bridge: Rc<RefCell<Bridge>>,
     deadline: Rc<Cell<Option<Instant>>>,
     tracked: Rc<RefCell<Vec<Persistent<Value<'static>>>>>,
     overflow: Rc<Cell<bool>>,
     poisoned: bool,
-    ctx: Context,
+    ctx: Option<Context>,
+    trusted: Option<Context>,
     rt: Runtime,
+}
+impl Drop for Engine {
+    fn drop(&mut self) {
+        // Break the cross-realm references before releasing the two contexts.
+        self.ctx.as_ref().unwrap().with(|ctx| {
+            let _ = ctx.globals().remove("screen");
+            let _ = ctx.globals().remove("console");
+        });
+        self.tracked.borrow_mut().clear();
+        self.dispatch.take();
+        self.receipt.take();
+        self.ctx.take();
+        self.trusted.take();
+        self.rt.run_gc();
+    }
 }
 impl Engine {
     fn new(next_id: u64) -> rquickjs::Result<Self> {
@@ -319,6 +446,19 @@ impl Engine {
             }
         })));
         let ctx = Context::full(&rt)?;
+        let trusted = Context::full(&rt)?;
+        let (guest_object, guest_array, guest_state) = ctx.with(|ctx| -> rquickjs::Result<_> {
+            let object: rquickjs::Object = ctx.globals().get("Object")?;
+            let array: rquickjs::Object = ctx.globals().get("Array")?;
+            let object: Value = object.get("prototype")?;
+            let array: Value = array.get("prototype")?;
+            let state: Value = ctx.eval("({})")?;
+            Ok((
+                Persistent::save(&ctx, object),
+                Persistent::save(&ctx, array),
+                Persistent::save(&ctx, state),
+            ))
+        })?;
         let bridge = Rc::new(RefCell::new(Bridge {
             run: String::new(),
             turn: String::new(),
@@ -328,6 +468,8 @@ impl Engine {
             count: 0,
             limits: Limits::parse(&json!({})).unwrap(),
             pending: BTreeMap::new(),
+            bindings: BTreeMap::new(),
+            next_binding: 0,
             group: None,
             output_failed: false,
             last_host_error: None,
@@ -339,28 +481,27 @@ impl Engine {
             console_bytes: 0,
             console_truncated: false,
         }));
-        let (dispatch, receipt) = ctx.with(|ctx| -> rquickjs::Result<(Persistent<Function<'static>>, Persistent<Function<'static>>)> {
+        let (dispatch, receipt, screen, console) = trusted.with(|ctx| -> rquickjs::Result<_> {
             let b=bridge.clone();
-            let host=Function::new(ctx.clone(), move |ctx: Ctx<'_>, method:String, args:Option<String>| {
+            let host=Function::new(ctx.clone(), move |ctx: Ctx<'_>, method:String, args:Option<String>, binding:Option<u64>| {
                 let args=args.unwrap_or_else(||"null".into());
                 let mut b=b.borrow_mut();
-                let grouped = b.group.as_ref().is_some_and(|g| g.expected.get(g.index).is_some_and(|(m,a)| m == &method && a == &args));
+                let grouped = b.group.as_ref().is_some_and(|g| g.expected.get(g.index).is_some_and(|(m,a,k)| m == &method && a == &args && *k == binding));
                 if b.group.is_some() && !grouped { b.group = None; return Err(Exception::throw_message(&ctx,"invalid admitted batch")); }
                 if b.count>=b.limits.calls || (!grouped && b.pending_places()>=b.limits.pending) || args.len()>b.limits.args { return Err(Exception::throw_message(&ctx,"screen call limit exceeded")); }
-                let data:Json=serde_json::from_str(&args).map_err(|_| Exception::throw_message(&ctx,"invalid screen arguments"))?;
-                let target=data.as_array().and_then(|a|a.first()).and_then(Json::as_object).and_then(|o|o.get("targetRef")).cloned();
+                let (data,target)=b.arguments(&args,binding).map_err(|e| Exception::throw_message(&ctx,e))?;
                 b.next_id+=1; b.count+=1; let id=b.next_id;
                 let mut frame=json!({"t":"call","runId":b.run,"turnId":b.turn,"cellId":b.cell,"callId":id,"method":method,"args":data,"deadlineMs":b.deadline_ms});
                 if let Some(target)=target { frame["targetRef"]=target; }
                 if send(&frame).is_err() { b.output_failed = true; return Err(Exception::throw_message(&ctx,"host output failed")); }
                 let place = if let Some(g) = b.group.as_mut() { g.index += 1; g.place } else { id };
                 if b.group.as_ref().is_some_and(|g| g.index == g.expected.len()) { b.group = None; }
-                b.pending.insert(id,place);
+                b.pending.insert(id,Pending { method, place, binding });
                 Ok(id)
             })?;
             let b=bridge.clone(); let log=Function::new(ctx.clone(), move |line:String| { let mut b=b.borrow_mut(); if b.console.len()>=64 || line.len()>b.limits.console.saturating_sub(b.console_bytes) { b.console_truncated=true; } else { b.console_bytes+=line.len(); b.console.push(line); } })?;
             let b=bridge.clone();
-            let group=Function::new(ctx.clone(), move |raw:String| {
+            let group=Function::new(ctx.clone(), move |raw:String, binding:Option<u64>| {
                 let Ok(Json::Array(entries))=serde_json::from_str::<Json>(&raw) else { return false; };
                 let mut b=b.borrow_mut();
                 if entries.len() < 2 || entries.len() > 16 || entries.len() > b.limits.calls.saturating_sub(b.count) || b.pending_places() >= b.limits.pending || b.group.is_some() { return false; }
@@ -368,25 +509,36 @@ impl Engine {
                 for entry in entries {
                     let Some(pair) = entry.as_array().filter(|p| p.len() == 2) else { return false; };
                     let (Some(method),Some(args)) = (pair[0].as_str(),pair[1].as_str()) else { return false; };
-                    if args.len() > b.limits.args || serde_json::from_str::<Json>(args).is_err() { return false; }
-                    expected.push((method.to_owned(),args.to_owned()));
+                    if b.arguments(args,binding).is_err() { return false; }
+                    expected.push((method.to_owned(),args.to_owned(),binding));
                 }
                 let place = b.next_id + 1;
                 b.group = Some(Group { expected, index: 0, place });
                 true
             })?;
             let bytes = Function::new(ctx.clone(), |text: String| text.len())?;
-            let install:Function=ctx.eval(format!("(__native,__log,__hostGroup,__platform,__bytes) => {{ const pending = new Map(); const receipts = new WeakMap(); const __rememberReceipt = Function.prototype.call.bind(WeakMap.prototype.set, receipts); const __readReceipt = Function.prototype.call.bind(WeakMap.prototype.get, receipts); const __host = (method,args) => {{ const id=__native(method,args); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; {NOTES}\n{PRELUDE}\n return [(id,ok,value) => {{ const pair=pending.get(id); if(pair) {{ pending.delete(id); pair[ok ? 0 : 1](value); }} }}, __readReceipt]; }}"))?; let platform = if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS }; let functions: Array=install.call((host,log,group,platform,bytes))?; let dispatch: Function=functions.get(0)?; let receipt: Function=functions.get(1)?; Ok((Persistent::save(&ctx,dispatch), Persistent::save(&ctx,receipt)))
+            let guest = Array::new(ctx.clone())?; guest.set(0, guest_object.restore(&ctx)?)?; guest.set(1, guest_array.restore(&ctx)?)?; guest.set(2, guest_state.restore(&ctx)?)?;
+            let install:Function=ctx.eval(format!("(__native,__log,__hostGroup,__platform,__bytes,__guest) => {{ const __guestObjectPrototype = __guest[0], __guestArrayPrototype = __guest[1], __guestState = __guest[2]; const pending = new Map(); const receipts = new WeakMap(); const __rememberReceipt = Function.prototype.call.bind(WeakMap.prototype.set, receipts); const __readReceipt = Function.prototype.call.bind(WeakMap.prototype.get, receipts); const __host = (method,args,key) => {{ const id=__native(method,args,key); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; {NOTES}\n{PRELUDE}\n return [(id,ok,payload,bindingKey) => {{ const pair=pending.get(id); if(pair) {{ pending.delete(id); if (ok) pair[0]({{payload,bindingKey}}); else pair[1](payload); }} }}, __readReceipt]; }}"))?; let platform = if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS }; let functions: Array=install.call((host,log,group,platform,bytes,guest))?; let dispatch: Function=functions.get(0)?; let receipt: Function=functions.get(1)?;
+            let screen: Value = ctx.globals().get("screen")?;
+            let console: Value = ctx.globals().get("console")?;
+            ctx.eval::<(), _>(include_str!("freeze_intrinsics.js"))?;
+            Ok((Persistent::save(&ctx,dispatch), Persistent::save(&ctx,receipt), Persistent::save(&ctx,screen), Persistent::save(&ctx,console)))
+        })?;
+        ctx.with(|ctx| -> rquickjs::Result<()> {
+            ctx.globals().set("screen", screen.restore(&ctx)?)?;
+            ctx.globals().set("console", console.restore(&ctx)?)?;
+            Ok(())
         })?;
         Ok(Self {
-            ctx,
+            ctx: Some(ctx),
+            trusted: Some(trusted),
             rt,
             bridge,
             deadline,
             tracked,
             overflow,
-            dispatch,
-            receipt,
+            dispatch: Some(dispatch),
+            receipt: Some(receipt),
             poisoned: false,
         })
     }
@@ -463,6 +615,19 @@ fn valid_id(value: &Json) -> bool {
         .is_some_and(|id| !id.is_empty() && id.len() <= 256)
 }
 
+fn host_error_may_have_landed(error: &Json) -> bool {
+    if !error["code"].is_string() || error["effectStarted"] != false {
+        return true;
+    }
+    match error.get("safety") {
+        None => false,
+        Some(Json::Object(safety)) => {
+            !matches!(safety.get("possibleCommit"), None | Some(Json::Bool(false)))
+        }
+        Some(_) => true,
+    }
+}
+
 fn evaluate(
     engine: &mut Engine,
     input: &mut Input,
@@ -509,7 +674,7 @@ fn evaluate(
         b.console_truncated = false;
     }
     let mut thrown_receipt = None;
-    let mut result = engine.ctx.with(|ctx| {
+    let mut result = engine.ctx.as_ref().unwrap().with(|ctx| {
         let mut work = || -> rquickjs::Result<Option<Json>> {
             let completion = ctx.eval_promise(source)?;
             let mut promise = completion;
@@ -620,14 +785,13 @@ fn evaluate(
                     ));
                 }
                 let pair = engine.bridge.borrow_mut().pending.remove(&call_id);
-                let Some(_) = pair else {
+                let Some(pending) = pair else {
                     continue;
                 };
                 if let Some(error) = reply.get("error") {
                     {
                         let mut b = engine.bridge.borrow_mut();
-                        b.host_errors_may_have_landed |= error["effectStarted"] != false
-                            || error["safety"]["possibleCommit"] == true;
+                        b.host_errors_may_have_landed |= host_error_may_have_landed(error);
                         let size = serde_json::to_vec(error)
                             .map_err(|_| rquickjs::Error::Unknown)?
                             .len();
@@ -639,11 +803,13 @@ fn evaluate(
                         }
                         b.last_host_error = Some(error.clone());
                     }
-                    engine.dispatch.clone().restore(&ctx)?.call::<_, ()>((
-                        call_id,
-                        false,
-                        error.to_string(),
-                    ))?;
+                    engine
+                        .dispatch
+                        .as_ref()
+                        .unwrap()
+                        .clone()
+                        .restore(&ctx)?
+                        .call::<_, ()>((call_id, false, error.to_string(), None::<u64>))?;
                 } else {
                     let value = &reply["result"];
                     let envelope = if value.as_object().is_some_and(|o| o.contains_key("v")) {
@@ -651,11 +817,17 @@ fn evaluate(
                     } else {
                         json!({"v":value})
                     };
-                    engine.dispatch.clone().restore(&ctx)?.call::<_, ()>((
-                        call_id,
-                        true,
-                        envelope.to_string(),
-                    ))?;
+                    let binding = engine
+                        .bridge
+                        .borrow_mut()
+                        .reply_binding(&pending, &envelope);
+                    engine
+                        .dispatch
+                        .as_ref()
+                        .unwrap()
+                        .clone()
+                        .restore(&ctx)?
+                        .call::<_, ()>((call_id, true, envelope.to_string(), binding))?;
                 }
             }
         };
@@ -675,14 +847,14 @@ fn evaluate(
                     result
                 } else {
                     let (status, message, candidate) =
-                        js_error(&ctx, error, expired(end), &engine.receipt);
+                        js_error(&ctx, error, expired(end), engine.receipt.as_ref().unwrap());
                     thrown_receipt = candidate;
                     failure(id, status, &message)
                 }
             }
         }
     });
-    let suspended = engine.ctx.with(|ctx| {
+    let suspended = engine.ctx.as_ref().unwrap().with(|ctx| {
         std::mem::take(&mut *engine.tracked.borrow_mut())
             .into_iter()
             .skip(1)
@@ -755,7 +927,11 @@ pub fn run() -> io::Result<()> {
         ));
     }
     let mut engine = Engine::new(0).map_err(io::Error::other)?;
-    isolation::apply()?;
+    if let Err(error) = isolation::apply() {
+        let _ = send(&json!({"t":"fatal","version":1,"message":"Screen child isolation failed."}));
+        return Err(error);
+    }
+    send(&json!({"t":"ready","version":1}))?;
     loop {
         let frame = match input.read(None) {
             Ok(Some(v)) => v,
