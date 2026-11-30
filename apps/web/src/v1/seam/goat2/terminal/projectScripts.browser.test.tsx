@@ -113,12 +113,15 @@ it("a thread without a folder runs the script in its project's root (v1 targetCw
   expect(opens().map(({ cwd }) => cwd)).toEqual(["~/Developer/web-dashboard"]);
 });
 
-it("a project without scripts offers Add action; saving shows that this connection cannot change project actions", async () => {
+it("a project without scripts offers Add action; saving adds it through update_project and runs nothing", async () => {
+  // The thread's card names api-server (start_thread sends projectId, C5-22), so the save reaches the host's update_project
+  // as in v1; the editor closes and the new action shows as a Run button.
   const { opens, button } = await mount(withProjectScripts(demoWorld()), "t-mem");
   await expect.poll(() => button("Add action")).not.toBeNull();
   await userEvent.click(button("Add action")!);
   await saveAction("Lint", "pnpm lint");
-  await expect.poll(() => document.querySelector('[role="dialog"]')?.textContent ?? "").toContain("This connection cannot change project actions.");
+  await expect.poll(() => document.querySelector('[role="dialog"]')).toBeNull();
+  await expect.poll(() => button("Run Lint")).not.toBeNull();
   expect(opens()).toEqual([]);
 });
 
