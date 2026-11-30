@@ -56,6 +56,45 @@ export function effortStepFraction(index: number, stepCount: number): number {
 
 type OptionSelection = { readonly id: string; readonly value: string | boolean };
 
+export interface ModelSelectionLike {
+  readonly instanceId: string;
+  readonly model: string;
+  readonly options?: ReadonlyArray<OptionSelection> | null | undefined;
+}
+
+function canonicalModelSelectionOptions(
+  options: ReadonlyArray<OptionSelection> | null | undefined,
+): Array<OptionSelection> {
+  if (!options || options.length === 0) return [];
+  return [...options].sort((left, right) => {
+    if (left.id !== right.id) return left.id < right.id ? -1 : 1;
+    const leftType = typeof left.value;
+    const rightType = typeof right.value;
+    if (leftType !== rightType) return leftType < rightType ? -1 : 1;
+    const leftStr = String(left.value);
+    const rightStr = String(right.value);
+    return leftStr === rightStr ? 0 : leftStr < rightStr ? -1 : 1;
+  });
+}
+
+/**
+ * Canonical order-insensitive structural comparison of two ModelSelection values (mirrors v1
+ * packages/shared/src/model.ts modelSelectionsEqual, treating absent/null/empty options equally).
+ */
+export function modelSelectionsEqual(left: ModelSelectionLike, right: ModelSelectionLike): boolean {
+  if (left.instanceId !== right.instanceId || left.model !== right.model) {
+    return false;
+  }
+  const leftOptions = canonicalModelSelectionOptions(left.options);
+  const rightOptions = canonicalModelSelectionOptions(right.options);
+  if (leftOptions.length !== rightOptions.length) {
+    return false;
+  }
+  return leftOptions.every(
+    (entry, index) => entry.id === rightOptions[index]?.id && entry.value === rightOptions[index]?.value,
+  );
+}
+
 /**
  * v1 withImplicitFastModeDefault (packages/shared/src/model.ts @916b5ccc1b2): a model with a fastMode switch counts as
  * Fast off unless the selection says otherwise (Cursor reports fastMode true as its default), so the persisted

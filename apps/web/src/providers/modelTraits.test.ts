@@ -1,7 +1,7 @@
 // v1 composer traits label (packages/client-runtime/src/modelTraits.ts buildTraitsTriggerDisplay @916b5ccc1b2) and
 // withImplicitFastModeDefault (packages/shared/src/model.ts), on the wire descriptors the providers frame carries.
 import { describe, expect, it } from "vitest";
-import { composerTraitsLabel, descriptorsWithSelection, traitsTriggerLabel, withImplicitFastModeDefault, type ProviderOptionDescriptor } from "./modelTraits.ts";
+import { composerTraitsLabel, descriptorsWithSelection, modelSelectionsEqual, traitsTriggerLabel, withImplicitFastModeDefault, type ProviderOptionDescriptor } from "./modelTraits.ts";
 
 const effort: ProviderOptionDescriptor = { type: "select", id: "reasoningEffort", label: "Reasoning", currentValue: "high",
   options: [{ id: "low", label: "Low" }, { id: "high", label: "High", isDefault: true }] };
@@ -39,5 +39,52 @@ describe("composer chip label: GOAT 2 delta (owner 2026-11-29)", () => {
     expect(traitsTriggerLabel(descriptorsWithSelection([effort, tier, cyber], pick))).toBe("Low Fast \u00b7 Standard"); // v1
     expect(chip([effort, tier, cyber], pick)).toBe("Low Fast");
     expect(chip([effort, tier, cyber], [...pick, { id: "cyberAccessProgram", value: "daybreakBlue" }])).toBe("Low Fast \u00b7 Daybreak Blue");
+  });
+});
+
+describe("modelSelectionsEqual (canonical order-insensitive equality)", () => {
+  it("treats options arrays with identical entries in different orders as equal", () => {
+    expect(
+      modelSelectionsEqual(
+        { instanceId: "codex", model: "gpt-6.1-sol", options: [{ id: "a", value: "1" }, { id: "b", value: "2" }] },
+        { instanceId: "codex", model: "gpt-6.1-sol", options: [{ id: "b", value: "2" }, { id: "a", value: "1" }] },
+      ),
+    ).toBe(true);
+    expect(
+      modelSelectionsEqual(
+        { instanceId: "codex", model: "gpt-6.1-sol", options: [{ id: "fastMode", value: true }, { id: "reasoningEffort", value: "high" }] },
+        { instanceId: "codex", model: "gpt-6.1-sol", options: [{ id: "reasoningEffort", value: "high" }, { id: "fastMode", value: true }] },
+      ),
+    ).toBe(true);
+  });
+
+  it("treats absent, null, and empty options equally", () => {
+    const base = { instanceId: "claudeAgent", model: "claude-sonnet-4-6" };
+    expect(modelSelectionsEqual(base, { ...base, options: null })).toBe(true);
+    expect(modelSelectionsEqual(base, { ...base, options: [] })).toBe(true);
+    expect(modelSelectionsEqual({ ...base, options: null }, { ...base, options: [] })).toBe(true);
+  });
+
+  it("rejects mismatched instanceId, model, option values, lengths, or value types", () => {
+    expect(modelSelectionsEqual({ instanceId: "codex", model: "m" }, { instanceId: "claudeAgent", model: "m" })).toBe(false);
+    expect(modelSelectionsEqual({ instanceId: "codex", model: "m1" }, { instanceId: "codex", model: "m2" })).toBe(false);
+    expect(
+      modelSelectionsEqual(
+        { instanceId: "codex", model: "m", options: [{ id: "a", value: "1" }] },
+        { instanceId: "codex", model: "m", options: [{ id: "a", value: "2" }] },
+      ),
+    ).toBe(false);
+    expect(
+      modelSelectionsEqual(
+        { instanceId: "codex", model: "m", options: [{ id: "fastMode", value: true }] },
+        { instanceId: "codex", model: "m", options: [{ id: "fastMode", value: "true" }] },
+      ),
+    ).toBe(false);
+    expect(
+      modelSelectionsEqual(
+        { instanceId: "codex", model: "m", options: [{ id: "a", value: "1" }] },
+        { instanceId: "codex", model: "m", options: [{ id: "a", value: "1" }, { id: "b", value: "2" }] },
+      ),
+    ).toBe(false);
   });
 });

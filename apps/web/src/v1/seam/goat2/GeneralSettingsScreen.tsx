@@ -15,7 +15,7 @@ import {
   type TimestampFormat,
 } from "@goat/contracts/settings";
 import { resolveSnoozePreset, resolveSnoozePresets } from "@goat/client-runtime/state/thread-settled";
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import {
   SettingResetButton,
   SettingsPageContainer,
@@ -77,7 +77,7 @@ import {
   type DurationUnit,
   type GeneralSnoozeSettings,
 } from "./generalSnoozePrefs";
-import { Goat2ModelPicker } from "./Goat2ModelPicker";
+import { ModelChip } from "../../../providers/ModelChip.tsx";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
 
 const TIMESTAMP_FORMAT_LABELS: Readonly<Record<TimestampFormat, string>> = {
@@ -118,7 +118,25 @@ function LocalOnlyNotice({ children }: { readonly children: string }) {
   );
 }
 
-export function GeneralSettingsScreen() {
+export interface GeneralSettingsModelPickerSlotProps {
+  readonly selection: {
+    readonly instanceId: string;
+    readonly model: string;
+    readonly options?: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }> | null;
+  };
+  readonly disabled: boolean;
+  readonly onChange: (next: {
+    readonly instanceId: string;
+    readonly model: string;
+    readonly options?: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }> | null;
+  }) => void;
+}
+
+export interface GeneralSettingsScreenProps {
+  readonly renderModelPicker?: (props: GeneralSettingsModelPickerSlotProps) => ReactNode;
+}
+
+export function GeneralSettingsScreen({ renderModelPicker }: GeneralSettingsScreenProps = {}) {
   const host = useHostGeneralSettings();
   return (
     <FallbackToastProviders>
@@ -127,7 +145,7 @@ export function GeneralSettingsScreen() {
         <ComposerSettingsSection />
         <SnoozeSettingsSections />
         <ProjectsAndWorktreesSection host={host} />
-        <TextGenerationSection host={host} />
+        <TextGenerationSection host={host} renderModelPicker={renderModelPicker} />
         <ConfirmationsSection />
       </SettingsPageContainer>
     </FallbackToastProviders>
@@ -888,7 +906,13 @@ function ProjectsAndWorktreesSection({ host }: { readonly host: HostGeneralSetti
 }
 
 /** Wired to live HostSettings.textGenerationModelSelection & threadTitleInstructions via update_settings. */
-function TextGenerationSection({ host }: { readonly host: HostGeneralSettingsState }) {
+function TextGenerationSection({
+  host,
+  renderModelPicker,
+}: {
+  readonly host: HostGeneralSettingsState;
+  readonly renderModelPicker?: ((props: GeneralSettingsModelPickerSlotProps) => ReactNode) | undefined;
+}) {
   const notLive = host.status !== "live";
   const loading = host.status === "loading";
   const unavailable = host.status === "unavailable";
@@ -897,7 +921,11 @@ function TextGenerationSection({ host }: { readonly host: HostGeneralSettingsSta
   const selection = host.settings.textGenerationModelSelection;
   const isModelDirty = !modelSelectionsEqual(selection, DEFAULT_TEXT_GENERATION_MODEL_SELECTION);
 
-  const commitModel = (next: { readonly instanceId: string; readonly model: string }) => {
+  const commitModel = (next: {
+    readonly instanceId: string;
+    readonly model: string;
+    readonly options?: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }> | null;
+  }) => {
     const normalized = normalizeTextGenerationSelection(next);
     void host
       .save("textGenerationModelSelection", { textGenerationModelSelection: normalized })
@@ -928,10 +956,13 @@ function TextGenerationSection({ host }: { readonly host: HostGeneralSettingsSta
       });
   };
 
+  const pickerDisabled = notLive || modelSaving;
+
   return (
-    <SettingsSection id="text-generation" title="Text generation">
+    <SettingsSection id="text-generation" title="Text generation" className="relative z-10">
       <SettingsRow
         id="text-generation-model"
+        className="relative z-20"
         title="Text generation model"
         description="Used for background text generation such as new and regenerated thread titles on this host."
         status={
@@ -956,14 +987,22 @@ function TextGenerationSection({ host }: { readonly host: HostGeneralSettingsSta
         }
         control={
           <div className="flex flex-wrap items-center justify-end gap-1.5">
-            <Goat2ModelPicker
-              instanceId={selection.instanceId}
-              model={selection.model}
-              popupAlign="end"
-              ariaLabel={`Text generation model: ${selection.model}`}
-              disabled={notLive || modelSaving}
-              onChange={commitModel}
-            />
+            {renderModelPicker ? (
+              renderModelPicker({
+                selection,
+                disabled: pickerDisabled,
+                onChange: commitModel,
+              })
+            ) : (
+              <ModelChip
+                variant="field"
+                popupAlign="end"
+                selection={selection}
+                label="Text generation"
+                disabled={pickerDisabled}
+                onChange={commitModel}
+              />
+            )}
           </div>
         }
       />

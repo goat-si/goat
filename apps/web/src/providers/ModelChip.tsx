@@ -9,7 +9,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactN
 import { Slider as SliderPrimitive } from "@base-ui/react/slider";
 import { useClient } from "../host/HostProvider.tsx";
 import { resolveModelShortName } from "../v1/packages/client-runtime/src/modelShortName.ts";
-import { effortStepFraction, findReasoningDescriptor, resolveEffortStepIndex, selectableProviderOptionChoices, withImplicitFastModeDefault } from "./modelTraits.ts";
+import { effortStepFraction, findReasoningDescriptor, modelSelectionsEqual, resolveEffortStepIndex, selectableProviderOptionChoices, withImplicitFastModeDefault } from "./modelTraits.ts";
 import { useProviderCall, useProviderEntries } from "./context.tsx";
 import { favoriteKey, toggleFavorite, useFavorites } from "./favorites.ts";
 import { openProviders } from "./navigation.ts";
@@ -39,9 +39,6 @@ export function useModelChangePending(threadId: string | null | undefined): bool
     () => modelChangePending(threadId), () => false);
 }
 
-const sameSelection = (a: Selection, b: Selection) =>
-  a.instanceId === b.instanceId && a.model === b.model && JSON.stringify(a.options ?? []) === JSON.stringify(b.options ?? []);
-
 /**
  * change_thread on a thread (null when there is no thread to change). Changes go out one at a time in order. The
  * latest pick shows until every queued change has its answer and the thread's card reports it, so a second pick builds
@@ -54,7 +51,7 @@ export function useThreadModelChange(threadId: string | null, current?: Selectio
   const [queueDone, setQueueDone] = useState(0);
   const latest = useRef(0);
   useEffect(() => {
-    if (pending && current && sameSelection(pending, current) && !(threadId && inflight.has(threadId))) setPending(null);
+    if (pending && current && modelSelectionsEqual(pending, current) && !(threadId && inflight.has(threadId))) setPending(null);
   }, [pending, current, threadId, queueDone]);
   useEffect(() => { setPending(null); setError(null); }, [threadId]);
   const change = threadId === null ? null : (selection: Selection) => {
@@ -151,7 +148,7 @@ function Bolt({ ultra = false, size = 10, color = "currentColor" }: { ultra?: bo
   );
 }
 
-export function ModelChip({ selection, onChange, label, disabled, error, applying, locked = null, variant = "composer", openRequestNonce }: {
+export function ModelChip({ selection, onChange, label, disabled, error, applying, locked = null, variant = "composer", popupAlign, openRequestNonce }: {
   selection: Selection;
   /** A model change is waiting for the host: sending waits too, so the chip says why (review 17). */
   applying?: boolean;
@@ -162,8 +159,10 @@ export function ModelChip({ selection, onChange, label, disabled, error, applyin
   error?: string | null;
   /** A started thread's provider lock (v1 lockedProvider, providers/lock.ts): only that provider's models are offered. */
   locked?: ProviderLock | null;
-  /** composer: the compact chip that opens upward; field: the bot settings field that opens below. */
+  /** composer: the compact chip that opens upward; field: the settings field that opens below. */
   variant?: "composer" | "field";
+  /** Horizontal alignment of the popup panel relative to the trigger (defaults to "end" for composer, "start" for field). */
+  popupAlign?: "start" | "end";
   /** Incrementing nonce that imperatively opens the model picker (e.g. composer `/model` slash command, W5-S2). */
   openRequestNonce?: number;
 }) {
@@ -203,7 +202,8 @@ export function ModelChip({ selection, onChange, label, disabled, error, applyin
       {needsYou(entry) ? <StatusDot ring={bg} /> : null}
     </span>
   );
-  const place = composer ? { bottom: 36, right: 0 } : { top: 36, left: 0 };
+  const align = popupAlign ?? (composer ? "end" : "start");
+  const place = { ...(composer ? { bottom: 36 } : { top: 36 }), ...(align === "end" ? { right: 0 } : { left: 0 }) };
   // v1 keeps the trigger on one line and truncates the name (ProviderModelPicker.tsx:284 "min-w-0 shrink
   // whitespace-nowrap", label :340 "min-w-0 flex-1 overflow-hidden truncate" @916b5ccc1b2): every box from the chip to
   // the label may shrink below its content, and the name ellipsizes instead of wrapping at its hyphens (gap G10). The

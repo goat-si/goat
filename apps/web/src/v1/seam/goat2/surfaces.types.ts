@@ -185,12 +185,6 @@ export interface ProviderPortShape {
 /** Installs (or with null removes) the port the lifted provider screens read through. */
 export declare const installProviderPort: (port: ProviderPortShape | null) => void;
 
-/** v1's settings sidebar nav (sections + settings search) inside v1's sidebar context; moves through setV1Navigator. */
-export declare const SettingsSidebarNav: ComponentType<{ pathname: string; placement?: "page" | "app-sidebar" }>;
-
-/** Settings > Providers (v1 ProviderSettingsPanel for GOAT 2's environment); instanceId focuses one provider. */
-export declare const ProvidersSettingsScreen: ComponentType<{ instanceId?: string }>;
-
 /** Settings > Appearance (Wave 6-W3, Part 6): reactive theme mode, contrast, diff colors, typography, and motion. */
 export declare const AppearanceSettingsScreen: ComponentType;
 
@@ -217,8 +211,22 @@ export declare function onOpenCommandPalette(listener: (detail: CommandPaletteBu
 /** Bootstraps the reactive theme store and live appearance CSS variables on document.documentElement. */
 export declare function initializeAppearance(): void;
 
-/** Settings > General: v1's tool-call visibility row (Show all / Hide successful / Hide all / Zen) for this browser. */
-export declare const GeneralSettingsScreen: ComponentType;
+/** Settings > General: host general settings, client display/composer/snooze preferences, and unified ModelChip text-generation picker. */
+export declare const GeneralSettingsScreen: ComponentType<{
+  readonly renderModelPicker?: (props: {
+    readonly selection: {
+      readonly instanceId: string;
+      readonly model: string;
+      readonly options?: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }> | null;
+    };
+    readonly disabled: boolean;
+    readonly onChange: (next: {
+      readonly instanceId: string;
+      readonly model: string;
+      readonly options?: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }> | null;
+    }) => void;
+  }) => ReactNode;
+}>;
 
 /** Settings > Skills & MCP (W4-3): AgentToolsSettings, external McpServersSettings, and GlobalSkillsSettings. */
 export declare const SkillsMcpSettingsScreen: ComponentType;
@@ -228,31 +236,6 @@ export interface V1Location { readonly pathname: string; readonly hash?: string;
 export declare const setV1Location: (location: V1Location) => void;
 /** How v1 code moves: the GOAT 2 frame receives the resolved target (v1 useNavigate / Link). */
 export declare const setV1Navigator: (navigate: (to: Required<V1Location>) => void) => void;
-
-/** v1's ProviderModelPicker (trigger + popup) over the host's providers; GOAT 2 decides where the choice goes. */
-export interface ModelPickerProps {
-  instanceId: string;
-  model: string;
-  onChange: (selection: { instanceId: string; model: string }) => void;
-  composer?: boolean;
-  popupAlign?: "start" | "end";
-  ariaLabel?: string;
-  disabled?: boolean;
-  /** The host's refusal of the last choice, shown next to the trigger. */
-  error?: string | null;
-  /** A started thread's driver (v1 lockedProvider): only its models are offered (gap G9). */
-  lockedProvider?: string | null;
-  lockedContinuationGroupKey?: string | null;
-}
-export declare const ModelPicker: ComponentType<ModelPickerProps>;
-/** Settings > bot: the Model row (board 1QYE-2). onChange null until the bot has a thread. */
-export declare const BotModelSettings: ComponentType<{
-  botName: string;
-  instanceId: string;
-  model: string;
-  onChange: ((selection: { instanceId: string; model: string }) => void) | null;
-  error?: string | null;
-}>;
 
 /**
  * A GOAT 2 thread drawn by v1's own MessagesTimeline (lane F, wp7): the thread's log lines and streaming text become v1

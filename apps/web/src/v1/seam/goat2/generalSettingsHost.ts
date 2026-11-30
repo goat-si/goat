@@ -5,7 +5,10 @@ import { useCallback, useRef, useState } from "react";
 import type { HostSettings, ModelSelection, ProviderOptionSelection } from "@goat2/contracts-rs";
 import type { HostClient } from "../../../host/client.ts";
 import type { CommandBody } from "../../../host/wire.ts";
+import { modelSelectionsEqual } from "../../../providers/modelTraits.ts";
 import { useHostSettingsFeed, type HostSettingsFeedStatus } from "./hostSettingsFeed.ts";
+
+export { modelSelectionsEqual };
 
 /** Matches crates/goat2-contracts/src/settings.rs THREAD_TITLE_INSTRUCTIONS_MAX_UTF16. */
 export const THREAD_TITLE_INSTRUCTIONS_MAX_UTF16 = 4096;
@@ -43,24 +46,6 @@ export type HostGeneralSettingsPatch = Pick<
 export type HostGeneralSettingsStatus = HostSettingsFeedStatus;
 
 export type HostSettingsCommandClient = Pick<HostClient, "command">;
-
-function normalizedOptions(
-  options: ReadonlyArray<ProviderOptionSelection> | null | undefined,
-): ReadonlyArray<ProviderOptionSelection> {
-  return options ?? [];
-}
-
-/** Structural comparison of two wire ModelSelection values (treating absent/null/empty options equally). */
-export function modelSelectionsEqual(a: ModelSelection, b: ModelSelection): boolean {
-  if (a.instanceId !== b.instanceId || a.model !== b.model) return false;
-  const ao = normalizedOptions(a.options);
-  const bo = normalizedOptions(b.options);
-  if (ao.length !== bo.length) return false;
-  return ao.every((entry, index) => {
-    const other = bo[index];
-    return other !== undefined && entry.id === other.id && entry.value === other.value;
-  });
-}
 
 /** Builds a clean wire ModelSelection for update_settings, preserving default options when picking the default model. */
 export function normalizeTextGenerationSelection(selection: {
