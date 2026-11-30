@@ -1110,6 +1110,95 @@ async fn a_draft_thread_gets_its_worktree_from_its_first_message() {
 }
 
 #[tokio::test]
+async fn a_first_send_refused_after_its_workspace_was_recorded_can_be_sent_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let root = project(dir.path());
+    let t = open(&data).await;
+    let id = t
+        .host
+        .command(ClientFrame::StartThread {
+            req_id: "r-draft".into(),
+            client_request_id: "draft".into(),
+            kind: ThreadKind::User,
+            title: Some("draft".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "test-model".into(),
+                options: None,
+            }),
+            runtime_mode: None,
+            cwd: Some(root.to_string_lossy().into_owned()),
+            text: None,
+            mode: None,
+            workspace_strategy: None,
+            machine: None,
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let ws = |json: serde_json::Value| Some(strategy(json));
+    let worktree =
+        serde_json::json!({"type": "worktree", "baseRef": "main", "startFromOrigin": false});
+    let send = |key: &str, w: Option<WorkspaceStrategy>| ClientFrame::SendInput {
+        req_id: format!("r-{key}"),
+        client_request_id: key.into(),
+        thread_id: id.clone(),
+        text: format!("message {key}"),
+        mode: goat2_contracts::InputMode::Followup,
+        attachments: None,
+        workspace_strategy: w,
+    };
+    // send_input refuses a message over 64 KB after the workspace was recorded.
+    let first = t
+        .host
+        .command(ClientFrame::SendInput {
+            req_id: "r-first".into(),
+            client_request_id: "first".into(),
+            thread_id: id.clone(),
+            text: "x".repeat(70 * 1024),
+            mode: goat2_contracts::InputMode::Followup,
+            attachments: None,
+            workspace_strategy: ws(worktree.clone()),
+        })
+        .await;
+    assert!(
+        format!("{first:?}").contains("larger than 64 KB"),
+        "{first:?}"
+    );
+    assert!(
+        workspace(&t, &id).preparation.is_some(),
+        "the workspace was recorded"
+    );
+    // Another strategy is still refused; the same one is the retry and goes through.
+    let other = t
+        .host
+        .command(send("other", ws(serde_json::json!({"type": "root"}))))
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{other:?}").contains("chosen with a thread's first message"),
+        "{other:?}"
+    );
+    t.host.command(send("again", ws(worktree))).await.unwrap();
+    eventually("the run starts in the worktree", 60, || {
+        !turns(&t, &id).is_empty()
+    })
+    .await;
+    assert_eq!(preparation(&t, &id), Some(WorktreePreparation::Ready));
+    assert_eq!(
+        git(&root, &["worktree", "list", "--porcelain"])
+            .matches("worktree ")
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
 async fn a_branch_that_cannot_be_recorded_makes_no_worktree() {
     use goat2_host::worktree::git::Git;
     use goat2_host::worktree::prepare::{PrepareProgress, prepare_with};

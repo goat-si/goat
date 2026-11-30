@@ -1541,23 +1541,41 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                     .store
                     .card(&thread_id)
                     .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
-                let started = card.workspace.is_some()
-                    || host
-                        .inner
-                        .store
-                        .read_after(&thread_id, 0)
-                        .map_err(store_error)?
-                        .iter()
-                        .any(|l| matches!(l.event, LogEvent::InputAccepted(_)));
-                if started {
+                let has_message = host
+                    .inner
+                    .store
+                    .read_after(&thread_id, 0)
+                    .map_err(store_error)?
+                    .iter()
+                    .any(|l| matches!(l.event, LogEvent::InputAccepted(_)));
+                // A first send refused after its workspace was recorded (a hold, a fence) leaves
+                // the workspace and no message: the same strategy again is that retry.
+                let same_again = !has_message
+                    && card.workspace.is_some()
+                    && match crate::worktree::wiring::load_launch(
+                        &host.inner.opts.data_dir,
+                        &thread_id,
+                    ) {
+                        Ok(Some(launch)) => launch.strategy == strategy,
+                        _ => {
+                            card.workspace
+                                == Some(crate::worktree::prepare::initial_workspace(
+                                    std::path::Path::new(&card.engine.cwd),
+                                    &strategy,
+                                ))
+                        }
+                    };
+                if (has_message || card.workspace.is_some()) && !same_again {
                     return Err(command_error(
                         Reason::NotAllowed,
                         "The workspace is chosen with a thread's first message; this thread already has one.",
                     )
                     .into());
                 }
-                crate::worktree::wiring::record_workspace(host, &card, strategy)
-                    .map_err(store_error)?;
+                if !same_again {
+                    crate::worktree::wiring::record_workspace(host, &card, strategy)
+                        .map_err(store_error)?;
+                }
             }
             send_input(
                 host,
