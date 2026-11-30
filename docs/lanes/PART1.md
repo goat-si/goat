@@ -44,7 +44,11 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
 - Per-thread folder `threads/<id>/{goat.jsonl, card.json, blobs/}`; `goat.jsonl` is the only source,
   card index (`cards.sqlite`) is a rebuildable cache. No "read every thread body" API. No migrations
   of the log (per-line `v`). Cursor `(epoch, seq)`. Append-only text streaming `{itemId, offset, text}`.
-- Copy user messages and final assistant text; tools as name/summary/engine locator only; no deltas stored.
+- Copy user messages and final assistant text; no deltas stored. Tools: name/summary/engine locator, PLUS the tool's
+  final output (CommandExecution / DynamicTool), redacted with goat2-secret-redaction and capped at 256 KiB, written to
+  `blobs/<itemId>-<rand>.txt` through `ItemCompleted.blob` (owner 2026-12-01: engines other than Codex cannot re-read
+  output, and Codex only while its session lives; 262/262 old items showed "Output isn't available any more"). Readers
+  (`get_turn_item`) use the blob first, the engine's `read_item` only as a fallback. GOAT 1 also kept tool output.
 - Follow-ups: human/worker threads `steer`, bot threads `followup`, `interrupt` only by explicit button.
   As in v1: a steer refused at admission (or a start onto a native turn GOAT never owned,
   `CodexTurnStartGuard.ts:113-172`) fails closed; a steer the engine declines after admission becomes a

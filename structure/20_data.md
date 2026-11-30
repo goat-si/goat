@@ -12,6 +12,7 @@
     goat.<first>-<last>.jsonl.zst  sealed older lines of a compacted goat.jsonl (zstd); goat.jsonl then starts at a checkpoint
     card.json                  {"v":1,"card":ThreadCard,"fold":Fold}, atomic replace
     blobs/<itemId>.txt         bodies > 64 KB
+    blobs/<itemId>-<rand>.txt  tool output (CommandExecution/DynamicTool), redacted, <= 256 KiB, via ItemCompleted.blob (owner 2026-12-01)
 ```
 
 Format freeze: v1 of `goat.jsonl` lines and `card.json` is **frozen since `39b36a4`** (lane A's store merge). Before that, contract changes need no legacy readers. After it, persisted shapes change only
