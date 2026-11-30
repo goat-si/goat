@@ -862,14 +862,29 @@ pub(crate) fn keep_awake_setting_watch(
     tokio::sync::watch::Receiver<bool>,
     tokio::task::JoinHandle<()>,
 ) {
-    let (tx, rx) =
-        tokio::sync::watch::channel(production && settings.borrow().keep_awake_while_agents_work);
+    let mut enabled = production && settings.borrow().keep_awake_while_agents_work;
+    tracing::info!(
+        enabled,
+        "keep-awake {} by setting",
+        if enabled { "enabled" } else { "disabled" }
+    );
+    let (tx, rx) = tokio::sync::watch::channel(enabled);
     let task = tokio::spawn(async move {
         while settings.changed().await.is_ok() {
-            tx.send_replace(
-                production && settings.borrow_and_update().keep_awake_while_agents_work,
-            );
+            let setting = settings.borrow_and_update().keep_awake_while_agents_work;
+            let new = production && setting;
+            if new != enabled {
+                enabled = new;
+                tracing::info!(
+                    enabled,
+                    "keep-awake {} by setting",
+                    if enabled { "enabled" } else { "disabled" }
+                );
+            }
+            tx.send_replace(enabled);
         }
+        // If the settings store drops while the host runs (currently only at teardown), this
+        // bridge ends and drops the enabled sender; keep_awake::run then ends, stopping keep-awake.
     });
     (rx, task)
 }
