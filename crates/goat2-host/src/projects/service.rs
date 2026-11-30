@@ -764,6 +764,60 @@ impl Projects {
         planned.map_err(|rejection| rejection_error(&project_id, rejection))
     }
 
+    /// Record an accepted receipt for a keyed call that changed nothing (an open of a live project), in
+    /// one atomic write of projects.json, synced like a change. Callers hold the operations lock.
+    fn record_unchanged(
+        &self,
+        project: Project,
+        key: &ProjectKey,
+    ) -> Result<Project, ProjectsError> {
+        let mut file = self.lock();
+        let now = Utc::now();
+        let mut staged = ProjectsFile {
+            version: PROJECTS_FILE_VERSION,
+            projects: file.projects.clone(),
+            receipts: file.receipts.clone(),
+        };
+        staged.receipts.push(ProjectReceipt {
+            client_request_id: key.client_request_id.clone(),
+            tool: ProjectReceiptToolKnown::Update.into(),
+            project_id: project.id.clone(),
+            args_digest: key.args_digest.clone(),
+            at: now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            status: ProjectReceiptStatusKnown::Accepted.into(),
+            result: Some(ProjectCreateResult {
+                project: project.clone(),
+                commit_error: None,
+            }),
+            error: None,
+        });
+        prune_receipts(&mut staged.receipts, now);
+        let not_durable = self.write(&staged, "dispatch-project-command", Some(&project.id))?;
+        *file = staged;
+        if let Some(detail) = not_durable {
+            self.undurable
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            return Err(ProjectsError::NotDurable {
+                operation: "dispatch-project-command",
+                project_id: Some(project.id),
+                detail,
+            });
+        }
+        Ok(project)
+    }
+
+    /// The replay of a keyed call, if its key has an unexpired receipt (see [Self::replay]), under the
+    /// operations lock. For callers that must answer a stored outcome before their own checks.
+    pub fn replayed(
+        &self,
+        key: &ProjectKey,
+        tool: ProjectReceiptToolKnown,
+        project_id: &ProjectId,
+    ) -> Option<Result<Project, ProjectsError>> {
+        let _op = self.op_lock();
+        self.replay(key, tool, project_id)
+    }
+
     /// ProjectService.create (ProjectService.ts:457-480).
     /// A keyed retry replays the first outcome before the folder is looked at again.
     pub fn create(&self, input: ProjectCreate) -> Result<Project, ProjectsError> {
@@ -859,7 +913,14 @@ impl Projects {
         }
         if let Some(existing) = self.get_by_workspace_root(workspace_root, false)? {
             if existing.archived_at.is_none() {
-                return Ok((existing, false));
+                // Nothing changes, but a keyed open still records its answer (as an accepted update
+                // receipt), written and synced like any change: a retry replays it even after the
+                // project was archived or deleted, and the key cannot be reused for other arguments.
+                let project = match &key {
+                    Some(key) => self.record_unchanged(existing, key)?,
+                    None => existing,
+                };
+                return Ok((project, false));
             }
             let mut patch = ProjectPatch::new(existing.id.clone());
             patch.archived = Some(false);

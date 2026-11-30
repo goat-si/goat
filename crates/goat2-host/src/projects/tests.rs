@@ -1412,3 +1412,59 @@ fn a_forced_delete_with_threads_is_not_available_and_unforced_is_not_empty() {
     assert!(projects.get(&pid("p1"), false).is_some());
     assert!(threads.deleted.lock().unwrap().is_empty());
 }
+
+/// Review r2 (ab77e05) P1: a keyed open of a live project records its answer too, so after a restart
+/// its retry replays it (also once the project is deleted) and the key cannot be reused elsewhere.
+#[test]
+fn a_keyed_open_of_a_live_project_replays_after_restart_delete_and_refuses_other_arguments() {
+    let env = env();
+    let a = env.repo("a").display().to_string();
+    let b = env.repo("b").display().to_string();
+    {
+        let projects = env.open();
+        projects.create(create("p1", Path::new(&a))).unwrap();
+        let (p, created) = projects
+            .open_folder(&a, pid("open-y"), Some(open_key("k3", &a)))
+            .unwrap();
+        assert!(!created && p.id == pid("p1"));
+        projects
+            .delete(&pid("p1"), false, None, &FakeThreads::default())
+            .unwrap();
+    }
+    let projects = env.open();
+    let (p, created) = projects
+        .open_folder(&a, pid("open-y"), Some(open_key("k3", &a)))
+        .unwrap();
+    assert!(!created && p.id == pid("p1"), "replayed, not a new project");
+    assert!(projects.get_by_workspace_root(&a, false).unwrap().is_none());
+    let err = projects
+        .open_folder(&b, pid("open-y"), Some(open_key("k3", &b)))
+        .unwrap_err();
+    assert!(err.to_string().contains("other arguments"), "{err}");
+}
+
+/// Review r2 P2: a forced delete checks its key's receipt before the thread capability check.
+#[test]
+fn a_forced_delete_reusing_a_used_key_is_a_conflict_not_unavailable() {
+    use super::frames::ProjectFrame;
+    let env = env();
+    let projects = env.open();
+    projects.create(create("p1", &env.repo("a"))).unwrap();
+    let none = FakeThreads::default();
+    let frame = |force: bool| json!({"type":"delete_project","reqId":"r","clientRequestId":"kd","projectId":"p1","force":force});
+    ProjectFrame::decode(&frame(false))
+        .unwrap()
+        .unwrap()
+        .run(&projects, &none)
+        .unwrap();
+    let threads = FakeThreads {
+        ids: vec![ThreadId::new("t1")],
+        ..FakeThreads::default()
+    };
+    let err = ProjectFrame::decode(&frame(true))
+        .unwrap()
+        .unwrap()
+        .run(&projects, &threads)
+        .unwrap_err();
+    assert_eq!(err.reason, "idempotency_conflict");
+}

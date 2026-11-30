@@ -208,6 +208,16 @@ impl ProjectFrame {
             }
             Self::Delete { input, key } => {
                 let force = input.force.unwrap_or(false);
+                // A stored outcome for this key comes first (a retry, or a reuse with other arguments).
+                if let Some(replayed) = projects.replayed(
+                    &key,
+                    goat2_contracts::ProjectReceiptToolKnown::Delete,
+                    &input.project_id,
+                ) {
+                    return replayed
+                        .map(FrameAnswer::Project)
+                        .map_err(|e| Box::new(project_error(e)));
+                }
                 // This build cannot delete threads (delete_thread is not available yet), so a forced delete
                 // of a project that has threads is a missing capability, said before anything is touched.
                 // Without force the service's own project_not_empty refusal applies.
