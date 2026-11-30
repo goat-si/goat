@@ -3,6 +3,9 @@ import { useRightPanelStore } from '../../../rightPanelStore'
 import { rightPanelThreadRef } from '../rightPanel/V1ThreadRightPanel'
 import { useOptionalHostClient } from '../../../../host/HostProvider'
 import { useAgents } from '../../../../agents/useAgents'
+import { ThreadDetailsSection } from '../../../components/chat/ThreadDetailsSection'
+import { ThreadDetailsControl } from '../../../components/chat/ThreadDetailsControl'
+import { BotIcon, CornerLeftUpIcon } from '../../../components/solar'
 
 export function V1AgentsDetailsSection({ threadId, card, cards, onOpenThread }: {
   threadId: string; card: ThreadCard; cards: Readonly<Record<string, ThreadCard>>; onOpenThread: (threadId: string) => void
@@ -13,11 +16,10 @@ export function V1AgentsDetailsSection({ threadId, card, cards, onOpenThread }: 
   const needsYou = client ? projection.counts.needsYou : children.filter(child => child.needsYou !== null || child.status === 'needs_you').length
   const count = client ? projection.counts.total : Math.max(card.children.total, children.length)
   const parent = card.parent ? cards[card.parent.threadId] : undefined
-  return <section className="space-y-2 text-sm">
-    <h3 className="font-medium">Lineage</h3>
-    {card.parent && <button type="button" className="block text-left" onClick={() => onOpenThread(card.parent!.threadId)}>{parent?.title ?? 'Parent thread'}</button>}
-    <button type="button" className="flex items-center gap-2" onClick={() => useRightPanelStore.getState().openAgents(rightPanelThreadRef(threadId))}>
-      Previous agents {count}{needsYou > 0 && <><span aria-hidden="true" className="size-2 rounded-full bg-blue-500" /><span>{needsYou} need you</span></>}
-    </button>
-  </section>
+  return <ThreadDetailsSection headingId="thread-details-lineage-heading" title="Lineage">
+    {card.parent && <ThreadDetailsControl onClick={() => onOpenThread(card.parent!.threadId)}><CornerLeftUpIcon />{parent?.title ?? 'Parent thread'}</ThreadDetailsControl>}
+    <ThreadDetailsControl onClick={() => useRightPanelStore.getState().openAgents(rightPanelThreadRef(threadId))}>
+      <BotIcon /> <span>Previous agents </span><span className="rounded-full bg-muted px-1.5 text-2xs tabular-nums">{count}</span>{needsYou > 0 && <><span aria-hidden="true" className="size-2 rounded-full bg-blue-500" /><span>{needsYou} need you</span></>}
+    </ThreadDetailsControl>
+  </ThreadDetailsSection>
 }
