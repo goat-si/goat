@@ -1,3 +1,5 @@
+// GOAT 2 adaptation (P3-F git colours, scripts/v1-lift.d/files.txt): besides v1's ignored dimming, the tree gets
+// the workspace's changed paths from the seam hook (useDirectoryEntries gitStatus) for Pierre's git colours. Otherwise verbatim.
 import { useGT } from "gt-react";
 import { ChevronsDownUpIcon, ChevronsUpDownIcon } from "~/components/solar";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
@@ -230,6 +232,7 @@ export default function FileBrowserPanel({
   });
   const {
     entries: directoryEntries,
+    gitStatus,
     load,
     refresh,
     revalidate,
@@ -528,15 +531,16 @@ export default function FileBrowserPanel({
     return model.subscribe(loadExpanded);
   }, [directoryEntries, directoryPaths, expansionRoot, load, model, pendingExpandedPaths]);
   useEffect(() => {
-    model.setGitStatus(
-      entries
+    model.setGitStatus([
+      ...entries
         .filter((entry) => entry.ignored)
         .map((entry) => ({
           path: treePath(entry),
-          status: "ignored",
+          status: "ignored" as const,
         })),
-    );
-  }, [entries, model]);
+      ...gitStatus,
+    ]);
+  }, [entries, gitStatus, model]);
   useEffect(() => {
     if (!selectedPath) return;
     const controller = new AbortController();

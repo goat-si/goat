@@ -1,3 +1,6 @@
+// GOAT 2 adaptation (P3-F, owner decision 2026-11-30 "keep GOAT 2's tree", scripts/v1-lift.d/files.txt): the optional
+// hideExplorerBesideFile prop keeps the explorer beside an open file and its toolbar toggle off where the host surface
+// draws its own tree (the Files tab). Otherwise verbatim.
 import { Button } from "~/components/ui/button";
 import { DownloadIcon, CopyIcon, CheckIcon } from "~/components/solar";
 import { CodeIcon, EyeIcon, TableIcon } from "~/components/solar";
@@ -164,6 +167,9 @@ interface FilePreviewPanelProps {
   onPendingChange: (relativePath: string, pending: boolean) => void;
   selectedFilePending: boolean;
   workspaceMutationId: string | null;
+  /** GOAT 2 adaptation: the host surface draws its own file tree, so the explorer beside a file and its toggle stay
+   * off (a folder opened from the breadcrumbs still lists in it). */
+  hideExplorerBesideFile?: boolean;
 }
 
 const MermaidFilePreview = lazy(() =>
@@ -998,6 +1004,7 @@ export default function FilePreviewPanel({
   onPendingChange,
   selectedFilePending,
   workspaceMutationId,
+  hideExplorerBesideFile = false,
 }: FilePreviewPanelProps) {
   const relativePath =
     attachment === undefined ? resolveFilePreviewPath(requestedPath, cwd) : requestedPath;
@@ -1079,7 +1086,7 @@ export default function FilePreviewPanel({
   const [explorerOpen, setExplorerOpen] = useState(initialExplorerOpen);
   const showExplorer = shouldShowFileExplorer({
     relativePath: previewPath,
-    explorerOpen,
+    explorerOpen: explorerOpen && !hideExplorerBesideFile,
     attachmentOpen: attachment !== undefined,
   });
   const [renderMarkdownPreferred, setRenderMarkdownPreferred] = useLocalStorage(
@@ -1343,7 +1350,7 @@ export default function FilePreviewPanel({
               <Globe2 className="size-3.5" />
             </FileSurfaceAction>
           ) : null}
-          {!isHostFile && previewPath !== null ? (
+          {!isHostFile && previewPath !== null && !hideExplorerBesideFile ? (
             <FileSurfaceAction
               label={explorerOpen ? "Hide file explorer" : "Show file explorer"}
               pressed={explorerOpen}

@@ -11,6 +11,9 @@
 // Host-driven reads (`workspace_watching`, `workspace_changed`) do not spin the refresh button. A refused watch shows
 // as the panel's error ("Live updates stopped"), and Refresh subscribes again; a folder the host could not watch is
 // marked stale.
+// Also new: `gitStatus`, the workspace's changed paths for the tree's git colours (PRD part3/files.md; v1's tree only
+// dimmed ignored files). Asked of the host (`workspace_git_status`) after the root is read, on Refresh and after a
+// watched folder changes (a burst asks once). A failed ask keeps the last colours.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import type { EnvironmentId, ProjectEntry } from "@goat/contracts";
 import { useEffect, useRef, useState } from "react";
@@ -20,6 +23,15 @@ import type { WorkspaceWatchFrame } from "../../../../host/client.ts";
 import { readExpandedDirectories } from "../../../components/files/fileTreeExpansion";
 
 type Watch = ReturnType<ReturnType<typeof useClient>["watchWorkspace"]>;
+
+/** One changed path for Pierre's `setGitStatus` (the host's statuses use Pierre's names). */
+export interface WorkspaceGitStatusRow {
+  readonly path: string;
+  readonly status: "added" | "deleted" | "modified" | "renamed" | "untracked";
+}
+const TREE_GIT_STATUSES = new Set(["added", "deleted", "modified", "renamed", "untracked"]);
+/** How long a burst of folder changes waits before the git status is asked again. */
+const GIT_STATUS_SETTLE_MS = 300;
 
 /** The folders to watch: the root plus every listed open folder whose ancestors are all open. */
 export function openWatchSet(expanded: readonly string[], listed: (path: string) => boolean): string[] {
@@ -56,6 +68,45 @@ export function useDirectoryEntries(environmentId: EnvironmentId, cwd: string) {
   const watched = useRef<readonly string[]>([""]);
   const syncQueued = useRef(false);
   const [watchError, setWatchError] = useState<string | null>(null);
+  const [gitStatus, setGitStatus] = useState<readonly WorkspaceGitStatusRow[]>([]);
+  const gitStatusTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // One ask at a time (lane C review: each ask is a git run of up to 10 s): an ask while one runs is kept
+  // for when it ends, so the last change is always covered. A newer status not yet known to this tree is
+  // left uncoloured.
+  const gitStatusRunning = useRef(false);
+  const gitStatusAgain = useRef(false);
+  const askGitStatus = () => {
+    if (gitStatusRunning.current) {
+      gitStatusAgain.current = true;
+      return;
+    }
+    gitStatusRunning.current = true;
+    const settle = (list: { readonly entries: ReadonlyArray<{ path: string; status: string }> } | undefined) => {
+      gitStatusRunning.current = false;
+      if (!active.current) return;
+      if (list) {
+        setGitStatus(
+          list.entries.filter((entry): entry is WorkspaceGitStatusRow => TREE_GIT_STATUSES.has(entry.status)),
+        );
+      }
+      if (gitStatusAgain.current) {
+        gitStatusAgain.current = false;
+        askGitStatus();
+      }
+    };
+    void client.workspaceGitStatus(cwd).then(
+      (result) => settle(result.ok ? result.value?.workspaceGitStatus : undefined),
+      () => settle(undefined),
+    );
+  };
+  const scheduleGitStatus = () => {
+    if (gitStatusTimer.current !== null) return;
+    gitStatusTimer.current = setTimeout(() => {
+      gitStatusTimer.current = null;
+      if (active.current) askGitStatus();
+    }, GIT_STATUS_SETTLE_MS);
+  };
 
   const startRequest = (directoryPath: string, refresh: boolean, silent: boolean): Promise<void> => {
     loaded.current.add(directoryPath);
@@ -180,6 +231,7 @@ export function useDirectoryEntries(environmentId: EnvironmentId, cwd: string) {
       frame.type === "workspace_changed" && frame.overflow ? watched.current : frame.directories;
     // A folder whose last read failed is no longer "loaded"; it was requested, so it is read again too.
     for (const path of reread) if (requested.current.has(path)) void loadRef.current(path, true, true);
+    if (frame.type === "workspace_changed") scheduleGitStatus();
   };
   const receiveRef = useRef(receive);
   receiveRef.current = receive;
@@ -192,10 +244,13 @@ export function useDirectoryEntries(environmentId: EnvironmentId, cwd: string) {
     active.current = true;
     if (!requests.current.has("") && !loaded.current.has("")) void startRequest("", false, false);
     subscribe();
+    askGitStatus();
     return () => {
       active.current = false;
       watch.current?.close();
       watch.current = null;
+      if (gitStatusTimer.current !== null) clearTimeout(gitStatusTimer.current);
+      gitStatusTimer.current = null;
     };
     // v1 keys this effect on its request function; the panel remounts for another cwd.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -233,6 +288,7 @@ export function useDirectoryEntries(environmentId: EnvironmentId, cwd: string) {
     }
     for (const path of requested.current) if (path !== "") stale.current.add(path);
     void load("", true);
+    askGitStatus();
   };
 
   /** Reads again the stale listings that put a row on screen: `directoryPath` and its ancestors. */
@@ -251,6 +307,7 @@ export function useDirectoryEntries(environmentId: EnvironmentId, cwd: string) {
 
   return {
     entries,
+    gitStatus,
     load,
     refresh,
     revalidate,

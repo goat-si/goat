@@ -803,6 +803,11 @@ export class HostClient {
     return this.command({ type: "workspace_list_entries", cwd, directoryPath });
   }
 
+  /** The workspace's changed paths for the Files tree's git colours (lane P3-F). */
+  workspaceGitStatus(cwd: string) {
+    return this.command({ type: "workspace_git_status", cwd });
+  }
+
   /** A workspace file, whole or one page (lane P3-F file viewer; v1 projects.readFile). A read: never replayed. */
   workspaceReadFile(input: Omit<CommandBody<"workspace_read_file">, "type">) {
     return this.command({ type: "workspace_read_file", ...input });

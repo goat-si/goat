@@ -131,6 +131,11 @@ class ScriptedHost implements Transport {
   assets: string[] = [];
   /** A served URL per asset path (a Vite-served fixture); others get a token URL nothing serves. */
   assetUrls = new Map<string, string>();
+  /** What `workspace_git_status` answers, and how often it was asked. */
+  gitStatus: Array<{ path: string; status: string }> = [];
+  gitStatusAsked = 0;
+  /** While set, git status answers wait here (a slow git) until released. */
+  gitStatusHeld: Array<() => void> | null = null;
   subId: string | null = null;
   /** Every live watch subscription (the tree's and the open file's folder). */
   subIds = new Set<string>();
@@ -177,6 +182,12 @@ class ScriptedHost implements Transport {
       this.assets.push(frame.relativePath);
       const relativeUrl = this.assetUrls.get(frame.relativePath) ?? "/api/assets/t0k3n/" + frame.relativePath;
       this.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { assetUrl: { relativeUrl, expiresAt: Date.now() + 3_600_000 } } });
+    } else if (frame.type === "workspace_git_status") {
+      this.gitStatusAsked++;
+      const answer = () =>
+        this.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { workspaceGitStatus: { entries: this.gitStatus, truncated: false } } } as HostFrame);
+      if (this.gitStatusHeld) this.gitStatusHeld.push(answer);
+      else answer();
     } else if (frame.type === "subscribe_workspace") {
       this.subId = frame.subId;
       this.subIds.add(frame.subId);
@@ -343,4 +354,83 @@ it("rereads the open file when its folder changes on disk (S14)", async () => {
   await expect.poll(() => deepText(viewer()), { timeout: 10_000 }).toContain("second version from disk");
   // A burst of change events rereads once.
   expect(host.reads.filter((path) => path === "notes/today.md").length).toBe(readsBefore + 1);
+});
+
+/** A tree row's attribute (Pierre draws rows in its shadow root). */
+function rowAttribute(box: HTMLElement, path: string, name: string): string | null {
+  const roots: Array<ParentNode> = [box];
+  for (let i = 0; i < roots.length; i++) {
+    for (const el of roots[i]!.querySelectorAll("*")) if (el.shadowRoot) roots.push(el.shadowRoot);
+  }
+  for (const root of roots) {
+    for (const el of root.querySelectorAll<HTMLElement>("[data-item-path]")) {
+      if (el.getAttribute("data-item-path") === path) return el.getAttribute(name);
+    }
+  }
+  return null;
+}
+
+it("colours the tree with the host's git status and follows changes (S14 git colours)", async () => {
+  const host = new ScriptedHost();
+  host.entries = [
+    { path: "a.txt", kind: "file" },
+    { path: "b.txt", kind: "file" },
+    { path: "src", kind: "directory" },
+  ];
+  host.gitStatus = [
+    { path: "a.txt", status: "modified" },
+    { path: "b.txt", status: "untracked" },
+    { path: "src/new.rs", status: "added" },
+  ];
+  const box = mountScripted(host);
+  await expect.poll(() => rowAttribute(box, "a.txt", "data-item-git-status"), { timeout: 10_000 }).toBe("modified");
+  expect(rowAttribute(box, "b.txt", "data-item-git-status")).toBe("untracked");
+  // A change inside a folded folder marks the folder.
+  expect(rowAttribute(box, "src/", "data-item-contains-git-change")).toBe("true");
+  // a.txt is committed: the next change event asks again and the colour goes; a burst asks once.
+  const asked = host.gitStatusAsked;
+  host.gitStatus = [{ path: "b.txt", status: "untracked" }];
+  host.changed([""]);
+  host.changed([""]);
+  await expect.poll(() => rowAttribute(box, "a.txt", "data-item-git-status"), { timeout: 10_000 }).toBe(null);
+  expect(host.gitStatusAsked).toBe(asked + 1);
+  expect(rowAttribute(box, "b.txt", "data-item-git-status")).toBe("untracked");
+});
+
+it("shows one file tree: v1's explorer beside an open file stays off (owner decision, S14)", async () => {
+  localStorage.setItem("goat.fileExplorerOpen", "true");
+  const host = new ScriptedHost();
+  host.entries = [{ path: "README.md", kind: "file" }];
+  host.files.set("README.md", "# One tree\n");
+  const box = mountScripted(host, { initialPath: "README.md" });
+  const viewer = () => box.querySelector<HTMLElement>("[data-files-file]");
+  await expect.poll(() => deepText(viewer()), { timeout: 10_000 }).toContain("One tree");
+  expect(box.querySelectorAll("[data-file-browser-panel]").length).toBe(1);
+  expect(viewer()?.querySelector("[data-file-browser-panel]")).toBeNull();
+  const labels = [...box.querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? b.textContent ?? "");
+  expect(labels.some((label) => /file explorer/i.test(label))).toBe(false);
+});
+
+it("asks the host for git status one request at a time (lane C review)", async () => {
+  const host = new ScriptedHost();
+  host.entries = [{ path: "a.txt", kind: "file" }];
+  host.gitStatusHeld = [];
+  const box = mountScripted(host);
+  await expect.poll(() => host.gitStatusAsked).toBe(1);
+  await expect.poll(() => host.subIds.size).toBeGreaterThan(0);
+  // Changes while git is still answering: nothing more is sent until that answer comes.
+  host.changed([""]);
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  host.changed([""]);
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  expect(host.gitStatusAsked).toBe(1);
+  // The answer arrives: one more ask covers the changes, and its answer colours the tree.
+  host.gitStatus = [{ path: "a.txt", status: "modified" }];
+  const held = host.gitStatusHeld.splice(0);
+  host.gitStatusHeld = null;
+  for (const answer of held) answer();
+  await expect.poll(() => host.gitStatusAsked).toBe(2);
+  await expect.poll(() => rowAttribute(box, "a.txt", "data-item-git-status"), { timeout: 10_000 }).toBe("modified");
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  expect(host.gitStatusAsked).toBe(2);
 });
