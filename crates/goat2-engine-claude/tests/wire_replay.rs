@@ -2391,3 +2391,33 @@ async fn goat_call_keeps_its_target_and_the_page_it_rendered() {
     );
     handle.session.shutdown().await;
 }
+
+/// Lane C's load flake: shutdown closes stdin and waits the kill grace for the fake to log "done"
+/// and exit. A fake slow to get there (a loaded machine) must still be counted, not killed first.
+#[tokio::test]
+async fn a_fake_slow_to_finish_after_shutdown_is_still_replayed() {
+    let run = Run::new("wire/exit_plan_mode.ndjson");
+    let mut factory = run.factory();
+    factory
+        .options
+        .launch
+        .env
+        .push(("GOAT2_FAKE_CLAUDE_DONE_DELAY_MS".into(), "3000".into()));
+    let mut handle = goat2_engine_api::EngineFactory::start(
+        &factory,
+        run.spec(MODEL, RuntimeMode::ApprovalRequired, None),
+    )
+    .await
+    .unwrap();
+    turn(
+        &handle,
+        "Plan the fix.",
+        MODEL,
+        RuntimeMode::ApprovalRequired,
+    )
+    .await;
+    let events = until_finished(&mut handle).await;
+    assert_eq!(finished(&events), TurnOutcome::Done);
+    handle.session.shutdown().await;
+    run.assert_replayed(1);
+}

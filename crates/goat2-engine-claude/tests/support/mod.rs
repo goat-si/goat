@@ -48,7 +48,10 @@ impl Run {
     pub fn factory(&self) -> ClaudeEngineFactory {
         let mut options = ClaudeEngineOptions::default();
         options.launch.binary = PathBuf::from(env!("CARGO_BIN_EXE_goat2-fake-claude"));
-        options.launch.kill_grace = Duration::from_secs(2);
+        // A milestone wait: shutdown closes stdin and the fake logs "done" when it reads EOF, then
+        // exits; shutdown returns as soon as it has. Under load (lane C saw load 22-30) the fake can
+        // need more than 2 s to get there, and a TERM at the grace would kill it before "done".
+        options.launch.kill_grace = Duration::from_secs(30);
         // A milestone wait too: under load Claude can take seconds to answer an interrupt or to stop;
         // tests that need this deadline to pass set a short one.
         options.interrupt_settle_timeout = Duration::from_secs(10);
@@ -130,8 +133,20 @@ impl Run {
             .collect()
     }
 
-    /// The fake reached the end of its transcript with no mismatch, once per process.
+    /// The fake reached the end of its transcript with no mismatch, once per process. Waits
+    /// (bounded, 30 s) for every process to log "done" or an error before asserting, so a fake still
+    /// finishing on a loaded machine is not read early (AGENTS.md: fake child, short deadline).
     pub fn assert_replayed(&self, processes: usize) {
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let lines = self.log_lines();
+            let settled = lines.iter().filter(|l| l["kind"] == "done").count() >= processes
+                || lines.iter().any(|l| l["kind"] == "error");
+            if settled || std::time::Instant::now() >= until {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let lines = self.log_lines();
         let errors: Vec<&Value> = lines.iter().filter(|l| l["kind"] == "error").collect();
         assert!(errors.is_empty(), "fake-claude errors: {errors:?}");

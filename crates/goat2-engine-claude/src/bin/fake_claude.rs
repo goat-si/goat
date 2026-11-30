@@ -388,6 +388,13 @@ impl Fake {
                 "unexpected frame after the transcript ended: {frame}"
             ));
         }
+        // Test seam: a fake slow to finish after stdin closes, as one is on a loaded machine.
+        if let Some(ms) = std::env::var("GOAT2_FAKE_CLAUDE_DONE_DELAY_MS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+        {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
         self.log(json!({"kind": "done"}));
         exit(0);
     }
