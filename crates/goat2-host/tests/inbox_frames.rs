@@ -409,6 +409,32 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
         );
         assert!(!conflict.to_string().contains("sentinel-secret-arguments"));
     }
+    // R-D forget_machine: not_available (passing) on a host without the mesh, the same on a resend.
+    for (req, frame) in [
+        (
+            "forget",
+            json!({"type":"forget_machine","reqId":"forget","clientRequestId":"rd-forget","nodeId":"device-a"}),
+        ),
+        (
+            "forget-same",
+            json!({"type":"forget_machine","reqId":"forget-same","clientRequestId":"rd-forget","nodeId":"device-a"}),
+        ),
+        (
+            "trust",
+            json!({"type":"trust_machine","reqId":"trust","clientRequestId":"rd-trust","penNodeId":"bbbbbbbbbbbbbbbbbbbbbbbbbb","deviceId":"device-a"}),
+        ),
+        (
+            "trust-same",
+            json!({"type":"trust_machine","reqId":"trust-same","clientRequestId":"rd-trust","penNodeId":"bbbbbbbbbbbbbbbbbbbbbbbbbb","deviceId":"device-a"}),
+        ),
+    ] {
+        ws.send(Message::text(frame.to_string())).await.unwrap();
+        let res = until(&mut ws, &mut all, |f| {
+            f["type"] == "command_result" && f["reqId"] == req
+        })
+        .await;
+        assert_eq!(res["error"]["reason"], "not_available", "{res}");
+    }
 
     // Lane E's inbox feed: the host's open items at once (none on a fresh host).
     ws.send(Message::text(

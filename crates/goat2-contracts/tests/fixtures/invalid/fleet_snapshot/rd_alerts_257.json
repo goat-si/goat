@@ -1,0 +1,2842 @@
+{
+  "machines": [
+    {
+      "status": {
+        "machine": {
+          "nodeId": "node-1",
+          "name": "Mac"
+        },
+        "state": "online"
+      }
+    }
+  ],
+  "alerts": [
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaab",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaab:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaac",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaac:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaad",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaad:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaae",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaae:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaaf",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaaf:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaag",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaag:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaah",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaah:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaai",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaai:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaaj",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaaj:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaak",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaak:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaacb",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaacb:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaacc",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaacc:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaacd",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaacd:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaace",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaace:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaacf",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaacf:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaacg",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaacg:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaach",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaach:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaci",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaci:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaacj",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaacj:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaack",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaack:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaadb",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaadb:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaadc",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaadc:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaadd",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaadd:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaade",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaade:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaadf",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaadf:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaadg",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaadg:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaadh",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaadh:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaadi",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaadi:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaadj",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaadj:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaadk",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaadk:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaeb",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaeb:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaec",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaec:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaed",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaed:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaee",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaee:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaef",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaef:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaeg",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaeg:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaeh",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaeh:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaei",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaei:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaej",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaej:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaek",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaek:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaafb",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaafb:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaafc",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaafc:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaafd",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaafd:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaafe",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaafe:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaff",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaff:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaafg",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaafg:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaafh",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaafh:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaafi",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaafi:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaafj",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaafj:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaafk",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaafk:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaagb",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaagb:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaagc",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaagc:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaagd",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaagd:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaage",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaage:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaagf",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaagf:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaagg",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaagg:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaagh",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaagh:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaagi",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaagi:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaagj",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaagj:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaagk",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaagk:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaahb",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaahb:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaahc",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaahc:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaahd",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaahd:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaahe",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaahe:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaahf",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaahf:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaahg",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaahg:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaahh",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaahh:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaahi",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaahi:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaahj",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaahj:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaahk",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaahk:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaib",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaib:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaic",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaic:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaid",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaid:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaie",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaie:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaif",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaif:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaig",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaig:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaih",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaih:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaii",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaii:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaij",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaij:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaik",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaik:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaajb",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaajb:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaajc",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaajc:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaajd",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaajd:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaje",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaje:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaajf",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaajf:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaajg",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaajg:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaajh",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaajh:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaji",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaji:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaajj",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaajj:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaajk",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaajk:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaakb",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaakb:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaakc",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaakc:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaakd",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaakd:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaake",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaake:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaakf",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaakf:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaakg",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaakg:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaakh",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaakh:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaki",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaki:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaakj",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaakj:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaakk",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaakk:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacbb",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacbb:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacbc",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacbc:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacbd",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacbd:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacbe",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacbe:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacbf",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacbf:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacbg",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacbg:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacbh",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacbh:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacbi",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacbi:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacbj",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacbj:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacbk",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacbk:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaccb",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaccb:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaccc",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaccc:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaccd",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaccd:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacce",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacce:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaccf",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaccf:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaccg",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaccg:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacch",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacch:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacci",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacci:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaccj",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaccj:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacck",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacck:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacdb",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacdb:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacdc",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacdc:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacdd",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacdd:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacde",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacde:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacdf",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacdf:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacdg",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacdg:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacdh",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacdh:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacdi",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacdi:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacdj",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacdj:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacdk",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacdk:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaceb",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaceb:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacec",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacec:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaced",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaced:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacee",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacee:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacef",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacef:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaceg",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaceg:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaceh",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaceh:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacei",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacei:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacej",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacej:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacek",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacek:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacfb",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacfb:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacfc",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacfc:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacfd",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacfd:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacfe",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacfe:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacff",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacff:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacfg",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacfg:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacfh",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacfh:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacfi",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacfi:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacfj",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacfj:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacfk",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacfk:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacgb",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacgb:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacgc",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacgc:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacgd",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacgd:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacge",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacge:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacgf",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacgf:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacgg",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacgg:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacgh",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacgh:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacgi",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacgi:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacgj",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacgj:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacgk",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacgk:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaachb",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaachb:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaachc",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaachc:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaachd",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaachd:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaache",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaache:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaachf",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaachf:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaachg",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaachg:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaachh",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaachh:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaachi",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaachi:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaachj",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaachj:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaachk",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaachk:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacib",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacib:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacic",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacic:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacid",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacid:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacie",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacie:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacif",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacif:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacig",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacig:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacih",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacih:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacii",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacii:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacij",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacij:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacik",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacik:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacjb",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacjb:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacjc",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacjc:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacjd",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacjd:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacje",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacje:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacjf",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacjf:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacjg",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacjg:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacjh",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacjh:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacji",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacji:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacjj",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacjj:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacjk",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacjk:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaackb",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaackb:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaackc",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaackc:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaackd",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaackd:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacke",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacke:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaackf",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaackf:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaackg",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaackg:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaackh",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaackh:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaacki",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaacki:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaackj",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaackj:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaackk",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaackk:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadbb",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadbb:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadbc",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadbc:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadbd",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadbd:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadbe",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadbe:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadbf",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadbf:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadbg",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadbg:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadbh",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadbh:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadbi",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadbi:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadbj",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadbj:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadbk",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadbk:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadcb",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadcb:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadcc",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadcc:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadcd",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadcd:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadce",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadce:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadcf",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadcf:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadcg",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadcg:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadch",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadch:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadci",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadci:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadcj",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadcj:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadck",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadck:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaddb",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaddb:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaddc",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaddc:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaddd",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaddd:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadde",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadde:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaddf",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaddf:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaddg",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaddg:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaddh",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaddh:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaddi",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaddi:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaddj",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaddj:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaddk",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaddk:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadeb",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadeb:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadec",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadec:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaded",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaded:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadee",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadee:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadef",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadef:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadeg",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadeg:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadeh",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadeh:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadei",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadei:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadej",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadej:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadek",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadek:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadfb",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadfb:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadfc",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadfc:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadfd",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadfd:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadfe",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadfe:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadff",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadff:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadfg",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadfg:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadfh",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadfh:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadfi",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadfi:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadfj",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadfj:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadfk",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadfk:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadgb",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadgb:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadgc",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadgc:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadgd",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadgd:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadge",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadge:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadgf",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadgf:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadgg",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadgg:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaadgh",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaadgh:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    }
+  ]
+}

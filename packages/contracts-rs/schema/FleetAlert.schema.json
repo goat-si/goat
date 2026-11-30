@@ -106,6 +106,10 @@
     "detail": {
       "type": "string"
     },
+    "holder": {
+      "$ref": "#/$defs/MachineRef",
+      "description": "For an identity alert: the machine this host has bound to the device id the refused node claimed, taken from\nthis host's own machine list (never from the refused peer); absent when that id is unbound (R-D). Absent-only."
+    },
     "key": {
       "type": "string"
     },

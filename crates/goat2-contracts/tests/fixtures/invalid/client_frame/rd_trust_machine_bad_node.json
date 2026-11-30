@@ -1,0 +1,7 @@
+{
+  "type": "trust_machine",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "penNodeId": "NOT-A-NODE",
+  "deviceId": "d"
+}

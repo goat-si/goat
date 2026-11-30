@@ -1,0 +1,12 @@
+{
+  "kind": "identity",
+  "tone": "destructive",
+  "machine": {
+    "nodeId": "bbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "name": "Unknown machine"
+  },
+  "key": "bbbbbbbbbbbbbbbbbbbbbbbbbb:identity",
+  "label": "Unknown machine",
+  "detail": "Refused: the device id it named is bound to another Pen node",
+  "holder": null
+}

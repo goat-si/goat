@@ -4,4 +4,9 @@ import type { FleetAlertKind } from "./FleetAlertKind.ts";
 import type { FleetAlertTone } from "./FleetAlertTone.ts";
 import type { MachineRef } from "./MachineRef.ts";
 
-export type FleetAlert = { kind: FleetAlertKind, tone: FleetAlertTone, machine: MachineRef, key: string, label: string, detail: string, action?: FleetAlertAction | null, lines?: Array<string> | null, };
+export type FleetAlert = { kind: FleetAlertKind, tone: FleetAlertTone, machine: MachineRef, key: string, label: string, detail: string, action?: FleetAlertAction | null, lines?: Array<string> | null,
+/**
+ * For an identity alert: the machine this host has bound to the device id the refused node claimed, taken from
+ * this host's own machine list (never from the refused peer); absent when that id is unbound (R-D). Absent-only.
+ */
+holder?: MachineRef, };

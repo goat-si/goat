@@ -133,6 +133,8 @@ pub fn this_device(
             cached: None,
             work,
         }],
+        // host-raised alerts (identity) are added by the host (R-D)
+        alerts: Vec::new(),
     }
 }
 

@@ -33,8 +33,8 @@ pub struct MeshCache {
     ///
     /// Recovery: a binding is dropped when its Pen node leaves the mesh membership (the same moment the machine's
     /// cards go), so a reinstalled machine that rejoins binds afresh. A reinstall that keeps its Pen node key but
-    /// gets a new device id (or the reverse) needs the owner's "forget machine" command (R-D / lane E, not built
-    /// yet); until it exists that refusal persists.
+    /// gets a new device id (or the reverse) needs the owner to forget it: R-E's "Forget device" in Machines sends
+    /// the forget_machine command (R-D), which drops the binding; until then that refusal persists.
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
@@ -92,6 +92,15 @@ impl<'de> Deserialize<'de> for MeshBinding {
             first_seen_at: raw.first_seen_at,
             extra: raw.extra,
         })
+    }
+}
+/// Reads a Pen 2 node id (trust_machine).
+pub(crate) fn read_pen_node<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let id = String::deserialize(d)?;
+    if valid_pen_node(&id) {
+        Ok(id)
+    } else {
+        Err(serde::de::Error::custom("invalid pen node id"))
     }
 }
 /// A Pen 2 node id: 26 lowercase base32 characters (the reader and the writer share this rule).
@@ -580,6 +589,25 @@ impl<'de> Deserialize<'de> for FleetMachine {
 #[serde(rename_all = "camelCase")]
 pub struct FleetSnapshot {
     pub machines: Vec<FleetMachine>,
+    /// Alerts only the host knows (R-D; lane C 2026-11-30): today FleetAlertKind identity, a machine whose mesh hello
+    /// was refused. Alerts a client can derive from `machines` (connection, telemetry and the rest, v1
+    /// fleetTelemetry.ts fleetAlerts) stay client-derived and are never sent here, so nothing shows twice; the client
+    /// shows the union keyed by `key`, the host's alert winning a clash. For an identity alert, `machine.nodeId` is the
+    /// refused Pen node id (a device id everywhere else) with the fixed name "Unknown machine", `key` is
+    /// "<penNodeId>:identity", label and detail are fixed text for the one reason (never a string the peer sent), and
+    /// `holder` is the machine this host has bound to the claimed device id (from its own list); `action` stays absent.
+    /// R-E shows the holder's row and asks for an explicit confirmation before sending trust_machine; "Forget device"
+    /// on a machine row sends forget_machine (device ids only, with its 5-minute hold). Absent when empty (null is invalid), at
+    /// most 256, sorted by key, keys unique, checked on read and on write. Kept in host memory only: an identity
+    /// alert clears when its binding is forgotten (R-E's "Forget device" in Machines, which sends forget_machine) or the node leaves the mesh.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        serialize_with = "alerts_write"
+    )]
+    #[ts(optional, as = "Option<Vec<FleetAlert>>")]
+    #[schemars(length(max = 256), extend("uniqueItems" = true))]
+    pub alerts: Vec<FleetAlert>,
 }
 impl<'de> Deserialize<'de> for FleetSnapshot {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -587,13 +615,30 @@ impl<'de> Deserialize<'de> for FleetSnapshot {
         #[serde(rename_all = "camelCase")]
         struct Raw {
             machines: Vec<FleetMachine>,
+            #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+            alerts: Option<Vec<FleetAlert>>,
         }
         let r =
             Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid FleetSnapshot"))?;
+        let alerts = r.alerts.unwrap_or_default();
+        if !alerts_ok(&alerts) {
+            return Err(serde::de::Error::custom("invalid FleetSnapshot"));
+        }
         Ok(Self {
             machines: r.machines,
+            alerts,
         })
     }
+}
+/// At most 256 alerts, sorted by key, keys unique.
+fn alerts_ok(alerts: &[FleetAlert]) -> bool {
+    alerts.len() <= 256 && alerts.windows(2).all(|w| w[0].key < w[1].key)
+}
+fn alerts_write<S: Serializer>(alerts: &[FleetAlert], serializer: S) -> Result<S::Ok, S::Error> {
+    if !alerts_ok(alerts) {
+        return Err(serde::ser::Error::custom("invalid FleetSnapshot"));
+    }
+    alerts.serialize(serializer)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS, JsonSchema)]
@@ -611,6 +656,16 @@ pub struct FleetAlert {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub lines: Option<Vec<String>>,
+    /// For an identity alert: the machine this host has bound to the device id the refused node claimed, taken from
+    /// this host's own machine list (never from the refused peer); absent when that id is unbound (R-D). Absent-only.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "MachineRef")]
+    pub holder: Option<MachineRef>,
 }
 impl<'de> Deserialize<'de> for FleetAlert {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -627,6 +682,8 @@ impl<'de> Deserialize<'de> for FleetAlert {
             action: Option<FleetAlertAction>,
             #[serde(default, skip_serializing_if = "Option::is_none")]
             lines: Option<Vec<String>>,
+            #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+            holder: Option<MachineRef>,
         }
         let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid FleetAlert"))?;
         Ok(Self {
@@ -638,6 +695,7 @@ impl<'de> Deserialize<'de> for FleetAlert {
             detail: r.detail,
             action: r.action,
             lines: r.lines,
+            holder: r.holder,
         })
     }
 }

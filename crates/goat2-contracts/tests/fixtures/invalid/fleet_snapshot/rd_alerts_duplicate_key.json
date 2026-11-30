@@ -1,0 +1,37 @@
+{
+  "machines": [
+    {
+      "status": {
+        "machine": {
+          "nodeId": "node-1",
+          "name": "Mac"
+        },
+        "state": "online"
+      }
+    }
+  ],
+  "alerts": [
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaaa:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    },
+    {
+      "kind": "identity",
+      "tone": "destructive",
+      "machine": {
+        "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "Unknown machine"
+      },
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaaa:identity",
+      "label": "Unknown machine",
+      "detail": "Refused: this Pen node presented a device id another node holds, or a different one than before"
+    }
+  ]
+}

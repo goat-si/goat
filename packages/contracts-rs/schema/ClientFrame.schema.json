@@ -4008,6 +4008,77 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
+      "description": "Forget a remote machine's identity binding (R-D; R-E's Machines \"Forget device\"). `nodeId` is a machine row's\nMachineRef.nodeId (its R-E device id); forget never moves a device id to another node (that is trust_machine).\nIts binding and cached entry (last card, last seen) are dropped, its link closes and its cards go with one\nmachine-scoped reset; for five minutes only the Pen node that held it may bind it again, so its own next hello\nre-binds it and a refused node still dialing cannot take it in the gap. Forgetting an honest, currently linked\ndevice is allowed. Answered by command_result with an empty value; `not_available` on a host without the mesh\n(passing: a resend with the same clientRequestId runs again); code `not_found`, reason `machine_not_found` when\nno device id `nodeId` is bound (a refused Pen node id included), replayed like a success.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "nodeId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "forget_machine",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "nodeId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Trust a refused machine (R-D; R-E shows the identity alert's holder row and asks for an explicit confirmation\nfirst): bind `deviceId`, the bound device the person saw on the alert (its `holder`), to the refused Pen node\n`penNodeId`. The former holder loses its link and cards (one machine-scoped reset) and is refused, with an\nidentity alert, on its next hello; the trusted node's alert clears and its next hello links it under that\ndevice id. The host answers code `conflict`, reason `identity_changed` when the node no longer claims that\ndevice id or the binding is no longer the one shown (a transfer never runs on stale information); code\n`not_found`, reason `machine_not_found` when no identity alert exists for `penNodeId`; `not_available` (passing)\non a host without the mesh. Success: command_result with an empty value. Deduplicated by clientRequestId.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "deviceId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        },
+        "penNodeId": {
+          "pattern": "^[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "trust_machine",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "penNodeId",
+        "deviceId"
+      ],
+      "type": "object"
+    },
+    {
       "properties": {
         "archived": {
           "type": "boolean"
