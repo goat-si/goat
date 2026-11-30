@@ -1,0 +1,931 @@
+use crate::isolation;
+use rquickjs::{
+    Array, Context, Ctx, Exception, Function, Persistent, Runtime, Value,
+    promise::{PromiseHookType, PromiseState},
+};
+use serde_json::{Value as Json, json};
+#[cfg(not(unix))]
+use std::io::Write;
+use std::{
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, BTreeSet},
+    io,
+    rc::Rc,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+const FRAME: usize = 256 * 1024;
+const PRELUDE: &str = include_str!("prelude.js");
+const NOTES: &str = include_str!("notes.js");
+
+thread_local! {
+    static OUTPUT_DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+#[cfg(unix)]
+fn prepare_stdout() -> io::Result<()> {
+    let flags = unsafe { libc::fcntl(1, libc::F_GETFL) };
+    if flags < 0 || unsafe { libc::fcntl(1, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn prepare_stdout() -> io::Result<()> {
+    Ok(())
+}
+
+fn send(value: &Json) -> io::Result<()> {
+    let mut data = serde_json::to_vec(value)?;
+    if data.len() > FRAME {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "output frame too large",
+        ));
+    }
+    data.push(b'\n');
+    #[cfg(unix)]
+    {
+        let mut offset = 0;
+        while offset < data.len() {
+            let timeout = OUTPUT_DEADLINE.with(|deadline| match deadline.get() {
+                Some(end) => {
+                    let remaining = end.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        0
+                    } else {
+                        remaining
+                            .as_millis()
+                            .saturating_add(1)
+                            .min(i32::MAX as u128) as i32
+                    }
+                }
+                None => -1,
+            });
+            if timeout == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "output deadline exceeded",
+                ));
+            }
+            let mut poll = libc::pollfd {
+                fd: 1,
+                events: libc::POLLOUT,
+                revents: 0,
+            };
+            let ready = unsafe { libc::poll(&mut poll, 1, timeout) };
+            if ready == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "output deadline exceeded",
+                ));
+            }
+            if ready < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(error);
+            }
+            let n = unsafe { libc::write(1, data[offset..].as_ptr().cast(), data.len() - offset) };
+            if n < 0 {
+                let error = io::Error::last_os_error();
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                ) {
+                    continue;
+                }
+                return Err(error);
+            }
+            if n == 0 {
+                return Err(io::Error::new(io::ErrorKind::WriteZero, "stdout closed"));
+            }
+            offset += n as usize;
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        let mut out = io::stdout().lock();
+        out.write_all(&data)?;
+        out.flush()
+    }
+}
+
+struct Input {
+    bytes: Vec<u8>,
+}
+impl Input {
+    fn read(&mut self, until: Option<Instant>) -> io::Result<Option<Json>> {
+        loop {
+            if let Some(index) = self.bytes.iter().position(|b| *b == b'\n') {
+                if index > FRAME {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "frame too large",
+                    ));
+                }
+                let line: Vec<u8> = self.bytes.drain(..=index).collect();
+                return serde_json::from_slice(&line).map(Some).map_err(Into::into);
+            }
+            if self.bytes.len() > FRAME {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "frame too large",
+                ));
+            }
+            #[cfg(unix)]
+            if let Some(end) = until {
+                let remaining = end.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Ok(None);
+                }
+                let timeout = remaining
+                    .as_millis()
+                    .saturating_add(1)
+                    .min(i32::MAX as u128) as i32;
+                let mut poll = libc::pollfd {
+                    fd: 0,
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                let ready = unsafe { libc::poll(&mut poll, 1, timeout) };
+                if ready == 0 {
+                    return Ok(None);
+                }
+                if ready < 0 {
+                    let e = io::Error::last_os_error();
+                    if e.kind() == io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    return Err(e);
+                }
+            }
+            let mut buf = [0u8; 4096];
+            #[cfg(unix)]
+            let n = {
+                let n = unsafe { libc::read(0, buf.as_mut_ptr().cast(), buf.len()) };
+                if n < 0 {
+                    let e = io::Error::last_os_error();
+                    if e.kind() == io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    return Err(e);
+                }
+                n as usize
+            };
+            #[cfg(not(unix))]
+            let n = {
+                use std::io::Read;
+                io::stdin().read(&mut buf)?
+            };
+            if n == 0 {
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "input closed"));
+            }
+            self.bytes.extend_from_slice(&buf[..n]);
+        }
+    }
+}
+#[derive(Clone)]
+struct Limits {
+    source: usize,
+    heap: usize,
+    stack: usize,
+    calls: usize,
+    pending: usize,
+    args: usize,
+    output: usize,
+    console: usize,
+    wall: u64,
+}
+impl Limits {
+    fn parse(v: &Json) -> Result<Self, String> {
+        let mut out = Self {
+            source: 65536,
+            heap: 16 * 1024 * 1024,
+            stack: 1024 * 1024,
+            calls: 16,
+            pending: 4,
+            args: 65536,
+            output: 65536,
+            console: 16384,
+            wall: 30000,
+        };
+        let map = v.as_object().ok_or("limits must be an object")?;
+        for (key, value) in map {
+            let max = match key.as_str() {
+                "sourceBytes" => out.source as u64,
+                "heapBytes" => out.heap as u64,
+                "stackBytes" => out.stack as u64,
+                "callsPerCell" => out.calls as u64,
+                "pendingCalls" => out.pending as u64,
+                "argBytes" => out.args as u64,
+                "returnBytes" => out.output as u64,
+                "consoleBytes" => out.console as u64,
+                "cellWallMs" => out.wall,
+                // These ceilings belong to host adapters; validate the request here too.
+                "treeBytes" => 128 * 1024,
+                "imageBytes" => 2 * 1024 * 1024,
+                "journalEntries" => 64,
+                "activeChildren" => 4,
+                _ => return Err(format!("unknown limit {key}")),
+            };
+            let n = value
+                .as_u64()
+                .filter(|n| *n > 0 && *n <= max)
+                .ok_or_else(|| format!("invalid limit {key}"))?;
+            match key.as_str() {
+                "sourceBytes" => out.source = n as usize,
+                "heapBytes" => out.heap = n as usize,
+                "stackBytes" => out.stack = n as usize,
+                "callsPerCell" => out.calls = n as usize,
+                "pendingCalls" => out.pending = n as usize,
+                "argBytes" => out.args = n as usize,
+                "returnBytes" => out.output = n as usize,
+                "consoleBytes" => out.console = n as usize,
+                "cellWallMs" => out.wall = n,
+                "treeBytes" | "imageBytes" | "journalEntries" | "activeChildren" => {}
+                _ => {}
+            }
+        }
+        Ok(out)
+    }
+}
+struct Bridge {
+    run: String,
+    turn: String,
+    cell: String,
+    deadline_ms: u64,
+    next_id: u64,
+    count: usize,
+    limits: Limits,
+    pending: BTreeMap<u64, u64>,
+    group: Option<Group>,
+    output_failed: bool,
+    last_host_error: Option<Json>,
+    host_errors: Vec<Json>,
+    host_error_bytes: usize,
+    host_errors_truncated: bool,
+    host_errors_may_have_landed: bool,
+    console: Vec<String>,
+    console_bytes: usize,
+    console_truncated: bool,
+}
+struct Group {
+    expected: Vec<(String, String)>,
+    index: usize,
+    place: u64,
+}
+impl Bridge {
+    fn pending_places(&self) -> usize {
+        self.pending.values().collect::<BTreeSet<_>>().len()
+    }
+}
+struct Engine {
+    dispatch: Persistent<Function<'static>>,
+    receipt: Persistent<Function<'static>>,
+    bridge: Rc<RefCell<Bridge>>,
+    deadline: Rc<Cell<Option<Instant>>>,
+    tracked: Rc<RefCell<Vec<Persistent<Value<'static>>>>>,
+    overflow: Rc<Cell<bool>>,
+    poisoned: bool,
+    ctx: Context,
+    rt: Runtime,
+}
+impl Engine {
+    fn new(next_id: u64) -> rquickjs::Result<Self> {
+        let rt = Runtime::new()?;
+        rt.set_memory_limit(16 * 1024 * 1024);
+        rt.set_max_stack_size(1024 * 1024);
+        let deadline = Rc::new(Cell::new(None::<Instant>));
+        let d = deadline.clone();
+        rt.set_interrupt_handler(Some(Box::new(move || {
+            d.get().is_some_and(|t| Instant::now() >= t)
+        })));
+        let tracked = Rc::new(RefCell::new(Vec::new()));
+        let tr = tracked.clone();
+        let overflow = Rc::new(Cell::new(false));
+        let ov = overflow.clone();
+        rt.set_promise_hook(Some(Box::new(move |ctx, k, v, _| {
+            if k == PromiseHookType::Init {
+                let mut p = tr.borrow_mut();
+                if p.len() < 8192 {
+                    p.push(Persistent::save(&ctx, v));
+                } else {
+                    ov.set(true);
+                }
+            }
+        })));
+        let ctx = Context::full(&rt)?;
+        let bridge = Rc::new(RefCell::new(Bridge {
+            run: String::new(),
+            turn: String::new(),
+            cell: String::new(),
+            deadline_ms: 0,
+            next_id,
+            count: 0,
+            limits: Limits::parse(&json!({})).unwrap(),
+            pending: BTreeMap::new(),
+            group: None,
+            output_failed: false,
+            last_host_error: None,
+            host_errors: Vec::new(),
+            host_error_bytes: 0,
+            host_errors_truncated: false,
+            host_errors_may_have_landed: false,
+            console: vec![],
+            console_bytes: 0,
+            console_truncated: false,
+        }));
+        let (dispatch, receipt) = ctx.with(|ctx| -> rquickjs::Result<(Persistent<Function<'static>>, Persistent<Function<'static>>)> {
+            let b=bridge.clone();
+            let host=Function::new(ctx.clone(), move |ctx: Ctx<'_>, method:String, args:Option<String>| {
+                let args=args.unwrap_or_else(||"null".into());
+                let mut b=b.borrow_mut();
+                let grouped = b.group.as_ref().is_some_and(|g| g.expected.get(g.index).is_some_and(|(m,a)| m == &method && a == &args));
+                if b.group.is_some() && !grouped { b.group = None; return Err(Exception::throw_message(&ctx,"invalid admitted batch")); }
+                if b.count>=b.limits.calls || (!grouped && b.pending_places()>=b.limits.pending) || args.len()>b.limits.args { return Err(Exception::throw_message(&ctx,"screen call limit exceeded")); }
+                let data:Json=serde_json::from_str(&args).map_err(|_| Exception::throw_message(&ctx,"invalid screen arguments"))?;
+                let target=data.as_array().and_then(|a|a.first()).and_then(Json::as_object).and_then(|o|o.get("targetRef")).cloned();
+                b.next_id+=1; b.count+=1; let id=b.next_id;
+                let mut frame=json!({"t":"call","runId":b.run,"turnId":b.turn,"cellId":b.cell,"callId":id,"method":method,"args":data,"deadlineMs":b.deadline_ms});
+                if let Some(target)=target { frame["targetRef"]=target; }
+                if send(&frame).is_err() { b.output_failed = true; return Err(Exception::throw_message(&ctx,"host output failed")); }
+                let place = if let Some(g) = b.group.as_mut() { g.index += 1; g.place } else { id };
+                if b.group.as_ref().is_some_and(|g| g.index == g.expected.len()) { b.group = None; }
+                b.pending.insert(id,place);
+                Ok(id)
+            })?;
+            let b=bridge.clone(); let log=Function::new(ctx.clone(), move |line:String| { let mut b=b.borrow_mut(); if b.console.len()>=64 || line.len()>b.limits.console.saturating_sub(b.console_bytes) { b.console_truncated=true; } else { b.console_bytes+=line.len(); b.console.push(line); } })?;
+            let b=bridge.clone();
+            let group=Function::new(ctx.clone(), move |raw:String| {
+                let Ok(Json::Array(entries))=serde_json::from_str::<Json>(&raw) else { return false; };
+                let mut b=b.borrow_mut();
+                if entries.len() < 2 || entries.len() > 16 || entries.len() > b.limits.calls.saturating_sub(b.count) || b.pending_places() >= b.limits.pending || b.group.is_some() { return false; }
+                let mut expected = Vec::with_capacity(entries.len());
+                for entry in entries {
+                    let Some(pair) = entry.as_array().filter(|p| p.len() == 2) else { return false; };
+                    let (Some(method),Some(args)) = (pair[0].as_str(),pair[1].as_str()) else { return false; };
+                    if args.len() > b.limits.args || serde_json::from_str::<Json>(args).is_err() { return false; }
+                    expected.push((method.to_owned(),args.to_owned()));
+                }
+                let place = b.next_id + 1;
+                b.group = Some(Group { expected, index: 0, place });
+                true
+            })?;
+            let bytes = Function::new(ctx.clone(), |text: String| text.len())?;
+            let install:Function=ctx.eval(format!("(__native,__log,__hostGroup,__platform,__bytes) => {{ const pending = new Map(); const receipts = new WeakMap(); const __rememberReceipt = Function.prototype.call.bind(WeakMap.prototype.set, receipts); const __readReceipt = Function.prototype.call.bind(WeakMap.prototype.get, receipts); const __host = (method,args) => {{ const id=__native(method,args); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; {NOTES}\n{PRELUDE}\n return [(id,ok,value) => {{ const pair=pending.get(id); if(pair) {{ pending.delete(id); pair[ok ? 0 : 1](value); }} }}, __readReceipt]; }}"))?; let platform = if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS }; let functions: Array=install.call((host,log,group,platform,bytes))?; let dispatch: Function=functions.get(0)?; let receipt: Function=functions.get(1)?; Ok((Persistent::save(&ctx,dispatch), Persistent::save(&ctx,receipt)))
+        })?;
+        Ok(Self {
+            ctx,
+            rt,
+            bridge,
+            deadline,
+            tracked,
+            overflow,
+            dispatch,
+            receipt,
+            poisoned: false,
+        })
+    }
+}
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(u64::MAX as u128) as u64
+}
+fn failure(cell: &str, status: &str, message: &str) -> Json {
+    json!({"t":"result","cellId":cell,"status":status,"error":{"name":"Error","message":message},"unawaitedCallIds":[],"console":[],"consoleTruncated":false,"valueTruncated":false})
+}
+
+fn js_error(
+    ctx: &Ctx<'_>,
+    err: rquickjs::Error,
+    expired: bool,
+    receipt: &Persistent<Function<'static>>,
+) -> (&'static str, String, Option<Json>) {
+    if matches!(err, rquickjs::Error::Allocation) {
+        return (
+            if expired {
+                "deadline"
+            } else {
+                "resource_exhausted"
+            },
+            "QuickJS allocation failed.".into(),
+            None,
+        );
+    }
+    let mut name = String::new();
+    let mut candidate = None;
+    let message = if matches!(err, rquickjs::Error::Exception) {
+        let v = ctx.catch();
+        candidate = receipt
+            .clone()
+            .restore(ctx)
+            .ok()
+            .and_then(|get| get.call::<_, Option<String>>((v.clone(),)).ok().flatten())
+            .filter(|s| s.len() <= 65536)
+            .and_then(|s| serde_json::from_str(&s).ok());
+        name = v
+            .as_object()
+            .and_then(|o| o.get::<_, String>("name").ok())
+            .unwrap_or_default();
+        v.as_object()
+            .and_then(|o| o.get::<_, String>("message").ok())
+            .or_else(|| v.as_string().and_then(|s| s.to_string().ok()))
+            .unwrap_or_else(|| "Guest exception".into())
+    } else {
+        err.to_string()
+    };
+    let status = if expired {
+        "deadline"
+    } else if (name == "InternalError"
+        && (message.contains("out of memory") || message.contains("stack overflow")))
+        || (name == "RangeError" && message == "Maximum call stack size exceeded")
+    {
+        "resource_exhausted"
+    } else {
+        "failed"
+    };
+    (status, message.chars().take(1024).collect(), candidate)
+}
+fn expired(end: Instant) -> bool {
+    Instant::now() >= end
+}
+
+fn valid_id(value: &Json) -> bool {
+    value
+        .as_str()
+        .is_some_and(|id| !id.is_empty() && id.len() <= 256)
+}
+
+fn evaluate(
+    engine: &mut Engine,
+    input: &mut Input,
+    frame: &Json,
+    limits: Limits,
+    end: Instant,
+) -> Json {
+    let id = frame["cellId"].as_str().unwrap_or("");
+    let source = frame["code"].as_str().unwrap_or("");
+    if engine.poisoned {
+        return failure(id, "failed", "Reset is required before another cell.");
+    }
+    if source.len() > limits.source {
+        return failure(id, "failed", "Source limit exceeded.");
+    }
+    if expired(end) {
+        return failure(id, "deadline", "Cell deadline expired before execution.");
+    }
+    engine.rt.set_memory_limit(limits.heap);
+    engine.rt.set_max_stack_size(limits.stack);
+    engine.deadline.set(Some(end));
+    OUTPUT_DEADLINE.with(|deadline| deadline.set(Some(end)));
+    engine.tracked.borrow_mut().clear();
+    engine.overflow.set(false);
+    {
+        let mut b = engine.bridge.borrow_mut();
+        b.run = frame["runId"].as_str().unwrap_or("").into();
+        b.turn = frame["turnId"].as_str().unwrap_or("").into();
+        b.cell = id.into();
+        b.deadline_ms = frame["deadlineMs"]
+            .as_u64()
+            .unwrap_or(0)
+            .min(now_ms().saturating_add(limits.wall));
+        b.count = 0;
+        b.group = None;
+        b.last_host_error = None;
+        b.host_errors.clear();
+        b.host_error_bytes = 0;
+        b.host_errors_truncated = false;
+        b.host_errors_may_have_landed = false;
+        b.limits = limits.clone();
+        b.console.clear();
+        b.console_bytes = 0;
+        b.console_truncated = false;
+    }
+    let mut thrown_receipt = None;
+    let mut result = engine.ctx.with(|ctx| {
+        let mut work = || -> rquickjs::Result<Option<Json>> {
+            let completion = ctx.eval_promise(source)?;
+            let mut promise = completion;
+            let mut top = true;
+            loop {
+                ctx.drain_jobs().map_err(|e| match e.into_value(&ctx) {
+                    Ok(v) => ctx.throw(v),
+                    Err(e) => e,
+                })?;
+                if let Some(value) = promise.result::<Value>() {
+                    let mut value = value?;
+                    if top {
+                        value = value
+                            .as_object()
+                            .ok_or(rquickjs::Error::Unknown)?
+                            .get("value")?;
+                        top = false;
+                    }
+                    if let Some(p) = value.as_promise() {
+                        promise = p.clone();
+                        continue;
+                    }
+                    ctx.drain_jobs().map_err(|e| match e.into_value(&ctx) {
+                        Ok(v) => ctx.throw(v),
+                        Err(e) => e,
+                    })?;
+                    let output = ctx.json_stringify(value)?;
+                    let Some(output) = output else {
+                        return Ok(None);
+                    };
+                    ctx.drain_jobs().map_err(|e| match e.into_value(&ctx) {
+                        Ok(v) => ctx.throw(v),
+                        Err(e) => e,
+                    })?;
+                    let text = output.to_string()?;
+                    if text.len() > limits.output {
+                        return Err(rquickjs::Error::new_from_js_message(
+                            "value",
+                            "JSON",
+                            "output limit exceeded",
+                        ));
+                    }
+                    return serde_json::from_str(&text)
+                        .map(Some)
+                        .map_err(|_| rquickjs::Error::Unknown);
+                }
+                if expired(end) {
+                    return Err(rquickjs::Error::WouldBlock);
+                }
+                if engine.bridge.borrow().pending.is_empty() {
+                    return Err(rquickjs::Error::WouldBlock);
+                }
+                let Some(reply) = input
+                    .read(Some(end))
+                    .map_err(|_| rquickjs::Error::Unknown)?
+                else {
+                    return Err(rquickjs::Error::WouldBlock);
+                };
+                if reply["t"] != "reply" {
+                    return Err(rquickjs::Error::new_from_js_message(
+                        "frame",
+                        "reply",
+                        "unexpected input frame",
+                    ));
+                }
+                let Some(reply_cell) = reply["cellId"].as_str() else {
+                    return Err(rquickjs::Error::new_from_js_message(
+                        "frame",
+                        "reply",
+                        "invalid cellId",
+                    ));
+                };
+                if reply_cell != id {
+                    continue;
+                }
+                let Some(call_id) = reply["callId"].as_u64() else {
+                    return Err(rquickjs::Error::new_from_js_message(
+                        "frame",
+                        "reply",
+                        "invalid callId",
+                    ));
+                };
+                if !engine.bridge.borrow().pending.contains_key(&call_id) {
+                    continue;
+                }
+                if reply.get("result").is_some() == reply.get("error").is_some() {
+                    return Err(rquickjs::Error::new_from_js_message(
+                        "frame",
+                        "reply",
+                        "reply must contain exactly one result or error",
+                    ));
+                }
+                let reply_payload = reply.get("result").or_else(|| reply.get("error")).unwrap();
+                if serde_json::to_vec(reply_payload)
+                    .map_err(|_| rquickjs::Error::Unknown)?
+                    .len()
+                    > limits.output
+                {
+                    if reply.get("error").is_some() {
+                        let mut bridge = engine.bridge.borrow_mut();
+                        bridge.host_errors_truncated = true;
+                        bridge.host_errors_may_have_landed = true;
+                    }
+                    return Err(rquickjs::Error::new_from_js_message(
+                        "reply",
+                        "JSON",
+                        "host reply limit exceeded",
+                    ));
+                }
+                let pair = engine.bridge.borrow_mut().pending.remove(&call_id);
+                let Some(_) = pair else {
+                    continue;
+                };
+                if let Some(error) = reply.get("error") {
+                    {
+                        let mut b = engine.bridge.borrow_mut();
+                        b.host_errors_may_have_landed |= error["effectStarted"] != false
+                            || error["safety"]["possibleCommit"] == true;
+                        let size = serde_json::to_vec(error)
+                            .map_err(|_| rquickjs::Error::Unknown)?
+                            .len();
+                        if size <= (16 * 1024usize).saturating_sub(b.host_error_bytes) {
+                            b.host_error_bytes += size;
+                            b.host_errors.push(error.clone());
+                        } else {
+                            b.host_errors_truncated = true;
+                        }
+                        b.last_host_error = Some(error.clone());
+                    }
+                    engine.dispatch.clone().restore(&ctx)?.call::<_, ()>((
+                        call_id,
+                        false,
+                        error.to_string(),
+                    ))?;
+                } else {
+                    let value = &reply["result"];
+                    let envelope = if value.as_object().is_some_and(|o| o.contains_key("v")) {
+                        value.clone()
+                    } else {
+                        json!({"v":value})
+                    };
+                    engine.dispatch.clone().restore(&ctx)?.call::<_, ()>((
+                        call_id,
+                        true,
+                        envelope.to_string(),
+                    ))?;
+                }
+            }
+        };
+        match work() {
+            Ok(value) => {
+                let mut result = json!({"t":"result","cellId":id,"status":"completed"});
+                if let Some(value) = value {
+                    result["value"] = value;
+                }
+                result
+            }
+            Err(error) => {
+                if error.to_string().contains("output limit exceeded") {
+                    let mut result =
+                        failure(id, "output_limit", "Return value exceeded its limit.");
+                    result["valueTruncated"] = json!(true);
+                    result
+                } else {
+                    let (status, message, candidate) =
+                        js_error(&ctx, error, expired(end), &engine.receipt);
+                    thrown_receipt = candidate;
+                    failure(id, status, &message)
+                }
+            }
+        }
+    });
+    let suspended = engine.ctx.with(|ctx| {
+        std::mem::take(&mut *engine.tracked.borrow_mut())
+            .into_iter()
+            .skip(1)
+            .any(|p| {
+                p.restore(&ctx)
+                    .ok()
+                    .and_then(|v| v.as_promise().map(|p| p.state() == PromiseState::Pending))
+                    .unwrap_or(true)
+            })
+    });
+    if expired(end) {
+        result = failure(id, "deadline", "Cell deadline exceeded.");
+    }
+    engine.deadline.set(None);
+    OUTPUT_DEADLINE.with(|deadline| deadline.set(None));
+    let mut b = engine.bridge.borrow_mut();
+    let unawaited: Vec<u64> = b.pending.keys().copied().collect();
+    if !unawaited.is_empty()
+        && (result["status"] == "completed" || result["status"] == "output_limit")
+    {
+        result["status"] = json!("failed");
+        result["error"] = json!({"name":"Error","message":"Host calls remain unawaited."});
+    }
+    if (suspended || engine.overflow.get())
+        && (result["status"] == "completed" || result["status"] == "output_limit")
+    {
+        result["status"] = json!("failed");
+        result["error"] = json!({"name":"Error","message":if engine.overflow.get() {
+            "Promise tracking limit reached; reset is required."
+        } else {
+            "A promise remains suspended; reset is required."
+        }});
+    }
+    engine.poisoned =
+        suspended || !unawaited.is_empty() || engine.overflow.get() || engine.rt.is_job_pending();
+    result["unawaitedCallIds"] = json!(unawaited);
+    result["console"] = json!(b.console);
+    result["consoleTruncated"] = json!(b.console_truncated);
+    if result.get("valueTruncated").is_none() {
+        result["valueTruncated"] = json!(false);
+    }
+    if b.console_truncated && result["status"] == "completed" {
+        result["status"] = json!("output_limit");
+    }
+    if result["status"] == "failed"
+        && unawaited.is_empty()
+        && thrown_receipt == b.last_host_error
+        && let Some(receipt) = thrown_receipt
+    {
+        result["error"] = receipt;
+    }
+    result["hostErrors"] = json!(b.host_errors);
+    result["hostErrorsTruncated"] = json!(b.host_errors_truncated);
+    result["hostErrorsMayHaveLanded"] = json!(b.host_errors_may_have_landed);
+    b.pending.clear();
+    result
+}
+
+pub fn run() -> io::Result<()> {
+    prepare_stdout()?;
+    send(&json!({"t":"hello","version":1}))?;
+    let mut input = Input { bytes: Vec::new() };
+    let boot = input
+        .read(None)?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing boot"))?;
+    if boot["t"] != "boot" || boot["version"] != 1 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unsupported boot",
+        ));
+    }
+    let mut engine = Engine::new(0).map_err(io::Error::other)?;
+    isolation::apply()?;
+    loop {
+        let frame = match input.read(None) {
+            Ok(Some(v)) => v,
+            Ok(None) => continue,
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
+            Err(e) => {
+                let _ = send(&json!({"t":"error","message":"Invalid input frame."}));
+                return Err(e);
+            }
+        };
+        if frame["t"] == "reply" {
+            if !valid_id(&frame["cellId"])
+                || frame["callId"].as_u64().is_none()
+                || frame.get("result").is_some() == frame.get("error").is_some()
+            {
+                send(&json!({"t":"error","message":"Invalid reply frame."}))?;
+            }
+            continue;
+        }
+        if frame["t"] != "cell" {
+            send(&json!({"t":"error","message":"Expected a cell."}))?;
+            continue;
+        }
+        let Some(id) = frame["cellId"].as_str() else {
+            send(&json!({"t":"error","message":"Missing cellId."}))?;
+            continue;
+        };
+        if !valid_id(&frame["cellId"]) {
+            send(&json!({"t":"error","message":"Invalid cellId."}))?;
+            continue;
+        }
+        if !valid_id(&frame["runId"])
+            || !valid_id(&frame["turnId"])
+            || frame["code"].as_str().is_none()
+            || frame["deadlineMs"].as_u64().is_none()
+            || frame.get("reset").is_some_and(|v| !v.is_boolean())
+        {
+            send(&failure(id, "failed", "Invalid cell frame."))?;
+            continue;
+        }
+        let limits = match Limits::parse(frame.get("limits").unwrap_or(&json!({}))) {
+            Ok(v) => v,
+            Err(e) => {
+                send(&failure(id, "failed", &e))?;
+                continue;
+            }
+        };
+        let remaining = frame["deadlineMs"]
+            .as_u64()
+            .unwrap()
+            .saturating_sub(now_ms())
+            .min(limits.wall);
+        let end = Instant::now() + Duration::from_millis(remaining);
+        if remaining == 0 {
+            send(&failure(
+                id,
+                "deadline",
+                "Cell deadline expired before execution.",
+            ))?;
+            continue;
+        }
+        if frame["reset"] == true {
+            let next = engine.bridge.borrow().next_id;
+            engine = Engine::new(next).map_err(io::Error::other)?;
+        }
+        let result = evaluate(&mut engine, &mut input, &frame, limits, end);
+        if engine.bridge.borrow().output_failed {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "host call output failed",
+            ));
+        }
+        // Give the parent a bounded interval to read the result even when the
+        // execution deadline has just expired. Never block the child forever.
+        OUTPUT_DEADLINE
+            .with(|deadline| deadline.set(Some(end.max(Instant::now() + Duration::from_secs(1)))));
+        let sent = send(&result);
+        OUTPUT_DEADLINE.with(|deadline| deadline.set(None));
+        sent?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_notes_match_name_and_bundle_on_macos() {
+        let rt = Runtime::new().unwrap();
+        let ctx = Context::full(&rt).unwrap();
+        ctx.with(|ctx| {
+            let note: Function = ctx
+                .eval(format!(
+                    "((__platform, name) => {{ {NOTES} return __note('app', name); }})"
+                ))
+                .unwrap();
+            let name: String = note.call(("darwin", "Finder")).unwrap();
+            let bundle: String = note.call(("darwin", "com.apple.finder")).unwrap();
+            assert_eq!(name, bundle);
+            assert!(name.contains("Finder"));
+            let linux: Option<String> = note.call(("linux", "Finder")).unwrap();
+            assert!(linux.is_none());
+        });
+    }
+
+    #[test]
+    fn evaluation_retains_state_and_distinguishes_null() {
+        let mut engine = Engine::new(0).unwrap();
+        let mut input = Input { bytes: Vec::new() };
+        let limits = Limits::parse(&json!({})).unwrap();
+        let frame =
+            json!({"cellId":"a", "code":"screen.state.n = 2; null", "deadlineMs":now_ms()+5000});
+        let out = evaluate(
+            &mut engine,
+            &mut input,
+            &frame,
+            limits.clone(),
+            Instant::now() + Duration::from_secs(5),
+        );
+        assert_eq!(out["status"], "completed", "{out}");
+        assert_eq!(out["value"], Json::Null);
+        let frame = json!({"cellId":"b", "code":"screen.state.n", "deadlineMs":now_ms()+5000});
+        let out = evaluate(
+            &mut engine,
+            &mut input,
+            &frame,
+            limits,
+            Instant::now() + Duration::from_secs(5),
+        );
+        assert_eq!(out["value"], 2, "{out}");
+    }
+    #[test]
+    fn host_promise_ignores_stale_replies_and_resolves() {
+        let mut engine = Engine::new(0).unwrap();
+        let mut input = Input { bytes: b"{\"t\":\"reply\",\"cellId\":\"old\",\"callId\":1,\"result\":[1]}\n{\"t\":\"reply\",\"cellId\":\"a\",\"callId\":1,\"result\":[2]}\n".to_vec() };
+        let frame =
+            json!({"cellId":"a", "code":"await screen.listTabs()", "deadlineMs":now_ms()+5000});
+        let out = evaluate(
+            &mut engine,
+            &mut input,
+            &frame,
+            Limits::parse(&json!({})).unwrap(),
+            Instant::now() + Duration::from_secs(5),
+        );
+        assert_eq!(out["status"], "completed", "{out}");
+        assert_eq!(out["value"], json!([2]), "{out}");
+    }
+    #[test]
+    fn reset_drops_a_suspended_context() {
+        let mut engine = Engine::new(0).unwrap();
+        let mut input = Input { bytes: Vec::new() };
+        let frame =
+            json!({"cellId":"a", "code":"new Promise(() => {}); 1", "deadlineMs":now_ms()+5000});
+        let out = evaluate(
+            &mut engine,
+            &mut input,
+            &frame,
+            Limits::parse(&json!({})).unwrap(),
+            Instant::now() + Duration::from_secs(5),
+        );
+        assert_eq!(out["status"], "failed", "{out}");
+        engine = Engine::new(1).unwrap();
+        let frame = json!({"cellId":"b", "code":"2", "deadlineMs":now_ms()+5000});
+        let out = evaluate(
+            &mut engine,
+            &mut input,
+            &frame,
+            Limits::parse(&json!({})).unwrap(),
+            Instant::now() + Duration::from_secs(5),
+        );
+        assert_eq!(out["value"], 2, "{out}");
+    }
+}

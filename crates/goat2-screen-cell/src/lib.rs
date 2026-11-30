@@ -276,7 +276,11 @@ impl ScreenCell {
             result = Evaluation::failure(
                 Status::Failed,
                 "Error",
-                "A promise remains suspended; reset is required.",
+                if self.promise_overflow.get() {
+                    "Promise tracking limit reached; reset is required."
+                } else {
+                    "A promise remains suspended; reset is required."
+                },
             );
         }
         let output = std::mem::take(&mut *self.capture.borrow_mut());

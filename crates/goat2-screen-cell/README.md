@@ -1,0 +1,49 @@
+# Screen cell child protocol
+
+One child serves one thread. It writes `{"t":"hello","version":1}` and expects
+`{"t":"boot","version":1}` before processing cells. Every input and output is
+one UTF-8 JSON object followed by a newline, at most 256 KiB before the newline.
+Invalid or oversized input is refused. The host must read output while writing
+input, enforce its own watchdog and terminate the child when the thread ends.
+
+A cell is `{"t":"cell","runId":"...","turnId":"...","cellId":"...",
+"code":"...","reset":false,"limits":{},"deadlineMs":123}`. The deadline is
+an absolute Unix epoch time in milliseconds. The optional `reset` recreates the
+runtime before a non-expired cell. Limits are optional positive ceilings no
+higher than the defaults: `sourceBytes` 65536, `heapBytes` 16777216,
+`stackBytes` 1048576, `cellWallMs` 30000, `callsPerCell` 16, `pendingCalls` 4,
+`argBytes` 65536, `returnBytes` 65536, and `consoleBytes` 16384. Host-owned
+`treeBytes`, `imageBytes`, `journalEntries` and `activeChildren` limits are
+validated here and must be enforced by the host adapters.
+
+While a cell runs, the child writes `{"t":"call","runId":"...","turnId":"...",
+"cellId":"...","callId":1,"method":"...","args":[],"deadlineMs":123}`;
+`targetRef` is also present for target calls. Call IDs increase for the life of
+the child, including across resets. The host replies with `{"t":"reply",
+"cellId":"...","callId":1,"result":...}` or an `error` in place of `result`.
+Wrong-cell and unknown-call replies are ignored. Host result and error payloads
+are bounded by the cell's `returnBytes` limit. A batch of actions admitted
+atomically occupies one pending place until all of its replies arrive.
+
+Each cell ends with `{"t":"result","cellId":"...","status":"...",...}`.
+Statuses are `completed`, `failed`, `deadline`, `resource_exhausted`, and
+`output_limit`. `value` is absent for JavaScript `undefined` and is JSON null
+for JavaScript null. `valueTruncated` and `consoleTruncated` mark the respective
+limits; `console` is the per-cell captured output. Outstanding host calls are
+reported in `unawaitedCallIds` and require reset. A suspended guest promise or
+queued job also requires reset: no later cell may resume it. A stalled host
+output pipe is bounded by the cell deadline; if a frame was only partly written,
+the child exits and the host must discard that incomplete frame.
+
+`hostErrors` contains bounded host-originated error receipts, even when guest
+code catches one. `hostErrorsTruncated` says some receipts were omitted, and
+`hostErrorsMayHaveLanded` conservatively reports a started or uncertain effect,
+including omitted receipts. The cell's `error` describes the terminal failure;
+an earlier caught refusal does not replace a later error or deadline.
+
+`screen.values` accepts bounded JSON snapshots. Stored objects and arrays are
+frozen; replace a value to change it. This prevents later nested writes from
+bypassing the byte limit. `screen.state` remains mutable across cells.
+
+See [the isolation gap](../../docs/gaps/screen-cell-isolation.md) for platform
+controls and limitations. This executable is not yet wired to the GOAT host.

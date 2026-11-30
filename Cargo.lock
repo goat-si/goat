@@ -1151,6 +1151,7 @@ dependencies = [
 name = "goat2-screen-cell"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "rquickjs",
  "serde_json",
 ]
