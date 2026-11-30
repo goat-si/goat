@@ -1034,6 +1034,52 @@ test("a pinned row drags to a new place in Pinned (v1 reorder-pinned: one reorde
   expect(await received(page, "reorder_pinned_thread")).toHaveLength(1);
 });
 
+test("a pinned drop whose key a card never carries lets go of the list after a moment (review cc-03 P3)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: { cardSubs: Set<string>; world: { threads: Record<string, { card: Record<string, unknown> }> }; emit: (f: unknown) => void } }).__goat2Fake;
+    const base = fake.world.threads["t-copy"]!;
+    const card = { ...base.card, id: "t-copy2", title: "Update onboarding copy (second pass)", latestAnswerExcerpt: "", cardSeq: 1 };
+    fake.world.threads["t-copy2"] = { ...base, card };
+    for (const subId of fake.cardSubs) fake.emit({ type: "card_changed", subId, card });
+  });
+  await page.getByTestId("sidebar-settled-shelf-toggle").click();
+  const pinned = (id: string) => page.locator(`[data-sidebar-row="goat2-local:${id}"]`).first();
+  for (const id of ["t-copy", "t-copy2"]) {
+    await pinned(id).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Pin thread", exact: true }).click();
+    await expect(page.getByTestId("sidebar-pinned-header")).toBeVisible();
+    await expect.poll(async () => (await received(page, "pin_thread")).length).toBeGreaterThanOrEqual(id === "t-copy" ? 1 : 2);
+  }
+  // Another screen reorders at the same moment: the host takes the write but the card carries a different key.
+  await page.evaluate(() => {
+    const host = (window as unknown as { __goat2FakeHost: { command: (f: Record<string, unknown>) => void } }).__goat2FakeHost;
+    const command = host.command.bind(host);
+    host.command = (frame) => command(frame.type === "reorder_pinned_thread" ? { ...frame, orderKey: "zzzz" } : frame);
+  });
+  const drag = async (from: string, to: string) => {
+    const a = (await pinned(from).boundingBox())!;
+    const b = (await pinned(to).boundingBox())!;
+    await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2 - 10, { steps: 3 });
+    await page.mouse.move(b.x + b.width / 2, b.y + 2, { steps: 10 });
+    await page.mouse.up();
+  };
+  const boxes = async () => JSON.stringify(await Promise.all(["t-copy", "t-copy2"].map((id) => pinned(id).boundingBox())));
+  let last = "";
+  await expect.poll(async () => { const now = await boxes(); const still = now === last; last = now; return still; }, { intervals: [100] }).toBe(true);
+  await drag("t-copy", "t-copy2");
+  await expect.poll(async () => (await received(page, "reorder_pinned_thread")).length).toBe(1);
+  // While the drop holds, drags are ignored; once it lets go, the next drag writes again (30 s is only a hang guard).
+  await expect.poll(async () => {
+    if ((await received(page, "reorder_pinned_thread")).length > 1) return true;
+    last = "";
+    await drag("t-copy", "t-copy2");
+    return (await received(page, "reorder_pinned_thread")).length > 1;
+  }, { timeout: 30_000, intervals: [1_000] }).toBe(true);
+});
+
 test("thread composer is v1's footer: one model control (picker v2), attachments Planned, runtime mode changes the thread", async ({ page }) => {
   await open(page, "1NEM-1");
   const composer = page.locator("[data-goat2-composer]");

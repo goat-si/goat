@@ -78,6 +78,8 @@ import { runThreadMenuPick, threadMenuItems } from "./threadMenu.ts";
 import "./sidebar.css";
 
 const DND_MODIFIERS = [restrictToVerticalAxis, restrictToFirstScrollableAncestor];
+/** How long a taken pinned drop holds its order for cards that never carry its keys (review cc-03 P3). */
+const PIN_DROP_SETTLE_MS = 10_000;
 
 /** A pinned drop still being written (v1 optimisticDrop): the shown order and the keys it writes. */
 interface PinDrop {
@@ -488,6 +490,9 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
           return;
         }
       }
+      // Every write was taken. If a card never carries its key (another screen reordered at the same time), the
+      // held order lets go after a moment instead of holding the list, and every later drag, until a reload.
+      setTimeout(() => setPinDrop((current) => (current === drop ? null : current)), PIN_DROP_SETTLE_MS);
     })();
   };
 
