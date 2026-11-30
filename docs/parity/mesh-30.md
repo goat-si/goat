@@ -273,12 +273,12 @@ frame listed the remotes before the remove; that listing is R-E's goat2-fleet wi
 
 Which subscription sees remote cards (R-D, 2026-11-30): only a `subscribe_cards` with `includeRemote: true` gets the
 remote machines' cards and their machine-scoped resets; without it a client sees local cards only, as today. The
-app's web client does not set it yet: lane F must first apply a machine-scoped `cards_reset` to that machine only
-(a client that treats every `cards_reset` as full must not set `includeRemote`). So in phase 2 the runner's
-observer client subscribes with `includeRemote: true`, and the host-side gates (batch windows, resume cursors,
-resets, reconnect jitter and the 4-dial limit) read that subscription. The renderer gates (long tasks, delays,
-hidden CPU, the reset render) say something about 30 machines only once the app subscribes with `includeRemote`;
-until then phase 2 reports them as not measured against the mesh.
+app's web client sets it since goat2 94b68840f5d (`apps/web/src/host/client.ts`, lane F): a machine-scoped
+`cards_reset` drops only that machine's cards and its `cursor.remotes` entry and marks the machine replaying until
+the next `cards_caught_up`. In phase 2 the runner's observer client also subscribes with `includeRemote: true`, and
+the host-side gates (batch windows, resume cursors, resets, reconnect jitter and the 4-dial limit) read that
+subscription; the renderer gates (long tasks, delays, hidden CPU, the reset render) read the app, which then sees
+the 30 machines' cards. Against the phase 1 fake host, which has no remote machines, `includeRemote` changes nothing.
 
 The control endpoint then belongs to the fake remotes: `/drop` cuts the UI socket or the
 remote links, and `/metrics` adds per-machine reconnect times so the 4-at-once limit and the jitter can be gated.
