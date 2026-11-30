@@ -290,3 +290,19 @@ async fn grants_releases_and_ticks_share_one_order() {
         "a slot is released once"
     );
 }
+
+/// Lane D review of b95bf1705fd: a slot that is freed (by its drop or by the hold timer, racing at the hold's
+/// deadline on a multi-threaded runtime) always shows its release in the order once the drop returns.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_freed_slot_always_shows_its_release() {
+    for _ in 0..200 {
+        let gate = DialGate::new(1, Duration::from_millis(1));
+        let slot = gate.admit(DialRank::Direct).await;
+        let released = slot.released();
+        // race the 1 ms hold timer against the drop
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        drop(slot);
+        assert!(released.load(Ordering::SeqCst) > 0);
+        assert_eq!(gate.in_flight(), 0);
+    }
+}

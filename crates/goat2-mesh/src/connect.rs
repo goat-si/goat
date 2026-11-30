@@ -164,9 +164,7 @@ impl DialGate {
         let deadline = tokio::time::Instant::now() + self.hold;
         tokio::spawn(async move {
             tokio::time::sleep_until(deadline).await;
-            if !flag.swap(true, Ordering::AcqRel) {
-                gate.free(&at);
-            }
+            gate.free(&flag, &at);
         });
         DialSlot {
             gate: self.clone(),
@@ -176,10 +174,15 @@ impl DialGate {
         }
     }
 
-    /// One slot back: straight to the next live waiter, or to the pool when nobody waits.
-    fn free(&self, released: &AtomicU64) {
+    /// One slot back (once: whoever sets `freed` first, the slot's drop or its hold timer), straight to the next live
+    /// waiter, or to the pool when nobody waits. The flag, the count and the release's place in the order change under
+    /// one lock, so a slot seen freed always shows its release (lane D review of b95bf1705fd).
+    fn free(&self, freed: &AtomicBool, released: &AtomicU64) {
         {
             let mut s = self.state.lock().expect("dial gate");
+            if freed.swap(true, Ordering::AcqRel) {
+                return;
+            }
             s.in_flight -= 1;
             s.order += 1;
             released.store(s.order, Ordering::Release);
@@ -201,10 +204,11 @@ impl DialGate {
                 // flag first owns freeing it: here, take it back and try the next waiter; if its hold timer won,
                 // the timer already freed it (and handed it on), so stop (review of f530716a102, P1).
                 Err(slot) => {
+                    let mut s = self.state.lock().expect("dial gate");
                     if slot.freed.swap(true, Ordering::AcqRel) {
                         return;
                     }
-                    self.state.lock().expect("dial gate").in_flight -= 1;
+                    s.in_flight -= 1;
                 }
             }
         }
@@ -248,9 +252,7 @@ impl DialSlot {
 
 impl Drop for DialSlot {
     fn drop(&mut self) {
-        if !self.freed.swap(true, Ordering::AcqRel) {
-            self.gate.free(&self.released);
-        }
+        self.gate.free(&self.freed, &self.released);
     }
 }
 
