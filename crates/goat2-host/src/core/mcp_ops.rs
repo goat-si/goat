@@ -460,16 +460,16 @@ impl McpHost for Host {
             else {
                 return agent_path_refusal(AgentPathError::Invalid);
             };
-            // As in v1, this check and the read below are separate filesystem operations, so a
-            // symlink can change between them; file_io::read checks containment again as it reads.
+            // The read holds the resolved root and opens the file one name at a time without
+            // following links (file_io::read_anchored), so a link swapped in after the check above
+            // fails the read instead of leading outside the workspace or into .git (review r3 P1).
             let range = goat2_contracts::workspace_files::WorkspaceFileRange {
                 offset: args.offset.unwrap_or(0),
                 length: args.max_bytes.unwrap_or(8192),
             };
-            match file_io::read(
-                &target.root.to_string_lossy(),
+            match file_io::read_anchored(
+                &target.root,
                 &resolved,
-                false,
                 Some(range),
                 Some(&internal_dir),
                 256 * 1024 - 4096,
@@ -491,6 +491,10 @@ impl McpHost for Host {
                         value["version"] = json!(version);
                     }
                     SurfaceResult::ok(value)
+                }
+                // Removed after the check: the same not_found a missing file gets.
+                Err(FileFailure::DeletedOnDisk) => {
+                    err(ErrorCode::NotFound, "not_found", "File not found")
                 }
                 Err(failure) => {
                     let e = failure.to_command_error();
