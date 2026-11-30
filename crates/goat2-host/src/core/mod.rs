@@ -57,7 +57,7 @@ use actor::Msg;
 use sched::Scheduler;
 
 /// Tunables; [HostOptions::new] uses the Part 1 values, tests shrink the timers.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct HostOptions {
     pub data_dir: PathBuf,
     pub host_generation: u64,
@@ -115,6 +115,49 @@ pub struct HostOptions {
     pub restart_stale_deadline: Duration,
     /// Receipt guard timers for a person's messages to a bot (v1 20 s / 55 s).
     pub bot_guards: crate::bot::guards::GuardOptions,
+    /// Password-manager reference reader used to resolve external MCP server `SecretReference`
+    /// entries at session start; `None` skips reference-backed external MCP servers cleanly.
+    pub secret_reader: Option<Arc<dyn crate::secrets::ReferenceReader>>,
+}
+
+impl std::fmt::Debug for HostOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let reader = if self.secret_reader.is_some() {
+            "<set>"
+        } else {
+            "<none>"
+        };
+        f.debug_struct("HostOptions")
+            .field("data_dir", &self.data_dir)
+            .field("host_generation", &self.host_generation)
+            .field("ui_token", &"<redacted>")
+            .field("default_cwd", &self.default_cwd)
+            .field("max_runs", &self.max_runs)
+            .field("max_starts", &self.max_starts)
+            .field("max_children", &self.max_children)
+            .field("idle_stop", &self.idle_stop)
+            .field("title_deadline", &self.title_deadline)
+            .field("collect_window", &self.collect_window)
+            .field("child_coalesce", &self.child_coalesce)
+            .field("memory_limit_bytes", &self.memory_limit_bytes)
+            .field("memory_sample", &self.memory_sample)
+            .field("max_wait", &self.max_wait)
+            .field("subagent_item_grace", &self.subagent_item_grace)
+            .field("refresh_answer_within", &self.refresh_answer_within)
+            .field("refresh_busy_within", &self.refresh_busy_within)
+            .field("stop_agents_wait", &self.stop_agents_wait)
+            .field("provider_handoff", &self.provider_handoff)
+            .field("auto_settle_after", &self.auto_settle_after)
+            .field("auto_settle_sweep", &self.auto_settle_sweep)
+            .field("turn_started_hold", &self.turn_started_hold)
+            .field("pressure_sampler", &self.pressure_sampler)
+            .field("pressure_settings", &self.pressure_settings)
+            .field("pressure_interval", &self.pressure_interval)
+            .field("restart_stale_deadline", &self.restart_stale_deadline)
+            .field("bot_guards", &self.bot_guards)
+            .field("secret_reader", &reader)
+            .finish()
+    }
 }
 
 impl HostOptions {
@@ -155,6 +198,7 @@ impl HostOptions {
             pressure_interval: crate::pressure::SAMPLE_INTERVAL,
             restart_stale_deadline: Duration::from_secs(5),
             bot_guards: crate::bot::guards::GuardOptions::default(),
+            secret_reader: None,
         }
     }
 }
@@ -493,6 +537,8 @@ pub(crate) struct Inner {
     pub skills: crate::skills::GlobalSkills,
     /// External MCP server secret store (`<dataDir>/secrets`, W4-3), or why opening it failed.
     pub mcp_servers: Result<Arc<crate::mcp_servers::McpServerStore>, String>,
+    /// Optional password-manager reference reader for external MCP server `SecretReference` slots.
+    pub secret_reader: Option<Arc<dyn crate::secrets::ReferenceReader>>,
     /// ACP registry agents: catalog, URL sign-ins waiting for consent, per-agent factories.
     pub acp_registry: OnceLock<crate::engine::acp::RegistrySource>,
     /// The thread search index (`search.sqlite`, lane P5-S); set once at start.
@@ -649,6 +695,7 @@ impl Host {
         });
         let settings = crate::settings::SettingsStore::open(&opts.data_dir);
         let skills = crate::skills::GlobalSkills::for_data_dir(&opts.data_dir);
+        let secret_reader = opts.secret_reader.clone();
         let mcp_servers = crate::mcp_servers::McpServerStore::open(&opts.data_dir)
             .map(Arc::new)
             .map_err(|e| {
@@ -755,6 +802,7 @@ impl Host {
                 settings,
                 skills,
                 mcp_servers,
+                secret_reader,
                 acp_registry: OnceLock::new(),
                 search: OnceLock::new(),
                 engine_groups_hook: Mutex::new(EngineGroupsNotifier { hook: None, seq: 0 }),

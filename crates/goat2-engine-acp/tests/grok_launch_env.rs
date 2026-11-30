@@ -67,6 +67,7 @@ async fn launch(stored: Option<&'static str>) -> (Value, Option<String>) {
             home: None,
             shared_home: None,
         }),
+        external_mcp_servers: Vec::new(),
     };
     let flavor = Grok {
         stored_api_key: stored.map(|key| {

@@ -42,6 +42,7 @@ async fn opencode_turn_projects_valid_items() {
         process_generation: 1,
         instructions: None,
         instance: None,
+        external_mcp_servers: Vec::new(),
     };
     let mut handle = factory.start(spec).await.expect("session starts");
     let input = vec![EngineInput {
@@ -179,6 +180,7 @@ async fn compaction_item_crosses_helper_before_turn_completion() {
         process_generation: 1,
         instructions: None,
         instance: None,
+        external_mcp_servers: Vec::new(),
     };
     let mut handle = factory.start(spec).await.expect("session starts");
     let result = handle

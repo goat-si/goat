@@ -56,6 +56,7 @@ async fn one_turn(factory: &dyn EngineFactory, driver: &str, model: String) {
         process_generation: 1,
         instructions: None,
         instance: None,
+        external_mcp_servers: Vec::new(),
     };
     let mut handle = factory.start(spec).await.expect("start");
     let settings = TurnSettings {

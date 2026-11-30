@@ -212,6 +212,7 @@ async fn an_antigravity_session_uses_the_instance_home() {
             )),
             Some(&home),
         )),
+        external_mcp_servers: Vec::new(),
     };
     let handle = factory.start(spec).await.expect("the session starts");
     handle.session.shutdown().await;
@@ -271,6 +272,7 @@ fn antigravity_session(cwd: &Path, home: Option<&Path>, env: &[(&str, &str)]) ->
         process_generation: 1,
         instructions: None,
         instance: Some(target(Some(launch(Some(MOCK), &vars)), home)),
+        external_mcp_servers: Vec::new(),
     }
 }
 

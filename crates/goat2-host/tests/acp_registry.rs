@@ -1995,6 +1995,7 @@ fn probe_like_spec(cwd: &Path) -> goat2_engine_api::SessionSpec {
         process_generation: 1,
         instructions: None,
         instance: None,
+        external_mcp_servers: Vec::new(),
     }
 }
 

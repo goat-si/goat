@@ -212,6 +212,7 @@ async fn run(
         process_generation: 0,
         instructions: None,
         instance: Some(target.clone()),
+        external_mcp_servers: Vec::new(),
     };
 
     let started = factory

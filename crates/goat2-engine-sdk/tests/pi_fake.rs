@@ -58,6 +58,7 @@ fn spec(id: &str) -> SessionSpec {
             home: None,
             shared_home: None,
         }),
+        external_mcp_servers: Vec::new(),
     }
 }
 /// The launch settings of a spec built by [spec] (always present there).

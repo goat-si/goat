@@ -48,6 +48,7 @@ fn spec(mode: RuntimeMode, resume: Option<&str>) -> SessionSpec {
         process_generation: 1,
         instructions: None,
         instance: None,
+        external_mcp_servers: Vec::new(),
     }
 }
 

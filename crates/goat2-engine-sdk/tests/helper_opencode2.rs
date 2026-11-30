@@ -33,6 +33,7 @@ fn spec(model: &ModelSelection, launch: Option<LaunchSpec>) -> SessionSpec {
             home: None,
             shared_home: None,
         }),
+        external_mcp_servers: Vec::new(),
     }
 }
 

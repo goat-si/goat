@@ -387,6 +387,7 @@ pub(crate) fn probe_spec(
             home: None,
             shared_home: None,
         }),
+        external_mcp_servers: Vec::new(),
     }
 }
 

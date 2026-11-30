@@ -203,6 +203,7 @@ async fn agent_reaches_goat_mcp_over_acp() {
             process_generation: 1,
             instructions: None,
             instance: None,
+            external_mcp_servers: Vec::new(),
         })
         .await
         .expect("start");
@@ -289,6 +290,7 @@ async fn interrupt_stops_mcp_calls_in_flight() {
             process_generation: 1,
             instructions: None,
             instance: None,
+            external_mcp_servers: Vec::new(),
         })
         .await
         .expect("start");
@@ -365,6 +367,7 @@ async fn run_turn(url: String, env: &[(&str, &str)]) -> (String, TurnOutcome) {
             process_generation: 1,
             instructions: None,
             instance: None,
+            external_mcp_servers: Vec::new(),
         })
         .await
         .expect("start");

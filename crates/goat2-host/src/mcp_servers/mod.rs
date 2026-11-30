@@ -25,24 +25,141 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use goat2_contracts::{
-    McpSecretInput, McpSecretSlot, McpSecretSource, McpServerConfig, McpServerInput,
-    SECRET_REDACTED, has_control_or_outer_whitespace, is_loopback_hostname, is_valid_env_key,
-    is_valid_header_name, url_has_raw_userinfo_at, validate_mcp_server_name,
+    EngineDriver, HostSettings, McpSecretInput, McpSecretSlot, McpSecretSource, McpServerConfig,
+    McpServerInput, RESERVED_MCP_SERVER_NAME, RESERVED_MCP_SERVER_NAME_ERROR, SECRET_REDACTED,
+    SecretReference, has_control_or_outer_whitespace, is_loopback_hostname,
+    is_reserved_mcp_server_name, is_valid_env_key, is_valid_header_name, is_valid_mcp_server_name,
+    url_has_raw_userinfo_at, validate_mcp_server_name,
 };
+use goat2_engine_api::{ExternalMcpTransport, ResolvedExternalMcpServer};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use url::Url;
 
-use crate::secrets::{FileSecretStore, SecretStore, StoreError, redact};
+use crate::secrets::approval_values::{ApprovalValueRegistration, ApprovalValues};
+use crate::secrets::{
+    FileSecretStore, ReferenceReader, SecretStore, StoreError, read_reference, redact,
+};
 use crate::settings::SettingsStore;
 
 /// Entry keys longer than this switch to SHA-256 hex in the secret filename so
 /// `FileSecretStore::temp_path` (`<name>.bin.<uuid>.tmp`) never hits `NAME_MAX` (255).
 const LONG_ENTRY_KEY_BYTES: usize = 64;
+
+/// Minimum trimmed length for an external MCP `env`/`headers` value to be registered in host-wide
+/// [ApprovalValues], preventing short or common strings (`"1"`, `"true"`, `"/"`) from poisoning
+/// approval prompts across all threads.
+const MIN_APPROVAL_SECRET_LEN: usize = 8;
+
+/// Maximum time allowed per external MCP `SecretReference` read at session start so a hanging
+/// password-manager reader cannot stall `RunPermit` + `StartSlot` indefinitely.
+pub const MCP_SECRET_REFERENCE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Deterministic predicate deciding whether a resolved external MCP value should be registered in
+/// host-wide [ApprovalValues].
+///
+/// Requires `value.trim().len() >= 8` and at least one of:
+/// - `kind == McpSecretKind::Header` (HTTP headers such as `Authorization` or custom auth headers),
+/// - `is_reference == true` (resolved from a P3-V `SecretReference`), or
+/// - [redact::is_secret_name]`(key)` (env variable name indicates a secret/token/key/password).
+pub fn should_register_approval_secret(
+    kind: McpSecretKind,
+    key: &str,
+    is_reference: bool,
+    value: &str,
+) -> bool {
+    if value.trim().len() < MIN_APPROVAL_SECRET_LEN {
+        return false;
+    }
+    kind == McpSecretKind::Header || is_reference || redact::is_secret_name(key)
+}
+
+/// Transport kind supported for an external MCP server by a provider driver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum McpTransportKind {
+    Stdio,
+    Http,
+}
+
+/// Supported external MCP server transports for a provider driver kind (GOAT v1
+/// `GOAT_MCP_SERVER_SUPPORT`, `packages/contracts/src/mcpServers.ts:76-86` @ `916b5ccc1b2`).
+pub fn supported_transports_for_driver_kind(driver_kind: &str) -> &'static [McpTransportKind] {
+    match driver_kind {
+        "codex" | "claudeAgent" | "cursor" => &[McpTransportKind::Stdio, McpTransportKind::Http],
+        "grok" | "antigravity" | "acpRegistry" | "fx" => &[McpTransportKind::Stdio],
+        _ => &[],
+    }
+}
+
+/// Supported external MCP server transports for an [EngineDriver].
+pub fn supported_transports_for_driver(driver: &EngineDriver) -> &'static [McpTransportKind] {
+    supported_transports_for_driver_kind(driver.driver_kind())
+}
+
+/// Provider-facing MCP server key for a configured external MCP server name (GOAT v1
+/// `goatMcpProviderName`, `packages/contracts/src/mcpServers.ts:74` @ `916b5ccc1b2`).
+pub fn goat_mcp_provider_name(name: &str) -> String {
+    format!("{name}_goat")
+}
+
+/// Why a configured external MCP server was skipped while resolving a session's MCP bundle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SkipReason {
+    Disabled,
+    ReservedName,
+    InvalidConfig,
+    UnsupportedTransport,
+    MissingSecret,
+    ReferenceUnavailable,
+}
+
+impl SkipReason {
+    /// Fixed, secret-free human-readable description for logs and diagnostics.
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Disabled => "External MCP server is disabled.",
+            Self::ReservedName => RESERVED_MCP_SERVER_NAME_ERROR,
+            Self::InvalidConfig => "External MCP server configuration is invalid.",
+            Self::UnsupportedTransport => {
+                "External MCP server transport is not supported by this provider driver."
+            }
+            Self::MissingSecret => "One or more secrets for this external MCP server are missing.",
+            Self::ReferenceUnavailable => {
+                "A secret reference for this external MCP server could not be resolved."
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for SkipReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+/// Diagnostic record for one external MCP server skipped during session resolution.
+///
+/// `detail` is always a fixed, secret-free message (never secret values or secret references).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedExternalMcpServer {
+    pub name: String,
+    pub reason: SkipReason,
+    pub detail: String,
+}
+
+/// External MCP servers resolved for one engine session, paired with [ApprovalValueRegistration]
+/// guards that scrub their resolved secrets from approval surfaces while the session lives.
+#[derive(Debug)]
+pub struct ResolvedExternalMcpBundle {
+    pub servers: Vec<ResolvedExternalMcpServer>,
+    pub approval_guards: Vec<ApprovalValueRegistration>,
+    pub skipped: Vec<SkippedExternalMcpServer>,
+}
 
 /// Kind of secret attached to an external MCP server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -244,6 +361,275 @@ impl McpServerStore {
         let parsed: StoredMcpSecret = serde_json::from_slice(&bytes)
             .map_err(|_| StoreError::Read(std::io::Error::other("corrupt stored MCP secret")))?;
         Ok(Some(parsed))
+    }
+
+    /// Resolves enabled, valid, driver-supported external MCP servers for one engine session.
+    ///
+    /// Defense-in-depth against hand-edited `settings.json`:
+    /// 1. Rejects reserved built-in `"goat"` (case-insensitive) or colliding `provider_name`.
+    /// 2. Rejects invalid server names.
+    /// 3. Skips disabled servers.
+    /// 4. Skips transports unsupported by `driver.driver_kind()`.
+    /// 5. Re-validates `command` / `url` and every `env` / `headers` key name.
+    /// 6. Resolves stored values and P3-V `SecretReference`s without ever aborting session start;
+    ///    if any key on a server fails resolution, that server alone is skipped and none of its
+    ///    partially resolved secrets are registered in `approval_values`.
+    /// 7. Registers every non-empty secret value on accepted servers in `approval_values` and
+    ///    returns their lifetime guards alongside the resolved servers.
+    pub async fn resolve_for_session(
+        &self,
+        driver: &EngineDriver,
+        settings: &HostSettings,
+        secret_reader: Option<&dyn ReferenceReader>,
+        approval_values: &Arc<ApprovalValues>,
+    ) -> ResolvedExternalMcpBundle {
+        self.resolve_for_driver_kind(
+            driver.driver_kind(),
+            settings,
+            secret_reader,
+            approval_values,
+        )
+        .await
+    }
+
+    /// Like [Self::resolve_for_session], keyed directly by `EngineDriver::driver_kind()` slug.
+    pub async fn resolve_for_driver_kind(
+        &self,
+        driver_kind: &str,
+        settings: &HostSettings,
+        secret_reader: Option<&dyn ReferenceReader>,
+        approval_values: &Arc<ApprovalValues>,
+    ) -> ResolvedExternalMcpBundle {
+        self.resolve_for_driver_kind_with_timeout(
+            driver_kind,
+            settings,
+            secret_reader,
+            approval_values,
+            MCP_SECRET_REFERENCE_TIMEOUT,
+        )
+        .await
+    }
+
+    async fn resolve_for_driver_kind_with_timeout(
+        &self,
+        driver_kind: &str,
+        settings: &HostSettings,
+        secret_reader: Option<&dyn ReferenceReader>,
+        approval_values: &Arc<ApprovalValues>,
+        reference_timeout: Duration,
+    ) -> ResolvedExternalMcpBundle {
+        let supported = supported_transports_for_driver_kind(driver_kind);
+        let mut servers = Vec::new();
+        let mut approval_guards = Vec::new();
+        let mut skipped = Vec::new();
+
+        for (name, config) in &settings.mcp_servers {
+            let provider_name = goat_mcp_provider_name(name);
+            if is_reserved_mcp_server_name(name)
+                || provider_name.eq_ignore_ascii_case(RESERVED_MCP_SERVER_NAME)
+            {
+                skipped.push(SkippedExternalMcpServer {
+                    name: name.clone(),
+                    reason: SkipReason::ReservedName,
+                    detail: SkipReason::ReservedName.message().to_owned(),
+                });
+                continue;
+            }
+            if !is_valid_mcp_server_name(name) {
+                skipped.push(SkippedExternalMcpServer {
+                    name: name.clone(),
+                    reason: SkipReason::InvalidConfig,
+                    detail: SkipReason::InvalidConfig.message().to_owned(),
+                });
+                continue;
+            }
+
+            let (enabled, transport_kind) = match config {
+                McpServerConfig::Stdio { enabled, .. } => (*enabled, McpTransportKind::Stdio),
+                McpServerConfig::Http { enabled, .. } => (*enabled, McpTransportKind::Http),
+            };
+            if !enabled {
+                skipped.push(SkippedExternalMcpServer {
+                    name: name.clone(),
+                    reason: SkipReason::Disabled,
+                    detail: SkipReason::Disabled.message().to_owned(),
+                });
+                continue;
+            }
+            if !supported.contains(&transport_kind) {
+                skipped.push(SkippedExternalMcpServer {
+                    name: name.clone(),
+                    reason: SkipReason::UnsupportedTransport,
+                    detail: SkipReason::UnsupportedTransport.message().to_owned(),
+                });
+                continue;
+            }
+
+            let (transport, approval_candidates) = match config {
+                McpServerConfig::Stdio {
+                    command, args, env, ..
+                } => {
+                    if command.trim().is_empty()
+                        || has_control_or_outer_whitespace(command)
+                        || args.iter().any(|arg| arg.contains('\0'))
+                        || !env.keys().all(|k| is_valid_env_key(k))
+                    {
+                        skipped.push(SkippedExternalMcpServer {
+                            name: name.clone(),
+                            reason: SkipReason::InvalidConfig,
+                            detail: SkipReason::InvalidConfig.message().to_owned(),
+                        });
+                        continue;
+                    }
+                    match self
+                        .resolve_secret_entries(
+                            name,
+                            McpSecretKind::Env,
+                            env,
+                            secret_reader,
+                            reference_timeout,
+                        )
+                        .await
+                    {
+                        Ok((resolved_env, candidates)) => (
+                            ExternalMcpTransport::Stdio {
+                                command: command.clone(),
+                                args: args.clone(),
+                                env: resolved_env,
+                            },
+                            candidates,
+                        ),
+                        Err(reason) => {
+                            skipped.push(SkippedExternalMcpServer {
+                                name: name.clone(),
+                                reason,
+                                detail: reason.message().to_owned(),
+                            });
+                            continue;
+                        }
+                    }
+                }
+                McpServerConfig::Http { url, headers, .. } => {
+                    if validate_mcp_server_url(url).is_err()
+                        || !headers.keys().all(|k| is_valid_header_name(k))
+                    {
+                        skipped.push(SkippedExternalMcpServer {
+                            name: name.clone(),
+                            reason: SkipReason::InvalidConfig,
+                            detail: SkipReason::InvalidConfig.message().to_owned(),
+                        });
+                        continue;
+                    }
+                    match self
+                        .resolve_secret_entries(
+                            name,
+                            McpSecretKind::Header,
+                            headers,
+                            secret_reader,
+                            reference_timeout,
+                        )
+                        .await
+                    {
+                        Ok((resolved_headers, candidates)) => (
+                            ExternalMcpTransport::Http {
+                                url: url.clone(),
+                                headers: resolved_headers,
+                            },
+                            candidates,
+                        ),
+                        Err(reason) => {
+                            skipped.push(SkippedExternalMcpServer {
+                                name: name.clone(),
+                                reason,
+                                detail: reason.message().to_owned(),
+                            });
+                            continue;
+                        }
+                    }
+                }
+            };
+
+            let resolved = ResolvedExternalMcpServer {
+                name: name.clone(),
+                provider_name,
+                transport,
+            };
+            for secret in &approval_candidates {
+                if let Some(guard) = approval_values.register(secret) {
+                    approval_guards.push(guard);
+                }
+            }
+            servers.push(resolved);
+        }
+
+        ResolvedExternalMcpBundle {
+            servers,
+            approval_guards,
+            skipped,
+        }
+    }
+
+    async fn resolve_secret_entries(
+        &self,
+        server_name: &str,
+        kind: McpSecretKind,
+        slots: &BTreeMap<String, McpSecretSlot>,
+        secret_reader: Option<&dyn ReferenceReader>,
+        reference_timeout: Duration,
+    ) -> Result<(BTreeMap<String, String>, Vec<String>), SkipReason> {
+        let mut resolved = BTreeMap::new();
+        let mut approval_candidates = Vec::new();
+        for (key, slot) in slots {
+            if !slot.has_value {
+                return Err(SkipReason::MissingSecret);
+            }
+            let stored = match self.read_secret(server_name, kind, key) {
+                Ok(Some(secret)) => secret,
+                Ok(None) | Err(_) => return Err(SkipReason::MissingSecret),
+            };
+            let (value, is_reference) = match stored {
+                StoredMcpSecret::Value { value } => (value, false),
+                StoredMcpSecret::Reference {
+                    provider,
+                    reference,
+                } => {
+                    let Some(reader) = secret_reader else {
+                        return Err(SkipReason::ReferenceUnavailable);
+                    };
+                    let secret_ref = SecretReference {
+                        provider,
+                        reference,
+                    };
+                    match tokio::time::timeout(
+                        reference_timeout,
+                        read_reference(reader, &secret_ref),
+                    )
+                    .await
+                    {
+                        Ok(Ok(secret_value)) => {
+                            let val = secret_value.into_inner();
+                            if val.trim().is_empty() {
+                                return Err(SkipReason::ReferenceUnavailable);
+                            }
+                            (val, true)
+                        }
+                        Ok(Err(())) | Err(_) => return Err(SkipReason::ReferenceUnavailable),
+                    }
+                }
+            };
+            let invalid_value = match kind {
+                McpSecretKind::Env => value.contains('\0'),
+                McpSecretKind::Header => value.contains(['\r', '\n', '\0']),
+            };
+            if invalid_value {
+                return Err(SkipReason::InvalidConfig);
+            }
+            if should_register_approval_secret(kind, key, is_reference, &value) {
+                approval_candidates.push(value.clone());
+            }
+            resolved.insert(key.clone(), value);
+        }
+        Ok((resolved, approval_candidates))
     }
 
     /// Creates or updates an external MCP server, persisting secret values exclusively in
@@ -1133,5 +1519,794 @@ mod tests {
             )
             .unwrap_err();
         assert!(matches!(err, McpServerError::InvalidInput(_)));
+    }
+
+    struct MockReferenceReader {
+        answers: BTreeMap<(String, String), Result<String, ()>>,
+    }
+
+    #[async_trait::async_trait]
+    impl ReferenceReader for MockReferenceReader {
+        async fn read(
+            &self,
+            reference: &SecretReference,
+        ) -> Result<crate::secrets::SecretValue, ()> {
+            match self
+                .answers
+                .get(&(reference.provider.clone(), reference.reference.clone()))
+            {
+                Some(Ok(val)) => Ok(crate::secrets::SecretValue::new(val.clone())),
+                _ => Err(()),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn resolve_respects_v1_driver_support_matrix() {
+        let tmp = tempfile::tempdir().unwrap();
+        let settings = SettingsStore::open(tmp.path());
+        let store = McpServerStore::open(tmp.path()).unwrap();
+
+        store
+            .upsert(
+                &settings,
+                "fs",
+                McpServerInput::Stdio {
+                    enabled: true,
+                    command: "npx".into(),
+                    args: vec!["-y".into(), "server-fs".into()],
+                    env: BTreeMap::new(),
+                },
+            )
+            .unwrap();
+        store
+            .upsert(
+                &settings,
+                "linear",
+                McpServerInput::Http {
+                    enabled: true,
+                    url: "https://mcp.linear.app/sse".into(),
+                    headers: BTreeMap::new(),
+                },
+            )
+            .unwrap();
+
+        let host_settings = settings.get();
+        let approval_values = Arc::new(ApprovalValues::default());
+
+        // codex, claudeAgent, cursor -> stdio + http
+        for driver in [
+            EngineDriver::Codex,
+            EngineDriver::ClaudeAgent,
+            EngineDriver::Cursor,
+        ] {
+            let bundle = store
+                .resolve_for_session(&driver, &host_settings, None, &approval_values)
+                .await;
+            let names: Vec<(&str, &str)> = bundle
+                .servers
+                .iter()
+                .map(|s| (s.name.as_str(), s.provider_name.as_str()))
+                .collect();
+            assert_eq!(
+                names,
+                vec![("fs", "fs_goat"), ("linear", "linear_goat")],
+                "{driver:?}"
+            );
+            assert!(bundle.skipped.is_empty(), "{driver:?}");
+        }
+
+        // grok, antigravity, acpRegistry, fx -> stdio only
+        for driver in [
+            EngineDriver::Grok,
+            EngineDriver::Antigravity,
+            EngineDriver::AcpRegistry {
+                agent_id: "kimi".into(),
+            },
+            EngineDriver::Fx,
+        ] {
+            let bundle = store
+                .resolve_for_session(&driver, &host_settings, None, &approval_values)
+                .await;
+            let names: Vec<&str> = bundle.servers.iter().map(|s| s.name.as_str()).collect();
+            assert_eq!(names, vec!["fs"], "{driver:?}");
+            assert_eq!(bundle.skipped.len(), 1, "{driver:?}");
+            assert_eq!(bundle.skipped[0].name, "linear");
+            assert_eq!(bundle.skipped[0].reason, SkipReason::UnsupportedTransport);
+        }
+
+        // opencode, muse, pi, omo -> none
+        for driver in [
+            EngineDriver::Opencode,
+            EngineDriver::Muse,
+            EngineDriver::Pi,
+            EngineDriver::Omo,
+        ] {
+            let bundle = store
+                .resolve_for_session(&driver, &host_settings, None, &approval_values)
+                .await;
+            assert!(bundle.servers.is_empty(), "{driver:?}");
+            assert_eq!(bundle.skipped.len(), 2, "{driver:?}");
+            assert!(
+                bundle
+                    .skipped
+                    .iter()
+                    .all(|s| s.reason == SkipReason::UnsupportedTransport)
+            );
+        }
+
+        // Unknown driver kind -> none
+        let unknown = store
+            .resolve_for_driver_kind("futureDriver", &host_settings, None, &approval_values)
+            .await;
+        assert!(unknown.servers.is_empty());
+        assert_eq!(unknown.skipped.len(), 2);
+        assert!(
+            unknown
+                .skipped
+                .iter()
+                .all(|s| s.reason == SkipReason::UnsupportedTransport)
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_defense_in_depth_rejects_hand_edited_reserved_and_invalid_entries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = McpServerStore::open(tmp.path()).unwrap();
+        let approval_values = Arc::new(ApprovalValues::default());
+
+        let mut host_settings = HostSettings::default();
+        // Hand-edited reserved names ("goat", "GOAT") must always be skipped with ReservedName.
+        for reserved in ["goat", "GOAT"] {
+            host_settings.mcp_servers.insert(
+                reserved.into(),
+                McpServerConfig::Stdio {
+                    enabled: true,
+                    command: "npx".into(),
+                    args: vec![],
+                    env: BTreeMap::new(),
+                },
+            );
+        }
+        // Invalid server name
+        host_settings.mcp_servers.insert(
+            "Bad_Name".into(),
+            McpServerConfig::Stdio {
+                enabled: true,
+                command: "npx".into(),
+                args: vec![],
+                env: BTreeMap::new(),
+            },
+        );
+        // Disabled server
+        host_settings.mcp_servers.insert(
+            "disabled-srv".into(),
+            McpServerConfig::Stdio {
+                enabled: false,
+                command: "npx".into(),
+                args: vec![],
+                env: BTreeMap::new(),
+            },
+        );
+        // Invalid command (leading whitespace / control char)
+        host_settings.mcp_servers.insert(
+            "bad-cmd".into(),
+            McpServerConfig::Stdio {
+                enabled: true,
+                command: " npx\n".into(),
+                args: vec![],
+                env: BTreeMap::new(),
+            },
+        );
+        // Invalid env key
+        host_settings.mcp_servers.insert(
+            "bad-env-key".into(),
+            McpServerConfig::Stdio {
+                enabled: true,
+                command: "npx".into(),
+                args: vec![],
+                env: BTreeMap::from([("1INVALID-KEY".into(), McpSecretSlot::default())]),
+            },
+        );
+        // Invalid URL (non-loopback HTTP)
+        host_settings.mcp_servers.insert(
+            "bad-url".into(),
+            McpServerConfig::Http {
+                enabled: true,
+                url: "http://evil.example.com/mcp".into(),
+                headers: BTreeMap::new(),
+            },
+        );
+        // Invalid header name
+        host_settings.mcp_servers.insert(
+            "bad-header".into(),
+            McpServerConfig::Http {
+                enabled: true,
+                url: "https://mcp.example.com/sse".into(),
+                headers: BTreeMap::from([("Bad Header".into(), McpSecretSlot::default())]),
+            },
+        );
+        // Valid sibling still resolves cleanly
+        host_settings.mcp_servers.insert(
+            "good-fs".into(),
+            McpServerConfig::Stdio {
+                enabled: true,
+                command: "npx".into(),
+                args: vec!["-y".into(), "server".into()],
+                env: BTreeMap::new(),
+            },
+        );
+
+        let bundle = store
+            .resolve_for_session(&EngineDriver::Codex, &host_settings, None, &approval_values)
+            .await;
+
+        assert_eq!(bundle.servers.len(), 1);
+        assert_eq!(bundle.servers[0].name, "good-fs");
+        assert_eq!(bundle.servers[0].provider_name, "good-fs_goat");
+
+        let skipped_by_name: BTreeMap<&str, (SkipReason, &str)> = bundle
+            .skipped
+            .iter()
+            .map(|s| (s.name.as_str(), (s.reason, s.detail.as_str())))
+            .collect();
+        assert_eq!(
+            skipped_by_name["goat"],
+            (SkipReason::ReservedName, RESERVED_MCP_SERVER_NAME_ERROR)
+        );
+        assert_eq!(
+            skipped_by_name["GOAT"],
+            (SkipReason::ReservedName, RESERVED_MCP_SERVER_NAME_ERROR)
+        );
+        assert_eq!(skipped_by_name["Bad_Name"].0, SkipReason::InvalidConfig);
+        assert_eq!(skipped_by_name["disabled-srv"].0, SkipReason::Disabled);
+        assert_eq!(skipped_by_name["bad-cmd"].0, SkipReason::InvalidConfig);
+        assert_eq!(skipped_by_name["bad-env-key"].0, SkipReason::InvalidConfig);
+        assert_eq!(skipped_by_name["bad-url"].0, SkipReason::InvalidConfig);
+        assert_eq!(skipped_by_name["bad-header"].0, SkipReason::InvalidConfig);
+    }
+
+    #[tokio::test]
+    async fn resolve_secrets_references_isolation_and_approval_guard_lifetime() {
+        let tmp = tempfile::tempdir().unwrap();
+        let settings = SettingsStore::open(tmp.path());
+        let store = McpServerStore::open(tmp.path()).unwrap();
+
+        let stored_secret = "sk-live-stored-canary-11111";
+        let ref_secret = "Bearer op-live-ref-canary-22222";
+        let partial_secret = "sk-partial-should-never-register-33333";
+
+        // 1. Accepted stdio server with FileSecretStore value
+        store
+            .upsert(
+                &settings,
+                "alpha-stored",
+                McpServerInput::Stdio {
+                    enabled: true,
+                    command: "npx".into(),
+                    args: vec!["-y".into(), "alpha".into()],
+                    env: BTreeMap::from([(
+                        "API_KEY".into(),
+                        McpSecretInput::Value {
+                            value: stored_secret.into(),
+                        },
+                    )]),
+                },
+            )
+            .unwrap();
+
+        // 2. Accepted http server with SecretReference
+        store
+            .upsert(
+                &settings,
+                "beta-ref",
+                McpServerInput::Http {
+                    enabled: true,
+                    url: "https://mcp.linear.app/sse".into(),
+                    headers: BTreeMap::from([(
+                        "Authorization".into(),
+                        McpSecretInput::Reference {
+                            reference: SecretReference {
+                                provider: "1password".into(),
+                                reference: "op://Vault/Linear/token".into(),
+                            },
+                        },
+                    )]),
+                },
+            )
+            .unwrap();
+
+        // 3. Server where first key resolves, second key's secret file was deleted -> skipped,
+        //    and first key must NOT be registered in ApprovalValues!
+        store
+            .upsert(
+                &settings,
+                "gamma-partial-missing",
+                McpServerInput::Stdio {
+                    enabled: true,
+                    command: "npx".into(),
+                    args: vec![],
+                    env: BTreeMap::from([
+                        (
+                            "A_FIRST".into(),
+                            McpSecretInput::Value {
+                                value: partial_secret.into(),
+                            },
+                        ),
+                        (
+                            "Z_MISSING".into(),
+                            McpSecretInput::Value {
+                                value: "will-be-deleted".into(),
+                            },
+                        ),
+                    ]),
+                },
+            )
+            .unwrap();
+        let missing_store_key =
+            secret_store_key("gamma-partial-missing", McpSecretKind::Env, "Z_MISSING");
+        store.secret_store().remove(&missing_store_key).unwrap();
+
+        // 4. Server where reference fails to resolve -> skipped with ReferenceUnavailable
+        store
+            .upsert(
+                &settings,
+                "delta-bad-ref",
+                McpServerInput::Http {
+                    enabled: true,
+                    url: "https://mcp.example.com/sse".into(),
+                    headers: BTreeMap::from([(
+                        "Authorization".into(),
+                        McpSecretInput::Reference {
+                            reference: SecretReference {
+                                provider: "1password".into(),
+                                reference: "op://Vault/Missing/secret-ref-canary".into(),
+                            },
+                        },
+                    )]),
+                },
+            )
+            .unwrap();
+
+        let reader = MockReferenceReader {
+            answers: BTreeMap::from([(
+                ("1password".into(), "op://Vault/Linear/token".into()),
+                Ok(ref_secret.into()),
+            )]),
+        };
+        let approval_values = Arc::new(ApprovalValues::default());
+
+        let bundle = store
+            .resolve_for_session(
+                &EngineDriver::Codex,
+                &settings.get(),
+                Some(&reader),
+                &approval_values,
+            )
+            .await;
+
+        assert_eq!(bundle.servers.len(), 2);
+        assert_eq!(
+            bundle.servers[0],
+            ResolvedExternalMcpServer {
+                name: "alpha-stored".into(),
+                provider_name: "alpha-stored_goat".into(),
+                transport: ExternalMcpTransport::Stdio {
+                    command: "npx".into(),
+                    args: vec!["-y".into(), "alpha".into()],
+                    env: BTreeMap::from([("API_KEY".into(), stored_secret.into())]),
+                },
+            }
+        );
+        assert_eq!(
+            bundle.servers[1],
+            ResolvedExternalMcpServer {
+                name: "beta-ref".into(),
+                provider_name: "beta-ref_goat".into(),
+                transport: ExternalMcpTransport::Http {
+                    url: "https://mcp.linear.app/sse".into(),
+                    headers: BTreeMap::from([("Authorization".into(), ref_secret.into())]),
+                },
+            }
+        );
+
+        let skipped: BTreeMap<&str, SkipReason> = bundle
+            .skipped
+            .iter()
+            .map(|s| (s.name.as_str(), s.reason))
+            .collect();
+        assert_eq!(skipped["gamma-partial-missing"], SkipReason::MissingSecret);
+        assert_eq!(skipped["delta-bad-ref"], SkipReason::ReferenceUnavailable);
+        // Never leak secret references or values in skipped diagnostics or bundle Debug.
+        let bundle_debug = format!("{bundle:?}");
+        assert!(!bundle_debug.contains(stored_secret), "{bundle_debug}");
+        assert!(!bundle_debug.contains(ref_secret), "{bundle_debug}");
+        assert!(
+            !bundle_debug.contains("secret-ref-canary"),
+            "{bundle_debug}"
+        );
+
+        // ApprovalValues scrubs accepted secrets while guards live, and NEVER registered partial
+        // secret from the skipped server.
+        assert_eq!(
+            approval_values.redact(&format!("stored={stored_secret} ref={ref_secret}")),
+            "stored=[REDACTED] ref=[REDACTED]"
+        );
+        assert_eq!(
+            approval_values.redact(partial_secret),
+            partial_secret,
+            "skipped server's partial secret must never be registered"
+        );
+
+        // Dropping the bundle's approval guards stops scrubbing immediately.
+        drop(bundle);
+        assert_eq!(approval_values.redact(stored_secret), stored_secret);
+        assert_eq!(approval_values.redact(ref_secret), ref_secret);
+
+        // Without a ReferenceReader (None), reference-backed servers are skipped with
+        // ReferenceUnavailable while stored-value servers still resolve.
+        let no_reader = store
+            .resolve_for_session(
+                &EngineDriver::Codex,
+                &settings.get(),
+                None,
+                &approval_values,
+            )
+            .await;
+        assert_eq!(no_reader.servers.len(), 1);
+        assert_eq!(no_reader.servers[0].name, "alpha-stored");
+        assert!(
+            no_reader
+                .skipped
+                .iter()
+                .any(|s| { s.name == "beta-ref" && s.reason == SkipReason::ReferenceUnavailable })
+        );
+        drop(no_reader);
+        assert_eq!(approval_values.redact(stored_secret), stored_secret);
+    }
+
+    #[tokio::test]
+    async fn approval_registration_predicate_prevents_short_or_common_env_poisoning() {
+        let tmp = tempfile::tempdir().unwrap();
+        let settings = SettingsStore::open(tmp.path());
+        let store = McpServerStore::open(tmp.path()).unwrap();
+
+        let api_token = "sk-real-secret-9999";
+        let auth_header = "Bearer linear-live-token-8888";
+        let ref_env_val = "op-ref-non-secret-key-7777";
+
+        store
+            .upsert(
+                &settings,
+                "stdio-mixed",
+                McpServerInput::Stdio {
+                    enabled: true,
+                    command: "npx".into(),
+                    args: vec![],
+                    env: BTreeMap::from([
+                        ("DEBUG".into(), McpSecretInput::Value { value: "1".into() }),
+                        (
+                            "NO_COLOR".into(),
+                            McpSecretInput::Value { value: "1".into() },
+                        ),
+                        (
+                            "NODE_ENV".into(),
+                            McpSecretInput::Value {
+                                value: "production".into(),
+                            },
+                        ),
+                        (
+                            "TZ".into(),
+                            McpSecretInput::Value {
+                                value: "Asia/Seoul".into(),
+                            },
+                        ),
+                        (
+                            "LOG_LEVEL".into(),
+                            McpSecretInput::Value {
+                                value: "debug".into(),
+                            },
+                        ),
+                        // Secret-named env with too-short value (< 8 chars) must not poison prompts.
+                        (
+                            "SHORT_TOKEN".into(),
+                            McpSecretInput::Value {
+                                value: "abc1234".into(),
+                            },
+                        ),
+                        // Secret-named env >= 8 chars MUST be registered.
+                        (
+                            "API_TOKEN".into(),
+                            McpSecretInput::Value {
+                                value: api_token.into(),
+                            },
+                        ),
+                        // Non-secret-named env backed by P3-V SecretReference >= 8 chars MUST be registered.
+                        (
+                            "CUSTOM_SETTING".into(),
+                            McpSecretInput::Reference {
+                                reference: SecretReference {
+                                    provider: "1password".into(),
+                                    reference: "op://Vault/Custom/setting".into(),
+                                },
+                            },
+                        ),
+                    ]),
+                },
+            )
+            .unwrap();
+
+        store
+            .upsert(
+                &settings,
+                "http-auth",
+                McpServerInput::Http {
+                    enabled: true,
+                    url: "https://mcp.linear.app/sse".into(),
+                    headers: BTreeMap::from([
+                        (
+                            "Authorization".into(),
+                            McpSecretInput::Value {
+                                value: auth_header.into(),
+                            },
+                        ),
+                        (
+                            "X-Short".into(),
+                            McpSecretInput::Value {
+                                value: "short".into(),
+                            },
+                        ),
+                    ]),
+                },
+            )
+            .unwrap();
+
+        let reader = MockReferenceReader {
+            answers: BTreeMap::from([(
+                ("1password".into(), "op://Vault/Custom/setting".into()),
+                Ok(ref_env_val.into()),
+            )]),
+        };
+        let approval_values = Arc::new(ApprovalValues::default());
+
+        let bundle = store
+            .resolve_for_session(
+                &EngineDriver::Codex,
+                &settings.get(),
+                Some(&reader),
+                &approval_values,
+            )
+            .await;
+
+        assert_eq!(bundle.servers.len(), 2);
+        assert!(bundle.skipped.is_empty());
+
+        // Common / non-secret / short env values NEVER alter approval prompts.
+        let benign_prompt =
+            "Run step 1 in production (Asia/Seoul) with debug mode, short flag, and abc1234";
+        assert_eq!(approval_values.redact(benign_prompt), benign_prompt);
+
+        // Real API key, HTTP auth header, and reference-backed value ARE scrubbed cleanly.
+        assert_eq!(
+            approval_values.redact(&format!(
+                "tok={api_token} hdr={auth_header} ref={ref_env_val}"
+            )),
+            "tok=[REDACTED] hdr=[REDACTED] ref=[REDACTED]"
+        );
+
+        drop(bundle);
+        assert_eq!(approval_values.redact(api_token), api_token);
+        assert_eq!(approval_values.redact(auth_header), auth_header);
+        assert_eq!(approval_values.redact(ref_env_val), ref_env_val);
+    }
+
+    struct HangingReferenceReader;
+
+    #[async_trait::async_trait]
+    impl ReferenceReader for HangingReferenceReader {
+        async fn read(
+            &self,
+            _reference: &SecretReference,
+        ) -> Result<crate::secrets::SecretValue, ()> {
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test]
+    async fn hanging_reference_reader_times_out_without_blocking_sibling_servers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let settings = SettingsStore::open(tmp.path());
+        let store = McpServerStore::open(tmp.path()).unwrap();
+
+        store
+            .upsert(
+                &settings,
+                "alpha-hanging",
+                McpServerInput::Http {
+                    enabled: true,
+                    url: "https://mcp.slow.example/sse".into(),
+                    headers: BTreeMap::from([(
+                        "Authorization".into(),
+                        McpSecretInput::Reference {
+                            reference: SecretReference {
+                                provider: "1password".into(),
+                                reference: "op://Vault/Slow/token".into(),
+                            },
+                        },
+                    )]),
+                },
+            )
+            .unwrap();
+        store
+            .upsert(
+                &settings,
+                "beta-healthy",
+                McpServerInput::Stdio {
+                    enabled: true,
+                    command: "npx".into(),
+                    args: vec!["-y".into(), "healthy".into()],
+                    env: BTreeMap::from([(
+                        "API_KEY".into(),
+                        McpSecretInput::Value {
+                            value: "sk-healthy-sibling-9999".into(),
+                        },
+                    )]),
+                },
+            )
+            .unwrap();
+
+        let approval_values = Arc::new(ApprovalValues::default());
+        let started = std::time::Instant::now();
+        let bundle = store
+            .resolve_for_driver_kind_with_timeout(
+                "codex",
+                &settings.get(),
+                Some(&HangingReferenceReader),
+                &approval_values,
+                Duration::from_millis(50),
+            )
+            .await;
+
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "hanging reference reader must time out promptly"
+        );
+        assert_eq!(bundle.servers.len(), 1);
+        assert_eq!(bundle.servers[0].name, "beta-healthy");
+        assert_eq!(bundle.skipped.len(), 1);
+        assert_eq!(bundle.skipped[0].name, "alpha-hanging");
+        assert_eq!(bundle.skipped[0].reason, SkipReason::ReferenceUnavailable);
+    }
+
+    #[tokio::test]
+    async fn rejects_missing_has_value_blank_reference_and_control_bytes_in_args_env_headers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let settings = SettingsStore::open(tmp.path());
+        let store = McpServerStore::open(tmp.path()).unwrap();
+
+        // 1. Blank/whitespace-only reference return -> ReferenceUnavailable
+        store
+            .upsert(
+                &settings,
+                "blank-ref",
+                McpServerInput::Http {
+                    enabled: true,
+                    url: "https://mcp.example.com/sse".into(),
+                    headers: BTreeMap::from([(
+                        "Authorization".into(),
+                        McpSecretInput::Reference {
+                            reference: SecretReference {
+                                provider: "1password".into(),
+                                reference: "op://Vault/Blank/token".into(),
+                            },
+                        },
+                    )]),
+                },
+            )
+            .unwrap();
+
+        // 2. NUL byte in stdio args -> InvalidConfig
+        store
+            .upsert(
+                &settings,
+                "nul-arg",
+                McpServerInput::Stdio {
+                    enabled: true,
+                    command: "npx".into(),
+                    args: vec!["ok".into(), "bad\0arg".into()],
+                    env: BTreeMap::new(),
+                },
+            )
+            .unwrap();
+
+        // 3. NUL byte in resolved env value -> InvalidConfig
+        store
+            .upsert(
+                &settings,
+                "nul-env",
+                McpServerInput::Stdio {
+                    enabled: true,
+                    command: "npx".into(),
+                    args: vec![],
+                    env: BTreeMap::from([(
+                        "API_KEY".into(),
+                        McpSecretInput::Value {
+                            value: "sk-bad\0value-12345".into(),
+                        },
+                    )]),
+                },
+            )
+            .unwrap();
+
+        // 4. CRLF / NUL in resolved HTTP header values -> InvalidConfig
+        for (srv, val) in [
+            ("cr-header", "Bearer token\rInjected: 1"),
+            ("lf-header", "Bearer token\nInjected: 1"),
+            ("nul-header", "Bearer token\0tail"),
+        ] {
+            store
+                .upsert(
+                    &settings,
+                    srv,
+                    McpServerInput::Http {
+                        enabled: true,
+                        url: "https://mcp.example.com/sse".into(),
+                        headers: BTreeMap::from([(
+                            "Authorization".into(),
+                            McpSecretInput::Value { value: val.into() },
+                        )]),
+                    },
+                )
+                .unwrap();
+        }
+
+        // 5. Hand-edited slot with has_value: false -> MissingSecret (even if a stale file exists)
+        let mut host_settings = settings.get();
+        host_settings.mcp_servers.insert(
+            "false-slot".into(),
+            McpServerConfig::Stdio {
+                enabled: true,
+                command: "npx".into(),
+                args: vec![],
+                env: BTreeMap::from([(
+                    "API_KEY".into(),
+                    McpSecretSlot {
+                        has_value: false,
+                        source: McpSecretSource::Stored,
+                        reference_provider: None,
+                    },
+                )]),
+            },
+        );
+
+        let reader = MockReferenceReader {
+            answers: BTreeMap::from([(
+                ("1password".into(), "op://Vault/Blank/token".into()),
+                Ok("   \t ".into()),
+            )]),
+        };
+        let approval_values = Arc::new(ApprovalValues::default());
+        let bundle = store
+            .resolve_for_session(
+                &EngineDriver::Codex,
+                &host_settings,
+                Some(&reader),
+                &approval_values,
+            )
+            .await;
+
+        assert!(bundle.servers.is_empty());
+        let skipped: BTreeMap<&str, SkipReason> = bundle
+            .skipped
+            .iter()
+            .map(|s| (s.name.as_str(), s.reason))
+            .collect();
+        assert_eq!(skipped["blank-ref"], SkipReason::ReferenceUnavailable);
+        assert_eq!(skipped["nul-arg"], SkipReason::InvalidConfig);
+        assert_eq!(skipped["nul-env"], SkipReason::InvalidConfig);
+        assert_eq!(skipped["cr-header"], SkipReason::InvalidConfig);
+        assert_eq!(skipped["lf-header"], SkipReason::InvalidConfig);
+        assert_eq!(skipped["nul-header"], SkipReason::InvalidConfig);
+        assert_eq!(skipped["false-slot"], SkipReason::MissingSecret);
     }
 }

@@ -44,6 +44,7 @@ async fn muse_fake_turn_crosses_helper_and_validates_items() {
         process_generation: 1,
         instructions: None,
         instance: None,
+        external_mcp_servers: Vec::new(),
     };
     let mut handle = factory.start(spec).await.expect("Muse starts");
     let result = handle
@@ -224,6 +225,7 @@ async fn muse_start_sign_in_failure_reaches_the_host() {
         process_generation: 1,
         instructions: None,
         instance: None,
+        external_mcp_servers: Vec::new(),
     };
     let Err(error) = factory.start(spec).await else {
         panic!("Muse start must fail")
@@ -265,6 +267,7 @@ async fn muse_updated_approval_reaches_the_host_under_a_new_key() {
         process_generation: 1,
         instructions: None,
         instance: None,
+        external_mcp_servers: Vec::new(),
     };
     let mut handle = factory.start(spec).await.expect("Muse starts");
     let result = handle

@@ -64,6 +64,7 @@ fn spec_with(cwd: &Path, mode: RuntimeMode, model: &str) -> SessionSpec {
         process_generation: 1,
         instructions: None,
         instance: None,
+        external_mcp_servers: Vec::new(),
     }
 }
 

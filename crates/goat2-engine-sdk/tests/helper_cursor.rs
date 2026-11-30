@@ -67,6 +67,7 @@ fn setup(thread: &str) -> (HelperFactory, SessionSpec, TurnSettings) {
         process_generation: 1,
         instructions: None,
         instance: None,
+        external_mcp_servers: Vec::new(),
     };
     let settings = TurnSettings {
         run_id: None,

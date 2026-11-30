@@ -120,6 +120,7 @@ fn spec(cwd: &std::path::Path, mode: RuntimeMode) -> SessionSpec {
         process_generation: 1,
         instructions: None,
         instance: None,
+        external_mcp_servers: Vec::new(),
     }
 }
 

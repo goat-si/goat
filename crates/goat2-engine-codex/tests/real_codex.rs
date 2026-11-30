@@ -51,6 +51,7 @@ fn spec(cwd: &std::path::Path, resume: Option<goat2_contracts::EngineRef>) -> Se
         process_generation: 1,
         instructions: None,
         instance: None,
+        external_mcp_servers: Vec::new(),
     }
 }
 

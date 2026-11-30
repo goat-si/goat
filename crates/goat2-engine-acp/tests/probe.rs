@@ -80,6 +80,7 @@ fn spec(cwd: &std::path::Path) -> SessionSpec {
         process_generation: 1,
         instructions: None,
         instance: None,
+        external_mcp_servers: Vec::new(),
     }
 }
 

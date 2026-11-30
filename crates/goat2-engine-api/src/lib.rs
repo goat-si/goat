@@ -30,6 +30,87 @@ pub struct McpEndpoint {
     pub bearer_token: String,
 }
 
+/// Transport configuration for a resolved external MCP server injected into an engine session.
+///
+/// `Debug` prints `env` / `headers` keys only with `"<redacted>"` values so secret material is
+/// never written to logs or panic output.
+#[derive(Clone, PartialEq, Eq)]
+pub enum ExternalMcpTransport {
+    Stdio {
+        command: String,
+        args: Vec<String>,
+        env: BTreeMap<String, String>,
+    },
+    Http {
+        url: String,
+        headers: BTreeMap<String, String>,
+    },
+}
+
+impl ExternalMcpTransport {
+    /// Yields every non-empty secret value (`env` or `headers`) carried by this transport, so
+    /// engine drivers can feed them into output/tool redaction.
+    pub fn secret_values(&self) -> impl Iterator<Item = &str> {
+        let map = match self {
+            Self::Stdio { env, .. } => env,
+            Self::Http { headers, .. } => headers,
+        };
+        map.values().map(String::as_str).filter(|v| !v.is_empty())
+    }
+}
+
+impl std::fmt::Debug for ExternalMcpTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Stdio { command, args, env } => {
+                let redacted_env: BTreeMap<&str, &str> =
+                    env.keys().map(|k| (k.as_str(), "<redacted>")).collect();
+                f.debug_struct("Stdio")
+                    .field("command", command)
+                    .field("args", args)
+                    .field("env", &redacted_env)
+                    .finish()
+            }
+            Self::Http { url, headers } => {
+                let redacted_headers: BTreeMap<&str, &str> =
+                    headers.keys().map(|k| (k.as_str(), "<redacted>")).collect();
+                f.debug_struct("Http")
+                    .field("url", url)
+                    .field("headers", &redacted_headers)
+                    .finish()
+            }
+        }
+    }
+}
+
+/// One user-configured external MCP server resolved by the host for an engine session.
+///
+/// `Debug` prints `env` / `headers` keys only with `"<redacted>"` values.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ResolvedExternalMcpServer {
+    pub name: String,
+    pub provider_name: String,
+    pub transport: ExternalMcpTransport,
+}
+
+impl ResolvedExternalMcpServer {
+    /// Yields every non-empty secret value (`env` or `headers`) carried by this server, so engine
+    /// drivers can feed them into output/tool redaction.
+    pub fn secret_values(&self) -> impl Iterator<Item = &str> {
+        self.transport.secret_values()
+    }
+}
+
+impl std::fmt::Debug for ResolvedExternalMcpServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResolvedExternalMcpServer")
+            .field("name", &self.name)
+            .field("provider_name", &self.provider_name)
+            .field("transport", &self.transport)
+            .finish()
+    }
+}
+
 /// Everything a driver needs to start or resume one thread's engine process.
 #[derive(Debug, Clone)]
 pub struct SessionSpec {
@@ -47,6 +128,8 @@ pub struct SessionSpec {
     /// The provider instance this session runs as: its launch settings and its private home.
     /// None = the driver's defaults (its CLI on PATH, the shared home).
     pub instance: Option<ProviderTarget>,
+    /// User-configured external MCP servers resolved by the host for this driver/session.
+    pub external_mcp_servers: Vec<ResolvedExternalMcpServer>,
 }
 
 /// Arguments for a native fork within the selected provider instance/account.
@@ -822,7 +905,7 @@ pub enum ProgramStatus {
 
 #[cfg(test)]
 mod launch_spec_tests {
-    use super::{LaunchSpec, ProviderTarget};
+    use super::{ExternalMcpTransport, LaunchSpec, ProviderTarget, ResolvedExternalMcpServer};
 
     #[test]
     fn debug_never_prints_environment_values() {
@@ -850,5 +933,82 @@ mod launch_spec_tests {
             assert!(!printed.contains("provider-homes"), "{printed}");
             assert!(!printed.contains(".codex-work"), "{printed}");
         }
+    }
+
+    #[test]
+    fn external_mcp_debug_redacts_secrets_and_secret_values_skips_empty() {
+        let stdio = ResolvedExternalMcpServer {
+            name: "filesystem".into(),
+            provider_name: "filesystem_goat".into(),
+            transport: ExternalMcpTransport::Stdio {
+                command: "npx".into(),
+                args: vec!["-y".into(), "@modelcontextprotocol/server-fs".into()],
+                env: [
+                    ("API_KEY".to_owned(), "sk-stdio-canary-12345".to_owned()),
+                    ("EMPTY_VAR".to_owned(), String::new()),
+                ]
+                .into(),
+            },
+        };
+        let http = ResolvedExternalMcpServer {
+            name: "linear".into(),
+            provider_name: "linear_goat".into(),
+            transport: ExternalMcpTransport::Http {
+                url: "https://mcp.linear.app/sse".into(),
+                headers: [
+                    (
+                        "Authorization".to_owned(),
+                        "Bearer http-canary-67890".to_owned(),
+                    ),
+                    ("X-Empty".to_owned(), String::new()),
+                ]
+                .into(),
+            },
+        };
+
+        for printed in [format!("{stdio:?}"), format!("{stdio:#?}")] {
+            assert!(!printed.contains("sk-stdio-canary-12345"), "{printed}");
+            assert!(printed.contains("filesystem_goat"), "{printed}");
+            assert!(printed.contains("API_KEY"), "{printed}");
+            assert!(printed.contains("EMPTY_VAR"), "{printed}");
+            assert!(printed.contains("<redacted>"), "{printed}");
+        }
+        let transport_printed = format!("{:?}", stdio.transport);
+        assert!(
+            !transport_printed.contains("sk-stdio-canary-12345"),
+            "{transport_printed}"
+        );
+        assert!(transport_printed.contains("API_KEY"), "{transport_printed}");
+        assert!(
+            transport_printed.contains("<redacted>"),
+            "{transport_printed}"
+        );
+
+        for printed in [format!("{http:?}"), format!("{http:#?}")] {
+            assert!(!printed.contains("http-canary-67890"), "{printed}");
+            assert!(printed.contains("linear_goat"), "{printed}");
+            assert!(printed.contains("Authorization"), "{printed}");
+            assert!(printed.contains("X-Empty"), "{printed}");
+            assert!(printed.contains("<redacted>"), "{printed}");
+        }
+        let http_transport_printed = format!("{:?}", http.transport);
+        assert!(
+            !http_transport_printed.contains("http-canary-67890"),
+            "{http_transport_printed}"
+        );
+        assert!(
+            http_transport_printed.contains("Authorization"),
+            "{http_transport_printed}"
+        );
+        assert!(
+            http_transport_printed.contains("<redacted>"),
+            "{http_transport_printed}"
+        );
+
+        let stdio_secrets: Vec<&str> = stdio.secret_values().collect();
+        assert_eq!(stdio_secrets, vec!["sk-stdio-canary-12345"]);
+
+        let http_secrets: Vec<&str> = http.secret_values().collect();
+        assert_eq!(http_secrets, vec!["Bearer http-canary-67890"]);
     }
 }

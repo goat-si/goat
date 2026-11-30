@@ -76,6 +76,7 @@ async fn start_with(
             home: None,
             shared_home: None,
         }),
+        external_mcp_servers: Vec::new(),
     };
     let handle = AcpEngineFactory::new(Arc::new(Grok::default()))
         .with_mcp_bridge(goat2_engine_acp::McpBridgeCommand::new(
