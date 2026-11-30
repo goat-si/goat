@@ -30,6 +30,34 @@ use crate::api::{
 };
 use crate::util::new_id;
 
+fn mcp_command_key(caller: &Caller, path: &str, id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(
+        serde_json::to_vec(&(caller.thread_id.as_str(), path, id)).expect("serializable key"),
+    );
+    format!(
+        "mcp-{}",
+        digest
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    )
+}
+
+fn command_surface(reply: crate::api::CommandReply) -> SurfaceResult {
+    match reply {
+        Ok(value) => SurfaceResult::ok(value),
+        Err(error) => SurfaceError {
+            code: error.code,
+            reason: error.reason,
+            message: error.message,
+            retryable: error.retryable,
+            details: error.details,
+        }
+        .into(),
+    }
+}
+
 fn err(code: ErrorCode, reason: &str, message: impl Into<String>) -> SurfaceResult {
     SurfaceResult::err(code, reason, message, false)
 }
@@ -173,6 +201,22 @@ impl Host {
             )));
         }
         Ok(card)
+    }
+
+    fn mcp_fork_target(
+        &self,
+        caller: &Caller,
+        id: Option<&ThreadId>,
+    ) -> Result<(), Box<SurfaceError>> {
+        if let Some(id) = id
+            && id != &caller.thread_id
+        {
+            self.own_child(caller, id).map_err(|result| match *result {
+                SurfaceResult::Error { error } => Box::new(error),
+                _ => unreachable!("ownership checks only return errors"),
+            })?;
+        }
+        Ok(())
     }
 
     fn organize_target(
@@ -420,31 +464,44 @@ impl McpHost for Host {
             let Ok(root_real) = std::fs::canonicalize(&root) else {
                 return agent_path_refusal(AgentPathError::Invalid);
             };
-            // The search walk does not skip the host data folder: it would read and count files
-            // there before any result can be checked, so even filtered answers (matches, the
-            // truncated flag) could reveal what the folder holds (pre-merge review rounds 2-3).
-            // A workspace that contains the data folder, or sits in its private part, cannot be
-            // searched until the walk excludes that folder itself.
-            if private.inside(&root_real) || private.contains(&root_real, &root_real) {
+            // A workspace in the private part of the data folder (its worktrees/ container and
+            // project folders included) is never searched.
+            if private.contains(&root_real, &root_real) {
                 return err(
                     ErrorCode::FailedPrecondition,
                     "workspace_contains_host_data",
-                    "Search is not available in a workspace that contains GOAT's data folder; pick a narrower workspace",
+                    "Search is not available in GOAT's data folder; pick a narrower workspace",
                 );
             }
-            // Paths in the host data folder never appear, even when the workspace contains it:
-            // both the file and the folder it was found in must resolve outside that folder.
-            let outside = |relative: &str, allow_root: bool| {
-                agent_workspace_path(std::path::Path::new(&root), relative, false)
-                    .is_ok_and(|target| !private.contains(&root_real, &target.path))
-                    || (allow_root && relative.is_empty())
-            };
-            let allowed = |path: &str| {
+            // The walk itself never enters the data folder (files::search ..._excluding, by path
+            // and identity), so neither matches nor the truncated flag depend on what it holds.
+            // This filter stays as a second guard; what it drops for being private does not set
+            // truncated, so the flag still says nothing about the data folder.
+            enum Keep {
+                Yes,
+                Private,
+                Other,
+            }
+            let keep = |path: &str| {
+                if !valid_agent_relative_path(path, false) {
+                    return Keep::Other;
+                }
                 let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
-                valid_agent_relative_path(path, false)
-                    && outside(path, false)
-                    && outside(parent, true)
+                let resolve = |relative: &str| {
+                    agent_workspace_path(std::path::Path::new(&root), relative, false)
+                };
+                match (resolve(path), parent.is_empty()) {
+                    (Err(_), _) => Keep::Other,
+                    (Ok(target), _) if private.contains(&root_real, &target.path) => Keep::Private,
+                    (Ok(_), true) => Keep::Yes,
+                    (Ok(_), false) => match resolve(parent) {
+                        Ok(folder) if private.contains(&root_real, &folder.path) => Keep::Private,
+                        Ok(_) => Keep::Yes,
+                        Err(_) => Keep::Other,
+                    },
+                }
             };
+            let internal_dir = Some(data_dir.as_path());
             let service = crate::files::FilesService::shared();
             let limit = u64::from(args.limit.unwrap_or(100));
             if args.kind.as_deref() == Some("content") {
@@ -456,11 +513,20 @@ impl McpHost for Host {
                     whole_word: args.whole_word.unwrap_or(false),
                     use_regex: args.use_regex.unwrap_or(false),
                 };
-                match service.search_contents(&input) {
+                match service.search_contents_excluding(&input, internal_dir) {
                     Ok(mut result) => {
-                        let before = result.matches.len();
-                        result.matches.retain(|item| allowed(item.path.as_str()));
-                        result.truncated |= result.matches.len() != before;
+                        let mut dropped = false;
+                        result
+                            .matches
+                            .retain(|item| match keep(item.path.as_str()) {
+                                Keep::Yes => true,
+                                Keep::Private => false,
+                                Keep::Other => {
+                                    dropped = true;
+                                    false
+                                }
+                            });
+                        result.truncated |= dropped;
                         SurfaceResult::ok(json!(result))
                     }
                     Err(failure) => {
@@ -476,11 +542,20 @@ impl McpHost for Host {
                     kind: None,
                     image_only: None,
                 };
-                match service.search_entries(&input) {
+                match service.search_entries_excluding(&input, internal_dir) {
                     Ok(mut result) => {
-                        let before = result.entries.len();
-                        result.entries.retain(|item| allowed(item.path.as_str()));
-                        result.truncated |= result.entries.len() != before;
+                        let mut dropped = false;
+                        result
+                            .entries
+                            .retain(|item| match keep(item.path.as_str()) {
+                                Keep::Yes => true,
+                                Keep::Private => false,
+                                Keep::Other => {
+                                    dropped = true;
+                                    false
+                                }
+                            });
+                        result.truncated |= dropped;
                         result
                             .entries
                             .sort_by(|a, b| a.path.as_str().cmp(b.path.as_str()));
@@ -1683,6 +1758,67 @@ impl McpHost for Host {
             }
             Err(e) => internal(e),
         }
+    }
+
+    async fn authorize_thread_fork(
+        &self,
+        caller: &Caller,
+        args: &crate::api::ThreadForkArgs,
+    ) -> Result<(), SurfaceError> {
+        self.mcp_fork_target(caller, args.thread_id.as_ref())
+            .map_err(|e| *e)
+    }
+
+    async fn thread_fork(
+        &self,
+        caller: &Caller,
+        args: crate::api::ThreadForkArgs,
+    ) -> SurfaceResult {
+        if let Err(error) = self.authorize_thread_fork(caller, &args).await {
+            return error.into();
+        }
+        let command = crate::api::Command::ForkThread {
+            req_id: "mcp".into(),
+            client_request_id: mcp_command_key(caller, "thread.fork", &args.client_request_id),
+            thread_id: args.thread_id.unwrap_or_else(|| caller.thread_id.clone()),
+            run_id: args.run_id,
+            title: args.title,
+            worktree: args.worktree,
+        };
+        command_surface(super::commands::handle(self, command).await)
+    }
+
+    async fn authorize_thread_merge_back(
+        &self,
+        caller: &Caller,
+        args: &crate::api::ThreadMergeBackArgs,
+    ) -> Result<(), SurfaceError> {
+        self.mcp_fork_target(caller, args.thread_id.as_ref())
+            .map_err(|e| *e)?;
+        self.mcp_fork_target(caller, Some(&args.target_thread_id))
+            .map_err(|e| *e)
+    }
+
+    async fn thread_merge_back(
+        &self,
+        caller: &Caller,
+        args: crate::api::ThreadMergeBackArgs,
+    ) -> SurfaceResult {
+        if let Err(error) = self.authorize_thread_merge_back(caller, &args).await {
+            return error.into();
+        }
+        let command = crate::api::Command::MergeBack {
+            req_id: "mcp".into(),
+            client_request_id: mcp_command_key(
+                caller,
+                "thread.merge_back",
+                &args.client_request_id,
+            ),
+            thread_id: args.thread_id.unwrap_or_else(|| caller.thread_id.clone()),
+            target_thread_id: args.target_thread_id,
+            run_id: args.run_id,
+        };
+        command_surface(super::commands::handle(self, command).await)
     }
 
     async fn authorize_thread_organize(

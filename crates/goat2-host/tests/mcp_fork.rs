@@ -1,0 +1,343 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use goat2_contracts::{
+    EngineDriver, EngineRef, EngineTurnRef, FollowUpMode, LogEvent, NativeRefStrength,
+    ProviderCapabilities, RunAccepted, RunFinished, RunId, RunOutcome, RunStarted, ThreadCard,
+    ThreadCreated, ThreadId, ThreadKind,
+};
+use goat2_host::api::{Caller, McpHost, SurfaceResult, ThreadForkArgs, ThreadMergeBackArgs};
+use goat2_host::core::{Host, HostOptions};
+use goat2_host::engine::fake::{FakeEngine, FakeScript};
+use goat2_host::stall::StallRecorder;
+use goat2_host::store::{LaneAStore, ThreadStore};
+
+struct Harness {
+    _dir: tempfile::TempDir,
+    host: Host,
+    fake: FakeEngine,
+    source: ThreadId,
+}
+
+async fn harness() -> Harness {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = LaneAStore::open(dir.path()).unwrap();
+    let store = Arc::new(store);
+    let fake = FakeEngine::new(FakeScript::default());
+    let mut caps: ProviderCapabilities = serde_json::from_str(include_str!(
+        "../../goat2-contracts/tests/fixtures/provider_capabilities/example.json"
+    ))
+    .unwrap();
+    caps.identity.native_thread_ids = NativeRefStrength::Strong;
+    caps.identity.native_turn_ids = NativeRefStrength::Strong;
+    caps.threads.can_fork_thread = true;
+    caps.threads.can_fork_from_turn = true;
+    caps.context.accepts_synthetic_user_context = true;
+    caps.context.can_consume_handoff_summaries = true;
+    caps.context.supports_full_thread_handoff = true;
+    fake.set_fork_capabilities(caps);
+    let card: ThreadCard = serde_json::from_str(include_str!(
+        "../../goat2-contracts/tests/fixtures/thread_card/example.json"
+    ))
+    .unwrap();
+    let source = ThreadId::new("fork-source");
+    store
+        .create(
+            &source,
+            ThreadCreated {
+                kind: ThreadKind::User,
+                title: "source".into(),
+                project_id: None,
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                forked_from: None,
+                engine_ref: None,
+                workspace: None,
+                client_request_id: None,
+                request_hash: None,
+                engine: card.engine,
+                follow_up_mode: FollowUpMode::Steer,
+            },
+        )
+        .unwrap();
+    let source_ref = EngineRef {
+        driver: EngineDriver::Codex,
+        id: "native-source".into(),
+    };
+    store
+        .append(
+            &source,
+            vec![
+                LogEvent::RunStarted(RunStarted {
+                    run_id: RunId::new("run"),
+                    input_ids: vec![],
+                    generation: 1,
+                    engine_ref: Some(source_ref),
+                }),
+                LogEvent::RunAccepted(RunAccepted {
+                    run_id: RunId::new("run"),
+                    engine_turn_ref: EngineTurnRef {
+                        driver: EngineDriver::Codex,
+                        id: "turn".into(),
+                    },
+                }),
+                LogEvent::ItemCompleted(Box::new(goat2_contracts::ItemCompleted {
+                    run_id: RunId::new("run"),
+                    item: goat2_contracts::TurnItem {
+                        id: goat2_contracts::ItemId::new("source-item"),
+                        thread_id: source.clone(),
+                        run_id: Some(RunId::new("run")),
+                        provider_thread_id: None,
+                        provider_turn_id: None,
+                        native_item_ref: None,
+                        parent_item_id: None,
+                        ordinal: 0,
+                        status: goat2_contracts::TurnItemStatus::Completed,
+                        title: None,
+                        started_at: None,
+                        completed_at: None,
+                        updated_at: "2026-01-01T00:00:00Z".into(),
+                        body: goat2_contracts::TurnItemBody::UserMessage {
+                            created_by: goat2_contracts::Actor::User,
+                            creation_source: goat2_contracts::CreationSource::Web,
+                            message_id: goat2_contracts::MessageId::new("source-message"),
+                            sender_thread_id: None,
+                            input_intent: goat2_contracts::UserMessageInputIntent::TurnStart,
+                            text: "distinct source history".into(),
+                            attachments: vec![],
+                        },
+                    },
+                    engine_locator: None,
+                    blob: None,
+                })),
+                LogEvent::RunFinished(RunFinished {
+                    run_id: RunId::new("run"),
+                    outcome: RunOutcome::Completed,
+                    stopped_by: None,
+                    reason: None,
+                    token_usage: None,
+                }),
+            ],
+        )
+        .unwrap();
+    let opts = HostOptions {
+        idle_stop: Duration::from_secs(30),
+        ..HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into())
+    };
+    let stall = StallRecorder::open(dir.path()).unwrap();
+    let host = Host::open(opts, store, Arc::new(fake.clone()), stall).unwrap();
+    host.start(&[]).await.unwrap();
+    Harness {
+        _dir: dir,
+        host,
+        fake,
+        source,
+    }
+}
+
+fn caller(id: &ThreadId) -> Caller {
+    Caller {
+        thread_id: id.clone(),
+        run_id: RunId::new("run"),
+        kind: ThreadKind::User,
+    }
+}
+fn fork_args(key: &str) -> ThreadForkArgs {
+    ThreadForkArgs {
+        thread_id: None,
+        run_id: None,
+        title: None,
+        worktree: None,
+        client_request_id: key.into(),
+    }
+}
+fn value(result: SurfaceResult) -> serde_json::Value {
+    match result {
+        SurfaceResult::Ok { value, .. } => value,
+        other => panic!("expected success: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn fork_scope_replay_and_caller_key_namespace() {
+    let t = harness().await;
+    t.fake.set_fork_result(Ok(EngineRef {
+        driver: EngineDriver::Codex,
+        id: "native-target".into(),
+    }));
+    let caller = caller(&t.source);
+    let before = t.host.store().cards().len();
+    let first = value(t.host.thread_fork(&caller, fork_args("shared")).await);
+    let second = value(t.host.thread_fork(&caller, fork_args("shared")).await);
+    assert_eq!(first["threadId"], second["threadId"]);
+    assert_eq!(t.host.store().cards().len(), before + 1);
+    assert!(first["threadId"].as_str().is_some());
+    let stranger = caller_for("stranger");
+    let mut args = fork_args("shared");
+    args.thread_id = Some(t.source.clone());
+    assert_eq!(
+        t.host
+            .authorize_thread_fork(&stranger, &args)
+            .await
+            .unwrap_err()
+            .reason,
+        "not_your_child"
+    );
+    // A second caller can fork its own finished source using the same client key.
+    let card = t.host.store().card(&t.source).unwrap();
+    let source2 = ThreadId::new("source-two");
+    t.host
+        .store()
+        .create(
+            &source2,
+            ThreadCreated {
+                kind: ThreadKind::User,
+                title: "other".into(),
+                project_id: None,
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                forked_from: None,
+                engine_ref: None,
+                workspace: None,
+                client_request_id: None,
+                request_hash: None,
+                engine: card.engine,
+                follow_up_mode: FollowUpMode::Steer,
+            },
+        )
+        .unwrap();
+    t.host
+        .store()
+        .append(
+            &source2,
+            vec![
+                LogEvent::RunStarted(RunStarted {
+                    run_id: RunId::new("run"),
+                    input_ids: vec![],
+                    generation: 1,
+                    engine_ref: Some(EngineRef {
+                        driver: EngineDriver::Codex,
+                        id: "native-source-two".into(),
+                    }),
+                }),
+                LogEvent::RunFinished(RunFinished {
+                    run_id: RunId::new("run"),
+                    outcome: RunOutcome::Completed,
+                    stopped_by: None,
+                    reason: None,
+                    token_usage: None,
+                }),
+            ],
+        )
+        .unwrap();
+    let other = value(
+        t.host
+            .thread_fork(&caller_for("source-two"), fork_args("shared"))
+            .await,
+    );
+    assert_ne!(first["threadId"], other["threadId"]);
+}
+fn caller_for(id: &str) -> Caller {
+    caller(&ThreadId::new(id))
+}
+
+#[tokio::test]
+async fn merge_back_scope_and_acceptance() {
+    let t = harness().await;
+    let target = t.source.clone();
+    let card = t.host.store().card(&target).unwrap();
+    let child = ThreadId::new("child");
+    t.host
+        .store()
+        .create(
+            &child,
+            ThreadCreated {
+                kind: ThreadKind::User,
+                title: "child".into(),
+                project_id: card.project_id.clone(),
+                bot_id: None,
+                parent: Some(goat2_contracts::ParentRef {
+                    thread_id: target.clone(),
+                    by_item_id: "item".into(),
+                }),
+                side_chat_of: None,
+                forked_from: Some(goat2_contracts::ForkedFrom {
+                    thread_id: target.clone(),
+                    epoch: Some(card.epoch.clone()),
+                    seq: card.applied_seq,
+                    run_id: None,
+                }),
+                engine_ref: None,
+                workspace: None,
+                client_request_id: None,
+                request_hash: None,
+                engine: card.engine.clone(),
+                follow_up_mode: FollowUpMode::Steer,
+            },
+        )
+        .unwrap();
+    t.host
+        .store()
+        .append(
+            &child,
+            vec![
+                LogEvent::RunStarted(RunStarted {
+                    run_id: "finished".into(),
+                    input_ids: vec![],
+                    generation: 1,
+                    engine_ref: None,
+                }),
+                LogEvent::RunFinished(RunFinished {
+                    run_id: "finished".into(),
+                    outcome: RunOutcome::Completed,
+                    stopped_by: None,
+                    reason: None,
+                    token_usage: None,
+                }),
+            ],
+        )
+        .unwrap();
+    let stranger = ThreadId::new("unrelated");
+    t.host
+        .store()
+        .create(
+            &stranger,
+            ThreadCreated {
+                kind: ThreadKind::User,
+                title: "unrelated".into(),
+                project_id: None,
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                forked_from: None,
+                engine_ref: None,
+                workspace: None,
+                client_request_id: None,
+                request_hash: None,
+                engine: card.engine,
+                follow_up_mode: FollowUpMode::Steer,
+            },
+        )
+        .unwrap();
+    let who = caller(&target);
+    let mut args = ThreadMergeBackArgs {
+        thread_id: Some(child),
+        target_thread_id: stranger,
+        run_id: Some("finished".into()),
+        client_request_id: "merge".into(),
+    };
+    assert_eq!(
+        t.host
+            .authorize_thread_merge_back(&who, &args)
+            .await
+            .unwrap_err()
+            .reason,
+        "not_your_child"
+    );
+    args.target_thread_id = target.clone();
+    let merged = value(t.host.thread_merge_back(&who, args).await);
+    assert_eq!(merged["threadId"], target.as_str());
+    assert!(merged["inputId"].as_str().is_some(), "{merged}");
+}

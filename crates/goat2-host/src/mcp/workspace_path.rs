@@ -98,6 +98,7 @@ pub(crate) fn agent_workspace_path(
 /// (device and inode), so another spelling, a link or a case-insensitive file system cannot slip
 /// past; elsewhere by their canonical paths.
 pub(crate) struct PrivateData {
+    #[cfg(not(unix))]
     data: PathBuf,
     #[cfg(not(unix))]
     worktrees: PathBuf,
@@ -128,7 +129,6 @@ impl PrivateData {
         {
             Ok(Self {
                 ids: (identity(&data)?, identity(&worktrees).ok()),
-                data,
             })
         }
         #[cfg(not(unix))]
@@ -194,26 +194,6 @@ impl PrivateData {
             Place::Worktrees => self.place(root) != Place::Worktrees,
         }
     }
-
-    /// True when the workspace root (canonical) contains the data folder, so a walk of the
-    /// workspace passes through it.
-    pub(crate) fn inside(&self, root: &Path) -> bool {
-        #[cfg(unix)]
-        {
-            let Ok(root) = identity(root) else {
-                return true;
-            };
-            self.data
-                .ancestors()
-                .any(|a| identity(a).is_ok_and(|id| id == root))
-        }
-        #[cfg(not(unix))]
-        {
-            let fold = |p: &Path| p.to_string_lossy().to_lowercase();
-            let (root, data) = (fold(root), fold(&self.data));
-            data == root || data.starts_with(&format!("{}{}", root, std::path::MAIN_SEPARATOR))
-        }
-    }
 }
 
 #[cfg(test)]
@@ -268,9 +248,6 @@ mod tests {
             assert!(private.contains(&container, &container));
             assert!(private.contains(&container, &worktree_root));
         }
-        assert!(private.inside(&home_root));
-        assert!(!private.inside(&worktree_root));
-        assert!(!private.inside(&real("src")));
         assert!(PrivateData::new(&home.join("missing")).is_err());
     }
 

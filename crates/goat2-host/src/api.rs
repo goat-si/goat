@@ -23,6 +23,27 @@ pub use envelope::{ErrorCode, Handoff, NextCall, SurfaceError, SurfaceResult};
 
 use crate::store::ThreadStore;
 
+/// Arguments for a fork of the caller's thread or direct child.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadForkArgs {
+    pub thread_id: Option<ThreadId>,
+    pub run_id: Option<RunId>,
+    pub title: Option<String>,
+    pub worktree: Option<goat2_contracts::ForkWorktreeOptions>,
+    pub client_request_id: String,
+}
+
+/// Arguments for transferring a fork's completed run to its origin.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadMergeBackArgs {
+    pub thread_id: Option<ThreadId>,
+    pub target_thread_id: ThreadId,
+    pub run_id: Option<RunId>,
+    pub client_request_id: String,
+}
+
 /// Agent workspace listing arguments (v1 agentWorkspace.ts:33).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -714,6 +735,18 @@ pub trait McpHost: Send + Sync + 'static {
         caller: &Caller,
         args: goat2_contracts::ThreadOrganizeInput,
     ) -> SurfaceResult;
+    async fn authorize_thread_fork(
+        &self,
+        caller: &Caller,
+        args: &ThreadForkArgs,
+    ) -> Result<(), SurfaceError>;
+    async fn thread_fork(&self, caller: &Caller, args: ThreadForkArgs) -> SurfaceResult;
+    async fn authorize_thread_merge_back(
+        &self,
+        caller: &Caller,
+        args: &ThreadMergeBackArgs,
+    ) -> Result<(), SurfaceError>;
+    async fn thread_merge_back(&self, caller: &Caller, args: ThreadMergeBackArgs) -> SurfaceResult;
     /// Open decisions and questions of the caller and its workers (`decision.list`).
     async fn decision_list(
         &self,

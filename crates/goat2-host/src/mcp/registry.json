@@ -155,6 +155,68 @@
     }
   },
   {
+    "path": "thread.merge_back",
+    "name": "goat_thread_merge_back",
+    "summary": "Merge context from a thread back to a related thread in the same project.",
+    "description": "Merge context from a GOAT fork back to its parent, adding a followup to the target. Retry with the same clientRequestId to avoid a second transfer.",
+    "effect": "destructive",
+    "capability": "threads.launch",
+    "requires": "either",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "\\S"
+        },
+        "targetThreadId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "\\S"
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "\\S"
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "targetThreadId",
+        "clientRequestId"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "args": {
+          "threadId": "child",
+          "targetThreadId": "parent",
+          "runId": "run",
+          "clientRequestId": "merge-1"
+        }
+      }
+    ],
+    "idempotency": "domain",
+    "idempotencyReason": "P5-K's merge_back receipts retain settled results for 7 days, replaying the same accepted input after restart; uncertain outcomes remain unknown.",
+    "keyRequired": true,
+    "reconcile": "thread.read",
+    "guide": "Omit threadId to merge from this thread. The source must be a direct fork of targetThreadId with a matching origin epoch. Select a completed source run or omit runId for the latest stable run.",
+    "annotations": {
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
     "path": "thread.organize",
     "name": "goat_thread_organize",
     "summary": "Organize a thread",

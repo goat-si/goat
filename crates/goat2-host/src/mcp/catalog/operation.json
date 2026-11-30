@@ -123,7 +123,7 @@
       "openWorldHint": true
     },
     "capability": "none",
-    "capabilityReason": "Acts only on a handle signed for this caller; the operation kind's own cancel applies its checks.",
+    "capabilityReason": "Acts only on a handle signed for this caller; no operation kind is cancellable yet, so a cancel answers not_cancellable.",
     "idempotency": "domain",
     "keyRequired": true,
     "reconcile": "operation.read",

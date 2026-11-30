@@ -414,6 +414,16 @@ async fn dispatch(
             }
             host.thread_start(caller, a).await
         }
+        // Not reachable until thread.fork is registered again: P5-K's fork must first be able to
+        // make the caller's own child under child admission (lane E P1). Kept with its tests.
+        "thread.fork" => {
+            host.thread_fork(caller, decode!(args, e, api::ThreadForkArgs))
+                .await
+        }
+        "thread.merge_back" => {
+            host.thread_merge_back(caller, decode!(args, e, api::ThreadMergeBackArgs))
+                .await
+        }
         "thread.organize" => {
             host.thread_organize(
                 caller,
@@ -630,6 +640,12 @@ impl Service {
             "thread.start" => {
                 serde_json::from_value::<api::ThreadStartArgs>(args.clone()).map(|_| ())
             }
+            "thread.fork" => {
+                serde_json::from_value::<api::ThreadForkArgs>(args.clone()).map(|_| ())
+            }
+            "thread.merge_back" => {
+                serde_json::from_value::<api::ThreadMergeBackArgs>(args.clone()).map(|_| ())
+            }
             "thread.organize" => {
                 serde_json::from_value::<goat2_contracts::ThreadOrganizeInput>(args.clone())
                     .map(|_| ())
@@ -790,6 +806,24 @@ impl Service {
         {
             return invalid(e, "clientRequestId is required".into());
         }
+        if matches!(path, "thread.fork" | "thread.merge_back") {
+            let valid_id = |name: &str| {
+                args.get(name).is_none_or(|v| {
+                    v.as_str()
+                        .is_some_and(|id| !id.trim().is_empty() && id.encode_utf16().count() <= 256)
+                })
+            };
+            if !["threadId", "targetThreadId", "runId", "clientRequestId"]
+                .into_iter()
+                .all(valid_id)
+                || args
+                    .get("title")
+                    .is_some_and(|v| v.as_str().is_none_or(|title| title.chars().count() > 200))
+                || args.get("worktree").is_some_and(Value::is_null)
+            {
+                return invalid(e, "invalid fork or merge arguments".into());
+            }
+        }
         let caller = match self.host.caller(&grant).await {
             Ok(c) => c,
             Err(err) => return err.into(),
@@ -797,6 +831,38 @@ impl Service {
         if path == "workspace.write" {
             let decoded = serde_json::from_value(args.clone()).expect("decoded");
             if let Err(error) = self.host.authorize_workspace_write(&caller, &decoded).await {
+                return error.into();
+            }
+        }
+        if path == "thread.fork" {
+            let decoded: api::ThreadForkArgs =
+                serde_json::from_value(args.clone()).expect("decoded");
+            if decoded.client_request_id.trim().is_empty()
+                || decoded.client_request_id.encode_utf16().count() > 256
+                || decoded
+                    .title
+                    .as_ref()
+                    .is_some_and(|t| t.chars().count() > 200)
+            {
+                return invalid(e, "invalid fork arguments".into());
+            }
+            if let Err(error) = self.host.authorize_thread_fork(&caller, &decoded).await {
+                return error.into();
+            }
+        }
+        if path == "thread.merge_back" {
+            let decoded: api::ThreadMergeBackArgs =
+                serde_json::from_value(args.clone()).expect("decoded");
+            if decoded.client_request_id.trim().is_empty()
+                || decoded.client_request_id.encode_utf16().count() > 256
+            {
+                return invalid(e, "invalid merge arguments".into());
+            }
+            if let Err(error) = self
+                .host
+                .authorize_thread_merge_back(&caller, &decoded)
+                .await
+            {
                 return error.into();
             }
         }
@@ -914,9 +980,11 @@ impl Service {
                     Keys::Memory => None,
                     Keys::Unavailable => Some(storage_failed()),
                     Keys::Durable(store) => {
-                        let (store, k, a) = (store.clone(), key.clone(), args.clone());
-                        match tokio::task::spawn_blocking(move || store.reserve(&k, &a, now_ms()))
-                            .await
+                        let (reserve_store, k, a) = (store.clone(), key.clone(), args.clone());
+                        match tokio::task::spawn_blocking(move || {
+                            reserve_store.reserve(&k, &a, now_ms())
+                        })
+                        .await
                         {
                             Ok(Ok(keys::Found::Reserved)) => None,
                             Ok(Ok(keys::Found::Replay(result))) => Some(*result),

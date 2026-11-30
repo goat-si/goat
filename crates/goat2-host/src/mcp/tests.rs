@@ -27,6 +27,51 @@ struct Fake {
 }
 #[async_trait]
 impl McpHost for Fake {
+    async fn authorize_thread_fork(
+        &self,
+        _: &api::Caller,
+        _: &api::ThreadForkArgs,
+    ) -> Result<(), api::SurfaceError> {
+        if self.deny_organize.load(Ordering::SeqCst) {
+            Err(api::SurfaceError::new(
+                ErrorCode::PermissionDenied,
+                "not_your_child",
+                "a thread may only act on its own children",
+                false,
+            ))
+        } else {
+            Ok(())
+        }
+    }
+    async fn thread_fork(&self, _: &api::Caller, _: api::ThreadForkArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("thread.fork");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn authorize_thread_merge_back(
+        &self,
+        caller: &api::Caller,
+        _: &api::ThreadMergeBackArgs,
+    ) -> Result<(), api::SurfaceError> {
+        self.authorize_thread_fork(
+            caller,
+            &api::ThreadForkArgs {
+                thread_id: None,
+                run_id: None,
+                title: None,
+                worktree: None,
+                client_request_id: "key".into(),
+            },
+        )
+        .await
+    }
+    async fn thread_merge_back(
+        &self,
+        _: &api::Caller,
+        _: api::ThreadMergeBackArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("thread.merge_back");
+        SurfaceResult::ok(json!({}))
+    }
     async fn authorize_project_create(
         &self,
         caller: &api::Caller,
@@ -549,6 +594,10 @@ fn registry_examples_decode() {
         for example in e["examples"].as_array().unwrap() {
             let a = example["args"].clone();
             let decoded: Result<(), _> = match e["path"].as_str().unwrap() {
+                "thread.fork" => serde_json::from_value::<api::ThreadForkArgs>(a).map(|_| ()),
+                "thread.merge_back" => {
+                    serde_json::from_value::<api::ThreadMergeBackArgs>(a).map(|_| ())
+                }
                 "thread.organize" => {
                     serde_json::from_value::<goat2_contracts::ThreadOrganizeInput>(a).map(|_| ())
                 }
@@ -715,6 +764,8 @@ fn registry_schema_fields_match_structs() {
     }
     for e in registry() {
         match e["path"].as_str().unwrap() {
+            "thread.fork" => fields::<api::ThreadForkArgs>(e),
+            "thread.merge_back" => fields::<api::ThreadMergeBackArgs>(e),
             "thread.organize" => fields::<goat2_contracts::ThreadOrganizeInput>(e),
             "thread.start" => fields::<api::ThreadStartArgs>(e),
             "thread.send" => fields::<api::ThreadSendArgs>(e),
@@ -833,7 +884,9 @@ async fn every_canonical_example_reaches_a_handler() {
                     );
                     assert_eq!(&recorded[before..], &["thread.start"]);
                 }
-                "thread.organize"
+                "thread.fork"
+                | "thread.merge_back"
+                | "thread.organize"
                 | "decision.list"
                 | "decision.read"
                 | "decision.answer"
@@ -1623,4 +1676,47 @@ async fn workspace_write_validates_and_authorizes_before_replay() {
     assert_eq!(call(&url, "parent", "goat_call", json!({"path":"workspace.write","args":{"path":"x","contents":"b","expectedVersion":null,"clientRequestId":"k"}})).await["error"]["reason"], "idempotency_mismatch");
     let worker = call(&url, "worker", "goat_call", json!({"path":"workspace.write","args":{"path":"x","contents":"a","expectedVersion":null,"clientRequestId":"worker"}})).await;
     assert_eq!(worker["status"], "ok");
+}
+
+#[tokio::test]
+async fn fork_and_merge_authorize_before_dispatch_on_every_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, host) = serve_with(Some(dir.path().to_path_buf())).await;
+    // thread.fork stays unregistered until P5-K's fork can make the caller's own child under
+    // child admission (lane E P1: a parentless agent fork escapes the child budget and depth).
+    let fork = call(
+        &url,
+        "good",
+        "goat_call",
+        json!({"path":"thread.fork","args":{"clientRequestId":"k"}}),
+    )
+    .await;
+    assert_eq!(fork["error"]["reason"], "unknown_path", "{fork}");
+    for path in ["thread.merge_back"] {
+        let invoke =
+            |args: Value| call(&url, "good", "goat_call", json!({"path":path, "args":args}));
+        let mut args = json!({"threadId":"child", "clientRequestId":"key"});
+        if path == "thread.merge_back" {
+            args["targetThreadId"] = json!("good");
+        }
+        let before = host.routes.lock().unwrap().len();
+        let mut missing = args.clone();
+        missing.as_object_mut().unwrap().remove("clientRequestId");
+        assert_eq!(invoke(missing).await["error"]["reason"], "invalid_params");
+        let mut empty = args.clone();
+        empty["clientRequestId"] = json!("  ");
+        assert_eq!(invoke(empty).await["error"]["reason"], "invalid_params");
+        assert_eq!(host.routes.lock().unwrap().len(), before);
+        for _ in 0..2 {
+            assert_eq!(invoke(args.clone()).await["status"], "ok");
+        }
+        assert_eq!(host.routes.lock().unwrap().len(), before + 2);
+        host.deny_organize.store(true, Ordering::SeqCst);
+        let denied = invoke(args.clone()).await;
+        args["clientRequestId"] = json!("fresh");
+        assert_eq!(invoke(args).await, denied);
+        assert_eq!(denied["error"]["reason"], "not_your_child");
+        assert_eq!(host.routes.lock().unwrap().len(), before + 2);
+        host.deny_organize.store(false, Ordering::SeqCst);
+    }
 }

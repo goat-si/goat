@@ -527,9 +527,21 @@ async fn a_workspace_containing_the_data_folder_never_exposes_it() {
         let answer = failure(host.workspace_read(&caller, read(path)).await);
         assert_eq!(answer["reason"], refused, "{path}");
     }
-    for kind in ["name", "content"] {
-        let answer = failure(host.workspace_search(&caller, search("notes", kind)).await);
-        assert_eq!(answer["reason"], no_search, "{kind}");
+    // Search walks the workspace without entering the data folder (files::search excluding):
+    // own files are found; nothing from the data folder, and truncated says nothing about it.
+    for (query, kind, own) in [
+        ("notes", "name", true),
+        ("mine", "content", true),
+        ("secret-token", "name", false),
+        ("private", "content", false),
+        ("kept", "name", false),
+        ("worktree", "content", false),
+    ] {
+        let found = value(host.workspace_search(&caller, search(query, kind)).await);
+        let text = found.to_string();
+        assert_eq!(text.contains("notes.txt"), own, "{kind} {query}: {found}");
+        assert!(!text.contains(".goat2"), "{kind} {query}: {found}");
+        assert_eq!(found["truncated"], false, "{kind} {query}: {found}");
     }
     let write = goat2_host::api::WorkspaceWriteArgs {
         project_id: None,

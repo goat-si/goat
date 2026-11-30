@@ -190,6 +190,8 @@ fn validate(entries: &[Value]) -> Result<(), String> {
                 // These planned producers name their durable stores in the phase plan. Unlike
                 // ToolAdmission, a domain-owned reconciliation read observes current state.
                 let store = match path {
+                    "thread.fork" => Some("fork"),
+                    "thread.merge_back" => Some("merge_back"),
                     "handoff.create" => Some("card"),
                     "operation.cancel" => Some("operation_cancel"),
                     "project.delete" | "worktree.remove" | "thread.delete" => Some("approval"),
