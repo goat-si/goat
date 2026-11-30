@@ -342,6 +342,18 @@
       ],
       "type": "object"
     },
+    "ClosedPullRequestInput": {
+      "anyOf": [
+        {
+          "maxLength": 2048,
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/ClosedPullRequestRef"
+        }
+      ]
+    },
     "ClosedPullRequestRef": {
       "additionalProperties": false,
       "properties": {
@@ -1754,6 +1766,154 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "Frames a client sends: subscriptions, then commands. Every command carries `reqId` (matched by\n`command_result`) and `clientRequestId` (idempotency: the host applies one id once and replays\nits result, refusals included). One exception: a refusal that the host marks as a passing\ncondition where it raises it, and that applied nothing (`not_available` / `unavailable` before\nany effect, the terminal UI hold and wait refusals, `child_budget`), is not replayed, so a\nretry with the same id runs again. A retry with the same id and different arguments is still\n`idempotency_conflict`. `start_thread` with `text` replays a refusal of its own first message,\nbecause the thread already exists by then. `handoff_take_over` and reads such as `list_refs`\nrun again as their frames say. Client-sent `reqId`, `clientRequestId` and `subId` are\nnon-empty and at most 256 UTF-16 units. Command responses echo `reqId`, so this keeps reply\nenvelopes small. JSON Schema counts code points rather than UTF-16 units; serde is\nauthoritative.",
   "oneOf": [
+    {
+      "additionalProperties": false,
+      "description": "Thread write; serialize on its thread lane when implemented. Local UI only.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/ClosedPullRequestInput"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pr_link",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "pullRequest"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Thread write; serialize on its thread lane when implemented. Local UI only.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/ClosedPullRequestInput"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pr_unlink",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "pullRequest"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Thread write; serialize on its thread lane when implemented. Local UI only.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "pullRequests": {
+          "items": {
+            "$ref": "#/$defs/ClosedPullRequestInput"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pr_link_many",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "pullRequests"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Thread write; serialize on its thread lane when implemented. Local UI only.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "pullRequests": {
+          "items": {
+            "$ref": "#/$defs/ClosedPullRequestInput"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pr_unlink_many",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "pullRequests"
+      ],
+      "type": "object"
+    },
     {
       "additionalProperties": false,
       "description": "Visible PR detail lease, scoped to an authorized thread. Local UI only.",

@@ -302,6 +302,7 @@ export type * from "./PullRequestCheckStatus.ts";
 export type * from "./PullRequestChecksState.ts";
 export type * from "./PullRequestDetail.ts";
 export type * from "./PullRequestDetailTab.ts";
+export type * from "./PullRequestInput.ts";
 export type * from "./PullRequestMergeability.ts";
 export type * from "./PullRequestRef.ts";
 export type * from "./PullRequestReviewDecision.ts";

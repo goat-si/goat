@@ -24,3 +24,18 @@ it("a refused pull request subscription replaces the stream its subId named", as
   expect(frames.slice(before).filter((f) => "subId" in f && f.subId === "s")).toEqual([]);
   expect(frames.slice(before).some((f) => f.type === "command_result")).toBe(true);
 });
+
+ it("refuses all pull request writes with the fixed error", async () => {
+  const host = new FakeHost(demoWorld(), { runStepMs: 60_000 });
+  const frames: HostFrame[] = [];
+  host.onFrame((frame) => frames.push(frame));
+  await tick();
+  for (const type of ["pr_link", "pr_unlink", "pr_link_many", "pr_unlink_many"]) {
+    const input = type.endsWith("_many") ? { pullRequests: ["https://github.com/a/b/pull/1"] } : { pullRequest: "https://github.com/a/b/pull/1" };
+    host.send({ type, reqId: type, clientRequestId: "same", threadId: "t-copy", ...input } as ClientFrame);
+  }
+  await tick();
+  for (const type of ["pr_link", "pr_unlink", "pr_link_many", "pr_unlink_many"]) {
+    expect(frames.find((f) => f.type === "command_result" && f.reqId === type)).toMatchObject({ type: "command_result", error: { reason: "not_available", message: "pull requests are not available yet" } });
+  }
+});

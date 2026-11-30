@@ -78,3 +78,60 @@ fn read_frames_are_closed_and_reject_invalid_pr_identity_without_echo() {
         }
     }
 }
+
+#[test]
+fn write_frames_are_closed_bounded_and_fixed_error() {
+    use goat2_contracts::{ClientFrame, codegen};
+    use serde_json::json;
+    let schema = codegen::schema_value::<ClientFrame>();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let reference = json!({"host":"github.com","repository":"example/repo","number":42});
+    for kind in ["pr_link", "pr_unlink", "pr_link_many", "pr_unlink_many"] {
+        let many = kind.ends_with("_many");
+        let key = if many { "pullRequests" } else { "pullRequest" };
+        for item in [
+            reference.clone(),
+            json!("https://github.com/example/repo/pull/42"),
+        ] {
+            let mut frame = json!({"type":kind,"reqId":"r","clientRequestId":"c","threadId":"t"});
+            frame[key] = if many { json!([item]) } else { item };
+            assert!(validator.is_valid(&frame), "{frame}");
+            let decoded: ClientFrame = serde_json::from_value(frame.clone()).unwrap();
+            assert_eq!(serde_json::to_value(decoded).unwrap(), frame);
+            let mut bad = frame.clone();
+            bad["SECRET_SENTINEL"] = json!(true);
+            let mut cases = vec![bad];
+            for input in [
+                json!({"host":"","repository":"a/b","number":1}),
+                json!({"host":"x","repository":"a/b","number":0}),
+                json!({"host":"x","repository":"a/b","number":1,"SECRET_SENTINEL":true}),
+                json!("x".repeat(2049)),
+            ] {
+                let mut bad = frame.clone();
+                bad[key] = if many { json!([input]) } else { input };
+                cases.push(bad);
+            }
+            if many {
+                for list in [
+                    json!([]),
+                    json!(vec![reference.clone(); 33]),
+                    json!([reference, reference]),
+                ] {
+                    let mut bad = frame.clone();
+                    bad[key] = list;
+                    cases.push(bad);
+                }
+            }
+            for bad in cases {
+                assert!(!validator.is_valid(&bad), "{bad}");
+                let err = serde_json::from_value::<ClientFrame>(bad)
+                    .unwrap_err()
+                    .to_string();
+                assert!(
+                    err.contains("invalid client frame") && !err.contains("SECRET_SENTINEL"),
+                    "{err}"
+                );
+            }
+        }
+    }
+}

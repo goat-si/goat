@@ -26,6 +26,7 @@ import type { ProviderAuthResponse } from "./ProviderAuthResponse.ts";
 import type { ProviderConfigPatch } from "./ProviderConfigPatch.ts";
 import type { ProviderEnvironmentPatch } from "./ProviderEnvironmentPatch.ts";
 import type { ProviderInstanceId } from "./ProviderInstanceId.ts";
+import type { PullRequestInput } from "./PullRequestInput.ts";
 import type { PullRequestRef } from "./PullRequestRef.ts";
 import type { RequestId } from "./RequestId.ts";
 import type { RequestOutcomeKnown } from "./RequestOutcomeKnown.ts";
@@ -70,7 +71,7 @@ import type { JsonValue } from "./serde_json/JsonValue.ts";
  * envelopes small. JSON Schema counts code points rather than UTF-16 units; serde is
  * authoritative.
  */
-export type ClientFrame = { "type": "subscribe_pull_request", subId: string, threadId: ThreadId, pullRequest: PullRequestRef, } | { "type": "forge_providers", reqId: string, clientRequestId: string, projectId: ProjectId, } | { "type": "pr_for_thread", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "pr_get", reqId: string, clientRequestId: string, threadId: ThreadId, pullRequest: PullRequestRef, fresh?: boolean, } | { "type": "open_machine", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "set_machine_interest", reqId: string, clientRequestId: string, machine: MachineRef, level: MachineInterest, } | { "type": "subscribe_fleet", subId: string, } | { "type": "subscribe_phones", subId: string, } | { "type": "subscribe_providers", subId: string, } | { "type": "subscribe_inbox", subId: string,
+export type ClientFrame = { "type": "pr_link", reqId: string, clientRequestId: string, threadId: ThreadId, pullRequest: PullRequestInput, } | { "type": "pr_unlink", reqId: string, clientRequestId: string, threadId: ThreadId, pullRequest: PullRequestInput, } | { "type": "pr_link_many", reqId: string, clientRequestId: string, threadId: ThreadId, pullRequests: Array<PullRequestInput>, } | { "type": "pr_unlink_many", reqId: string, clientRequestId: string, threadId: ThreadId, pullRequests: Array<PullRequestInput>, } | { "type": "subscribe_pull_request", subId: string, threadId: ThreadId, pullRequest: PullRequestRef, } | { "type": "forge_providers", reqId: string, clientRequestId: string, projectId: ProjectId, } | { "type": "pr_for_thread", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "pr_get", reqId: string, clientRequestId: string, threadId: ThreadId, pullRequest: PullRequestRef, fresh?: boolean, } | { "type": "open_machine", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "set_machine_interest", reqId: string, clientRequestId: string, machine: MachineRef, level: MachineInterest, } | { "type": "subscribe_fleet", subId: string, } | { "type": "subscribe_phones", subId: string, } | { "type": "subscribe_providers", subId: string, } | { "type": "subscribe_inbox", subId: string,
 /**
  * `true`: this client understands `inbox` frames with `part` (C5-20; absent-only, null is
  * invalid). Absent or `false`: the host sends every `inbox` frame whole, as before, and

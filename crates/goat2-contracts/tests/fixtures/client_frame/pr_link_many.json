@@ -1,0 +1,14 @@
+{
+  "type": "pr_link_many",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "threadId": "t",
+  "pullRequests": [
+    {
+      "host": "github.com",
+      "repository": "example/repo",
+      "number": 42
+    },
+    "https://github.com/example/repo/pull/43"
+  ]
+}

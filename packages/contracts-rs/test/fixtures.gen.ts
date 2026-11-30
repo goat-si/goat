@@ -903,6 +903,52 @@ export const client_frame__pr_get = {
   "type": "pr_get"
 } satisfies ClientFrame;
 
+export const client_frame__pr_link = {
+  "clientRequestId": "c",
+  "pullRequest": "https://github.com/example/repo/pull/42",
+  "reqId": "r",
+  "threadId": "t",
+  "type": "pr_link"
+} satisfies ClientFrame;
+
+export const client_frame__pr_link_many = {
+  "clientRequestId": "c",
+  "pullRequests": [
+    {
+      "host": "github.com",
+      "number": 42,
+      "repository": "example/repo"
+    },
+    "https://github.com/example/repo/pull/43"
+  ],
+  "reqId": "r",
+  "threadId": "t",
+  "type": "pr_link_many"
+} satisfies ClientFrame;
+
+export const client_frame__pr_unlink = {
+  "clientRequestId": "c",
+  "pullRequest": "https://github.com/example/repo/pull/42",
+  "reqId": "r",
+  "threadId": "t",
+  "type": "pr_unlink"
+} satisfies ClientFrame;
+
+export const client_frame__pr_unlink_many = {
+  "clientRequestId": "c",
+  "pullRequests": [
+    {
+      "host": "github.com",
+      "number": 42,
+      "repository": "example/repo"
+    },
+    "https://github.com/example/repo/pull/43"
+  ],
+  "reqId": "r",
+  "threadId": "t",
+  "type": "pr_unlink_many"
+} satisfies ClientFrame;
+
 export const client_frame__prepare_acp_registry_agent = {
   "agentId": "a",
   "clientRequestId": "c",

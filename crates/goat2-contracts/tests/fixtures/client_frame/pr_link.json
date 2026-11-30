@@ -1,0 +1,7 @@
+{
+  "type": "pr_link",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "threadId": "t",
+  "pullRequest": "https://github.com/example/repo/pull/42"
+}

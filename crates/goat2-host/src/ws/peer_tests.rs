@@ -93,6 +93,10 @@ async fn the_peer_router_refuses_ui_frames_and_has_no_ui_route() {
         json!({"type":"stop_thread","reqId":"1","threadId":"t"}),
         json!({"type":"read_page","reqId":"2","threadId":"t","before":10,"limit":5}),
         json!({"type":"subscribe_fleet","subId":"f"}),
+        json!({"type":"pr_link","reqId":"r","clientRequestId":"c","threadId":"t","pullRequest":"https://github.com/a/b/pull/1"}),
+        json!({"type":"pr_unlink","reqId":"r","clientRequestId":"c","threadId":"t","pullRequest":"https://github.com/a/b/pull/1"}),
+        json!({"type":"pr_link_many","reqId":"r","clientRequestId":"c","threadId":"t","pullRequests":["https://github.com/a/b/pull/1"]}),
+        json!({"type":"pr_unlink_many","reqId":"r","clientRequestId":"c","threadId":"t","pullRequests":["https://github.com/a/b/pull/1"]}),
     ] {
         ws.send(ClientMessage::Text(frame.to_string().into())).await.unwrap();
         let answer = next_frame(&mut ws).await.unwrap();

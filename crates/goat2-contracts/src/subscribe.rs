@@ -345,6 +345,56 @@ fn default_include_uncommitted() -> bool {
     rename_all_fields = "camelCase"
 )]
 pub enum ClientFrame {
+    /// Thread write; serialize on its thread lane when implemented. Local UI only.
+    #[serde(deserialize_with = "closed_pr_link")]
+    #[schemars(extend("additionalProperties" = false))]
+    PrLink {
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
+        #[schemars(with = "ClosedPullRequestInput")]
+        pull_request: Box<PullRequestInput>,
+    },
+    /// Thread write; serialize on its thread lane when implemented. Local UI only.
+    #[serde(deserialize_with = "closed_pr_unlink")]
+    #[schemars(extend("additionalProperties" = false))]
+    PrUnlink {
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
+        #[schemars(with = "ClosedPullRequestInput")]
+        pull_request: Box<PullRequestInput>,
+    },
+    /// Thread write; serialize on its thread lane when implemented. Local UI only.
+    #[serde(deserialize_with = "closed_pr_link_many")]
+    #[schemars(extend("additionalProperties" = false))]
+    PrLinkMany {
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
+        #[schemars(with = "Vec<ClosedPullRequestInput>")]
+        #[schemars(length(min = 1, max = 32), extend("uniqueItems" = true))]
+        pull_requests: Vec<PullRequestInput>,
+    },
+    /// Thread write; serialize on its thread lane when implemented. Local UI only.
+    #[serde(deserialize_with = "closed_pr_unlink_many")]
+    #[schemars(extend("additionalProperties" = false))]
+    PrUnlinkMany {
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
+        #[schemars(with = "Vec<ClosedPullRequestInput>")]
+        #[schemars(length(min = 1, max = 32), extend("uniqueItems" = true))]
+        pull_requests: Vec<PullRequestInput>,
+    },
     /// Visible PR detail lease, scoped to an authorized thread. Local UI only.
     #[serde(deserialize_with = "closed_subscribe_pull_request")]
     #[schemars(extend("additionalProperties" = false))]
@@ -2416,7 +2466,19 @@ impl ClientFrame {
     /// The command's `clientRequestId`, the idempotency key. `None` for subscription frames.
     pub fn client_request_id(&self) -> Option<&str> {
         match self {
-            Self::ForgeProviders {
+            Self::PrLink {
+                client_request_id, ..
+            }
+            | Self::PrLinkMany {
+                client_request_id, ..
+            }
+            | Self::PrUnlink {
+                client_request_id, ..
+            }
+            | Self::PrUnlinkMany {
+                client_request_id, ..
+            }
+            | Self::ForgeProviders {
                 client_request_id, ..
             }
             | Self::PrForThread {
@@ -2676,10 +2738,14 @@ pub enum StartMode {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandValue {
+    /// Canonical refs affected by a link or unlink write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub affected_pull_requests: Option<Box<Vec<crate::PullRequestRef>>>,
     /// Provider statuses for `forge_providers`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub forge_providers: Option<Vec<crate::ForgeProviderStatus>>,
+    pub forge_providers: Option<Box<Vec<crate::ForgeProviderStatus>>>,
     /// Linked summaries for `pr_for_thread`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -3632,6 +3698,67 @@ macro_rules! closed_frame {
     };
 }
 
+/// An input identity. URL parsing and canonicalization belong to the host forge route.
+/// URLs are limited to 2048 UTF-8 bytes; JSON Schema maxLength counts code points.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(untagged)]
+pub enum PullRequestInput {
+    Url(String),
+    Ref(crate::PullRequestRef),
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(untagged)]
+enum ClosedPullRequestInput {
+    Url(#[schemars(length(min = 1, max = 2048))] String),
+    Ref(ClosedPullRequestRef),
+}
+impl ClosedPullRequestInput {
+    fn checked(self) -> Option<PullRequestInput> {
+        match self {
+            Self::Url(url) if !url.is_empty() && url.len() <= 2048 => {
+                Some(PullRequestInput::Url(url))
+            }
+            Self::Ref(r) if !r.host.is_empty() && !r.repository.is_empty() => {
+                Some(PullRequestInput::Ref(crate::PullRequestRef {
+                    host: r.host,
+                    repository: r.repository,
+                    number: r.number,
+                }))
+            }
+            _ => None,
+        }
+    }
+}
+fn closed_pr_input<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Box<PullRequestInput>, D::Error> {
+    ClosedPullRequestInput::deserialize(d)
+        .ok()
+        .and_then(ClosedPullRequestInput::checked)
+        .map(Box::new)
+        .ok_or_else(|| serde::de::Error::custom("invalid client frame"))
+}
+fn closed_pr_inputs<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<PullRequestInput>, D::Error> {
+    let raw = Vec::<ClosedPullRequestInput>::deserialize(d)
+        .map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    if raw.is_empty() || raw.len() > 32 {
+        return Err(serde::de::Error::custom("invalid client frame"));
+    }
+    let mut inputs = Vec::with_capacity(raw.len());
+    for item in raw {
+        let item = item
+            .checked()
+            .ok_or_else(|| serde::de::Error::custom("invalid client frame"))?;
+        if inputs.contains(&item) {
+            return Err(serde::de::Error::custom("invalid client frame"));
+        }
+        inputs.push(item);
+    }
+    Ok(inputs)
+}
 #[derive(JsonSchema, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ClosedPullRequestRef {
@@ -3655,6 +3782,26 @@ fn closed_pull_request_ref<'de, D: serde::Deserializer<'de>>(
         number: raw.number,
     })
 }
+closed_frame!(closed_pr_link, (String, String, ThreadId, Box<PullRequestInput>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId,
+    #[serde(deserialize_with = "closed_pr_input")] pull_request: Box<PullRequestInput>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.pull_request));
+closed_frame!(closed_pr_unlink, (String, String, ThreadId, Box<PullRequestInput>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId,
+    #[serde(deserialize_with = "closed_pr_input")] pull_request: Box<PullRequestInput>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.pull_request));
+closed_frame!(closed_pr_link_many, (String, String, ThreadId, Vec<PullRequestInput>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId,
+    #[serde(deserialize_with = "closed_pr_inputs")] pull_requests: Vec<PullRequestInput>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.pull_requests));
+closed_frame!(closed_pr_unlink_many, (String, String, ThreadId, Vec<PullRequestInput>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId,
+    #[serde(deserialize_with = "closed_pr_inputs")] pull_requests: Vec<PullRequestInput>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.pull_requests));
 closed_frame!(closed_subscribe_pull_request, (String, ThreadId, crate::PullRequestRef), {
     #[serde(deserialize_with = "client_frame_id")] sub_id: String, thread_id: ThreadId,
     #[serde(deserialize_with = "closed_pull_request_ref")] pull_request: crate::PullRequestRef

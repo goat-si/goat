@@ -1181,6 +1181,16 @@
             "null"
           ]
         },
+        "affectedPullRequests": {
+          "description": "Canonical refs affected by a link or unlink write.",
+          "items": {
+            "$ref": "#/$defs/PullRequestRef"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "assetUrl": {
           "anyOf": [
             {
@@ -6851,6 +6861,29 @@
           "type": "string"
         }
       ]
+    },
+    "PullRequestRef": {
+      "description": "Public identity; the host resolves the working directory from an authorized project.",
+      "properties": {
+        "host": {
+          "type": "string"
+        },
+        "number": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repository": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "repository",
+        "number"
+      ],
+      "type": "object"
     },
     "PullRequestReviewDecision": {
       "anyOf": [

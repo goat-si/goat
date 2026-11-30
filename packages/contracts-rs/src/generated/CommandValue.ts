@@ -20,6 +20,7 @@ import type { ProjectOpened } from "./ProjectOpened.ts";
 import type { ProviderAuthState } from "./ProviderAuthState.ts";
 import type { ProviderInstallState } from "./ProviderInstallState.ts";
 import type { PullRequestDetail } from "./PullRequestDetail.ts";
+import type { PullRequestRef } from "./PullRequestRef.ts";
 import type { PullRequestSummary } from "./PullRequestSummary.ts";
 import type { RequestId } from "./RequestId.ts";
 import type { RunId } from "./RunId.ts";
@@ -38,6 +39,10 @@ import type { WorktreeMcpHandoffResult } from "./WorktreeMcpHandoffResult.ts";
  * `command_result.value`: ids the command created or touched.
  */
 export type CommandValue = {
+/**
+ * Canonical refs affected by a link or unlink write.
+ */
+affectedPullRequests?: Array<PullRequestRef>,
 /**
  * Provider statuses for `forge_providers`.
  */

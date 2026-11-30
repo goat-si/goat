@@ -443,6 +443,10 @@ export class FakeHost implements Transport {
       this.openTerminal(frame);
       return;
     }
+    if (frame.type === "pr_link" || frame.type === "pr_link_many" || frame.type === "pr_unlink" || frame.type === "pr_unlink_many" || frame.type === "forge_providers" || frame.type === "pr_for_thread" || frame.type === "pr_get") {
+      this.emit({ ...this.fail("not_available", "pull requests are not available yet"), reqId: frame.reqId });
+      return;
+    }
     // list_refs is a read like the real host's: answered afresh, never kept in the dedupe cache.
     if (frame.type === "terminal_list" || frame.type === "terminal_close" || frame.type === "terminal_clear"
       || frame.type === "list_refs") {
@@ -611,6 +615,10 @@ export class FakeHost implements Transport {
   private run(frame: Exclude<Extract<ClientFrame, { reqId: string; clientRequestId: string }>, { type: "terminal_open" | "workspace_list_entries" | "workspace_read_file" | "workspace_write_file" | "workspace_asset_url" | "workspace_git_status" }>): Omit<CommandResult, "reqId"> {
     const now = this.opts.now();
     switch (frame.type) {
+      case "pr_link":
+      case "pr_link_many":
+      case "pr_unlink":
+      case "pr_unlink_many":
       case "forge_providers":
       case "pr_for_thread":
       case "pr_get":
