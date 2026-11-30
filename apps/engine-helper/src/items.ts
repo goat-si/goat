@@ -3,12 +3,14 @@
 import type { HelperItem } from "./protocol.ts";
 
 /**
- * The largest tool output an item carries, as UTF-8 bytes of its JSON string: the store's read bound
- * (goat2_contracts::limits::TOOL_OUTPUT_READ_MAX_BYTES, lane E slice 1; local until that constant is
- * on goat2). Up to it the output goes whole and uncut, command and tool alike: the store reads all of
- * it through the secret rules, then makes the one cut (a command keeps its end as v1
- * CommandOutputHub.ts:85-101, a tool its start as v1 WireProjection.ts truncateDetail). A cut here
- * could start inside a quoted secret and hide it from those rules (lane E, 2026-12-01).
+ * The largest tool output an item carries, as UTF-8 bytes of its JSON string: the store's read bound,
+ * goat2_contracts::limits::TOOL_OUTPUT_READ_MAX_BYTES (crates/goat2-contracts/src/limits.rs, lane E
+ * slice 1 f523012c5ed). The helper cannot import the Rust constant; the goat2-engine-sdk test
+ * helper_output_limit.rs fails when the two differ. Up to it the output goes whole and uncut,
+ * command and tool alike: the store reads all of it through the secret rules, then makes the one cut
+ * (a command keeps its end as v1 CommandOutputHub.ts:85-101, a tool its start as v1
+ * WireProjection.ts truncateDetail). A cut here could start inside a quoted secret and hide it from
+ * those rules (lane E, 2026-12-01).
  */
 export const TOOL_OUTPUT_READ_MAX_BYTES = 64 * 1024 * 1024;
 
