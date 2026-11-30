@@ -160,6 +160,12 @@ pub struct AppCallCtx {
     pub call_id: u64,
     /// None before a target is bound (list_apps, list_windows, bind_app, launch_app).
     pub binding: Option<AppBinding>,
+    /// The exact targetRef the cell sent, after the host accepted it (None for targetless
+    /// calls). A label only: the engine may copy it into observations and element refs
+    /// (targetId = its id, v1 shapes) but ctx.binding stays the only window identity. Its
+    /// generation can be older than the newest the engine returned; the engine decides whether
+    /// that is still valid (stale_reference, NotSent).
+    pub target_ref: Option<Value>,
     /// The engine must give up (and report the effect honestly) by this instant.
     pub deadline: tokio::time::Instant,
 }
@@ -282,6 +288,7 @@ pub mod fake {
     struct State {
         not_ready: Option<(&'static str, &'static str)>,
         scripted: HashMap<AppMethod, VecDeque<Result<AppReply, AppError>>>,
+        bump_target: std::collections::HashSet<AppMethod>,
         calls: Vec<FakeCall>,
     }
 
@@ -326,6 +333,13 @@ pub mod fake {
         pub fn calls(&self) -> Vec<FakeCall> {
             self.state.lock().unwrap().calls.clone()
         }
+
+        /// For unscripted calls of this method, answer like a v1 observe that followed a
+        /// sheet: the value is the observation, carrying ctx.target_ref with its generation
+        /// raised by one (NotSent).
+        pub fn bump_target_ref(&self, method: AppMethod) {
+            self.state.lock().unwrap().bump_target.insert(method);
+        }
     }
 
     #[async_trait]
@@ -348,6 +362,16 @@ pub mod fake {
                 return Err(AppError::new(code, "app engine not ready", Effect::NotSent)
                     .with_next_step(next_step));
             }
+            let bumped = state
+                .bump_target
+                .contains(&method)
+                .then(|| ctx.target_ref.clone())
+                .flatten()
+                .map(|mut reference| {
+                    let next = reference["generation"].as_u64().unwrap_or(1) + 1;
+                    reference["generation"] = Value::from(next);
+                    reference
+                });
             state.calls.push(FakeCall { ctx, method, args });
             match state
                 .scripted
@@ -355,6 +379,10 @@ pub mod fake {
                 .and_then(VecDeque::pop_front)
             {
                 Some(result) => result,
+                None if bumped.is_some() => Ok(AppReply {
+                    value: serde_json::json!({ "targetRef": bumped }),
+                    effect: Effect::NotSent,
+                }),
                 None => Ok(AppReply {
                     value: Value::Object(Default::default()),
                     effect: if method.is_effecting() {
@@ -387,6 +415,7 @@ mod tests {
                 pid: 42,
                 window_id: 7,
             }),
+            target_ref: None,
             deadline: tokio::time::Instant::now() + Duration::from_secs(5),
         }
     }

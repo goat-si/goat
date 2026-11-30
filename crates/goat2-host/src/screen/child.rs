@@ -32,10 +32,42 @@ impl CallBudget {
 #[derive(Default)]
 pub(super) struct Bindings {
     turn: String,
-    refs: std::collections::HashMap<String, (Value, super::app_port::AppBinding)>,
+    refs: std::collections::HashMap<String, StoredRef>,
+}
+
+/// A host-minted app targetRef. The host is the only validator: a cell ref is accepted when
+/// every field except generation equals the minted ref and its generation lies between the
+/// minted one and the highest generation an engine reply carried for this id (owner ruling;
+/// whether an older generation is still valid is the engine's call).
+struct StoredRef {
+    minted: Value,
+    binding: super::app_port::AppBinding,
+    highest_generation: u64,
+}
+
+fn generation(reference: &Value) -> Option<u64> {
+    reference.get("generation")?.as_u64()
+}
+
+fn without_generation(reference: &Value) -> Option<serde_json::Map<String, Value>> {
+    let mut object = reference.as_object()?.clone();
+    object.remove("generation");
+    Some(object)
 }
 
 impl Bindings {
+    fn mint(&mut self, id: String, minted: Value, binding: super::app_port::AppBinding) {
+        let highest_generation = generation(&minted).unwrap_or(1);
+        self.refs.insert(
+            id,
+            StoredRef {
+                minted,
+                binding,
+                highest_generation,
+            },
+        );
+    }
+
     fn resolve(
         &self,
         turn: &str,
@@ -47,10 +79,50 @@ impl Bindings {
             return None;
         }
         let id = reference.get("id")?.as_str()?;
-        self.refs
-            .get(id)
-            .filter(|(stored, _)| stored == reference)
-            .map(|(_, binding)| *binding)
+        let stored = self.refs.get(id)?;
+        let wanted = generation(reference)?;
+        let minted = generation(&stored.minted)?;
+        (without_generation(reference)? == without_generation(&stored.minted)?
+            && (minted..=stored.highest_generation).contains(&wanted))
+        .then_some(stored.binding)
+    }
+
+    /// Record a higher generation an engine reply carried for the ref the host accepted for
+    /// that same call (v1 bumps it when observe follows a sheet). Only that ref can be raised:
+    /// a reply to a call on target A never raises target B, and a targetless call raises
+    /// nothing. Looks at a targetRef at the top level of the reply value and under
+    /// value.observation.
+    fn learn(&mut self, accepted: Option<&Value>, value: &Value) {
+        let Some(accepted_id) = accepted
+            .and_then(|reference| reference.get("id"))
+            .and_then(Value::as_str)
+        else {
+            return;
+        };
+        for reference in [
+            value.get("targetRef"),
+            value.get("observation").and_then(|o| o.get("targetRef")),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let (Some(id), Some(seen), Some(shape)) = (
+                reference.get("id").and_then(Value::as_str),
+                generation(reference),
+                without_generation(reference),
+            ) else {
+                continue;
+            };
+            if id != accepted_id {
+                continue;
+            }
+            if let Some(stored) = self.refs.get_mut(id)
+                && without_generation(&stored.minted).as_ref() == Some(&shape)
+                && seen > stored.highest_generation
+            {
+                stored.highest_generation = seen;
+            }
+        }
     }
 }
 
@@ -363,6 +435,9 @@ impl ScreenChild {
                                                 method,
                                                 super::app_port::AppMethod::LaunchApp
                                             ) && args["bind"] == true);
+                                    // The ref the host accepted for this call, if any: the
+                                    // engine's label and the only ref this reply may raise.
+                                    let accepted = binding.and(target.cloned());
                                     let ctx = AppCallCtx {
                                         thread: thread_id,
                                         run_id: goat2_contracts::RunId::new(run_id),
@@ -373,6 +448,7 @@ impl ScreenChild {
                                             .ok_or(ChildError::Protocol)?,
                                         binding,
                                         deadline,
+                                        target_ref: accepted.clone(),
                                     };
                                     let call_id = ctx.call_id;
                                     landed.lock().unwrap().insert(call_id);
@@ -386,6 +462,10 @@ impl ScreenChild {
                                     }
                                     match result {
                                         Ok(mut reply) => {
+                                            bindings
+                                                .lock()
+                                                .unwrap()
+                                                .learn(accepted.as_ref(), &reply.value);
                                             if needs_binding {
                                                 let parsed = serde_json::from_value::<
                                                     super::app_port::AppBinding,
@@ -400,9 +480,10 @@ impl ScreenChild {
                                                     Ok(binding) => {
                                                         let id = crate::util::new_id("target");
                                                         let reference = json!({"kind":"app","environmentId":thread,"runId":run_id,"turnId":turn_id,"id":id,"generation":1});
-                                                        bindings.lock().unwrap().refs.insert(
+                                                        bindings.lock().unwrap().mint(
                                                             id,
-                                                            (reference.clone(), binding),
+                                                            reference.clone(),
+                                                            binding,
                                                         );
                                                         if let Some(object) =
                                                             reply.value.as_object_mut()
@@ -591,42 +672,167 @@ mod tests {
     }
 
     #[test]
-    fn rejects_forged_mismatched_and_cross_turn_references() {
+    fn references_match_minted_fields_and_a_generation_the_engine_issued() {
         use super::super::app_port::AppBinding;
-        let original = json!({"id":"opaque", "turnId":"one", "kind":"app"});
+        let minted = json!({"kind":"app","environmentId":"t","runId":"r","turnId":"one","id":"opaque","generation":1});
+        let at = |generation: u64| {
+            let mut reference = minted.clone();
+            reference["generation"] = json!(generation);
+            reference
+        };
         let mut table = Bindings {
             turn: "one".into(),
             ..Bindings::default()
         };
-        table.refs.insert(
+        table.mint(
             "opaque".into(),
-            (
-                original.clone(),
-                AppBinding {
-                    pid: 2,
-                    window_id: 3,
-                },
-            ),
+            minted.clone(),
+            AppBinding {
+                pid: 2,
+                window_id: 3,
+            },
         );
-        assert!(
+        let ok = |table: &Bindings, reference: &Value| {
             table
-                .resolve("one", Some(&original), Some(&original))
+                .resolve("one", Some(reference), Some(reference))
                 .is_some()
-        );
+        };
+        assert!(ok(&table, &minted));
         assert!(
-            table
-                .resolve("two", Some(&original), Some(&original))
-                .is_none()
+            !ok(&table, &at(2)),
+            "a generation the engine never returned"
         );
-        assert!(
-            table
-                .resolve("one", Some(&json!({"id":"forged"})), Some(&original))
-                .is_none()
+        assert!(!ok(&table, &at(0)), "below the minted generation");
+        // The engine raises it (v1: observe followed a sheet); older issued ones stay accepted.
+        table.learn(Some(&minted), &json!({"targetRef": at(3)}));
+        assert!(ok(&table, &at(3)));
+        assert!(ok(&table, &at(2)));
+        assert!(ok(&table, &minted));
+        assert!(!ok(&table, &at(4)));
+        // A raised ref for another turn teaches nothing; a lower one never lowers it.
+        let mut other = at(9);
+        other["turnId"] = json!("two");
+        table.learn(Some(&minted), &json!({"observation": {"targetRef": other}}));
+        table.learn(Some(&minted), &json!({"targetRef": at(2)}));
+        assert!(!ok(&table, &at(9)));
+        assert!(ok(&table, &at(3)));
+        // Only the ref accepted for the call can be raised: a reply to a call on another
+        // target, or to a targetless call, raises nothing (review P1).
+        let other_minted = json!({"kind":"app","environmentId":"t","runId":"r","turnId":"one","id":"other","generation":1});
+        table.mint(
+            "other".into(),
+            other_minted.clone(),
+            AppBinding {
+                pid: 4,
+                window_id: 5,
+            },
         );
+        let mut other_raised = other_minted.clone();
+        other_raised["generation"] = json!(7);
+        table.learn(Some(&minted), &json!({"targetRef": other_raised}));
+        table.learn(None, &json!({"targetRef": other_raised}));
         assert!(
-            table
-                .resolve("one", Some(&original), Some(&json!({"id":"other"})))
-                .is_none()
+            !ok(&table, &other_raised),
+            "raised through another target's call"
+        );
+        table.learn(None, &json!({"targetRef": at(5)}));
+        assert!(!ok(&table, &at(5)), "raised through a targetless call");
+        table.learn(Some(&other_minted), &json!({"targetRef": other_raised}));
+        assert!(ok(&table, &other_raised), "raised through its own call");
+        // Every other field must equal the minted ref, the turn must match, and the frame's
+        // targetRef must equal the one in the args.
+        let mut forged = minted.clone();
+        forged["kind"] = json!("tab");
+        assert!(!ok(&table, &forged));
+        assert!(!ok(&table, &json!({"id":"forged","generation":1})));
+        assert!(table.resolve("two", Some(&minted), Some(&minted)).is_none());
+        assert!(table.resolve("one", Some(&minted), Some(&at(3))).is_none());
+    }
+
+    /// Generation flow through the real dispatcher with a protocol-level child: bind, observe
+    /// (the engine raises the generation), then input at the raised, an older issued and a
+    /// never-issued generation.
+    #[tokio::test]
+    async fn the_host_follows_engine_generations_and_refuses_a_generation_never_issued() {
+        use super::super::app_port::{AppMethod, Effect};
+        let reference = |g: u32| {
+            format!(
+                r#"{{\"environmentId\":\"thread\",\"generation\":{g},\"id\":\"$ID\",\"kind\":\"app\",\"runId\":\"run\",\"turnId\":\"turn\"}}"#
+            )
+        };
+        let call = |id: u32, method: &str, g: u32| {
+            let r = reference(g);
+            format!(
+                r#"echo "{{\"t\":\"call\",\"runId\":\"run\",\"turnId\":\"turn\",\"cellId\":\"cell\",\"callId\":{id},\"method\":\"{method}\",\"args\":[{{\"targetRef\":{r}}}],\"targetRef\":{r}}}"
+read reply
+"#
+            )
+        };
+        let calls = call_line(1, "bind_app", "{\"name\":\"X\"}", None)
+            + r#"ID=$(printf '%s' "$reply" | sed -n 's/.*"id":"\(target[^"]*\)".*/\1/p')
+"# + &call(2, "get_window_state", 1)
+            + &call(3, "click", 2)
+            + &call(4, "click", 1)
+            + &call(5, "click", 3);
+        let dir = tempfile::tempdir().unwrap();
+        let app = std::sync::Arc::new(super::super::app_port::fake::FakeApp::new());
+        app.reply(
+            AppMethod::BindApp,
+            json!({"binding": {"pid": 1, "windowId": 2}}),
+            Effect::NotSent,
+        );
+        app.bump_target_ref(AppMethod::GetWindowState);
+        let mut child = ScreenChild::spawn(&protocol_child(dir.path(), &calls))
+            .await
+            .unwrap();
+        let result = child
+            .run_with_engine(
+                CellRequest {
+                    run_id: "run",
+                    turn_id: "turn",
+                    cell_id: "cell",
+                    code: "",
+                    reset: false,
+                    limits: json!({}),
+                    wall_ms: 30_000,
+                },
+                "thread",
+                Some(app.clone()),
+                Default::default(),
+                Default::default(),
+            )
+            .await;
+        assert!(result.is_ok(), "{result:?}");
+        let calls = app.calls();
+        let seen: Vec<_> = calls
+            .iter()
+            .map(|c| {
+                (
+                    c.method,
+                    c.ctx
+                        .target_ref
+                        .as_ref()
+                        .and_then(|r| r["generation"].as_u64()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            vec![
+                (AppMethod::BindApp, None),
+                (AppMethod::GetWindowState, Some(1)),
+                (AppMethod::Click, Some(2)),
+                (AppMethod::Click, Some(1)),
+            ],
+            "generation 3 was never issued, so its click never reaches the engine"
+        );
+        let id = calls[1].ctx.target_ref.as_ref().unwrap()["id"]
+            .as_str()
+            .unwrap();
+        assert!(id.starts_with("target"), "{id}");
+        assert!(
+            calls[1].args.get("targetRef").is_none(),
+            "targetRef stays out of args"
         );
     }
 
