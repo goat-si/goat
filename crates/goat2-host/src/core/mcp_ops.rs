@@ -266,11 +266,30 @@ impl Host {
     }
 }
 
+/// The MCP answer for a path the agent check refused: a missing entry is not_found; a path that
+/// escapes the workspace, enters Git metadata or cannot be resolved safely is refused.
+fn agent_path_refusal(e: crate::mcp::workspace_path::AgentPathError) -> SurfaceResult {
+    match e {
+        crate::mcp::workspace_path::AgentPathError::Io(io)
+            if io.kind() == std::io::ErrorKind::NotFound =>
+        {
+            err(ErrorCode::NotFound, "not_found", "Path not found")
+        }
+        _ => err(
+            ErrorCode::PermissionDenied,
+            "invalid_workspace_path",
+            "The workspace path could not be read safely",
+        ),
+    }
+}
+
 #[async_trait]
 impl McpHost for Host {
     async fn workspace_read(&self, caller: &Caller, args: WorkspaceReadArgs) -> SurfaceResult {
         use crate::files::file_io::{self, FileFailure};
-        use crate::mcp::workspace_path::{agent_workspace_path, valid_agent_relative_path};
+        use crate::mcp::workspace_path::{
+            AgentPathError, agent_workspace_path, valid_agent_relative_path,
+        };
         if !valid_agent_relative_path(&args.path, false)
             || args.path.len() > 4096
             || args.path.trim().is_empty()
@@ -290,27 +309,70 @@ impl McpHost for Host {
             };
         let internal_dir = self.inner.opts.data_dir.clone();
         let result = tokio::task::spawn_blocking(move || {
-            if !file_io::known_workspace(&root, &known) { return err(ErrorCode::PermissionDenied, "workspace_path_outside_root", "Unknown workspace"); }
+            if !file_io::known_workspace(&root, &known) {
+                return err(
+                    ErrorCode::PermissionDenied,
+                    "workspace_path_outside_root",
+                    "Unknown workspace",
+                );
+            }
             let target = match agent_workspace_path(std::path::Path::new(&root), &args.path, true) {
                 Ok(target) => target,
-                Err(crate::mcp::workspace_path::AgentPathError::Io(e)) => { let _kind = e.kind(); return err(ErrorCode::PermissionDenied, "invalid_workspace_path", "The workspace path could not be read safely"); },
-                Err(_) => return err(ErrorCode::PermissionDenied, "invalid_workspace_path", "The workspace path could not be read safely"),
+                Err(e) => return agent_path_refusal(e),
             };
-            let _validated_paths = (&target.root, &target.path);
-            if !target.exists { return err(ErrorCode::NotFound, "not_found", "File not found"); }
-            // As in v1, this check and the subsequent read are separate filesystem operations;
-            // a symlink can change between them. file_io also checks containment during its read.
-            let range = goat2_contracts::workspace_files::WorkspaceFileRange { offset: args.offset.unwrap_or(0), length: args.max_bytes.unwrap_or(8192) };
-            match file_io::read(&root, &args.path, false, Some(range), Some(&internal_dir), 256 * 1024 - 4096) {
+            if !target.exists {
+                return err(ErrorCode::NotFound, "not_found", "File not found");
+            }
+            // Read the resolved file the check approved, as a path inside the resolved root.
+            let Some(resolved) = target
+                .path
+                .strip_prefix(&target.root)
+                .ok()
+                .and_then(|p| p.to_str())
+                .map(|p| p.replace(std::path::MAIN_SEPARATOR, "/"))
+                .filter(|p| !p.is_empty())
+            else {
+                return agent_path_refusal(AgentPathError::Invalid);
+            };
+            // As in v1, this check and the read below are separate filesystem operations, so a
+            // symlink can change between them; file_io::read checks containment again as it reads.
+            let range = goat2_contracts::workspace_files::WorkspaceFileRange {
+                offset: args.offset.unwrap_or(0),
+                length: args.max_bytes.unwrap_or(8192),
+            };
+            match file_io::read(
+                &target.root.to_string_lossy(),
+                &resolved,
+                false,
+                Some(range),
+                Some(&internal_dir),
+                256 * 1024 - 4096,
+            ) {
                 Ok(file) => {
-                    let mut value = json!({"path": file.relative_path, "contents": file.contents, "byteLength": file.byte_length, "offset": file.offset.unwrap_or(0), "nextOffset": file.next_offset.unwrap_or(0), "eof": !file.truncated, "exists": true});
-                    if let Some(format) = file.text_format { value["textFormat"] = json!(format); }
-                    if let Some(version) = file.version { value["version"] = json!(version); }
+                    let mut value = json!({
+                        "path": file.relative_path,
+                        "contents": file.contents,
+                        "byteLength": file.byte_length,
+                        "offset": file.offset.unwrap_or(0),
+                        "nextOffset": file.next_offset.unwrap_or(0),
+                        "eof": !file.truncated,
+                        "exists": true,
+                    });
+                    if let Some(format) = file.text_format {
+                        value["textFormat"] = json!(format);
+                    }
+                    if let Some(version) = file.version {
+                        value["version"] = json!(version);
+                    }
                     SurfaceResult::ok(value)
                 }
-                Err(failure) => { let e = failure.to_command_error(); err(e.code, &e.reason, e.message) }
+                Err(failure) => {
+                    let e = failure.to_command_error();
+                    err(e.code, &e.reason, e.message)
+                }
             }
-        }).await;
+        })
+        .await;
         match result {
             Ok(value) => value,
             Err(_) => internal(FileFailure::OperationFailed.to_command_error().message),
@@ -346,13 +408,7 @@ impl McpHost for Host {
             }
             let target = match agent_workspace_path(std::path::Path::new(&root), &path, false) {
                 Ok(target) => target,
-                Err(_) => {
-                    return err(
-                        ErrorCode::PermissionDenied,
-                        "invalid_workspace_path",
-                        "The workspace path could not be read safely",
-                    );
-                }
+                Err(e) => return agent_path_refusal(e),
             };
             use sha2::{Digest, Sha256};
             let target_hash = format!(
