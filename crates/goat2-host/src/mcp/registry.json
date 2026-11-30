@@ -165,19 +165,7 @@
     "inputSchema": {
       "type": "object",
       "properties": {
-        "threadId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 256,
-          "pattern": "\\S"
-        },
         "targetThreadId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 256,
-          "pattern": "\\S"
-        },
-        "runId": {
           "type": "string",
           "minLength": 1,
           "maxLength": 256,
@@ -188,20 +176,84 @@
           "minLength": 1,
           "maxLength": 256,
           "pattern": "\\S"
+        },
+        "sourceThreadId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "\\S"
+        },
+        "sourcePoint": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "latest_stable"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "run"
+                },
+                "runId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "pattern": "\\S"
+                }
+              },
+              "required": [
+                "type",
+                "runId"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "checkpoint"
+                },
+                "checkpointId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "pattern": "\\S"
+                }
+              },
+              "required": [
+                "type",
+                "checkpointId"
+              ],
+              "additionalProperties": false
+            }
+          ]
         }
       },
       "required": [
         "targetThreadId",
-        "clientRequestId"
+        "clientRequestId",
+        "sourcePoint"
       ],
       "additionalProperties": false
     },
     "examples": [
       {
         "args": {
-          "threadId": "child",
+          "sourceThreadId": "child",
           "targetThreadId": "parent",
-          "runId": "run",
+          "sourcePoint": {
+            "type": "run",
+            "runId": "run"
+          },
           "clientRequestId": "merge-1"
         }
       }
@@ -210,7 +262,7 @@
     "idempotencyReason": "P5-K's merge_back receipts retain settled results for 7 days, replaying the same accepted input after restart; uncertain outcomes remain unknown.",
     "keyRequired": true,
     "reconcile": "thread.read",
-    "guide": "Omit threadId to merge from this thread. The source must be a direct fork of targetThreadId with a matching origin epoch. Select a completed source run or omit runId for the latest stable run.",
+    "guide": "Omit sourceThreadId to merge from this thread. The source must be a direct fork of targetThreadId with a matching origin epoch. Select a completed source run or latest_stable with sourcePoint. Checkpoints are not available yet.",
     "annotations": {
       "idempotentHint": false,
       "openWorldHint": true
@@ -480,6 +532,79 @@
     "parameters": {
       "threadId": "The thread to wait on. With host, the id that host returned.",
       "timeoutMs": "How long to wait, at most 60000 milliseconds. A timeout leaves the run going."
+    }
+  },
+  {
+    "path": "thread.interrupt",
+    "name": "goat_thread_interrupt",
+    "summary": "Interrupt a GOAT thread",
+    "description": "Interrupt a GOAT thread’s running turn on this machine. runId is required: read the child's active run with goat_thread_read first. stopCascade:true is not available yet. Retry with the same clientRequestId.",
+    "guide": "runId names the run to interrupt, so a retry never interrupts a later run. A run that has already ended, or a thread with no active turn, returns without another interruption side effect. stopCascade:true is not available yet. The target must be a direct child of the calling thread.",
+    "effect": "destructive",
+    "capability": "threads.launch",
+    "requires": "either",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "\\S"
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "\\S"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "stopCascade": {
+          "type": "boolean"
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "threadId",
+        "runId",
+        "clientRequestId"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Interrupt a launched thread",
+        "args": {
+          "threadId": "thread-1",
+          "runId": "run-1",
+          "reason": "Launched with the wrong model",
+          "stopCascade": false,
+          "clientRequestId": "interrupt-1"
+        }
+      }
+    ],
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "thread.read",
+    "annotations": {
+      "title": "Interrupt a GOAT thread",
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "parameters": {
+      "threadId": "The thread whose turn to interrupt.",
+      "runId": "The run to interrupt (required; read it with goat_thread_read).",
+      "reason": "Why it stops, recorded with the interruption.",
+      "stopCascade": "Not available yet.",
+      "clientRequestId": "Required key for idempotent retries."
     }
   },
   {

@@ -38,10 +38,23 @@ pub struct ThreadForkArgs {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ThreadMergeBackArgs {
-    pub thread_id: Option<ThreadId>,
+    pub source_thread_id: Option<ThreadId>,
     pub target_thread_id: ThreadId,
-    pub run_id: Option<RunId>,
+    pub source_point: MergeBackSourcePoint,
     pub client_request_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum MergeBackSourcePoint {
+    LatestStable,
+    Run { run_id: RunId },
+    Checkpoint { checkpoint_id: String },
 }
 
 /// Agent workspace listing arguments (v1 agentWorkspace.ts:33).
@@ -463,6 +476,21 @@ pub struct InterruptOutcome {
     pub children_stopped: Vec<ThreadId>,
 }
 
+/// MCP interrupt input, restricted to the caller's child. `run_id` is required (v1: optional):
+/// a retry of the same request must never interrupt a later run, and the router's keyed
+/// receipt expires 24 h after completion, so the run itself is the durable binding: a retry
+/// after that answers already_finished (final approval review P1).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadInterruptArgs {
+    pub thread_id: ThreadId,
+    pub run_id: RunId,
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub stop_cascade: bool,
+    pub client_request_id: String,
+}
+
 /// `thread.stop`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -722,6 +750,12 @@ pub trait McpHost: Send + Sync + 'static {
     async fn thread_list(&self, caller: &Caller, args: ThreadListArgs) -> SurfaceResult;
     async fn thread_wait(&self, caller: &Caller, args: ThreadWaitArgs) -> SurfaceResult;
     async fn thread_stop(&self, caller: &Caller, args: ThreadStopArgs) -> SurfaceResult;
+    async fn authorize_thread_interrupt(
+        &self,
+        caller: &Caller,
+        args: &ThreadInterruptArgs,
+    ) -> Result<(), SurfaceError>;
+    async fn thread_interrupt(&self, caller: &Caller, args: ThreadInterruptArgs) -> SurfaceResult;
     async fn report_result(&self, caller: &Caller, args: ReportResultArgs) -> SurfaceResult;
     async fn user_send(&self, caller: &Caller, args: UserSendArgs) -> SurfaceResult;
     async fn request_ask(&self, caller: &Caller, args: RequestAskArgs) -> SurfaceResult;

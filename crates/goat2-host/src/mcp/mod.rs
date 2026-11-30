@@ -436,6 +436,10 @@ async fn dispatch(
             host.thread_merge_back(caller, decode!(args, e, api::ThreadMergeBackArgs))
                 .await
         }
+        "thread.interrupt" => {
+            host.thread_interrupt(caller, decode!(args, e, api::ThreadInterruptArgs))
+                .await
+        }
         "thread.organize" => {
             host.thread_organize(
                 caller,
@@ -711,6 +715,9 @@ impl Service {
             "thread.stop" => {
                 serde_json::from_value::<api::ThreadStopArgs>(args.clone()).map(|_| ())
             }
+            "thread.interrupt" => {
+                serde_json::from_value::<api::ThreadInterruptArgs>(args.clone()).map(|_| ())
+            }
             "thread.report_result" => {
                 serde_json::from_value::<api::ReportResultArgs>(args.clone()).map(|_| ())
             }
@@ -832,9 +839,15 @@ impl Service {
                         .is_some_and(|id| !id.trim().is_empty() && id.encode_utf16().count() <= 256)
                 })
             };
-            if !["threadId", "targetThreadId", "runId", "clientRequestId"]
-                .into_iter()
-                .all(valid_id)
+            if ![
+                "threadId",
+                "sourceThreadId",
+                "targetThreadId",
+                "runId",
+                "clientRequestId",
+            ]
+            .into_iter()
+            .all(valid_id)
                 || args
                     .get("title")
                     .is_some_and(|v| v.as_str().is_none_or(|title| title.chars().count() > 200))
@@ -872,14 +885,64 @@ impl Service {
         if path == "thread.merge_back" {
             let decoded: api::ThreadMergeBackArgs =
                 serde_json::from_value(args.clone()).expect("decoded");
+            let source_id = match &decoded.source_point {
+                api::MergeBackSourcePoint::LatestStable => None,
+                api::MergeBackSourcePoint::Run { run_id } => Some(run_id.as_str()),
+                api::MergeBackSourcePoint::Checkpoint { checkpoint_id } => {
+                    Some(checkpoint_id.as_str())
+                }
+            };
             if decoded.client_request_id.trim().is_empty()
                 || decoded.client_request_id.encode_utf16().count() > 256
+                || source_id
+                    .is_some_and(|id| id.trim().is_empty() || id.encode_utf16().count() > 256)
             {
                 return invalid(e, "invalid merge arguments".into());
+            }
+            if matches!(
+                decoded.source_point,
+                api::MergeBackSourcePoint::Checkpoint { .. }
+            ) {
+                return SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "not_available",
+                    "checkpoint merge-back is not available yet",
+                    false,
+                );
             }
             if let Err(error) = self
                 .host
                 .authorize_thread_merge_back(&caller, &decoded)
+                .await
+            {
+                return error.into();
+            }
+        }
+        if path == "thread.interrupt" {
+            let decoded: api::ThreadInterruptArgs =
+                serde_json::from_value(args.clone()).expect("decoded");
+            let valid_id = |s: &str| !s.trim().is_empty() && s.encode_utf16().count() <= 256;
+            if !valid_id(decoded.thread_id.as_str())
+                || !valid_id(&decoded.client_request_id)
+                || !valid_id(decoded.run_id.as_str())
+                || decoded
+                    .reason
+                    .as_ref()
+                    .is_some_and(|s| s.encode_utf16().count() > 2000)
+            {
+                return invalid(e, "invalid interrupt arguments".into());
+            }
+            if decoded.stop_cascade {
+                return SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "not_available",
+                    "stopCascade is not available yet",
+                    false,
+                );
+            }
+            if let Err(error) = self
+                .host
+                .authorize_thread_interrupt(&caller, &decoded)
                 .await
             {
                 return error.into();

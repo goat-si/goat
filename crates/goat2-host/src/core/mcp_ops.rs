@@ -1670,6 +1670,73 @@ impl McpHost for Host {
         self.wait_child(caller, &card.id, args.timeout_ms).await
     }
 
+    async fn authorize_thread_interrupt(
+        &self,
+        caller: &Caller,
+        args: &crate::api::ThreadInterruptArgs,
+    ) -> Result<(), SurfaceError> {
+        self.own_child(caller, &args.thread_id)
+            .map(|_| ())
+            .map_err(|result| match *result {
+                SurfaceResult::Error { error } => error,
+                _ => unreachable!("ownership checks only return errors"),
+            })
+    }
+
+    async fn thread_interrupt(
+        &self,
+        caller: &Caller,
+        args: crate::api::ThreadInterruptArgs,
+    ) -> SurfaceResult {
+        if let Err(error) = self.authorize_thread_interrupt(caller, &args).await {
+            return error.into();
+        }
+        if args.stop_cascade {
+            return err(
+                ErrorCode::Unavailable,
+                "not_available",
+                "stopCascade is not available yet",
+            );
+        }
+        // Held across the interrupt as thread_stop holds it across Msg::Stop: a call whose run
+        // has ended (or was fenced by a person's Stop) interrupts nothing (lane E P2).
+        let _fenced = match self.fence(caller).await {
+            Ok(guard) => guard,
+            Err(e) => return *e,
+        };
+        if let Err(e) = self.own_child(caller, &args.thread_id) {
+            return *e;
+        }
+        let id = args.thread_id.clone();
+        let input = crate::api::InterruptArgs {
+            thread_id: args.thread_id,
+            run_id: Some(args.run_id),
+            reason: args.reason,
+            stopped_by: None,
+            stop_cascade: false,
+            client_request_id: Some(mcp_command_key(
+                caller,
+                "thread.interrupt",
+                &args.client_request_id,
+            )),
+        };
+        match self.interrupt_thread(input, false).await {
+            // v1's result shape (entries/thread.ts thread.interrupt): stopCascade and
+            // childrenStopped are echoed so v1 callers reading them keep working.
+            Ok(outcome) => SurfaceResult::ok(json!({
+                "threadId": id,
+                "runId": outcome.run_id,
+                "status": outcome.status,
+                "stopCascade": outcome.stop_cascade,
+                "childrenStopped": outcome.children_stopped,
+            })),
+            Err(r) => {
+                let e = crate::api::command_error(r.code, r.message);
+                SurfaceResult::err(e.code, e.reason, e.message, e.retryable)
+            }
+        }
+    }
+
     async fn thread_stop(&self, caller: &Caller, args: ThreadStopArgs) -> SurfaceResult {
         let card = match self.own_child(caller, &args.thread_id) {
             Ok(c) => c,
@@ -1793,7 +1860,7 @@ impl McpHost for Host {
         caller: &Caller,
         args: &crate::api::ThreadMergeBackArgs,
     ) -> Result<(), SurfaceError> {
-        self.mcp_fork_target(caller, args.thread_id.as_ref())
+        self.mcp_fork_target(caller, args.source_thread_id.as_ref())
             .map_err(|e| *e)?;
         self.mcp_fork_target(caller, Some(&args.target_thread_id))
             .map_err(|e| *e)
@@ -1807,6 +1874,17 @@ impl McpHost for Host {
         if let Err(error) = self.authorize_thread_merge_back(caller, &args).await {
             return error.into();
         }
+        let run_id = match args.source_point {
+            crate::api::MergeBackSourcePoint::LatestStable => None,
+            crate::api::MergeBackSourcePoint::Run { run_id } => Some(run_id),
+            crate::api::MergeBackSourcePoint::Checkpoint { .. } => {
+                return err(
+                    ErrorCode::Unavailable,
+                    "not_available",
+                    "checkpoint merge-back is not available yet",
+                );
+            }
+        };
         let command = crate::api::Command::MergeBack {
             req_id: "mcp".into(),
             client_request_id: mcp_command_key(
@@ -1814,9 +1892,11 @@ impl McpHost for Host {
                 "thread.merge_back",
                 &args.client_request_id,
             ),
-            thread_id: args.thread_id.unwrap_or_else(|| caller.thread_id.clone()),
+            thread_id: args
+                .source_thread_id
+                .unwrap_or_else(|| caller.thread_id.clone()),
             target_thread_id: args.target_thread_id,
-            run_id: args.run_id,
+            run_id,
         };
         command_surface(super::commands::handle(self, command).await)
     }

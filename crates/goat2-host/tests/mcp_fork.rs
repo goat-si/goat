@@ -323,9 +323,11 @@ async fn merge_back_scope_and_acceptance() {
         .unwrap();
     let who = caller(&target);
     let mut args = ThreadMergeBackArgs {
-        thread_id: Some(child),
+        source_thread_id: Some(child),
         target_thread_id: stranger,
-        run_id: Some("finished".into()),
+        source_point: goat2_host::api::MergeBackSourcePoint::Run {
+            run_id: "finished".into(),
+        },
         client_request_id: "merge".into(),
     };
     assert_eq!(

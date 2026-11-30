@@ -11,6 +11,7 @@ struct Fake {
     calls: AtomicUsize,
     caller_calls: AtomicUsize,
     routes: std::sync::Mutex<Vec<&'static str>>,
+    merge_source: std::sync::Mutex<Option<ThreadId>>,
     /// queued_run.start calls that reached the host.
     starts: AtomicUsize,
     /// Some: keyed outcomes are kept under this dir (as the host's data dir).
@@ -81,9 +82,13 @@ impl McpHost for Fake {
     }
     async fn thread_merge_back(
         &self,
-        _: &api::Caller,
-        _: api::ThreadMergeBackArgs,
+        caller: &api::Caller,
+        args: api::ThreadMergeBackArgs,
     ) -> SurfaceResult {
+        *self.merge_source.lock().unwrap() = Some(
+            args.source_thread_id
+                .unwrap_or_else(|| caller.thread_id.clone()),
+        );
         self.routes.lock().unwrap().push("thread.merge_back");
         SurfaceResult::ok(json!({}))
     }
@@ -283,6 +288,31 @@ impl McpHost for Fake {
     }
     async fn thread_wait(&self, _: &api::Caller, _: api::ThreadWaitArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("thread.wait");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn authorize_thread_interrupt(
+        &self,
+        caller: &api::Caller,
+        _: &api::ThreadInterruptArgs,
+    ) -> Result<(), api::SurfaceError> {
+        self.authorize_thread_fork(
+            caller,
+            &api::ThreadForkArgs {
+                thread_id: None,
+                run_id: None,
+                title: None,
+                worktree: None,
+                client_request_id: "key".into(),
+            },
+        )
+        .await
+    }
+    async fn thread_interrupt(
+        &self,
+        _: &api::Caller,
+        _: api::ThreadInterruptArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("thread.interrupt");
         SurfaceResult::ok(json!({}))
     }
     async fn thread_stop(&self, _: &api::Caller, _: api::ThreadStopArgs) -> SurfaceResult {
@@ -643,6 +673,9 @@ fn registry_examples_decode() {
                 "thread.list" => serde_json::from_value::<api::ThreadListArgs>(a).map(|_| ()),
                 "thread.wait" => serde_json::from_value::<api::ThreadWaitArgs>(a).map(|_| ()),
                 "thread.stop" => serde_json::from_value::<api::ThreadStopArgs>(a).map(|_| ()),
+                "thread.interrupt" => {
+                    serde_json::from_value::<api::ThreadInterruptArgs>(a).map(|_| ())
+                }
                 "thread.report_result" => {
                     serde_json::from_value::<api::ReportResultArgs>(a).map(|_| ())
                 }
@@ -806,6 +839,7 @@ fn registry_schema_fields_match_structs() {
             "thread.list" => fields::<api::ThreadListArgs>(e),
             "thread.wait" => fields::<api::ThreadWaitArgs>(e),
             "thread.stop" => fields::<api::ThreadStopArgs>(e),
+            "thread.interrupt" => fields::<api::ThreadInterruptArgs>(e),
             "thread.report_result" => fields::<api::ReportResultArgs>(e),
             "user.send" => fields::<api::UserSendArgs>(e),
             "request.ask" => fields::<api::RequestAskArgs>(e),
@@ -923,6 +957,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "thread.list"
                 | "thread.wait"
                 | "thread.stop"
+                | "thread.interrupt"
                 | "thread.report_result"
                 | "user.send"
                 | "request.ask"
@@ -1716,7 +1751,7 @@ async fn fork_and_merge_authorize_before_dispatch_on_every_call() {
     for path in ["thread.merge_back"] {
         let invoke =
             |args: Value| call(&url, "good", "goat_call", json!({"path":path, "args":args}));
-        let mut args = json!({"threadId":"child", "clientRequestId":"key"});
+        let mut args = json!({"sourceThreadId":"child", "sourcePoint":{"type":"latest_stable"}, "clientRequestId":"key"});
         if path == "thread.merge_back" {
             args["targetThreadId"] = json!("good");
         }
@@ -1728,18 +1763,76 @@ async fn fork_and_merge_authorize_before_dispatch_on_every_call() {
         empty["clientRequestId"] = json!("  ");
         assert_eq!(invoke(empty).await["error"]["reason"], "invalid_params");
         assert_eq!(host.routes.lock().unwrap().len(), before);
+        let mut checkpoint = args.clone();
+        checkpoint["sourcePoint"] = json!({"type":"checkpoint","checkpointId":"c"});
+        assert_eq!(invoke(checkpoint).await["error"]["reason"], "not_available");
+        assert_eq!(host.routes.lock().unwrap().len(), before);
+        let mut implicit = args.clone();
+        implicit.as_object_mut().unwrap().remove("sourceThreadId");
+        assert_eq!(invoke(implicit).await["status"], "ok");
+        assert_eq!(
+            host.merge_source.lock().unwrap().as_ref().unwrap().as_str(),
+            "good"
+        );
         for _ in 0..2 {
             assert_eq!(invoke(args.clone()).await["status"], "ok");
         }
-        assert_eq!(host.routes.lock().unwrap().len(), before + 2);
+        assert_eq!(host.routes.lock().unwrap().len(), before + 3);
         host.deny_organize.store(true, Ordering::SeqCst);
         let denied = invoke(args.clone()).await;
         args["clientRequestId"] = json!("fresh");
         assert_eq!(invoke(args).await, denied);
         assert_eq!(denied["error"]["reason"], "not_your_child");
-        assert_eq!(host.routes.lock().unwrap().len(), before + 2);
+        assert_eq!(host.routes.lock().unwrap().len(), before + 3);
         host.deny_organize.store(false, Ordering::SeqCst);
     }
+}
+
+#[tokio::test]
+async fn interrupt_validates_authorizes_and_replays_before_dispatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, host) = serve_with(Some(dir.path().to_path_buf())).await;
+    let invoke = |args: Value| {
+        call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path":"thread.interrupt", "args":args}),
+        )
+    };
+    let args = json!({"threadId":"child", "runId":"run-1", "clientRequestId":"key"});
+    assert_eq!(
+        invoke(json!({"threadId":"child", "runId":"run-1"})).await["error"]["reason"],
+        "invalid_params"
+    );
+    // runId is required: a retry must never select a later run (final approval review P1).
+    assert_eq!(
+        invoke(json!({"threadId":"child", "clientRequestId":"key"})).await["error"]["reason"],
+        "invalid_params"
+    );
+    assert_eq!(
+        invoke(json!({"threadId":"child", "runId":"run-1", "clientRequestId":"key", "stopCascade":true}))
+            .await["error"]["reason"],
+        "not_available"
+    );
+    assert!(host.routes.lock().unwrap().is_empty());
+    let first = invoke(args.clone()).await;
+    assert_eq!(first["status"], "ok");
+    assert_eq!(invoke(args.clone()).await, first);
+    assert_eq!(host.routes.lock().unwrap().len(), 1);
+    assert_eq!(
+        invoke(json!({"threadId":"child", "runId":"run-1", "reason":"changed", "clientRequestId":"key"}))
+            .await["error"]["reason"],
+        "idempotency_mismatch"
+    );
+    host.deny_organize.store(true, Ordering::SeqCst);
+    let denied = invoke(args).await;
+    assert_eq!(denied["error"]["reason"], "not_your_child");
+    assert_eq!(
+        denied,
+        invoke(json!({"threadId":"child", "runId":"run-1", "clientRequestId":"unused"})).await
+    );
+    assert_eq!(host.routes.lock().unwrap().len(), 1);
 }
 
 /// queued_run.start goes through the keyed path: a retry with the same clientRequestId replays
