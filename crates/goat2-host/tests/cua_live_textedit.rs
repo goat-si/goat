@@ -23,7 +23,10 @@ use serde_json::{Value, json};
 
 const TYPED: &str = "typed by GOAT 2 P3-U ";
 
-/// The pid of the TextEdit instance started on `file`, polled for up to 10 s.
+/// The pid of the TextEdit instance started on `file`, polled for up to 10 s. Opened with
+/// `open -n`, not the driver's launch_app: in 0.69.0-goat.1 launch_app keeps the driver's
+/// desktop-input lease, so every later background input in that session is refused
+/// desktop_busy (goat-si/goat-cu#338).
 fn open_textedit(file: &Path) -> u32 {
     let status = Command::new("open")
         .args(["-n", "-g", "-a", "TextEdit"])
@@ -195,7 +198,7 @@ async fn textedit_types_and_saves_in_the_background_through_the_typed_adapter() 
     let host = goat2_host::cua::HostTcc::current();
     eprintln!(
         "host-attributed grants: {} (this process: {host:?}, driver responsible: {:?})",
-        permissions.host_attributed(host),
+        permissions.host_attributed(&host),
         permissions
             .source
             .as_ref()
@@ -221,6 +224,8 @@ async fn textedit_types_and_saves_in_the_background_through_the_typed_adapter() 
     let (window_id, token, before) = text_area(&driver, pid).await;
     assert_eq!(before.pid, pid);
 
+    // No ui_tree_revision: 0.69.0-goat.1 refuses the revision get_window_state just returned
+    // as stale_revision/no_revision (goat-si/goat-cu#339); the field is optional.
     let typed = driver
         .call_raw(
             "type_text",
