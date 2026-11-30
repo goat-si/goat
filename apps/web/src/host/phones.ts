@@ -3,7 +3,27 @@
 // views watch, renewed only on reconnect. subscribe_phones is sent only while host_status says the host serves phones,
 // so a host without them never sees it and the pairing controls stay Planned.
 import type { HostFrame, PhoneCapacity, PhonePairingOutcome, PhoneRow } from "@goat2/contracts-rs";
-import type { ClientFrame } from "./wire.ts";
+import type { ClientFrame, CommandResult } from "./wire.ts";
+
+/** How a pairing shown to the person ended (accepted needs no line: the phone joins the list). */
+export const PAIRING_OUTCOME: Readonly<Record<string, string>> = {
+  declined: "Declined. The phone was not paired.",
+  expired: "The pairing expired before it was answered.",
+  full: "This Mac already has the most devices it can pair. Remove one first.",
+};
+
+/** What a phone command's refusal says to the person; null when it went through. */
+export function phoneCommandMessage(result: CommandResult): string | null {
+  if (result.ok) return null;
+  switch (result.error?.reason) {
+    case "already_answered": return "That pairing was already answered.";
+    case "pairing_not_found": return "That pairing is no longer waiting.";
+    case "phones_full": return PAIRING_OUTCOME.full!;
+    // R-D (goat2_mesh_pairing): gone from this host's list, the Pen node has not taken the change yet; the host retries.
+    case "phones_not_revoked_at_node": return "Removed here; this machine is still telling its network. The phone can't use it meanwhile.";
+    default: return result.error?.message ?? "The host did not take this.";
+  }
+}
 
 export interface PhonePairing {
   readonly pairingId: string;

@@ -1,7 +1,7 @@
 // Phones feed (lane R-E slice H): the capability gate, the host's replay after a reconnect, and endings.
 import { describe, expect, it } from "vitest";
 import type { HostFrame } from "@goat2/contracts-rs";
-import { PhonesFeedController, type PhonesFeed } from "./phones.ts";
+import { PhonesFeedController, phoneCommandMessage, type PhonesFeed } from "./phones.ts";
 import type { ClientFrame } from "./wire.ts";
 
 const status = (subId: string, phones?: { max: number }): HostFrame => ({ type: "host_status", subId,
@@ -93,5 +93,16 @@ describe("PhonesFeedController", () => {
     feed.onFrame(status(subOf("subscribe_host_status")!, { max: 8 }));
     feed.onFrame(pairing(subOf("subscribe_phones")!, "b".repeat(26)));
     expect(last!.pairings.map((p) => p.pairingId)).toEqual(["b".repeat(26)]);
+  });
+});
+
+describe("phoneCommandMessage", () => {
+  const refused = (reason: string, message = "host text") => ({ type: "command_result" as const, reqId: "r", ok: false, error: { code: "unavailable" as const, reason, message, retryable: true } });
+  it("says a remove the Pen node has not taken yet is done here and still being told", () => {
+    expect(phoneCommandMessage(refused("phones_not_revoked_at_node"))).toBe("Removed here; this machine is still telling its network. The phone can't use it meanwhile.");
+  });
+  it("keeps the host's text for reasons it does not know, and nothing for success", () => {
+    expect(phoneCommandMessage(refused("something_new", "The host's own words."))).toBe("The host's own words.");
+    expect(phoneCommandMessage({ type: "command_result", reqId: "r", ok: true, value: {} })).toBeNull();
   });
 });

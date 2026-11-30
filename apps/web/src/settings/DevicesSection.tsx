@@ -8,7 +8,7 @@ import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 
 import type { PhoneInvite, PhoneRow } from "@goat2/contracts-rs";
 import { confirmDialog, V1QRCodeSvg } from "@v1/surfaces";
 import { useClient } from "../host/HostProvider.tsx";
-import type { PhonePairing, PhonesFeed } from "../host/phones.ts";
+import { PAIRING_OUTCOME as OUTCOME, phoneCommandMessage as message, type PhonePairing, type PhonesFeed } from "../host/phones.ts";
 import type { CommandResult } from "../host/wire.ts";
 import { SECURITY_RED } from "../fleet/machineActions.tsx";
 
@@ -49,20 +49,6 @@ function since(at: string, now: number): string {
 function phoneLine(phone: PhoneRow, now: number): string {
   const seen = phone.connected ? "Connected now" : phone.lastSeenAt === undefined ? `Paired ${since(phone.pairedAt, now)}` : `Last seen ${since(phone.lastSeenAt, now)}`;
   return `${phone.platform} · ${seen}`;
-}
-
-const OUTCOME: Record<string, string> = {
-  declined: "Declined. The phone was not paired.",
-  expired: "The pairing expired before it was answered.",
-  full: "This Mac already has the most devices it can pair. Remove one first.",
-};
-
-function message(result: CommandResult): string | null {
-  if (result.ok) return null;
-  if (result.error?.reason === "already_answered") return "That pairing was already answered.";
-  if (result.error?.reason === "pairing_not_found") return "That pairing is no longer waiting.";
-  if (result.error?.reason === "phones_full") return OUTCOME.full!;
-  return result.error?.message ?? "The host did not take this.";
 }
 
 function Phone() {
