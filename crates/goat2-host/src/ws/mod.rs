@@ -4120,6 +4120,11 @@ mod tests {
     /// cards_initial_live_and_epoch_reset, through the same cards_answer.)
     #[tokio::test]
     async fn an_overflowed_cards_client_catches_up_with_exactly_the_changed_cards() {
+        // Each store keeps up to 128 append handles open (StoreOptions::max_open_logs) besides its
+        // sqlite files: this store's parallel fixture writers next to the parallel ws:: suite's
+        // stores ran past a 256 soft limit (ssh and login shells on macOS) with EMFILE. The test
+        // raises it like a host start does.
+        crate::server::require_open_files(4096);
         // The fixture store skips fsync (10,000 synced creates take minutes on macOS).
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(LaneAStore::open_unsynced(dir.path()).unwrap().0);
