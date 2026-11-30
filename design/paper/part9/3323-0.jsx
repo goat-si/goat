@@ -96,11 +96,6 @@
                 </div>
               </div>
             </div>
-            <div style={{ boxSizing: 'border-box', minHeight: '0px', overflow: 'clip', paddingLeft: '23px', whiteSpace: 'nowrap', width: '100%' }}>
-              <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: '-webkit-box', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', lineHeight: '19px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
-                스냅샷 1개가 바뀌어요. 갱신할까요?
-              </div>
-            </div>
             <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '8px', paddingLeft: '23px' }}>
               <svg width="11" height="11" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
                 <path d="M15 6a9 9 0 0 0-9 9V3" fill="none" stroke="#8F8F8F" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
@@ -159,11 +154,6 @@
                     cache · 5m ago
                   </div>
                 </div>
-              </div>
-            </div>
-            <div style={{ boxSizing: 'border-box', minHeight: '0px', overflow: 'clip', paddingLeft: '23px', whiteSpace: 'nowrap', width: '100%' }}>
-              <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: '-webkit-box', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', lineHeight: '19px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
-                Last saved: wants to run pnpm deploy --prod
               </div>
             </div>
             <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '8px', paddingLeft: '23px' }}>
@@ -228,11 +218,6 @@
                     <path d="M8 2 A6 6 0 0 1 14 8" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" />
                   </svg>
                 </div>
-              </div>
-            </div>
-            <div style={{ boxSizing: 'border-box', minHeight: '0px', overflow: 'clip', paddingLeft: '23px', whiteSpace: 'nowrap', width: '100%' }}>
-              <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: '-webkit-box', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', lineHeight: '19px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
-                Running cargo test -p goat2-host…
               </div>
             </div>
             <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '8px', paddingLeft: '23px' }}>

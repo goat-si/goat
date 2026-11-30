@@ -88,11 +88,6 @@
                 </div>
               </div>
             </div>
-            <div style={{ boxSizing: 'border-box', minHeight: '0px', overflow: 'clip', paddingLeft: '23px', whiteSpace: 'nowrap', width: '100%' }}>
-              <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: '-webkit-box', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', lineHeight: '19px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
-                스냅샷 1개가 바뀌어요. 갱신할까요?
-              </div>
-            </div>
             <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '8px', paddingLeft: '23px' }}>
               <svg width="11" height="11" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
                 <path d="M15 6a9 9 0 0 0-9 9V3" fill="none" stroke="#8F8F8F" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
@@ -158,11 +153,6 @@
                 </div>
               </div>
             </div>
-            <div style={{ boxSizing: 'border-box', minHeight: '0px', overflow: 'clip', paddingLeft: '23px', whiteSpace: 'nowrap', width: '100%' }}>
-              <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: '-webkit-box', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', lineHeight: '19px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
-                Wants to run: pnpm deploy --prod
-              </div>
-            </div>
             <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '8px', paddingLeft: '23px' }}>
               <svg width="11" height="11" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
                 <path d="M15 6a9 9 0 0 0-9 9V3" fill="none" stroke="#8F8F8F" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
@@ -215,11 +205,6 @@
                     <path d="m9 12 2 2 4-4" fill="none" stroke="#6B6B70" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
                   </svg>
                 </div>
-              </div>
-            </div>
-            <div style={{ boxSizing: 'border-box', minHeight: '0px', overflow: 'clip', paddingLeft: '23px', whiteSpace: 'nowrap', width: '100%' }}>
-              <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: '-webkit-box', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', lineHeight: '19px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
-                WAL checkpoint moved off the UI thread; tests pass.
               </div>
             </div>
             <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '8px', paddingLeft: '23px' }}>
@@ -282,11 +267,6 @@
                     <path d="M8 2 A6 6 0 0 1 14 8" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" />
                   </svg>
                 </div>
-              </div>
-            </div>
-            <div style={{ boxSizing: 'border-box', minHeight: '0px', overflow: 'clip', paddingLeft: '23px', whiteSpace: 'nowrap', width: '100%' }}>
-              <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: '-webkit-box', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', lineHeight: '19px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
-                Running cargo test -p goat2-host…
               </div>
             </div>
             <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '8px', paddingLeft: '23px' }}>
@@ -353,11 +333,6 @@
                     <path d="M8 2 A6 6 0 0 1 14 8" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" />
                   </svg>
                 </div>
-              </div>
-            </div>
-            <div style={{ boxSizing: 'border-box', minHeight: '0px', overflow: 'clip', paddingLeft: '23px', whiteSpace: 'nowrap', width: '100%' }}>
-              <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: '-webkit-box', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', lineHeight: '19px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
-                Bisecting the keepalive timer between 3 commits
               </div>
             </div>
             <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '8px', paddingLeft: '23px' }}>
