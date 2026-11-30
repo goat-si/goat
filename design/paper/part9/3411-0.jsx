@@ -16,6 +16,15 @@
         <div style={{ boxSizing: 'border-box', color: '#2B2B2B', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', lineHeight: '20px' }}>
           · 파란색은 "나를 부름" 점 하나만 (#0169CC). 사용량 차트 색에도 파랑 안 씀
         </div>
+        <div style={{ boxSizing: 'border-box', color: '#2B2B2B', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', lineHeight: '20px' }}>
+          · 봇 얼굴은 모든 보드에서 GOAT 1 얼굴 엔진(face.ts · faceHead.ts · GoatBotFace) 그대로. 이니셜·이모지·일반 동그라미 없음
+        </div>
+        <div style={{ boxSizing: 'border-box', color: '#2B2B2B', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', lineHeight: '20px' }}>
+          · 홈 맨 위 "Now" 줄 (A1 · F1): 카드 최대 3개, 나를 부르는 일 먼저(파란 점, 한 줄 질문, Answer), 그다음 도는 스레드(Working 3m · 기기 · 제공사). 둘 다 없으면 줄째 숨김
+        </div>
+        <div style={{ boxSizing: 'border-box', color: '#2B2B2B', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', lineHeight: '20px' }}>
+          · 스레드 행은 세 줄 (제목 + 상태 · 미리보기 한 줄 · 프로젝트 · 브랜치 · 기기 · 제공사), GOAT 1 ThreadListV2. 데스크톱도 같음
+        </div>
       </div>
       <div style={{ backgroundColor: '#FFFFFF', borderColor: '#ECECEC', borderRadius: '20px', borderStyle: 'solid', borderWidth: '1px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '8px', paddingBlock: '18px', paddingInline: '20px' }}>
         <div style={{ boxSizing: 'border-box', color: '#000000', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '15px', fontWeight: 700, lineHeight: '20px' }}>
