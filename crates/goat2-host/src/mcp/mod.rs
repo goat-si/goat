@@ -414,7 +414,38 @@ async fn dispatch(
             if a.kind == api::AskKind::Decision && a.options.is_empty() {
                 return invalid(e, "decision requires options".into());
             }
+            if let Err(message) = crate::bot::asks::check(&a) {
+                return invalid(e, message);
+            }
             host.request_ask(caller, a).await
+        }
+        "decision.list" => {
+            host.decision_list(
+                caller,
+                decode!(args, e, crate::bot::decisions::DecisionListArgs),
+            )
+            .await
+        }
+        "decision.read" => {
+            host.decision_read(
+                caller,
+                decode!(args, e, crate::bot::decisions::DecisionReadArgs),
+            )
+            .await
+        }
+        "decision.answer" => {
+            host.decision_answer(
+                caller,
+                decode!(args, e, goat2_contracts::DecisionAnswerInput),
+            )
+            .await
+        }
+        "decision.escalate" => {
+            host.decision_escalate(
+                caller,
+                decode!(args, e, goat2_contracts::DecisionEscalateInput),
+            )
+            .await
         }
         "html.render" => {
             host.html_render(caller, decode!(args, e, api::HtmlRenderArgs))

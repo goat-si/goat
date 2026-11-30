@@ -369,6 +369,18 @@ pub struct RequestAskArgs {
     /// Required for `decision`: the choices a person picks from.
     #[serde(default)]
     pub options: Vec<DecisionOption>,
+    /// `decision`: the option id the agent recommends. Silence never approves it.
+    #[serde(default)]
+    pub recommended: Option<String>,
+    /// `question` with choices: 1 to 4 questions shown on one card in turn, each with 2 to 4
+    /// options (v1 `OrchestrationV2UserInputQuestion`; limits of Claude's AskUserQuestion,
+    /// which v1 maps to the same item).
+    #[serde(default)]
+    pub questions: Vec<goat2_contracts::UserInputQuestion>,
+    /// RFC 3339 time when the request closes unanswered (v1 decision.request expiresAt). Expiry
+    /// never approves: the asker is told it expired, which v1 reads as no.
+    #[serde(default)]
+    pub expires_at: Option<String>,
     #[serde(default)]
     pub client_request_id: Option<String>,
 }
@@ -501,6 +513,62 @@ pub trait McpHost: Send + Sync + 'static {
         caller: &Caller,
         args: goat2_contracts::ThreadOrganizeInput,
     ) -> SurfaceResult;
+    /// Open decisions and questions of the caller and its workers (`decision.list`).
+    async fn decision_list(
+        &self,
+        caller: &Caller,
+        args: crate::bot::decisions::DecisionListArgs,
+    ) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "no decisions here",
+            false,
+        )
+    }
+    /// One open decision (`decision.read`).
+    async fn decision_read(
+        &self,
+        caller: &Caller,
+        args: crate::bot::decisions::DecisionReadArgs,
+    ) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "no decisions here",
+            false,
+        )
+    }
+    /// Answer a worker's decision or question (`decision.answer`).
+    async fn decision_answer(
+        &self,
+        caller: &Caller,
+        args: goat2_contracts::DecisionAnswerInput,
+    ) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "no decisions here",
+            false,
+        )
+    }
+    /// Hand a worker's open item to the person (`decision.escalate`).
+    async fn decision_escalate(
+        &self,
+        caller: &Caller,
+        args: goat2_contracts::DecisionEscalateInput,
+    ) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "no decisions here",
+            false,
+        )
+    }
     /// A bot reads its notes.
     async fn bot_notes_read(&self, caller: &Caller, args: BotNotesReadArgs) -> SurfaceResult {
         let _ = (caller, args);

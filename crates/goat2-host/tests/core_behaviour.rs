@@ -2060,6 +2060,9 @@ async fn part2_fields_carry_what_the_host_knows() {
                 summary: "Which branch?".into(),
                 detail: Some(long),
                 options: Vec::new(),
+                recommended: None,
+                questions: Vec::new(),
+                expires_at: None,
                 client_request_id: None,
             },
         )
@@ -6936,6 +6939,9 @@ async fn a_declined_start_after_an_agent_asked_in_the_window_keeps_the_input() {
                 summary: "Which branch?".into(),
                 detail: None,
                 options: Vec::new(),
+                recommended: None,
+                questions: Vec::new(),
+                expires_at: None,
                 client_request_id: None,
             },
         )
@@ -6986,6 +6992,9 @@ async fn an_unknown_start_after_an_agent_asked_in_the_window_keeps_the_input() {
                 summary: "Which branch?".into(),
                 detail: None,
                 options: Vec::new(),
+                recommended: None,
+                questions: Vec::new(),
+                expires_at: None,
                 client_request_id: None,
             },
         )
@@ -7038,6 +7047,9 @@ async fn an_agent_ask_in_the_start_window_then_a_crash_keeps_the_input() {
                         summary: "Which branch?".into(),
                         detail: None,
                         options: Vec::new(),
+                        recommended: None,
+                        questions: Vec::new(),
+                        expires_at: None,
                         client_request_id: None,
                     },
                 )

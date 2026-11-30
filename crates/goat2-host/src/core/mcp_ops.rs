@@ -979,6 +979,13 @@ impl McpHost for Host {
             },
             next: None,
         };
+        let expires_at = match args.expires_at.as_deref().map(crate::bot::asks::expiry) {
+            Some(Err(message)) => {
+                return err(ErrorCode::InvalidRequest, "invalid_params", message);
+            }
+            Some(Ok(at)) => Some(at),
+            None => None,
+        };
         // A key names the request: a retry, also after a restart, returns the same handoff.
         let request_id = match &args.client_request_id {
             Some(key) => RequestId::new(format!(
@@ -1006,6 +1013,27 @@ impl McpHost for Host {
                 return handoff(&request_id, "resolved");
             }
         }
+        // Questions with choices: the waiting item goes into the timeline first, so the card
+        // renders them (as for an engine's user_input_request), and the request points at it.
+        let mut events = Vec::new();
+        let item_id = (!args.questions.is_empty()).then(|| {
+            let item = crate::bot::asks::question_item(
+                &caller.thread_id,
+                &caller.run_id,
+                &request_id,
+                args.questions.clone(),
+            );
+            let id = item.id.clone();
+            events.push(LogEvent::ItemCompleted(Box::new(
+                goat2_contracts::ItemCompleted {
+                    run_id: caller.run_id.clone(),
+                    item,
+                    engine_locator: None,
+                    blob: None,
+                },
+            )));
+            id
+        });
         let opened = RequestOpened {
             opened_at: None,
             request_id: request_id.clone(),
@@ -1014,7 +1042,7 @@ impl McpHost for Host {
             // engine (the call may come from an older turn the driver is still waiting out, or
             // land while start_turn has not answered).
             run_id: None,
-            item_id: None,
+            item_id,
             kind: kind.clone(),
             summary: summary.clone(),
             // `detail` is what the person needs to know to decide (v1 DecisionItem.context).
@@ -1025,15 +1053,29 @@ impl McpHost for Host {
                 .filter(|d| !d.is_empty())
                 .map(|d| clamp_chars(d, goat2_contracts::limits::REQUEST_CONTEXT_MAX_CHARS)),
             options: (kind == RequestKind::Decision).then(|| args.options.clone()),
-            recommended: None,
+            recommended: if kind == RequestKind::Decision {
+                args.recommended.clone()
+            } else {
+                None
+            },
             item: None,
-            origin: None,
-            expires_at: None,
+            // Typed (contracts step 3h-2, I-8): the agent's own ask, answered as an input.
+            origin: Some(goat2_contracts::RequestOrigin::Agent),
+            expires_at,
             secret: None,
             handoff: None,
         };
-        if let Err(e) = self.append(&caller.thread_id, vec![LogEvent::RequestOpened(opened)]) {
+        events.push(LogEvent::RequestOpened(opened.clone()));
+        if let Err(e) = self.append(&caller.thread_id, events) {
             return internal(e);
+        }
+        // A worker's ask goes to the thread that started it first (O-1, v1 DecisionRouting).
+        if caller.kind == ThreadKind::Worker {
+            tokio::spawn(crate::bot::routing::opened(
+                self.clone(),
+                caller.thread_id.clone(),
+                opened,
+            ));
         }
         handoff(&request_id, "open")
     }
@@ -1056,6 +1098,38 @@ impl McpHost for Host {
             Err(e) => return *e,
         };
         crate::bot::mcp::notes_change(self, caller, args).await
+    }
+
+    async fn decision_list(
+        &self,
+        caller: &Caller,
+        args: crate::bot::decisions::DecisionListArgs,
+    ) -> SurfaceResult {
+        crate::bot::decisions::list(self, caller, args).await
+    }
+
+    async fn decision_read(
+        &self,
+        caller: &Caller,
+        args: crate::bot::decisions::DecisionReadArgs,
+    ) -> SurfaceResult {
+        crate::bot::decisions::read(self, caller, args).await
+    }
+
+    async fn decision_answer(
+        &self,
+        caller: &Caller,
+        args: goat2_contracts::DecisionAnswerInput,
+    ) -> SurfaceResult {
+        crate::bot::decisions::answer(self, caller, args).await
+    }
+
+    async fn decision_escalate(
+        &self,
+        caller: &Caller,
+        args: goat2_contracts::DecisionEscalateInput,
+    ) -> SurfaceResult {
+        crate::bot::decisions::escalate(self, caller, args).await
     }
 }
 

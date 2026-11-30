@@ -28,6 +28,7 @@ fn guards() -> GuardOptions {
         ack_after: Duration::from_millis(300),
         fixed_after: Duration::from_millis(900),
         check_every: Duration::from_millis(50),
+        expiry_tick: Duration::from_millis(100),
     }
 }
 
@@ -1493,4 +1494,697 @@ async fn a_bot_created_after_the_catalog_gets_its_model_resolved() {
             .any(|b| b.bot_id == member && b.default_model_selection.model == "gpt-6.2-astra")
     })
     .await;
+}
+
+fn option(label: &str) -> goat2_contracts::UserInputOption {
+    goat2_contracts::UserInputOption {
+        label: label.into(),
+        description: format!("about {label}"),
+        value: None,
+        preview: None,
+    }
+}
+
+fn question(id: &str, labels: &[&str]) -> goat2_contracts::UserInputQuestion {
+    goat2_contracts::UserInputQuestion {
+        id: id.into(),
+        header: id.into(),
+        question: format!("Which {id}?"),
+        options: labels.iter().map(|l| option(l)).collect(),
+        multi_select: None,
+        allow_custom_answer: None,
+        initial_answer: None,
+        required: None,
+    }
+}
+
+async fn start_worker(t: &T, me: &Caller, task: &str) -> ThreadId {
+    let started = t
+        .host
+        .thread_start(
+            me,
+            goat2_host::api::ThreadStartArgs {
+                task: task.into(),
+                ..Default::default()
+            },
+        )
+        .await;
+    let SurfaceResult::Ok { value } = started else {
+        panic!("{started:?}")
+    };
+    ThreadId::new(value["started"]["childThreadId"].as_str().unwrap())
+}
+
+fn decision_args(summary: &str) -> goat2_host::api::RequestAskArgs {
+    let opt = |id: &str, label: &str| goat2_contracts::DecisionOption {
+        id: id.into(),
+        label: label.into(),
+        consequence: format!("{label} it is"),
+    };
+    goat2_host::api::RequestAskArgs {
+        kind: goat2_host::api::AskKind::Decision,
+        summary: summary.into(),
+        detail: None,
+        options: vec![opt("a", "A"), opt("b", "B")],
+        recommended: None,
+        questions: Vec::new(),
+        expires_at: None,
+        client_request_id: None,
+    }
+}
+
+async fn listed(t: &T, c: &Caller) -> Vec<serde_json::Value> {
+    let r = t
+        .host
+        .decision_list(c, goat2_host::bot::decisions::DecisionListArgs::default())
+        .await;
+    let SurfaceResult::Ok { value } = r else {
+        panic!("{r:?}")
+    };
+    value["items"].as_array().unwrap().clone()
+}
+
+fn ask_args(summary: &str, expires_at: Option<String>) -> goat2_host::api::RequestAskArgs {
+    let mut a = decision_args(summary);
+    a.expires_at = expires_at;
+    a
+}
+
+#[tokio::test]
+async fn a_bot_question_card_survives_a_restart_and_its_answer_wakes_the_bot() {
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "d-1", "fix the tests").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let asked = t
+        .host
+        .request_ask(
+            &me,
+            goat2_host::api::RequestAskArgs {
+                kind: goat2_host::api::AskKind::Question,
+                summary: "How should I fix the tests?".into(),
+                detail: None,
+                options: Vec::new(),
+                recommended: None,
+                questions: vec![
+                    question("scope", &["Unit tests (Recommended)", "E2E tests"]),
+                    question(
+                        "delivery",
+                        &["One PR (Recommended)", "Separate PRs", "Just tell me"],
+                    ),
+                ],
+                expires_at: None,
+                client_request_id: Some("plan-1".into()),
+            },
+        )
+        .await;
+    let request_id = match asked {
+        SurfaceResult::NeedsHuman { handoff, .. } => handoff.handoff_id,
+        other => panic!("{other:?}"),
+    };
+    assert!(request_id.starts_with("ask_"));
+    let card = t.host.store().card(&id).unwrap();
+    assert_eq!(
+        card.needs_you.as_ref().map(|n| n.kind.clone()),
+        Some(goat2_contracts::RequestKind::Question)
+    );
+    // The app quits while the bot's turn is still running.
+    let t = reopen(t).await;
+    let fold = t.host.store().fold(&id).unwrap();
+    let open = fold
+        .open_requests
+        .iter()
+        .find(|r| r.request_id.as_str() == request_id)
+        .expect("the card survives the restart");
+    let item = open
+        .item_id
+        .clone()
+        .expect("the card points at its questions");
+    let questions = t
+        .host
+        .store()
+        .read_after(&id, 0)
+        .unwrap()
+        .into_iter()
+        .find_map(|l| match l.event {
+            LogEvent::ItemCompleted(done) if done.item.id == item => Some(done.item.body),
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        matches!(questions, TurnItemBody::UserInputRequest { ref questions, .. } if questions.len() == 2)
+    );
+    let mut answers = serde_json::Map::new();
+    answers.insert(
+        "scope".into(),
+        serde_json::json!("Unit tests (Recommended)"),
+    );
+    answers.insert("delivery".into(), serde_json::json!(["Separate PRs"]));
+    t.host
+        .command(ClientFrame::ResolveRequest {
+            req_id: "r".into(),
+            client_request_id: "answer-1".into(),
+            thread_id: id.clone(),
+            request_id: goat2_contracts::RequestId::new(request_id.clone()),
+            outcome: goat2_contracts::RequestOutcome::Answered,
+            text: None,
+            answers: Some(answers),
+            option_id: None,
+        })
+        .await
+        .unwrap();
+    eventually("the bot works on with the answer", || {
+        t.fake.turn_texts(&id).iter().any(|text| {
+            text.contains(
+                "- Which scope?: Unit tests (Recommended)\n- Which delivery?: Separate PRs",
+            )
+        })
+    })
+    .await;
+    assert!(t.host.store().card(&id).unwrap().needs_you.is_none());
+}
+
+#[tokio::test]
+async fn a_bot_lists_and_answers_its_workers_decision() {
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "dl-1", "pick a database and build it").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let started = t
+        .host
+        .thread_start(
+            &me,
+            goat2_host::api::ThreadStartArgs {
+                task: "Build the store".into(),
+                ..Default::default()
+            },
+        )
+        .await;
+    let SurfaceResult::Ok { value } = started else {
+        panic!("{started:?}")
+    };
+    let worker = ThreadId::new(value["started"]["childThreadId"].as_str().unwrap());
+    eventually("worker running", || running(&t, &worker)).await;
+    let wme = caller(&t, &worker).await;
+    let opt = |id: &str, label: &str| goat2_contracts::DecisionOption {
+        id: id.into(),
+        label: label.into(),
+        consequence: format!("{label} it is"),
+    };
+    let asked = t
+        .host
+        .request_ask(
+            &wme,
+            goat2_host::api::RequestAskArgs {
+                kind: goat2_host::api::AskKind::Decision,
+                summary: "Pick a database".into(),
+                detail: None,
+                options: vec![opt("pg", "Postgres"), opt("sqlite", "SQLite")],
+                recommended: Some("sqlite".into()),
+                questions: Vec::new(),
+                expires_at: None,
+                client_request_id: None,
+            },
+        )
+        .await;
+    assert!(
+        matches!(asked, SurfaceResult::NeedsHuman { .. }),
+        "{asked:?}"
+    );
+    let listed = t
+        .host
+        .decision_list(&me, goat2_host::bot::decisions::DecisionListArgs::default())
+        .await;
+    let SurfaceResult::Ok { value } = listed else {
+        panic!("{listed:?}")
+    };
+    let items = value["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{value}");
+    let item_id = items[0]["id"].as_str().unwrap().to_owned();
+    assert!(item_id.starts_with(&format!("decision:{worker}:")));
+    assert_eq!(items[0]["recommended"], "sqlite");
+    assert_eq!(items[0]["from"]["parentThreadId"], id.as_str());
+    let answer = |option: &str| goat2_contracts::DecisionAnswerInput {
+        id: item_id.clone(),
+        option_id: Some(option.into()),
+        answers: None,
+        decision: None,
+        reason: "The task says no new servers".into(),
+    };
+    // The asking worker cannot answer itself.
+    let own = t.host.decision_answer(&wme, answer("pg")).await;
+    assert!(
+        matches!(own, SurfaceResult::Error { ref error } if error.reason == "not_allowed"),
+        "{own:?}"
+    );
+    let done = t.host.decision_answer(&me, answer("sqlite")).await;
+    assert!(done.is_ok(), "{done:?}");
+    t.fake.finish_turn(&worker, "asked");
+    eventually("worker gets the answer", || {
+        t.fake
+            .turn_texts(&worker)
+            .iter()
+            .any(|x| x.contains("Answer: SQLite\nAnswered by: GOAT"))
+    })
+    .await;
+    let again = t.host.decision_answer(&me, answer("pg")).await;
+    assert!(
+        matches!(again, SurfaceResult::Error { ref error } if error.reason == "decision_not_found")
+    );
+}
+
+#[tokio::test]
+async fn a_dismissed_bot_ask_tells_the_bot_it_was_withdrawn() {
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "x-1", "pick one").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let asked = t
+        .host
+        .request_ask(
+            &me,
+            goat2_host::api::RequestAskArgs {
+                kind: goat2_host::api::AskKind::Question,
+                summary: "Which branch?".into(),
+                detail: None,
+                options: Vec::new(),
+                recommended: None,
+                questions: vec![question("branch", &["main", "dev"])],
+                expires_at: None,
+                client_request_id: None,
+            },
+        )
+        .await;
+    let SurfaceResult::NeedsHuman { handoff, .. } = asked else {
+        panic!("{asked:?}")
+    };
+    t.fake.finish_turn(&id, "Asked.");
+    eventually("idle", || !running(&t, &id)).await;
+    command(
+        &t,
+        serde_json::json!({
+            "type": "resolve_request", "reqId": "r", "clientRequestId": "dismiss-1",
+            "threadId": id, "requestId": handoff.handoff_id, "outcome": "cancel",
+        }),
+    )
+    .await
+    .unwrap();
+    eventually("the bot hears it", || {
+        t.fake.turn_texts(&id).iter().any(|x| {
+            x.starts_with("Decision withdrawn: Which branch?\nDecision id: pending:")
+                && x.ends_with(
+                    "the person dismissed it without answering. A withdrawn item means no.",
+                )
+        })
+    })
+    .await;
+    let input = t
+        .host
+        .store()
+        .read_after(&id, 0)
+        .unwrap()
+        .into_iter()
+        .rev()
+        .find_map(|l| match l.event {
+            LogEvent::InputAccepted(i) if i.text.starts_with("Decision withdrawn") => Some(i),
+            _ => None,
+        })
+        .unwrap();
+    assert!(matches!(input.from, goat2_contracts::InputSource::System));
+}
+
+#[tokio::test]
+async fn a_workers_decision_goes_to_its_bot_first_until_the_bots_turn_ends() {
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "r-1", "plan the release").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let worker = start_worker(&t, &me, "Prepare the release").await;
+    eventually("worker running", || running(&t, &worker)).await;
+    let wme = caller(&t, &worker).await;
+    assert!(matches!(
+        t.host.request_ask(&wme, decision_args("Ship today?")).await,
+        SurfaceResult::NeedsHuman { .. }
+    ));
+    // The bot is woken (its wake waits behind the running turn) and asked first.
+    eventually("routed to the bot", || {
+        t.host.store().read_after(&id, 0).unwrap().iter().any(|l| matches!(&l.event,
+            LogEvent::InputAccepted(i) if i.text.contains("asked you to decide \"Ship today?\"") && i.text.contains("goat_decision_escalate")))
+    }).await;
+    let items = listed(&t, &me).await;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["routedTo"], "parent", "{}", items[0]);
+    // The bot's current turn ends; the wake runs next and the item stays with the bot.
+    t.fake.finish_turn(&id, "Working on it.");
+    eventually("wake run", || {
+        t.fake
+            .turn_texts(&id)
+            .iter()
+            .any(|x| x.contains("asked you to decide"))
+    })
+    .await;
+    eventually("running again", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    assert_eq!(listed(&t, &me).await[0]["routedTo"], "parent");
+    // Only that parent may escalate; the first escalation is kept.
+    let item_id = items[0]["id"].as_str().unwrap().to_owned();
+    let esc = |reason: &str| goat2_contracts::DecisionEscalateInput {
+        id: item_id.clone(),
+        reason: reason.into(),
+    };
+    let refused = t.host.decision_escalate(&wme, esc("me")).await;
+    assert!(
+        matches!(refused, SurfaceResult::Error { ref error } if error.reason == "not_allowed"),
+        "{refused:?}"
+    );
+    let done = t.host.decision_escalate(&me, esc("Needs the person")).await;
+    let SurfaceResult::Ok { value } = done else {
+        panic!("{done:?}")
+    };
+    assert_eq!(value["item"]["routedTo"], "person");
+    assert_eq!(value["item"]["escalation"]["reason"], "Needs the person");
+    let again = t.host.decision_escalate(&me, esc("other")).await;
+    let SurfaceResult::Ok { value } = again else {
+        panic!("{again:?}")
+    };
+    assert_eq!(value["escalation"]["reason"], "Needs the person");
+}
+
+#[tokio::test]
+async fn an_unanswered_routed_item_goes_to_the_person_when_the_bots_turn_ends() {
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "r2-1", "go").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let worker = start_worker(&t, &me, "Do it").await;
+    eventually("worker running", || running(&t, &worker)).await;
+    let wme = caller(&t, &worker).await;
+    t.host.request_ask(&wme, decision_args("Which way?")).await;
+    t.fake.finish_turn(&id, "ok");
+    eventually("wake run", || {
+        t.fake
+            .turn_texts(&id)
+            .iter()
+            .any(|x| x.contains("asked you to decide"))
+    })
+    .await;
+    eventually("running", || running(&t, &id)).await;
+    t.fake.finish_turn(&id, "I'll leave it.");
+    eventually("bot idle", || !running(&t, &id)).await;
+    // Ask through the worker (it may list its own items).
+    let start = Instant::now();
+    loop {
+        let items = listed(&t, &wme).await;
+        if items.first().is_some_and(|i| i["routedTo"] == "person") {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "still routed: {items:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn approvals_never_go_to_the_parent_and_a_wider_worker_needs_the_person() {
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "h-1", "go").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let worker = start_worker(&t, &me, "Do it").await;
+    eventually("worker running", || running(&t, &worker)).await;
+    // The bot runs with less access than its worker.
+    command(&t, serde_json::json!({
+        "type": "change_thread", "reqId": "r", "clientRequestId": "cm-1", "threadId": id, "runtimeMode": "auto",
+    })).await.unwrap();
+    command(&t, serde_json::json!({
+        "type": "change_thread", "reqId": "r", "clientRequestId": "cm-2", "threadId": worker, "runtimeMode": "full-access",
+    })).await.unwrap();
+    let wme = caller(&t, &worker).await;
+    let mut ask = decision_args("unused");
+    ask.kind = goat2_host::api::AskKind::Question;
+    ask.options = Vec::new();
+    ask.summary = "Delete the old branch?".into();
+    ask.questions = vec![question("del", &["Yes", "No"])];
+    t.host.request_ask(&wme, ask).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let items = listed(&t, &me).await;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["humanRequired"], true, "{}", items[0]);
+    assert_eq!(items[0]["routedTo"], "person");
+    let mut answers = serde_json::Map::new();
+    answers.insert("del".into(), serde_json::json!("Yes"));
+    let refused = t
+        .host
+        .decision_answer(
+            &me,
+            goat2_contracts::DecisionAnswerInput {
+                id: items[0]["id"].as_str().unwrap().into(),
+                option_id: None,
+                answers: Some(answers),
+                decision: None,
+                reason: "fine".into(),
+            },
+        )
+        .await;
+    assert!(
+        matches!(refused, SurfaceResult::Error { ref error } if error.reason == "human_required"),
+        "{refused:?}"
+    );
+    assert!(
+        !t.host
+            .store()
+            .read_after(&id, 0)
+            .unwrap()
+            .iter()
+            .any(|l| matches!(&l.event,
+        LogEvent::InputAccepted(i) if i.text.contains("asked you to decide"))),
+        "no wake for a question the bot may not answer"
+    );
+}
+
+#[tokio::test]
+async fn the_inbox_lists_resend_holds_and_routing_changes_signal_it() {
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    let mut inbox_gen = goat2_host::bot::decisions::watch(&t.host);
+    say(&t, &id, "ib-1", "go").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let worker = start_worker(&t, &me, "Do it").await;
+    eventually("worker running", || running(&t, &worker)).await;
+    let wme = caller(&t, &worker).await;
+    t.host
+        .request_ask(&wme, decision_args("Left or right?"))
+        .await;
+    tokio::time::timeout(Duration::from_secs(5), inbox_gen.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    let items = goat2_host::bot::decisions::inbox(&t.host);
+    assert_eq!(items.len(), 1);
+    assert_eq!(
+        items[0].routed_to,
+        Some(goat2_contracts::DecisionRoute::Parent)
+    );
+    // A run settled unknown waits for the person: listed in the inbox (O-2), never offered to agents.
+    t.fake.push_turn_result(
+        &worker,
+        goat2_host::engine::TurnStartResult::Unknown {
+            reason: "lost".into(),
+        },
+    );
+    t.fake.finish_turn(&worker, "asked");
+    eventually("worker idle", || !running(&t, &worker)).await;
+    command(&t, serde_json::json!({
+        "type": "send_input", "reqId": "r", "clientRequestId": "ib-2", "threadId": worker, "text": "more", "mode": "followup",
+    })).await.unwrap();
+    eventually("resend listed", || {
+        goat2_host::bot::decisions::inbox(&t.host)
+            .iter()
+            .any(|i| i.id.starts_with(&format!("pending:{worker}:resend")))
+    })
+    .await;
+    assert!(
+        !listed(&t, &me)
+            .await
+            .iter()
+            .any(|i| i["id"].as_str().unwrap().contains(":resend"))
+    );
+}
+
+#[tokio::test]
+async fn an_ask_past_its_expiry_closes_expired_and_the_bot_hears_it() {
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "ex-1", "decide later").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let past = (chrono::Utc::now() - chrono::Duration::seconds(5)).to_rfc3339();
+    let refused = t
+        .host
+        .request_ask(&me, ask_args("Too late", Some(past)))
+        .await;
+    assert!(
+        matches!(refused, SurfaceResult::Error { ref error } if error.reason == "invalid_params"),
+        "{refused:?}"
+    );
+    let soon = (chrono::Utc::now() + chrono::Duration::milliseconds(800)).to_rfc3339();
+    let asked = t
+        .host
+        .request_ask(&me, ask_args("Ship tonight?", Some(soon)))
+        .await;
+    let SurfaceResult::NeedsHuman { handoff, .. } = asked else {
+        panic!("{asked:?}")
+    };
+    let open = t.host.store().fold(&id).unwrap().open_requests;
+    let r = open
+        .iter()
+        .find(|r| r.request_id.as_str() == handoff.handoff_id)
+        .unwrap();
+    assert_eq!(r.origin, Some(goat2_contracts::RequestOrigin::Agent));
+    assert!(r.run_id.is_none());
+    assert!(r.expires_at.is_some());
+    t.fake.finish_turn(&id, "Asked.");
+    eventually("expired", || {
+        t.host.store().read_after(&id, 0).unwrap().iter().any(|l| matches!(&l.event,
+            LogEvent::RequestResolved(d) if d.request_id.as_str() == handoff.handoff_id && d.outcome == goat2_contracts::RequestOutcome::Expired))
+    }).await;
+    eventually("the bot hears it", || {
+        t.fake.turn_texts(&id).iter().any(|x| {
+            x.starts_with("Decision expired: Ship tonight?")
+                && x.ends_with("An expired item means no.")
+        })
+    })
+    .await;
+    // A person cannot close it as expired early: only the timer, after expiresAt.
+    let later = (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let SurfaceResult::NeedsHuman { handoff: h2, .. } = t
+        .host
+        .request_ask(&me, ask_args("Next week?", Some(later)))
+        .await
+    else {
+        panic!()
+    };
+    let early = command(
+        &t,
+        serde_json::json!({
+            "type": "resolve_request", "reqId": "r", "clientRequestId": "early-1",
+            "threadId": id, "requestId": h2.handoff_id, "outcome": "expired",
+        }),
+    )
+    .await;
+    assert!(early.is_err(), "{early:?}");
+}
+
+#[tokio::test]
+async fn history_lists_answered_expired_and_withdrawn_items() {
+    use goat2_contracts::DecisionStatus;
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "hs-1", "go").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let worker = start_worker(&t, &me, "Do it").await;
+    eventually("worker running", || running(&t, &worker)).await;
+    let wme = caller(&t, &worker).await;
+    let SurfaceResult::NeedsHuman { handoff: a, .. } =
+        t.host.request_ask(&wme, decision_args("Answer me")).await
+    else {
+        panic!()
+    };
+    let SurfaceResult::NeedsHuman { handoff: b, .. } =
+        t.host.request_ask(&wme, decision_args("Dismiss me")).await
+    else {
+        panic!()
+    };
+    let soon = (chrono::Utc::now() + chrono::Duration::milliseconds(500)).to_rfc3339();
+    let SurfaceResult::NeedsHuman { handoff: c, .. } = t
+        .host
+        .request_ask(&wme, ask_args("Let me expire", Some(soon)))
+        .await
+    else {
+        panic!()
+    };
+    let resolve = |key: &str, req: &str, outcome: &str, option: Option<&str>| {
+        let mut f = serde_json::json!({"type": "resolve_request", "reqId": "r", "clientRequestId": key, "threadId": worker, "requestId": req, "outcome": outcome});
+        if let Some(o) = option {
+            f["optionId"] = serde_json::json!(o);
+        }
+        f
+    };
+    command(&t, resolve("h-a", &a.handoff_id, "decided", Some("a")))
+        .await
+        .unwrap();
+    command(&t, resolve("h-b", &b.handoff_id, "cancel", None))
+        .await
+        .unwrap();
+    eventually("expired", || {
+        t.host
+            .store()
+            .fold(&worker)
+            .unwrap()
+            .open_requests
+            .iter()
+            .all(|r| r.request_id.as_str() != c.handoff_id)
+    })
+    .await;
+    let list = |status: DecisionStatus| {
+        let t = &t;
+        let me = me.clone();
+        async move {
+            let r = t
+                .host
+                .decision_list(
+                    &me,
+                    goat2_host::bot::decisions::DecisionListArgs {
+                        status: Some(status),
+                    },
+                )
+                .await;
+            let SurfaceResult::Ok { value } = r else {
+                panic!("{r:?}")
+            };
+            value["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| i["title"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(list(DecisionStatus::Answered).await, vec!["Answer me"]);
+    assert_eq!(list(DecisionStatus::Withdrawn).await, vec!["Dismiss me"]);
+    assert_eq!(list(DecisionStatus::Expired).await, vec!["Let me expire"]);
+}
+
+#[tokio::test]
+async fn inbox_items_carry_kind_bot_counted_and_dock() {
+    let t = setup().await;
+    let (b, id) = bot(&t);
+    say(&t, &id, "if-1", "go").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let SurfaceResult::NeedsHuman { handoff, .. } =
+        t.host.request_ask(&me, decision_args("Mine?")).await
+    else {
+        panic!()
+    };
+    let items = goat2_host::bot::decisions::inbox(&t.host);
+    let item = items.iter().find(|i| i.title == "Mine?").unwrap();
+    assert_eq!(item.kind, Some(goat2_contracts::RequestKind::Decision));
+    assert_eq!(item.bot_id.as_ref(), Some(&b.bot_id));
+    assert!(item.counted, "a bot's own ask is the person's and counted");
+    let dock = item.dock.as_ref().unwrap();
+    assert_eq!(dock.thread_id, id);
+    assert_eq!(dock.request_id.as_str(), handoff.handoff_id);
 }

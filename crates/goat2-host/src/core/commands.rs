@@ -972,6 +972,7 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                 option_id,
                 text,
                 answers,
+                answered_by: None,
             };
             ask(host, &thread_id, |tx| Msg::Resolve(resolution, tx)).await?;
             Ok(CommandValue {
@@ -1802,6 +1803,7 @@ async fn accept_url_auth(
         option_id: None,
         text: None,
         answers: None,
+        answered_by: None,
     };
     ask(host, &link.thread_id, |tx| Msg::Resolve(resolution, tx))
         .await
