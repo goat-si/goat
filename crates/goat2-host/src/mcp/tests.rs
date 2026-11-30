@@ -2159,16 +2159,30 @@ async fn workspace_write_validates_and_authorizes_before_replay() {
 async fn fork_and_merge_authorize_before_dispatch_on_every_call() {
     let dir = tempfile::tempdir().unwrap();
     let (url, host) = serve_with(Some(dir.path().to_path_buf())).await;
-    // thread.fork remains unregistered pending P5-M, even though forks can now be children under
-    // child admission (lane E P1: a parentless agent fork escapes the child budget and depth).
-    let fork = call(
-        &url,
-        "good",
-        "goat_call",
-        json!({"path":"thread.fork","args":{"clientRequestId":"k"}}),
-    )
-    .await;
-    assert_eq!(fork["error"]["reason"], "unknown_path", "{fork}");
+    let invoke_fork = |args: Value| {
+        call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path":"thread.fork", "args":args}),
+        )
+    };
+    let args = json!({"threadId":"child", "clientRequestId":"key"});
+    let before = host.routes.lock().unwrap().len();
+    assert_eq!(
+        invoke_fork(json!({})).await["error"]["reason"],
+        "invalid_params"
+    );
+    assert_eq!(invoke_fork(args.clone()).await["status"], "ok");
+    host.deny_organize.store(true, Ordering::SeqCst);
+    let denied = invoke_fork(args).await;
+    assert_eq!(
+        invoke_fork(json!({"threadId":"child", "clientRequestId":"fresh"})).await,
+        denied
+    );
+    assert_eq!(denied["error"]["reason"], "not_your_child");
+    assert_eq!(host.routes.lock().unwrap().len(), before + 1);
+    host.deny_organize.store(false, Ordering::SeqCst);
     for path in ["thread.merge_back"] {
         let invoke =
             |args: Value| call(&url, "good", "goat_call", json!({"path":path, "args":args}));

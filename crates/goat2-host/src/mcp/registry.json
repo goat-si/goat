@@ -155,6 +155,77 @@
     }
   },
   {
+    "path": "thread.fork",
+    "name": "goat_thread_fork",
+    "summary": "Fork a thread from a stable run using the existing fork command.",
+    "description": "Create a local fork from a stable run as your child. The source must be this thread or its direct child. Worker callers cannot fork. The child counts against the caller’s four-child budget and its runtime mode cannot exceed either source or caller.",
+    "effect": "destructive",
+    "capability": "threads.launch",
+    "requires": "either",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "\\S"
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "\\S"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "worktree": {
+          "type": "object",
+          "properties": {
+            "includeUncommitted": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "clientRequestId"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "args": {
+          "threadId": "child",
+          "runId": "run",
+          "title": "Fork",
+          "worktree": {
+            "includeUncommitted": true
+          },
+          "clientRequestId": "fork-1"
+        }
+      }
+    ],
+    "idempotency": "domain",
+    "keyRequired": true,
+    "reconcile": "thread.read",
+    "guide": "Omit threadId to fork this thread and runId to use its latest stable run. Set worktree to create a worktree; includeUncommitted defaults to true. Reuse clientRequestId for retries; the created thread retains the fork receipt while it exists. Acceptance does not mean a provider turn has completed.",
+    "annotations": {
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "idempotencyReason": "P5-K fork receipts retain the caller-namespaced request key and reconcile retries."
+  },
+  {
     "path": "thread.merge_back",
     "name": "goat_thread_merge_back",
     "summary": "Merge context from a thread back to a related thread in the same project.",

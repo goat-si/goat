@@ -442,7 +442,6 @@ async fn dispatch(
             }
             host.thread_start(caller, a).await
         }
-        // Registration of thread.fork remains pending P5-M. Kept with its tests.
         "thread.fork" => {
             host.thread_fork(caller, decode!(args, e, api::ThreadForkArgs))
                 .await
