@@ -34,8 +34,17 @@ fn guards() -> GuardOptions {
 
 /// A host with test options changed by \`change\`.
 async fn setup_opts(change: impl FnOnce(&mut HostOptions)) -> T {
+    setup_prepared(|_| {}, change).await
+}
+
+/// A host whose data folder `prep` changed before it opened.
+async fn setup_prepared(
+    prep: impl FnOnce(&std::path::Path),
+    change: impl FnOnce(&mut HostOptions),
+) -> T {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
+    prep(&path);
     let (store, _) = LaneAStore::open(&path).unwrap();
     let stall = StallRecorder::open(&path).unwrap();
     let fake = FakeEngine::new(FakeScript {
@@ -2783,6 +2792,49 @@ async fn attention_events_survive_a_restart_and_sequences_continue() {
     assert!(
         events[1].sequence > first.sequence,
         "the sequence never repeats"
+    );
+}
+
+/// Lane E: an event store that cannot be read at start loses no attention event: the ask waits
+/// in memory, and once the file is readable the 2 s settle numbers it with no client reading
+/// the feed.
+#[tokio::test]
+async fn an_unreadable_store_at_start_keeps_events_until_it_can_be_read() {
+    use goat2_host::bot::alerts;
+    let t = setup_prepared(
+        |dir| std::fs::create_dir(dir.join("attention.jsonl")).unwrap(),
+        quiet,
+    )
+    .await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "ur-1", "ask me").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    assert!(matches!(
+        t.host.request_ask(&me, decision_args("Kept?")).await,
+        SurfaceResult::NeedsHuman { .. }
+    ));
+    eventually("the ask is logged", || {
+        t.host
+            .store()
+            .read_after(&id, 0)
+            .unwrap()
+            .iter()
+            .any(|l| matches!(&l.event, LogEvent::RequestOpened(r) if r.summary == "Kept?"))
+    })
+    .await;
+    assert_eq!(*alerts::watch(&t.host).borrow(), 0, "nothing numbered yet");
+    std::fs::remove_dir(t.dir.path().join("attention.jsonl")).unwrap();
+    let mut feed = alerts::watch(&t.host);
+    tokio::time::timeout(Duration::from_secs(10), feed.wait_for(|s| *s > 0))
+        .await
+        .expect("the settle numbered it without a client read")
+        .unwrap();
+    let events = alerts::events_after(&t.host, 0).unwrap();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(
+        events[0].kind,
+        goat2_contracts::ChannelAttentionKind::Question
     );
 }
 

@@ -62,6 +62,7 @@ impl Default for BotState {
 
 /// Hook (host shutdown): queued attention events and read marks reach the disk.
 pub(crate) fn shutdown(host: &Host) {
+    alerts::settle_for_shutdown(host);
     alerts::flush(host);
     if let Err(err) = attention::flush(host) {
         tracing::warn!(%err, "ui-state.json not written at shutdown");

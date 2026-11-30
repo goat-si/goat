@@ -42,6 +42,9 @@ pub const EVENT_LIMIT: usize = 500;
 pub const PAGE_SIZE: usize = 50;
 /// Sequences reserved on disk at a time.
 pub const SEQ_BLOCK: u64 = 1000;
+/// Events waiting for a sequence (store not loaded yet, or the reservation ran out). Past it
+/// the oldest is dropped with a warning and its sequence number skipped, so a client sees a gap.
+pub const QUEUE_LIMIT: usize = EVENT_LIMIT;
 
 /// Why the attention events cannot be served. Fixed texts: never a path, a value or an OS message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -82,6 +85,11 @@ pub struct Alerts {
     reserved: Arc<AtomicU64>,
     /// The highest reservation asked of the writer.
     requested: u64,
+    /// Events not numbered yet, in arrival order ([settle] numbers them).
+    queue: std::collections::VecDeque<ChannelAttentionEvent>,
+    queued_ids: HashSet<String>,
+    /// Queued events dropped at the cap: their sequence numbers are skipped, never handed out.
+    lost: u64,
     /// The file writer (one thread, in order): the publish path never touches the disk.
     writer: Option<std::sync::mpsc::Sender<FileWrite>>,
 }
@@ -242,17 +250,59 @@ pub fn flush(host: &Host) {
     }
 }
 
-/// Load the events once at host start (reads attention.jsonl), so the publish path never does.
+/// Load the events once at host start (reads attention.jsonl), so the publish path never does,
+/// and start the settle timer: while events wait for a sequence it retries every 2 s, so a
+/// store that could not be read at start catches up without any client reading the feed.
 pub(crate) fn preload(host: &Host) {
-    let mut a = host.inner.bot.alerts.lock().expect("alerts");
-    match load(host, &mut a) {
-        Ok(()) => {
-            let newest = a.newest;
-            drop(a);
-            host.inner.bot.alerts_seq.send_replace(newest);
-        }
-        Err(err) => tracing::warn!(%err, "attention events not loaded; retried on the next read"),
+    if let Err(err) = ensure_loaded(host) {
+        tracing::warn!(%err, "attention events not loaded; retried every 2 s while events wait");
     }
+    let newest = host.inner.bot.alerts.lock().expect("alerts").newest;
+    host.inner.bot.alerts_seq.send_replace(newest);
+    let h = host.clone();
+    let task = tokio::spawn(async move {
+        let mut every = tokio::time::interval(std::time::Duration::from_secs(2));
+        loop {
+            every.tick().await;
+            if waiting(&h) {
+                let s = h.clone();
+                let _ = tokio::task::spawn_blocking(move || settle(&s)).await;
+            }
+        }
+    });
+    host.track(&task);
+}
+
+/// Whether events wait for a sequence.
+fn waiting(host: &Host) -> bool {
+    let a = host.inner.bot.alerts.lock().expect("alerts");
+    !a.queue.is_empty() || a.lost > 0
+}
+
+/// Number what waits (blocking: may load the store from disk first, outside the alerts lock).
+pub fn settle(host: &Host) {
+    if let Err(err) = ensure_loaded(host) {
+        tracing::warn!(%err, "attention events still wait: the event store cannot be read");
+        return;
+    }
+    let mut a = host.inner.bot.alerts.lock().expect("alerts");
+    let writer = writer_of(host, &mut a);
+    let written = drain(&mut a, writer.as_ref());
+    commit(host, a, writer, written);
+}
+
+/// Host shutdown: number what waits once more; what still cannot be numbered is lost, and said
+/// so with each event id (a restart would not know about it).
+pub(crate) fn settle_for_shutdown(host: &Host) {
+    settle(host);
+    let a = host.inner.bot.alerts.lock().expect("alerts");
+    if a.queue.is_empty() {
+        return;
+    }
+    for e in &a.queue {
+        tracing::warn!(event = %e.event_id, "attention event lost at shutdown: the store could not be read");
+    }
+    tracing::warn!(count = a.queue.len(), "attention events lost at shutdown");
 }
 
 fn file(host: &Host) -> PathBuf {
@@ -270,11 +320,38 @@ fn cutoff() -> String {
 
 /// Read the store once. On an error nothing is marked loaded, so the next call tries again.
 /// Reserves the first block of sequences on disk before any is handed out.
-fn load(host: &Host, a: &mut Alerts) -> Result<(), AlertsError> {
-    if a.loaded {
+/// The store as read from disk, its first block of sequences reserved.
+struct Loaded {
+    events: Vec<ChannelAttentionEvent>,
+    next: u64,
+    newest: u64,
+    reserved: u64,
+}
+
+/// Load the store if it is not loaded. The disk work runs outside the alerts lock, so a publish
+/// never waits on it; on an error nothing changes and the next call tries again.
+fn ensure_loaded(host: &Host) -> Result<(), AlertsError> {
+    if host.inner.bot.alerts.lock().expect("alerts").loaded {
         return Ok(());
     }
-    let (events, seq, torn) = read_store(&file(host), &seq_file(host))?;
+    let loaded = read_loaded(host)?;
+    let mut a = host.inner.bot.alerts.lock().expect("alerts");
+    if !a.loaded {
+        a.ids = loaded.events.iter().map(|e| e.event_id.clone()).collect();
+        a.events = loaded.events;
+        a.next = loaded.next;
+        a.newest = loaded.newest;
+        a.reserved = Arc::new(AtomicU64::new(loaded.reserved));
+        a.requested = loaded.reserved;
+        a.loaded = true;
+    }
+    Ok(())
+}
+
+/// Read both files and reserve the first block before any sequence is handed out. A second
+/// concurrent read computes the same start from the same files and is discarded.
+fn read_loaded(host: &Host) -> Result<Loaded, AlertsError> {
+    let (mut events, seq, torn) = read_store(&file(host), &seq_file(host))?;
     let newest = events
         .iter()
         .map(|e| e.sequence)
@@ -287,23 +364,19 @@ fn load(host: &Host, a: &mut Alerts) -> Result<(), AlertsError> {
         tracing::warn!(%err, "attention.seq not written");
         AlertsError::Reserve
     })?;
-    a.ids = events.iter().map(|e| e.event_id.clone()).collect();
-    a.events = events;
-    a.next = next;
-    a.newest = newest;
-    a.reserved = Arc::new(AtomicU64::new(reserved));
-    a.requested = reserved;
     // A torn line or events past retention leave the file: append never lands after a torn line.
-    if (prune(a) || torn)
-        && let Err(err) = rewrite_events(&file(host), &a.events)
+    if (prune_events(&mut events) || torn)
+        && let Err(err) = rewrite_events(&file(host), &events)
     {
         tracing::warn!(%err, "attention.jsonl not rewritten");
-        a.events.clear();
-        a.ids.clear();
         return Err(AlertsError::Read);
     }
-    a.loaded = true;
-    Ok(())
+    Ok(Loaded {
+        events,
+        next,
+        newest,
+        reserved,
+    })
 }
 
 /// Whether `a.next` is reserved on disk. Asks the writer for the next block halfway through
@@ -324,21 +397,135 @@ fn ensure_reserved(a: &mut Alerts, writer: &std::sync::mpsc::Sender<FileWrite>) 
     false
 }
 
+/// The writer of a loaded store (started on first use); None while the store is not loaded.
+fn writer_of(host: &Host, a: &mut Alerts) -> Option<std::sync::mpsc::Sender<FileWrite>> {
+    if !a.loaded {
+        return None;
+    }
+    if a.writer.is_none() {
+        let seq = SeqFile {
+            reserved: a.reserved.load(Ordering::SeqCst),
+            newest: a.newest,
+        };
+        a.writer = Some(start_writer(
+            file(host),
+            seq_file(host),
+            a.reserved.clone(),
+            seq,
+        ));
+    }
+    a.writer.clone()
+}
+
+/// New events join the queue behind any already waiting (arrival order), past the cap the
+/// oldest is dropped; then the queue is numbered as far as the store and the reservation allow.
+fn admit(
+    a: &mut Alerts,
+    writer: Option<&std::sync::mpsc::Sender<FileWrite>>,
+    incoming: Vec<ChannelAttentionEvent>,
+) -> Vec<ChannelAttentionEvent> {
+    for e in incoming {
+        if !a.ids.contains(&e.event_id) && a.queued_ids.insert(e.event_id.clone()) {
+            a.queue.push_back(e);
+        }
+    }
+    while a.queue.len() > QUEUE_LIMIT {
+        let Some(e) = a.queue.pop_front() else { break };
+        a.queued_ids.remove(&e.event_id);
+        a.lost += 1;
+        tracing::warn!(event = %e.event_id, "attention event lost: too many wait for a sequence");
+    }
+    drain(a, writer)
+}
+
+/// Number the queue in order: first skip the numbers of dropped events (so they are never
+/// handed out and a client sees exactly that gap), then give each waiting event the next
+/// reserved sequence. Stops at the first sequence not reserved yet.
+fn drain(
+    a: &mut Alerts,
+    writer: Option<&std::sync::mpsc::Sender<FileWrite>>,
+) -> Vec<ChannelAttentionEvent> {
+    let mut out = Vec::new();
+    let Some(writer) = writer.filter(|_| a.loaded) else {
+        return out;
+    };
+    while a.lost > 0 {
+        if !ensure_reserved(a, writer) {
+            return out;
+        }
+        a.newest = a.next;
+        a.next += 1;
+        a.lost -= 1;
+    }
+    while let Some(front) = a.queue.front() {
+        // Already in the store (written before a restart while it waited): never twice.
+        if a.ids.contains(&front.event_id) {
+            let e = a.queue.pop_front().expect("front");
+            a.queued_ids.remove(&e.event_id);
+            continue;
+        }
+        if !ensure_reserved(a, writer) {
+            break;
+        }
+        let mut e = a.queue.pop_front().expect("front");
+        a.queued_ids.remove(&e.event_id);
+        e.sequence = a.next;
+        a.next += 1;
+        a.newest = e.sequence;
+        a.ids.insert(e.event_id.clone());
+        a.events.push(e.clone());
+        out.push(e);
+    }
+    out
+}
+
+/// Write what was numbered (the writer thread) and wake the feed.
+fn commit(
+    host: &Host,
+    mut a: std::sync::MutexGuard<'_, Alerts>,
+    writer: Option<std::sync::mpsc::Sender<FileWrite>>,
+    written: Vec<ChannelAttentionEvent>,
+) {
+    let newest = a.newest;
+    if !written.is_empty()
+        && let Some(writer) = writer
+    {
+        let write = if prune(&mut a) {
+            FileWrite::Rewrite(a.events.clone())
+        } else {
+            FileWrite::Append(written)
+        };
+        if writer.send(write).is_err() {
+            tracing::warn!("attention writer stopped: events kept in memory only");
+        }
+    }
+    drop(a);
+    host.inner.bot.alerts_seq.send_if_modified(|seq| {
+        let changed = *seq != newest;
+        *seq = newest;
+        changed
+    });
+}
+
 /// v1 pruneOwner: older than 7 days, or beyond the newest 500. Returns whether anything left.
 fn prune(a: &mut Alerts) -> bool {
-    let before = a.events.len();
-    let cut = cutoff();
-    a.events.retain(|e| e.occurred_at > cut);
-    if a.events.len() > EVENT_LIMIT {
-        let drop = a.events.len() - EVENT_LIMIT;
-        a.events.drain(..drop);
-    }
-    let changed = a.events.len() != before;
+    let changed = prune_events(&mut a.events);
     if changed {
         // Dedupe ids go with their events (the id set never outgrows what is kept).
         a.ids = a.events.iter().map(|e| e.event_id.clone()).collect();
     }
     changed
+}
+
+fn prune_events(events: &mut Vec<ChannelAttentionEvent>) -> bool {
+    let before = events.len();
+    let cut = cutoff();
+    events.retain(|e| e.occurred_at > cut);
+    if events.len() > EVENT_LIMIT {
+        let drop = events.len() - EVENT_LIMIT;
+        events.drain(..drop);
+    }
+    events.len() != before
 }
 
 /// The bot a thread works for: its own bot thread, or the bot thread that started this worker.
@@ -438,70 +625,30 @@ pub(crate) fn noted(host: &Host, thread: &ThreadId, lines: &[LogLine]) {
     let Some(bot) = bot_for(host, thread) else {
         return;
     };
-    let mut a = host.inner.bot.alerts.lock().expect("alerts");
-    // The store is loaded at host start (preload) or by a feed read (events_after, bounds, off
-    // the async workers); the publish path never reads the disk, so until then events are
-    // dropped.
-    if !a.loaded {
-        tracing::warn!("attention events not recorded: the event store is not loaded");
-        return;
-    }
-    let writer = match &a.writer {
-        Some(w) => w.clone(),
-        None => {
-            let seq = SeqFile {
-                reserved: a.reserved.load(Ordering::SeqCst),
-                newest: a.newest,
-            };
-            let w = start_writer(file(host), seq_file(host), a.reserved.clone(), seq);
-            a.writer = Some(w.clone());
-            w
-        }
-    };
-    let mut written = Vec::new();
-    for n in new {
-        // v1 attentionEventIdFor(task, generation, kind:identity); GOAT 2 threads have one generation.
-        let event_id = format!("{}:1:{}:{}", n.thread, kind_word(&n.kind), n.identity);
-        if a.ids.contains(&event_id) {
-            continue;
-        }
-        if !ensure_reserved(&mut a, &writer) {
-            tracing::warn!("attention event dropped: no sequence could be reserved");
-            continue;
-        }
-        a.ids.insert(event_id.clone());
-        let event = ChannelAttentionEvent {
+    let incoming: Vec<ChannelAttentionEvent> = new
+        .into_iter()
+        .map(|n| ChannelAttentionEvent {
             bot_id: bot.bot_id.clone(),
-            thread_id: n.thread,
             request_id: n.request.as_ref().map(|r| r.request_id.clone()),
             request: n.request,
-            event_id,
-            sequence: a.next,
+            // v1 attentionEventIdFor(task, generation, kind:identity); GOAT 2 threads have one
+            // generation.
+            event_id: format!("{}:1:{}:{}", n.thread, kind_word(&n.kind), n.identity),
+            thread_id: n.thread,
+            // Numbered by [drain], in arrival order.
+            sequence: 0,
             kind: n.kind,
             generation: 1,
             occurred_at: crate::util::now_rfc3339(),
             bot_name: bot.name.clone(),
-        };
-        a.next += 1;
-        a.newest = event.sequence;
-        a.events.push(event.clone());
-        written.push(event);
-    }
-    if written.is_empty() {
-        return;
-    }
-    let pruned = prune(&mut a);
-    let write = if pruned {
-        FileWrite::Rewrite(a.events.clone())
-    } else {
-        FileWrite::Append(written)
-    };
-    if writer.send(write).is_err() {
-        tracing::warn!("attention writer stopped: events kept in memory only");
-    }
-    let last = a.newest;
-    drop(a);
-    host.inner.bot.alerts_seq.send_replace(last);
+        })
+        .collect();
+    // Memory only: events that cannot be numbered yet (store not loaded, reservation used up)
+    // wait in the queue for [settle]; nothing here reads the disk or waits.
+    let mut a = host.inner.bot.alerts.lock().expect("alerts");
+    let writer = writer_of(host, &mut a);
+    let written = admit(&mut a, writer.as_ref(), incoming);
+    commit(host, a, writer, written);
 }
 
 /// Events after `sequence`, oldest first, at most [PAGE_SIZE] (v1 attention feed page).
@@ -509,8 +656,9 @@ pub(crate) fn noted(host: &Host, thread: &ThreadId, lines: &[LogLine]) {
 /// that one from spawn_blocking, or once when the feed starts); memory only after that. While
 /// the store cannot be read (preload failed) every call tries again and returns the error.
 pub fn events_after(host: &Host, sequence: u64) -> Result<Vec<ChannelAttentionEvent>, AlertsError> {
+    ensure_loaded(host)?;
+    settle(host);
     let mut a = host.inner.bot.alerts.lock().expect("alerts");
-    load(host, &mut a)?;
     prune(&mut a);
     Ok(a.events
         .iter()
@@ -522,8 +670,9 @@ pub fn events_after(host: &Host, sequence: u64) -> Result<Vec<ChannelAttentionEv
 
 /// The oldest kept and the newest handed-out sequence. Same disk rule as [events_after].
 pub fn bounds(host: &Host) -> Result<AlertBounds, AlertsError> {
+    ensure_loaded(host)?;
+    settle(host);
     let mut a = host.inner.bot.alerts.lock().expect("alerts");
-    load(host, &mut a)?;
     prune(&mut a);
     Ok(AlertBounds {
         oldest_kept: a.events.first().map(|e| e.sequence),
@@ -555,6 +704,64 @@ pub fn set_alerts_mode(host: &Host, mode: GoatBotAlerts) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ev(id: &str) -> ChannelAttentionEvent {
+        let mut e: ChannelAttentionEvent = serde_json::from_str(&line(0)).unwrap();
+        e.event_id = id.to_owned();
+        e
+    }
+
+    fn loaded_from(a: &mut Alerts, next: u64) {
+        a.loaded = true;
+        a.next = next;
+        a.reserved = Arc::new(AtomicU64::new(next + SEQ_BLOCK));
+        a.requested = next + SEQ_BLOCK;
+    }
+
+    /// Lane E 1: once events wait, a new one goes behind them, so sequences follow arrival.
+    #[test]
+    fn waiting_events_are_numbered_in_arrival_order() {
+        let (tx, _rx) = std::sync::mpsc::channel::<FileWrite>();
+        let mut a = Alerts::default();
+        assert!(
+            admit(&mut a, None, vec![ev("e1"), ev("e2")]).is_empty(),
+            "not loaded"
+        );
+        assert_eq!(a.queue.len(), 2);
+        loaded_from(&mut a, 1);
+        let out = admit(&mut a, Some(&tx), vec![ev("e3"), ev("e1")]);
+        let got: Vec<_> = out
+            .iter()
+            .map(|e| (e.event_id.as_str(), e.sequence))
+            .collect();
+        assert_eq!(
+            got,
+            [("e1", 1), ("e2", 2), ("e3", 3)],
+            "a repeat of e1 is not queued twice"
+        );
+        assert!(a.queue.is_empty() && a.queued_ids.is_empty());
+    }
+
+    /// Lane E 2: events dropped at the queue cap leave exactly their numbers unused.
+    #[test]
+    fn a_full_queue_drops_the_oldest_and_skips_their_numbers() {
+        let (tx, _rx) = std::sync::mpsc::channel::<FileWrite>();
+        let mut a = Alerts::default();
+        let many: Vec<_> = (0..QUEUE_LIMIT + 2).map(|i| ev(&format!("e{i}"))).collect();
+        assert!(admit(&mut a, None, many).is_empty());
+        assert_eq!((a.queue.len(), a.lost), (QUEUE_LIMIT, 2));
+        assert_eq!(a.queue.front().unwrap().event_id, "e2", "the oldest went");
+        loaded_from(&mut a, 10);
+        let out = drain(&mut a, Some(&tx));
+        assert_eq!(out.len(), QUEUE_LIMIT);
+        assert_eq!(
+            out[0].sequence, 12,
+            "10 and 11 belong to the two lost events"
+        );
+        assert_eq!(out.last().unwrap().sequence, 11 + QUEUE_LIMIT as u64);
+        assert_eq!(a.lost, 0);
+        assert_eq!(a.next, 12 + QUEUE_LIMIT as u64);
+    }
 
     /// cc-02 P2: a used-up reservation never waits inside publish; it asks the writer again on
     /// every miss and the event is dropped.
