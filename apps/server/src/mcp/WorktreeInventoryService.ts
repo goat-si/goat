@@ -148,6 +148,13 @@ export function worktreeThreadBusy(thread: OrchestrationV2ThreadShell, nowMs: nu
   );
 }
 
+interface ListedWorktree {
+  readonly path: string;
+  readonly repository: string;
+  readonly main: boolean;
+  readonly inspect: Effect.Effect<WorktreeFacts>;
+}
+
 interface WorktreeFacts {
   readonly entry: WorktreeMcpInventoryEntry;
   readonly head: string | null;
@@ -401,12 +408,7 @@ const make = Effect.gen(function* () {
       return (yield* listRepository(repo, context)) ?? [];
     }
     const seen = new Set<string>();
-    const entries: Array<{
-      path: string;
-      repository: string;
-      main: boolean;
-      inspect: Effect.Effect<WorktreeFacts>;
-    }> = [];
+    const entries: ListedWorktree[] = [];
     for (const root of repositories) {
       const scanned = yield* listRepository(root, context);
       if (scanned === null) continue;
@@ -509,14 +511,29 @@ const make = Effect.gen(function* () {
   const inventory: WorktreeInventoryService["Service"]["inventory"] = (input) =>
     scan(input.repo).pipe(Effect.map((facts) => ({ worktrees: facts.map((fact) => fact.entry) })));
 
+  const inspectTarget = Effect.fnUntraced(function* (
+    entries: ReadonlyArray<ListedWorktree>,
+    key: string,
+  ) {
+    let match: ListedWorktree | undefined;
+    for (const entry of entries) {
+      if ((yield* real(entry.path)) !== key) continue;
+      if (match !== undefined)
+        return yield* failure(
+          "invalid_request",
+          "Multiple registered Git worktree paths resolve to " + key + ".",
+        );
+      match = entry;
+    }
+    return match === undefined ? null : yield* match.inspect;
+  });
+
   /** Re-reads one worktree's facts, so a decision uses the state under the lease. */
   const reread = (repository: string, key: string) =>
     Effect.gen(function* () {
       const { context } = yield* loadContext;
       const entries = (yield* listRepository(repository, context)) ?? [];
-      for (const entry of entries)
-        if ((yield* real(entry.path)) === key) return yield* entry.inspect;
-      return null;
+      return yield* inspectTarget(entries, key);
     });
 
   /**
@@ -762,14 +779,8 @@ const make = Effect.gen(function* () {
     // A folder that still exists names its own repository, which must be a
     // project's; a missing one is found among the project repositories.
     const exists = yield* fs.exists(requested).pipe(Effect.orElseSucceed(() => false));
-    const candidates = yield* scan(exists ? requested : undefined);
-    let target: WorktreeFacts | undefined;
-    for (const facts of candidates)
-      if ((yield* real(facts.entry.path)) === key) {
-        target = facts;
-        break;
-      }
-    if (target === undefined)
+    const target = yield* inspectTarget(yield* list(exists ? requested : undefined), key);
+    if (target === null)
       return yield* failure(
         "invalid_request",
         requested +
@@ -927,19 +938,21 @@ const make = Effect.gen(function* () {
     if (!(yield* fs.exists(requested).pipe(Effect.orElseSucceed(() => false))))
       return kept("its folder is already gone");
     const key = yield* real(requested);
-    const scanned = yield* scan(requested).pipe(Effect.result);
-    if (scanned._tag === "Failure") return kept(scanned.failure.message);
-    let target: WorktreeFacts | undefined;
-    for (const candidate of scanned.success)
-      if ((yield* real(candidate.entry.path)) === key) target = candidate;
-    if (target === undefined) return kept("it is no longer a worktree of a GOAT project");
-    // A link to a worktree would delete a checkout under a name nobody reviewed.
-    if (target.entry.path !== requested) return kept("it is an alias of " + target.entry.path);
-    const found = target;
+    const result = yield* list(requested).pipe(
+      Effect.flatMap((entries) => inspectTarget(entries, key)),
+      Effect.result,
+    );
+    if (result._tag === "Failure") return kept(result.failure.message);
+    const found = result.success;
+    if (found === null) return kept("it is no longer a worktree of a GOAT project");
+    // A link to a worktree resolves to a checkout the caller did not name.
+    if (found.entry.path !== requested) return kept("it is an alias of " + found.entry.path);
     return yield* withLeases(
       found.leaseKeys,
       Effect.gen(function* () {
-        const current = yield* reread(found.entry.repository, key);
+        const refreshed = yield* reread(found.entry.repository, key).pipe(Effect.result);
+        if (refreshed._tag === "Failure") return kept(refreshed.failure.message);
+        const current = refreshed.success;
         if (current === null) return kept("it is no longer a worktree of a GOAT project");
         const blocker = abandonedWorktreeBlocker(current, input);
         if (blocker !== null) return kept(blocker);
