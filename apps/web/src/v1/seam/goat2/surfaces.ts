@@ -11,6 +11,7 @@ import { SettingsNavFrame } from "./SettingsNavFrame";
 import { Goat2ModelPicker } from "./Goat2ModelPicker";
 import { BotModelSettings as BotModel } from "./BotModelSettings";
 import { V1ThreadTimeline as ThreadTimeline } from "./timeline/V1ThreadTimeline.tsx";
+export { openThreadFindForId } from "./timeline/openThreadFind.ts";
 import { V1ThreadProjectScripts as ThreadProjectScripts, V1ThreadTerminal as ThreadTerminal, useThreadTerminalDrawer as useTerminalDrawer } from "./V1ThreadTerminal.tsx";
 import { V1ThreadNotesButton as ThreadNotesButton } from "./notes/V1ThreadNotesButton.tsx";
 import { closeThreadRightPanelTab as closeRightPanelTab, toggleThreadDiffPanel as toggleDiffPanel, toggleThreadRightPanel as toggleRightPanel, V1ThreadRightPanel as ThreadRightPanel, useThreadRightPanel as useRightPanel } from "./rightPanel/V1ThreadRightPanel.tsx";

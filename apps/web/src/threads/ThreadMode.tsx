@@ -4,6 +4,7 @@
 // resolved look; this file maps GOAT 2 data onto them.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes, type ReactNode } from "react";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
+import { openThreadFindForId } from "@v1/surfaces";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
@@ -173,6 +174,18 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
   // machine is missing for a moment and must show as opening, never as a new-thread draft.
   const snap = useHostSelector((s) => ({ cards: s.state.cards, cardsCaughtUp: cardsSettled(s.state), fromCache: s.fromCache, connection: s.connection }));
   const selected = ui.threadId ? snap.cards[ui.threadId] ?? null : null;
+  useEffect(() => {
+    const onFind = (event: Event) => setUi({ threadId: (event as CustomEvent<string>).detail });
+    const onKey = (event: KeyboardEvent) => {
+      if (selected && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "f") {
+        event.preventDefault();
+        openThreadFindForId(selected.id);
+      }
+    };
+    window.addEventListener("goat2-open-find-thread", onFind);
+    window.addEventListener("keydown", onKey);
+    return () => { window.removeEventListener("goat2-open-find-thread", onFind); window.removeEventListener("keydown", onKey); };
+  }, [selected, setUi]);
   const bellCount = needsYouCount(Object.values(snap.cards));
   const sidebarWidth = useThreadSidebarWidth({ insetLeft: TITLEBAR_LEFT - RAIL, railWidth: RAIL, bellCount: bellCount });
   const client = useClient();
@@ -780,7 +793,7 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
         // v1 CSS is scoped to [data-v1] descendants, so the boundary itself is laid out inline.
         <V1Boundary data-timeline={card.id} style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0 }}>
           <div className="relative flex min-h-0 flex-1 flex-col bg-background">
-          <V1ThreadTimeline threadId={card.id} lines={view.lines} streaming={fenced ? NO_STREAMING : view.streaming} stopped={fenced} streamKinds={view.streamKinds} running={fenced ? NO_RUNNING : view.running} onOpenThread={onStarted} rowsFilter={rowsFilter}
+          <V1ThreadTimeline enableFind threadId={card.id} lines={view.lines} streaming={fenced ? NO_STREAMING : view.streaming} stopped={fenced} streamKinds={view.streamKinds} running={fenced ? NO_RUNNING : view.running} onOpenThread={onStarted} rowsFilter={rowsFilter}
             cwd={card.engine.cwd} awaitingUser={dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null}
             history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, onLoadOlder: () => client.readOlder(card.id) }}
             pending={pending}

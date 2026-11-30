@@ -33,6 +33,7 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
   it("offers v1's thread actions in v1's order, the host-backed ones live", () => {
     const { items } = threadMenuItems(card(), NOW);
     expect(items.map((item) => item.id)).toEqual([
+      "find",
       "pin",
       "settle",
       "snooze",
@@ -45,7 +46,7 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
       "archive",
       "delete",
     ]);
-    for (const id of ["pin", "settle", "snooze", "rename", "regenerate-title", "auto-settle", "copy", "archive", "delete"]) live(items, id);
+    for (const id of ["find", "pin", "settle", "snooze", "rename", "regenerate-title", "auto-settle", "copy", "archive", "delete"]) live(items, id);
     expect(flat(byId(items, "copy")?.children ?? []).map((item) => item.id)).toEqual(["copy-path", "copy-thread", "copy-thread-id"]);
   });
 

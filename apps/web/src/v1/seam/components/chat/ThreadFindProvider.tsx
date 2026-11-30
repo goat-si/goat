@@ -1,5 +1,10 @@
-// Seam (lane F, wp7 / message markdown): replaces v1 apps/web/src/components/chat/ThreadFindProvider.tsx @916b5cc. No find-in-thread bar in GOAT 2 yet: the timeline gets no find state (v1's null context).
-// Listed in docs/PROVENANCE.md (v1 bridge table).
+// GOAT 2's find adapter supplies v1 MessagesTimeline's find context.
 import { createContext } from "react";
-
-export const ThreadFindTimelineContext = createContext<{ readonly findOpen?: boolean } | null>(null);
+import type { ThreadFindMatch } from "../../../components/chat/threadFind.ts";
+export const ThreadFindTimelineContext = createContext<{
+  readonly findOpen?: boolean;
+  readonly findExpanded?: boolean;
+  readonly findQuery?: string;
+  readonly activeFindMatch?: ThreadFindMatch | null;
+  readonly findNavigationId?: number;
+} | null>(null);
