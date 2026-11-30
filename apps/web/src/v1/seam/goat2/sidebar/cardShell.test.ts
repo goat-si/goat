@@ -123,6 +123,10 @@ describe("rowPreviewOf (owner 2026-11-30 three-line rows)", () => {
     expect(rowPreviewOf({ needsYou: null, latestAnswerExcerpt: "- **Done:** ran `pnpm test`" })).toBe("Done: ran pnpm test");
     expect(rowPreviewOf({ needsYou: null, latestAnswerExcerpt: "> quoted [the docs](https://x.y/z)" })).toBe("quoted the docs");
     expect(rowPreviewOf({ needsYou: null, latestAnswerExcerpt: "1. first step" })).toBe("first step");
+    expect(rowPreviewOf({ needsYou: null, latestAnswerExcerpt: "> - nested item" })).toBe("nested item");
+    expect(rowPreviewOf({ needsYou: null, latestAnswerExcerpt: "- [ ] write the test" })).toBe("write the test");
+    expect(rowPreviewOf({ needsYou: null, latestAnswerExcerpt: "2*3 for *.ts in __init__, *really* fine" })).toBe("2*3 for *.ts in __init__, really fine");
+    expect(rowPreviewOf({ needsYou: null, latestAnswerExcerpt: "![diagram](https://x.y/d.png) attached" })).toBe("diagram attached");
     expect(rowPreviewOf({ needsYou: null, latestAnswerExcerpt: "```ts" + nlc + "const run_tests = 1;" })).toBe("const run_tests = 1;");
   });
 });

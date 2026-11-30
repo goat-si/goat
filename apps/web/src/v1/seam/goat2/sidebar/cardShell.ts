@@ -208,13 +208,21 @@ const NEWLINE = "\n";
 const FENCE = "```";
 
 /** One line of an answer as plain text: a code fence line is skipped (empty), and heading, quote and list markers,
- * bold and emphasis stars, inline code marks and link targets are dropped (single underscores stay: snake_case names), so a preview never shows markdown (cc-03 P3 on 91f31085). */
+ * paired bold / emphasis stars and inline code marks and link or image targets are dropped (lone stars and every underscore stay:
+ * 2*3, *.ts, __init__, snake_case names), so a preview never shows markdown (cc-03 P3 on 91f31085). */
 function plainLine(line: string): string {
   const trimmed = line.trim();
   if (trimmed.startsWith(FENCE) || trimmed.startsWith("~~~")) return "";
-  return trimmed
-    .replace(/^(#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/, "")
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/(\*\*|__|\*|`)/g, "")
+  // Leading block markers can nest ("> - item", "- [ ] task"): drop them until none is left.
+  let text = trimmed;
+  for (let previous = ""; previous !== text; ) {
+    previous = text;
+    text = text.replace(/^(#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+|\[[ xX]\]\s+)/, "");
+  }
+  return text
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\*\*(\S(?:.*?\S)?)\*\*/g, "$1")
+    .replace(/\*(\S(?:[^*]*?\S)?)\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
     .trim();
 }

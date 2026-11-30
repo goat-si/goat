@@ -27,15 +27,17 @@ export function NowStrip({ items, providers, onOpen }: {
         const provider = providers?.find((p) => p.instanceId === card.engine.providerInstanceId) ?? null;
         const machine = card.machine?.name ?? null;
         return (
-          <div key={card.id} role="button" tabIndex={0} data-now-item={item.kind} data-now-thread={card.id} onClick={open} onKeyDown={onKeyDown}
-            aria-label={item.kind === "needs-you" ? `${card.title}: ${item.question}` : `${card.title}, working`}
+          // A needs-you card's one control is its Answer button (a click anywhere on the card does the same for the
+          // mouse); a running card has no inner control, so the card itself is the button (cc-03 P3: no button in a button).
+          <div key={card.id} data-now-item={item.kind} data-now-thread={card.id} onClick={open}
+            {...(item.kind === "running" ? { role: "button", tabIndex: 0, onKeyDown, "aria-label": `${card.title}, working` } : {})}
             style={{ backgroundColor: "#FFFFFF", border: "1px solid #ECECEC", borderRadius: 10, cursor: "pointer", display: "flex", flexDirection: "column", gap: 2, padding: "8px 10px" }}>
             {item.kind === "needs-you" ? (
               <>
                 <div style={{ alignItems: "center", display: "flex", gap: 6, minWidth: 0 }}>
                   <NeedsYouDot />
                   <span style={{ ...text(13, INK, 500), ...oneLine, flex: 1 }}>{item.question}</span>
-                  <button type="button" data-now-answer="" onClick={(e) => { e.stopPropagation(); open(); }}
+                  <button type="button" data-now-answer="" aria-label={`Answer: ${item.question} (${card.title})`} onClick={(e) => { e.stopPropagation(); open(); }}
                     style={{ ...text(12, INK, 500), backgroundColor: "#FFFFFF", border: "1px solid #E2E2E2", borderRadius: 999, cursor: "pointer", flexShrink: 0, padding: "1px 8px" }}>
                     Answer
                   </button>

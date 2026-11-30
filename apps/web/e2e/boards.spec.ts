@@ -1490,6 +1490,9 @@ test("the bot home's Now strip lists what needs you first, at most three, and a 
   // A thread's card opens that thread in thread mode.
   const thread = strip.locator('[data-now-item="needs-you"]', { hasText: "Which columns?" });
   const id = await thread.getAttribute("data-now-thread");
+  // One control per needs-you card: its Answer button, named by the question (the card itself is not a button).
+  expect(await thread.getAttribute("role")).toBeNull();
+  await expect(page.getByRole("button", { name: /^Answer: Which columns/ })).toBeVisible();
   await thread.locator("[data-now-answer]").click();
   await expect(page.locator("[data-timeline]").first()).toHaveAttribute("data-timeline", id!);
 });
