@@ -1,0 +1,6 @@
+# W6-W4: Verbatim GOAT 1 Settings › Shortcuts (KeybindingsSettingsPanel @916b5ccc1b2).
+apps/web/src/components/settings/KeybindingsSettings.tsx
+apps/web/src/components/settings/KeybindingSettingsParts.tsx
+apps/web/src/components/settings/KeybindingPill.tsx
+apps/web/src/components/settings/keybindingsSearchEscape.ts
+apps/web/src/components/settings/useKeybindingDisplayLabel.ts

@@ -10,6 +10,11 @@ import { V1Fixture as Fixture } from "../fixture/V1Fixture.tsx";
 import { setGoat2Location, setGoat2Navigator } from "../npm/tanstack-react-router";
 import { installProviderPort as installPort, type ProviderPort } from "./providerPort";
 import { AppearanceSettingsScreen as AppearanceScreen } from "./AppearanceSettingsScreen";
+import { ShortcutsSettingsScreen as ShortcutsScreen } from "./ShortcutsSettingsScreen";
+import {
+  isDefaultKeybindingCommand as isDefaultKeybindingCommandFn,
+  resolveCommandForKeyboardEvent as resolveKeybindingCommandFn,
+} from "./keybindingsStore";
 import { setTheme as setThemeFn, useTheme as useThemeFn } from "../hooks/useTheme";
 import { initializeAppearance as initializeAppearanceFn } from "../hooks/useAppearancePrefs";
 import {
@@ -132,6 +137,23 @@ export const V1QRCodeSvg: typeof Api.V1QRCodeSvg = QRCodeSvg;
 // so the boundary accepts the plain GOAT 2 shape.
 export const installProviderPort: typeof Api.installProviderPort = (port) => installPort(port as ProviderPort | null);
 export const AppearanceSettingsScreen: typeof Api.AppearanceSettingsScreen = AppearanceScreen;
+export const ShortcutsSettingsScreen: typeof Api.ShortcutsSettingsScreen = ShortcutsScreen;
+export const resolveKeybindingCommand: typeof Api.resolveKeybindingCommand = (event, context) =>
+  resolveKeybindingCommandFn(
+    {
+      key: event.key,
+      metaKey: event.metaKey,
+      ctrlKey: event.ctrlKey,
+      altKey: event.altKey,
+      shiftKey: event.shiftKey,
+      ...(event.code !== undefined ? { code: event.code } : {}),
+      ...(event.repeat !== undefined ? { repeat: event.repeat } : {}),
+      ...(event.target !== undefined ? { target: event.target } : {}),
+    },
+    context,
+  );
+export const isDefaultKeybindingCommand: typeof Api.isDefaultKeybindingCommand = (command) =>
+  isDefaultKeybindingCommandFn(command as never);
 export const useTheme: typeof Api.useTheme = useThemeFn;
 export const setTheme: typeof Api.setTheme = setThemeFn;
 export const openCommandPalette: typeof Api.openCommandPalette = (detail) => openCommandPaletteBus(detail);

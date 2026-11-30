@@ -1,9 +1,20 @@
 // Seam for v1 apps/web/src/components/settings/SettingsScopeContext.tsx (goat 916b5ccc1b2): GOAT 2 renders settings for
-// its one environment without v1's scope picker, so no scope provider is mounted and useOptionalSettingsScope() is
-// null, the case v1's settingsLayout already handles. The value type keeps the fields v1 readers use.
+// its one environment without v1's scope picker, so useOptionalSettingsScope() stays null (handled by settingsLayout),
+// while useSettingsScope() returns GOAT 2's single local environment with reactive serverConfig.keybindings for
+// KeybindingsSettingsPanel (W6-W4).
+import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ProjectId } from "@goat/contracts";
+import * as Option from "effect/Option";
 
-import type { EnvironmentPresentation } from "../../state/environments";
+import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../../goat2/environment";
+import { goat2SettingsAtom } from "../../goat2/providerPort";
+import { usePrimaryEnvironment, type EnvironmentPresentation } from "../../state/environments";
+import {
+  EMPTY_SERVER_PROVIDERS,
+  goat2Platform,
+  primaryServerKeybindingsAtom,
+  type Goat2ServerConfig,
+} from "../../state/server";
 import type { ScopedSettingsEnvironment, ScopedSettingsTarget } from "./scopedSettings";
 
 export interface SettingsScopeSearch {
@@ -34,6 +45,74 @@ export interface SettingsScopeValue {
   readonly selectScope: (next: SettingsScopeSearch) => void;
 }
 
+const FALLBACK_ENTRY: EnvironmentPresentation["entry"] = {
+  target: { _tag: "PrimaryConnectionTarget", label: GOAT2_ENVIRONMENT_LABEL },
+  profile: Option.none(),
+  enabled: true,
+};
+
+const noopSelectScope = (_next: SettingsScopeSearch) => {};
+
 export function useOptionalSettingsScope(): SettingsScopeValue | null {
   return null;
+}
+
+export function useSettingsScope(): SettingsScopeValue {
+  const primary = usePrimaryEnvironment();
+  const keybindings = useAtomValue(primaryServerKeybindingsAtom);
+  const settings = useAtomValue(goat2SettingsAtom);
+
+  const serverConfig: Goat2ServerConfig = primary?.serverConfig
+    ? { ...primary.serverConfig, keybindings }
+    : {
+        environment: {
+          environmentId: GOAT2_ENVIRONMENT_ID,
+          label: GOAT2_ENVIRONMENT_LABEL,
+          platform: goat2Platform(),
+          capabilities: {
+            modelCatalogRefresh: true,
+            projectProviderInstanceOverrides: false,
+            providerInstancePreconditions: false,
+          },
+        },
+        keybindings,
+        keybindingsConfigPath: null,
+        providers: EMPTY_SERVER_PROVIDERS,
+        settings,
+      };
+
+  const environment: EnvironmentPresentation = {
+    environmentId: primary?.environmentId ?? GOAT2_ENVIRONMENT_ID,
+    label: primary?.label ?? GOAT2_ENVIRONMENT_LABEL,
+    displayUrl: primary?.displayUrl ?? null,
+    relayManaged: primary?.relayManaged ?? false,
+    entry: primary?.entry ?? FALLBACK_ENTRY,
+    connection: { phase: "connected", error: null, traceId: null },
+    serverConfig,
+  };
+
+  const scopedEnv: ScopedSettingsEnvironment = {
+    environmentId: environment.environmentId,
+    label: environment.label,
+    connection: { phase: "connected" },
+    serverConfig,
+  };
+
+  return {
+    scope: {
+      kind: "environment",
+      label: environment.label,
+      environmentIds: [environment.environmentId],
+    },
+    search: {},
+    groups: [],
+    environments: [environment],
+    environment,
+    connectedEnvironments: [scopedEnv],
+    targets: [],
+    target: null,
+    singleEnvironment: true,
+    deviceOnly: false,
+    selectScope: noopSelectScope,
+  };
 }

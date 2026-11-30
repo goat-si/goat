@@ -30,9 +30,10 @@ import { SETTINGS_GROUPS, SettingsNav, settingsSection } from "./settings/Settin
 import { PlannedSettingsPage } from "./settings/PlannedSettingsPage.tsx";
 import { AppearanceSettingsMain, SETTINGS_APPEARANCE_PATH } from "./settings/AppearanceSettingsPage.tsx";
 import { NotificationsSettingsMain, SETTINGS_NOTIFICATIONS_PATH } from "./settings/NotificationsPage.tsx";
+import { SETTINGS_KEYBINDINGS_PATH, ShortcutsSettingsMain } from "./settings/ShortcutsSettingsPage.tsx";
 import { AboutSettingsMain, SETTINGS_ABOUT_PATH } from "./settings/AboutSettingsPage.tsx";
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
-import { closeThreadRightPanelTab, GeneralSettingsScreen, Goat2BrowserHost, installProviderPort, isConfirmDialogActive, openCommandPalette, RailAccountMenu, resolveHostThreadSearcher, setV1Location, setV1Navigator, SkillsMcpSettingsScreen, toggleThreadDiffPanel, toggleThreadRightPanel, usePublishHostProjects, useV1InboxSummary, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1InboxScreen, V1ThreadTimeline } from "@v1/surfaces";
+import { closeThreadRightPanelTab, GeneralSettingsScreen, Goat2BrowserHost, installProviderPort, isConfirmDialogActive, isDefaultKeybindingCommand, openCommandPalette, RailAccountMenu, resolveHostThreadSearcher, resolveKeybindingCommand, setV1Location, setV1Navigator, SkillsMcpSettingsScreen, toggleThreadDiffPanel, toggleThreadRightPanel, usePublishHostProjects, useV1InboxSummary, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1InboxScreen, V1ThreadTimeline } from "@v1/surfaces";
 import { ContextUsageRing } from "./threads/ContextUsageRing.tsx";
 import { deriveStatusBanners, StatusBanners } from "./threads/StatusBanners.tsx";
 import { useProviderUsage } from "./agents/useProviderUsage.ts";
@@ -49,6 +50,12 @@ import { BotSettingsMain } from "./providers/BotSettings.tsx";
 import { useProviderLock } from "./providers/lock.ts";
 import { followUpModeOf } from "./host/followUpMode.ts";
 import { useDesktopBridges } from "./desktop/useDesktopBridges.ts";
+
+/** Live resolved keybinding lookup for daily shell shortcuts (W6-W4). */
+const liveShortcutLookup = {
+  resolveCommand: resolveKeybindingCommand,
+  isDefaultCommandBinding: isDefaultKeybindingCommand,
+} as const;
 
 const btn = (label: string, onClick: () => void, extra: P.El = {}): P.El => ({
   role: "button", tabIndex: 0, "aria-label": label, onClick, onKeyDown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } }, ...extra,
@@ -121,11 +128,15 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   // Where lifted v1 code navigates (v1 useNavigate / Link): settings paths open Settings (bare /settings -> General,
   // /settings/connections -> Machines), /projects/<key> opens Projects settings, /fleet opens Fleet, /decisions opens
   // Inbox, and "/<environmentId>/<threadId>" opens the thread (or its bot if it is a bot's home thread).
+  const [settingsHash, setSettingsHash] = useState("");
   useEffect(() => {
     setV1Navigator((to) => {
       const cur = shortcutStateRef.current;
       const patch = resolveV1Navigation(to, { bots: cur.rows, projects: cur.projects });
-      if (patch) setUi(patch);
+      if (patch) {
+        setSettingsHash(to.hash ?? "");
+        setUi(patch);
+      }
     });
   }, [setUi]);
   // Where lifted v1 code reads it is (v1 useLocation): the open settings page, so v1 settings parts (page lead, search
@@ -133,8 +144,10 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const settingsPath = ui.mode === "settings" ? ui.settingsPath ?? SETTINGS_PROVIDERS_PATH : null;
   const settingsSearch = ui.mode === "settings" ? ui.settingsSearch : undefined;
   useEffect(() => {
-    if (settingsPath !== null) setV1Location({ pathname: settingsPath, search: settingsSearch ?? {} });
-  }, [settingsPath, settingsSearch]);
+    if (settingsPath !== null) {
+      setV1Location({ pathname: settingsPath, hash: settingsHash, search: settingsSearch ?? {} });
+    }
+  }, [settingsPath, settingsSearch, settingsHash]);
   const rows = useMemo(() => botRows(hostState), [hostState]);
   useDesktopBridges({
     cards: hostState.cards,
@@ -169,7 +182,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         confirmDialogActive: isConfirmDialogActive(),
         canStopTurn,
       });
-      const action = resolveDailyShortcut(e, ctx);
+      const action = resolveDailyShortcut(e, ctx, liveShortcutLookup);
       if (!action) return;
       switch (action.type) {
         case "open_command_palette":
@@ -401,6 +414,8 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
             </V1Boundary>} />
         : ui.settingsPath === SETTINGS_NOTIFICATIONS_PATH
           ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<NotificationsSettingsMain />} />
+        : ui.settingsPath === SETTINGS_KEYBINDINGS_PATH
+          ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<ShortcutsSettingsMain hash={settingsHash} />} />
         : ui.settingsPath === SETTINGS_ABOUT_PATH
           ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<AboutSettingsMain />} />
         : ui.settingsPath === SETTINGS_MACHINES_PATH

@@ -8,6 +8,8 @@ export const SETTINGS_INTEGRATIONS_PATH = "/settings/integrations";
 export const SETTINGS_GENERAL_PATH = "/settings/general";
 /** Settings > Appearance: reactive theme mode, contrast, diff colors, typography, and motion (Wave 6-W3). */
 export const SETTINGS_APPEARANCE_PATH = "/settings/appearance";
+/** Settings > Shortcuts: verbatim GOAT 1 KeybindingsSettingsPanel (Wave 6-W4). */
+export const SETTINGS_KEYBINDINGS_PATH = "/settings/keybindings";
 /** Settings > Archived threads: v1's archived thread list with Unarchive (P5-T, settings/ArchivedThreadsPage.tsx). */
 export const SETTINGS_ARCHIVED_PATH = "/settings/archived";
 export const SETTINGS_PROJECTS_PATH = "/settings/projects";

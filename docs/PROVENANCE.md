@@ -2929,6 +2929,33 @@ Owner ruling (Aside): replace the custom Wave 6-W2 palette (`c50d19d6e62`) and d
 | `seam/components/{BranchToolbar.logic.ts,promoteThread.ts}`, `seam/components/chat/{ChatComposer.tsx,guestShareAvailability.ts,guestShareDialogState.ts,sshThreadHandoffActionBus.ts}`, `seam/components/promptLinks/copyPromptLink.ts`, `seam/components/files/ProjectFilePicker.tsx`, `seam/components/search/ProjectContentSearchDialog.tsx`, `seam/components/preview/{browserClaimPaletteItem.tsx,findAvailability.ts}`, `seam/components/pullRequest/{LinkPullRequestDialog.tsx,pullRequestListPreferences.ts}`, `seam/components/settings/MemorySettings.logic.ts`, `seam/components/sidebar/SidebarViewToggles.tsx`, `seam/connection/{desktopLocal.ts,useDesktopLocalBootstraps.ts}`, `seam/lib/copyThreadReference.ts`, `seam/{globalAgentRoute.ts,globalAgentStore.ts}`, `seam/notes/notesPaletteItems.tsx`, `seam/rpc/notes/atoms.ts`, `seam/packages/client-runtime/src/connection/{index.ts,presentation.ts}` | matching v1 modules (`@916b5ccc1b2`) | thin type-safe bridges and honest stubs keeping verbatim lifted `CommandPalette` cluster compiling and running with zero edits to lifted files |
 | `apps/web/src/App.tsx`, `apps/web/src/threads/ThreadMode.tsx`, `apps/web/src/v1/seam/goat2/{surfaces.ts,surfaces.types.ts}` | — | mounts one single `<V1CommandPalette>` at app root, publishes host projects globally (`usePublishHostProjects`), delegates `Cmd+K` exclusively to v1 `CommandPalette` (blocked only while `isConfirmDialogActive()`), routes bot/thread/settings/inbox navigation via `setV1Navigator`, and removes the duplicate `AddProjectPalette` mount |
 
+## Wave 6-W4 — Settings › Shortcuts (`KeybindingsSettingsPanel`, verbatim `v1-lift`)
+
+Lifts GOAT 1's `Settings › Shortcuts` (`KeybindingsSettingsPanel`) verbatim via `scripts/v1-lift.d/shortcuts.txt` and backs it with a local persistent keybindings store (`localStorage` key `"goat2:keybindings.v1"`) synced live with GOAT 2's daily shell shortcuts and lifted `CommandPalette`.
+
+### Verbatim Lifted Files (`scripts/v1-lift.d/shortcuts.txt`, GOAT 1 `@916b5ccc1b2`)
+
+| GOAT 2 path (`apps/web/src/v1/...`) | v1 source (`@916b5ccc1b2`) | How |
+|---|---|---|
+| `components/settings/KeybindingsSettings.tsx` | `apps/web/src/components/settings/KeybindingsSettings.tsx` | verbatim (`v1-lift.d/shortcuts.txt`) |
+| `components/settings/KeybindingSettingsParts.tsx` | `apps/web/src/components/settings/KeybindingSettingsParts.tsx` | verbatim (`v1-lift.d/shortcuts.txt`) |
+| `components/settings/KeybindingPill.tsx` | `apps/web/src/components/settings/KeybindingPill.tsx` | verbatim (`v1-lift.d/shortcuts.txt`) |
+| `components/settings/keybindingsSearchEscape.ts` | `apps/web/src/components/settings/keybindingsSearchEscape.ts` | verbatim (`v1-lift.d/shortcuts.txt`) |
+| `components/settings/useKeybindingDisplayLabel.ts` | `apps/web/src/components/settings/useKeybindingDisplayLabel.ts` | verbatim (`v1-lift.d/shortcuts.txt`) |
+
+### Bridged / Extended Seams & GOAT 2 Wiring
+
+| GOAT 2 path | v1 source (`@916b5ccc1b2`) | How |
+|---|---|---|
+| `apps/web/src/v1/seam/goat2/keybindingsStore.ts` | `apps/server/src/keybindings.ts` (`L103-193, L689-766`) | ports GOAT 1's `keybindingRuleIdentity`, sibling-default preservation on first override of multi-default commands, `replace` target removal (edit, unassign `when: "false"`, reset-to-default), `removeKeybindingRule`, `MAX_KEYBINDINGS_COUNT` guard, and rule validation via `@goat/shared/keybindings`. Persists custom `KeybindingRule[]` in browser `localStorage` (`"goat2:keybindings.v1"`). |
+| `apps/web/src/v1/seam/state/server.ts` | `apps/web/src/state/server.ts` | turns `primaryServerKeybindingsAtom` into a reactive `Atom.keepAlive` subscribed to `keybindingsStore`, exposes `keybindings` + `keybindingsConfigPath: null` on `Goat2ServerConfig`, and adds `serverEnvironment.upsertKeybinding` / `serverEnvironment.removeKeybinding` commands |
+| `apps/web/src/v1/seam/components/settings/{SettingsScopeContext.tsx,settingsSearch.ts,SettingsPageLead.tsx}` | matching v1 modules | adds `useSettingsScope()` returning GOAT 2's single local environment with reactive `serverConfig.keybindings` (keeping `useOptionalSettingsScope()` returning `null`), exports `keybindingSearchAnchorId` + `KEYBINDINGS_ROWS` + Shortcuts entry in `LIVE_SETTINGS_SEARCH_ITEMS`, and adds `/settings/keybindings` lead copy |
+| `apps/web/src/v1/seam/goat2/{ShortcutsSettingsScreen.tsx,surfaces.ts,surfaces.types.ts,palette/V1CommandPalette.tsx}` | `apps/web/src/components/settings/KeybindingsSettings.tsx` | mounts verbatim `KeybindingsSettingsPanel` inside `FallbackToastProviders`, exports `ShortcutsSettingsScreen` + `resolveKeybindingCommand` + `isDefaultKeybindingCommand` across `@v1/surfaces`, and switches `V1CommandPalette`'s confirm-dialog guard from static defaults to `getResolvedKeybindings()` |
+| `apps/web/src/settings/{SettingsMode.tsx,SettingsNav.tsx,ShortcutsSettingsPage.tsx}`, `apps/web/src/ui-state/shortcuts.ts`, `apps/web/src/App.tsx` | — | activates `Settings › Shortcuts` (`/settings/keybindings`, `live: true`), forwards `#keybinding-<cmd>` hashes via `setV1Location`, and connects `resolveDailyShortcut` to live resolved keybindings (preserving `Escape -> stop_turn`, `data-keybinding-capture` suppression during recording, and `Cmd+\` fallback while `rightPanel.toggle` is unchanged) |
+
+**Honest delta vs GOAT 1 (`@916b5ccc1b2`)**:
+- **Persistence**: GOAT 1 stores custom keybindings on the host filesystem (`~/.goat/keybindings.json`) with live file watching, multi-machine fan-out, and an enabled **Open keybindings.json** editor button; GOAT 2 has no host `keybindings.json` RPC yet, so custom overrides persist per-origin in `localStorage` (`"goat2:keybindings.v1"`, synced across tabs via `storage` events) and `keybindingsConfigPath` stays `null` (honestly keeping the **Open keybindings.json** button disabled).
+- **Host / secondary surfaces**: Live rebinding and unassignment take immediate effect for `CommandPalette` (and its confirm-dialog guard) plus all daily shell shortcuts (`sidebar.toggle`, `chat.new`, `diff.toggle`, `rightPanel.toggle`, `rightPanel.close`, `thread.jump.1..9`). Other seams that still read `DEFAULT_RESOLVED_KEYBINDINGS` directly (e.g., terminal/files/side-chat local listeners) will pick up custom overrides when wired to `primaryServerKeybindingsAtom` in follow-up slices.
 | GOAT 2 path | Origin | Adaptation |
 |---|---|---|
 | `apps/web/src/host/desktopWakeups.ts`, `transport.ts` | v1 `apps/web/src/connection/desktopWakeups.ts`, `packages/client-runtime/src/connection/{wakeups,supervisor,connectedLease}.ts` @ `502ef3875c5` | Callback wakeups; host ping frames replace client probes. |

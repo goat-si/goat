@@ -1,12 +1,12 @@
 // GOAT 2 seam (G20): Single app-root mount of GOAT 1's verbatim lifted CommandPalette (@916b5ccc1b2).
 import { useEffect, useLayoutEffect, useRef } from "react";
-import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat/shared/keybindings";
 import { CommandPalette } from "../../../components/CommandPalette";
 import { overlayModeForCommand } from "../../../components/CommandPalette.logic";
 import { resolveShortcutCommand } from "../../../keybindings";
 import { subscribePanelMenuAction } from "../../../lib/panelMenuActions";
 import { V1Boundary } from "../../V1Boundary.tsx";
 import { isConfirmDialogActive } from "../confirmDialog.ts";
+import { getResolvedKeybindings } from "../keybindingsStore.ts";
 import { installPalettePort, type PaletteHostPort } from "./palettePort.ts";
 
 export type V1CommandPaletteProps = PaletteHostPort;
@@ -42,7 +42,7 @@ export function V1CommandPalette(props: V1CommandPaletteProps) {
     // ensuring no palette/theme/usage shortcut can open over an active ConfirmDialog.
     const onCaptureKeyDown = (event: KeyboardEvent) => {
       if (!isConfirmDialogActive()) return;
-      const command = resolveShortcutCommand(event, DEFAULT_RESOLVED_KEYBINDINGS, {});
+      const command = resolveShortcutCommand(event, getResolvedKeybindings(), {});
       if (
         overlayModeForCommand(command) !== null ||
         command === "appearance.cycle" ||

@@ -222,6 +222,29 @@ export declare const installProviderPort: (port: ProviderPortShape | null) => vo
 /** Settings > Appearance (Wave 6-W3, Part 6): reactive theme mode, contrast, diff colors, typography, and motion. */
 export declare const AppearanceSettingsScreen: ComponentType;
 
+/** Settings > Shortcuts (W6-W4): Verbatim GOAT 1 KeybindingsSettingsPanel backed by local custom overrides. */
+export declare const ShortcutsSettingsScreen: ComponentType;
+/** Resolves a keyboard event against the live merged keybindings (defaults + local custom overrides). */
+export declare function resolveKeybindingCommand(
+  event: {
+    readonly key: string;
+    readonly code?: string | undefined;
+    readonly metaKey: boolean;
+    readonly ctrlKey: boolean;
+    readonly altKey: boolean;
+    readonly shiftKey: boolean;
+    readonly repeat?: boolean | undefined;
+    readonly target?: EventTarget | null | undefined;
+  },
+  context: {
+    readonly platform: string;
+    readonly terminalFocus: boolean;
+    readonly editableFocus?: boolean | undefined;
+  },
+): string | null;
+/** True when a command's resolved bindings match its built-in defaults (used for Cmd+\ rightPanel.toggle fallback). */
+export declare function isDefaultKeybindingCommand(command: string): boolean;
+
 /** Reactive theme mode & appearance store (Wave 6-W3 / Wave 6-W2 Command Palette theme switching). */
 export type ThemeMode = "system" | "light" | "dark";
 export type ResolvedAppearance = "light" | "dark";

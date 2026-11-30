@@ -37,6 +37,18 @@ export interface DailyShortcutContext {
   readonly canStopTurn: boolean;
 }
 
+export interface DailyShortcutLookup {
+  readonly resolveCommand: (
+    event: ShortcutKeyEventLike,
+    context: {
+      readonly platform: string;
+      readonly terminalFocus: boolean;
+      readonly editableFocus?: boolean | undefined;
+    },
+  ) => string | null;
+  readonly isDefaultCommandBinding?: ((command: string) => boolean) | undefined;
+}
+
 export function isMacPlatform(platform: string): boolean {
   return /mac|iphone|ipad|ipod/i.test(platform);
 }
@@ -45,6 +57,7 @@ export function isMacPlatform(platform: string): boolean {
 export function resolveDailyShortcut(
   event: ShortcutKeyEventLike,
   ctx: DailyShortcutContext,
+  lookup?: DailyShortcutLookup,
 ): DailyShortcutAction | null {
   if (event.defaultPrevented || event.repeat) return null;
   // Never fire during IME composition (CJK / dead keys).
@@ -65,6 +78,55 @@ export function resolveDailyShortcut(
   ) {
     if (!ctx.canStopTurn || ctx.hasOverlay || ctx.inTerminal || ctx.inSideChat || ctx.inNonComposerInput) return null;
     return { type: "stop_turn" };
+  }
+
+  if (lookup) {
+    const command = lookup.resolveCommand(event, {
+      platform: ctx.platform,
+      terminalFocus: ctx.inTerminal,
+      editableFocus: ctx.inEditable,
+    });
+    if (command !== null) {
+      switch (command) {
+        case "commandPalette.toggle":
+          return { type: "open_command_palette" };
+        case "sidebar.toggle": {
+          const isBareModB = mod && !event.shiftKey && !event.altKey && (key === "b" || event.code === "KeyB");
+          if (ctx.inContentEditable && isBareModB) return null;
+          return { type: "toggle_sidebar" };
+        }
+        case "chat.new":
+          if (ctx.hasOverlay || ctx.inTerminal) return null;
+          return { type: "new_thread" };
+        case "diff.toggle":
+          if (ctx.inTerminal) return null;
+          return { type: "toggle_diff" };
+        case "rightPanel.toggle":
+          return { type: "toggle_right_panel" };
+        case "rightPanel.close":
+          if (ctx.hasOverlay || ctx.inTerminal) return null;
+          return { type: "close_active" };
+        default: {
+          const jumpMatch = /^thread\.jump\.([1-9])$/.exec(command);
+          if (jumpMatch) {
+            if (ctx.hasOverlay) return null;
+            return { type: "jump_slot", index: Number(jumpMatch[1]) - 1 };
+          }
+          return null;
+        }
+      }
+    }
+    // Preserve Cmd+\ convenience fallback for rightPanel.toggle while its binding is unchanged.
+    if (
+      mod &&
+      !event.shiftKey &&
+      !event.altKey &&
+      (key === "\\" || event.code === "Backslash") &&
+      (lookup.isDefaultCommandBinding?.("rightPanel.toggle") ?? false)
+    ) {
+      return { type: "toggle_right_panel" };
+    }
+    return null;
   }
 
   if (!mod || event.shiftKey) return null;

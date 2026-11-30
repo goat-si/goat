@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readDomShortcutContext, resolveDailyShortcut, visibleSidebarThreadIds, type DailyShortcutContext, type ShortcutKeyEventLike } from "./shortcuts.ts";
+import { readDomShortcutContext, resolveDailyShortcut, visibleSidebarThreadIds, type DailyShortcutContext, type DailyShortcutLookup, type ShortcutKeyEventLike } from "./shortcuts.ts";
 
 const macCtx = (patch: Partial<DailyShortcutContext> = {}): DailyShortcutContext => ({
   platform: "MacIntel",
@@ -180,5 +180,67 @@ describe("daily keyboard shortcuts", () => {
     );
     expect(otherCtx.inNonComposerInput).toBe(true);
     expect(resolveDailyShortcut(keyEvent("Escape"), otherCtx)).toBeNull();
+  });
+});
+
+describe("daily keyboard shortcuts with resolved lookup", () => {
+  const makeLookup = (
+    bindings: Readonly<Record<string, string | null>>,
+    defaultRightPanel = true,
+  ): DailyShortcutLookup => ({
+    resolveCommand: (event, context) => {
+      const mod = /mac/i.test(context.platform) ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+      const parts = [
+        ...(mod ? ["mod"] : []),
+        ...(event.altKey ? ["alt"] : []),
+        ...(event.shiftKey ? ["shift"] : []),
+        event.key.toLowerCase(),
+      ].join("+");
+      return bindings[parts] ?? null;
+    },
+    isDefaultCommandBinding: (command) => command === "rightPanel.toggle" && defaultRightPanel,
+  });
+
+  it("dispatches rebound sidebar.toggle, chat.new, diff.toggle, rightPanel.toggle, rightPanel.close, and thread.jump.1..9", () => {
+    const lookup = makeLookup(
+      {
+        "mod+shift+l": "sidebar.toggle",
+        "mod+alt+n": "chat.new",
+        "mod+shift+d": "diff.toggle",
+        "mod+shift+r": "rightPanel.toggle",
+        "mod+shift+w": "rightPanel.close",
+        "mod+alt+1": "thread.jump.1",
+      },
+      false,
+    );
+
+    // Old defaults stop firing once rebound.
+    expect(resolveDailyShortcut(keyEvent("b", { metaKey: true, code: "KeyB" }), macCtx(), lookup)).toBeNull();
+    expect(resolveDailyShortcut(keyEvent("n", { metaKey: true, code: "KeyN" }), macCtx(), lookup)).toBeNull();
+    expect(resolveDailyShortcut(keyEvent("d", { metaKey: true, code: "KeyD" }), macCtx(), lookup)).toBeNull();
+    expect(resolveDailyShortcut(keyEvent("\\", { metaKey: true, code: "Backslash" }), macCtx(), lookup)).toBeNull();
+
+    // New rebound chords fire immediately.
+    expect(resolveDailyShortcut(keyEvent("l", { metaKey: true, shiftKey: true, code: "KeyL" }), macCtx(), lookup)).toEqual({ type: "toggle_sidebar" });
+    expect(resolveDailyShortcut(keyEvent("n", { metaKey: true, altKey: true, code: "KeyN" }), macCtx(), lookup)).toEqual({ type: "new_thread" });
+    expect(resolveDailyShortcut(keyEvent("d", { metaKey: true, shiftKey: true, code: "KeyD" }), macCtx(), lookup)).toEqual({ type: "toggle_diff" });
+    expect(resolveDailyShortcut(keyEvent("r", { metaKey: true, shiftKey: true, code: "KeyR" }), macCtx(), lookup)).toEqual({ type: "toggle_right_panel" });
+    expect(resolveDailyShortcut(keyEvent("w", { metaKey: true, shiftKey: true, code: "KeyW" }), macCtx(), lookup)).toEqual({ type: "close_active" });
+    expect(resolveDailyShortcut(keyEvent("1", { metaKey: true, altKey: true, code: "Digit1" }), macCtx(), lookup)).toEqual({ type: "jump_slot", index: 0 });
+
+    // Rebound sidebar.toggle (not bare Cmd+B) still works inside contentEditable, while overlay/terminal guards hold.
+    expect(resolveDailyShortcut(keyEvent("l", { metaKey: true, shiftKey: true, code: "KeyL" }), macCtx({ inContentEditable: true }), lookup)).toEqual({ type: "toggle_sidebar" });
+    expect(resolveDailyShortcut(keyEvent("n", { metaKey: true, altKey: true, code: "KeyN" }), macCtx({ hasOverlay: true }), lookup)).toBeNull();
+    expect(resolveDailyShortcut(keyEvent("d", { metaKey: true, shiftKey: true, code: "KeyD" }), macCtx({ inTerminal: true }), lookup)).toBeNull();
+  });
+
+  it("keeps Cmd+\\ fallback only when rightPanel.toggle is unchanged and preserves Escape & data-keybinding-capture guards", () => {
+    const unchangedLookup = makeLookup({ "mod+b": "sidebar.toggle" }, true);
+    const unassignedLookup = makeLookup({}, false);
+
+    expect(resolveDailyShortcut(keyEvent("\\", { metaKey: true, code: "Backslash" }), macCtx(), unchangedLookup)).toEqual({ type: "toggle_right_panel" });
+    expect(resolveDailyShortcut(keyEvent("\\", { metaKey: true, code: "Backslash" }), macCtx(), unassignedLookup)).toBeNull();
+    expect(resolveDailyShortcut(keyEvent("b", { metaKey: true, code: "KeyB" }), macCtx({ inKeybindingCapture: true }), unchangedLookup)).toBeNull();
+    expect(resolveDailyShortcut(keyEvent("Escape"), macCtx({ canStopTurn: true }), unchangedLookup)).toEqual({ type: "stop_turn" });
   });
 });
