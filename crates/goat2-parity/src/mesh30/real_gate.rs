@@ -346,6 +346,9 @@ pub struct Observation {
     pub drop_frames: u64,
     pub drop_resets: u64,
     pub drop_changes: u64,
+    /// Each post-recovery change the runner counted: (machine node id, the card's updatedAt as the
+    /// fake remote stamped it). The gate keeps only those generated after that machine's own drop.
+    pub drop_change_stamps: Vec<(String, String)>,
 }
 
 /// Evaluate independently against raw host and remote metrics. Missing data always fails.
@@ -581,6 +584,9 @@ pub fn evaluate_drop(
         .and_then(|v| v.as_array());
     let mut connected = 0;
     let mut resumed = 0;
+    // Each machine's own drop time, from the fake remote's log (review of 183bd7e): the runner's
+    // time before it sent POST /drop is earlier than the links actually closing.
+    let mut drop_stamps = std::collections::HashMap::<String, String>::new();
     if let (Some(events), Some(start), Some(end)) = (events, obs.drop_start_ms, obs.drop_end_ms) {
         for n in 1..=30 {
             let id = format!("mesh30-machine-{n:02}");
@@ -595,6 +601,9 @@ pub fn evaluate_drop(
                 continue;
             };
             let drop_event = own[drop_pos];
+            if let Some(at) = event_ms(drop_event) {
+                drop_stamps.insert(id.clone(), super::metrics::rfc3339_ms(at as f64));
+            }
             let Some(dropped_id) = drop_event.get("connectionId").and_then(|v| v.as_u64()) else {
                 continue;
             };
@@ -645,6 +654,17 @@ pub fn evaluate_drop(
         }
     }
     let duration_ok = matches!((obs.drop_start_ms, obs.drop_end_ms), (Some(a), Some(b)) if b > a);
+    // Same fixed-width UTC format and clock as the fake remote's updatedAt stamps, so a later string
+    // is a later time; the same millisecond as the drop doesn't count.
+    let after_own_drop = obs
+        .drop_change_stamps
+        .iter()
+        .filter(|(machine, updated)| {
+            drop_stamps
+                .get(machine)
+                .is_some_and(|stamp| updated.as_str() > stamp.as_str())
+        })
+        .count();
     for (name, pass, detail) in [
         (
             "remotes reconnected",
@@ -663,8 +683,11 @@ pub fn evaluate_drop(
         ),
         (
             "churn after the drop",
-            duration_ok && obs.drop_changes > 0,
-            format!("{} newer remote card changes", obs.drop_changes),
+            duration_ok && after_own_drop > 0,
+            format!(
+                "{after_own_drop} remote card changes generated after their machine's drop ({} seen after recovery)",
+                obs.drop_changes
+            ),
         ),
     ] {
         result.gates.push(Gate {
@@ -815,6 +838,52 @@ mod evaluation_tests {
         );
     }
 
+    /// Review of 183bd7e: the runner's cutoff is taken before it sends POST /drop, so a change a
+    /// remote generated between that and its own link closing isn't churn after the drop. Each
+    /// machine's cutoff is its own drop event in the remotes' log.
+    #[test]
+    fn churn_after_the_drop_uses_each_machines_own_drop_time() {
+        let (host, mut remotes, mut obs) = inputs();
+        obs.drop_start_ms = Some(100);
+        obs.drop_end_ms = Some(500);
+        obs.drop_frames = 1;
+        let events = remotes["events"].as_array_mut().unwrap();
+        for n in 1..=30 {
+            let id = format!("mesh30-machine-{n:02}");
+            let cursor = json!({"epoch": "remote", "cardSeq": n});
+            // Machine 01's link closes at 120.4 ms, 20 ms after the runner's cutoff.
+            let drop_at = if n == 1 { 120.4 } else { 100.2 };
+            events.extend([
+                json!({"nodeId": id, "kind": "open", "connectionId": 0, "at": 90.0}),
+                json!({"nodeId": id, "kind": "caught_up", "connectionId": 0, "cursor": cursor, "at": 99.0}),
+                json!({"nodeId": id, "kind": "drop", "connectionId": 0, "at": drop_at}),
+                json!({"nodeId": id, "kind": "open", "connectionId": 1, "at": 130.0}),
+                json!({"nodeId": id, "kind": "subscribe", "connectionId": 1, "after": cursor, "at": 131.0}),
+            ]);
+        }
+        let stamp = |ms: f64| super::super::metrics::rfc3339_ms(ms);
+        let churn = |obs: &Observation| {
+            evaluate_drop(Some(&host), Some(&host), Some(&remotes), obs, 500)
+                .gates
+                .into_iter()
+                .find(|g| g.name == "churn after the drop")
+                .unwrap()
+        };
+        // Generated at 110 ms: after the runner's cutoff, before machine 01's own drop.
+        obs.drop_changes = 1;
+        obs.drop_change_stamps = vec![("mesh30-machine-01".into(), stamp(110.0))];
+        assert!(!churn(&obs).pass, "a change from before its link closed");
+        // Same millisecond as the drop doesn't count either.
+        obs.drop_change_stamps = vec![("mesh30-machine-01".into(), stamp(120.0))];
+        assert!(!churn(&obs).pass);
+        // After its own drop: counted.
+        obs.drop_change_stamps = vec![("mesh30-machine-01".into(), stamp(140.0))];
+        assert!(churn(&obs).pass);
+        // A machine without a drop event in the log never counts.
+        obs.drop_change_stamps = vec![("mesh30-machine-99".into(), stamp(140.0))];
+        assert!(!churn(&obs).pass);
+    }
+
     #[test]
     fn drop_gates_refuse_missing_or_wrong_evidence() {
         let (mut host, mut remotes, mut obs) = inputs();
@@ -833,6 +902,10 @@ mod evaluation_tests {
         obs.drop_end_ms = Some(200);
         obs.drop_changes = 1;
         obs.drop_frames = 1;
+        obs.drop_change_stamps = vec![(
+            "mesh30-machine-01".into(),
+            super::super::metrics::rfc3339_ms(150.0),
+        )];
         let events = remotes["events"].as_array_mut().unwrap();
         for n in 1..=30 {
             let id = format!("mesh30-machine-{n:02}");
@@ -926,6 +999,7 @@ mod evaluation_tests {
         ));
         obs.drop_resets = 0;
         obs.drop_changes = 0;
+        obs.drop_change_stamps.clear();
         assert!(!gate(
             Some(&host),
             Some(&host),

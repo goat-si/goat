@@ -367,6 +367,10 @@ pub fn run(work: &Path, out: &Path) -> Result<bool, String> {
                         {
                             post_drop_changes += 1;
                             obs.drop_changes += 1;
+                            if let Some(m) = card.machine.as_ref() {
+                                obs.drop_change_stamps
+                                    .push((m.node_id.clone(), card.updated_at.clone()));
+                            }
                             if post_drop_window.is_none() {
                                 post_drop_window = Some(Instant::now());
                                 boot_deadline = Instant::now() + Duration::from_secs(5);
