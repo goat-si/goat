@@ -25,6 +25,9 @@ Design sources: PRD Part 1 (`goat-si/goat2-design` `prd-src/part1/{runtime,stora
 - `goat2-host` (the app starts it; owner `app`, exits when stdin closes), `goat2-host serve`
   (headless or service; owner `service`, stdin ignored), `goat2-host status` (exit 0 only when
   the `host.json` server answers as itself), `goat2-host version`.
+- `goat2-host connect [--data-dir D] [--json]` reports the local host's attachment URL and
+  identity after checking `/health`. It exits 1 when no host answers and never prints the token;
+  clients read the token from the private `host.json` file.
 - `goat2-host service install [--no-start] [--data-dir D] [--allow-dev-binary]` and
   `goat2-host service status|restart|uninstall [--data-dir D]` manage a systemd user unit on
   Linux, a launchd user agent on macOS, or an interactive Task Scheduler task on Windows.

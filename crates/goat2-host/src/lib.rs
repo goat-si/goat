@@ -10,6 +10,7 @@ pub mod assets;
 pub mod bot;
 pub mod checkpoint;
 pub mod config;
+pub mod connect;
 pub mod core;
 pub mod cua;
 pub mod cursor;

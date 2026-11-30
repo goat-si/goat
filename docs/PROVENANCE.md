@@ -3114,3 +3114,9 @@ files had been adapted from another project's transport document; no source code
 | `apps/web/src/v1/seam/packages/shared/src/threadLinks.ts`, `apps/web/src/v1/seam/npm-aliases.json` | `packages/shared/src/threadLinks.ts` @ `916b5ccc1b2` | Seam override for `@goat/shared/threadLinks`: keeps all v1 exports intact, adds `parseConversationLinkHref` / `formatConversationLink`, and extends `parseThreadLinkHref` to recognize exact `conversation://<uuid>` links (normalized lowercase) without modifying verbatim-lifted `ChatMarkdown.tsx`. |
 | `apps/web/src/v1/seam/packages/shared/src/markdownPipeline.ts` | `packages/shared/src/markdownPipeline.ts:384-390` @ `916b5ccc1b2` | Seam extension: normalizes valid `conversation://<uuid>` links, strips invalid `conversation:...` hrefs before sanitization, and allows `"conversation"` in `rehypeSanitize` `protocols.href`. |
 | `apps/web/src/v1/seam/goat2/timeline/conversationLinks.ts`, `threadContext.ts`, `V1ThreadTimeline.tsx`, `BotMarkdown.tsx`, `MarkdownThreadLink.tsx`, `apps/web/src/threads/ThreadMode.tsx`, `conversationLinks.test.tsx` | `apps/web/src/components/chat/MarkdownThreadLink.tsx` @ `916b5ccc1b2` (remainder new GOAT 2 seam) | New pure resolver + timeline context port for `conversation://<uuid>` clicks (thread card -> subagent by `childThreadId`/`childSessionId`/`subagentId`/`key`/`progress`/`title`/`summary` -> Right Panel Agents tab fallback -> calm info toast); `BotMarkdown` supplies `GOAT2_ENVIRONMENT_ID` so conversation/thread links render interactively in bot views too. |
+
+## R-L2 S9: local connect
+
+| GOAT 2 | GOAT 1 | Treatment |
+|---|---|---|
+| `crates/goat2-host/src/connect.rs` | `apps/server/src/cli/connect.ts:576-697` @ `916b5ccc1b2` | New local attachment report; v1 Connect is a cloud link and is deferred to Part 10. The local WebSocket path follows `apps/desktop/src/hostSupervisor.ts`. |

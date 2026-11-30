@@ -1236,7 +1236,7 @@ fn local_request(
 }
 
 /// `GET /health` body when it answers 200.
-fn get_health(port: u16) -> Option<serde_json::Value> {
+pub(crate) fn get_health(port: u16) -> Option<serde_json::Value> {
     match local_request(port, "GET", "/health", None)? {
         (200, body) => Some(body),
         _ => None,

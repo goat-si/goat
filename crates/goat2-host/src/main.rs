@@ -85,6 +85,11 @@ fn main() {
             println!("{status}");
             std::process::exit(if status["running"] == true { 0 } else { 1 });
         }
+        Ok(Command::Connect { data_dir, json }) => {
+            let (report, running) = goat2_host::connect::report(&data_dir, json);
+            println!("{report}");
+            std::process::exit(if running { 0 } else { 1 });
+        }
         Ok(Command::Stop { data_dir }) => match goat2_host::server::request_stop(&data_dir) {
             Ok(report) => {
                 println!("{report}");

@@ -63,6 +63,8 @@ pub enum Command {
     Status { data_dir: PathBuf },
     /// Ask the data dir's running server to stop (token from `host.json`).
     Stop { data_dir: PathBuf },
+    /// Show local attachment information without exposing the token.
+    Connect { data_dir: PathBuf, json: bool },
 }
 
 #[derive(Debug, Clone)]
@@ -97,7 +99,7 @@ impl Command {
     pub fn from_env_and_args(args: impl IntoIterator<Item = String>) -> Result<Self, String> {
         let mut args: Vec<String> = args.into_iter().collect();
         let verb = match args.first().map(String::as_str) {
-            Some(v @ ("serve" | "status" | "version" | "stop" | "service")) => {
+            Some(v @ ("serve" | "status" | "version" | "stop" | "service" | "connect")) => {
                 let v = v.to_owned();
                 args.remove(0);
                 Some(v)
@@ -117,6 +119,13 @@ impl Command {
             Some("stop") => Ok(Self::Stop {
                 data_dir: HostConfig::from_env_and_args(args)?.data_dir,
             }),
+            Some("connect") => {
+                let json = take_flag(&mut args, "--json");
+                Ok(Self::Connect {
+                    data_dir: HostConfig::from_env_and_args(args)?.data_dir,
+                    json,
+                })
+            }
             Some("serve") => {
                 let mut service_args = vec!["serve".to_owned()];
                 service_args.extend(args);
@@ -303,6 +312,11 @@ mod tests {
         assert!(matches!(
             Command::from_env_and_args(args(&["stop", "--data-dir", "/tmp/x"])).unwrap(),
             Command::Stop { .. }
+        ));
+        assert!(matches!(
+            Command::from_env_and_args(args(&["connect", "--json", "--data-dir", "/tmp/x"]))
+                .unwrap(),
+            Command::Connect { json: true, .. }
         ));
     }
 }
