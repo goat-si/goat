@@ -733,17 +733,6 @@ pub fn run(options: &Options) -> Result<String, String> {
             "{pending} Another host is running for this data directory."
         ));
     }
-    // Windows: re-registering the service from update stays off until S9c gives the Windows path
-    // the same recovery for an uncertain stop as systemd/launchd (S9b final review P1). The new
-    // version is installed; the person switches the service by hand.
-    if cfg!(windows) {
-        let exe = target.join("goat2-host.exe");
-        return Ok(format!(
-            "{installed} The service was left unchanged: updating a Windows service from 'goat2-host update' is not enabled in this build yet. To switch it: run 'goat2-host service uninstall --data-dir \"{dir}\"' with the current binary, then '\"{exe}\" service install --data-dir \"{dir}\"'.",
-            dir = options.data_dir.display(),
-            exe = exe.display()
-        ));
-    }
     use std::io::IsTerminal;
     let exe = target.join(if cfg!(windows) {
         "goat2-host.exe"

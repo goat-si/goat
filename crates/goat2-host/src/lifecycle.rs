@@ -75,6 +75,11 @@ impl Lifecycle {
         self.detached.load(Ordering::SeqCst)
     }
 
+    /// True as soon as a stop has been accepted, even while shutdown is still in progress.
+    pub fn stopping(&self) -> bool {
+        *self.state.lock().expect("lifecycle") == Ownership::Stopping
+    }
+
     /// Keep running without the app: ignore stdin EOF, record `owner: service`. Refused once a
     /// stop was accepted.
     pub fn detach(&self) -> Result<(), Refused> {
@@ -229,6 +234,7 @@ async fn status(State(app): State<App>, headers: HeaderMap) -> Response {
     axum::Json(json!({
         "busyThreads": app.host.busy_threads(),
         "detached": app.lifecycle.detached(),
+        "stopping": app.lifecycle.stopping(),
     }))
     .into_response()
 }

@@ -1337,7 +1337,7 @@ impl LocalConn {
 }
 
 /// Whether `pid` is gone (unix: kill(pid, 0) says ESRCH). None where this cannot be told.
-fn process_gone(pid: u32) -> Option<bool> {
+pub(crate) fn process_gone(pid: u32) -> Option<bool> {
     #[cfg(unix)]
     {
         // SAFETY: kill with signal 0 only checks that the pid exists.
@@ -1449,6 +1449,38 @@ pub(crate) fn service_busy_threads(data_dir: &Path) -> Result<u64, String> {
             .as_u64()
             .ok_or("invalid lifecycle response".into()),
         _ => Err("could not check service activity".into()),
+    }
+}
+
+/// Read stopping state only from the authenticated, identity-checked service connection.
+pub(crate) fn service_stopping(
+    data_dir: &Path,
+    pid: u32,
+    timeout: std::time::Duration,
+) -> Result<bool, String> {
+    let record = read_host_json(&data_dir.join("host.json")).ok_or("no readable host record")?;
+    if record.pid != pid
+        || record.instance.is_empty()
+        || record.owner != HostOwner::Service
+        || record.data_dir != data_dir.to_string_lossy()
+    {
+        return Err("host record does not match the expected service".into());
+    }
+    let mut conn = LocalConn::open(record.port, timeout).ok_or("service is not answering")?;
+    let verified = matches!(conn.request("GET", "/health", None),
+        Some((200, ref h)) if h["instance"].as_str() == Some(record.instance.as_str())
+            && h["pid"].as_u64() == Some(u64::from(pid))
+            && h["owner"].as_str() == Some("service")
+            && h["dataDir"].as_str() == data_dir.to_str());
+    if !verified {
+        return Err("service identity changed while checking lifecycle".into());
+    }
+    let token = record.token.as_deref().ok_or("host record has no token")?;
+    match conn.request("GET", "/lifecycle", Some(token)) {
+        Some((200, value)) => value["stopping"]
+            .as_bool()
+            .ok_or("invalid lifecycle response".into()),
+        _ => Err("could not check service lifecycle".into()),
     }
 }
 
@@ -2273,7 +2305,10 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(st, json!({ "busyThreads": 0, "detached": false }));
+        assert_eq!(
+            st,
+            json!({ "busyThreads": 0, "detached": false, "stopping": false })
+        );
         let detach = client
             .post(format!("{base}/lifecycle/detach"))
             .bearer_auth(&running.ui_token)
@@ -2294,6 +2329,28 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(health["owner"], "service");
+        let data = dir.path().to_owned();
+        assert!(
+            !tokio::task::spawn_blocking(move || service_stopping(
+                &data,
+                std::process::id(),
+                std::time::Duration::from_secs(2)
+            ))
+            .await
+            .unwrap()
+            .unwrap()
+        );
+        let data = dir.path().to_owned();
+        assert!(
+            tokio::task::spawn_blocking(move || service_stopping(
+                &data,
+                std::process::id().wrapping_add(1),
+                std::time::Duration::from_secs(2)
+            ))
+            .await
+            .unwrap()
+            .is_err()
+        );
         let stop = client
             .post(format!("{base}/lifecycle/stop"))
             .bearer_auth(&running.ui_token)
@@ -2301,6 +2358,17 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(stop.status(), 200);
+        let data = dir.path().to_owned();
+        assert!(
+            tokio::task::spawn_blocking(move || service_stopping(
+                &data,
+                std::process::id(),
+                std::time::Duration::from_secs(2)
+            ))
+            .await
+            .unwrap()
+            .unwrap()
+        );
         tokio::time::timeout(
             std::time::Duration::from_secs(5),
             running.lifecycle.stopped(),

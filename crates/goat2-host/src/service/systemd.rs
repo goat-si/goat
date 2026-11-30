@@ -137,6 +137,15 @@ pub trait ManagerRunner {
     fn stop_host(&self, dir: &Path, pid: u32, timeout: Duration) -> Result<Value, String> {
         crate::server::request_stop_expecting(dir, pid, timeout)
     }
+    fn host_stopping(&self, dir: &Path, pid: u32, timeout: Duration) -> Result<bool, String> {
+        crate::server::service_stopping(dir, pid, timeout)
+    }
+    fn pid_gone(&self, pid: u32) -> bool {
+        crate::server::process_gone(pid) == Some(true)
+    }
+    fn wait_for_stop_poll(&self, duration: Duration) {
+        std::thread::sleep(duration);
+    }
     fn verification_timeout(&self) -> Duration {
         Duration::from_secs(15)
     }
@@ -997,12 +1006,28 @@ fn update_with(
                 if !displaced_matches(&ctx.unit_path, &old, dir) {
                     return Err("unit identity changed".into());
                 }
-                let report = ctx.report()?;
-                if report["running"] == true
-                    && report["mainPid"].as_u64() == Some(pid.into())
-                    && report["server"]["version"].as_str() == Some(&old_version)
+                if runner.host_stopping(dir, pid, ctx.remaining()?.min(Duration::from_secs(2)))
+                    == Ok(false)
+                    && ctx.report().is_ok_and(|report| {
+                        report["running"] == true
+                            && report["mainPid"].as_u64() == Some(pid.into())
+                            && report["server"]["version"].as_str() == Some(&old_version)
+                    })
                 {
                     return Ok(true);
+                }
+                let until = Instant::now() + runner.verification_timeout().min(ctx.remaining()?);
+                while !runner.pid_gone(pid) {
+                    let remaining = until.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return Err(format!("old pid {pid} has not been proven to exit"));
+                    }
+                    runner.wait_for_stop_poll(remaining.min(Duration::from_millis(200)));
+                }
+                ctx.verify_fragment()?;
+                ctx.verify_loaded_values(&old.body)?;
+                if !displaced_matches(&ctx.unit_path, &old, dir) {
+                    return Err("unit identity changed".into());
                 }
                 ctx.require_idle(true)?;
                 runner.ensure_host_absent(dir)?;
@@ -1010,8 +1035,11 @@ fn update_with(
             })();
             match inspection {
                 Ok(true) => {
+                    // A stop that may have been delivered can still be processed after this probe
+                    // (S9c final review P1): nothing was replaced, but never call it a clean abort.
                     return Err(format!(
-                        "stop failed: {error}; old service remains running unchanged; update aborted"
+                        "stop failed: {error}; old service still answered unchanged and nothing was replaced, but the stop may still be pending; if 'goat2-host service status' then shows it stopped: {}",
+                        recovery_commands(&ctx, &old.body, true)
                     ));
                 }
                 Ok(false) => {}
@@ -1113,23 +1141,6 @@ fn update_with(
         Err(update_error) if pid.is_some() || replacement.is_some() || replace_attempted => {
             // Retain the service lock while giving recovery a fresh deadline.
             ctx.deadline = Instant::now() + Duration::from_secs(180);
-            if pid.is_some()
-                && replacement.is_none()
-                && !replace_attempted
-                && ctx.verify_fragment().is_ok()
-                && ctx.verify_loaded_values(&old.body).is_ok()
-                && displaced_matches(&ctx.unit_path, &old, dir)
-                && ctx.report().is_ok_and(|report| {
-                    report["running"] == true
-                        && report["mainPid"].as_u64() == pid.map(u64::from)
-                        && report["server"]["version"].as_str() == Some(&old_version)
-                })
-            {
-                return Err(format!(
-                    "update failed: {update_error}; old service remains running unchanged; update aborted"
-                ));
-            }
-
             let rollback = rollback_update(
                 &ctx,
                 &old,
@@ -2017,6 +2028,8 @@ mod tests {
         foreign_on_failure: Mutex<bool>,
         fail_first_reload: Mutex<bool>,
         stop_failure: Mutex<Option<&'static str>>,
+        stopping_response: Mutex<Result<bool, String>>,
+        exit_on_poll: Mutex<bool>,
         fail_manager_stop: Mutex<bool>,
     }
     impl ManagerRunner for UpdateFake {
@@ -2092,8 +2105,19 @@ mod tests {
             }
             Ok(json!({"stopped":true,"pid":pid}))
         }
+        fn host_stopping(&self, _: &Path, _: u32, _: Duration) -> Result<bool, String> {
+            self.stopping_response.lock().unwrap().clone()
+        }
+        fn pid_gone(&self, pid: u32) -> bool {
+            *self.pid.lock().unwrap() != pid
+        }
+        fn wait_for_stop_poll(&self, _: Duration) {
+            if *self.exit_on_poll.lock().unwrap() {
+                *self.pid.lock().unwrap() = 0;
+            }
+        }
         fn verification_timeout(&self) -> Duration {
-            Duration::ZERO
+            Duration::from_millis(5)
         }
     }
     fn update_fixture(
@@ -2135,6 +2159,8 @@ mod tests {
                 foreign_on_failure: Mutex::new(false),
                 fail_first_reload: Mutex::new(false),
                 stop_failure: Mutex::new(None),
+                stopping_response: Mutex::new(Ok(false)),
+                exit_on_poll: Mutex::new(false),
                 fail_manager_stop: Mutex::new(false),
             },
             prefix,
@@ -2195,8 +2221,36 @@ mod tests {
                 assert!(
                     result
                         .unwrap_err()
-                        .contains("old service remains running unchanged")
+                        .contains("nothing was replaced, but the stop may still be pending")
                 );
+                assert_eq!(*r.pid.lock().unwrap(), 41);
+            }
+        }
+    }
+    #[test]
+    fn uncertain_stop_waits_for_exit_or_reports_recovery() {
+        for scenario in ["stopping", "no-response", "identity-mismatch"] {
+            let f = fixture();
+            let dir = f.path().join("data");
+            let (r, prefix, exe) = update_fixture(f.path(), &dir, "service", "new", 42);
+            *r.stop_failure.lock().unwrap() = Some("still-running");
+            *r.stopping_response.lock().unwrap() = match scenario {
+                "stopping" => Ok(true),
+                "no-response" => Err("no response".into()),
+                _ => Err("identity mismatch".into()),
+            };
+            *r.exit_on_poll.lock().unwrap() = scenario == "stopping";
+            let result = update_with(&r, &dir, f.path(), &prefix, &exe, "new", "test");
+            if scenario == "stopping" {
+                assert!(result.is_ok(), "{result:?}");
+            } else {
+                let error = result.unwrap_err();
+                assert!(error.contains("service state uncertain"), "{error}");
+                assert!(
+                    error.contains("systemctl --user status") && error.contains("daemon-reload"),
+                    "{error}"
+                );
+                assert!(!error.contains("update aborted"), "{error}");
                 assert_eq!(*r.pid.lock().unwrap(), 41);
             }
         }

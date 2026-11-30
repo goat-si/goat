@@ -3165,3 +3165,9 @@ files had been adapted from another project's transport document; no source code
 | GOAT 2 | GOAT 1 | Treatment |
 |---|---|---|
 | `crates/goat2-host/src/update.rs`, `crates/goat2-host/src/service/` | `apps/server/src/cli/update.ts:602-625,686-747` @ `916b5ccc1b2` | Ported the verify-before-switch and restart consent behavior to the GOAT 2 installer layout and service managers. |
+
+## R-L2 S9c: Windows uncertain-stop recovery
+
+| GOAT 2 | GOAT 1 | Treatment |
+|---|---|---|
+| `crates/goat2-host/src/service/windows.rs`, `crates/goat2-host/src/update.rs` | `apps/server/src/cli/update.ts:681-682,737-740` @ `916b5ccc1b2` | GOAT 1 hands off a switch when the update runs inside the service being restarted. GOAT 2's `goat2-host update` runs as a separate CLI process, so an independently launched CLI does not need that in-service handoff. An invocation inside the service's own process tree has not been verified to survive a service restart. |
