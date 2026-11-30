@@ -1258,6 +1258,17 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             },
         )
         .map_err(Refused::from),
+        Command::ListBotNotes { bot_id, .. } => crate::bot::commands::list_bot_notes(host, &bot_id)
+            .await
+            .map_err(Refused::from),
+        Command::WriteBotNotes {
+            bot_id,
+            text,
+            expected_revision,
+            ..
+        } => crate::bot::commands::write_bot_notes(host, &bot_id, text, expected_revision)
+            .await
+            .map_err(Refused::from),
         // Part 2 commands whose host module has not landed yet (provider install, sign-in and
         // ACP registry: lane E slice 2).
         Command::ProviderAuthStart {
@@ -1424,9 +1435,7 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                 }
             }
         }
-        Command::ListBotNotes { .. }
-        | Command::WriteBotNotes { .. }
-        | Command::MarkRead { .. }
+        Command::MarkRead { .. }
         | Command::RetryThread { .. }
         | Command::ChangeThreadWorkspace { .. }
         | Command::HandoffWorktree { .. } => Err(Refused::passing(

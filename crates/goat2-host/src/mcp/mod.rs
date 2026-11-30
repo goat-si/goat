@@ -420,6 +420,14 @@ async fn dispatch(
             host.html_render(caller, decode!(args, e, api::HtmlRenderArgs))
                 .await
         }
+        "bot.notes_read" => {
+            host.bot_notes_read(caller, decode!(args, e, api::BotNotesReadArgs))
+                .await
+        }
+        "bot.notes_change" => {
+            host.bot_notes_change(caller, decode!(args, e, api::BotNotesChangeArgs))
+                .await
+        }
         "surface.describe" => describe(&args),
         _ => SurfaceResult::err(
             ErrorCode::InvalidRequest,

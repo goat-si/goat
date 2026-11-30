@@ -4,10 +4,11 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use goat2_contracts::{BotRole, ClientFrame, ThreadId};
-use goat2_host::api::WsHost;
+use goat2_contracts::{BotRole, ClientFrame, InputMode, ThreadId};
+use goat2_host::api::{Caller, McpHost, SurfaceResult, WsHost};
+use goat2_host::bot::notes;
 use goat2_host::core::{Host, HostOptions};
-use goat2_host::engine::fake::{FakeEngine, FakeScript};
+use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::LaneAStore;
 
@@ -99,6 +100,50 @@ async fn command(
     t.host.command(frame).await
 }
 
+async fn say(t: &T, id: &ThreadId, key: &str, text: &str) {
+    t.host
+        .command(ClientFrame::SendInput {
+            req_id: format!("r-{key}"),
+            client_request_id: key.into(),
+            thread_id: id.clone(),
+            text: text.into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+}
+
+fn running(t: &T, id: &ThreadId) -> bool {
+    t.fake.active_turn(id).is_some()
+}
+
+async fn caller(t: &T, id: &ThreadId) -> Caller {
+    let token = t
+        .fake
+        .calls()
+        .into_iter()
+        .rev()
+        .find_map(|c| match c {
+            FakeCall::Start {
+                thread_id,
+                mcp_token,
+                ..
+            } if &thread_id == id => Some(mcp_token),
+            _ => None,
+        })
+        .unwrap();
+    let grant = t.host.grant(&token).unwrap();
+    let start = Instant::now();
+    loop {
+        if let Ok(c) = t.host.caller(&grant).await {
+            return c;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
 #[tokio::test]
 async fn update_bot_checks_the_byte_cap_saves_and_moves_the_bot_thread_model() {
     let t = setup().await;
@@ -331,6 +376,165 @@ async fn the_bot_default_model_follows_the_live_catalog() {
     )
     .unwrap();
     assert_eq!(saved.default_model_selection.model, "gpt-6.2-astra");
+}
+
+#[tokio::test]
+async fn a_bot_reads_and_changes_its_notes_through_mcp() {
+    let t = setup().await;
+    let (b, id) = bot(&t);
+    say(&t, &id, "m-1", "remember that PRs are drafts").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let change =
+        |note: &str, replaces: Option<&str>, key: &str| goat2_host::api::BotNotesChangeArgs {
+            note: note.into(),
+            replaces: replaces.map(str::to_owned),
+            client_request_id: Some(key.into()),
+        };
+    let saved = t
+        .host
+        .bot_notes_change(&me, change("Open PRs as drafts", None, "k1"))
+        .await;
+    assert!(
+        matches!(&saved, SurfaceResult::Ok { value } if value["saved"] == true),
+        "{saved:?}"
+    );
+    let again = t
+        .host
+        .bot_notes_change(&me, change("Open PRs as drafts", None, "k1"))
+        .await;
+    assert!(
+        matches!(&again, SurfaceResult::Ok { value } if value["saved"] == false && value["reason"] == "already_saved")
+    );
+    let fixed = t
+        .host
+        .bot_notes_change(
+            &me,
+            change(
+                "Open PRs ready for review",
+                Some("Open PRs as drafts"),
+                "k2",
+            ),
+        )
+        .await;
+    assert!(
+        matches!(&fixed, SurfaceResult::Ok { value } if value["correction"] == "replaced"),
+        "{fixed:?}"
+    );
+    let read = t
+        .host
+        .bot_notes_read(&me, goat2_host::api::BotNotesReadArgs { query: None })
+        .await;
+    let SurfaceResult::Ok { value } = read else {
+        panic!("{read:?}")
+    };
+    let standing = value["standing"].as_str().unwrap();
+    assert!(standing.contains("Open PRs ready for review"));
+    assert!(!standing.contains(": Open PRs as drafts"));
+    let file = std::fs::read_to_string(notes::notes_path(t.dir.path(), b.bot_id.as_str())).unwrap();
+    assert!(file.starts_with(notes::NOTES_HEADER));
+    assert_eq!(file.lines().filter(|l| l.starts_with("- ")).count(), 2);
+}
+
+#[tokio::test]
+async fn bot_notes_list_and_write_with_a_revision_check() {
+    let t = setup().await;
+    let (b, _) = bot(&t);
+    let empty = command(
+        &t,
+        serde_json::json!({
+            "type": "list_bot_notes", "reqId": "r", "clientRequestId": "ln-1", "botId": b.bot_id,
+        }),
+    )
+    .await
+    .unwrap()
+    .notes
+    .unwrap();
+    assert_eq!(empty.revision, None);
+    assert!(empty.notes.is_empty());
+    let text = format!("{}- 2026-11-28: Open PRs as drafts\n", notes::NOTES_HEADER);
+    let written = command(&t, serde_json::json!({
+        "type": "write_bot_notes", "reqId": "r", "clientRequestId": "wn-1", "botId": b.bot_id, "text": text,
+    })).await.unwrap().notes.unwrap();
+    assert_eq!(written.notes.len(), 1);
+    assert_eq!(written.notes[0].text, "Open PRs as drafts");
+    assert_eq!(written.notes[0].date.as_deref(), Some("2026-11-28"));
+    let rev = written.revision.clone().unwrap();
+    let ok = command(
+        &t,
+        serde_json::json!({
+            "type": "write_bot_notes", "reqId": "r", "clientRequestId": "wn-2", "botId": b.bot_id,
+            "text": format!("{text}- 2026-11-29: Use pnpm\n"), "expectedRevision": rev,
+        }),
+    )
+    .await
+    .unwrap()
+    .notes
+    .unwrap();
+    assert_eq!(ok.notes.len(), 2);
+    let stale = command(
+        &t,
+        serde_json::json!({
+            "type": "write_bot_notes", "reqId": "r", "clientRequestId": "wn-3", "botId": b.bot_id,
+            "text": "nope", "expectedRevision": rev,
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(stale.reason, "notes_changed");
+    let missing = command(
+        &t,
+        serde_json::json!({
+            "type": "list_bot_notes", "reqId": "r", "clientRequestId": "ln-2", "botId": "bot_none",
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(missing.reason, "bot_not_found");
+}
+
+#[tokio::test]
+async fn a_correction_without_a_request_key_still_replaces_the_note() {
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "nk-1", "remember: drafts").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let change = |note: &str, replaces: Option<&str>| goat2_host::api::BotNotesChangeArgs {
+        note: note.into(),
+        replaces: replaces.map(str::to_owned),
+        client_request_id: None,
+    };
+    assert!(
+        t.host
+            .bot_notes_change(&me, change("Open PRs as drafts", None))
+            .await
+            .is_ok()
+    );
+    let fixed = t
+        .host
+        .bot_notes_change(
+            &me,
+            change("Open PRs ready for review", Some("Open PRs as drafts")),
+        )
+        .await;
+    assert!(
+        matches!(&fixed, SurfaceResult::Ok { value } if value["correction"] == "replaced"),
+        "{fixed:?}"
+    );
+    let read = t
+        .host
+        .bot_notes_read(&me, goat2_host::api::BotNotesReadArgs { query: None })
+        .await;
+    let SurfaceResult::Ok { value } = read else {
+        panic!("{read:?}")
+    };
+    let standing = value["standing"].as_str().unwrap();
+    assert!(standing.contains("Open PRs ready for review"), "{standing}");
+    assert!(
+        !standing.contains(": Open PRs as drafts"),
+        "the old note is out of force: {standing}"
+    );
 }
 
 #[tokio::test]
