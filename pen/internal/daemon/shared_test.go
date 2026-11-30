@@ -1,6 +1,21 @@
 package daemon
 
-import "testing"
+import (
+	"slices"
+	"testing"
+
+	"github.com/goat-si/goat/apps/pen/internal/relays"
+	"github.com/goat-si/goat/apps/pen/internal/state"
+)
+
+// The release relay list names the download relay a node falls back to, so a phone never refuses its QR.
+func TestTheReleaseRelayListNamesTheDefaultDownloadRelay(t *testing.T) {
+	defer func(c string) { state.Channel = c }(state.Channel)
+	state.Channel = ""
+	if !slices.Contains(relays.List(), DefaultDownloadRelay) {
+		t.Fatalf("pen/internal/relays/release.txt lacks %s", DefaultDownloadRelay)
+	}
+}
 
 func TestInstallAndLoginCommandsQuoteADownloadRelayThatIsNotPlain(t *testing.T) {
 	if got := LoginCommand("https://pen-relay.example"); got != "curl -fsSL https://pen-relay.example/install.sh | sh -s -- --login" {

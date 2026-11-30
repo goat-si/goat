@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/hex"
 	"io"
 	"strings"
 	"testing"
@@ -179,6 +180,16 @@ func TestNodeAndIdentityInputs(t *testing.T) {
 	b, errB := IdentityFromNoiseKey(key)
 	if errA != nil || errB != nil || !bytes.Equal(a.Secret(), b.Secret()) || !bytes.Equal(a.Secret()[32:], key) {
 		t.Fatal("one Noise key gave two identities")
+	}
+	// A fixed vector: a phone keychain holding only the Noise key must rebuild the same Secret after any upgrade.
+	fixed := make([]byte, 32)
+	for i := range fixed {
+		fixed[i] = byte(i)
+	}
+	v, err := IdentityFromNoiseKey(fixed)
+	if err != nil || hex.EncodeToString(v.Secret()[:32]) != "7a2c035e882cbadb94c687596d072773cdfc67394fc40b17bf320a5399acdcbc" ||
+		v.NoisePub() != "j0DFrbaPJWJK5bIU6nZ6bslNgp09e14a0bpvPiE4KF8" {
+		t.Fatalf("identity from key 00..1f: signing seed %x, noisePub %s, %v", v.Secret()[:32], v.NoisePub(), err)
 	}
 }
 
