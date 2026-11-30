@@ -162,17 +162,114 @@ fn ws_config() -> tungstenite::protocol::WebSocketConfig {
         .max_frame_size(Some(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES))
 }
 
-type Socket =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
-
 /// One open card stream: frames are read here; answers to the remote's pings go out through the writer task.
-pub struct WsConn {
-    read: futures_util::stream::SplitStream<Socket>,
+pub struct WsConn<S = tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>> {
+    read: futures_util::stream::SplitStream<tokio_tungstenite::WebSocketStream<S>>,
     out: mpsc::UnboundedSender<String>,
     writer: JoinHandle<()>,
+    /// Frame types this build cannot decode that were already logged (each once).
+    unknown: std::collections::HashSet<String>,
 }
 
-impl Drop for WsConn {
+/// A peer's mesh_hello as the linking host checked it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PeerHello {
+    pub hello: goat2_contracts::MeshHello,
+    pub machine: MachineRef,
+}
+
+/// What a peer stream's first frame must be: a mesh_hello whose protocol range overlaps this host's and, when known,
+/// whose machine is the expected device id (the binding table decides that before the link is attached).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HelloCheck {
+    pub expect_device: Option<String>,
+}
+
+/// Why a peer's hello refused the link.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum HelloError {
+    #[error("no mesh_hello within the wait")]
+    Missing,
+    #[error("the first frame was not mesh_hello")]
+    NotFirst,
+    #[error("no protocol version in common")]
+    Version,
+    #[error("the peer named another machine than the one bound to its Pen node")]
+    Identity,
+}
+
+/// Reads and checks a peer stream's first frame (contract HostFrame::MeshHello): within MESH_HELLO_WAIT_SECS, a
+/// mesh_hello, protocol ranges overlapping, the expected machine when one is known.
+pub async fn read_hello<S>(
+    socket: &mut tokio_tungstenite::WebSocketStream<S>,
+    check: &HelloCheck,
+) -> Result<PeerHello, HelloError>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let wait = std::time::Duration::from_secs(goat2_contracts::limits::MESH_HELLO_WAIT_SECS);
+    let first = loop {
+        match tokio::time::timeout(wait, socket.next()).await {
+            Ok(Some(Ok(Message::Text(text)))) => break text,
+            Ok(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => continue,
+            Ok(_) | Err(_) => return Err(HelloError::Missing),
+        }
+    };
+    let Ok(HostFrame::MeshHello { hello, machine }) = serde_json::from_str::<HostFrame>(&first)
+    else {
+        return Err(HelloError::NotFirst);
+    };
+    let ours = crate::ws::peer::MESH_MIN_PROTOCOL..=crate::ws::peer::MESH_PROTOCOL;
+    let theirs = hello.min_protocol_version..=hello.protocol_version;
+    if ours.start() > theirs.end() || theirs.start() > ours.end() {
+        return Err(HelloError::Version);
+    }
+    if check
+        .expect_device
+        .as_ref()
+        .is_some_and(|device| *device != machine.node_id)
+    {
+        return Err(HelloError::Identity);
+    }
+    Ok(PeerHello { hello, machine })
+}
+
+/// Subscribes to the remote's own cards on an open socket and starts the writer (pong answers go through it).
+pub async fn start_cards<S>(
+    socket: tokio_tungstenite::WebSocketStream<S>,
+    after: Option<(Epoch, u64)>,
+) -> Result<WsConn<S>, LinkError>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let (mut sink, read) = socket.split();
+    let subscribe = ClientFrame::SubscribeCards {
+        include_remote: None,
+        sub_id: SUB_ID.to_owned(),
+        after: after.map(|(epoch, seq)| CardCursor::local(epoch, seq)),
+    };
+    let text = serde_json::to_string(&subscribe).map_err(|_| LinkError::Refused)?;
+    sink.send(Message::Text(text.into()))
+        .await
+        .map_err(|_| LinkError::Unreachable)?;
+    let (out, mut rx) = mpsc::unbounded_channel::<String>();
+    let writer = tokio::spawn(async move {
+        while let Some(text) = rx.recv().await {
+            if sink.send(Message::Text(text.into())).await.is_err() {
+                return;
+            }
+        }
+        let _ = sink.close().await;
+    });
+    Ok(WsConn {
+        read,
+        out,
+        writer,
+        unknown: std::collections::HashSet::new(),
+    })
+}
+
+impl<S> Drop for WsConn<S> {
     fn drop(&mut self) {
         self.writer.abort();
     }
@@ -200,31 +297,18 @@ impl CardSource for WsCardSource {
                     tungstenite::Error::Http(_) => LinkError::Refused,
                     _ => LinkError::Unreachable,
                 })?;
-        let (mut sink, read) = socket.split();
-        let subscribe = ClientFrame::SubscribeCards {
-            include_remote: None,
-            sub_id: SUB_ID.to_owned(),
-            after: after.map(|(epoch, seq)| CardCursor::local(epoch, seq)),
-        };
-        let text = serde_json::to_string(&subscribe).map_err(|_| LinkError::Refused)?;
-        sink.send(Message::Text(text.into()))
-            .await
-            .map_err(|_| LinkError::Unreachable)?;
-        let (out, mut rx) = mpsc::unbounded_channel::<String>();
-        let writer = tokio::spawn(async move {
-            while let Some(text) = rx.recv().await {
-                if sink.send(Message::Text(text.into())).await.is_err() {
-                    return;
-                }
-            }
-            let _ = sink.close().await;
-        });
-        Ok(WsConn { read, out, writer })
+        start_cards(socket, after).await
     }
 }
 
-impl CardConn for WsConn {
-    /// Cancel safe: it only awaits the stream's next message, and the pong is queued without waiting.
+impl<S> CardConn for WsConn<S>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    /// Cancel safe: it only awaits the stream's next message, and the pong is queued without waiting. Each frame is
+    /// read as JSON first: a type this build cannot decode (from a newer peer) is skipped and logged once per type,
+    /// so the next additive frame does not tear the link down (contract HostFrame::MeshHello doc); a second
+    /// mesh_hello ends the link.
     async fn next(&mut self) -> Option<SourceFrame> {
         loop {
             let text = match self.read.next().await? {
@@ -232,9 +316,27 @@ impl CardConn for WsConn {
                 Ok(Message::Close(_)) | Err(_) => return None,
                 Ok(_) => continue,
             };
-            let Ok(frame) = serde_json::from_str::<HostFrame>(&text) else {
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
                 continue;
             };
+            let kind = value
+                .get("type")
+                .and_then(|t| t.as_str())
+                .unwrap_or("")
+                .to_owned();
+            let frame = match serde_json::from_value::<HostFrame>(value) {
+                Ok(frame) => frame,
+                Err(_) => {
+                    if self.unknown.len() < 64 && self.unknown.insert(kind.clone()) {
+                        tracing::info!(frame = %kind.chars().take(64).collect::<String>(), "skipped a peer frame this build cannot read");
+                    }
+                    continue;
+                }
+            };
+            if matches!(frame, HostFrame::MeshHello { .. }) {
+                tracing::warn!("a second mesh_hello on a peer link: closing it");
+                return None;
+            }
             if let Some(frame) = card_frame(frame, &self.out)? {
                 return Some(frame);
             }

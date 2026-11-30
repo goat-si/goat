@@ -28,12 +28,13 @@ pub const SERVICE: &str = "goat2";
 /// After a node was not found or a watch ended, try again this much later.
 const RETRY: Duration = Duration::from_secs(30);
 
-/// The Pen channel of a host: a data folder named like `.goat2-dev` is the Dev app's.
+/// The Pen channel of a host: the Dev app's data folder `.goat2-dev` (exactly that name) is Dev, any other release
+/// (lane E P3 on 680b773895: a scratch folder named "x-dev" must not pick Dev).
 pub fn pen_channel(data_dir: &Path) -> PenChannel {
     let dev = data_dir
         .file_name()
         .and_then(|n| n.to_str())
-        .is_some_and(|n| n.ends_with("-dev"));
+        .is_some_and(|n| n == ".goat2-dev");
     if dev {
         PenChannel::Dev
     } else {
@@ -169,6 +170,7 @@ mod tests {
             PenChannel::Release
         );
         assert_eq!(pen_channel(Path::new("/tmp/scratch")), PenChannel::Release);
+        assert_eq!(pen_channel(Path::new("/tmp/x-dev")), PenChannel::Release);
         let dev = pen_node(Path::new("/Users/u/.goat2-dev"));
         assert_eq!(
             (dev.dir, dev.channel),

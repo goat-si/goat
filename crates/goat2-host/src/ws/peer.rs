@@ -25,6 +25,24 @@ use tokio::task::JoinHandle;
 
 use super::{AFTER_CARDS_SENT, Tx, WsHost, WsOptions, cards, error, send};
 
+/// The mesh protocol this host speaks on a peer stream, newest first (mesh_hello's protocolVersion,
+/// minProtocolVersion).
+pub const MESH_PROTOCOL: u32 = 1;
+pub const MESH_MIN_PROTOCOL: u32 = 1;
+
+/// What this host can serve a peer (an open set; a peer reads a missing flag as not supported).
+pub const MESH_CAPABILITIES: [&str; 1] = ["cards"];
+
+/// This host's mesh_hello.
+pub fn this_hello() -> goat2_contracts::MeshHello {
+    goat2_contracts::MeshHello {
+        protocol_version: MESH_PROTOCOL,
+        min_protocol_version: MESH_MIN_PROTOCOL,
+        capabilities: MESH_CAPABILITIES.iter().map(|c| (*c).to_owned()).collect(),
+        host_version: crate::server::version(),
+    }
+}
+
 /// Card subscriptions one peer stream may hold (a linking host needs one; lane E P2 on 190566ffbf).
 pub const MAX_PEER_SUBSCRIPTIONS: usize = 4;
 
@@ -249,6 +267,20 @@ async fn peer_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
     let (mut sink, mut stream) = socket.split();
     let (raw_tx, mut rx) = mpsc::unbounded_channel::<String>();
     let tx = Tx::new(raw_tx, app.options.queue_cap_bytes);
+    // the first frame, exactly once: this host's mesh_hello (contract HostFrame::MeshHello); a host that does not
+    // know its own machine yet serves no peer
+    let Some(machine) = app.host.this_machine() else {
+        tracing::warn!(node = %peer.node_id, "peer stream closed: this host's machine id is not known yet");
+        let _ = sink.close().await;
+        return;
+    };
+    send(
+        &tx,
+        HostFrame::MeshHello {
+            hello: this_hello(),
+            machine,
+        },
+    );
     let mut subs: HashMap<String, JoinHandle<()>> = HashMap::new();
     let mut members = app.access.members.subscribe();
     let mut last_seen = Instant::now();

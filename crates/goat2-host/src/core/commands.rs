@@ -2995,6 +2995,10 @@ impl WsHost for Host {
         Some(self.watch_admission())
     }
 
+    fn this_machine(&self) -> Option<goat2_contracts::MachineRef> {
+        self.inner.machine.get()?.as_ref().ok().cloned()
+    }
+
     fn remote_cards(&self) -> Option<Arc<goat2_mesh::remote::RemoteCards>> {
         self.inner.remote_links.get().map(|links| links.hub())
     }

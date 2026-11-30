@@ -30,9 +30,13 @@ async fn dial(
         .send((peer_io(Vec::new(), server), Peer { node_id: node.into(), name: node.into() }))
         .await
         .unwrap();
-    tokio_tungstenite::client_async(format!("ws://peer{path}"), client)
-        .await
-        .map(|(ws, _)| ws)
+    let (mut ws, _) = tokio_tungstenite::client_async(format!("ws://peer{path}"), client).await?;
+    // every peer stream opens with this host's mesh_hello, exactly once
+    let hello = next_frame(&mut ws).await.expect("mesh_hello first");
+    assert_eq!(hello["type"], "mesh_hello", "{hello}");
+    assert_eq!(hello["machine"]["nodeId"], "this-host");
+    assert_eq!(hello["hello"]["protocolVersion"], crate::ws::peer::MESH_PROTOCOL);
+    Ok(ws)
 }
 
 async fn next_frame(ws: &mut PeerSocket) -> Option<Value> {
@@ -196,4 +200,15 @@ async fn ending_the_run_closes_every_stream_it_admitted() {
     access.close_all();
     assert_eq!(next_frame(&mut p).await, None);
     assert_eq!(next_frame(&mut q).await, None);
+}
+
+/// The UI socket never carries mesh_hello: its first cards frame is a card, as before.
+#[tokio::test]
+async fn the_ui_socket_never_sends_mesh_hello() {
+    let (_dir, _host, url) = setup().await;
+    let mut ws = connect(&url).await;
+    write(&mut ws, json!({"type":"subscribe_cards","subId":"c","includeRemote":true})).await;
+    let first = read(&mut ws).await;
+    assert_eq!(first["type"], "card_changed", "{first}");
+    assert_eq!(read(&mut ws).await["type"], "cards_caught_up");
 }

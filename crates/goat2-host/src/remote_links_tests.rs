@@ -232,3 +232,91 @@ async fn the_mesh_debug_routes_report_links_and_remove_one() {
     assert_eq!(remove("m").await.unwrap().status(), 200);
     assert_eq!(remove("m").await.unwrap().status(), 404);
 }
+
+/// A WebSocket pair over memory: the test plays the peer on `server`.
+async fn ws_pair() -> (
+    tokio_tungstenite::WebSocketStream<tokio::io::DuplexStream>,
+    tokio_tungstenite::WebSocketStream<tokio::io::DuplexStream>,
+) {
+    let (a, b) = tokio::io::duplex(1 << 16);
+    let (client, server) = tokio::join!(
+        tokio_tungstenite::client_async("ws://goat2/mesh/cards", a),
+        tokio_tungstenite::accept_async(b)
+    );
+    (client.unwrap().0, server.unwrap())
+}
+
+fn hello_frame(min: u32, max: u32, device: &str) -> String {
+    serde_json::json!({"type":"mesh_hello","hello":{"protocolVersion":max,"minProtocolVersion":min,"capabilities":["cards","from-the-future"],"hostVersion":"9"},"machine":{"nodeId":device,"name":"Peer"}}).to_string()
+}
+
+/// The peer stream's first frame decides: a mesh_hello in range naming the expected machine passes; anything else
+/// refuses the link (contract HostFrame::MeshHello).
+#[tokio::test(start_paused = true)]
+async fn a_peer_link_starts_only_after_a_valid_mesh_hello() {
+    let expect = HelloCheck {
+        expect_device: Some("device-a".into()),
+    };
+    let (mut client, mut server) = ws_pair().await;
+    server
+        .send(Message::Text(hello_frame(1, 3, "device-a").into()))
+        .await
+        .unwrap();
+    let hello = read_hello(&mut client, &expect).await.unwrap();
+    assert_eq!(hello.machine.node_id, "device-a");
+    assert!(
+        hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == "from-the-future"),
+        "unknown flags are kept"
+    );
+
+    for (first, want) in [
+        (hello_frame(2, 3, "device-a"), HelloError::Version),
+        (hello_frame(1, 1, "device-b"), HelloError::Identity),
+        (
+            serde_json::json!({"type":"ping","at":"2026-11-30T00:00:00Z"}).to_string(),
+            HelloError::NotFirst,
+        ),
+    ] {
+        let (mut client, mut server) = ws_pair().await;
+        server.send(Message::Text(first.into())).await.unwrap();
+        assert_eq!(read_hello(&mut client, &expect).await.unwrap_err(), want);
+    }
+    // nothing within MESH_HELLO_WAIT_SECS
+    let (mut client, _server) = ws_pair().await;
+    assert_eq!(
+        read_hello(&mut client, &expect).await.unwrap_err(),
+        HelloError::Missing
+    );
+}
+
+/// After the hello: a frame type this build cannot read is skipped (logged once) and the link goes on; a second
+/// mesh_hello ends it.
+#[tokio::test]
+async fn unknown_peer_frames_are_skipped_and_a_second_hello_ends_the_link() {
+    let (client, mut server) = ws_pair().await;
+    let mut conn = start_cards(client, None).await.unwrap();
+    let sub = server.next().await.unwrap().unwrap();
+    assert!(sub.to_text().unwrap().contains("subscribe_cards"));
+    let card = serde_json::to_string(&HostFrame::CardChanged {
+        sub_id: "mesh-cards".into(),
+        card: Box::new(card("x", 3)),
+    })
+    .unwrap();
+    for f in [
+        serde_json::json!({"type":"a_frame_from_a_newer_peer","subId":"mesh-cards"}).to_string(),
+        serde_json::json!({"type":"a_frame_from_a_newer_peer","n":2}).to_string(),
+        card,
+    ] {
+        server.send(Message::Text(f.into())).await.unwrap();
+    }
+    assert!(matches!(conn.next().await, Some(SourceFrame::Changed(c)) if c.card_seq == 3));
+    server
+        .send(Message::Text(hello_frame(1, 1, "device-a").into()))
+        .await
+        .unwrap();
+    assert_eq!(conn.next().await, None);
+}

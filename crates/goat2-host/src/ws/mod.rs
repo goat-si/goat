@@ -2354,6 +2354,9 @@ mod tests {
         fn remote_cards(&self) -> Option<Arc<RemoteCards>> {
             self.remote.lock().unwrap().clone()
         }
+        fn this_machine(&self) -> Option<MachineRef> {
+            serde_json::from_value(json!({"nodeId": "this-host", "name": "This host"})).ok()
+        }
         fn cards_caught_up(&self) {
             self.caught_up
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);

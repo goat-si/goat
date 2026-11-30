@@ -241,6 +241,11 @@ pub trait WsHost: Send + Sync + 'static {
     fn remote_cards(&self) -> Option<Arc<goat2_mesh::remote::RemoteCards>> {
         None
     }
+    /// This machine's MachineRef (the R-E device id and name), as a peer stream's mesh_hello names it. None = not
+    /// known (the peer router then serves no stream).
+    fn this_machine(&self) -> Option<goat2_contracts::MachineRef> {
+        None
+    }
     /// The providers list as it is now, without subscribing (subscribing starts the initial
     /// probes).
     fn current_providers(&self) -> crate::providers::ProviderList {
