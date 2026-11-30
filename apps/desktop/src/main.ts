@@ -306,6 +306,7 @@ const supervisor = new HostSupervisor({
   cwd: DATA_DIR,
   dataDir: DATA_DIR,
   expectedVersion: shippedHostVersion(),
+  autoReplaceOwnerId: hostEnv.GOAT2_APP_OWNER_ID ?? "",
   healthUrl: (announce) => `http://127.0.0.1:${announce.port ?? HOST_PORT}/health`,
   output: hostLog,
   log,

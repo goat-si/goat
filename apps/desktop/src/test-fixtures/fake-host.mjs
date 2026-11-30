@@ -44,6 +44,8 @@
 //   FAKE_HOST_STOP_IDLE_BUSY  stop-if-idle answers 409 busy with this count (work started after the
 //                             app's proof saw none)
 //   FAKE_HOST_IDENTITY        identity written to an app-owned host.json instead of the real one
+//   FAKE_HOST_STOP_IDLE_LOG   append a line for every stop-if-idle request
+//   FAKE_HOST_LIFECYCLE_LOG   append a line for every lifecycle status request
 import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -128,6 +130,7 @@ const server = createServer((req, res) => {
     if (record === null) return void res.writeHead(503).end();
     if (req.headers.authorization !== `Bearer ${record.token}`) return void res.writeHead(401).end();
     if (req.method === "GET" && req.url === "/lifecycle") {
+      if (process.env.FAKE_HOST_LIFECYCLE_LOG) appendFileSync(process.env.FAKE_HOST_LIFECYCLE_LOG, "status\n");
       return void setTimeout(() => {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ busyThreads: busyNow(), detached: record.owner === "service" }));
@@ -156,6 +159,7 @@ const server = createServer((req, res) => {
       }, Number(process.env.FAKE_HOST_DETACH_DELAY_MS ?? 0));
     }
     if (req.method === "POST" && req.url === "/lifecycle/stop-if-idle") {
+      if (process.env.FAKE_HOST_STOP_IDLE_LOG) appendFileSync(process.env.FAKE_HOST_STOP_IDLE_LOG, "stop\n");
       // As goat2-host: decided under one state, refused when detached or busy.
       const refuse = (body) => {
         res.writeHead(409, { "content-type": "application/json" });
