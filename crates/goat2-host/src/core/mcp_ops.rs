@@ -32,6 +32,19 @@ fn internal(e: impl std::fmt::Display) -> SurfaceResult {
     err(ErrorCode::Internal, "internal", e.to_string())
 }
 
+fn authorize_project_creator(caller: &Caller) -> Result<(), Box<SurfaceError>> {
+    if caller.kind == ThreadKind::Bot {
+        Ok(())
+    } else {
+        Err(Box::new(SurfaceError::new(
+            ErrorCode::PermissionDenied,
+            "bots_only",
+            "Only bots can create projects",
+            false,
+        )))
+    }
+}
+
 fn outcome_json(o: &ChildOutcome) -> serde_json::Value {
     json!({
         "childThreadId": o.child_thread_id,
@@ -642,6 +655,82 @@ impl McpHost for Host {
             next_cursor: (end < projects.len()).then_some(end as u64),
             host: None,
         })
+    }
+
+    async fn authorize_project_create(
+        &self,
+        caller: &Caller,
+        _: &crate::api::ProjectCreateArgs,
+    ) -> Result<(), SurfaceError> {
+        authorize_project_creator(caller).map_err(|error| *error)
+    }
+
+    async fn project_create(
+        &self,
+        caller: &Caller,
+        args: crate::api::ProjectCreateArgs,
+    ) -> SurfaceResult {
+        use crate::projects::frames::{FrameAnswer, ProjectFrame, StoreThreads};
+        use sha2::{Digest, Sha256};
+        if let Err(error) = authorize_project_creator(caller) {
+            return (*error).into();
+        }
+        let projects = match &self.inner.projects {
+            Ok(projects) => projects.clone(),
+            Err(reason) => {
+                return err(
+                    ErrorCode::Unavailable,
+                    "projects_unavailable",
+                    format!("Projects service unavailable: {reason}"),
+                );
+            }
+        };
+        let digest = Sha256::digest(
+            serde_json::to_vec(&(
+                caller.thread_id.as_str(),
+                "project.create",
+                &args.client_request_id,
+            ))
+            .expect("serializable key"),
+        );
+        let key = format!(
+            "mcp-{}",
+            digest
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        );
+        let mut frame = serde_json::to_value(&args.input).expect("serializable input");
+        let fields = frame.as_object_mut().expect("project input object");
+        fields.insert("type".into(), json!("create_project"));
+        fields.insert("clientRequestId".into(), json!(key));
+        let decoded = match ProjectFrame::decode(&frame).expect("create frame") {
+            Ok(decoded) => decoded,
+            Err(error) => {
+                return SurfaceError {
+                    code: error.code,
+                    reason: error.reason,
+                    message: error.message,
+                    retryable: error.retryable,
+                    details: error.details,
+                }
+                .into();
+            }
+        };
+        let threads = StoreThreads(self.inner.store.clone());
+        match tokio::task::spawn_blocking(move || decoded.run(&projects, &threads)).await {
+            Ok(Ok(FrameAnswer::Created(result))) => SurfaceResult::ok(result),
+            Ok(Err(error)) => SurfaceError {
+                code: error.code,
+                reason: error.reason,
+                message: error.message,
+                retryable: error.retryable,
+                details: error.details,
+            }
+            .into(),
+            Ok(Ok(_)) => internal("unexpected project frame answer"),
+            Err(error) => internal(error),
+        }
     }
 
     async fn project_read(
