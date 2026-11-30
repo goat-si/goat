@@ -49,6 +49,11 @@ export class HubProxyConnectionTarget extends Schema.TaggedClass<HubProxyConnect
   { ...ConnectionTargetBase, connectionId: Schema.String },
 ) {}
 
+export class Goat2PenConnectionTarget extends Schema.TaggedClass<Goat2PenConnectionTarget>()(
+  "Goat2PenConnectionTarget",
+  { ...ConnectionTargetBase, connectionId: Schema.String, nodeId: Schema.String, noisePub: Schema.String, relays: Schema.Array(Schema.String), phoneKeyRef: Schema.String },
+) {}
+
 export const hubProxyConnectionId = (hubEnvironmentId: string, nodeId: string): string =>
   `hub:${hubEnvironmentId}:${encodeURIComponent(nodeId)}`;
 
@@ -58,6 +63,7 @@ export const ConnectionTarget = Schema.Union([
   RelayConnectionTarget,
   SshConnectionTarget,
   HubProxyConnectionTarget,
+  Goat2PenConnectionTarget,
 ]);
 export type ConnectionTarget = typeof ConnectionTarget.Type;
 
@@ -66,6 +72,7 @@ export const PersistedConnectionTarget = Schema.Union([
   RelayConnectionTarget,
   SshConnectionTarget,
   HubProxyConnectionTarget,
+  Goat2PenConnectionTarget,
 ]);
 export type PersistedConnectionTarget = typeof PersistedConnectionTarget.Type;
 

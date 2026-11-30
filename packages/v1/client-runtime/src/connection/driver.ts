@@ -12,6 +12,7 @@ import * as Scope from "effect/Scope";
 import * as Redacted from "effect/Redacted";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
+import * as Socket from "effect/socket/Socket";
 
 import type { ConnectionCatalogEntry, ConnectionRoute } from "./catalog.ts";
 import type {
@@ -234,12 +235,13 @@ const preflightRoute = (
   );
 
 /** @public */
-export const make = Effect.gen(function* () {
+export const makeWithOptions = (options: RpcSession.RpcSessionOptions = {}) => Effect.gen(function* () {
   const resolver = yield* ConnectionResolver.ConnectionResolver;
   const sessions = yield* RpcSession.RpcSessionFactory;
   const httpClient = yield* HttpClient.HttpClient;
   const remote = yield* Effect.serviceOption(RemoteAuthorization.RemoteEnvironmentAuthorization);
   const primaryAuth = yield* ClientCapabilities.PrimaryEnvironmentAuth;
+  const penSocket = yield* Effect.serviceOption(ClientCapabilities.Goat2PenSocket);
 
   // The descriptor is public, so this sends no credential to whatever
   // answers at a saved LAN address on a different network.
@@ -279,13 +281,13 @@ export const make = Effect.gen(function* () {
   };
 
   const checkHost = (prepared: PreparedConnection) =>
-    checkDescriptor(
+    (prepared.target._tag === "Goat2PenConnectionTarget" ? Effect.succeed<RouteCheck>("unchecked") : checkDescriptor(
       prepared.httpBaseUrl,
       prepared.environmentId,
       prepared.target._tag !== "SshConnectionTarget" &&
         (prepared.httpBaseUrl.startsWith("https:") ||
           isLocalServerConnection(prepared.target, prepared.httpBaseUrl)),
-    ).pipe(
+    )).pipe(
       Effect.withSpan("ConnectionDriver.checkHost", {
         attributes: { "connection.target.kind": prepared.target._tag },
       }),
@@ -309,7 +311,14 @@ export const make = Effect.gen(function* () {
         function* (route) {
           const routeId = connectionRouteId(route.target);
           yield* reportProgress({ stage: "preparing", routeId });
-          const prepared = yield* resolver.prepare(
+          const prepared = route.target._tag === "Goat2PenConnectionTarget" ? {
+            environmentId: route.target.environmentId,
+            label: route.target.label,
+            target: route.target,
+            httpBaseUrl: "http://pen.invalid",
+            socketUrl: "ws://pen.invalid/ws",
+            httpAuthorization: null,
+          } satisfies PreparedConnection : yield* resolver.prepare(
             routeEntry(entry, route),
             reportProgress({ stage: "preparing", routeId, hostAnswered: true }),
             {
@@ -320,9 +329,18 @@ export const make = Effect.gen(function* () {
                 reportProgress({ stage: "preparing", routeId, sshPreparation }),
             },
           );
+          const routeSessions = route.target._tag === "Goat2PenConnectionTarget"
+            ? yield* Option.match(penSocket, {
+                onNone: () => Effect.fail(new ConnectionBlockedError({ reason: "unsupported", detail: "Pen connections are unavailable on this client." })),
+                onSome: (gateway) => {
+                  const target = route.target as import("./model.ts").Goat2PenConnectionTarget;
+                  return RpcSession.make(options).pipe(Effect.provideService(Socket.WebSocketConstructor, () => gateway.open(target)));
+                },
+              })
+            : sessions;
           yield* reportProgress({ stage: "opening", routeId, prepared });
           const session = yield* Effect.gen(function* () {
-            const session = yield* sessions.connect(prepared);
+            const session = yield* routeSessions.connect(prepared);
             yield* reportProgress({ stage: "synchronizing", routeId, prepared });
             yield* session.ready;
             return session;
@@ -342,7 +360,9 @@ export const make = Effect.gen(function* () {
           );
           const openProbeSocket = Effect.gen(function* () {
             let fresh = prepared;
-            if (route.target._tag === "HubProxyConnectionTarget") {
+            if (route.target._tag === "Goat2PenConnectionTarget") {
+              // Pen authenticates the remote node while opening the stream.
+            } else if (route.target._tag === "HubProxyConnectionTarget") {
               // The hub serves the node descriptor only to an authenticated caller; prepare checks it.
               fresh = yield* resolver.prepare(routeEntry(entry, route));
               if (
@@ -391,7 +411,7 @@ export const make = Effect.gen(function* () {
               }
             }
             const config = yield* session.initialConfig;
-            return yield* sessions.openProbe(
+            return yield* routeSessions.openProbe(
               fresh,
               config.environment.capabilities.connectionProbe === true,
             );
@@ -417,4 +437,6 @@ export const make = Effect.gen(function* () {
   return ConnectionDriver.of({ connect, checkRoute, preflight, checkHost });
 });
 
+export const make = makeWithOptions();
 export const layer = Layer.effect(ConnectionDriver, make);
+export const layerWithOptions = (options: RpcSession.RpcSessionOptions) => Layer.effect(ConnectionDriver, makeWithOptions(options));

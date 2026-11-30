@@ -1,3 +1,5 @@
 # GOAT Pen native bridge
 
 Build the vendored artifacts from this source with `PATH="$HOME/go/bin:$PATH" scripts/build-pen-mobile.sh ios` on macOS or `scripts/build-pen-mobile.sh android` on lidge. EAS builders need Go and gomobile to build the appropriate artifact, or must receive the prebuilt artifact. Neither artifact is committed. Pairing streams stay open until closed and support sequential HTTP requests via `pairRequest`.
+
+The phone stores a 32-byte Noise private key, returned with its public key by `newIdentity`; `noisePubFromKey` derives the public key after restoration. `openSocket` and `pair` require a unique in-flight `requestId`, which `cancelOpen` can cancel; closing a completed pairing or socket uses its returned identifier. The Go bridge takes the Noise half of `pen/mobile`'s fresh identity (`pen/mobile/mobile.go`, `NewIdentity` and `Secret`) and restores via `IdentityFromNoiseKey`. Cancellation adapts GOAT 1's close-while-connecting guard (`apps/mobile/src/lib/webSocketConstructor.ios.ts:127-138` at `origin/dev` commit `7514fe58d14`) and additionally cancels an in-flight open.

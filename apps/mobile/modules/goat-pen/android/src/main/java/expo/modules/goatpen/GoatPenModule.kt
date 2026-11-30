@@ -1,11 +1,13 @@
 package expo.modules.goatpen
 
 import android.util.Base64
+import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.util.UUID
 import java.util.concurrent.Executors
 import mobile.Mobile
+import penbridge.Op
 import penbridge.Pairing
 import penbridge.Penbridge
 import penbridge.Socket
@@ -14,14 +16,15 @@ class GoatPenModule : Module() {
   private val lock = Any()
   private val sockets = mutableMapOf<String, Socket>()
   private val pairings = mutableMapOf<String, Pairing>()
+  private val opens = mutableMapOf<String, Op>()
   private val readers = Executors.newCachedThreadPool()
   private var destroyed = false
   private fun decode(s: String): ByteArray = Base64.decode(s, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
   private fun encode(b: ByteArray): String = Base64.encodeToString(b, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
-  private fun makeIdentity(secret: ByteArray? = null) = Penbridge.makeIdentity(secret)
+  private fun makeIdentity(secret: ByteArray) = Penbridge.makeIdentity(secret)
   private data class Target(val id: mobile.Identity, val node: mobile.Node, val service: String, val timeout: Long)
   private fun target(options: Map<String, Any>): Target {
-    val identity = makeIdentity(decode(options["secret"] as String))
+    val identity = makeIdentity(decode(options["noiseKey"] as String))
     val node = Mobile.newNode(options["nodeId"] as String, options["noisePub"] as String, (options["relays"] as List<*>).joinToString("\n"))
     return Target(identity, node, options["service"] as String, (options["timeoutMs"] as Number).toLong())
   }
@@ -29,16 +32,29 @@ class GoatPenModule : Module() {
     Name("GoatPen")
     Events("onSocketMessage", "onSocketClose")
     AsyncFunction("newIdentity") {
-      val id = makeIdentity()
-      mapOf("secret" to encode(id.secret()), "noisePub" to id.noisePub())
+      val key = Penbridge.newNoiseKey()
+      mapOf("noiseKey" to encode(key), "noisePub" to makeIdentity(key).noisePub())
     }
-    AsyncFunction("noisePubFromSecret") { secret: String -> makeIdentity(decode(secret)).noisePub() }
-    AsyncFunction("pair") { options: Map<String, Any> ->
-      val target = target(options)
-      val stream = Penbridge.openPairing(target.id, target.node, target.service, decode(options["inviteSecret"] as String), target.timeout)
-      val id = UUID.randomUUID().toString()
-      synchronized(lock) { if (destroyed) { stream.close(); error("module destroyed") }; pairings[id] = stream }
-      mapOf("pairingId" to id, "code" to stream.code(), "sas" to stream.sas())
+    AsyncFunction("noisePubFromKey") { key: String -> makeIdentity(decode(key)).noisePub() }
+    AsyncFunction("cancelOpen") { requestId: String -> synchronized(lock) { opens[requestId] }?.cancel(); Unit }
+    AsyncFunction("pair") { options: Map<String, Any>, promise: Promise ->
+      val requestId = options["requestId"] as String
+      val op = Penbridge.newOp()
+      synchronized(lock) { check(!destroyed && requestId.isNotEmpty() && !opens.containsKey(requestId)); opens[requestId] = op }
+      readers.execute {
+        try {
+          val target = target(options)
+          val stream = op.openPairing(target.id, target.node, target.service, decode(options["inviteSecret"] as String), target.timeout)
+          val id = UUID.randomUUID().toString()
+          synchronized(lock) { if (destroyed) { stream.close(); error("module destroyed") }; pairings[id] = stream }
+          synchronized(lock) { if (opens[requestId] === op) opens.remove(requestId) }
+          promise.resolve(mapOf("pairingId" to id, "code" to stream.code(), "sas" to stream.sas()))
+        } catch (e: Exception) {
+          synchronized(lock) { if (opens[requestId] === op) opens.remove(requestId) }
+          promise.reject("ERR_PEN_OPEN", e.message, e)
+        }
+        finally { synchronized(lock) { if (opens[requestId] === op) opens.remove(requestId) } }
+      }
     }
     AsyncFunction("pairRequest") { id: String, method: String, path: String, body: String, timeout: Int ->
       val pairing = synchronized(lock) { pairings[id] } ?: error("unknown pairing")
@@ -46,13 +62,25 @@ class GoatPenModule : Module() {
       mapOf("status" to response.status(), "body" to response.body())
     }
     AsyncFunction("closePairing") { id: String -> synchronized(lock) { pairings.remove(id) }?.close(); Unit }
-    AsyncFunction("openSocket") { options: Map<String, Any> ->
-      val target = target(options)
-      val socket = Penbridge.openSocket(target.id, target.node, target.service, options["path"] as String, target.timeout)
-      val id = UUID.randomUUID().toString()
-      synchronized(lock) { if (destroyed) { socket.close(1000, "destroyed"); error("module destroyed") }; sockets[id] = socket }
-      readers.execute { read(socket, id) }
-      id
+    AsyncFunction("openSocket") { options: Map<String, Any>, promise: Promise ->
+      val requestId = options["requestId"] as String
+      val op = Penbridge.newOp()
+      synchronized(lock) { check(!destroyed && requestId.isNotEmpty() && !opens.containsKey(requestId)); opens[requestId] = op }
+      readers.execute {
+        try {
+          val target = target(options)
+          val socket = op.openSocket(target.id, target.node, target.service, options["path"] as String, target.timeout)
+          val id = UUID.randomUUID().toString()
+          synchronized(lock) { if (destroyed) { socket.close(1000, "destroyed"); error("module destroyed") }; sockets[id] = socket }
+          readers.execute { read(socket, id) }
+          synchronized(lock) { if (opens[requestId] === op) opens.remove(requestId) }
+          promise.resolve(id)
+        } catch (e: Exception) {
+          synchronized(lock) { if (opens[requestId] === op) opens.remove(requestId) }
+          promise.reject("ERR_PEN_OPEN", e.message, e)
+        }
+        finally { synchronized(lock) { if (opens[requestId] === op) opens.remove(requestId) } }
+      }
     }
     AsyncFunction("sendText") { id: String, text: String ->
       val socket = synchronized(lock) { sockets[id] } ?: error("unknown socket")
@@ -62,7 +90,7 @@ class GoatPenModule : Module() {
       synchronized(lock) { sockets[id] }?.close(code.toLong(), reason); Unit
     }
     OnDestroy {
-      val all = synchronized(lock) { destroyed = true; val result = sockets.values.toList() to pairings.values.toList(); sockets.clear(); pairings.clear(); result }
+      val all = synchronized(lock) { destroyed = true; opens.values.forEach { it.cancel() }; opens.clear(); val result = sockets.values.toList() to pairings.values.toList(); sockets.clear(); pairings.clear(); result }
       readers.execute { all.first.forEach { runCatching { it.close(1001, "module destroyed") } }; all.second.forEach { runCatching { it.close() } } }
       readers.shutdown()
     }

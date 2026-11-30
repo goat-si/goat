@@ -2705,3 +2705,10 @@ New files (all paths relative to `apps/mobile/modules/goat-pen/`; v1 source: **n
 - `android/src/main/AndroidManifest.xml`, `android/build.gradle`, `GoatPenNative.podspec`, `expo-module.config.json`, `package.json`: native build and autolinking metadata.
 - `index.ts`, `index.test.ts`: typed JS bridge and tests.
 - `scripts/build-pen-mobile.sh`, `.gitignore`, `README.md`: artifact build, exclusions, and builder instructions.
+
+### M-A S2: cancellable Pen opens, Noise-key identity, GOAT 2 connection target
+
+- `apps/mobile/modules/goat-pen/go/{open.go,open_test.go,identity_test.go}` new; `identity.go`, `socket.go`, `pairing.go`, `ios/GoatPenModule.swift`, `android/.../GoatPenModule.kt`, `index.ts`, `index.test.ts`, `README.md` changed: Noise-key identity over R-A's `IdentityFromNoiseKey` and cancellable opens (requestId, cancelOpen). New, no v1 source (v1 had no Pen phone client).
+- `packages/v1/client-runtime/src/connection/{model,driver,layer,resolver,routes,presentation}.ts`, `src/platform/{capabilities,storageDocument}.ts`, `driver.test.ts`: adapted from v1 @ 916b5ccc1b2: `Goat2PenConnectionTarget` and the `Goat2PenSocket` capability added beside v1's targets (v1 targets unchanged).
+- `apps/mobile/src/connection/penSocket.ts`, `penSocket.test.ts` new; `apps/mobile/src/connection/platform.ts` adapted: the capability over goat-pen; close-while-connecting follows v1 `apps/mobile/src/lib/webSocketConstructor.ios.ts` (handleOpen guard) @ 916b5ccc1b2.
+- `apps/mobile/src/lib/appChipIconCache.test.ts` adapted: preloads one at a time, unused `expo-image` mock removed (flake, docs/lanes/PART9.md M-A S2).

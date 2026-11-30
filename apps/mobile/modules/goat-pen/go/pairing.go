@@ -34,19 +34,30 @@ func (r *PairResponse) Status() int  { return r.status }
 func (r *PairResponse) Body() string { return r.body }
 
 // OpenPairing opens a pairing stream. Closing it does not confirm pairing.
-func OpenPairing(id *mobile.Identity, node *mobile.Node, service string, invite []byte, timeoutMs int) (*Pairing, error) {
+func (o *Op) OpenPairing(id *mobile.Identity, node *mobile.Node, service string, invite []byte, timeoutMs int) (*Pairing, error) {
 	if id == nil || node == nil {
 		return nil, errors.New("penbridge: identity and node are required")
 	}
-	s, err := mobile.Pair(id, node, service, invite, timeoutMs)
+	v, err := o.run(timeoutMs, func() openResult {
+		s, err := mobile.Pair(id, node, service, invite, timeoutMs)
+		if err != nil {
+			return openResult{err: err}
+		}
+		conn := &streamIO{stream: s}
+		if !o.attach(conn) {
+			return openResult{err: errors.New("cancelled")}
+		}
+		p := newPairing(conn, node.NodeID())
+		p.code = s.Code()
+		p.sas = s.SAS()
+		return openResult{value: p, close: func() { p.Close() }}
+	})
 	if err != nil {
 		return nil, err
 	}
-	p := newPairing(&streamIO{stream: s}, node.NodeID())
-	p.code = s.Code()
-	p.sas = s.SAS()
-	return p, nil
+	return v.(*Pairing), nil
 }
+
 func newPairing(stream io.ReadWriteCloser, host string) *Pairing {
 	return &Pairing{stream: stream, reader: bufio.NewReader(stream), host: host}
 }

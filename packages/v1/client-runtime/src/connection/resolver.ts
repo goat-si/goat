@@ -408,6 +408,8 @@ export const make = Effect.gen(function* () {
     });
     if (target._tag === "HubProxyConnectionTarget")
       return yield* hubProxy(entry).pipe(Effect.provideService(HttpClient.HttpClient, httpClient));
+    if (target._tag === "Goat2PenConnectionTarget")
+      return yield* new ConnectionBlockedError({ reason: "unsupported", detail: "Pen targets are opened by the connection driver." });
     const { prepared, verifiedEndpoint } = yield* (() => {
       switch (target._tag) {
         case "PrimaryConnectionTarget":

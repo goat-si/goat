@@ -15,7 +15,12 @@ import {
   type ConnectionRoute,
 } from "./catalog.ts";
 import { pullRequestRoutingConnectionKey } from "./pullRequestRoutingPermissions.ts";
-import { BearerConnectionTarget, RelayConnectionTarget, SshConnectionTarget } from "./model.ts";
+import {
+  BearerConnectionTarget,
+  Goat2PenConnectionTarget,
+  RelayConnectionTarget,
+  SshConnectionTarget,
+} from "./model.ts";
 import {
   connectionRouteId,
   connectionRouteKind,
@@ -100,6 +105,21 @@ describe("connection routes", () => {
     ).toBe("Pen");
   });
   it("classifies direct routes by address", () => {
+    // A GOAT 2 phone's Pen route has no host name; it reads "Pen", like v1's Pen routes (cc-02 review S2 finding 2).
+    expect(
+      connectionRouteLabel({
+        target: new Goat2PenConnectionTarget({
+          environmentId: ENVIRONMENT_ID,
+          label: "Desk",
+          connectionId: "pen-desk",
+          nodeId: "node",
+          noisePub: "public-key",
+          relays: ["relay"],
+          phoneKeyRef: "key-reference",
+        }),
+        profile: Option.none(),
+      }),
+    ).toBe("Pen");
     expect(connectionRouteKind(LAN)).toBe("lan");
     // Tailscale, Cloudflare WARP and Mesh, and other VPNs share 100.64.0.0/10.
     expect(connectionRouteKind(direct("ip", "http://100.101.102.103:3773/"))).toBe("vpn");

@@ -82,7 +82,7 @@ export function layerWithOptions(options: RpcSession.RpcSessionOptions) {
   const layerResolver = ConnectionResolver.layer.pipe(
     Layer.provideMerge(Layer.mergeAll(HubProxyAuthSource.layer, PenMembership.layer)),
   );
-  const layerDriver = ConnectionDriver.layer.pipe(
+  const layerDriver = ConnectionDriver.layerWithOptions(options).pipe(
     Layer.provide(Layer.mergeAll(layerResolver, RpcSession.layer(options))),
   );
   const layerRegistry = EnvironmentRegistry.layer.pipe(Layer.provide(layerDriver));

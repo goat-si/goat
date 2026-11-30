@@ -1,19 +1,25 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
 const mock = vi.hoisted(() => ({
-  openSocket: vi.fn(), pair: vi.fn(), noisePubFromSecret: vi.fn(), closeSocket: vi.fn().mockResolvedValue(undefined),
+  newIdentity: vi.fn().mockResolvedValue({ noiseKey: "A".repeat(43), noisePub: "A".repeat(43) }), openSocket: vi.fn().mockResolvedValue("socket"), pair: vi.fn().mockResolvedValue({}), noisePubFromKey: vi.fn(), closeSocket: vi.fn().mockResolvedValue(undefined), cancelOpen: vi.fn().mockResolvedValue(undefined),
   listeners: new Map<string, (event: any) => void>(),
 }));
 vi.mock("expo", () => ({ requireNativeModule: () => ({
   ...mock,
   addListener: (name: string, listener: (event: any) => void) => { mock.listeners.set(name, listener); return { remove() { mock.listeners.delete(name); } }; },
 }) }));
-import { openSocket, pair, noisePubFromSecret, onSocketMessage, onSocketClose, closeSocket } from "./index";
-const options = { secret: "A".repeat(86), nodeId: "node", noisePub: "A".repeat(43), relays: ["wss://relay"], service: "goat2", path: "/ws", timeoutMs: 1000 };
+import { newIdentity, openSocket, pair, noisePubFromKey, cancelOpen, onSocketMessage, onSocketClose, closeSocket } from "./index";
+const options = { noiseKey: "A".repeat(43), nodeId: "node", noisePub: "A".repeat(43), relays: ["wss://relay"], service: "goat2", path: "/ws", timeoutMs: 1000, requestId: "r1" };
 describe("Pen native wrapper", () => {
+  it("returns the native Noise identity and derives public keys", async () => {
+    mock.noisePubFromKey.mockResolvedValueOnce("pub");
+    await expect(newIdentity()).resolves.toEqual({ noiseKey: "A".repeat(43), noisePub: "A".repeat(43) });
+    await expect(noisePubFromKey("A".repeat(43))).resolves.toBe("pub");
+    expect(mock.noisePubFromKey).toHaveBeenCalledWith("A".repeat(43));
+  });
   it("checks canonical base64url keys and invite length", () => {
-    expect(() => noisePubFromSecret("bad=" )).toThrow();
-    expect(() => noisePubFromSecret("A".repeat(85) + "B")).toThrow();
+    expect(() => noisePubFromKey("bad=" )).toThrow();
+    expect(() => noisePubFromKey("A".repeat(42) + "B")).toThrow();
     expect(() => pair({ ...options, inviteSecret: "x" })).toThrow();
     expect(() => pair({ ...options, inviteSecret: "A".repeat(43) })).not.toThrow();
   });
@@ -22,6 +28,18 @@ describe("Pen native wrapper", () => {
     expect(() => openSocket({ ...options, relays: ["a\nb"] })).toThrow();
     for (const timeoutMs of [0, 120001, 1.5]) expect(() => openSocket({ ...options, timeoutMs })).toThrow();
     expect(() => openSocket(options)).not.toThrow();
+  });
+  it("rejects duplicate in-flight request ids across opens and permits reuse after settlement", async () => {
+    let resolve!: (value: string) => void;
+    mock.openSocket.mockReturnValueOnce(new Promise<string>((done) => { resolve = done; }));
+    const pending = openSocket(options);
+    expect(() => pair({ ...options, inviteSecret: "A".repeat(43) })).toThrow(/requestId/);
+    await cancelOpen(options.requestId);
+    expect(mock.cancelOpen).toHaveBeenCalledWith(options.requestId);
+    resolve("socket"); await pending;
+    mock.openSocket.mockResolvedValueOnce("again");
+    await expect(openSocket(options)).resolves.toBe("again");
+    expect(() => openSocket({ ...options, requestId: "" })).toThrow(/requestId/);
   });
   it("closes and reports overflow once, even when the native close follows", async () => {
     const close = vi.fn();

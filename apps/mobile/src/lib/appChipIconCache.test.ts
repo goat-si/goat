@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from "vite-plus/test";
 const mocks = vi.hoisted(() => ({
   files: new Set<string>(),
   directories: new Set<string>(),
-  diskCache: new Map<string, string>(),
   fetches: [] as string[],
   failing: false,
 }));
@@ -63,18 +62,6 @@ vi.mock("expo-crypto", () => ({
   digestStringAsync: async (_algorithm: string, value: string) => encodeURIComponent(value),
 }));
 
-vi.mock("expo-image", () => ({
-  Image: {
-    prefetch: async (url: string) => {
-      mocks.fetches.push(url);
-      if (mocks.failing) return false;
-      mocks.diskCache.set(url, `/disk-cache/${mocks.diskCache.size}`);
-      return true;
-    },
-    getCachePathAsync: async (key: string) => mocks.diskCache.get(key) ?? null,
-  },
-}));
-
 const finder = JSON.stringify([
   "environment-1",
   { _tag: "native-app-icon", app: { _tag: "app-id", appId: "com.apple.finder" } },
@@ -86,13 +73,13 @@ async function launch(options: { wipe?: boolean; failing?: boolean } = {}) {
   if (options.wipe ?? true) {
     mocks.files.clear();
     mocks.directories.clear();
-    mocks.diskCache.clear();
     mocks.fetches.length = 0;
   }
   mocks.failing = options.failing ?? false;
   vi.resetModules();
-  // Load the mocks once first: concurrent first imports of a mocked module race to the real one.
-  await Promise.all([import("expo-file-system"), import("expo-crypto"), import("expo-image")]);
+  // Initialize each mock separately before production's concurrent dynamic imports.
+  await import("expo-file-system");
+  await import("expo-crypto");
   return import("./appChipIconCache");
 }
 

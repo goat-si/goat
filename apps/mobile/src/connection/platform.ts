@@ -1,5 +1,6 @@
 import { makeMobileCloudSession } from "./cloud-session";
 import { ClientCapabilities, PlatformConnectionSource } from "@goat/client-runtime/platform";
+import { PenSocket } from "./penSocket";
 import {
   ConnectionBlockedError,
   ConnectionTransientError,
@@ -156,6 +157,19 @@ const layerCapabilities = Layer.effectContext(
       ClientCapabilities.CloudSession,
       makeMobileCloudSession(() => appAtomRegistry.get(managedRelaySessionAtom)),
     ).pipe(
+      Context.add(ClientCapabilities.Goat2PenSocket, {
+        open: (target) => new PenSocket({
+          nodeId: target.nodeId,
+          noisePub: target.noisePub,
+          relays: [...target.relays],
+          loadNoiseKey: async () => {
+            const secureStore = await import("expo-secure-store");
+            const key = await secureStore.getItemAsync(target.phoneKeyRef);
+            if (key === null) throw new Error("Phone Pen identity is unavailable");
+            return key;
+          },
+        }),
+      }),
       Context.add(
         ClientCapabilities.PrimaryEnvironmentAuth,
         ClientCapabilities.PrimaryEnvironmentAuth.of({

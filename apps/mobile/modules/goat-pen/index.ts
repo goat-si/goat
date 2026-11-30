@@ -1,7 +1,8 @@
 import { requireNativeModule } from "expo";
 
 export interface NodeOptions {
-  secret: string;
+  noiseKey: string;
+  requestId: string;
   nodeId: string;
   noisePub: string;
   relays: string[];
@@ -14,8 +15,9 @@ export interface SocketMessage { socketId: string; text: string }
 export interface SocketClose { socketId: string; code: number; reason: string; clean: boolean; error?: string }
 type Subscription = { remove(): void };
 interface NativePen {
-  newIdentity(): Promise<{secret: string; noisePub: string}>;
-  noisePubFromSecret(secret: string): Promise<string>;
+  newIdentity(): Promise<{noiseKey: string; noisePub: string}>;
+  noisePubFromKey(noiseKey: string): Promise<string>;
+  cancelOpen(requestId: string): Promise<void>;
   pair(options: PairOptions): Promise<{pairingId: string; code: string; sas: string}>;
   pairRequest(id: string, method: string, path: string, body: string, timeoutMs: number): Promise<{status: number; body: string}>;
   closePairing(id: string): Promise<void>;
@@ -34,21 +36,29 @@ function checkKey(value: string, bytes: number): void {
   if ((remainder === 1 && (alphabet.indexOf(value[value.length - 1]!) & 15) !== 0) || (remainder === 2 && (alphabet.indexOf(value[value.length - 1]!) & 3) !== 0)) throw new TypeError("noncanonical base64url key");
 }
 function checkNode(options: NodeOptions): void {
-  checkKey(options.secret, 64); checkKey(options.noisePub, 32);
+  checkKey(options.noiseKey, 32); checkKey(options.noisePub, 32);
   if (!Array.isArray(options.relays) || options.relays.length === 0 || options.relays.some((relay) => typeof relay !== "string" || relay.trim() === "" || relay.includes("\n"))) throw new TypeError("at least one relay is required");
   if (!Number.isInteger(options.timeoutMs) || options.timeoutMs < 1 || options.timeoutMs > 120000) throw new RangeError("timeoutMs must be 1..120000");
   if (!options.nodeId || !options.service) throw new TypeError("nodeId and service are required");
 }
 export const newIdentity = () => native.newIdentity();
-export function noisePubFromSecret(secret: string) { checkKey(secret, 64); return native.noisePubFromSecret(secret); }
-export function pair(options: PairOptions) { checkNode(options); checkKey(options.inviteSecret, 32); return native.pair(options); }
+export function noisePubFromKey(noiseKey: string) { checkKey(noiseKey, 32); return native.noisePubFromKey(noiseKey); }
+const inFlight = new Set<string>();
+function open<T>(requestId: string, start: () => Promise<T>): Promise<T> {
+  if (typeof requestId !== "string" || !requestId.trim() || inFlight.has(requestId)) throw new TypeError("requestId must be non-empty and unique while in flight");
+  inFlight.add(requestId);
+  try { return Promise.resolve(start()).finally(() => { inFlight.delete(requestId); }); }
+  catch (error) { inFlight.delete(requestId); throw error; }
+}
+export function cancelOpen(requestId: string) { return native.cancelOpen(requestId); }
+export function pair(options: PairOptions) { checkNode(options); checkKey(options.inviteSecret, 32); return open(options.requestId, () => native.pair(options)); }
 export function pairRequest(id: string, method: "GET" | "POST", path: string, body: string, timeoutMs: number) {
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120000) throw new RangeError("timeoutMs must be 1..120000");
   if (!path.startsWith("/") || path.startsWith("//")) throw new TypeError("invalid path");
   return native.pairRequest(id, method, path, body, timeoutMs);
 }
 export const closePairing = (id: string) => native.closePairing(id);
-export function openSocket(options: SocketOptions) { checkNode(options); if (!options.path.startsWith("/") || options.path.startsWith("//")) throw new TypeError("invalid path"); return native.openSocket(options); }
+export function openSocket(options: SocketOptions) { checkNode(options); if (!options.path.startsWith("/") || options.path.startsWith("//")) throw new TypeError("invalid path"); return open(options.requestId, () => native.openSocket(options)); }
 export const sendText = (id: string, text: string) => native.sendText(id, text);
 /** Bytes of a string as UTF-8, without TextEncoder (counts surrogate pairs as 4 bytes). */
 function utf8Length(value: string): number {

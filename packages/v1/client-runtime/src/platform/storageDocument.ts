@@ -113,6 +113,7 @@ function connectionIdOf(target: ConnectionTarget): string | null {
     case "BearerConnectionTarget":
     case "SshConnectionTarget":
     case "HubProxyConnectionTarget":
+    case "Goat2PenConnectionTarget":
       return target.connectionId;
   }
 }

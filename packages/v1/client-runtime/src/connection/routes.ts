@@ -46,6 +46,7 @@ export function connectionRouteId(target: ConnectionTarget): string {
     case "BearerConnectionTarget":
     case "SshConnectionTarget":
     case "HubProxyConnectionTarget":
+    case "Goat2PenConnectionTarget":
       return target.connectionId;
   }
 }
@@ -125,6 +126,8 @@ export function connectionRouteKind(route: ConnectionRoute): ConnectionRouteKind
       return "ssh";
     case "HubProxyConnectionTarget":
       return "hub-proxy";
+    case "Goat2PenConnectionTarget":
+      return "public";
     case "PrimaryConnectionTarget":
     case "BearerConnectionTarget": {
       const hostname = routeHostname(route);
@@ -198,6 +201,8 @@ function routeAddressKey(route: ConnectionRoute): string | null {
 }
 
 export function connectionRouteLabel(route: ConnectionRoute): string {
+  // A GOAT 2 phone's Pen route has no host name; v1 named its Pen routes "Pen" (routes.ts:216 @ 916b5ccc1b2).
+  if (route.target._tag === "Goat2PenConnectionTarget") return "Pen";
   switch (connectionRouteKind(route)) {
     case "relay":
       return isGoatConnectEnabled()

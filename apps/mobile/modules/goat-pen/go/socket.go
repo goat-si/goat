@@ -26,8 +26,10 @@ const maxMessageBytes = 8 * 1024 * 1024
 const maxReceiveBytes = 128 * 1024 * 1024
 
 type streamIO struct {
-	stream  *mobile.Stream
-	pending []byte
+	stream    *mobile.Stream
+	pending   []byte
+	closeOnce sync.Once
+	closeErr  error
 }
 
 func (s *streamIO) Read(p []byte) (int, error) {
@@ -51,7 +53,10 @@ func (s *streamIO) Write(p []byte) (int, error) {
 	}
 	return len(p), nil
 }
-func (s *streamIO) Close() error { return s.stream.Close() }
+func (s *streamIO) Close() error {
+	s.closeOnce.Do(func() { s.closeErr = s.stream.Close() })
+	return s.closeErr
+}
 
 type streamConn struct{ io.ReadWriteCloser }
 
@@ -75,20 +80,34 @@ type Socket struct {
 }
 
 // OpenSocket dials the named service and upgrades its stream to a WebSocket.
-func OpenSocket(id *mobile.Identity, node *mobile.Node, service, path string, timeoutMs int) (*Socket, error) {
+func (o *Op) OpenSocket(id *mobile.Identity, node *mobile.Node, service, path string, timeoutMs int) (*Socket, error) {
 	if id == nil || node == nil {
 		return nil, errors.New("penbridge: identity and node are required")
-	}
-	stream, err := mobile.Dial(id, node, service, timeoutMs)
-	if err != nil {
-		return nil, err
 	}
 	if timeoutMs <= 0 {
 		timeoutMs = 15000
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMs)*time.Millisecond)
-	defer cancel()
-	return openSocket(ctx, &streamIO{stream: stream}, node.NodeID(), path)
+	v, err := o.run(timeoutMs, func() openResult {
+		stream, err := mobile.Dial(id, node, service, timeoutMs)
+		if err != nil {
+			return openResult{err: err}
+		}
+		conn := &streamIO{stream: stream}
+		if !o.attach(conn) {
+			return openResult{err: errors.New("cancelled")}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMs)*time.Millisecond)
+		defer cancel()
+		socket, err := openSocket(ctx, conn, node.NodeID(), path)
+		if err != nil {
+			return openResult{err: err}
+		}
+		return openResult{value: socket, close: func() { socket.conn.CloseNow() }}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return v.(*Socket), nil
 }
 
 func openSocket(ctx context.Context, stream io.ReadWriteCloser, host, path string) (*Socket, error) {

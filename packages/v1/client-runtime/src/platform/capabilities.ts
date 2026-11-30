@@ -12,11 +12,17 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import type * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
+import type * as Socket from "effect/socket/Socket";
+import type { Goat2PenConnectionTarget } from "../connection/model.ts";
 
 import type { ConnectionAttemptError } from "../connection/model.ts";
 import type { AuthorizedRemoteEnvironment } from "../authorization/service.ts";
 import type { VerifiedSshEndpoint } from "../environment/descriptor.ts";
 import type { SshPairingGrant } from "../connection/catalog.ts";
+
+export class Goat2PenSocket extends Context.Service<Goat2PenSocket, {
+  readonly open: (target: Goat2PenConnectionTarget) => Socket.WebSocketLike;
+}>()("@goat/client-runtime/platform/capabilities/Goat2PenSocket") {}
 
 export interface PreparedSshEnvironment {
   readonly bootstrap: DesktopSshEnvironmentBootstrap;

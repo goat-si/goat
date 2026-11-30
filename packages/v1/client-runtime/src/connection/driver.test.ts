@@ -27,6 +27,7 @@ import {
   ConnectionBlockedError,
   ConnectionTransientError,
   HubProxyConnectionTarget,
+  Goat2PenConnectionTarget,
   PrimaryConnectionTarget,
   SshConnectionTarget,
   type PreparedConnection,
@@ -154,6 +155,60 @@ const answering = (answer: boolean) => {
     });
   return { reads, sessionEnded };
 };
+
+describe("GOAT 2 Pen route", () => {
+  it.effect("fails clearly without a Pen platform capability without resolving a v1 endpoint", () =>
+    Effect.gen(function* () {
+      const target = new Goat2PenConnectionTarget({
+        environmentId: EnvironmentId.make("pen-fixture"), label: "Pen fixture",
+        connectionId: "pen-fixture", nodeId: "node", noisePub: "public-key",
+        relays: ["relay"], phoneKeyRef: "key-reference",
+      });
+      const driver = yield* driverWith(() => Effect.die("v1 resolver must not run"));
+      const error = yield* driver.connect({ target, profile: Option.none(), enabled: true }, () => Effect.void).pipe(Effect.scoped, Effect.flip);
+      expect(error).toMatchObject({ _tag: "ConnectionBlockedError", reason: "unsupported", detail: "Pen connections are unavailable on this client." });
+    }),
+  );
+
+  it.effect("opens the socket through the Pen platform capability with the target, never the v1 resolver", () =>
+    Effect.gen(function* () {
+      const target = new Goat2PenConnectionTarget({
+        environmentId: EnvironmentId.make("pen-fixture"), label: "Pen fixture",
+        connectionId: "pen-fixture", nodeId: "node", noisePub: "public-key",
+        relays: ["relay"], phoneKeyRef: "key-reference",
+      });
+      const opened: Array<Goat2PenConnectionTarget> = [];
+      // A Pen socket that never opens: it reports an error and a close, as a refused dial does.
+      class RefusedPenSocket {
+        readyState = 0;
+        private readonly listeners = new Map<string, Array<(event: any) => void>>();
+        constructor() {
+          queueMicrotask(() => {
+            this.readyState = 3;
+            for (const listener of this.listeners.get("error") ?? []) listener({ type: "error" });
+            for (const listener of this.listeners.get("close") ?? []) listener({ type: "close", code: 1006, reason: "", wasClean: false });
+          });
+        }
+        addEventListener(type: string, listener: (event: any) => void) {
+          this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
+        }
+        removeEventListener(type: string, listener: (event: any) => void) {
+          this.listeners.set(type, (this.listeners.get(type) ?? []).filter((entry) => entry !== listener));
+        }
+        send() { throw new Error("INVALID_STATE_ERR"); }
+        close() {}
+      }
+      const driver = yield* driverWith(() => Effect.die("v1 resolver must not run")).pipe(
+        Effect.provide(Layer.succeed(ClientCapabilities.Goat2PenSocket, {
+          open: (pen) => { opened.push(pen); return new RefusedPenSocket() as never; },
+        })),
+      );
+      const error = yield* driver.connect({ target, profile: Option.none(), enabled: true }, () => Effect.void).pipe(Effect.scoped, Effect.flip);
+      expect(opened).toEqual([target]);
+      expect(error._tag === "ConnectionBlockedError" || error._tag === "ConnectionTransientError").toBe(true);
+    }),
+  );
+});
 
 describe("a cookie tab whose own server refuses its socket", () => {
   it.effect(
