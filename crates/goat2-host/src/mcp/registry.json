@@ -158,7 +158,7 @@
     "path": "thread.organize",
     "name": "goat_thread_organize",
     "summary": "Organize a thread",
-    "description": "Pin, snooze, settle, archive, or mark a thread unread. Settling your own active thread waits for successful turn completion; a failed or interrupted turn, or a queued message, leaves it active. Retry with the same clientRequestId.",
+    "description": "Pin, snooze, settle or archive a thread; marking it unread is not available in GOAT 2 yet. Settling your own active thread waits for successful turn completion; a failed or interrupted turn, or a queued message, leaves it active. Retry with the same clientRequestId.",
     "effect": "destructive",
     "capability": "threads.launch",
     "requires": "either",

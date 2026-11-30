@@ -315,7 +315,7 @@
     },
     "path": "workspace.search",
     "name": "goat_workspace_search",
-    "summary": "Search live workspace file names and paths.",
+    "summary": "Search live workspace file names, paths or contents.",
     "description": "Search live workspace file names and paths, or file contents. GOAT threads may target their own workspace, a direct child, or their own project. Results are bounded; truncated means more may exist. Connect directly to the destination MCP; host forwarding is unsupported.",
     "guide": "Search live workspace file names and paths, or file contents. GOAT threads may target their own workspace, a direct child, or their own project. Results are bounded; truncated means more may exist. Connect directly to the destination MCP; host forwarding is unsupported.",
     "inputSchema": {
