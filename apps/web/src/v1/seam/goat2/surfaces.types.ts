@@ -598,6 +598,8 @@ export declare const V1FleetScreen: ComponentType<{
   readonly alerts?: ReactNode;
 }>;
 /** The Machines sidebar beside Fleet (Paper M7): search, Overview, This Mac, Your machines, Cloud, Machine settings…. */
+/** v1's QR renderer (components/ui/qr-code.tsx, vendored Nayuki encoder): Settings › Machines' Pair a device. */
+export declare const V1QRCodeSvg: ComponentType<{ readonly value: string; readonly size?: number; readonly level?: "L" | "M" | "Q" | "H"; readonly marginSize?: number; readonly title?: string }>;
 export declare const V1FleetSidebar: ComponentType<{
   readonly snapshot: import("@goat2/contracts-rs").FleetSnapshot | null;
   readonly live: boolean;

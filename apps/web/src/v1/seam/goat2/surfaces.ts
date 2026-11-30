@@ -40,6 +40,7 @@ import * as SideChat from "./sideChat/sideChatPort.ts";
 import { joinReviewComments, messageWithReviewComments, removeReviewComments, ReviewCommentChips, reviewCommentsSummary, splitReviewComments, useThreadReviewComments } from "./changes/threadReviewComments.tsx";
 import type { ReviewCommentContext } from "../../reviewCommentContext";
 import { V1BotMarkdown as BotMarkdown } from "./BotMarkdown.tsx";
+import { QRCodeSvg } from "../../components/ui/qr-code";
 import { v1Notifications as notificationKit } from "./notifications.ts";
 import { NotificationSettingsScreen as NotificationScreen } from "./NotificationSettingsScreen.tsx";
 import { FleetScreen, FleetSidebar } from "./fleet/FleetScreen.tsx";
@@ -102,6 +103,7 @@ export const v1Notifications: typeof Api.v1Notifications = notificationKit;
 export const NotificationSettingsScreen: typeof Api.NotificationSettingsScreen = NotificationScreen;
 export const V1FleetScreen: typeof Api.V1FleetScreen = FleetScreen;
 export const V1FleetSidebar: typeof Api.V1FleetSidebar = FleetSidebar;
+export const V1QRCodeSvg: typeof Api.V1QRCodeSvg = QRCodeSvg;
 
 // The host's entries are validated where they enter v1 (toServerProvider decodes with v1's ServerProvider schema),
 // so the boundary accepts the plain GOAT 2 shape.

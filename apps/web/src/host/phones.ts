@@ -1,0 +1,142 @@
+// Paired phones (lane R-E over R-D's phones contract): the host's capability (host_status.phones), its phone list
+// (subscribe_phones), the pairings waiting for the person and how recent ones ended. One subscription however many
+// views watch, renewed only on reconnect. subscribe_phones is sent only while host_status says the host serves phones,
+// so a host without them never sees it and the pairing controls stay Planned.
+import type { HostFrame, PhoneCapacity, PhonePairingOutcome, PhoneRow } from "@goat2/contracts-rs";
+import type { ClientFrame } from "./wire.ts";
+
+export interface PhonePairing {
+  readonly pairingId: string;
+  readonly inviteId: string;
+  readonly code: string;
+  readonly name: string;
+  readonly platform: string;
+  readonly expiresAt: string;
+}
+export interface PhonePairingEnd { readonly pairingId: string; readonly inviteId: string | null; readonly outcome: PhonePairingOutcome }
+
+export interface PhonesFeed {
+  /** host_status has answered: until then the capability is unknown. */
+  readonly known: boolean;
+  /** Present when this host serves phones. */
+  readonly capacity: PhoneCapacity | null;
+  /** The host's whole list, null until it arrives (kept while disconnected). */
+  readonly phones: readonly PhoneRow[] | null;
+  /** Pairings waiting for the person, oldest first. */
+  readonly pairings: readonly PhonePairing[];
+  /** The last few endings (newest last), so a view can say how a pairing it showed ended. */
+  readonly ended: readonly PhonePairingEnd[];
+  /** The host refused the phones feed (its reason). */
+  readonly unavailable: string | null;
+}
+
+const EMPTY: PhonesFeed = { known: false, capacity: null, phones: null, pairings: [], ended: [], unavailable: null };
+const ENDED_KEPT = 8;
+
+export class PhonesFeedController {
+  private feed: PhonesFeed = EMPTY;
+  private readonly watchers = new Set<(feed: PhonesFeed) => void>();
+  private statusSubId: string | null = null;
+  private phonesSubId: string | null = null;
+  private open = false;
+
+  private readonly send: (frame: ClientFrame) => void;
+  private readonly nextSubId: (prefix: string) => string;
+  constructor(send: (frame: ClientFrame) => void, nextSubId: (prefix: string) => string) {
+    this.send = send;
+    this.nextSubId = nextSubId;
+  }
+
+  watch(cb: (feed: PhonesFeed) => void): () => void {
+    this.watchers.add(cb);
+    if (this.watchers.size === 1 && this.open) this.subscribeStatus();
+    cb(this.feed);
+    return () => {
+      this.watchers.delete(cb);
+      if (this.watchers.size > 0) return;
+      if (this.open) {
+        if (this.statusSubId) this.send({ type: "unsubscribe", subId: this.statusSubId });
+        if (this.phonesSubId) this.send({ type: "unsubscribe", subId: this.phonesSubId });
+      }
+      this.statusSubId = null;
+      this.phonesSubId = null;
+      // Unsubscribed, no ending reaches us: the host replays what still waits on the next watch.
+      if (this.feed.pairings.length > 0) this.feed = { ...this.feed, pairings: [] };
+    };
+  }
+
+  onOpen() {
+    this.open = true;
+    this.statusSubId = null;
+    this.phonesSubId = null;
+    // The host replays every waiting pairing on subscribe: drop ours so a reconnect neither loses nor doubles one.
+    if (this.feed.pairings.length > 0) this.publish({ ...this.feed, pairings: [] });
+    if (this.watchers.size > 0) this.subscribeStatus();
+  }
+
+  onClosed() {
+    this.open = false;
+    this.statusSubId = null;
+    this.phonesSubId = null;
+  }
+
+  /** True when the frame was this feed's. */
+  onFrame(frame: HostFrame): boolean {
+    const subId = "subId" in frame ? frame.subId : undefined;
+    if (subId === undefined || subId === null) return false;
+    if (subId === this.statusSubId) {
+      if (frame.type === "host_status") this.onCapacity(frame.phones ?? null);
+      // A host without the status feed: its phones are unknown, so the controls stay Planned.
+      else if (frame.type === "error") this.onCapacity(null);
+      return true;
+    }
+    if (subId !== this.phonesSubId) return false;
+    switch (frame.type) {
+      case "phones":
+        this.publish({ ...this.feed, phones: frame.phones, unavailable: null });
+        break;
+      case "phone_pairing": {
+        const pairing: PhonePairing = { pairingId: frame.pairingId, inviteId: frame.inviteId, code: frame.code, name: frame.name, platform: frame.platform, expiresAt: frame.expiresAt };
+        this.publish({ ...this.feed, pairings: [...this.feed.pairings.filter((p) => p.pairingId !== pairing.pairingId), pairing] });
+        break;
+      }
+      case "phone_pairing_ended": {
+        const inviteId = this.feed.pairings.find((p) => p.pairingId === frame.pairingId)?.inviteId ?? null;
+        this.publish({ ...this.feed, pairings: this.feed.pairings.filter((p) => p.pairingId !== frame.pairingId),
+          ended: [...this.feed.ended, { pairingId: frame.pairingId, inviteId, outcome: frame.outcome }].slice(-ENDED_KEPT) });
+        break;
+      }
+      case "error":
+        this.publish({ ...this.feed, pairings: [], unavailable: frame.message || frame.code });
+        break;
+      default:
+        break;
+    }
+    return true;
+  }
+
+  private onCapacity(capacity: PhoneCapacity | null) {
+    const was = this.feed.capacity;
+    if (capacity !== null && this.phonesSubId === null && this.open) {
+      this.phonesSubId = this.nextSubId("phones");
+      this.send({ type: "subscribe_phones", subId: this.phonesSubId });
+    } else if (capacity === null && this.phonesSubId !== null) {
+      if (this.open) this.send({ type: "unsubscribe", subId: this.phonesSubId });
+      this.phonesSubId = null;
+    }
+    if (this.feed.known && was?.max === capacity?.max && (was === null) === (capacity === null)) return;
+    this.publish(capacity === null
+      ? { ...this.feed, known: true, capacity: null, phones: null, pairings: [], unavailable: null }
+      : { ...this.feed, known: true, capacity });
+  }
+
+  private subscribeStatus() {
+    this.statusSubId = this.nextSubId("phones-status");
+    this.send({ type: "subscribe_host_status", subId: this.statusSubId });
+  }
+
+  private publish(feed: PhonesFeed) {
+    this.feed = feed;
+    for (const cb of this.watchers) cb(feed);
+  }
+}

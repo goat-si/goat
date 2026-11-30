@@ -159,3 +159,53 @@ test("identity alerts (R-D): Fleet warns in red, Trust asks first, Settings › 
   await expect(settings.getByRole("button", { name: "Forget device…" })).toHaveCount(0);
   await page.screenshot({ path: join(out, "settings-machines-identity.png") });
 });
+
+test("Pair a device (R-D phones): QR, the phone's code, accept, decline, remove", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?fake=1");
+  type Host = { servePhones(): void; scanPhoneInvite(name: string, platform: string, code: string): void; received: ReadonlyArray<Record<string, unknown>> };
+  const sent = (type: string) => page.evaluate((t) => (window as unknown as { __goat2FakeHost: Host }).__goat2FakeHost.received
+    .filter((f) => f.type === t).map(({ reqId: _r, clientRequestId: _c, ...rest }) => rest), type);
+  await page.getByTitle("Fleet").click();
+  await page.locator("[data-fleet-screen]").getByRole("button", { name: "Settings…" }).click();
+  const settings = page.locator('[data-settings-page="machines"]');
+  // A host without phones: the board's controls stay Planned.
+  await expect(page.locator('[data-planned-tag="machines-pairing"]')).toBeVisible();
+  expect(await sent("subscribe_phones")).toEqual([]);
+  await page.evaluate(() => (window as unknown as { __goat2FakeHost: Host }).__goat2FakeHost.servePhones());
+  const devices = settings.locator("[data-phones]");
+  await expect(devices).toContainText("0 of 8");
+  await expect(devices).toContainText("No paired devices.");
+  await expect(page.locator('[data-planned-tag="machines-pairing"]')).toHaveCount(0);
+  // Pair a device: a QR with its countdown; the phone scans it and waits with its code.
+  await devices.getByRole("button", { name: "Pair a device" }).click();
+  const invite = devices.locator("[data-phone-invite]");
+  await expect(invite.locator("svg title")).toHaveText("Pairing QR code");
+  await expect(invite.getByRole("timer")).toContainText("Expires in 9:5");
+  await page.evaluate(() => (window as unknown as { __goat2FakeHost: Host }).__goat2FakeHost.scanPhoneInvite("Jun's iPhone", "iOS", "482913"));
+  await expect(invite).toHaveCount(0);
+  const waiting = devices.locator("[data-phone-pairing]");
+  await expect(waiting).toContainText("Jun's iPhone wants to connect");
+  await expect(waiting.getByLabel("Pairing code")).toHaveText("482 913");
+  await page.screenshot({ path: join(out, "settings-machines-pairing.png") });
+  await waiting.getByRole("button", { name: "Accept" }).click();
+  const phone = devices.locator("[data-phone]");
+  await expect(phone).toContainText("Jun's iPhone");
+  await expect(phone).toContainText("iOS · Connected now");
+  await expect(devices).toContainText("1 of 8");
+  expect((await sent("answer_phone_pairing")).map((f) => f.accept)).toEqual([true]);
+  // A second phone, declined: nothing is listed and the outcome is said.
+  await devices.getByRole("button", { name: "Pair a device" }).click();
+  await page.evaluate(() => (window as unknown as { __goat2FakeHost: Host }).__goat2FakeHost.scanPhoneInvite("Old iPad", "iPadOS", "135790"));
+  await devices.locator("[data-phone-pairing]").getByRole("button", { name: "Decline" }).click();
+  await expect(devices.getByRole("alert")).toHaveText("Declined. The phone was not paired.");
+  await expect(phone).toHaveCount(1);
+  // Remove asks first; one remove_phones frame with the phone's id.
+  await phone.getByRole("button", { name: "Remove…" }).click();
+  await expect(page.getByRole("alertdialog")).toContainText('Remove "Jun\'s iPhone"?');
+  await page.getByRole("alertdialog").getByRole("button", { name: "Confirm" }).click();
+  await expect(phone).toHaveCount(0);
+  const removed = await sent("remove_phones");
+  expect(removed).toHaveLength(1);
+  expect((removed[0]!.phoneIds as string[])).toHaveLength(1);
+});

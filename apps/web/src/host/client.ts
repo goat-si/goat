@@ -7,6 +7,7 @@ import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
 import type { ClientFrame, CommandBody, CommandResult, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, McpServerInput, TerminalCursor, TerminalFrame, ThreadCard } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
 import type { CommandError, FleetSnapshot, Project, VcsListRefsResult } from "@goat2/contracts-rs";
+import { PhonesFeedController, type PhonesFeed } from "./phones.ts";
 
 /** The host's projects (subscribe_projects): the live list, or the host's refusal while its projects module is a lane. */
 export type ProjectsFeed = { readonly projects: ReadonlyArray<Project>; readonly unavailable: string | null };
@@ -156,6 +157,8 @@ export class HostClient {
   private fleetWatchers = new Set<(feed: FleetFeed) => void>();
   private fleetSubId: string | null = null;
   private lastFleet: FleetFeed | null = null;
+  /** Paired phones (lane R-E, phones.ts): subscribed only while host_status says the host serves phones. */
+  private readonly phonesFeed = new PhonesFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`);
   /** Host settings feed (subscribe_settings): watchers, the live subscription, and its last answer or refusal. */
   private settingsWatchers = new Set<(settings: HostSettings | null) => void>();
   private settingsSubId: string | null = null;
@@ -422,10 +425,12 @@ export class HostClient {
       if (this.providerSubscribers() > 0) this.subscribeProviders();
       if (this.projectWatchers.size > 0) this.subscribeProjects();
       if (this.fleetWatchers.size > 0) this.subscribeFleet();
+      this.phonesFeed.onOpen();
       if (this.settingsWatchers.size > 0) this.subscribeSettings();
       for (const watch of this.terminalWatches) this.subscribeTerminal(watch);
       for (const watch of this.workspaceWatches) this.subscribeWorkspace(watch);
     } else if (s === "closed") {
+      this.phonesFeed.onClosed();
       // The providers subscription ends with the connection: its list stays as history, a refusal does not carry over.
       if (this.providerSubscribers() > 0) {
         this.providersSubId = null;
@@ -576,6 +581,7 @@ export class HostClient {
       this.publishFleet({ snapshot: frame.snapshot, unavailable: null });
       return;
     }
+    if (this.phonesFeed.onFrame(frame)) return;
     if (frame.type === "command_result") {
       this.outbox.onResult(frame);
       const r = this.pending.get(frame.reqId);
@@ -1045,6 +1051,11 @@ export class HostClient {
   private publishFleet(feed: FleetFeed) {
     this.lastFleet = feed;
     for (const cb of this.fleetWatchers) cb(feed);
+  }
+
+  /** Paired phones and waiting pairings (phones.ts); the latest feed is replayed to a new watcher. */
+  watchPhones(cb: (feed: PhonesFeed) => void): () => void {
+    return this.phonesFeed.watch(cb);
   }
 
   /** The host's settings (settings frame): the latest now, if any, then every change; null while unknown or when the host

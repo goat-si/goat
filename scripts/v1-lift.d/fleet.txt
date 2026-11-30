@@ -22,3 +22,6 @@ pkg:@goat/client-runtime/cloud-machines
 pkg:@goat/client-runtime/hub-devices
 pkg:@goat/client-runtime/state/hub-fleet
 packages/client-runtime/src/state/hubLinkTraffic.ts
+# Slice H: phone pairing in Settings > Machines (R-D phones contract). v1 QR renderer and its vendored encoder, verbatim.
+apps/web/src/components/ui/qr-code.tsx
+pkg:@goat/shared/qrCode

@@ -2242,6 +2242,17 @@ R-D's contract (goat2 980f163058d FleetSnapshot.alerts, FleetAlert.holder, forge
 | `apps/web/src/settings/MachinesSettingsPage.tsx` Refused group, AlertDetail, ForgetDevice | none (Paper M1 has no refused machines) | new: refused nodes listed under Refused and opened by Pen node id (Fleet's Machine settings… lands there); the holder's row and page carry the alert; Forget device on every machine but this Mac |
 | `apps/web/src/host/fakeHost.ts` `raiseIdentityAlerts` | none | new: e2e hook; a second machine and two refused nodes (one with a holder); the demo still answers both commands not_available |
 
+## Phone pairing in Settings › Machines (lane R-E slice H, 2026-11-30), from goat-si/goat `916b5ccc1b2` (MIT)
+
+R-D's phones contract (goat2_mesh_phone_contract bf038bb855c, docs/design/mesh-phones.md; owner 2026-11-30: the desktop pairing UI is R-E's). v1's host never served phones (R-D's note: service.invite and /api/pen/pair only in apps/pen and packages/pen-protocol at the pin), so only the QR renderer and the screen's shape come from v1.
+
+| GOAT 2 path | Source | How |
+|---|---|---|
+| `apps/web/src/v1/components/ui/qr-code.tsx`, `apps/web/src/v1/packages/shared/src/qrCode.ts` | v1 same paths (`@goat/shared/qrCode`, vendored Project Nayuki encoder, MIT) | verbatim (scripts/v1-lift.d/fleet.txt); reached through `@v1/surfaces` V1QRCodeSvg |
+| `apps/web/src/settings/DevicesSection.tsx` | v1 `apps/web/src/components/settings/AuthorizedClientsSettings.tsx` (QRCodeSvg with an expiry countdown, paired list with revoke) | adapted to Paper M1 "Devices that can connect": Pair a device (create_phone_invite; the QR text only in component state), a waiting phone's six-digit code with Accept / Decline (answer_phone_pairing), rows with Remove… and Revoke all others (one remove_phones, behind the app-root confirm); live only while host_status.phones is present, otherwise the board's Planned section |
+| `apps/web/src/host/phones.ts` (`PhonesFeedController`), `client.ts` watchPhones | none | new: subscribe_host_status for the capability, subscribe_phones only while it is present; waiting pairings dropped on reconnect (the host replays every waiting one, R-D doc b8b4ba39251); the last endings kept with their invite |
+| `apps/web/src/host/fakeHost.ts` servePhones, scanPhoneInvite | none | new: e2e hooks; the demo serves phones only after servePhones() |
+
 GOAT 2 decisions in this lane (no v1 source): A person's message during a running bot turn is steered into the turn when the engine reports supportsActiveSteering, and queued as a followup (with the 20 s queued line) otherwise — v1 queues; GOAT 2 steers when capable (owner 2026-11-28). A bot run that ends with a final answer but no goat_send_to_user result sends that answer as the result. When a bot run carries several messages (steered in), each goat_send_to_user ack or result answers the oldest message still owed one. A bot run that fails (or whose start is unknown) before answering a message sends the fixed line "I couldn't finish that. Open my thread in GOAT to see what happened." (source fixed); a run the person or the host stopped sends nothing (v1 has no session failure line). BotFace.goat is read but never used: the main bot shows GOAT 1's face by role, so the registry stores the flag false for every bot on create, update and load, and update_bot refuses to change the main bot's face (owner decision, PRD Part 6 appearance, goat2-design b794ff3).
 
 ## Handoff MCP registration, Muse image attachments, and multi-account UI unlock (Neon Worker 4, 2026-11-30)

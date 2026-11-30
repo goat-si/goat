@@ -4,7 +4,7 @@
 // pretends an engine ran: a demo run answers that no engine is connected.
 import type { ConnectionState, Transport } from "./transport.ts";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
-import type { FleetSnapshot, Project, ThreadWorkspace, WorkspaceStrategy } from "@goat2/contracts-rs";
+import type { FleetSnapshot, PhoneInvite, PhoneRow, Project, ThreadWorkspace, WorkspaceStrategy } from "@goat2/contracts-rs";
 import type { FakeProviders } from "./fakeProviders.ts";
 import { FakeTerminals } from "./fakeTerminals.ts";
 import { listFakeRefs, type FakeRepo } from "./fakeRefs.ts";
@@ -192,6 +192,41 @@ export class FakeHost implements Transport {
    * nodes, one claiming that machine's device id (holder) and one with no holder. The demo still answers trust_machine
    * and forget_machine not_available. */
   private fleetAlerts = false;
+
+  /** R-D phones as goat2-host serves them (e2e/fleet.spec.ts): host_status.phones, the list, one live invite, waiting
+   * pairings. Off until servePhones(), as on a host without Pen. */
+  private phonesServed = false;
+  private phoneSubs = new Set<string>();
+  private phoneList: PhoneRow[] = [];
+  private phoneInvite: PhoneInvite | null = null;
+  private phonePairings = new Map<string, { inviteId: string; name: string; platform: string; code: string; expiresAt: string }>();
+  private phoneSeq = 0;
+  private phoneId(prefix: string) { return (prefix + "a".repeat(26)).slice(0, 25) + "abcdefghijklmnopqrstuvwxyz234567"[++this.phoneSeq % 32]; }
+  servePhones() {
+    this.phonesServed = true;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  /** A phone scanned the live QR: it waits for the person with its code. */
+  scanPhoneInvite(name: string, platform: string, code: string) {
+    if (this.phoneInvite === null) throw new Error("no live invite");
+    const pairingId = this.phoneId("pair");
+    const pairing = { inviteId: this.phoneInvite.inviteId, name, platform, code, expiresAt: this.phoneInvite.expiresAt };
+    this.phonePairings.set(pairingId, pairing);
+    for (const subId of this.phoneSubs) this.emit({ type: "phone_pairing", subId, pairingId, ...pairing });
+  }
+  private emitPhones() { for (const subId of this.phoneSubs) this.emit({ type: "phones", subId, phones: [...this.phoneList].sort((a, b) => a.id.localeCompare(b.id)) }); }
+  private endPairing(pairingId: string, outcome: "accepted" | "declined") {
+    this.phonePairings.delete(pairingId);
+    for (const subId of this.phoneSubs) this.emit({ type: "phone_pairing_ended", subId, pairingId, outcome });
+  }
+  private emitHostStatus(subId: string) {
+    const since = this.opts.now();
+    this.emit({ type: "host_status", subId,
+      pressure: { level: "ok", since, reasons: [], loadPerCore: null, eventLoopDelayMs: null },
+      disk: { level: "ok", since, availableBytes: 0, totalBytes: 0 },
+      admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null },
+      ...(this.phonesServed ? { phones: { max: 8 } } : {}) });
+  }
   raiseIdentityAlerts() {
     this.fleetAlerts = true;
     for (const subId of this.fleetSubs) this.emit({ type: "fleet", subId, snapshot: this.fleetSnapshot() });
@@ -224,7 +259,7 @@ export class FakeHost implements Transport {
   close() { this.closed = true; this.drop(); }
   /** Tests: drop the connection (frames in flight are lost). */
   drop() {
-    this.cardSubs.clear(); this.threadSubs.clear(); this.projectSubs.clear(); this.hostStatusSubs.clear(); this.fleetSubs.clear(); this.terminals.resetConnection();
+    this.cardSubs.clear(); this.threadSubs.clear(); this.projectSubs.clear(); this.hostStatusSubs.clear(); this.fleetSubs.clear(); this.phoneSubs.clear(); this.terminals.resetConnection();
     this.setState("closed");
   }
   reconnect() { this.setState("open"); }
@@ -293,6 +328,7 @@ export class FakeHost implements Transport {
         this.projectSubs.delete(frame.subId);
         this.hostStatusSubs.delete(frame.subId);
         this.fleetSubs.delete(frame.subId);
+        this.phoneSubs.delete(frame.subId);
         return;
       // The demo host has no inbox items or bot attention events; settings are served from memory.
       case "subscribe_inbox":
@@ -307,11 +343,7 @@ export class FakeHost implements Transport {
         return;
       case "subscribe_host_status": {
         this.hostStatusSubs.add(frame.subId);
-        const since = this.opts.now();
-        this.emit({ type: "host_status", subId: frame.subId,
-          pressure: { level: "ok", since, reasons: [], loadPerCore: null, eventLoopDelayMs: null },
-          disk: { level: "ok", since, availableBytes: 0, totalBytes: 0 },
-          admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null } });
+        this.emitHostStatus(frame.subId);
         return;
       }
       case "subscribe_fleet": {
@@ -370,8 +402,15 @@ export class FakeHost implements Transport {
         this.terminals.input(frame);
         return;
       case "subscribe_phones":
-        // the real host answers the same until it serves phones (R-D; host_status.phones says when it does)
-        this.emit({ type: "error", subId: frame.subId, code: "not_available", message: "Phones are not available in this demo." });
+        if (!this.phonesServed) {
+          // the real host answers the same until it serves phones (R-D; host_status.phones says when it does)
+          this.emit({ type: "error", subId: frame.subId, code: "not_available", message: "Phones are not available in this demo." });
+          return;
+        }
+        // R-D: the whole list, then every pairing still waiting.
+        this.phoneSubs.add(frame.subId);
+        this.emit({ type: "phones", subId: frame.subId, phones: [...this.phoneList] });
+        for (const [pairingId, pairing] of this.phonePairings) this.emit({ type: "phone_pairing", subId: frame.subId, pairingId, ...pairing });
         return;
       case "resync_item":
       case "pong":
@@ -562,9 +601,24 @@ export class FakeHost implements Transport {
       case "trust_machine":
         return this.fail("not_available", "Remote machines are not available in this demo.");
       case "create_phone_invite":
+        if (!this.phonesServed) return this.fail("not_available", "Phones are not available in this demo.");
+        this.phoneInvite = { inviteId: `demo-invite-${String(++this.phoneSeq).padStart(4, "0")}`, qr: "goat-pair-demo", expiresAt: new Date(Date.now() + 600_000).toISOString() };
+        return this.ok({ phoneInvite: this.phoneInvite });
       case "answer_phone_pairing":
+        if (!this.phonesServed) return this.fail("not_available", "Phones are not available in this demo.");
+        {
+          const pairing = this.phonePairings.get(frame.pairingId);
+          if (!pairing) return this.unavailable("pairing_not_found", "not_found", "No such pairing waits.");
+          if (frame.accept) this.phoneList.push({ id: this.phoneId("phone"), name: pairing.name, platform: pairing.platform, pairedAt: this.opts.now(), connected: true });
+          this.endPairing(frame.pairingId, frame.accept ? "accepted" : "declined");
+          if (frame.accept) this.emitPhones();
+          return this.ok();
+        }
       case "remove_phones":
-        return this.fail("not_available", "Phones are not available in this demo.");
+        if (!this.phonesServed) return this.fail("not_available", "Phones are not available in this demo.");
+        this.phoneList = this.phoneList.filter((p) => !frame.phoneIds.includes(p.id));
+        this.emitPhones();
+        return this.ok();
       case "browse_directory":
         return this.fail("not_available", "Browsing the host's folders is not available in this demo.");
       case "open_machine":

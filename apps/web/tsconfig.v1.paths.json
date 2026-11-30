@@ -500,6 +500,9 @@
       "@goat/shared/proposedPlanText": [
         "./src/v1/packages/shared/src/proposedPlanText.ts"
       ],
+      "@goat/shared/qrCode": [
+        "./src/v1/packages/shared/src/qrCode.ts"
+      ],
       "@goat/shared/quotaVerdict": [
         "./src/v1/packages/shared/src/quotaVerdict.ts"
       ],

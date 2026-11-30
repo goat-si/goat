@@ -9,6 +9,7 @@ import { Planned, plannedProps } from "../planned/Planned.tsx";
 import { plannedTooltip, type PlannedId } from "../planned/registry.ts";
 import { useFleetFeed } from "../fleet/useFleetFeed.ts";
 import { forgetKey, IdentityAlertCard, identityAlerts, SECURITY_RED, useMachineActions, type MachineActions } from "../fleet/machineActions.tsx";
+import { DevicesSection } from "./DevicesSection.tsx";
 
 export const SETTINGS_MACHINES_PATH = "/settings/machines";
 
@@ -171,7 +172,8 @@ function Detail({ machine, current, live, alerts, actions }: { readonly machine:
         </section>
       ) : null}
       {current ? (
-        <section aria-label="Devices that can connect" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        // Live once the host serves phones (host_status.phones); until then the board's section, Planned.
+        <DevicesSection planned={<section aria-label="Devices that can connect" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           <div style={{ alignItems: "center", display: "flex", height: 24, justifyContent: "space-between" }}>
             <div style={{ alignItems: "center", display: "flex", gap: 8 }}>
               <div style={t(13, 18, INK, 600)}>Devices that can connect</div>
@@ -185,7 +187,7 @@ function Detail({ machine, current, live, alerts, actions }: { readonly machine:
           <div style={{ borderRadius: 12, boxShadow: "#ECECEC 0px 0px 0px 1px inset", paddingBlock: 12, paddingInline: 14 }}>
             <div style={t(12, 16, FAINT)}>Pairing phones and computers comes with a later GOAT 2 update.</div>
           </div>
-        </section>
+        </section>} />
       ) : null}
       <button type="button" disabled {...plannedProps("machines-details")}
         style={{ all: "unset", alignItems: "center", borderRadius: 12, boxShadow: "#ECECEC 0px 0px 0px 1px inset", boxSizing: "border-box", display: "flex", gap: 10, paddingBlock: 12, paddingInline: 14, opacity: 0.5, cursor: "default" }}>

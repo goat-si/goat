@@ -1,0 +1,193 @@
+// Settings › Machines › "Devices that can connect" (lane R-E slice H over R-D's phones contract, Paper M1): Pair a
+// device shows a QR (v1 components/ui/qr-code.tsx, v1 AuthorizedClientsSettings.tsx's QR + expiry countdown), a phone
+// that scanned it waits with its six-digit code until the person accepts or declines here, and paired phones are listed
+// with Remove and Revoke all others (one remove_phones frame). Live only while host_status.phones says the host serves
+// phones; otherwise the board's controls stay as drawn, Planned (owner rule: split features ship behind a switch).
+// The QR text carries the invite secret: it lives in this component's state only, never in UI state or logs.
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import type { PhoneInvite, PhoneRow } from "@goat2/contracts-rs";
+import { confirmDialog, V1QRCodeSvg } from "@v1/surfaces";
+import { useClient } from "../host/HostProvider.tsx";
+import type { PhonePairing, PhonesFeed } from "../host/phones.ts";
+import type { CommandResult } from "../host/wire.ts";
+import { SECURITY_RED } from "../fleet/machineActions.tsx";
+
+const FONT = '"SF Pro", system-ui, sans-serif';
+const INK = "#0D0D0D";
+const MUTED = "#5D5D5D";
+const FAINT = "#8F8F8F";
+const t = (size: number, line: number, color: string, weight?: number): CSSProperties => ({
+  boxSizing: "border-box", color, fontFamily: FONT, fontSize: size, lineHeight: `${line}px`,
+  ...(weight === undefined ? {} : { fontWeight: weight, fontVariationSettings: `"wght" ${weight}` }),
+});
+const BUTTON: CSSProperties = { all: "unset", alignItems: "center", borderRadius: 8, boxSizing: "border-box", cursor: "pointer", display: "flex", flexShrink: 0, gap: 6, height: 30, paddingInline: 12 };
+const FRAMED: CSSProperties = { ...BUTTON, boxShadow: "#DFDFDF 0px 0px 0px 1px inset" };
+
+export function usePhonesFeed(): PhonesFeed {
+  const client = useClient();
+  const [feed, setFeed] = useState<PhonesFeed | null>(null);
+  useEffect(() => client.watchPhones(setFeed), [client]);
+  return feed ?? { known: false, capacity: null, phones: null, pairings: [], ended: [], unavailable: null };
+}
+
+/** "in 9:41" until the invite's expiry; null once it passed. */
+function remaining(expiresAt: string, now: number): string | null {
+  const ms = Date.parse(expiresAt) - now;
+  if (!(ms > 0)) return null;
+  const s = Math.ceil(ms / 1000);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+const ago = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
+function since(at: string, now: number): string {
+  const minutes = Math.round((Date.parse(at) - now) / 60_000);
+  if (Math.abs(minutes) < 60) return ago.format(minutes, "minute");
+  const hours = Math.round(minutes / 60);
+  return Math.abs(hours) < 48 ? ago.format(hours, "hour") : ago.format(Math.round(hours / 24), "day");
+}
+
+function phoneLine(phone: PhoneRow, now: number): string {
+  const seen = phone.connected ? "Connected now" : phone.lastSeenAt === undefined ? `Paired ${since(phone.pairedAt, now)}` : `Last seen ${since(phone.lastSeenAt, now)}`;
+  return `${phone.platform} · ${seen}`;
+}
+
+const OUTCOME: Record<string, string> = {
+  declined: "Declined. The phone was not paired.",
+  expired: "The pairing expired before it was answered.",
+  full: "This Mac already has the most devices it can pair. Remove one first.",
+};
+
+function message(result: CommandResult): string | null {
+  if (result.ok) return null;
+  if (result.error?.reason === "already_answered") return "That pairing was already answered.";
+  if (result.error?.reason === "pairing_not_found") return "That pairing is no longer waiting.";
+  if (result.error?.reason === "phones_full") return OUTCOME.full!;
+  return result.error?.message ?? "The host did not take this.";
+}
+
+function Phone() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden style={{ flexShrink: 0 }}>
+      <rect x="6.5" y="2.5" width="11" height="19" rx="2.5" fill="none" stroke={INK} strokeWidth="1.5" />
+      <path d="M10.5 18.5h3" fill="none" stroke={INK} strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function Waiting({ pairing, busy, onAnswer }: { readonly pairing: PhonePairing; readonly busy: boolean; readonly onAnswer: (accept: boolean) => void }) {
+  return (
+    <div data-phone-pairing={pairing.pairingId} style={{ alignItems: "center", borderBottom: "1px solid #F0F0F0", display: "flex", gap: 12, paddingBlock: 12, paddingInline: 14 }}>
+      <Phone />
+      <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 2, minWidth: 0 }}>
+        <div style={t(13, 18, INK, 500)}>{`${pairing.name} wants to connect`}</div>
+        <div style={t(12, 16, MUTED)}>{`${pairing.platform} · Accept only if the phone shows this code`}</div>
+      </div>
+      <div aria-label="Pairing code" style={{ ...t(20, 24, INK, 600), fontVariantNumeric: "tabular-nums", letterSpacing: 2 }}>{`${pairing.code.slice(0, 3)} ${pairing.code.slice(3)}`}</div>
+      <button type="button" disabled={busy} onClick={() => onAnswer(false)} style={{ ...BUTTON, ...t(13, 16, MUTED), opacity: busy ? 0.5 : 1 }}>Decline</button>
+      <button type="button" disabled={busy} onClick={() => onAnswer(true)} style={{ ...FRAMED, ...t(13, 16, INK, 500), opacity: busy ? 0.5 : 1 }}>Accept</button>
+    </div>
+  );
+}
+
+/** The live section; `planned` is the board's disabled section, shown while the host serves no phones. */
+export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
+  const client = useClient();
+  const feed = usePhonesFeed();
+  const [invite, setInvite] = useState<PhoneInvite | null>(null);
+  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
+  const [note, setNote] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  // A clock only while a QR is shown (its countdown); the list's "Last seen" reads the time of the last render.
+  useEffect(() => {
+    if (invite === null) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [invite]);
+  // The phone that scanned this QR is waiting (or done): the QR has served its purpose.
+  const scanned = invite !== null && (feed.pairings.some((p) => p.inviteId === invite.inviteId) || feed.ended.some((e) => e.inviteId === invite.inviteId));
+  const left = invite === null ? null : remaining(invite.expiresAt, now);
+  useEffect(() => { if (invite !== null && (scanned || left === null)) setInvite(null); }, [invite, scanned, left]);
+  // How a pairing this view showed ended (accepted needs no line: the phone joins the list); older endings stay quiet.
+  const shown = useRef(new Set<string>());
+  for (const pairing of feed.pairings) shown.current.add(pairing.pairingId);
+  const lastEnd = feed.ended.at(-1);
+  useEffect(() => {
+    if (lastEnd !== undefined && shown.current.has(lastEnd.pairingId)) setNote(OUTCOME[lastEnd.outcome] ?? null);
+  }, [lastEnd]);
+  // The host stopped serving phones: the QR goes too, so it never comes back if phones return.
+  useEffect(() => { if (feed.capacity === null) setInvite(null); }, [feed.capacity]);
+
+  if (feed.capacity === null) return <>{planned}</>;
+  const phones = feed.phones ?? [];
+  const max = feed.capacity.max;
+  const run = async (key: string, send: () => Promise<CommandResult>) => {
+    setNote(null);
+    setBusy((s) => new Set(s).add(key));
+    const text = message(await send());
+    setBusy((s) => { const n = new Set(s); n.delete(key); return n; });
+    if (text !== null) setNote(text);
+  };
+  const pair = () => void run("invite", async () => {
+    const result = await client.command({ type: "create_phone_invite" });
+    if (result.ok && result.value?.phoneInvite) setInvite(result.value.phoneInvite);
+    return result;
+  });
+  const remove = (targets: readonly PhoneRow[], question: string) => {
+    void confirmDialog(question, { variant: "destructive" }).then((confirmed) => {
+      if (confirmed) void run("remove", () => client.command({ type: "remove_phones", phoneIds: targets.map((p) => p.id) }));
+    });
+  };
+  return (
+    <section aria-label="Devices that can connect" data-phones="" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      <div style={{ alignItems: "center", display: "flex", height: 24, justifyContent: "space-between" }}>
+        <div style={{ alignItems: "baseline", display: "flex", gap: 8 }}>
+          <div style={t(13, 18, INK, 600)}>Devices that can connect</div>
+          <div style={t(12, 16, FAINT)}>{`${phones.length} of ${max}`}</div>
+        </div>
+        <div style={{ display: "flex", gap: 6 }}>
+          {phones.length > 0
+            ? <button type="button" disabled={busy.has("remove")} style={{ ...BUTTON, ...t(13, 16, MUTED) }}
+              onClick={() => remove(phones, `Revoke all ${phones.length === 1 ? "paired devices" : `${phones.length} paired devices`}?\nEach one is disconnected at once and has to pair again with a new QR code.`)}>Revoke all others</button>
+            : null}
+          <button type="button" disabled={busy.has("invite") || phones.length >= max} onClick={pair}
+            style={{ ...FRAMED, ...t(13, 16, INK, 500), opacity: busy.has("invite") || phones.length >= max ? 0.5 : 1 }}>
+            <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden style={{ flexShrink: 0 }}><path d="M12 5v14M5 12h14" fill="none" stroke={INK} strokeWidth="1.5" strokeLinecap="round" /></svg>
+            Pair a device
+          </button>
+        </div>
+      </div>
+      <div style={{ borderRadius: 12, boxShadow: "#ECECEC 0px 0px 0px 1px inset", display: "flex", flexDirection: "column", overflow: "clip" }}>
+        {invite !== null && left !== null ? (
+          <div data-phone-invite="" style={{ alignItems: "center", borderBottom: "1px solid #F0F0F0", display: "flex", gap: 16, padding: 14 }}>
+            <V1QRCodeSvg value={invite.qr} size={148} level="M" marginSize={1} title="Pairing QR code" />
+            <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 4 }}>
+              <div style={t(13, 18, INK, 500)}>Scan with GOAT on your phone</div>
+              <div style={t(12, 16, MUTED)}>The phone then shows a six-digit code; accept it here if it matches.</div>
+              <div role="timer" style={t(12, 16, FAINT)}>{`Expires in ${left}`}</div>
+            </div>
+            <button type="button" onClick={() => setInvite(null)} style={{ ...BUTTON, ...t(13, 16, MUTED) }}>Cancel</button>
+          </div>
+        ) : null}
+        {feed.pairings.map((pairing) => (
+          <Waiting key={pairing.pairingId} pairing={pairing} busy={busy.has(pairing.pairingId)}
+            onAnswer={(accept) => void run(pairing.pairingId, () => client.command({ type: "answer_phone_pairing", pairingId: pairing.pairingId, accept }))} />
+        ))}
+        {phones.map((phone) => (
+          <div key={phone.id} data-phone={phone.id} style={{ alignItems: "center", borderBottom: "1px solid #F0F0F0", display: "flex", gap: 12, paddingBlock: 12, paddingInline: 14 }}>
+            <Phone />
+            <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 2, minWidth: 0 }}>
+              <div style={{ ...t(13, 18, INK, 500), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{phone.name}</div>
+              <div style={t(12, 16, MUTED)}>{phoneLine(phone, Date.now())}</div>
+            </div>
+            <button type="button" disabled={busy.has("remove")} style={{ ...BUTTON, ...t(13, 16, SECURITY_RED, 500) }}
+              onClick={() => remove([phone], `Remove "${phone.name}"?\nIt is disconnected at once and has to pair again with a new QR code.`)}>Remove…</button>
+          </div>
+        ))}
+        {invite === null && feed.pairings.length === 0 && phones.length === 0
+          ? <div style={{ ...t(12, 16, FAINT), paddingBlock: 12, paddingInline: 14 }}>{feed.phones === null ? (feed.unavailable ?? "Reading paired devices…") : "No paired devices. Pair a device to use GOAT from your phone."}</div>
+          : null}
+        {note === null ? null : <div role="alert" style={{ ...t(12, 16, SECURITY_RED), paddingBlock: 10, paddingInline: 14 }}>{note}</div>}
+      </div>
+    </section>
+  );
+}
