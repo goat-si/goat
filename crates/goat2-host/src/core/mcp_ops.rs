@@ -1758,6 +1758,7 @@ impl McpHost for Host {
             self,
             child_id,
             NewThread {
+                project_id: None,
                 kind: ThreadKind::Worker,
                 side_chat_of: None,
                 title,
@@ -3041,6 +3042,7 @@ mod handoff_tests {
             &host,
             None,
             NewThread {
+                project_id: None,
                 kind: ThreadKind::User,
                 side_chat_of: None,
                 title: "Secret handoff test".into(),
@@ -3186,6 +3188,7 @@ mod handoff_tests {
             &host,
             None,
             NewThread {
+                project_id: None,
                 kind: ThreadKind::User,
                 side_chat_of: None,
                 title: "Other thread".into(),

@@ -388,7 +388,13 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
         })
         .await;
         assert_eq!(res["ok"], false, "{res}");
-        assert_eq!(res["error"]["reason"], "not_available", "{res}");
+        // P5-W wired start_thread projectId: an unknown project is project_not_found (C5-22).
+        let expected = if req == "project-start" {
+            "project_not_found"
+        } else {
+            "not_available"
+        };
+        assert_eq!(res["error"]["reason"], expected, "{res}");
         assert!(!res.to_string().contains("Remote"), "{res}");
         let mut same = frame.clone();
         same["reqId"] = json!(format!("{req}-same"));

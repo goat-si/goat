@@ -33,6 +33,9 @@ pub(crate) struct RebuiltInput {
     pub text: String,
     pub attachments: Vec<ChatAttachment>,
     pub first_input: bool,
+    /// The thread's project (thread.created): a resent start_thread that names another project
+    /// is not this start.
+    pub project_id: Option<goat2_contracts::ProjectId>,
 }
 
 /// A remembered command result. `args: None` = rebuilt from the log at startup (checked via
@@ -65,8 +68,12 @@ impl DedupeEntry {
                         && *text == rebuilt.text
                         && attachments.as_deref().unwrap_or(&[]) == rebuilt.attachments.as_slice()
                 }
-                Command::StartThread { text, .. } => {
-                    rebuilt.first_input && text.as_deref() == Some(rebuilt.text.as_str())
+                Command::StartThread {
+                    text, project_id, ..
+                } => {
+                    rebuilt.first_input
+                        && text.as_deref() == Some(rebuilt.text.as_str())
+                        && *project_id == rebuilt.project_id
                 }
                 _ => false,
             };
@@ -410,6 +417,8 @@ pub(crate) struct NewThread {
     pub parent: Option<ParentRef>,
     pub side_chat_of: Option<ThreadId>,
     pub engine: EngineConfig,
+    /// The project the thread belongs to (C5-22 `start_thread` projectId).
+    pub project_id: Option<goat2_contracts::ProjectId>,
 }
 
 /// Create a thread; `id` = a derived id (idempotency key) or a new random one.
@@ -428,7 +437,7 @@ pub(crate) fn create_thread(
         ThreadCreated {
             kind: t.kind,
             title: t.title,
-            project_id: None,
+            project_id: t.project_id,
             bot_id: t.bot_id,
             parent: t.parent,
             side_chat_of: t.side_chat_of,
@@ -1534,15 +1543,6 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             Reason::NotAvailable,
             "remote machines are not available yet",
         )),
-        // C5-22: P5-W wires projectId (validate, default cwd, record it); until then never start a
-        // thread without the project it was asked for.
-        Command::StartThread {
-            project_id: Some(_),
-            ..
-        } => Err(Refused::passing(
-            Reason::NotAvailable,
-            "starting a thread in a project is not available in this host build yet",
-        )),
         Command::TerminalOpenTui {
             thread_id,
             cols,
@@ -1644,8 +1644,25 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             cwd,
             text,
             workspace_strategy,
+            project_id,
             ..
         } => {
+            // C5-22: a thread in a project (v1 thread.create projectId): unknown -> project_not_found,
+            // archived -> project_archived; it starts in the project's folder unless `cwd` is given.
+            let project = match &project_id {
+                None => None,
+                Some(pid) => {
+                    let projects = host
+                        .inner
+                        .projects
+                        .as_ref()
+                        .map_err(|why| command_error(Reason::NotAvailable, why.clone()))?
+                        .clone();
+                    let found = crate::projects::frames::project_for_new_thread(&projects, pid)
+                        .map_err(|e| Refused::from(*e))?;
+                    Some((projects, found))
+                }
+            };
             let main = match &side_chat_of {
                 Some(id) => {
                     if kind != ThreadKind::User || parent.is_some() || bot_id.is_some() {
@@ -1680,12 +1697,18 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                 Some(card) => format!("Side chat: {}", card.title),
                 None => first_line_title(text.as_deref().unwrap_or("")),
             });
-            let cwd = cwd.unwrap_or_else(|| {
-                main.as_ref().map_or_else(
-                    || host.inner.opts.default_cwd.clone(),
-                    |card| card.engine.cwd.clone(),
-                )
-            });
+            let cwd = cwd
+                .or_else(|| {
+                    project
+                        .as_ref()
+                        .map(|(_, p)| p.workspace_root.as_str().to_owned())
+                })
+                .unwrap_or_else(|| {
+                    main.as_ref().map_or_else(
+                        || host.inner.opts.default_cwd.clone(),
+                        |card| card.engine.cwd.clone(),
+                    )
+                });
             let mut engine = match (model_selection, main.as_ref()) {
                 (Some(selection), _) => engine_config(&selection, DEFAULT_RUNTIME_MODE, cwd),
                 (None, Some(card)) => EngineConfig {
@@ -1723,19 +1746,24 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                 _ => None,
             };
             engine.runtime_mode = start_runtime_mode(runtime_mode, parent_mode.as_ref());
-            let card = create_thread(
-                host,
-                None,
-                NewThread {
-                    kind,
-                    title,
-                    bot_id,
-                    parent: parent_ref.clone(),
-                    side_chat_of,
-                    engine,
-                },
-            )
-            .map_err(store_error)?;
+            let new_thread = NewThread {
+                kind,
+                title,
+                bot_id,
+                parent: parent_ref.clone(),
+                side_chat_of,
+                engine,
+                project_id: project.as_ref().map(|(_, p)| p.id.clone()),
+            };
+            // In a project, created while the project is live, so it cannot interleave with that
+            // project's delete (projects/service.rs while_live).
+            let card = match &project {
+                None => create_thread(host, None, new_thread).map_err(store_error)?,
+                Some((projects, p)) => projects
+                    .while_live(&p.id, |_| create_thread(host, None, new_thread))
+                    .map_err(|e| Refused::from(crate::projects::frames::project_error(e)))?
+                    .map_err(store_error)?,
+            };
             // P5-W: the workspace is recorded before the first input, so the actor prepares it
             // before its first run.
             if let Some(strategy) = workspace_strategy {
@@ -3073,7 +3101,11 @@ pub(crate) async fn rebuild_dedupe(host: &Host) {
                 continue;
             };
             let mut seen_input = false;
+            let mut project_id = None;
             for line in lines {
+                if let LogEvent::ThreadCreated(created) = &line.event {
+                    project_id = created.project_id.clone();
+                }
                 if let LogEvent::InputAccepted(input) = line.event {
                     let first_input = !seen_input;
                     seen_input = true;
@@ -3083,6 +3115,7 @@ pub(crate) async fn rebuild_dedupe(host: &Host) {
                             text: input.text,
                             attachments: input.attachments,
                             first_input,
+                            project_id: project_id.clone(),
                         };
                         found.push((
                             line.at,
@@ -4276,6 +4309,7 @@ mod dedupe_tests {
                 text: "hello".into(),
                 attachments: Vec::new(),
                 first_input: true,
+                project_id: None,
             }),
             reply: Ok(CommandValue {
                 thread_id: Some(thread_id.clone()),

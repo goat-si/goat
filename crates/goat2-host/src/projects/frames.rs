@@ -265,6 +265,32 @@ impl ProjectFrame {
     }
 }
 
+/// The project a new thread starts in (C5-22 `start_thread` projectId; MCP `thread.start` uses the
+/// same rule): an unknown or deleted project is not_found / project_not_found (as the project frames
+/// answer), an archived one failed_precondition / project_archived (a GOAT 2 reason).
+pub fn project_for_new_thread(
+    projects: &Projects,
+    project_id: &goat2_contracts::ProjectId,
+) -> Result<Project, Box<CommandError>> {
+    use AgentSurfaceErrorCode as Code;
+    match projects.get(project_id, false) {
+        None => Err(Box::new(refusal(
+            Code::NotFound,
+            "project_not_found",
+            format!("no project {}", project_id.as_str()),
+        ))),
+        Some(project) if project.archived_at.is_some() => Err(Box::new(refusal(
+            Code::FailedPrecondition,
+            "project_archived",
+            format!(
+                "project {} is archived; unarchive it before starting a thread in it",
+                project_id.as_str()
+            ),
+        ))),
+        Some(project) => Ok(project),
+    }
+}
+
 /// v1 ProjectServiceError tags (ProjectService.ts:64-103) in snake case, as C5-15 documents them;
 /// v1 ProjectOperationError (a missing or non-directory folder, a store that cannot be read or written)
 /// is unavailable / project_operation.

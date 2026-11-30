@@ -1206,6 +1206,107 @@ async fn a_first_send_refused_after_its_workspace_was_recorded_can_be_sent_again
 }
 
 #[tokio::test]
+async fn start_thread_in_a_project_starts_in_its_folder_refuses_unknown_or_archived_and_dedupes_by_project()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let root = project(dir.path()).canonicalize().unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    let entry = |id: &str, archived: Option<&str>| {
+        serde_json::json!({
+            "id": id, "title": id, "workspaceRoot": root.to_string_lossy(),
+            "defaultModelSelection": null, "scripts": [],
+            "createdAt": "2026-11-30T00:00:00.000Z", "updatedAt": "2026-11-30T00:00:00.000Z",
+            "archivedAt": archived, "deletedAt": null
+        })
+    };
+    std::fs::write(
+        data.join("projects.json"),
+        serde_json::json!({"version": 1, "projects": [
+            entry("p-live", None),
+            entry("p-old", Some("2026-11-30T01:00:00.000Z")),
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let pid = |s: &str| -> goat2_contracts::ProjectId {
+        serde_json::from_value(serde_json::json!(s)).unwrap()
+    };
+    let frame = |key: &str, project: Option<&str>| ClientFrame::StartThread {
+        req_id: format!("r-{key}"),
+        client_request_id: key.into(),
+        kind: ThreadKind::User,
+        title: Some(key.into()),
+        bot_id: None,
+        parent: None,
+        side_chat_of: None,
+        model_selection: Some(ModelSelection {
+            instance_id: "codex".into(),
+            model: "test-model".into(),
+            options: None,
+        }),
+        runtime_mode: None,
+        cwd: None,
+        text: Some("project work".into()),
+        mode: None,
+        workspace_strategy: None,
+        machine: None,
+        project_id: project.map(pid),
+    };
+    let t = open(&data).await;
+    let id = t
+        .host
+        .command(frame("in-project", Some("p-live")))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let card = t.host.store().card(&id).unwrap();
+    assert_eq!(card.project_id, Some(pid("p-live")));
+    assert_eq!(
+        PathBuf::from(&card.engine.cwd),
+        root,
+        "the project's folder by default"
+    );
+    for (project, reason) in [
+        ("p-none", "project_not_found"),
+        ("p-old", "project_archived"),
+    ] {
+        let refused = t
+            .host
+            .command(frame(&format!("k-{project}"), Some(project)))
+            .await
+            .unwrap_err();
+        assert!(format!("{refused:?}").contains(reason), "{refused:?}");
+    }
+    eventually("the first input is in", 30, || {
+        events(&t, &id)
+            .iter()
+            .any(|e| e.type_tag() == "input.accepted")
+    })
+    .await;
+    // After a restart a resend is matched from the log: dropping the project is not this start.
+    t.host.shutdown().await;
+    drop(t);
+    let t = open(&data).await;
+    let same = t
+        .host
+        .command(frame("in-project", Some("p-live")))
+        .await
+        .unwrap();
+    assert_eq!(
+        same.thread_id,
+        Some(id.clone()),
+        "the same start is replayed"
+    );
+    let other = t.host.command(frame("in-project", None)).await;
+    assert!(
+        other.is_err() || other.as_ref().unwrap().thread_id != Some(id.clone()),
+        "a resend without the project must not replay the project's start: {other:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_branch_that_cannot_be_recorded_makes_no_worktree() {
     use goat2_host::worktree::git::Git;
     use goat2_host::worktree::prepare::{PrepareProgress, prepare_with};
