@@ -9,6 +9,9 @@ pub mod cpu;
 pub mod gate;
 pub mod http;
 pub mod metrics;
+pub mod real_gate;
+pub mod real_runner;
+pub mod remotes;
 pub mod server;
 pub mod world;
 
@@ -19,6 +22,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 const USAGE: &str = "usage:
+  goat2-parity-mesh-host remotes
   goat2-parity-mesh-host [serve] [--port N] [--control-port N] [--token T] [--machines 30]
       [--cards 10000] [--churn-pct 5] [--churn-every-ms 1000] [--batch-ms 16] [--no-churn]
       [--needs-you-per-machine 1] [--queue-cap-bytes 8388608] [--seed N]
@@ -210,6 +214,54 @@ fn kill_tree(args: &[String]) -> Result<i32, String> {
 /// The binary's entry: returns the exit code.
 pub fn main_with_args(args: &[String]) -> Result<i32, String> {
     match args.first().map(String::as_str) {
+        Some("remotes") => {
+            if args.len() != 1 {
+                return Err(format!("remotes takes no arguments\n{USAGE}"));
+            }
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .map_err(|e| e.to_string())?;
+            runtime.block_on(async {
+                let ready = remotes::start().await.map_err(|e| e.to_string())?;
+                println!(
+                    "{}",
+                    serde_json::to_string(&ready).map_err(|e| e.to_string())?
+                );
+                use std::io::Write;
+                std::io::stdout().flush().map_err(|e| e.to_string())?;
+                tokio::signal::ctrl_c().await.map_err(|e| e.to_string())?;
+                Ok(0)
+            })
+        }
+        Some("real-observer") => {
+            if args.len() != 3 {
+                return Err("usage: real-observer WORK OUT".into());
+            }
+            let output = real_runner::path(&args[2]);
+            let pass = match real_runner::run(&real_runner::path(&args[1]), &output) {
+                Ok(pass) => pass,
+                Err(error) => {
+                    std::fs::create_dir_all(&output).map_err(|e| e.to_string())?;
+                    std::fs::write(
+                        output.join("RESULT.md"),
+                        format!("# mesh-30 observer RESULT\n\nFAIL: {error}\n"),
+                    )
+                    .map_err(|e| e.to_string())?;
+                    std::fs::write(
+                        output.join("RESULT.json"),
+                        serde_json::to_vec_pretty(
+                            &serde_json::json!({"pass": false, "error": error}),
+                        )
+                        .map_err(|e| e.to_string())?,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    return Err(error);
+                }
+            };
+            Ok(if pass { 0 } else { 1 })
+        }
         Some("serve") => serve(&args[1..]),
         Some("sample-cpu") => sample_cpu(&args[1..]),
         Some("gate") => run_gate(&args[1..]),

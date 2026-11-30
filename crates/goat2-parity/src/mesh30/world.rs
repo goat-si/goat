@@ -135,6 +135,30 @@ pub fn share(total: usize, slots: usize, i: usize) -> usize {
 }
 
 impl World {
+    /// The existing workload restricted to one machine, with its own epoch and sequence space.
+    pub fn for_machine(machine: usize, now: &str) -> Self {
+        let mut cfg = WorldConfig::default();
+        assert!(machine < cfg.machines);
+        cfg.seed = cfg.seed.wrapping_add(machine as u64 + 1);
+        let mut world = Self::new(cfg, now);
+        let indices: Vec<_> = (0..world.cards.len())
+            .filter(|&i| world.machine_of[i] == machine)
+            .collect();
+        world.cards = indices.iter().map(|&i| world.cards[i].clone()).collect();
+        world.base_titles = indices
+            .iter()
+            .map(|&i| world.base_titles[i].clone())
+            .collect();
+        world.revisions = vec![0; indices.len()];
+        world.machine_of = vec![machine; indices.len()];
+        world.churnable = vec![Vec::new(); world.cfg.machines];
+        for (i, card) in world.cards.iter().enumerate() {
+            if card.needs_you.is_none() {
+                world.churnable[machine].push(i);
+            }
+        }
+        world
+    }
     pub fn new(cfg: WorldConfig, now: &str) -> Self {
         assert!(cfg.machines > 0, "at least one machine");
         let mut rng = SplitMix64::new(cfg.seed);
@@ -272,7 +296,7 @@ impl World {
 
     /// Cards machine `m` changes per tick: `churn_pct` of all cards, shared over the machines.
     pub fn churn_per_tick(&self, machine: usize) -> usize {
-        let total = self.cards.len() * self.cfg.churn_pct as usize / 100;
+        let total = self.cfg.cards * self.cfg.churn_pct as usize / 100;
         share(total, self.cfg.machines, machine).min(self.churnable[machine].len())
     }
 

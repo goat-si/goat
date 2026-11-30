@@ -5,13 +5,13 @@
 # spec's JSON, and writes RESULT.md and RESULT.json under --out. Exits nonzero on any failed gate,
 # and fails (never passes) when the spec is missing. Also the CI hook. No model calls.
 #
-# Usage: scripts/mesh-30.sh [--work DIR] [--out DIR] [--host fake] [--churn-every-ms N] [--batch-ms N]
+# Usage: scripts/mesh-30.sh [--work DIR] [--out DIR] [--host fake|real] [--observer-only] [--churn-every-ms N] [--batch-ms N]
 #   --work DIR  this run's scratch folder: DIR/run is replaced on each run
 #               (default ~/.cache/goat2/scratch/goat2_parity/mesh30; a reviewer passes its own)
 #   --out DIR   where RESULT.md, RESULT.json and the raw inputs go
 #               (default <work>/result)
-#   --host      fake (default): goat2-parity-mesh-host. real is Part 4 phase 2: goat2-host with
-#               30 fake remote machines behind it; it fails until that mode exists.
+#   --host      fake (default): goat2-parity-mesh-host. real --observer-only runs phase 2 slice A1;
+#               real without --observer-only is reserved for slice B.
 # Environment: MESH30_PLAYWRIGHT_CONFIG (Playwright config, relative to apps/web; default
 # playwright.mesh-30.config.ts when that file exists); MESH30_TIMEOUT_SECS (default 900: the
 # Playwright run is stopped, with every browser process under it, and fails after that).
@@ -23,11 +23,13 @@ work="$HOME/.cache/goat2/scratch/goat2_parity/mesh30"
 out=""
 host_mode=fake
 host_args=""
+observer_only=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --work) work=$2; shift 2 ;;
     --out) out=$2; shift 2 ;;
     --host) host_mode=$2; shift 2 ;;
+    --observer-only) observer_only=1; shift ;;
     --churn-every-ms|--batch-ms) host_args="$host_args $1 $2"; shift 2 ;;
     -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
     *) echo "mesh-30: unknown argument $1" >&2; exit 2 ;;
@@ -39,7 +41,27 @@ web=apps/web
 spec=e2e/mesh-30.spec.ts
 case "$host_mode" in
   fake) ;;
-  real) echo "mesh-30: --host real is Part 4 phase 2 (goat2-host with 30 fake remote machines) and does not exist yet" >&2; exit 2 ;;
+  real)
+    if [ "$observer_only" -ne 1 ]; then echo "mesh-30: --host real without --observer-only is slice B" >&2; exit 2; fi
+    scripts/disk-preflight.sh
+    cargo build -p goat2-parity --bin goat2-parity-mesh-host -p goat2-host --bins
+    case "$work" in /*) ;; *) work="$repo/$work" ;; esac
+    case "$out" in /*) ;; *) out="$repo/$out" ;; esac
+    scratch="$work/run"
+    # Scratch is overwritten, never accumulated (AGENTS.md section 2), as in fake mode.
+    rm -rf "$scratch"
+    mkdir -p "$scratch" "$out"
+    bin="$repo/target/debug/goat2-parity-mesh-host"
+    "$bin" real-observer "$scratch" "$out" &
+    observer_pid=$!
+    # shellcheck disable=SC2329
+    cleanup_real() { "$bin" kill-tree --root-pid "$observer_pid" >/dev/null 2>&1 || true; }
+    trap cleanup_real INT TERM EXIT
+    result=0
+    wait "$observer_pid" || result=$?
+    trap - INT TERM EXIT
+    exit "$result"
+    ;;
   *) echo "mesh-30: --host must be fake or real" >&2; exit 2 ;;
 esac
 if [ ! -f "$web/$spec" ]; then

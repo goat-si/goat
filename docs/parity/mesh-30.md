@@ -38,7 +38,7 @@ scripts/mesh-30.sh [--work DIR] [--out DIR] [--host fake] [--churn-every-ms N] [
    `cpu.json`, `playwright.log`) to `--out` (default `<work>/result`). Scratch lives in `<work>/run` and is replaced on each run; `--work` defaults
    to `~/.cache/goat2/scratch/goat2_parity/mesh30`, and a reviewer passes its own folder.
 6. Exits nonzero if any gate fails, including a nonzero Playwright exit; exits 124 after a timeout (RESULT is still
-   written); exits 2 for `--host real` or an unknown host mode, checked before the spec. `goat2-parity-mesh-host gate`
+   written); exits 2 for `--host real` without `--observer-only` (slice B) or an unknown host mode. `goat2-parity-mesh-host gate`
    refuses to run without `--spec-exit`.
 
 ## Environment for the spec
@@ -243,12 +243,20 @@ drain and sends `cards_reset {too_far_behind}` plus every card on the same socke
 
 ## Phase 2 (Part 4)
 
+### Phase 2 slice A1: how to run
+
+With the R-D mesh host changes present, run
+`scripts/mesh-30.sh --host real --observer-only --work DIR --out DIR` using a fresh work directory.
+The observer checks 30 synced remotes, 10,000 stamped cards, live churn, resets, dial limits and
+fresh subscriptions; `RESULT.md` and `RESULT.json` contain the results. This does not run the
+renderer or reconnect scenarios.
+
 The same runner, `scripts/mesh-30.sh`, will drive the real goat2-host with 30 fake remote machines behind it, so
 that host-side invariant 6 (`goat2-design/prd-src/perf.md:145-147`) is measured in real code: reconnects to the
 remote machines jittered with at most 4 at once, remote card changes merged into 16-50 ms batched diffs, and
 `cards_reset` only on a real epoch change, including after a send-queue overflow. The host start is a pluggable
-mode: `--host fake` (today) starts `goat2-parity-mesh-host`; `--host real` is reserved for phase 2 and fails until
-it exists. Phase 2 adds one start function that launches goat2-host with the fake remotes and sets the same four
+mode: `--host fake` starts `goat2-parity-mesh-host`; `--host real --observer-only` runs slice A1, while
+`--host real` alone is reserved for slice B. Phase 2 will add a start function that launches goat2-host with the fake remotes and sets the same four
 values (`MESH30_HOST_URL`, `MESH30_TOKEN`, `MESH30_CONTROL`, host pid); the spec and `RESULT` stay as they are, and
 the phases above keep their gates, with one difference in what drives them and one phase added:
 
