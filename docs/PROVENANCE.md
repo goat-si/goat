@@ -2965,6 +2965,7 @@ Lifts GOAT 1's `Settings › Shortcuts` (`KeybindingsSettingsPanel`) verbatim vi
 | GOAT 2 path | Origin | Adaptation |
 |---|---|---|
 | `apps/web/src/host/desktopWakeups.ts`, `transport.ts` | v1 `apps/web/src/connection/desktopWakeups.ts`, `packages/client-runtime/src/connection/{wakeups,supervisor,connectedLease}.ts` @ `502ef3875c5` | Callback wakeups; host ping frames replace client probes. |
+| `apps/web/src/v1/seam/goat2/composer/useComposerSingleRow.ts` | [Synara](https://github.com/Emanuele-web04/synara) `apps/web/src/components/chat/useComposerSingleRow.ts` (MIT, Copyright 2026 T3 Tools Inc. and Emanuele Di Pietro) + GOAT v1 `apps/web/src/components/chat/ChatComposer.tsx` `isComposerResting` (`@916b5ccc1b2`) | Adapted single-row/expanded hysteresis (`Range.selectNodeContents`, recorded row chrome width, rejected-input lock) for GOAT 2's unified TipTap composer (`V1ThreadComposer`), adding 460px surface / 190px editor-slot minimums, scoped editor-container `MutationObserver`, and CJK IME `compositionstart`/`compositionend` deferral. |
 ## Settings › About and open-source licenses (lane P6-A, 2026-11-30), from goat-si/goat `916b5ccc1b2`
 
 | GOAT 2 path | v1 source | How |

@@ -118,7 +118,7 @@ test("each bot keeps its own composer text", async ({ page }) => {
   await page.locator("[data-bot-row=standup]").click();
   await page.getByLabel("Message Standup").fill("for standup only");
   await page.locator("[data-bot-row=scout]").click();
-  await expect(page.getByLabel("Message Scout")).toHaveValue("");
+  await expect(page.getByLabel("Message Scout")).toHaveText("");
 });
 
 test("1KL4-1 rail search adds a bot", async ({ page }) => {
@@ -1676,7 +1676,7 @@ test("a fenced bot thread takes nothing from bot home: the draft stays with the 
   const input = page.getByLabel("Message Reviewer");
   await input.fill("still there?");
   await input.press("Enter");
-  await expect(input).toHaveValue("still there?");
+  await expect(input).toHaveText("still there?");
   expect(await received(page, "send_input")).toHaveLength(0);
 });
 

@@ -503,10 +503,12 @@ export declare function useV1RequestDock(input: {
 };
 
 /**
- * The thread composer from v1 (lane F, gap G5): v1 ChatComposer's frame and footer with v1's attach button (Planned)
- * and runtime mode control; the GOAT 2 model + effort control and the send/dock action are passed in.
+ * The unified compact 1-line auto-growing composer from v1 (lane F, gap G5 / G24): v1 ChatComposer's frame and footer
+ * with v1's attach button (Planned) and optional runtime mode control (hidden in variant="bot"); the GOAT 2 model +
+ * effort control and the send/dock action are passed in.
  */
 export declare const V1ThreadComposer: ComponentType<{
+  readonly variant?: "thread" | "bot" | undefined;
   readonly input: ReactNode;
   readonly picker: ReactNode;
   readonly send: ReactNode;
@@ -516,13 +518,17 @@ export declare const V1ThreadComposer: ComponentType<{
   readonly stashMenu?: ReactNode;
   readonly triggerMenu?: ReactNode;
   readonly footerExtra?: ReactNode;
-  /** The thread's runtime mode (card.engine.runtimeMode), or the new thread's. */
-  readonly runtimeMode: string;
-  /** null: the control is shown but disabled. */
-  readonly onRuntimeModeChange: ((mode: import("@goat2/contracts-rs").RuntimeModeKnown) => void) | null;
+  /** The thread's runtime mode (card.engine.runtimeMode), or the new thread's. Optional/hidden in variant="bot". */
+  readonly runtimeMode?: string | undefined;
+  /** null: the control is shown but disabled. Optional/hidden in variant="bot". */
+  readonly onRuntimeModeChange?: ((mode: import("@goat2/contracts-rs").RuntimeModeKnown) => void) | null | undefined;
   readonly attachments: { readonly title: string };
   /** The new thread's toolbar under the composer (v1 context strip). */
   readonly contextStrip?: ReactNode;
+  /** Current draft text for deterministic compact vs expanded measurement. */
+  readonly prompt?: string | undefined;
+  /** Force expanded 2-row tray (e.g. editing queued message, large pastes, review comments, attachments). */
+  readonly forceExpanded?: boolean | undefined;
 }>;
 
 /** Collapsed >= 32KB pasted text pill stored alongside a composer draft (W5-S1). */
@@ -678,6 +684,7 @@ export declare const V1ComposerStashButton: ComponentType<{
 /** Unified thread composer state hook (draft persistence, large pastes, ArrowUp/Down history, Prompt Stash; W5-S1). */
 export declare function useV1ThreadComposerState(input: {
   readonly threadId: string | null;
+  readonly draftKey?: string | null;
   readonly sideChatDraft?: {
     readonly draft: string;
     readonly setDraft: (update: string | ((current: string) => string)) => void;

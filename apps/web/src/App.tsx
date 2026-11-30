@@ -1,6 +1,7 @@
 // GOAT 2 web UI. Layout and every visual value come from the Paper boards through generated parts
 // (src/paper/parts.tsx, scripts/paper-parts.py); this file only wires data and interaction.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "./paper/parts.tsx";
 import { useClient, useHostContext, useHostSelector, useThread, useThreadView } from "./host/HostProvider.tsx";
@@ -9,6 +10,7 @@ import { useComposerDock } from "./requests/useDock.tsx";
 import { botRows, workerThreads, type BotRowData } from "./host/store.ts";
 import type { ThreadCard, TurnItem } from "./host/wire.ts";
 import { Planned, plannedProps } from "./planned/Planned.tsx";
+import { plannedTooltip } from "./planned/registry.ts";
 import { useUi, type UiStore } from "./ui-state/uiState.ts";
 import { bindUiHistory } from "./ui-state/history.ts";
 import { readDomShortcutContext, resolveDailyShortcut, visibleSidebarThreadIds } from "./ui-state/shortcuts.ts";
@@ -33,7 +35,7 @@ import { NotificationsSettingsMain, SETTINGS_NOTIFICATIONS_PATH } from "./settin
 import { SETTINGS_KEYBINDINGS_PATH, ShortcutsSettingsMain } from "./settings/ShortcutsSettingsPage.tsx";
 import { AboutSettingsMain, SETTINGS_ABOUT_PATH } from "./settings/AboutSettingsPage.tsx";
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
-import { closeThreadRightPanelTab, GeneralSettingsScreen, Goat2BrowserHost, installProviderPort, isConfirmDialogActive, isDefaultKeybindingCommand, openCommandPalette, RailAccountMenu, resolveHostThreadSearcher, resolveKeybindingCommand, setV1Location, setV1Navigator, SkillsMcpSettingsScreen, toggleThreadDiffPanel, toggleThreadRightPanel, usePublishHostProjects, useV1InboxSummary, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1InboxScreen, V1ThreadTimeline } from "@v1/surfaces";
+import { closeThreadRightPanelTab, GeneralSettingsScreen, Goat2BrowserHost, installProviderPort, isConfirmDialogActive, isDefaultKeybindingCommand, openCommandPalette, RailAccountMenu, resolveHostThreadSearcher, resolveKeybindingCommand, setV1Location, setV1Navigator, SkillsMcpSettingsScreen, toggleThreadDiffPanel, toggleThreadRightPanel, usePublishHostProjects, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashButton, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadTimeline, type V1ComposerEditorHandle } from "@v1/surfaces";
 import { ContextUsageRing } from "./threads/ContextUsageRing.tsx";
 import { deriveStatusBanners, StatusBanners } from "./threads/StatusBanners.tsx";
 import { useProviderUsage } from "./agents/useProviderUsage.ts";
@@ -590,10 +592,10 @@ function BotSettingsPage({ bot }: { bot: BotRowData | null }) {
   return <BotSettingsMain name={bot.name} purpose={bot.purpose || null} selection={selection ?? DEFAULT_SELECTION} onChange={change} error={error} locked={locked} />;
 }
 
-function BotModelPicker({ bot }: { bot: BotRowData }) {
+function BotModelPicker({ bot, openRequestNonce }: { bot: BotRowData; openRequestNonce?: number }) {
   const { change, error, selection, applying } = useThreadModelChange(bot.threadId, bot.card?.engine.modelSelection);
   const locked = useProviderLock(bot.card);
-  return <ModelChip selection={selection ?? DEFAULT_SELECTION} onChange={change} label={bot.name} error={error} applying={applying} locked={locked} />;
+  return <ModelChip selection={selection ?? DEFAULT_SELECTION} onChange={change} label={bot.name} error={error} applying={applying} locked={locked} {...(openRequestNonce !== undefined ? { openRequestNonce } : {})} />;
 }
 
 const BOT_NO_STREAMING: Readonly<Record<string, string>> = {};
@@ -601,6 +603,7 @@ const BOT_NO_RUNNING: Readonly<Record<string, TurnItem>> = {};
 
 export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id: string) => void }) {
   const client = useClient();
+  const providerEntries = useProviderEntries();
   const snap = useHostSelector((s) => ({
     outbox: s.outbox,
     connection: s.connection,
@@ -611,10 +614,31 @@ export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id:
   }));
   const thread = useThread(bot.threadId);
   const view = useThreadView(bot.threadId);
-  const [draft, setDraft] = useState("");
+  const inputRef = useRef<V1ComposerEditorHandle | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
+  const [editingDraft, setEditingDraft] = useState("");
   const [queueOpen, setQueueOpen] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [modelPickerNonce, setModelPickerNonce] = useState(0);
+  const timelinePrompts = useMemo(() => {
+    if (!view) return [];
+    const out: string[] = [];
+    for (const line of view.lines) {
+      if (line.type === "item.completed" && isKnownTurnItem(line.item) && line.item.type === "user_message" && line.item.text.trim().length > 0) {
+        out.push(line.item.text.trim());
+      }
+    }
+    return out;
+  }, [view]);
+  const composer = useV1ThreadComposerState({
+    threadId: bot.threadId,
+    draftKey: `bot:${bot.botId}`,
+    timelinePrompts,
+    editorRef: inputRef,
+    suspended: editing !== null,
+  });
+  const draft = composer.draft;
+  const setDraft = composer.setDraft;
   const outbox = useMemo(
     () => snap.outbox.filter((e) => e.target.botId === bot.botId || (bot.threadId !== null && e.target.threadId === bot.threadId)),
     [snap.outbox, bot.botId, bot.threadId],
@@ -629,6 +653,19 @@ export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id:
     setDraft,
     suspended: editing !== null,
   });
+  const triggers = useV1ComposerTriggers({
+    cwd: bot.card?.engine.cwd ?? null,
+    threadId: bot.threadId,
+    providers: providerEntries,
+    sideChatAvailable: false,
+    canFork: false,
+    suspended: editing !== null || dock.active === "question" || dock.inputDisabled,
+    editorRef: inputRef,
+    onOpenModelPicker: () => setModelPickerNonce((n) => n + 1),
+  });
+  useEffect(() => {
+    if (triggers.open) composer.setStashMenuOpen(false);
+  }, [triggers.open, composer.setStashMenuOpen]);
   // Lane C C5-3: the host stopped writing this bot's thread; nothing can be sent until GOAT restarts.
   const fenced = bot.card?.fenced !== undefined && bot.card?.fenced !== null;
   const running = !fenced && thread.activeRunId !== null;
@@ -667,22 +704,25 @@ export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id:
   const send = async () => {
     if (fenced) return;
     if (editing && bot.threadId) {
-      const text = draft.trim();
+      const text = editingDraft.trim();
       if (!text) return;
       const r = await runCommand({ type: "edit_queued", threadId: bot.threadId, inputId: editing, text });
-      if (r.ok) { setEditing(null); setDraft(""); }
+      if (r.ok) { setEditing(null); setEditingDraft(""); }
       return;
     }
     // A question in the dock: Enter answers it (Next question / Submit).
     if (dock.active === "question") { await dock.beforeSend(); return; }
-    const text = draft.trim();
+    const snapshot = composer.snapshotForSend();
+    const expanded = composer.buildSubmitPayload(snapshot.text).trim();
     // While a model change is pending the message stays in the composer (sending would race the change); an open
     // approval is declined only when the message really goes out.
-    if (!text || modelChangePending(bot.threadId)) return;
+    if (!expanded || modelChangePending(bot.threadId)) return;
     if (!(await dock.beforeSend())) return;
-    client.sendMessage(bot.threadId ? { threadId: bot.threadId, botId: bot.botId } : { botId: bot.botId }, text, followUpModeOf(bot.card));
+    if (modelChangePending(bot.threadId)) return;
+    client.sendMessage(bot.threadId ? { threadId: bot.threadId, botId: bot.botId } : { botId: bot.botId }, expanded, followUpModeOf(bot.card));
     // Text typed while the approval was being declined stays.
-    setDraft((d) => (d.trim() === text ? "" : d));
+    composer.recordSent(expanded);
+    composer.clearAfterSend(snapshot.text, snapshot.largePastes);
   };
 
   // Fallback Paper transcript only when the bot has no thread/view yet (e.g. cold offline before first bot thread).
@@ -786,7 +826,7 @@ export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id:
                 void runCommand({ type: "reorder_queued", threadId: bot.threadId, inputIds: ids });
               },
             }}
-            edit={btn("Edit queued message", () => { setEditing(q.inputId); setDraft(q.text); })}
+            edit={btn("Edit queued message", () => { setEditing(q.inputId); setEditingDraft(q.text); })}
             steer={running || i === 0
               ? btn(
                   running ? "Steer now" : "Send now (the queue resumes from the first message)",
@@ -800,19 +840,33 @@ export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id:
     </div>
   ) : null;
 
+  const activeDraft = editing !== null ? editingDraft : draft;
+  const canSend = (editing !== null ? editingDraft.trim() !== "" : composer.hasContent) && !fenced;
   const sendBtn = (
-    <P.ComposerSend
-      button={btn(
+    <div
+      {...(btn(
         editing ? "Save queued message" : running ? "Send (queues behind the running turn)" : "Send",
         () => void send(),
-        { "aria-disabled": draft.trim() === "" || fenced, "data-send": "" },
-      )}
-    />
+        { "aria-disabled": !canSend, "data-send": "" },
+      ) as object)}
+      style={{
+        alignItems: "center",
+        backgroundColor: canSend ? "var(--goat2-ink, #0D0D0D)" : "var(--goat2-primary-disabled, #0D0D0D33)",
+        borderRadius: 9999,
+        display: "flex",
+        flexShrink: 0,
+        height: 28,
+        justifyContent: "center",
+        width: 28,
+      }}
+    >
+      <svg width="16" height="16" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7" fill="none" stroke="var(--goat2-primary-ink, #FFFFFF)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+    </div>
   );
   const stopAndSend =
     running && bot.threadId ? (
       <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-        {(draft.trim() !== "" || editing !== null) && sendBtn}
+        {(composer.hasContent || editing !== null) && sendBtn}
         <P.ComposerStop
           button={btn("Stop", () => bot.threadId && void runCommand({ type: "stop_thread", threadId: bot.threadId }), { "data-bot-stop": "" })}
         />
@@ -824,25 +878,46 @@ export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id:
   return (
     <P.ChatColumn
       transcript={transcript}
-      composer={<>
+      composer={<div style={{ alignItems: "center", backgroundColor: "var(--goat2-canvas, #FFFFFF)", color: "var(--goat2-ink, #0D0D0D)", display: "flex", flexDirection: "column", width: "100%" }}>
         <StatusBanners items={statusBanners} maxWidth={700} paddingInline={24} />
         {dock.error && <div role="alert" style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, padding: "0 24px 6px", maxWidth: 700, width: "100%", boxSizing: "border-box" }}>{dock.error}</div>}
         {(error || editing) && (
           <div role={error ? "alert" : undefined} style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, padding: "0 24px 6px", maxWidth: 700, width: "100%", boxSizing: "border-box" }}>
-            {error ?? <>Editing a queued message · <span {...(btn("Cancel editing", () => { setEditing(null); setDraft(""); }) as object)} style={{ textDecoration: "underline" }}>Cancel</span></>}
+            {error ?? <>Editing a queued message · <span {...(btn("Cancel editing", () => { setEditing(null); setEditingDraft(""); }) as object)} style={{ textDecoration: "underline" }}>Cancel</span></>}
           </div>
         )}
         {queueBanner}
-        <P.Composer
+        <V1ThreadComposer
+          variant="bot"
+          prompt={activeDraft}
+          forceExpanded={editing !== null || composer.largePastes.length > 0}
           drawer={dock.drawer}
-          input={<textarea className="goat2-input" rows={1} value={draft} placeholder={dock.placeholder ?? `Message ${bot.name}`} aria-label={`Message ${bot.name}`} disabled={dock.inputDisabled}
-            onChange={(e) => dock.onInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }}
-            style={{ color: "var(--goat2-ink, #0D0D0D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 14, lineHeight: "20px" }} />}
-          plus={plannedProps("attachments")}
+          triggerMenu={<V1ComposerTriggerMenu open={triggers.open} triggerKind={triggers.trigger?.kind ?? null} items={triggers.items} highlightedIndex={triggers.highlightedIndex} isLoading={triggers.isLoading} emptyMessage={triggers.emptyMessage} onHighlightIndex={triggers.setHighlightedIndex} onSelect={triggers.selectItem} onDismiss={triggers.dismiss} />}
+          stashBadge={!editing && dock.active !== "question" && composer.stashEntries.length > 0 ? <V1ComposerStashBadge count={composer.stashEntries.length} menuOpen={composer.stashMenuOpen} onToggleMenu={() => composer.setStashMenuOpen((open) => !open)} /> : null}
+          stashMenu={!editing && dock.active !== "question" && composer.stashMenuOpen ? <V1ComposerStashMenu entries={composer.stashEntries} shortcutLabel={composer.stashShortcutLabel} onRestore={composer.restoreStashEntry} onDelete={composer.deleteStashEntry} onClose={() => composer.setStashMenuOpen(false)} /> : null}
+          footerExtra={!editing && dock.active !== "question" ? <V1ComposerStashButton disabled={!composer.hasContent || dock.inputDisabled} shortcutLabel={composer.stashShortcutLabel} onStash={() => void composer.stashCurrentDraft()} /> : null}
+          input={
+            <V1ComposerEditor
+              ref={inputRef}
+              value={activeDraft}
+              placeholder={dock.placeholder ?? `Message ${bot.name}`}
+              ariaLabel={`Message ${bot.name}`}
+              disabled={dock.inputDisabled}
+              largePastes={editing !== null ? [] : composer.largePastes}
+              onChange={editing !== null ? setEditingDraft : dock.onInput}
+              onSubmit={() => void send()}
+              onTriggerEvent={triggers.onTriggerEvent}
+              onEditorKeyDown={triggers.onEditorKeyDown}
+              onHistoryNavigate={(dir) => (editing !== null || dock.active === "question" ? false : composer.navigateHistory(dir))}
+              onStash={() => (editing !== null || dock.active === "question" ? false : composer.stashCurrentDraft())}
+              {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste } : {})}
+            />
+          }
+          attachments={{ title: plannedTooltip("attachments") }}
+          picker={<div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}><BotModelPicker bot={bot} openRequestNonce={modelPickerNonce} />{bot.threadId ? <ContextUsageRing usage={contextUsage} modelName={modelSelection.model} /> : null}</div>}
           send={dock.primary ?? stopAndSend}
-          picker={<div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}><BotModelPicker bot={bot} />{bot.threadId ? <ContextUsageRing usage={contextUsage} modelName={modelSelection.model} /> : null}</div>}
         />
-      </>}
+      </div>}
     />
   );
 }

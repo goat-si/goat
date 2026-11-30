@@ -930,7 +930,11 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
         {(error || editing) && <div role={error ? "alert" : undefined} style={{ maxWidth: 672, margin: "0 auto 6px", padding: "0 48px", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
           {error ?? <>Editing a queued message · <span {...(btn("Cancel editing", () => { setEditing(null); setEditingBlocks(""); setEditingDraft(""); }) as object)} style={{ textDecoration: "underline" }}>Cancel</span></>}
         </div>}
-        <V1ThreadComposer banner={<>{banner}{card && <AgentRunningChip projection={agents} onReveal={() => { setExpandedThread(card.id); agentSectionRef.current?.scrollIntoView({ block: "nearest" }); }} />}</>} drawer={dock.drawer}
+        <V1ThreadComposer
+          variant="thread"
+          prompt={editing !== null ? editingDraft : draft}
+          forceExpanded={editing !== null || composer.largePastes.length > 0 || reviewComments.length > 0}
+          banner={<>{banner}{card && <AgentRunningChip projection={agents} onReveal={() => { setExpandedThread(card.id); agentSectionRef.current?.scrollIntoView({ block: "nearest" }); }} />}</>} drawer={dock.drawer}
           triggerMenu={<V1ComposerTriggerMenu open={triggers.open} triggerKind={triggers.trigger?.kind ?? null} items={triggers.items} highlightedIndex={triggers.highlightedIndex} isLoading={triggers.isLoading} emptyMessage={triggers.emptyMessage} onHighlightIndex={triggers.setHighlightedIndex} onSelect={triggers.selectItem} onDismiss={triggers.dismiss} />}
           stashBadge={!editing && dock.active !== "question" && composer.stashEntries.length > 0 ? <V1ComposerStashBadge count={composer.stashEntries.length} menuOpen={composer.stashMenuOpen} onToggleMenu={() => composer.setStashMenuOpen((open) => !open)} /> : null}
           stashMenu={!editing && dock.active !== "question" && composer.stashMenuOpen ? <V1ComposerStashMenu entries={composer.stashEntries} shortcutLabel={composer.stashShortcutLabel} onRestore={composer.restoreStashEntry} onDelete={composer.deleteStashEntry} onClose={() => composer.setStashMenuOpen(false)} /> : null}

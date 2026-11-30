@@ -441,7 +441,7 @@ test("a slow host: quick picks build on each other and a message stays in the co
   // While the changes are pending the message stays in the composer, nothing is sent, and the chip says why.
   expect(await sent(page, "send_input")).toHaveLength(0);
   await expect(page.getByRole("status").filter({ hasText: "Applying model…" })).toBeVisible();
-  await expect(box).toHaveValue("go");
+  await expect(box).toHaveText("go");
   // Once the host answered both changes, Enter sends.
   await expect.poll(() => page.getByRole("button", { name: /^Reviewer model:/ }).textContent()).toBe("6.1 Terra · Medium");
   await page.waitForTimeout(700);
@@ -474,7 +474,7 @@ test("a refused model change keeps the message in the composer instead of sendin
   await box.fill("run this on terra");
   await page.keyboard.press("Enter");
   await expect(page.getByRole("alert").filter({ hasText: "That model is not available." })).toBeVisible();
-  await expect(box).toHaveValue("run this on terra");
+  await expect(box).toHaveText("run this on terra");
   expect(await sent(page, "send_input")).toEqual([]);
 });
 

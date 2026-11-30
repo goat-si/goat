@@ -21,6 +21,7 @@ const origCAF = globalThis.cancelAnimationFrame;
 const origRO = globalThis.ResizeObserver;
 
 beforeEach(() => {
+  window.localStorage.clear();
   window.matchMedia = vi.fn((query: string) => ({
     matches: false,
     media: query,
@@ -134,7 +135,7 @@ function mount(client: HostClient, node: ReactNode) {
 }
 
 describe("BotChat V1ThreadTimeline upgrade & WorkerPanel markdown", () => {
-  it("mounts V1ThreadTimeline inside a scoped [data-v1] boundary, shows Stop, queued banner, work items, and context ring", () => {
+  it("mounts V1ThreadTimeline inside a scoped [data-v1] boundary, shows Stop, queued banner, work items, and context ring", async () => {
     const transport = new TestTransport();
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
     const card = makeCard("t-bot-1");
@@ -245,13 +246,61 @@ describe("BotChat V1ThreadTimeline upgrade & WorkerPanel markdown", () => {
       });
     });
 
-    // Scoped [data-v1] boundary wraps only the timeline, NOT the Paper composer shell!
+    // Scoped [data-v1] boundary wraps the timeline and unified BotChat V1ThreadComposer (variant="bot").
     const timeline = host.querySelector('[data-bot-timeline="t-bot-1"]');
     expect(timeline).not.toBeNull();
     expect(timeline?.hasAttribute("data-v1")).toBe(true);
     expect(timeline?.querySelector("[data-bot-calm-timeline]")).not.toBeNull();
-    const textarea = host.querySelector("textarea");
-    expect(textarea?.closest("[data-v1]")).toBeNull();
+    const composer = host.querySelector<HTMLElement>('[data-goat2-composer][data-composer-variant="bot"]');
+    expect(composer).not.toBeNull();
+    expect(composer?.getAttribute("data-composer-layout")).toBe("compact");
+    // Coding-only RuntimeMode selector is hidden in variant="bot"
+    expect(composer?.querySelector('[aria-label="Runtime mode"]')).toBeNull();
+    // No provider quota ring — context usage ring only
+    expect(composer?.querySelector("[data-provider-quota-ring]")).toBeNull();
+    const textbox = composer?.querySelector<HTMLElement>('[role="textbox"][aria-label="Message GOAT"]');
+    expect(textbox).not.toBeNull();
+
+    // Populate a non-empty draft via plain-text paste, then verify CJK IME Enter (isComposing & keyCode === 229)
+    // does NOT submit while a normal Enter DOES emit send_input.
+    const pasteEvent = new Event("paste", { bubbles: true, cancelable: true }) as ClipboardEvent;
+    Object.defineProperty(pasteEvent, "clipboardData", {
+      value: {
+        getData: (type: string) => (type === "text/plain" ? "안녕하세요" : ""),
+        files: [],
+        items: [],
+        types: ["text/plain"],
+      },
+    });
+    act(() => {
+      textbox!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "v", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }),
+      );
+      textbox!.dispatchEvent(pasteEvent);
+    });
+    expect(textbox!.textContent).toContain("안녕하세요");
+
+    const sentBeforeIme = transport.sent.filter((f) => f.type === "send_input").length;
+    await act(async () => {
+      textbox!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true, cancelable: true }),
+      );
+      textbox!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true, cancelable: true }),
+      );
+      await Promise.resolve();
+    });
+    expect(transport.sent.filter((f) => f.type === "send_input").length).toBe(sentBeforeIme);
+
+    // Normal Enter on the non-empty draft emits send_input
+    await act(async () => {
+      textbox!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await Promise.resolve();
+    });
+    const sendFrames = transport.sent.filter((f) => f.type === "send_input");
+    expect(sendFrames.length).toBe(sentBeforeIme + 1);
+    const lastSent = sendFrames.at(-1);
+    expect(lastSent?.type === "send_input" ? lastSent.text : null).toBe("안녕하세요");
 
     // Stop button is shown while running and dispatches stop_thread
     const stopBtn = host.querySelector<HTMLElement>("[data-bot-stop]");
