@@ -50,11 +50,14 @@ export type TurnItemBody = { "type": "user_message", createdBy: Actor, creationS
  */
 patch?: string, patchOmitted?: boolean, changes?: Array<FileChangeDetail>, } | { "type": "command_execution", input: string, commandActions?: Array<CommandAction>,
 /**
- * Omitted from the log (`outputOmitted: true`); read it from the engine.
+ * Omitted from the log line (`outputOmitted: true`): the host keeps it, redacted and capped
+ * to its end, in the item's blob (`ItemCompleted.blob`), and `get_turn_item` returns it; older lines
+ * have no blob and only the engine can re-read it. An empty output stays on the line.
  */
 output?: string, outputOmitted?: boolean, outputIndicatesFailure?: boolean, exitCode?: number, } | { "type": "web_search", patterns?: Array<string>, results?: Array<WebSearchResult>, } | { "type": "file_search", pattern?: string, results?: Array<FileSearchResult>, } | { "type": "checkpoint", checkpointId: CheckpointId, scopeId: CheckpointScopeId, files: Array<CheckpointFileSummary>, filesTotal?: CheckpointFileTotals, } | { "type": "thread_created", targetThreadId: ThreadId, targetRunId: RunId | null, targetProviderInstanceId: ProviderInstanceId, targetModel: string, } | { "type": "dynamic_tool", toolName: string | null, input: JsonValue,
 /**
- * Absent when there is no output; an explicit `null` output is kept as `null`.
+ * Absent when there is no output; an explicit `null` output is kept as `null`. Otherwise
+ * omitted from the log line like `command_execution`'s output and kept in the item's blob.
  */
 output?: JsonValue, outputOmitted?: boolean,
 /**

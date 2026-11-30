@@ -1283,6 +1283,7 @@ name = "goat2-thread-store"
 version = "0.0.0"
 dependencies = [
  "goat2-contracts",
+ "goat2-secret-redaction",
  "libc",
  "rusqlite",
  "serde",

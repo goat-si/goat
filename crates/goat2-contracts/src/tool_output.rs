@@ -7,8 +7,10 @@
 //! `readToolOutputImage` :375-407), `packages/shared/src/htmlRender.ts` (`readHtmlRenderReference`
 //! :40-80, `clampHtmlRenderHeight` :142-144) and `packages/shared/src/mcpApp.ts` (`readMcpAppReference`
 //! and its CSP and permission readers :58-135). v1 kept a tool's whole output in its database and
-//! sent this compact form on the wire; GOAT 2 stores only this form on the item
-//! (`TurnItemBody::DynamicTool`) and re-reads the output from the engine when a row is expanded.
+//! sent this compact form on the wire; GOAT 2 keeps this form on the item
+//! (`TurnItemBody::DynamicTool`) and the output itself, redacted and capped at
+//! [crate::limits::TOOL_OUTPUT_BLOB_MAX_BYTES], in the item's blob (`ItemCompleted.blob`); only
+//! lines written before that re-read the output from the engine when a row is expanded.
 //!
 //! Every engine calls [compact_dynamic_tool_output] on the output v1 would have stored for the
 //! item, so all drivers keep the same keys. The result is plain JSON in v1's shape

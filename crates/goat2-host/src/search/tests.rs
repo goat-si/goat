@@ -2273,3 +2273,34 @@ fn an_answer_id_reused_by_a_later_run_keeps_both_answers_live_and_after_a_backfi
         "backfill, second run"
     );
 }
+/// Tool output kept in a blob (owner 2026-12-01) is never indexed: only messages are, so a tool
+/// item's blob is not even read (it points nowhere here).
+#[test]
+fn kept_tool_output_is_not_indexed_or_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = LaneAStore::open(dir.path()).unwrap();
+    let thread = ThreadId::from("t");
+    for body in [
+        serde_json::json!({"type": "command_execution", "input": "ls", "outputOmitted": true}),
+        serde_json::json!({"type": "dynamic_tool", "toolName": "t", "input": {}, "outputOmitted": true}),
+    ] {
+        let mut item =
+            crate::engine::fake::assistant_item(&thread, &ItemId::from("tool"), "t", "x");
+        item.body = serde_json::from_value(body).unwrap();
+        let line = LogLine::new(
+            3,
+            "2026-12-01T00:00:00Z",
+            LogEvent::ItemCompleted(Box::new(ItemCompleted {
+                run_id: RunId::from("r"),
+                item,
+                engine_locator: None,
+                blob: Some(BlobRef {
+                    path: "blobs/missing-tool-output.txt".into(),
+                    size_bytes: 10,
+                }),
+            })),
+        );
+        let ops = super::ops_of(&store, &thread, &line, &HashMap::new()).unwrap();
+        assert!(ops.is_empty());
+    }
+}

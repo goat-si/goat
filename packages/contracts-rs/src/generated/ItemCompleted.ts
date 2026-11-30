@@ -16,5 +16,21 @@ item: TurnItem, engineLocator: EngineItemLocator | null,
 /**
  * Set when a body above [crate::limits::BLOB_THRESHOLD_BYTES] moved to `blobs/`; the item
  * keeps only the start of it.
+ *
+ * On a `command_execution` or `dynamic_tool` item it holds the tool's output instead (owner
+ * 2026-12-01), which the line omits (`outputOmitted: true`): redacted with the shared secret
+ * ruleset, then cut to at most [crate::limits::TOOL_OUTPUT_BLOB_MAX_BYTES] at a UTF-8
+ * character boundary, so the cut never leaves part of a secret (it may cut through a
+ * replacement marker) or of a character. The ruleset reads
+ * the whole output; one over [crate::limits::TOOL_OUTPUT_READ_MAX_BYTES] is not kept (no blob,
+ * `outputOmitted` stays). A command's blob is the output text and keeps its END: a cut one
+ * starts with [crate::limits::TOOL_OUTPUT_EARLIER_MARKER] followed by the tail, from a line
+ * start when one is near. A dynamic tool's blob is one JSON value and keeps its START: the
+ * output as compact JSON, or, when that was cut, a JSON string (a
+ * string output's start, or the start of any other value's compact JSON text) ending with
+ * [crate::limits::TOOL_OUTPUT_TRUNCATED_MARKER]; a dynamic tool's string blob ending with it
+ * reads as cut (a real string output ending with the marker text cannot be told apart). An
+ * empty output (`""`, `null`) stays on the line and has no blob. Lines written before this
+ * have no blob for these items.
  */
 blob?: BlobRef, };

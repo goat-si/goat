@@ -1,11 +1,15 @@
 //! Exact values that must be removed from approval text while their registrations live.
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, Weak};
 
 #[derive(Default)]
 pub struct ApprovalValues {
     publication: RwLock<()>,
     values: Mutex<HashMap<String, usize>>,
+    /// Counts registrations, so work redacted before the publication guard can tell whether a
+    /// value became live since.
+    generation: AtomicU64,
 }
 
 /// Dropping the registration removes one reference to the value. Debug never prints the value.
@@ -54,10 +58,17 @@ impl ApprovalValues {
         let _registration = self.publication.write().unwrap_or_else(|p| p.into_inner());
         let mut values = self.values.lock().unwrap_or_else(|p| p.into_inner());
         *values.entry(value.to_owned()).or_default() += 1;
+        self.generation.fetch_add(1, Ordering::SeqCst);
         Some(ApprovalValueRegistration {
             owner: Arc::downgrade(self),
             value: value.to_owned(),
         })
+    }
+
+    /// Registrations so far. Read before redacting outside the publication guard and again under
+    /// it: a change means a value became live in between.
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
     }
 
     /// While this is held, a registration cannot become live during a publication.
@@ -68,6 +79,11 @@ impl ApprovalValues {
     /// Replace longest matching values in one pass; the replacement itself is never re-scanned.
     pub fn redact(&self, input: &str) -> String {
         let values = self.values.lock().unwrap_or_else(|p| p.into_inner());
+        // Nothing registered occurs: the text stays as it is (the loop below would copy it whole).
+        // Tool output runs through here, up to megabytes per item.
+        if !values.keys().any(|value| input.contains(value.as_str())) {
+            return input.to_owned();
+        }
         for marker in ["[REDACTED]", "[hidden]", "■", "●"] {
             let mut output = String::with_capacity(input.len());
             let mut rest = input;

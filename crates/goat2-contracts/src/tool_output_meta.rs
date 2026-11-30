@@ -5,9 +5,11 @@
 //! `mcpApp.ts:33-55` (`McpAppCsp`, `McpAppPermissions`, `McpAppReference`) @ 916b5ccc1b2.
 //!
 //! Compact metadata only: ids, a rollback flag, counts, an html-render or McpApp reference and a
-//! settle note, never the tool's output, arguments or secrets. The store omits large outputs
-//! (`outputOmitted`) and keeps this, so html-render and McpApp rows survive; the full output is
-//! read again through `get_turn_item`. Keys a newer build adds are kept as written (`extra`).
+//! settle note, never the tool's output, arguments or secrets. The line omits the output
+//! (`outputOmitted`) and keeps this, so html-render and McpApp rows survive; the output is kept,
+//! redacted and capped at [crate::limits::TOOL_OUTPUT_BLOB_MAX_BYTES], in the item's blob and read
+//! through `get_turn_item` (lines written before that: re-read from the engine). Keys a newer
+//! build adds are kept as written (`extra`).
 
 use std::collections::BTreeMap;
 

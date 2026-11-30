@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 goat2-contracts = { path = "../goat2-contracts" }
+goat2-secret-redaction = { path = "../goat2-secret-redaction" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

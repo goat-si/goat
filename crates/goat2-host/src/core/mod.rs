@@ -1511,7 +1511,56 @@ impl Host {
                 {
                     actor::redact_approval_item(self, &mut done.item);
                 }
+                // Tool output is kept in a blob: live MCP secret values never reach it. The
+                // output was sealed before the lock ([Self::seal_tool_outputs]), so this reads at
+                // most the kept size.
+                LogEvent::ItemCompleted(done) => {
+                    actor::redact_tool_output_values(self, &mut done.item.body);
+                }
                 _ => {}
+            }
+        }
+    }
+
+    /// Tool output, before any lock: live MCP secret values removed from the whole output, then
+    /// sealed as the store keeps it (the shared ruleset, the 256 KiB cap), so the work under the
+    /// thread's publish order and the approval values' publication guard (which another thread's
+    /// append also takes) stays bounded by the kept size. The outputs as they came are kept for
+    /// [Self::reseal_tool_outputs].
+    fn seal_tool_outputs(&self, events: &mut [LogEvent]) -> SealedToolOutputs {
+        let generation = self.inner.approval_values.generation();
+        let mut originals = Vec::new();
+        for (at, event) in events.iter_mut().enumerate() {
+            if let LogEvent::ItemCompleted(done) = event {
+                done.item.redact_screen_tool();
+                if let Some(original) = ToolOutput::of(&done.item.body) {
+                    originals.push((at, original));
+                }
+                actor::redact_tool_output_values(self, &mut done.item.body);
+                goat2_thread_store::seal_tool_output(&mut done.item.body);
+            }
+        }
+        SealedToolOutputs {
+            generation,
+            originals,
+        }
+    }
+
+    /// Under the publication guard: when a value became live after [Self::seal_tool_outputs]
+    /// read the registrations, the kept start may end in the head of that value, which the
+    /// guarded exact-match pass cannot see (review P0). Then the outputs are redacted and sealed
+    /// again from the originals, here, under the guard: one full pass over up to
+    /// `TOOL_OUTPUT_READ_MAX_BYTES` (64 MiB, about 0.3 s in release) while other threads' appends
+    /// wait, only when a registration races this append.
+    fn reseal_tool_outputs(&self, events: &mut [LogEvent], sealed: SealedToolOutputs) {
+        if self.inner.approval_values.generation() == sealed.generation {
+            return;
+        }
+        for (at, original) in sealed.originals {
+            if let Some(LogEvent::ItemCompleted(done)) = events.get_mut(at) {
+                original.restore(&mut done.item.body);
+                actor::redact_tool_output_values(self, &mut done.item.body);
+                goat2_thread_store::seal_tool_output(&mut done.item.body);
             }
         }
     }
@@ -1533,9 +1582,11 @@ impl Host {
     ) -> StoreResult<Appended> {
         // Lane A syncs send-boundary batches (run.started) before append returns.
         let _ = durable;
+        let sealed = self.seal_tool_outputs(&mut events);
         let order = self.publish_order(id);
         let _ordered = order.lock().expect("publish order");
         let _publication = self.inner.approval_values.publication();
+        self.reseal_tool_outputs(&mut events, sealed);
         self.redact_approval_events(&mut events);
         let appended = self.inner.store.append(id, events)?;
         self.publish(id, &appended);
@@ -1574,9 +1625,11 @@ impl Host {
         expected: &ThreadCursor,
         mut events: Vec<LogEvent>,
     ) -> StoreResult<Option<Appended>> {
+        let sealed = self.seal_tool_outputs(&mut events);
         let order = self.publish_order(id);
         let _ordered = order.lock().expect("publish order");
         let _publication = self.inner.approval_values.publication();
+        self.reseal_tool_outputs(&mut events, sealed);
         self.redact_approval_events(&mut events);
         let appended = self.inner.store.append_if(id, expected, events)?;
         if let Some(appended) = &appended {
@@ -3088,5 +3141,123 @@ mod shutdown_tests {
             );
         }
         host.shutdown().await;
+    }
+}
+/// The tool outputs of a batch as they came, and the approval-value registrations they were
+/// redacted against ([Host::seal_tool_outputs]).
+struct SealedToolOutputs {
+    generation: u64,
+    originals: Vec<(usize, ToolOutput)>,
+}
+
+/// A command's or dynamic tool's output as the engine gave it.
+enum ToolOutput {
+    Command(String),
+    Dynamic(serde_json::Value),
+}
+
+impl ToolOutput {
+    fn of(body: &goat2_contracts::TurnItemBody) -> Option<Self> {
+        use goat2_contracts::TurnItemBody;
+        match body {
+            TurnItemBody::CommandExecution {
+                output: Some(output),
+                ..
+            } if !output.is_empty() => Some(Self::Command(output.clone())),
+            TurnItemBody::DynamicTool {
+                output: Some(output),
+                ..
+            } if !output.is_null() => Some(Self::Dynamic(output.clone())),
+            _ => None,
+        }
+    }
+
+    fn restore(self, body: &mut goat2_contracts::TurnItemBody) {
+        use goat2_contracts::TurnItemBody;
+        match (self, body) {
+            (Self::Command(original), TurnItemBody::CommandExecution { output, .. }) => {
+                *output = Some(original)
+            }
+            (Self::Dynamic(original), TurnItemBody::DynamicTool { output, .. }) => {
+                *output = Some(original)
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tool_output_seal_tests {
+    use super::*;
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::stall::StallRecorder;
+    use crate::store::LaneAStore;
+    use goat2_contracts::limits::{TOOL_OUTPUT_BLOB_MAX_BYTES, TOOL_OUTPUT_EARLIER_MARKER};
+    use goat2_contracts::{ItemCompleted, ItemId, TurnItemBody};
+
+    const SECRET: &str = "late-registered-mcp-secret-0123456789abcdef";
+
+    /// Review P0: a value registered after the before-lock pass, lying across the 256 KiB cut,
+    /// leaves only a piece of itself in the kept part; the guarded pass reseals from the original.
+    #[test]
+    fn a_value_registered_between_the_passes_never_leaves_a_piece() {
+        let dir = tempfile::tempdir().unwrap();
+        let store: Arc<dyn crate::store::ThreadStore> =
+            Arc::new(LaneAStore::open(dir.path()).unwrap().0);
+        let opts = HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "ui-token".into(),
+            dir.path().display().to_string(),
+        );
+        let host = Host::open(
+            opts,
+            store,
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        let thread = ThreadId::new("t");
+        // A command keeps its end: the secret ends 20 bytes into the kept tail.
+        let kept = TOOL_OUTPUT_BLOB_MAX_BYTES - TOOL_OUTPUT_EARLIER_MARKER.len();
+        let output = format!("{}{SECRET}{}", "x".repeat(1000), "y".repeat(kept - 20));
+        let mut item =
+            crate::engine::fake::assistant_item(&thread, &ItemId::new("cmd"), "turn", "x");
+        item.body = TurnItemBody::CommandExecution {
+            input: "cat".into(),
+            command_actions: None,
+            output: Some(output),
+            output_omitted: None,
+            output_indicates_failure: None,
+            exit_code: None,
+        };
+        let mut events = vec![LogEvent::ItemCompleted(Box::new(ItemCompleted {
+            run_id: "r".into(),
+            item,
+            engine_locator: None,
+            blob: None,
+        }))];
+        let sealed = host.seal_tool_outputs(&mut events);
+        let _live = host.register_approval_value(SECRET).unwrap();
+        let _publication = host.inner.approval_values.publication();
+        host.reseal_tool_outputs(&mut events, sealed);
+        host.redact_approval_events(&mut events);
+        let LogEvent::ItemCompleted(done) = &events[0] else {
+            unreachable!()
+        };
+        let TurnItemBody::CommandExecution {
+            output: Some(output),
+            ..
+        } = &done.item.body
+        else {
+            panic!("output")
+        };
+        assert!(output.len() <= TOOL_OUTPUT_BLOB_MAX_BYTES);
+        assert!(output.starts_with(TOOL_OUTPUT_EARLIER_MARKER));
+        assert!(
+            !output.contains(&SECRET[SECRET.len() - 12..]),
+            "the secret's tail was kept"
+        );
+        assert!(output.ends_with("yyy"));
     }
 }

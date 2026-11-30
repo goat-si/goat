@@ -84,8 +84,128 @@ fn a_large_answer_moves_to_a_blob_and_reconstructs_exactly() {
     assert!(longest < BLOB_THRESHOLD_BYTES);
 }
 
+/// The item.completed line of `id` among `lines`.
+fn completed<'a>(lines: &'a [LogLine], id: &str) -> &'a ItemCompleted {
+    lines
+        .iter()
+        .find_map(|l| match &l.event {
+            LogEvent::ItemCompleted(c) if c.item.id.as_str() == id => Some(&**c),
+            _ => None,
+        })
+        .unwrap()
+}
+
+fn blob_text(dir: &std::path::Path, c: &ItemCompleted) -> String {
+    let blob = c.blob.as_ref().expect("blob");
+    let bytes = std::fs::read(dir.join("threads/t").join(&blob.path)).unwrap();
+    assert_eq!(bytes.len() as u64, blob.size_bytes);
+    String::from_utf8(bytes).unwrap()
+}
+
+/// Owner 2026-12-01: a tool's output leaves the line and is kept, redacted, in the item's blob.
 #[test]
-fn tool_output_is_never_stored() {
+fn tool_output_is_kept_redacted_in_a_blob() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = open(dir.path());
+    let t = tid("t");
+    store
+        .create_thread(Some(t.clone()), created("b", "/w"))
+        .unwrap();
+    let command = format!("Authorization: Bearer abc.def.ghi\n{}", "x".repeat(200_000));
+    let out = store
+        .append(
+            &t,
+            vec![
+                input("i1", "q"),
+                started("r1", &["i1"]),
+                item("r1", "c1", json!({"type": "command_execution", "input": "ls", "output": command})),
+                item("r1", "d1", json!({"type": "dynamic_tool", "toolName": "t", "input": {},
+                    "output": {"text": "curl -H 'x: Bearer abcdefgh12345678'", "apiKey": {"nested": "k"}, "n": 1}})),
+            ],
+        )
+        .unwrap();
+    let c = completed(&out.lines, "c1");
+    assert!(matches!(
+        &c.item.body,
+        TurnItemBody::CommandExecution {
+            output: None,
+            output_omitted: Some(true),
+            ..
+        }
+    ));
+    let kept = blob_text(dir.path(), c);
+    assert!(
+        kept.starts_with("Authorization: [REDACTED]\nxxx"),
+        "{}",
+        &kept[..40]
+    );
+    assert!(!kept.contains("abc.def.ghi"));
+    assert_eq!(kept.len(), "Authorization: [REDACTED]\n".len() + 200_000);
+    let d = completed(&out.lines, "d1");
+    assert!(matches!(
+        &d.item.body,
+        TurnItemBody::DynamicTool {
+            output: None,
+            output_omitted: Some(true),
+            ..
+        }
+    ));
+    let kept: serde_json::Value = serde_json::from_str(&blob_text(dir.path(), d)).unwrap();
+    assert_eq!(
+        kept,
+        json!({"text": "curl -H 'x: Bearer [REDACTED]'", "apiKey": "[REDACTED]", "n": 1})
+    );
+    // The line on disk never holds the output.
+    let log = std::fs::read_to_string(log_path(dir.path(), "t")).unwrap();
+    assert!(!log.contains("xxxxxxxx") && !log.contains("abcdefgh"));
+}
+
+/// Over the 256 KiB cap a command keeps its end and a dynamic tool its start, each with its
+/// marker; a dynamic tool's cut JSON is kept as a JSON string, so the blob still parses.
+#[test]
+fn over_cap_tool_output_is_cut_with_the_marker_and_still_parses() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = open(dir.path());
+    let t = tid("t");
+    store
+        .create_thread(Some(t.clone()), created("b", "/w"))
+        .unwrap();
+    let big: String = "line \"quoted\" 🐐\n".repeat(80_000);
+    let out = store
+        .append(
+            &t,
+            vec![
+                input("i1", "q"),
+                started("r1", &["i1"]),
+                item("r1", "c1", json!({"type": "command_execution", "input": "ls", "output": big})),
+                item("r1", "d1", json!({"type": "dynamic_tool", "toolName": "t", "input": {}, "output": {"lines": [big]}})),
+            ],
+        )
+        .unwrap();
+    let max = goat2_contracts::limits::TOOL_OUTPUT_BLOB_MAX_BYTES;
+    let marker = goat2_contracts::limits::TOOL_OUTPUT_TRUNCATED_MARKER;
+    // A command keeps its end, from a line start, after the marker (v1 CommandOutputHub).
+    let earlier = goat2_contracts::limits::TOOL_OUTPUT_EARLIER_MARKER;
+    let kept = blob_text(dir.path(), completed(&out.lines, "c1"));
+    assert!(kept.len() <= max && kept.len() > max - 64, "{}", kept.len());
+    let tail = kept.strip_prefix(earlier).unwrap();
+    assert!(big.ends_with(tail) && tail.starts_with("line "));
+    let raw = blob_text(dir.path(), completed(&out.lines, "d1"));
+    assert!(raw.len() <= max, "{}", raw.len());
+    let serde_json::Value::String(cut) = serde_json::from_str(&raw).unwrap() else {
+        panic!("a cut dynamic output is a JSON string")
+    };
+    assert!(cut.ends_with(marker));
+    assert!(
+        cut.starts_with("{\"lines\":[\"line \\\"quoted\\\" 🐐\\n"),
+        "{}",
+        &cut[..40]
+    );
+}
+
+/// No output, or an empty one, writes no blob; an empty output stays on the line.
+#[test]
+fn empty_or_absent_tool_output_writes_no_blob() {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = open(dir.path());
     let t = tid("t");
@@ -98,37 +218,81 @@ fn tool_output_is_never_stored() {
             vec![
                 input("i1", "q"),
                 started("r1", &["i1"]),
-                item("r1", "c1", json!({"type": "command_execution", "input": "ls", "output": "x".repeat(200_000)})),
-                item("r1", "d1", json!({"type": "dynamic_tool", "toolName": "t", "input": {}, "output": {"big": "y".repeat(10)}})),
+                item(
+                    "r1",
+                    "none",
+                    json!({"type": "command_execution", "input": "ls"}),
+                ),
+                item(
+                    "r1",
+                    "empty",
+                    json!({"type": "command_execution", "input": "ls", "output": ""}),
+                ),
+                item(
+                    "r1",
+                    "dnone",
+                    json!({"type": "dynamic_tool", "toolName": "t", "input": {}}),
+                ),
+                item(
+                    "r1",
+                    "dnull",
+                    json!({"type": "dynamic_tool", "toolName": "t", "input": {}, "output": null}),
+                ),
             ],
         )
         .unwrap();
-    let LogEvent::ItemCompleted(c) = &out.lines[2].event else {
-        panic!()
-    };
-    let TurnItemBody::CommandExecution {
-        output,
-        output_omitted,
-        ..
-    } = &c.item.body
-    else {
-        panic!()
-    };
-    assert!(output.is_none());
-    assert_eq!(*output_omitted, Some(true));
-    assert!(c.blob.is_none());
-    let LogEvent::ItemCompleted(d) = &out.lines[3].event else {
-        panic!()
-    };
-    let TurnItemBody::DynamicTool {
-        output,
-        output_omitted,
-        ..
-    } = &d.item.body
-    else {
-        panic!()
-    };
-    assert!(output.is_none() && *output_omitted == Some(true));
+    for id in ["none", "empty", "dnone", "dnull"] {
+        assert!(completed(&out.lines, id).blob.is_none(), "{id}");
+    }
+    assert!(!dir.path().join("threads/t/blobs").exists());
+    assert!(matches!(
+        &completed(&out.lines, "none").item.body,
+        TurnItemBody::CommandExecution {
+            output: None,
+            output_omitted: None,
+            ..
+        }
+    ));
+    assert!(matches!(&completed(&out.lines, "empty").item.body,
+        TurnItemBody::CommandExecution { output: Some(o), output_omitted: None, .. } if o.is_empty()));
+    assert!(matches!(
+        &completed(&out.lines, "dnull").item.body,
+        TurnItemBody::DynamicTool {
+            output: Some(serde_json::Value::Null),
+            output_omitted: None,
+            ..
+        }
+    ));
+}
+
+/// Tool items have no main-text field: one still over 64 KB without its output (a huge command
+/// line) is refused, as before; the output never takes the main-text path.
+#[test]
+fn a_tool_item_too_large_without_its_output_is_still_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = open(dir.path());
+    let t = tid("t");
+    store
+        .create_thread(Some(t.clone()), created("b", "/w"))
+        .unwrap();
+    store
+        .append(&t, vec![input("i1", "q"), started("r1", &["i1"])])
+        .unwrap();
+    let before = std::fs::read(log_path(dir.path(), "t")).unwrap();
+    let err = store
+        .append(
+            &t,
+            vec![item(
+                "r1",
+                "c1",
+                json!({"type": "command_execution",
+                "input": "y".repeat(70_000), "output": "x".repeat(70_000)}),
+            )],
+        )
+        .unwrap_err();
+    assert!(matches!(err, StoreError::PayloadTooLarge(_)), "{err:?}");
+    assert_eq!(std::fs::read(log_path(dir.path(), "t")).unwrap(), before);
+    assert!(!dir.path().join("threads/t/blobs").exists());
 }
 
 #[test]

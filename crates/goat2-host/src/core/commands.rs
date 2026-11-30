@@ -2749,8 +2749,10 @@ fn bound_value(value: &mut Value, max: usize) -> usize {
     text.len()
 }
 
-/// The item's completed line, its body restored from a blob and, for omitted tool output, re-read
-/// from the engine through that line's own locator. Item ids can repeat across runs (an ACP agent
+/// The item's completed line, its body restored from a blob: a tool's kept output (owner
+/// 2026-12-01) or a long text's full body. Omitted tool output with no blob (lines written before
+/// tool output was kept, file patches) is re-read from the engine through that line's own locator,
+/// while its session lives. Item ids can repeat across runs (an ACP agent
 /// relaunched on its resumed session numbers its turns from 1 again), so with `run` only that
 /// run's line matches; without it the newest line with the id does (the answer before runId).
 async fn get_turn_item(
@@ -2791,9 +2793,32 @@ async fn get_turn_item(
     if let Some(blob) = &completed.blob {
         let mut text = String::from_utf8(store.read_blob(thread, blob).map_err(store_error)?)
             .map_err(|_| command_error(Reason::Internal, "item blob is not UTF-8"))?;
-        // Restored text obeys the same detail limit as output (lane E review P2).
-        bound_detail(&mut text);
+        // Restored text obeys the same detail limit as output (lane E review P2). A dynamic
+        // tool's blob is JSON: it is read whole and bounded as a value below.
+        if !matches!(item.body, TurnItemBody::DynamicTool { .. }) {
+            bound_detail(&mut text);
+        }
         match &mut item.body {
+            // The tool's kept output: the engine is not asked (ItemCompleted.blob).
+            TurnItemBody::CommandExecution {
+                output,
+                output_omitted,
+                ..
+            } => {
+                *output = Some(text);
+                *output_omitted = None;
+            }
+            TurnItemBody::DynamicTool {
+                output,
+                output_omitted,
+                ..
+            } => {
+                let value = serde_json::from_str(&text).map_err(|_| {
+                    command_error(Reason::Internal, "the kept tool output is not JSON")
+                })?;
+                *output = Some(value);
+                *output_omitted = None;
+            }
             TurnItemBody::UserMessage { text: field, .. }
             | TurnItemBody::AssistantMessage { text: field, .. }
             | TurnItemBody::Reasoning { text: field, .. } => *field = text,

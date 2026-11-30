@@ -13,6 +13,8 @@ mod send_idle;
 mod side_chat;
 #[path = "core_behaviour/stop_agents.rs"]
 mod stop_agents;
+#[path = "core_behaviour/tool_output.rs"]
+mod tool_output;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
