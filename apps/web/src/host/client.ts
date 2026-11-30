@@ -1,4 +1,4 @@
-import { PermissionsCapabilityFeed } from "./computerUsePermissions.ts";
+import { HostCapabilityFeed } from "./computerUsePermissions.ts";
 // HostClient: owns the transport, the folded state (store.ts) and the outbox; React reads it via HostProvider.
 import { goat2PerfHook } from "./perfHook.ts";
 import { apply, botRows, clearEndedThreadTransient, presentFenced, dropToolOutput, emptyState, emptyThread, isEndedCardStatus, isToolOutputFrame, type HostState } from "./store.ts";
@@ -158,8 +158,7 @@ export class HostClient {
   private fleetWatchers = new Set<(feed: FleetFeed) => void>();
   private fleetSubId: string | null = null;
   private lastFleet: FleetFeed | null = null;
-  private readonly permissionsCapability = new PermissionsCapabilityFeed((frame) => this.send(frame), () => `permissions-status-${++this.subCounter}`);
-  private readonly keepAwakeCapability = new PermissionsCapabilityFeed((frame) => this.send(frame), () => `keep-awake-status-${++this.subCounter}`, "keepAwakeWhileAgentsWork");
+  private readonly hostCapability = new HostCapabilityFeed((frame) => this.send(frame), () => `host-status-${++this.subCounter}`);
   /** Paired phones (lane R-E, phones.ts): subscribed only while host_status says the host serves phones. */
   private readonly phonesFeed = new PhonesFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`);
   /** Host settings feed (subscribe_settings): watchers, the live subscription, and its last answer or refusal. */
@@ -429,15 +428,13 @@ export class HostClient {
       if (this.projectWatchers.size > 0) this.subscribeProjects();
       if (this.fleetWatchers.size > 0) this.subscribeFleet();
       this.phonesFeed.onOpen();
-      this.permissionsCapability.onOpen();
-      this.keepAwakeCapability.onOpen();
+      this.hostCapability.onOpen();
       if (this.settingsWatchers.size > 0) this.subscribeSettings();
       for (const watch of this.terminalWatches) this.subscribeTerminal(watch);
       for (const watch of this.workspaceWatches) this.subscribeWorkspace(watch);
     } else if (s === "closed") {
       this.phonesFeed.onClosed();
-      this.permissionsCapability.onClosed();
-      this.keepAwakeCapability.onClosed();
+      this.hostCapability.onClosed();
       // The providers subscription ends with the connection: its list stays as history, a refusal does not carry over.
       if (this.providerSubscribers() > 0) {
         this.providersSubId = null;
@@ -588,8 +585,7 @@ export class HostClient {
       this.publishFleet({ snapshot: frame.snapshot, unavailable: null });
       return;
     }
-    if (this.permissionsCapability.onFrame(frame)) return;
-    if (this.keepAwakeCapability.onFrame(frame)) return;
+    if (this.hostCapability.onFrame(frame)) return;
     if (this.phonesFeed.onFrame(frame)) return;
     if (frame.type === "command_result") {
       this.outbox.onResult(frame);
@@ -1075,8 +1071,8 @@ export class HostClient {
   }
 
   /** The pending computer-use permission capability, watched only while its page is open. */
-  watchPermissionsCapability(cb: (enabled: boolean) => void): () => void { return this.permissionsCapability.watch(cb); }
-  watchKeepAwakeCapability(cb: (enabled: boolean) => void): () => void { return this.keepAwakeCapability.watch(cb); }
+  watchPermissionsCapability(cb: (enabled: boolean) => void): () => void { return this.hostCapability.watch(cb); }
+  watchKeepAwakeCapability(cb: (enabled: boolean) => void): () => void { return this.hostCapability.watch(cb, "keepAwakeWhileAgentsWork"); }
 
   /** Paired phones and waiting pairings (phones.ts); the latest feed is replayed to a new watcher. */
   watchPhones(cb: (feed: PhonesFeed) => void): () => void {

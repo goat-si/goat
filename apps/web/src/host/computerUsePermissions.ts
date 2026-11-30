@@ -2,14 +2,15 @@
 import type { ClientFrame, HostFrame } from "./wire.ts";
 import type { CommandBody, CommandResult } from "./wire.ts";
 
+// Replace this interface with the generated ComputerUsePermissions type when C5-38 lands.
 export interface ComputerUsePermissions {
   platform: string;
-  state: "ready" | "permission_missing" | "identity_unverified" | "driver_unavailable";
-  accessibility: "granted" | "missing" | "unknown";
-  screenRecording: "granted" | "missing" | "unknown";
+  state: string;
+  accessibility: string;
+  screenRecording: string;
   nextStep: string | null;
   panes: { accessibility: { url: string; name: string }; screenRecording: { url: string; name: string } };
-  checkedAt: string;
+  checkedAt: number;
 }
 
 type Command = (body: CommandBody) => Promise<CommandResult>;
@@ -18,31 +19,39 @@ export async function readComputerUsePermissions(enabled: boolean, command: Comm
   if (!enabled) return null;
   const result = await command({ type: "computer_use_permissions" } as unknown as CommandBody);
   if (!result.ok) throw new Error(result.error?.message ?? "Could not check permissions.");
-  const value = (result.value as unknown as { computerUsePermissions?: ComputerUsePermissions } | undefined)?.computerUsePermissions;
-  if (!value || !["granted", "missing", "unknown"].includes(value.accessibility) || !["granted", "missing", "unknown"].includes(value.screenRecording)) throw new Error("Invalid permissions response.");
-  return value;
+  const value = (result.value as { computerUsePermissions?: unknown } | undefined)?.computerUsePermissions;
+  const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+  const pane = (v: unknown) => record(v) && typeof v.url === "string" && v.url.length > 0 && typeof v.name === "string" && v.name.length > 0;
+  if (!record(value) || typeof value.platform !== "string" || typeof value.state !== "string"
+      || typeof value.accessibility !== "string" || typeof value.screenRecording !== "string"
+      || !(value.nextStep === null || typeof value.nextStep === "string")
+      || !record(value.panes) || !pane(value.panes.accessibility) || !pane(value.panes.screenRecording)
+      || typeof value.checkedAt !== "number" || !Number.isSafeInteger(value.checkedAt) || value.checkedAt < 0) {
+    console.error("Invalid computer-use permissions response.");
+    return null;
+  }
+  return value as unknown as ComputerUsePermissions;
 }
 
-/** A status subscription owned by the open Permissions page; reconnects reset the capability. */
-export class PermissionsCapabilityFeed {
-  private watchers = new Set<(enabled: boolean) => void>();
+/** A shared status subscription owned by its active watchers; reconnects reset the capability. */
+export class HostCapabilityFeed {
+  private watchers = new Map<(enabled: boolean) => void, "computerUsePermissions" | "keepAwakeWhileAgentsWork">();
   private subId: string | null = null;
   private open = false;
-  private enabled = false;
+  private enabled = { computerUsePermissions: false, keepAwakeWhileAgentsWork: false };
   private readonly send: (frame: ClientFrame) => void;
   private readonly nextId: () => string;
-  private readonly field: "computerUsePermissions" | "keepAwakeWhileAgentsWork";
-  constructor(send: (frame: ClientFrame) => void, nextId: () => string, field: "computerUsePermissions" | "keepAwakeWhileAgentsWork" = "computerUsePermissions") { this.send = send; this.nextId = nextId; this.field = field; }
-  watch(cb: (enabled: boolean) => void): () => void {
-    this.watchers.add(cb);
-    cb(this.enabled);
+  constructor(send: (frame: ClientFrame) => void, nextId: () => string) { this.send = send; this.nextId = nextId; }
+  watch(cb: (enabled: boolean) => void, field: "computerUsePermissions" | "keepAwakeWhileAgentsWork" = "computerUsePermissions"): () => void {
+    this.watchers.set(cb, field);
+    cb(this.enabled[field]);
     if (this.watchers.size === 1 && this.open) this.subscribe();
     return () => {
       this.watchers.delete(cb);
       if (this.watchers.size === 0) {
         if (this.subId && this.open) this.send({ type: "unsubscribe", subId: this.subId });
         this.subId = null;
-        this.enabled = false;
+        this.enabled = { computerUsePermissions: false, keepAwakeWhileAgentsWork: false };
       }
     };
   }
@@ -50,10 +59,13 @@ export class PermissionsCapabilityFeed {
   onClosed() { this.open = false; this.subId = null; this.set(false); }
   onFrame(frame: HostFrame): boolean {
     if (!this.subId || !("subId" in frame) || frame.subId !== this.subId) return false;
-    if (frame.type === "host_status") this.set((frame as typeof frame & { computerUsePermissions?: boolean; keepAwakeWhileAgentsWork?: boolean })[this.field] === true);
+    if (frame.type === "host_status") this.set(frame as typeof frame & { computerUsePermissions?: boolean; keepAwakeWhileAgentsWork?: boolean });
     else if (frame.type === "error") this.set(false);
     return true;
   }
   private subscribe() { this.subId = this.nextId(); this.send({ type: "subscribe_host_status", subId: this.subId }); }
-  private set(enabled: boolean) { this.enabled = enabled; for (const cb of this.watchers) cb(enabled); }
+  private set(value: false | { computerUsePermissions?: boolean; keepAwakeWhileAgentsWork?: boolean }) {
+    this.enabled = { computerUsePermissions: value !== false && value.computerUsePermissions === true, keepAwakeWhileAgentsWork: value !== false && value.keepAwakeWhileAgentsWork === true };
+    for (const [cb, field] of this.watchers) cb(this.enabled[field]);
+  }
 }

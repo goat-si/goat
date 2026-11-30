@@ -3,7 +3,12 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PermissionsSettingsMain, grantLabel, notificationLabel, watchVisiblePermissions } from "./PermissionsPage.tsx";
-import { readComputerUsePermissions, PermissionsCapabilityFeed } from "../host/computerUsePermissions.ts";
+import { readComputerUsePermissions, HostCapabilityFeed } from "../host/computerUsePermissions.ts";
+
+const validPermissions = {
+  platform: "macos", state: "ready", accessibility: "unknown", screenRecording: "granted",
+  nextStep: null, panes: { accessibility: { url: "x:accessibility", name: "Accessibility" }, screenRecording: { url: "x:screen", name: "Screen" } }, checkedAt: 1730000000000,
+};
 
 const { command, watch, client } = vi.hoisted(() => { const command = vi.fn(); const watch = vi.fn(); return { command, watch, client: { command, watchPermissionsCapability: watch } }; });
 vi.mock("../host/HostProvider.tsx", () => ({ useClient: () => client }));
@@ -37,15 +42,72 @@ describe("permissions", () => {
     expect(await readComputerUsePermissions(false, send)).toBeNull();
     expect(send).not.toHaveBeenCalled();
   });
+  it("accepts open enum values and a numeric timestamp", async () => {
+    const value = { ...validPermissions, platform: "future", state: "future", accessibility: "limited" };
+    const result = await readComputerUsePermissions(true, vi.fn().mockResolvedValue({ ok: true, value: { computerUsePermissions: value } }));
+    expect(result).toEqual(value);
+    expect(grantLabel(result?.accessibility)).toBe("Not checked yet");
+  });
+  it("logs and rejects malformed replies rather than granting access", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    for (const value of [{ ...validPermissions, checkedAt: "today" }, { ...validPermissions, nextStep: undefined }, { ...validPermissions, panes: null }]) {
+      expect(await readComputerUsePermissions(true, vi.fn().mockResolvedValue({ ok: true, value: { computerUsePermissions: value } }))).toBeNull();
+    }
+    expect(log).toHaveBeenCalledTimes(3);
+  });
+  it("renders future grants and states safely and shows the next step", async () => {
+    command.mockReset();
+    watch.mockImplementation((cb) => { cb(true); return () => {}; });
+    command.mockResolvedValue({ ok: true, value: { computerUsePermissions: { ...validPermissions, state: "future", accessibility: "limited", screenRecording: "limited", nextStep: "Try again later." } } });
+    Object.defineProperty(window, "goat2Desktop", { configurable: true, value: { platform: "darwin", openSystemSettings: vi.fn() } });
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    const el = document.createElement("div"); document.body.append(el); const root = createRoot(el);
+    await act(async () => root.render(<PermissionsSettingsMain />));
+    expect(el.textContent?.match(/Not checked yet/g)).toHaveLength(2);
+    expect(el.textContent).not.toContain("Granted");
+    expect(el.textContent).toContain("Try again later.");
+    await act(async () => root.unmount()); el.remove();
+  });
+  it("clears earlier grants when a malformed refresh arrives", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    command.mockReset(); watch.mockImplementation((cb) => { cb(true); return () => {}; });
+    command.mockResolvedValueOnce({ ok: true, value: { computerUsePermissions: validPermissions } })
+      .mockResolvedValue({ ok: true, value: { computerUsePermissions: { ...validPermissions, checkedAt: "invalid" } } });
+    Object.defineProperty(window, "goat2Desktop", { configurable: true, value: { platform: "darwin", openSystemSettings: vi.fn() } });
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    const el = document.createElement("div"); document.body.append(el); const root = createRoot(el);
+    await act(async () => root.render(<PermissionsSettingsMain />));
+    expect(el.textContent).toContain("Granted");
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    expect(el.textContent?.match(/Not checked yet/g)).toHaveLength(2);
+    expect(el.textContent).not.toContain("Granted");
+    await act(async () => root.unmount()); el.remove();
+  });
   it("subscribes only while watched and forgets the capability on disconnect", () => {
     const send = vi.fn(); const seen: boolean[] = [];
-    const feed = new PermissionsCapabilityFeed(send, () => "s");
+    const feed = new HostCapabilityFeed(send, () => "s");
     feed.onOpen(); const stop = feed.watch((v) => seen.push(v));
     expect(send).toHaveBeenCalledWith({ type: "subscribe_host_status", subId: "s" });
     feed.onFrame({ type: "host_status", subId: "s", computerUsePermissions: true } as never);
     feed.onClosed();
     expect(seen).toEqual([false, true, false]);
     stop();
+  });
+  it("shares one subscription across capability watchers until the last leaves", () => {
+    const send = vi.fn();
+    const permissions: boolean[] = []; const awake: boolean[] = [];
+    const feed = new HostCapabilityFeed(send, () => "shared");
+    feed.onOpen();
+    const stopPermissions = feed.watch((value) => permissions.push(value));
+    const stopAwake = feed.watch((value) => awake.push(value), "keepAwakeWhileAgentsWork");
+    expect(send).toHaveBeenCalledTimes(1);
+    feed.onFrame({ type: "host_status", subId: "shared", computerUsePermissions: true, keepAwakeWhileAgentsWork: true } as never);
+    expect(permissions).toEqual([false, true]);
+    expect(awake).toEqual([false, true]);
+    stopPermissions();
+    expect(send).toHaveBeenCalledTimes(1);
+    stopAwake();
+    expect(send).toHaveBeenLastCalledWith({ type: "unsubscribe", subId: "shared" });
   });
   it("renders unknown states and re-reads on focus only while mounted", async () => {
     vi.useFakeTimers(); command.mockReset(); watch.mockImplementation((cb) => { cb(false); return () => {}; });
@@ -69,7 +131,7 @@ describe("permissions", () => {
   it("rechecks advertised computer-use grants on focus and stops after unmount", async () => {
     command.mockReset();
     watch.mockImplementation((cb) => { cb(true); return () => {}; });
-    command.mockResolvedValue({ ok: true, value: { computerUsePermissions: { accessibility: "unknown", screenRecording: "granted" } } });
+    command.mockResolvedValue({ ok: true, value: { computerUsePermissions: validPermissions } });
     Object.defineProperty(window, "goat2Desktop", { configurable: true, value: { platform: "darwin", openSystemSettings: vi.fn() } });
     Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
     const el = document.createElement("div"); document.body.append(el); const root = createRoot(el);

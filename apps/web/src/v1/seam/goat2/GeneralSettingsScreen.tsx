@@ -158,6 +158,7 @@ export function GeneralSettingsScreen({ renderModelPicker }: GeneralSettingsScre
 }
 
 function GeneralDisplaySection({ host }: { readonly host: HostGeneralSettingsState }) {
+  const gt = useGT();
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
   const client = useOptionalHostClient();
   const [keepAwakeSupported, setKeepAwakeSupported] = useState(false);
@@ -170,18 +171,18 @@ function GeneralDisplaySection({ host }: { readonly host: HostGeneralSettingsSta
       <ToolCallVisibilityRow />
       <LanguageRow />
       {/* v1 KeepAwakeSetting.tsx:9-38 @ 916b5ccc1b2 */}
-      {keepAwakeSupported && <SettingsRow
+      <SettingsRow
         id="keep-awake-while-agents-work"
-        title="Keep awake while agents work"
-        description="Prevent idle sleep during active runs on the selected servers. Closing a laptop lid can still put it to sleep."
-        status={host.errors.keepAwakeWhileAgentsWork}
+        title={gt("Keep awake while agents work")}
+        description={gt("Prevent idle sleep during active runs on this machine. Closing a laptop lid can still put it to sleep.")}
+        status={keepAwakeSupported ? host.errors.keepAwakeWhileAgentsWork : gt("This machine can't keep itself awake.")}
         control={<Switch
-          aria-label="Keep awake while agents work"
+          aria-label={gt("Keep awake while agents work")}
           checked={host.settings.keepAwakeWhileAgentsWork}
-          disabled={host.status !== "live" || host.saving.keepAwakeWhileAgentsWork}
+          disabled={!keepAwakeSupported || host.status !== "live" || host.saving.keepAwakeWhileAgentsWork}
           onCheckedChange={(checked) => void host.save("keepAwakeWhileAgentsWork", { keepAwakeWhileAgentsWork: Boolean(checked) })}
         />}
-      />}
+      />
       <SettingsRow
         id="time-format"
         title="Time format"

@@ -674,13 +674,15 @@ describe("generalSnoozePrefs persistence and preset helpers", () => {
 });
 
 describe("GeneralSettingsScreen component integration", () => {
-  it("shows keep awake only when supported and sends the host setting", async () => {
+  it("shows why keep awake is unavailable and enables it when supported", async () => {
     const { fake, client } = await createConnectedHost();
     const container = mountScreen(client);
     await flushMacrotasks();
-    expect(container.querySelector('[aria-label="Keep awake while agents work"]')).toBeNull();
+    expect(container.querySelector('[aria-label="Keep awake while agents work"]')?.getAttribute("aria-disabled")).toBe("true");
+    expect(container.textContent).toContain("This machine can't keep itself awake.");
     await act(async () => fake.setKeepAwakeSupported(true));
     const toggle = container.querySelector<HTMLElement>('[role="switch"][aria-label="Keep awake while agents work"]');
+    expect(toggle?.getAttribute("aria-disabled")).not.toBe("true");
     expect(toggle?.getAttribute("aria-checked")).toBe("true");
     await act(async () => toggle!.click());
     await flushMacrotasks();

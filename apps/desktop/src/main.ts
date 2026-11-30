@@ -1325,4 +1325,4 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
     app.quit();
   });
 
-ipcMain.handle(IPC_CHANNELS.OPEN_SYSTEM_SETTINGS, (event, pane: unknown) => openSystemSettings(event, pane, { trustedInvoke, platform: process.platform, openExternal: shell.openExternal }));
+ipcMain.handle(IPC_CHANNELS.OPEN_SYSTEM_SETTINGS, (event, pane: unknown) => openSystemSettings(event, pane, { trustedInvoke, platform: process.platform, openExternal: (url) => shell.openExternal(url) }));

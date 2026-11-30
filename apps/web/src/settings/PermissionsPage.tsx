@@ -68,6 +68,7 @@ export function PermissionsSettingsMain() {
     <div style={{ boxSizing: "border-box", width: "100%", maxWidth: 720, padding: "28px 32px" }}>
       <h1 style={{ ...text(20, INK, 600), margin: "0 0 16px" }}>Permissions</h1>
       {error && <p role="alert" style={text(13, MUTED)}>{error}</p>}
+      {grants?.nextStep?.trim() && <p style={text(13, MUTED)}>{grants.nextStep}</p>}
       {rows.map(({ pane, title, description }) => {
         const status = pane === "accessibility" ? grantLabel(grants?.accessibility) : pane === "screen-recording" ? grantLabel(grants?.screenRecording) : pane === "notifications" ? notificationLabel(notification) : null;
         return <div key={pane} style={{ display: "flex", alignItems: "center", gap: 16, padding: "12px 0", borderBottom: "1px solid var(--goat2-line, #eee)" }}>
