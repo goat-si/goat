@@ -2550,3 +2550,60 @@ async fn attention_events_survive_a_restart_and_sequences_continue() {
         "the sequence never repeats"
     );
 }
+
+/// A bot run stopped mid-answer reports the answer it was cut off in (the cut item), not an
+/// earlier message of the run (G12 persist review P3, cc-01).
+#[tokio::test]
+async fn a_bot_run_stopped_mid_answer_reports_the_cut_answer() {
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "cut-1", "do the thing").await;
+    eventually("running", || running(&t, &id)).await;
+    let turn = t.fake.active_turn(&id).unwrap();
+    assert!(t.fake.emit(
+        &id,
+        EngineEvent::ItemCompleted {
+            turn_id: turn.clone(),
+            item: Box::new(assistant_item(
+                &id,
+                &goat2_contracts::ItemId::from("first"),
+                &turn,
+                "an earlier message",
+            )),
+            locator: None,
+        },
+    ));
+    assert!(t.fake.content_delta(
+        &id,
+        goat2_contracts::ItemId::from("answer"),
+        goat2_contracts::ContentStreamKind::AssistantText,
+        "the answer, cut"
+    ));
+    eventually("streaming", || {
+        t.host
+            .watch_thread(&id)
+            .1
+            .iter()
+            .any(|s| s.item_id.as_str() == "answer")
+    })
+    .await;
+    command(
+        &t,
+        serde_json::json!({"type": "stop_thread", "reqId": "r", "clientRequestId": "cut-stop", "threadId": id}),
+    )
+    .await
+    .unwrap();
+    eventually("stopped", || !running(&t, &id)).await;
+    eventually("reported", || {
+        notified(&t, &id)
+            .iter()
+            .any(|n| n.kind == NotifyKind::Result)
+    })
+    .await;
+    let results: Vec<_> = notified(&t, &id)
+        .into_iter()
+        .filter(|n| n.kind == NotifyKind::Result)
+        .collect();
+    assert_eq!(results.len(), 1, "{results:?}");
+    assert_eq!(results[0].text, "the answer, cut");
+}

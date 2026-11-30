@@ -184,6 +184,8 @@ pub enum ThreadLive {
     /// Append-only streaming text: `offset` = UTF-16 units already sent for this item.
     Text {
         item_id: ItemId,
+        /// The stream this text belongs to ([StreamingItem::stream]).
+        stream: u64,
         offset: u64,
         stream_kind: goat2_contracts::ContentStreamKind,
         text: String,
@@ -205,6 +207,9 @@ pub enum ThreadLive {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamingItem {
     pub item_id: ItemId,
+    /// The host-unique id of this stream (never reused while the host runs): what
+    /// [WsHost::live_streams] answers about.
+    pub stream: u64,
     pub stream_kind: goat2_contracts::ContentStreamKind,
     /// UTF-16 units of the stream dropped before `text` (a `command_output` item keeps only its
     /// tail, [goat2_contracts::limits::COMMAND_OUTPUT_TAIL_UTF16]); 0 for every other kind.
@@ -239,6 +244,13 @@ pub trait WsHost: Send + Sync + 'static {
         &self,
         thread_id: &ThreadId,
     ) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>);
+    /// Which of `streams` (stream ids of the thread) are still live now. A stream leaves the
+    /// live set before the line that ends it (its item.completed, or the run's run.finished) is
+    /// appended, so text sent for a stream found live here always reaches the subscriber before
+    /// that line; text of a stream not found live is never sent. A lookup under the host's live
+    /// lock: callers send their frames after it returns, never while it is held.
+    fn live_streams(&self, thread_id: &ThreadId, streams: &[u64])
+    -> std::collections::HashSet<u64>;
     /// Running items captured after replay under the host's publication fence.
     fn running_items(&self, thread_id: &ThreadId) -> Vec<Arc<goat2_contracts::TurnItem>>;
     /// Whether a queued start still names the currently running item.

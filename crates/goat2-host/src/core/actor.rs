@@ -3305,13 +3305,15 @@ impl Actor {
                     self.host
                         .runtime_update(&self.id, |rt| rt.last_answer = text);
                 }
+                // The stream leaves the live set before its item.completed is appended: a
+                // subscriber never sends its text after that line (core/mod.rs StreamingText).
+                self.host.stream_done(&self.id, &item_id);
                 self.append(vec![LogEvent::ItemCompleted(Box::new(ItemCompleted {
                     run_id,
                     item,
                     engine_locator: locator,
                     blob: None,
                 }))]);
-                self.host.stream_done(&self.id, &item_id);
             }
             EngineEvent::RequestOpened {
                 turn_id,
@@ -4013,6 +4015,16 @@ impl Actor {
         }
         self.cut_items
             .extend(cut.iter().map(|c| (c.item.id.clone(), run.turn_id.clone())));
+        // A bot run stopped mid-answer reports the cut answer, not the previous one (the run's
+        // report reads last_answer below): the last cut assistant message, as a completed one
+        // would have set it.
+        if let Some(text) = cut.iter().rev().find_map(|c| match &c.item.body {
+            TurnItemBody::AssistantMessage { text, .. } => Some(text.clone()),
+            _ => None,
+        }) {
+            self.host
+                .runtime_update(&self.id, |rt| rt.last_answer = text);
+        }
         events.extend(
             cut.into_iter()
                 .map(|c| LogEvent::ItemCompleted(Box::new(c))),
@@ -4052,6 +4064,11 @@ impl Actor {
                 .checkpoints
                 .after_run(&self.id, &card.engine.cwd, &run.run_id);
         }
+        // Every stream of the run leaves the live set before its cut items and run.finished are
+        // appended (core/mod.rs StreamingText); the run's phase is already Idle, so no delta of
+        // it starts a stream again (on_engine's turn check). Nothing is awaited from here to the
+        // append.
+        self.host.stream_clear(&self.id);
         self.append(events);
         if let Some(rt) = self.host.runtime_of(&self.id)
             && let Some(kind) = rt.kind
@@ -4084,7 +4101,6 @@ impl Actor {
             self.stop_wait_children(&run.run_id);
         }
         self.host.forget_wait_mode(&run.run_id);
-        self.host.stream_clear(&self.id);
         let run_id = run.run_id.clone();
         let steers = run.steers.clone();
         drop(run);

@@ -273,13 +273,27 @@ struct LiveThread {
     tx: broadcast::Sender<ThreadLive>,
     streaming: Vec<StreamingText>,
     running_items: HashMap<ItemId, Arc<goat2_contracts::TurnItem>>,
+    /// Items of the current run whose stream ended ([Host::stream_done]): a late delta for one
+    /// (a driver's trailing delta after the item completed) is dropped, never starting a new
+    /// stream after the item.completed. Cleared with the streams at the run's end
+    /// ([Host::stream_clear]); deltas of an ended run are dropped by the actor (turn check).
+    ended: std::collections::HashSet<ItemId>,
 }
 
 /// Text of an unfinished item, with where its item began: the log head and the time of its first
 /// delta (a side chat places it among the parent's messages, side_chat.rs).
+///
+/// A stream is live while it is in its thread's [LiveThread::streaming]. It leaves that list
+/// BEFORE the line that ends it is appended (stream_done before the item's item.completed,
+/// stream_clear before the run's cut items and run.finished, actor.rs), so a subscriber that
+/// finds it live ([Host::live_streams]) and sends its text sends it before that line. Command and
+/// file-change output streams are never persisted (no item.completed is written for them); they
+/// only leave the live list at the run's end.
 #[derive(Clone)]
 struct StreamingText {
     item_id: ItemId,
+    /// Host-unique ([STREAM_IDS]): what a subscriber asks [Host::live_streams] about.
+    stream: u64,
     kind: ContentStreamKind,
     /// The stream from `base` on: all of it, except a `command_output` item keeps its last
     /// [goat2_contracts::limits::COMMAND_OUTPUT_TAIL_UTF16] units (v1 CommandOutputHub.ts).
@@ -297,6 +311,9 @@ struct StreamingText {
 
 /// Orders streaming writes host-wide ([StreamingText::written]).
 static STREAM_WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Stream ids, host-wide and never reused while the host runs ([StreamingText::stream]).
+static STREAM_IDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 impl StreamingText {
     /// Append `text` and keep a `command_output` item to its tail; returns the offset it went at.
@@ -1536,7 +1553,11 @@ impl Host {
         });
         let mut live = self.inner.live.lock().expect("live");
         let entry = live.entry(id.clone()).or_insert_with(new_live);
-        let (offset, stream_kind, new_tail) =
+        if entry.ended.contains(item_id) {
+            tracing::debug!(thread = %id, item = %item_id, "delta after the item's stream ended: dropped");
+            return;
+        }
+        let (stream_id, offset, stream_kind, new_tail) =
             match entry.streaming.iter_mut().find(|s| &s.item_id == item_id) {
                 Some(stream) => {
                     if stream.kind != kind {
@@ -1550,6 +1571,7 @@ impl Host {
                     let had_tail = stream.holds_command_tail();
                     let offset = stream.push(text);
                     (
+                        stream.stream,
                         offset,
                         stream.kind,
                         !had_tail && stream.holds_command_tail(),
@@ -1557,8 +1579,10 @@ impl Host {
                 }
                 None => {
                     let (after_seq, at) = start.unwrap_or_default();
+                    let stream_id = STREAM_IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let mut stream = StreamingText {
                         item_id: item_id.clone(),
+                        stream: stream_id,
                         kind,
                         text: String::new(),
                         units: 0,
@@ -1570,7 +1594,7 @@ impl Host {
                     let offset = stream.push(text);
                     let new_tail = stream.holds_command_tail();
                     entry.streaming.push(stream);
-                    (offset, kind, new_tail)
+                    (stream_id, offset, kind, new_tail)
                 }
             };
         if new_tail {
@@ -1579,6 +1603,7 @@ impl Host {
         let entry = live.get_mut(id).expect("inserted above");
         let _ = entry.tx.send(ThreadLive::Text {
             item_id: item_id.clone(),
+            stream: stream_id,
             offset,
             stream_kind,
             text: text.to_owned(),
@@ -1608,14 +1633,18 @@ impl Host {
             .is_some_and(|l| !l.streaming.is_empty())
     }
 
+    /// The item's stream ended: it leaves the live set (call it BEFORE appending the item's
+    /// item.completed, see [StreamingText]) and later deltas of the item in this run are dropped.
     pub(crate) fn stream_done(&self, id: &ThreadId, item_id: &ItemId) {
         let mut live = self.inner.live.lock().expect("live");
-        if let Some(entry) = live.get_mut(id) {
-            entry.streaming.retain(|s| &s.item_id != item_id);
-            let _ = entry.tx.send(ThreadLive::TextDone {
-                item_id: item_id.clone(),
-            });
-        }
+        // Recorded even when the thread has no live entry yet (no subscriber, no delta so far):
+        // a trailing delta must not start the item's stream after its item.completed.
+        let entry = live.entry(id.clone()).or_insert_with(new_live);
+        entry.streaming.retain(|s| &s.item_id != item_id);
+        entry.ended.insert(item_id.clone());
+        let _ = entry.tx.send(ThreadLive::TextDone {
+            item_id: item_id.clone(),
+        });
     }
 
     pub(crate) fn running_items_clear(&self, id: &ThreadId) {
@@ -1624,14 +1653,30 @@ impl Host {
         }
     }
 
+    /// Every stream of the thread ended (the run's end: call it BEFORE appending the cut items
+    /// and run.finished, see [StreamingText]).
     pub(crate) fn stream_clear(&self, id: &ThreadId) {
         let mut live = self.inner.live.lock().expect("live");
         if let Some(entry) = live.get_mut(id) {
             entry.running_items.clear();
+            entry.ended.clear();
             for StreamingText { item_id, .. } in std::mem::take(&mut entry.streaming) {
                 let _ = entry.tx.send(ThreadLive::TextDone { item_id });
             }
         }
+    }
+
+    /// [crate::api::WsHost::live_streams]: a lookup under the live lock, nothing cloned.
+    pub(crate) fn live_streams(&self, id: &ThreadId, streams: &[u64]) -> HashSet<u64> {
+        let live = self.inner.live.lock().expect("live");
+        let Some(entry) = live.get(id) else {
+            return HashSet::new();
+        };
+        streams
+            .iter()
+            .copied()
+            .filter(|wanted| entry.streaming.iter().any(|s| s.stream == *wanted))
+            .collect()
     }
 
     /// The items still streaming, with their text so far: what a run that ends now cut off
@@ -1657,6 +1702,7 @@ impl Host {
                 StreamingItem {
                     stream_kind: s.kind,
                     item_id: s.item_id.clone(),
+                    stream: s.stream,
                     base,
                     text: text.to_owned(),
                 }
@@ -2407,6 +2453,7 @@ fn new_live() -> LiveThread {
         tx: broadcast::channel(1024).0,
         streaming: Vec::new(),
         running_items: HashMap::new(),
+        ended: std::collections::HashSet::new(),
     }
 }
 
@@ -2445,6 +2492,7 @@ mod command_tail_tests {
     fn stream(item: &str, kind: ContentStreamKind) -> StreamingText {
         StreamingText {
             item_id: ItemId::from(item),
+            stream: 0,
             kind,
             text: String::new(),
             units: 0,

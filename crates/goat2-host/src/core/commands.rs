@@ -3078,6 +3078,14 @@ impl WsHost for Host {
         self.watch(thread_id)
     }
 
+    fn live_streams(
+        &self,
+        thread_id: &ThreadId,
+        streams: &[u64],
+    ) -> std::collections::HashSet<u64> {
+        Host::live_streams(self, thread_id, streams)
+    }
+
     fn running_items(&self, thread_id: &ThreadId) -> Vec<Arc<goat2_contracts::TurnItem>> {
         let order = self.publish_order(thread_id);
         let _ordered = order.lock().expect("publish order");
