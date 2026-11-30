@@ -8425,6 +8425,10 @@
           ],
           "description": "The last finished run's token usage (v1 provider thread `contextUsage`), folded from\n`run.finished.tokenUsage`; a run without one keeps the previous value. Live numbers during a\nrun arrive as the non-stored `thread_usage` frame."
         },
+        "createdAt": {
+          "$ref": "#/$defs/IsoDateTime",
+          "description": "When the thread was created (C5-34, M-B for the mobile list's ordering fallback and side\nchats; v1 thread shell `createdAt`, orchestrationV2.ts:2052 @916b5ccc1b2): the\n`thread.created` line's `at`, set once by the store's fold and never changed.\nAbsent-only; null is invalid. Absent means unknown, and may stay so: a thread whose card\nwas folded before lane A's fold of this field is not backfilled (the store keeps a valid\n`card.json` and folds only the lines after it, and a compacted log replays from its\ncheckpoint), and neither is a `thread.created` line whose `at` is not a valid timestamp\nor a card relayed from an older host. A client then falls back to `lastActivityAt` or\n`updatedAt`."
+        },
         "engine": {
           "$ref": "#/$defs/EngineConfig"
         },
@@ -8507,6 +8511,10 @@
             }
           ],
           "description": "Outcome of the last finished run. Absent on old cached cards or before a run finishes;\nabsent means unknown."
+        },
+        "latestUserMessageAt": {
+          "$ref": "#/$defs/IsoDateTime",
+          "description": "When the person's side of the thread last changed (C5-34, M-B; v1 `latestUserMessageAt`,\norchestrationV2.ts:2035 @916b5ccc1b2, the `updated_at` of the newest user-role message,\nProjectionShellThreadRows.ts:288-296, which counted wakes and agent messages too and moved\nwhen a queued message was edited): the `at` of the newest `input.accepted` line from any\nsource (the person, a child's result or the system) or `input.changed` line that replaces\na queued input's text. Cancelling or delivering an input does not move it. Absent-only; null\nis invalid. Absent means no input yet, or unknown on a card folded before lane A's fold of\nthis field (not backfilled, as for `createdAt`) or relayed from an older host. v1 left out\nits idle-compaction message; v1's person-only `latestUserAuthoredMessageAt` has no GOAT 2\nfield."
         },
         "machine": {
           "$ref": "#/$defs/MachineRef",
@@ -11473,7 +11481,7 @@
         },
         "unreadable": {
           "$ref": "#/$defs/InboxUnreadable",
-          "description": "Threads whose items this list leaves out because they could not be read (C5-31). Carried\nby a whole list or by the `last` part of a split snapshot; on a whole list or a completed\nsnapshot, absence means the host reported no unreadable thread. A non-last part carrying it\nis a host error (C5-20's procedure: drop the snapshot, subscribe again with a new `subId`).\nThe client shows that `total` threads couldn't be read. Until lane E's host slice fills it,\ngoat2-host never sends it and its inbox may still leave out a damaged thread silently, so\nabsence proves a complete list only from that slice on. Absent-only; null is invalid."
+          "description": "Threads whose items this list leaves out because they could not be read (C5-31). Carried\nby a whole list or by the `last` part of a split snapshot; on a whole list or a completed\nsnapshot, absence means the host reported no unreadable thread. A non-last part carrying it\nis a host error (C5-20's procedure: drop the snapshot, subscribe again with a new `subId`).\nThe client shows that `total` threads couldn't be read. goat2-host fills it from goat2\nca59cd03b0 on (lane E), so absence means every thread was read; an older host never sends\nit and may leave out a damaged thread silently. Absent-only; null is invalid."
         }
       },
       "required": [

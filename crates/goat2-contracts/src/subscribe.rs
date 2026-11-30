@@ -3117,9 +3117,9 @@ pub enum HostFrame {
         /// by a whole list or by the `last` part of a split snapshot; on a whole list or a completed
         /// snapshot, absence means the host reported no unreadable thread. A non-last part carrying it
         /// is a host error (C5-20's procedure: drop the snapshot, subscribe again with a new `subId`).
-        /// The client shows that `total` threads couldn't be read. Until lane E's host slice fills it,
-        /// goat2-host never sends it and its inbox may still leave out a damaged thread silently, so
-        /// absence proves a complete list only from that slice on. Absent-only; null is invalid.
+        /// The client shows that `total` threads couldn't be read. goat2-host fills it from goat2
+        /// ca59cd03b0 on (lane E), so absence means every thread was read; an older host never sends
+        /// it and may leave out a damaged thread silently. Absent-only; null is invalid.
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",

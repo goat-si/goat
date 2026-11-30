@@ -9456,6 +9456,40 @@ export const thread_card__claude = {
   "updatedAt": "2026-11-28T10:00:00Z"
 } satisfies ThreadCard;
 
+export const thread_card__created_and_latest_user_message_at = {
+  "appliedSeq": 1,
+  "archivedAt": null,
+  "botId": null,
+  "cardSeq": 1,
+  "children": {
+    "running": 0,
+    "total": 1
+  },
+  "createdAt": "2026-11-28T09:00:00Z",
+  "engine": {
+    "cwd": "example",
+    "modelSelection": {
+      "instanceId": "codex",
+      "model": "example"
+    },
+    "providerInstanceId": "codex",
+    "runtimeMode": "auto"
+  },
+  "engineRef": null,
+  "epoch": "example",
+  "followUpMode": "steer",
+  "id": "example",
+  "kind": "bot",
+  "latestAnswerExcerpt": "example",
+  "latestUserMessageAt": "2026-11-28T09:59:30Z",
+  "needsYou": null,
+  "parent": null,
+  "projectId": null,
+  "status": "idle",
+  "title": "example",
+  "updatedAt": "2026-11-28T10:00:00Z"
+} satisfies ThreadCard;
+
 export const thread_card__example = {
   "appliedSeq": 1,
   "archivedAt": null,
