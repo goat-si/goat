@@ -8,7 +8,6 @@
 #![cfg(unix)]
 
 use std::collections::BTreeMap;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -170,22 +169,9 @@ fn refresh() -> ProbeOptions {
     ProbeOptions::default().with_refresh_models(true)
 }
 
-/// Writes the executable script `path` so this process never holds it open for writing. On Linux,
-/// `execve` refuses a file someone holds open for writing (ETXTBSY, "Text file busy"), and a child
-/// another test thread forks while this process writes the file keeps a copy of that handle until
-/// the child execs: the script then fails to start at random under a parallel `cargo test`. `cp`
-/// writes the file in its own process, which has exited when this returns.
-fn write_script(path: &Path, body: &str) {
-    let source = path.with_extension("src");
-    std::fs::write(&source, body).unwrap();
-    let copied = std::process::Command::new("cp")
-        .arg(&source)
-        .arg(path)
-        .status()
-        .unwrap();
-    assert!(copied.success());
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-}
+#[path = "support/script.rs"]
+mod script;
+use script::write_script;
 
 /// A refresh after the check finished (signed in, models listed) runs a second check, and still
 /// answers at once with the current row; probes with the default options start none.

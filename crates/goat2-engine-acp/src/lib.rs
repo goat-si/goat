@@ -17,6 +17,9 @@ pub mod registry;
 pub mod sign_in;
 pub mod stderr;
 pub mod subagents;
+#[cfg(all(test, unix))]
+#[path = "../tests/support/script.rs"]
+pub(crate) mod test_script;
 pub mod wire;
 
 pub use engine::{

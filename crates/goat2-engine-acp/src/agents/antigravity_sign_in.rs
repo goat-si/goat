@@ -368,7 +368,6 @@ mod tests {
     /// the runtime started (here a `sleep` that holds a FIFO open) does not outlive the flow.
     #[tokio::test]
     async fn cancelling_a_code_login_ends_the_runtime_and_its_children() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let (ready, held) = (dir.path().join("ready"), dir.path().join("held"));
         mkfifo(&ready);
@@ -376,17 +375,15 @@ mod tests {
         // The runtime starts a child that opens `held` for writing and reports its pid on
         // `ready`, prints the Google link, then waits for the code on stdin.
         let agy = dir.path().join("agy");
-        std::fs::write(
+        crate::test_script::write_script(
             &agy,
-            format!(
+            &format!(
                 "#!/bin/sh\nsh -c 'exec 3>\"$1\"; echo $$ > \"$2\"; exec sleep 1000' sh '{}' '{}' &\necho '{}'\nread code\n",
                 held.display(),
                 ready.display(),
                 "https://accounts.google.com/o/oauth2/auth?client_id=mock&response_type=code&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=mock-state"
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let command = crate::flavor::LaunchCommand {
             program: agy.clone(),
             args: vec!["acp".into()],

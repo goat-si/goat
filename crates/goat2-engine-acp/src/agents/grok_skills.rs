@@ -248,10 +248,11 @@ mod tests {
 
     #[cfg(unix)]
     fn fake_grok(dir: &Path, script: &str) -> std::path::PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let path = dir.join("grok");
-        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Written by `cp`, never by this process: under a parallel `cargo test` on Linux a sibling
+        // test's fork could otherwise hold the file open for writing, and the real ETXTBSY would
+        // add a spawn attempt to the ones [skill_discovery_retries_a_text_busy_spawn] injects.
+        crate::test_script::write_script(&path, &format!("#!/bin/sh\n{script}\n"));
         path
     }
 

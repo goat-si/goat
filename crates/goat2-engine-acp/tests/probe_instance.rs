@@ -56,24 +56,11 @@ fn antigravity(executable: &str, profile: &Path) -> Antigravity {
     }
 }
 
-/// Writes the executable script `path` so this process never holds it open for writing. On Linux,
-/// `execve` refuses a file someone holds open for writing (ETXTBSY, "Text file busy"), and a child
-/// another test thread forks while this process writes the file keeps a copy of that handle until
-/// the child execs: the script then fails to start at random under a parallel `cargo test`. `cp`
-/// writes the file in its own process, which has exited when this returns.
 #[cfg(unix)]
-fn write_script(path: &Path, body: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    let source = path.with_extension("src");
-    std::fs::write(&source, body).unwrap();
-    let copied = std::process::Command::new("cp")
-        .arg(&source)
-        .arg(path)
-        .status()
-        .unwrap();
-    assert!(copied.success());
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-}
+#[path = "support/script.rs"]
+mod script;
+#[cfg(unix)]
+use script::write_script;
 
 /// The instance's binary replaces the factory's, and its variables go over the factory's probe
 /// launch: the factory's own probe (no instance) still finds nothing.
@@ -672,15 +659,21 @@ async fn a_cancelled_sign_in_check_leaves_refresh_working() {
         );
     }
     // The agy CLI: its --login runs at once; catalog check n reports its start, then waits.
+    // The script starts no child process before its FIFO opens (no `$(...)`, only builtins): a
+    // child's exit sends the shell SIGCHLD, and macOS /bin/sh (bash 3.2) gives up a FIFO open the
+    // signal interrupts ("Interrupted system call") and runs the next line, so under load a check
+    // could skip its start report or its gate and this test waited out a hang guard.
     let agy = dir.path().join("agy");
     let count = dir.path().join("count");
+    let first = dir.path().join("first");
     write_script(
         &agy,
         &format!(
-            "#!/bin/sh\ncase \" $* \" in *\" --login \"*) exec '{MOCK}' \"$@\";; esac\necho x >> '{c}'\nn=$(wc -l < '{c}' | tr -d ' ')\necho start > '{}'\nread line < '{}'$n\nexec '{MOCK}' \"$@\"\n",
+            "#!/bin/sh\ncase \" $* \" in *\" --login \"*) exec '{MOCK}' \"$@\";; esac\necho x >> '{c}'\nif [ -e '{f}' ]; then n=2; else : > '{f}'; n=1; fi\necho start > '{}'\nread line < '{}'$n\nexec '{MOCK}' \"$@\"\n",
             started.display(),
             dir.path().join("gate").display(),
-            c = count.display()
+            c = count.display(),
+            f = first.display()
         ),
     );
     let state = dir.path().join("signed-in");
