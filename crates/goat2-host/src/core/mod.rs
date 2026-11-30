@@ -100,6 +100,8 @@ pub struct HostOptions {
     /// How long [Host::restart_stale_sessions] waits for each thread's actor to answer; an actor
     /// still busy in its current message by then counts as not stopped and skips the ask.
     pub restart_stale_deadline: Duration,
+    /// Receipt guard timers for a person's messages to a bot (v1 20 s / 55 s).
+    pub bot_guards: crate::bot::guards::GuardOptions,
 }
 
 impl HostOptions {
@@ -138,6 +140,7 @@ impl HostOptions {
             pressure_settings: crate::pressure::Settings::default(),
             pressure_interval: crate::pressure::SAMPLE_INTERVAL,
             restart_stale_deadline: Duration::from_secs(5),
+            bot_guards: crate::bot::guards::GuardOptions::default(),
         }
     }
 }
@@ -1200,6 +1203,16 @@ impl Host {
             usage: Box::new(usage),
             updated_at: crate::util::now_rfc3339(),
         });
+    }
+
+    /// An item of the thread is streaming text now.
+    pub(crate) fn is_streaming(&self, id: &ThreadId) -> bool {
+        self.inner
+            .live
+            .lock()
+            .expect("live")
+            .get(id)
+            .is_some_and(|l| !l.streaming.is_empty())
     }
 
     pub(crate) fn stream_done(&self, id: &ThreadId, item_id: &ItemId) {

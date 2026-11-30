@@ -272,6 +272,9 @@ async fn stop_agents_answers_stopping_while_the_run_has_not_ended() {
 #[tokio::test]
 async fn an_interrupt_never_stops_wait_mode_children() {
     let t = setup(manual()).await;
+    // The Part 1 queue rule on a bot thread (v1 queues behind a running turn); steering a
+    // person's message into a bot turn is covered in bot_runtime.rs.
+    t.fake.without_steering();
     let bot = main_bot(&t);
     send(&t, &bot, "s-1", "work", InputMode::Followup).await;
     eventually("bot running", || running(&t, &bot)).await;
