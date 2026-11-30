@@ -1579,3 +1579,65 @@ async fn helper_held_identity_is_refreshed_before_cache_lookup() {
     assert_eq!(backend.calls.load(Ordering::SeqCst), 2);
     assert!(!format!("{:?}", source.0.lock().unwrap()).contains("glab-cli:"));
 }
+
+#[tokio::test]
+async fn dropping_a_fresh_read_leaves_a_pending_visible_flight_running() {
+    let (service, backend, _) = setup();
+    let visible_gate = Arc::new(Semaphore::new(0));
+    let fresh_gate = Arc::new(Semaphore::new(0));
+    backend.push(Reply::blocked("visible", visible_gate.clone()));
+    backend.push(Reply::blocked("fresh", fresh_gate));
+    let id = service.open_surface(request());
+    let mut visible = Box::pin(service.read(id));
+    assert!(poll!(visible.as_mut()).is_pending());
+    let mut fresh = Box::pin(service.read_fresh(request(), ForgeOperation::PullRequestSummary));
+    assert!(poll!(fresh.as_mut()).is_pending());
+    assert_eq!(backend.calls().len(), 2);
+    drop(fresh);
+    assert_eq!(service.state.lock().unwrap().fresh_flights, 0);
+    visible_gate.add_permits(1);
+    assert_eq!(visible.await.unwrap().title, "visible");
+    assert_eq!(service.read(id).await.unwrap().title, "visible");
+    assert_eq!(backend.calls().len(), 2);
+}
+
+#[tokio::test]
+async fn fake_provider_status_is_read_per_pull_request() {
+    let (service, backend, _) = setup();
+    let other = PullRequestRef {
+        number: NonZeroU32::new(2).unwrap(),
+        ..request()
+    };
+    let first = service.open_surface(request());
+    let second = service.open_surface(other.clone());
+    backend.push(Reply::success("one", PullRequestState::Open));
+    backend.push(Reply::success("two", PullRequestState::Open));
+    service.read_providers(first).await.unwrap();
+    service.read_providers(second).await.unwrap();
+    assert_eq!(backend.calls(), vec![request(), other.clone()]);
+    // Provider status is never cached (zero TTL): each later read reaches the backend with its
+    // own PR reference.
+    backend.push(Reply::success("one again", PullRequestState::Open));
+    backend.push(Reply::success("two again", PullRequestState::Open));
+    service.read_providers(second).await.unwrap();
+    service.read_providers(first).await.unwrap();
+    assert_eq!(
+        backend.calls(),
+        vec![request(), other.clone(), other, request()]
+    );
+}
+
+#[test]
+fn a_fresh_admission_is_released_when_its_owner_unwinds() {
+    let (service, _, _) = setup();
+    let state = service.state.clone();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        state.lock().unwrap().fresh_flights += 1;
+        let _admission = FreshAdmission {
+            state: state.clone(),
+        };
+        panic!("surface ID space exhausted");
+    }));
+    assert!(result.is_err());
+    assert_eq!(state.lock().unwrap().fresh_flights, 0);
+}

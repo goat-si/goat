@@ -431,16 +431,22 @@ impl ForgeService {
         request: PullRequestRef,
         scope: SurfaceScope,
     ) -> Result<FreshLease, ForgeError> {
-        {
+        let admission = {
             let mut state = self.state.lock().expect("forge state poisoned");
             if state.fresh_flights >= MAX_FLIGHTS {
                 return Err(ForgeError::Busy);
             }
             state.fresh_flights += 1;
-        }
+            // Owns the reservation from here: a panic in open() still releases it.
+            FreshAdmission {
+                state: self.state.clone(),
+            }
+        };
+        let id = self.open(request, scope);
         Ok(FreshLease {
             service: self.clone(),
-            id: self.open(request, scope),
+            id,
+            _admission: admission,
         })
     }
     async fn read_operation(
@@ -983,15 +989,25 @@ impl Drop for ReadGuard {
 struct FreshLease {
     service: ForgeService,
     id: SurfaceId,
+    _admission: FreshAdmission,
 }
 impl Drop for FreshLease {
     fn drop(&mut self) {
         self.service.close_surface(self.id);
-        self.service
+    }
+}
+
+/// One reserved fresh-read slot, released when dropped (after the lease closes its surface).
+struct FreshAdmission {
+    state: Arc<Mutex<State>>,
+}
+impl Drop for FreshAdmission {
+    fn drop(&mut self) {
+        let mut state = self
             .state
             .lock()
-            .expect("forge state poisoned")
-            .fresh_flights -= 1;
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.fresh_flights = state.fresh_flights.saturating_sub(1);
     }
 }
 
