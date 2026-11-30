@@ -1,20 +1,21 @@
-//! Grok sign-in for a session: the xAI API key and the ACP auth method.
+//! Grok sign-in for a session: the xAI API key, per-instance credential storage, and the ACP
+//! auth method.
 //!
-//! Ported from v1 `packages/provider-grok/src/server/auth.ts:19-64` (`GROK_API_KEY_ENV`,
+//! Ported from v1 `packages/provider-grok/src/server/auth.ts:19-240` (`GROK_API_KEY_ENV`,
 //! `applyStoredGrokApiKey`: the stored key fills `XAI_API_KEY` only when the launch environment has
-//! none, so instance and process variables win) and `acpSupport.ts:30-33,164-168`
-//! (`resolveGrokAuthMethodId`). v1's in-app key sign-in flow (`makeGrokAuth`) belongs to the
-//! provider settings host, not the driver; the driver only reads the key at each launch (v1
-//! `readStoredApiKey`, adapter.ts:134-135,400-416). The key is never logged.
+//! none, so instance and process variables win; per-instance secret storage and `makeGrokAuth`) and
+//! `acpSupport.ts:30-33,164-168` (`resolveGrokAuthMethodId`). The key is never logged.
 //!
 //! "The launch environment" is the merged one, as in v1 (adapter.ts:400-416 applies the key to
 //! the session environment, the instance variables over the process environment): an instance
 //! override that sets `XAI_API_KEY` blank masks an inherited key and is itself filled from the
 //! stored key, and the sign-in method follows that result (final review 6 finding B2).
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use goat2_engine_api::SessionSpec;
+use sha2::{Digest, Sha256};
 
 use crate::flavor::LaunchCommand;
 
@@ -24,10 +25,145 @@ pub const GROK_API_KEY_ENV: &str = "XAI_API_KEY";
 pub const GROK_AUTH_METHOD_API_KEY: &str = "xai.api_key";
 /// v1 `GROK_AUTH_METHOD_CACHED_TOKEN`.
 pub const GROK_AUTH_METHOD_CACHED_TOKEN: &str = "cached_token";
+/// v1 `driver.ts:195`: endpoint used to verify a submitted xAI API key.
+pub const XAI_MODELS_URL: &str = "https://api.x.ai/v1/models";
 
 /// Reads the stored xAI key at each launch, so a key saved after the factory was built reaches
 /// the CLI (v1 `readStoredGrokApiKey`; blank values read as none).
 pub type StoredApiKey = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+
+/// Per-instance xAI API key store and sign-in flow controller (v1 `makeGrokAuth`,
+/// `packages/provider-grok/src/server/auth.ts:103-240`).
+///
+/// Keys live in `<credentials_dir>/<sha256(instanceId)>.key` with mode 0600 inside a 0700 folder,
+/// written atomically. Values never appear in Debug output, logs, auth state, or errors.
+pub struct GrokAuth {
+    credentials_dir: PathBuf,
+    verify_endpoint: String,
+    flows: Arc<crate::sign_in::SignInFlows>,
+}
+
+impl std::fmt::Debug for GrokAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GrokAuth")
+            .field("verify_endpoint", &self.verify_endpoint)
+            .finish_non_exhaustive()
+    }
+}
+
+impl GrokAuth {
+    pub fn new(credentials_dir: PathBuf) -> Self {
+        Self {
+            credentials_dir,
+            verify_endpoint: XAI_MODELS_URL.to_owned(),
+            flows: Arc::default(),
+        }
+    }
+
+    /// Override the xAI verification endpoint (tests pass a local mock HTTP server).
+    pub fn with_verify_endpoint(mut self, endpoint: impl Into<String>) -> Self {
+        self.verify_endpoint = endpoint.into();
+        self
+    }
+
+    pub fn verify_endpoint(&self) -> &str {
+        &self.verify_endpoint
+    }
+
+    pub fn flows(&self) -> Arc<crate::sign_in::SignInFlows> {
+        Arc::clone(&self.flows)
+    }
+
+    /// Key file for `instance_id`: SHA-256 of the id so case-only differences stay apart and no
+    /// path segment can escape `credentials_dir`.
+    pub fn credential_path(&self, instance_id: &str) -> PathBuf {
+        let digest: String = Sha256::digest(instance_id.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        self.credentials_dir.join(format!("{digest}.key"))
+    }
+
+    /// v1 `readStoredGrokApiKey` (`auth.ts:39-55`): returns None when absent, blank, or unreadable.
+    pub fn read_key(&self, instance_id: &str) -> Option<String> {
+        let raw = std::fs::read_to_string(self.credential_path(instance_id)).ok()?;
+        non_blank(Some(raw))
+    }
+
+    pub fn has_key(&self, instance_id: &str) -> bool {
+        self.read_key(instance_id).is_some()
+    }
+
+    /// Write `key` atomically to `instance_id`'s credential file with 0600 permissions inside a
+    /// 0700 directory.
+    pub fn save_key(&self, instance_id: &str, key: &str) -> std::io::Result<()> {
+        use std::io::Write;
+        let trimmed = key.trim();
+        if trimmed.is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "empty API key",
+            ));
+        }
+        create_private_dir(&self.credentials_dir)?;
+        let path = self.credential_path(instance_id);
+        let tmp = path.with_extension("key.tmp");
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&tmp)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        file.write_all(trimmed.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, &path)?;
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::File::open(parent).and_then(|dir| dir.sync_all());
+        }
+        Ok(())
+    }
+
+    /// Delete `instance_id`'s stored key; missing files succeed (idempotent sign-out).
+    pub fn remove_key(&self, instance_id: &str) -> std::io::Result<()> {
+        match std::fs::remove_file(self.credential_path(instance_id)) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Build a [StoredApiKey] closure bound to `instance_id`.
+    pub fn stored_key_reader(self: &Arc<Self>, instance_id: &str) -> StoredApiKey {
+        let auth = Arc::clone(self);
+        let id = instance_id.to_owned();
+        Arc::new(move || auth.read_key(&id))
+    }
+}
+
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
 
 fn non_blank(value: Option<String>) -> Option<String> {
     value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())

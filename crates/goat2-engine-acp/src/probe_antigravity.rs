@@ -584,7 +584,18 @@ pub fn check_antigravity_provider_with(
             "Antigravity is disabled in GOAT settings.".into(),
         );
     }
-    if let Some(issue) = antigravity_auth_config_issue(&method, &config.antigravity) {
+    let effective_antigravity = if config.antigravity == AntigravityProbeSettings::default()
+        && let Some(auth_cfg) = factory.flavor().antigravity_auth_config()
+    {
+        AntigravityProbeSettings {
+            api_key_set: !auth_cfg.api_key.is_empty(),
+            gcp_project: auth_cfg.gcp_project,
+            gcp_location: auth_cfg.gcp_location,
+        }
+    } else {
+        config.antigravity.clone()
+    };
+    if let Some(issue) = antigravity_auth_config_issue(&method, &effective_antigravity) {
         // v1: a ProviderSetupError with operation "configure" is not a missing installation.
         return result(true, None, ServerProviderState::Error, issue.into());
     }

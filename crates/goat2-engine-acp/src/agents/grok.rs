@@ -9,6 +9,7 @@
 //! `grok_skills`, `grok_auth`).
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::{
     capabilities::acp_base_capabilities,
@@ -28,7 +29,7 @@ use goat2_contracts::{
 use goat2_engine_api::{EngineError, SessionSpec};
 use serde_json::{Map, Value, json};
 
-use super::grok_auth::{self, StoredApiKey};
+use super::grok_auth::{self, GrokAuth, StoredApiKey};
 use super::grok_plan::{GrokPlanPathHost, plan_markdown_from_tool_call};
 use super::{grok_model, grok_notifications, grok_skills, grok_tools, xai_requests};
 
@@ -47,6 +48,8 @@ pub struct Grok {
     /// v1 `GrokSettings.binaryPath`; `grok` on PATH when unset.
     pub binary_path: Option<PathBuf>,
     pub stored_api_key: Option<StoredApiKey>,
+    /// Per-instance xAI API key store and in-app sign-in controller (v1 `makeGrokAuth`).
+    pub auth: Option<Arc<GrokAuth>>,
 }
 
 impl std::fmt::Debug for Grok {
@@ -55,6 +58,7 @@ impl std::fmt::Debug for Grok {
             .field("has_api_key", &self.has_api_key)
             .field("binary_path", &self.binary_path)
             .field("stored_api_key", &self.stored_api_key.is_some())
+            .field("auth", &self.auth)
             .finish()
     }
 }
@@ -215,6 +219,20 @@ impl AcpFlavor for Grok {
             GROK_OAUTH2_REFERRER_ENV.to_owned(),
             GOAT_OAUTH_REFERRER.to_owned(),
         ));
+    }
+    fn grok_auth(&self) -> Option<Arc<GrokAuth>> {
+        self.auth.clone()
+    }
+    fn with_target(
+        &self,
+        target: &goat2_engine_api::ProviderTarget,
+    ) -> Result<Option<Arc<dyn AcpFlavor>>, EngineError> {
+        let Some(auth) = &self.auth else {
+            return Ok(None);
+        };
+        let mut specialized = self.clone();
+        specialized.stored_api_key = Some(auth.stored_key_reader(target.instance_id.as_str()));
+        Ok(Some(Arc::new(specialized)))
     }
     fn auth_policy(&self) -> AuthPolicy {
         AuthPolicy::OnRequired {

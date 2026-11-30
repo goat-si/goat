@@ -559,7 +559,7 @@ pub async fn check_grok_provider_status(
             cli_models = recheck;
         }
     }
-    let auth = if api_key {
+    let mut auth = if api_key {
         ServerProviderAuth {
             auth_type: Some("api_key".into()),
             label: Some("xAI API key".into()),
@@ -576,6 +576,10 @@ pub async fn check_grok_provider_status(
             None => unknown(),
         }
     };
+    if let Some(grok_auth) = factory.flavor().grok_auth() {
+        let instance_id = config.instance_id.as_deref().unwrap_or("grok");
+        auth.can_logout = Some(grok_auth.has_key(instance_id));
+    }
 
     let acp = tokio::time::timeout(
         resolve_provider_probe_timeout("grok", GROK_ACP_INITIALIZE_TIMEOUT_MS, &environment),

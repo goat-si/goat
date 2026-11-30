@@ -15,6 +15,7 @@ pub mod grok_auth;
 pub mod grok_model;
 pub mod grok_notifications;
 pub mod grok_plan;
+pub mod grok_sign_in;
 pub mod grok_skills;
 pub mod grok_tools;
 pub mod xai_requests;

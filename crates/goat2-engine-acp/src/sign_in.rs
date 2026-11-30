@@ -10,9 +10,11 @@
 //! GOAT 2 differences (lane P2-B fix round, owner wire): an env_var method asks for its variables
 //! in a `credentials` interaction (v1 asked the person to set them in provider settings,
 //! driverSnapshots.ts:165); the values reach the agent only through its environment and the host
-//! stores them as the instance's environment variables, where v1 keeps them. GOAT 2 has no login
-//! terminal (v1 `PtyAdapter`), so terminal methods are left out as v1 does without one
-//! (auth.ts:168).
+//! stores them as the instance's environment variables, where v1 keeps them. On Unix, `terminal`
+//! auth methods run in a pseudo-terminal (`openpty`, modeled on `goat2-engine-claude/src/auth.rs`
+//! and v1 `providerLoginTerminal.ts`), surfacing live output and any login URL and then opening a
+//! fresh ACP session to verify the persisted credentials. On non-Unix platforms without a login
+//! terminal, terminal methods are omitted as v1 does without a PTY (auth.ts:168).
 //!
 //! GOAT 2 additions (P2-B sign-in fix round, from P2-M's check with real agents): a failed ACP
 //! request's detail carries the agent's `error.data` text after its message (Qwen Code answers
@@ -27,8 +29,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use goat2_contracts::{
-    ProviderAuthInteraction, ProviderAuthMethod, ProviderAuthMethodType, ProviderAuthPhase,
-    ProviderAuthResponse, ProviderAuthState, ProviderCredentialField, ProviderInstanceId,
+    CredentialOwner, ProviderAuthInteraction, ProviderAuthMethod, ProviderAuthMethodType,
+    ProviderAuthPhase, ProviderAuthResponse, ProviderAuthState, ProviderCredentialField,
+    ProviderInstanceId,
 };
 use goat2_engine_api::{EngineError, ProviderTarget};
 use serde_json::Value;
@@ -61,6 +64,10 @@ const EXPIRED: &str = "Sign-in expired. Start again.";
 const START_FAILED: &str = "Could not start the selected ACP agent.";
 const UNSETTABLE_NAME: &str =
     "This sign-in method asks for an environment variable GOAT 2 cannot set.";
+#[cfg(unix)]
+const TERMINAL_INTERACTION_ID: &str = "terminal";
+#[cfg(unix)]
+const TRANSCRIPT_CHARS: usize = 16_384;
 
 /// What one agent process does right after `initialize`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,6 +76,9 @@ pub enum SignInAction {
     Discover,
     /// Sign in with this method, then open a session to check it (v1 `authenticate`).
     Authenticate { method_id: String },
+    /// Reconnect after a terminal login command exited 0 and open a session to verify persisted
+    /// credentials (v1 `auth.ts:290-304`).
+    VerifySession,
     /// ACP `logout` (v1 `logout`).
     Logout,
 }
@@ -206,9 +216,22 @@ impl SignInRun {
         match self.action {
             SignInAction::Discover => "Could not discover this agent's sign-in methods.",
             SignInAction::Authenticate { .. } => "Could not initialize the selected ACP agent.",
+            SignInAction::VerifySession => {
+                "The provider could not create a session after terminal sign-in."
+            }
             SignInAction::Logout => {
                 "This ACP agent could not sign out. It may not advertise logout support."
             }
+        }
+    }
+
+    /// v1's detail for a post-sign-in `session/new` verification that failed.
+    pub(crate) fn verify_failure(&self) -> &'static str {
+        match self.action {
+            SignInAction::VerifySession => {
+                "The provider could not create a session after terminal sign-in."
+            }
+            _ => "The provider could not create a session after sign-in.",
         }
     }
 
@@ -516,11 +539,12 @@ pub fn failure_detail(detail: &str, message: Option<&str>) -> String {
 }
 
 /// v1 auth.ts:166-176: the advertised methods as sign-in methods: ids of at most 128
-/// characters, no terminal method without a login terminal, at most 32, env_var as credentials.
+/// characters, terminal methods included on Unix (where a PTY login terminal is available) and
+/// omitted elsewhere, at most 32, env_var as credentials.
 pub fn provider_auth_methods(methods: &[ProbeAuthMethod]) -> Vec<ProviderAuthMethod> {
     methods
         .iter()
-        .filter(|m| m.id.chars().count() <= 128 && m.kind != "terminal")
+        .filter(|m| m.id.chars().count() <= 128 && (cfg!(unix) || m.kind != "terminal"))
         .take(32)
         .map(|m| ProviderAuthMethod {
             id: m.id.clone(),
@@ -673,8 +697,10 @@ pub fn credential_names(names: &[String]) -> Result<Vec<String>, String> {
 
 /// v1 auth.ts:234-330 for one method. An env_var method first asks the person for its variables
 /// (a `credentials` interaction) and checks them on the agent without `authenticate`; the
-/// values come back for the caller to store. An agent method runs `authenticate`, a URL sign-in
-/// the agent asks for meanwhile becomes a browser interaction. Either way a session must open.
+/// values come back for the caller to store. A terminal method runs the login command inside a
+/// Unix PTY, surfaces terminal output and any login URL, and then opens a fresh ACP session to
+/// verify persisted credentials. An agent method runs `authenticate`, a URL sign-in the agent
+/// asks for meanwhile becomes a browser interaction. Either way a session must open.
 pub async fn sign_in(
     factory: &AcpEngineFactory,
     target: &ProviderTarget,
@@ -682,6 +708,19 @@ pub async fn sign_in(
     method: &ProbeAuthMethod,
     flow: &FlowHandle,
 ) -> Result<BTreeMap<String, String>, String> {
+    if method.kind == "terminal" {
+        #[cfg(unix)]
+        {
+            run_terminal_sign_in(factory, target, cwd, method, flow).await?;
+            return Ok(BTreeMap::new());
+        }
+        #[cfg(not(unix))]
+        {
+            return Err(
+                "Interactive provider login is unavailable on this environment.".to_owned(),
+            );
+        }
+    }
     let mut values = BTreeMap::new();
     let mut url_auth = None;
     if method.kind == "env_var" {
@@ -705,6 +744,224 @@ pub async fn sign_in(
     Ok(values)
 }
 
+/// v1 `runTerminal` + post-login verification (`auth.ts:204-232, 287-304`,
+/// `providerLoginTerminal.ts:8-95`): confirm the method on a fresh `initialize` (then close that
+/// ACP process), run the agent's command + `method.args` + `method.env` inside a Unix PTY, stream
+/// output and surface any login URL, retain terminal output if the login command exits non-zero,
+/// and reconnect on exit 0 to verify a session opens with the persisted credentials.
+#[cfg(unix)]
+async fn run_terminal_sign_in(
+    factory: &AcpEngineFactory,
+    target: &ProviderTarget,
+    cwd: &Path,
+    method: &ProbeAuthMethod,
+    flow: &FlowHandle,
+) -> Result<(), String> {
+    // Re-check advertised methods on a fresh initialize and close that ACP process before running
+    // the terminal login command so it holds no locks (v1 auth.ts:277-289).
+    let fresh_methods = discover_methods(factory, target, cwd).await?;
+    let fresh = fresh_methods
+        .into_iter()
+        .find(|m| m.id == method.id && m.kind == "terminal")
+        .ok_or_else(|| "The agent no longer advertises this sign-in method.".to_owned())?;
+    let inst_factory =
+        crate::probe::instance_factory(factory, target).map_err(|_| START_FAILED.to_owned())?;
+    let command = crate::probe::effective_command(&inst_factory, inst_factory.probe_config(), cwd)
+        .map_err(|_| START_FAILED.to_owned())?;
+    let mut launch = crate::process::Launch::new(&command.program).without_host_identity();
+    launch.args = command
+        .args
+        .iter()
+        .chain(fresh.terminal_args.iter())
+        .map(Into::into)
+        .collect();
+    launch.cwd = Some(cwd.to_path_buf());
+    launch.remove_env(command.env_remove.iter().cloned());
+    launch.env_set = command
+        .env
+        .iter()
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect();
+    for (k, v) in &fresh.terminal_env {
+        launch.env_set.retain(|(name, _)| name != k.as_str());
+        launch.env_set.push((k.into(), v.into()));
+    }
+    let child_env = launch.child_environment();
+    let mut secrets = Secrets::default();
+    secrets.add_plausible(
+        target
+            .launch
+            .iter()
+            .flat_map(|l| l.env.values().cloned())
+            .chain(inherited_secrets(child_env.clone())),
+    );
+    let secrets = Arc::new(secrets);
+
+    let terminal = Arc::new(
+        pty::Terminal::spawn(&launch)
+            .map_err(|_| "Could not open the provider sign-in terminal.".to_owned())?,
+    );
+    if !flow.set_terminal_waiting(Arc::clone(&terminal)) {
+        return Err(NOT_ACTIVE.to_owned());
+    }
+
+    let reader = terminal.reader();
+    let output_flow = flow.clone();
+    let url_secrets = Arc::clone(&secrets);
+    let (output_done, output_closed) = oneshot::channel::<(String, u64)>();
+    std::thread::spawn(move || {
+        let mut transcript = String::new();
+        let mut offset: u64 = 0;
+        let mut pending: Vec<u8> = Vec::new();
+        let mut line_buf = String::new();
+        let mut seen_url: Option<String> = None;
+        let mut buffer = [0u8; 4096];
+        while let Ok(read) = reader.read(&mut buffer) {
+            if read == 0 {
+                break;
+            }
+            pending.extend_from_slice(&buffer[..read]);
+            let valid = match std::str::from_utf8(&pending) {
+                Ok(_) => pending.len(),
+                Err(error) if error.error_len().is_none() => error.valid_up_to(),
+                Err(_) => pending.len(),
+            };
+            let chunk = String::from_utf8_lossy(&pending[..valid]).into_owned();
+            pending.drain(..valid);
+            if chunk.is_empty() {
+                continue;
+            }
+            offset += append_terminal_output(&mut transcript, &chunk);
+            if seen_url.is_none() {
+                line_buf.push_str(&chunk);
+                while let Some(pos) = line_buf.find(['\n', '\r']) {
+                    let line = line_buf[..pos].to_owned();
+                    line_buf.drain(..=pos);
+                    if let Some(url) = pty_sign_in_url(&line, &url_secrets) {
+                        seen_url = Some(url);
+                        break;
+                    }
+                }
+                if seen_url.is_none() && line_buf.len() > 4096 {
+                    let keep = line_buf.len() - 2048;
+                    let cut = line_buf.ceil_char_boundary(keep);
+                    line_buf.drain(..cut);
+                }
+            }
+            output_flow.update_terminal_output(transcript.clone(), offset, seen_url.clone());
+        }
+        if seen_url.is_none()
+            && !line_buf.is_empty()
+            && let Some(url) = pty_sign_in_url(&line_buf, &url_secrets)
+        {
+            seen_url = Some(url);
+            output_flow.update_terminal_output(transcript.clone(), offset, seen_url);
+        }
+        let _ = output_done.send((transcript, offset));
+    });
+
+    let code = loop {
+        if let Some(code) = terminal.try_wait() {
+            break code;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+    let final_output = tokio::time::timeout(Duration::from_secs(5), output_closed)
+        .await
+        .ok()
+        .and_then(Result::ok);
+    flow.clear_terminal_waiting();
+
+    if code != Some(0) {
+        if let Some((output, offset)) = final_output {
+            flow.retain_terminal_output(output, offset);
+        } else {
+            flow.retain_current_terminal_output();
+        }
+        return Err("The provider login command did not finish successfully.".to_owned());
+    }
+
+    flow.verifying();
+    let verifying = flow.clone();
+    let run = Arc::new(
+        SignInRun::new(SignInAction::VerifySession).on_verifying(move || verifying.verifying()),
+    );
+    run_on_agent(factory, target, cwd, &BTreeMap::new(), run, None).await?;
+    Ok(())
+}
+
+/// Strip ANSI CSI and OSC escape sequences from a terminal line before scanning for a login URL.
+#[cfg(unix)]
+fn strip_ansi(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\x1b' {
+            out.push(c);
+            continue;
+        }
+        match chars.peek().copied() {
+            Some('[') => {
+                chars.next();
+                for ch in chars.by_ref() {
+                    if ('@'..='~').contains(&ch) {
+                        break;
+                    }
+                }
+            }
+            Some(']') => {
+                chars.next();
+                while let Some(ch) = chars.next() {
+                    if ch == '\x07' {
+                        break;
+                    }
+                    if ch == '\x1b' && chars.peek() == Some(&'\\') {
+                        chars.next();
+                        break;
+                    }
+                }
+            }
+            Some(_) => {
+                chars.next();
+            }
+            None => {}
+        }
+    }
+    out
+}
+
+/// Extract a usable https login URL from one terminal output line, never leaking secrets.
+#[cfg(unix)]
+fn pty_sign_in_url(raw_line: &str, secrets: &Secrets) -> Option<String> {
+    let line = strip_ansi(raw_line);
+    let url = stderr_sign_in_url(&line)?;
+    (!secrets.found_in(&url)).then_some(url)
+}
+
+/// Append terminal output and keep the last [TRANSCRIPT_CHARS] UTF-16 code units (matching v1
+/// `providerLoginTerminal.ts` and `goat2-engine-claude/src/auth.rs`).
+#[cfg(unix)]
+fn append_terminal_output(transcript: &mut String, chunk: &str) -> u64 {
+    transcript.push_str(chunk);
+    let excess = transcript
+        .encode_utf16()
+        .count()
+        .saturating_sub(TRANSCRIPT_CHARS);
+    if excess > 0 {
+        let mut dropped = 0;
+        let cut = transcript
+            .char_indices()
+            .find(|(_, c)| {
+                let enough = dropped >= excess;
+                dropped += c.len_utf16();
+                enough
+            })
+            .map_or(transcript.len(), |(i, _)| i);
+        transcript.drain(..cut);
+    }
+    chunk.encode_utf16().count() as u64
+}
+
 /// What a running sign-in waits for from the person.
 enum Waiting {
     Browser {
@@ -716,6 +973,11 @@ enum Waiting {
         fields: Vec<String>,
         answer: oneshot::Sender<BTreeMap<String, String>>,
     },
+    #[cfg(unix)]
+    Terminal {
+        id: String,
+        terminal: Arc<pty::Terminal>,
+    },
 }
 
 struct Flow {
@@ -726,6 +988,8 @@ struct Flow {
     waiting: Option<Waiting>,
     /// Values the person gave: never in a state or message (replaced if an agent echoes one).
     secrets: Vec<String>,
+    /// Terminal interaction kept on a failed flow (`retainFailureOutput: true`, v1 auth.ts:224).
+    retained_interaction: Option<ProviderAuthInteraction>,
 }
 
 /// The sign-in flows of one driver's instances (v1 `ProviderAuthFlow`, one per instance). Kept
@@ -767,6 +1031,22 @@ impl SignInFlows {
         F: FnOnce(FlowHandle) -> Fut + Send + 'static,
         Fut: Future<Output = Result<(), String>> + Send + 'static,
     {
+        self.start_with_owner(instance_id, methods, None, updates, work)
+    }
+
+    /// [Self::start] with an explicit `credential_owner` on the published states.
+    pub fn start_with_owner<F, Fut>(
+        self: &Arc<Self>,
+        instance_id: &ProviderInstanceId,
+        methods: Vec<ProviderAuthMethod>,
+        credential_owner: Option<CredentialOwner>,
+        updates: mpsc::UnboundedSender<ProviderAuthState>,
+        work: F,
+    ) -> ProviderAuthState
+    where
+        F: FnOnce(FlowHandle) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<(), String>> + Send + 'static,
+    {
         let flow_id = uuid::Uuid::new_v4().to_string();
         let expires = crate::items::rfc3339_ms(
             crate::items::now_ms() + i64::try_from(SIGN_IN_TIMEOUT.as_millis()).unwrap_or(0),
@@ -780,7 +1060,7 @@ impl SignInFlows {
             message: Some(STARTING.into()),
             methods: Some(methods),
             interaction: Some(None),
-            credential_owner: None,
+            credential_owner,
         };
         let key = instance_id.as_str().to_owned();
         self.end(&key);
@@ -800,6 +1080,7 @@ impl SignInFlows {
                 task: None,
                 waiting: None,
                 secrets: Vec::new(),
+                retained_interaction: None,
             },
         );
         let finishing = handle.clone();
@@ -865,6 +1146,32 @@ impl SignInFlows {
                 let _ = flow.updates.send(flow.state.clone());
                 Ok(flow.state.clone())
             }
+            #[cfg(unix)]
+            (
+                Some(Waiting::Terminal { id, terminal }),
+                ProviderAuthResponse::Terminal { data, size },
+            ) if id == interaction_id => {
+                let handle = Arc::clone(&terminal);
+                let state = flow.state.clone();
+                flow.waiting = Some(Waiting::Terminal { id, terminal });
+                // Release the flows lock before writing to the PTY so a slow child cannot stall
+                // other instances' sign-in flows.
+                drop(flows);
+                let unavailable = || {
+                    EngineError::Unavailable(
+                        "The provider sign-in terminal is no longer available.".into(),
+                    )
+                };
+                if let Some(size) = size {
+                    handle
+                        .resize(size.cols, size.rows)
+                        .map_err(|_| unavailable())?;
+                }
+                if !data.is_empty() {
+                    handle.write(data.as_bytes()).map_err(|_| unavailable())?;
+                }
+                Ok(state)
+            }
             (Some(waiting), _) => {
                 flow.waiting = Some(waiting);
                 refuse(INTERACTION_GONE)
@@ -893,6 +1200,10 @@ impl SignInFlows {
         if let Some(task) = flow.task {
             task.abort();
         }
+        #[cfg(unix)]
+        if let Some(Waiting::Terminal { terminal, .. }) = flow.waiting {
+            terminal.kill();
+        }
         let state = cancelled(&flow.state);
         let _ = flow.updates.send(state.clone());
         Ok(state)
@@ -904,6 +1215,10 @@ impl SignInFlows {
         if let Some(flow) = flow {
             if let Some(task) = flow.task {
                 task.abort();
+            }
+            #[cfg(unix)]
+            if let Some(Waiting::Terminal { terminal, .. }) = flow.waiting {
+                terminal.kill();
             }
             let _ = flow.updates.send(cancelled(&flow.state));
         }
@@ -1039,12 +1354,31 @@ impl FlowHandle {
         &self,
         names: &[String],
     ) -> Result<BTreeMap<String, String>, String> {
-        let (tx, rx) = oneshot::channel();
         let id = format!("{}:credentials", self.flow_id);
+        let fields = names
+            .iter()
+            .map(|name| ProviderCredentialField {
+                name: name.clone(),
+                label: name.clone(),
+                secret: true,
+            })
+            .collect();
+        self.ask_credentials_with(&id, fields).await
+    }
+
+    /// `waiting` with a custom credentials interaction id and field list (used by Grok `api-key`).
+    pub async fn ask_credentials_with(
+        &self,
+        id: &str,
+        fields: Vec<ProviderCredentialField>,
+    ) -> Result<BTreeMap<String, String>, String> {
+        let (tx, rx) = oneshot::channel();
+        let field_names: Vec<String> = fields.iter().map(|f| f.name.clone()).collect();
+        let interaction_id = id.to_owned();
         let shown = self.publish(|flow| {
             flow.waiting = Some(Waiting::Credentials {
-                id: id.clone(),
-                fields: names.to_vec(),
+                id: interaction_id.clone(),
+                fields: field_names,
                 answer: tx,
             });
             flow.state = ProviderAuthState {
@@ -1052,15 +1386,8 @@ impl FlowHandle {
                 authorization_url: None,
                 message: Some(WAITING.into()),
                 interaction: Some(Some(ProviderAuthInteraction::Credentials {
-                    id: id.clone(),
-                    fields: names
-                        .iter()
-                        .map(|name| ProviderCredentialField {
-                            name: name.clone(),
-                            label: name.clone(),
-                            secret: true,
-                        })
-                        .collect(),
+                    id: interaction_id,
+                    fields,
                 })),
                 ..flow.state.clone()
             };
@@ -1069,6 +1396,88 @@ impl FlowHandle {
             return Err(NOT_ACTIVE.to_owned());
         }
         rx.await.map_err(|_| NOT_ACTIVE.to_owned())
+    }
+
+    /// Enter `waiting` with a live Unix PTY terminal interaction (`providerLoginTerminal.ts`).
+    #[cfg(unix)]
+    fn set_terminal_waiting(&self, terminal: Arc<pty::Terminal>) -> bool {
+        self.publish(|flow| {
+            flow.waiting = Some(Waiting::Terminal {
+                id: TERMINAL_INTERACTION_ID.to_owned(),
+                terminal,
+            });
+            flow.state = ProviderAuthState {
+                phase: ProviderAuthPhase::Waiting,
+                authorization_url: None,
+                message: Some(WAITING.into()),
+                interaction: Some(Some(ProviderAuthInteraction::Terminal {
+                    id: TERMINAL_INTERACTION_ID.to_owned(),
+                    output: String::new(),
+                    output_offset: Some(0),
+                })),
+                ..flow.state.clone()
+            };
+        })
+    }
+
+    /// Publish updated terminal output and optional login URL while waiting on the PTY.
+    #[cfg(unix)]
+    fn update_terminal_output(&self, output: String, offset: u64, auth_url: Option<String>) {
+        let mut flows = self.flows.lock();
+        let Some(flow) = flows
+            .get_mut(&self.instance_id)
+            .filter(|f| f.id == self.flow_id && f.state.phase == ProviderAuthPhase::Waiting)
+        else {
+            return;
+        };
+        flow.state.interaction = Some(Some(ProviderAuthInteraction::Terminal {
+            id: TERMINAL_INTERACTION_ID.to_owned(),
+            output,
+            output_offset: Some(offset),
+        }));
+        if flow.state.authorization_url.is_none() && auth_url.is_some() {
+            flow.state.authorization_url = auth_url;
+        }
+        let _ = flow.updates.send(flow.state.clone());
+    }
+
+    #[cfg(unix)]
+    fn clear_terminal_waiting(&self) {
+        let mut flows = self.flows.lock();
+        if let Some(flow) = flows
+            .get_mut(&self.instance_id)
+            .filter(|f| f.id == self.flow_id)
+        {
+            flow.waiting = None;
+        }
+    }
+
+    #[cfg(unix)]
+    fn retain_terminal_output(&self, output: String, offset: u64) {
+        let mut flows = self.flows.lock();
+        if let Some(flow) = flows
+            .get_mut(&self.instance_id)
+            .filter(|f| f.id == self.flow_id)
+        {
+            flow.retained_interaction = Some(ProviderAuthInteraction::Terminal {
+                id: TERMINAL_INTERACTION_ID.to_owned(),
+                output,
+                output_offset: Some(offset),
+            });
+        }
+    }
+
+    #[cfg(unix)]
+    fn retain_current_terminal_output(&self) {
+        let mut flows = self.flows.lock();
+        if let Some(flow) = flows
+            .get_mut(&self.instance_id)
+            .filter(|f| f.id == self.flow_id)
+            && let Some(Some(interaction @ ProviderAuthInteraction::Terminal { .. })) =
+                &flow.state.interaction
+        {
+            flow.retained_interaction = Some(interaction.clone());
+        }
     }
 
     /// v1 Antigravity code login (AntigravityAuth.ts:410-434, 553-583, 676-690): `waiting` with
@@ -1139,8 +1548,12 @@ impl FlowHandle {
             }
             flows.remove(&self.instance_id).expect("checked")
         };
-        let (phase, message) = match result {
-            Ok(()) => (ProviderAuthPhase::Succeeded, SUCCEEDED.to_owned()),
+        let (phase, message, interaction) = match result {
+            Ok(()) => (
+                ProviderAuthPhase::Succeeded,
+                SUCCEEDED.to_owned(),
+                Some(None),
+            ),
             Err(detail) => (
                 ProviderAuthPhase::Failed,
                 redact(detail, &{
@@ -1148,6 +1561,7 @@ impl FlowHandle {
                     secrets.add_given(flow.secrets.iter().cloned());
                     secrets
                 }),
+                Some(flow.retained_interaction),
             ),
         };
         let _ = flow.updates.send(ProviderAuthState {
@@ -1155,9 +1569,226 @@ impl FlowHandle {
             authorization_url: None,
             expires_at: None,
             message: Some(message),
-            interaction: Some(None),
+            interaction,
             ..flow.state.clone()
         });
+    }
+}
+
+#[cfg(unix)]
+mod pty {
+    //! A pseudo-terminal running one ACP login command as its own session leader (so kill reaches
+    //! everything it started), modeled on `goat2-engine-claude/src/auth.rs` and v1
+    //! `providerLoginTerminal.ts`.
+
+    use std::fs::File;
+    use std::io::{Read, Write};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::process::CommandExt;
+    use std::process::{Child, Command, Stdio};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use crate::process::{Launch, resolve_program};
+
+    pub struct Terminal {
+        master: Arc<File>,
+        child: Mutex<Child>,
+        pid: i32,
+        cancelled: AtomicBool,
+        reaped: Arc<Mutex<bool>>,
+    }
+
+    pub struct Reader(Arc<File>);
+
+    impl Reader {
+        pub fn read(&self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            (&*self.0).read(buffer)
+        }
+    }
+
+    impl Terminal {
+        pub fn spawn(launch: &Launch) -> std::io::Result<Self> {
+            let mut master: libc::c_int = -1;
+            let mut slave: libc::c_int = -1;
+            let mut size = libc::winsize {
+                ws_row: 24,
+                ws_col: 80,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            };
+            // SAFETY: out-pointers to stack locals; raw mut pointer coerces to macOS `*mut` and
+            // Linux `*const` alike without tripping clippy.
+            let opened = unsafe {
+                libc::openpty(
+                    &mut master,
+                    &mut slave,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    &raw mut size,
+                )
+            };
+            if opened != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // SAFETY: openpty returned two newly opened descriptors owned exclusively here.
+            let (master, slave) =
+                unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+            for fd in [master.as_raw_fd(), slave.as_raw_fd()] {
+                // SAFETY: fcntl on an owned descriptor.
+                unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+            }
+            // Turn off terminal echo so user-typed secrets are not echoed back by the kernel PTY;
+            // only what the CLI prints itself appears in output.
+            // SAFETY: termios read/write on an owned descriptor.
+            unsafe {
+                let mut termios: libc::termios = std::mem::zeroed();
+                if libc::tcgetattr(slave.as_raw_fd(), &mut termios) == 0 {
+                    termios.c_lflag &= !(libc::ECHO | libc::ECHONL);
+                    libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &termios);
+                }
+            }
+            let child_env = launch.child_environment();
+            let path_val = child_env
+                .iter()
+                .rev()
+                .find(|(k, _)| k == "PATH")
+                .map(|(_, v)| std::ffi::OsStr::new(v.as_str()));
+            let resolved = resolve_program(&launch.program, path_val, launch.cwd.as_deref())?;
+            let (args, _) = goat2_engine_api::node_inspector::strip_inspector_args(
+                resolved.as_os_str(),
+                &launch.args,
+                &launch.env_set,
+                false,
+                launch.cwd.as_deref(),
+            );
+            let mut command = Command::new(resolved);
+            command.args(args);
+            command.env_clear();
+            for (k, v) in child_env {
+                command.env(k, v);
+            }
+            command.env("TERM", "xterm-256color");
+            goat2_engine_api::node_inspector::remove_inspector_node_options(&mut command, false);
+            if let Some(cwd) = &launch.cwd {
+                command.current_dir(cwd);
+            }
+            command
+                .stdin(Stdio::from(slave.try_clone()?))
+                .stdout(Stdio::from(slave.try_clone()?))
+                .stderr(Stdio::from(slave));
+            // SAFETY: only async-signal-safe calls between fork and exec.
+            unsafe {
+                command.pre_exec(|| {
+                    if libc::setsid() < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    if libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            let child = command.spawn()?;
+            drop(command);
+            let pid = child.id() as i32;
+            Ok(Self {
+                master: Arc::new(File::from(master)),
+                child: Mutex::new(child),
+                pid,
+                cancelled: AtomicBool::new(false),
+                reaped: Arc::new(Mutex::new(false)),
+            })
+        }
+
+        pub fn reader(&self) -> Reader {
+            Reader(Arc::clone(&self.master))
+        }
+
+        pub fn write(&self, data: &[u8]) -> std::io::Result<()> {
+            let mut master = &*self.master;
+            master.write_all(data)?;
+            master.flush()
+        }
+
+        pub fn resize(&self, cols: u16, rows: u16) -> std::io::Result<()> {
+            let size = libc::winsize {
+                ws_row: rows,
+                ws_col: cols,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            };
+            // SAFETY: TIOCSWINSZ with a valid winsize on an owned descriptor.
+            if unsafe { libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ as _, &size) } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        }
+
+        pub fn try_wait(&self) -> Option<Option<i32>> {
+            let mut child = self.child.lock().ok()?;
+            let mut reaped = self.reaped.lock().ok()?;
+            if *reaped || self.cancelled.load(Ordering::SeqCst) {
+                return None;
+            }
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    *reaped = true;
+                    Some(status.code())
+                }
+                Ok(None) => None,
+                Err(_) => {
+                    *reaped = true;
+                    Some(None)
+                }
+            }
+        }
+
+        pub fn kill(&self) {
+            self.cancelled.store(true, Ordering::SeqCst);
+            let reaped = self.reaped.lock().unwrap_or_else(|e| e.into_inner());
+            if *reaped {
+                return;
+            }
+            // SAFETY: leader is unreaped (protected by `reaped` lock), so PGID `self.pid`
+            // belongs to this terminal process group.
+            unsafe {
+                libc::kill(-self.pid, libc::SIGTERM);
+            }
+            drop(reaped);
+            let pid = self.pid;
+            let reaped = Arc::clone(&self.reaped);
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                let reaped = reaped.lock().unwrap_or_else(|e| e.into_inner());
+                if *reaped {
+                    return;
+                }
+                // SAFETY: child not yet reaped (protected by `reaped` lock) so PGID cannot be reused.
+                unsafe {
+                    libc::kill(-pid, libc::SIGKILL);
+                }
+            });
+        }
+    }
+
+    impl Drop for Terminal {
+        fn drop(&mut self) {
+            if let Ok(mut child) = self.child.lock() {
+                let mut reaped = self.reaped.lock().unwrap_or_else(|e| e.into_inner());
+                if !*reaped {
+                    // SAFETY: leader is unreaped so its PID/PGID cannot be reused; kill the
+                    // entire process group unconditionally before waiting so grandchildren
+                    // trapping SIGTERM or outliving the leader cannot survive and leak the
+                    // blocking PTY reader thread.
+                    unsafe {
+                        libc::kill(-self.pid, libc::SIGKILL);
+                    }
+                    let _ = child.wait();
+                    *reaped = true;
+                }
+            }
+        }
     }
 }
 
@@ -1194,6 +1825,8 @@ mod tests {
             command: None,
             env_var_names: Vec::new(),
             link: None,
+            terminal_args: Vec::new(),
+            terminal_env: BTreeMap::new(),
         };
         let listed = provider_auth_methods(&[
             method("a", "agent"),
@@ -1205,11 +1838,21 @@ mod tests {
             .iter()
             .map(|m| (m.id.as_str(), m.r#type.clone()))
             .collect();
+        #[cfg(unix)]
         assert_eq!(
             ids,
             [
                 ("a", ProviderAuthMethodType::Agent),
-                ("k", ProviderAuthMethodType::Credentials)
+                ("k", ProviderAuthMethodType::Credentials),
+                ("t", ProviderAuthMethodType::Terminal),
+            ]
+        );
+        #[cfg(not(unix))]
+        assert_eq!(
+            ids,
+            [
+                ("a", ProviderAuthMethodType::Agent),
+                ("k", ProviderAuthMethodType::Credentials),
             ]
         );
     }

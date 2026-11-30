@@ -21,13 +21,16 @@ use goat2_contracts::{
     ProviderProbeResult, ProviderSetup, ServerProviderAuthStatus, ServerProviderState,
 };
 use goat2_engine_acp::agents::antigravity::{
-    Antigravity, AntigravityInstallation, AntigravityLaunch, RUNTIME_PROGRAM,
+    Antigravity, AntigravityAuthResolver, AntigravityInstallation, AntigravityLaunch,
+    RUNTIME_PROGRAM,
 };
 use goat2_engine_acp::agents::antigravity_auth::{
-    AntigravityAuthConfig, AntigravityProfile, browser_command, instance_directories,
+    AntigravityAuthConfig, AntigravityAuthMethod, AntigravityProfile, browser_command,
+    instance_directories,
 };
 use goat2_engine_acp::agents::fx::Fx;
 use goat2_engine_acp::agents::grok::Grok;
+use goat2_engine_acp::agents::grok_auth::GrokAuth;
 use goat2_engine_acp::probe::ProbeConfig;
 use goat2_engine_acp::probe::antigravity::{managed_directory, resolve_antigravity_runtime};
 use goat2_engine_acp::probe::registry::{
@@ -41,7 +44,9 @@ use goat2_engine_acp::registry::contracts::{
 };
 use goat2_engine_acp::registry::coordinator::RuntimeCoordinator;
 use goat2_engine_acp::registry::index::cache::{HttpsFetch, RegistryFetch};
+use goat2_engine_acp::registry::local_presets::LocalPreset;
 use goat2_engine_acp::registry::runtime_temp::RuntimeTempLease;
+use goat2_engine_acp::registry::settings::{DistributionPreference, Source};
 use goat2_engine_acp::registry::{
     AcpRegistryCatalog, ArchiveDownload, CatalogOptions, HostContext, HttpsDownload,
     RegistryAgentFlavor, RegistryError, RegistrySettings,
@@ -78,10 +83,15 @@ pub fn acp_factories(
 }
 
 /// Grok: `grok` on PATH unless `GOAT2_GROK_BIN` names the program (v1 `GrokSettings.binaryPath`).
-/// Grok keeps its own login (`GROK_HOME`); v1 has no GOAT-owned Grok home.
+/// In-app xAI API keys are stored per instance under `<dataDir>/providers/grok` (mode 0600) and
+/// injected into sessions and probes when `XAI_API_KEY` is not already set in the environment.
 pub fn grok_factory(data_dir: &Path, grok_bin: Option<&Path>) -> AcpEngineFactory {
+    let auth = Arc::new(GrokAuth::new(data_dir.join("providers").join(GROK)));
+    let stored_api_key = Some(auth.stored_key_reader(GROK));
     let flavor = Grok {
         binary_path: grok_bin.map(Path::to_path_buf),
+        stored_api_key,
+        auth: Some(auth),
         ..Grok::default()
     };
     host_factory(data_dir, Arc::new(flavor), ProbeConfig::default())
@@ -105,14 +115,95 @@ pub fn antigravity_profile(data_dir: &Path) -> PathBuf {
     instance_directories(data_dir, ANTIGRAVITY).profile
 }
 
+/// Parse Antigravity's 4 auth modes (`oauth-personal`, `oauth-business`, `gemini-api-key`,
+/// `agent-platform`) and credential fields from an instance's `config` map (v1
+/// `AntigravityDriver.ts:167-173`).
+pub fn antigravity_auth_config(config: &BTreeMap<String, String>) -> AntigravityAuthConfig {
+    let auth_method = config
+        .get(crate::providers::settings::AUTH_METHOD)
+        .and_then(|value| AntigravityAuthMethod::from_id(value.trim()))
+        .unwrap_or_default();
+    let api_key = config
+        .get(crate::providers::settings::API_KEY)
+        .map(|value| value.trim().to_owned())
+        .unwrap_or_default();
+    let gcp_project = config
+        .get(crate::providers::settings::GCP_PROJECT)
+        .map(|value| value.trim().to_owned())
+        .unwrap_or_default();
+    let gcp_location = config
+        .get(crate::providers::settings::GCP_LOCATION)
+        .map(|value| value.trim().to_owned())
+        .unwrap_or_default();
+    AntigravityAuthConfig {
+        auth_method,
+        api_key,
+        gcp_project,
+        gcp_location,
+    }
+}
+
+/// Live per-(dataDir, instanceId) Antigravity auth configs updated by `Providers::open` and
+/// `Providers::set_instance` so mode/key edits take effect without restarting the host.
+static ANTIGRAVITY_AUTH_CONFIGS: std::sync::LazyLock<
+    Mutex<HashMap<(PathBuf, String), AntigravityAuthConfig>>,
+> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub(crate) fn update_antigravity_auth(
+    data_dir: &Path,
+    instance_id: &str,
+    config: &BTreeMap<String, String>,
+) {
+    let auth = antigravity_auth_config(config);
+    lock(&ANTIGRAVITY_AUTH_CONFIGS).insert((data_dir.to_path_buf(), instance_id.to_owned()), auth);
+}
+
+fn lookup_antigravity_auth(data_dir: &Path, instance_id: &str) -> Option<AntigravityAuthConfig> {
+    if let Some(auth) = lock(&ANTIGRAVITY_AUTH_CONFIGS)
+        .get(&(data_dir.to_path_buf(), instance_id.to_owned()))
+        .cloned()
+    {
+        return Some(auth);
+    }
+    let bytes = std::fs::read(data_dir.join("provider-instances.json")).ok()?;
+    let instances: Vec<crate::providers::ProviderInstance> = serde_json::from_slice(&bytes).ok()?;
+    instances
+        .into_iter()
+        .find(|i| i.instance_id == instance_id && i.driver == ANTIGRAVITY)
+        .map(|i| antigravity_auth_config(&i.config))
+}
+
 /// Antigravity: the runtime resolved as the driver's own probe resolves it (`GOAT2_ANTIGRAVITY_BIN`,
 /// else the ACP runtime and then `agy` on the host's PATH; v1 `AntigravityInstallation.resolve`
-/// without managed releases), signed in with a Google account (v1's default method) through
+/// without managed releases), configured with the instance's `AntigravityAuthConfig` (any of v1's
+/// 4 auth modes: `oauth-personal`, `oauth-business`, `gemini-api-key`, `agent-platform`) through
 /// GOAT 2's own profile. When nothing resolves at host start the probe reports why, and a session
 /// tries `agy` (or the configured program) with the same profile; it never runs without it.
 pub fn antigravity_factory(data_dir: &Path, antigravity_bin: Option<&Path>) -> AcpEngineFactory {
+    let auth = lookup_antigravity_auth(data_dir, ANTIGRAVITY).unwrap_or_default();
+    let root = data_dir.to_path_buf();
+    let resolver: AntigravityAuthResolver =
+        Arc::new(move |instance_id: &str| lookup_antigravity_auth(&root, instance_id));
+    antigravity_factory_inner(data_dir, antigravity_bin, auth, Some(resolver))
+}
+
+/// [antigravity_factory] with an explicit [AntigravityAuthConfig] (for callers and tests that set
+/// `authMethod`, `apiKey`, `gcpProject`, `gcpLocation` directly).
+pub fn antigravity_factory_with_auth(
+    data_dir: &Path,
+    antigravity_bin: Option<&Path>,
+    auth: AntigravityAuthConfig,
+) -> AcpEngineFactory {
+    antigravity_factory_inner(data_dir, antigravity_bin, auth, None)
+}
+
+fn antigravity_factory_inner(
+    data_dir: &Path,
+    antigravity_bin: Option<&Path>,
+    auth: AntigravityAuthConfig,
+    auth_resolver: Option<AntigravityAuthResolver>,
+) -> AcpEngineFactory {
     let dirs = instance_directories(data_dir, ANTIGRAVITY);
-    let auth = AntigravityAuthConfig::default();
     let env = host_environment();
     // v1 resolution order: the configured program, GOAT 2's own active managed release, then
     // the runtime and `agy` on PATH (AntigravityInstallation.ts:272-308).
@@ -151,6 +242,7 @@ pub fn antigravity_factory(data_dir: &Path, antigravity_bin: Option<&Path>) -> A
             runtime_temp_directory: Some(dirs.runtime_temp),
             base_env: None,
         }),
+        auth_resolver,
         ..Antigravity::default()
     };
     // A background model catalog check that ended changed the instance's row: the host probes
@@ -188,12 +280,84 @@ pub fn registry_catalog(data_dir: &Path) -> Result<RegistryCatalog, String> {
     ))
 }
 
-/// v1 settings for a registry agent named by `acpAgentId` (every other field at v1's default).
+/// v1 settings for a registry agent or built-in local preset (`omp`, `minimax-code`) named by
+/// `acpAgentId`.
 pub fn registry_agent_settings(agent_id: &str) -> RegistrySettings {
+    if let Some(preset) = LocalPreset::find(agent_id) {
+        return RegistrySettings {
+            agent_id: agent_id.to_owned(),
+            ..preset.settings()
+        };
+    }
     RegistrySettings {
         agent_id: agent_id.to_owned(),
         ..RegistrySettings::default()
     }
+}
+
+/// Build [RegistrySettings] for an `acpRegistry` provider instance from its optional `acpAgentId`
+/// and per-instance `config` keys (`source`, `commandPath`, `commandArgs`, `authMethodId`,
+/// `distribution`, `readMiniMaxCodeQuota`). Built-in local presets (`omp`, `minimax-code`) supply
+/// default `source: local`, `commandPath`, and `commandArgs` unless explicitly overridden.
+pub fn registry_agent_settings_from_config(
+    agent_id: Option<&str>,
+    config: &BTreeMap<String, String>,
+) -> RegistrySettings {
+    use crate::providers::settings as cfg;
+
+    let agent_id = agent_id.map(str::trim).filter(|id| !id.is_empty());
+    let explicit_source = config.get(cfg::SOURCE).map(|s| s.trim());
+    let mut settings = match (explicit_source, agent_id.and_then(LocalPreset::find)) {
+        (Some("registry"), _) => RegistrySettings {
+            source: Source::Registry,
+            agent_id: agent_id.unwrap_or_default().to_owned(),
+            ..RegistrySettings::default()
+        },
+        (_, Some(preset)) => RegistrySettings {
+            agent_id: agent_id.unwrap_or_default().to_owned(),
+            ..preset.settings()
+        },
+        _ => RegistrySettings {
+            agent_id: agent_id.unwrap_or_default().to_owned(),
+            ..RegistrySettings::default()
+        },
+    };
+    match explicit_source {
+        Some("local") => settings.source = Source::Local,
+        Some("registry") => settings.source = Source::Registry,
+        _ => {}
+    }
+    if let Some(command_path) = config
+        .get(cfg::COMMAND_PATH)
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        settings.command_path = if command_path == "~" || command_path.starts_with("~/") {
+            cfg::expand_home(command_path)
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| command_path.to_owned())
+        } else {
+            command_path.to_owned()
+        };
+    }
+    if let Some(raw_args) = config.get(cfg::COMMAND_ARGS) {
+        settings.command_args = cfg::parse_command_args(raw_args);
+    }
+    if let Some(auth_method_id) = config.get(cfg::AUTH_METHOD_ID) {
+        settings.auth_method_id = auth_method_id.trim().to_owned();
+    }
+    if let Some(distribution) = config.get(cfg::DISTRIBUTION).map(|s| s.trim()) {
+        settings.distribution = match distribution {
+            "binary" => DistributionPreference::Binary,
+            "npx" => DistributionPreference::Npx,
+            "uvx" => DistributionPreference::Uvx,
+            _ => DistributionPreference::Auto,
+        };
+    }
+    if let Some(quota) = config.get(cfg::READ_MINIMAX_CODE_QUOTA) {
+        settings.read_mini_max_code_quota = quota.trim().eq_ignore_ascii_case("true");
+    }
+    settings
 }
 
 /// One registry agent's factory and the runtime temp folder it owns while it is in use.
@@ -263,6 +427,9 @@ struct SourceInner {
     data_dir: PathBuf,
     coordinator: RuntimeCoordinator,
     agents: Mutex<HashMap<String, Arc<RegistryAgentEngine>>>,
+    /// Per-instance [RegistrySettings] synced from `Providers` (source, commandPath, commandArgs,
+    /// authMethodId, distribution, readMiniMaxCodeQuota).
+    instance_settings: Mutex<HashMap<String, RegistrySettings>>,
     /// The host environment agents run with (v1 `processEnvironment` in the sign-in binding).
     host_environment: BTreeMap<String, String>,
     /// Where an env_var sign-in's values are kept: the instance's environment variables in the
@@ -357,6 +524,7 @@ impl RegistrySource {
                 data_dir: data_dir.to_path_buf(),
                 coordinator: RuntimeCoordinator::new(),
                 agents: Mutex::new(HashMap::new()),
+                instance_settings: Mutex::new(HashMap::new()),
                 host_environment,
                 environment_store: OnceLock::new(),
                 probe_done: tokio::sync::broadcast::channel(64).0,
@@ -462,20 +630,80 @@ impl RegistrySource {
 
     /// The factory of registry agent `agent_id`, one per agent and kept for the host's life.
     pub fn factory(&self, agent_id: &str) -> Arc<RegistryAgentEngine> {
+        let local = LocalPreset::find(agent_id).is_some();
         // Only a well-formed id gets a cached factory (v1 `agentId`, acpRegistry.ts): anything
         // else gets a throwaway one whose probe reports it, and never grows the cache.
         if !valid_agent_id(agent_id) {
-            return RegistryAgentEngine::new(agent_id, Arc::downgrade(&self.inner));
+            return RegistryAgentEngine::new(agent_id, local, Arc::downgrade(&self.inner));
         }
         lock(&self.inner.agents)
             .entry(agent_id.to_owned())
-            .or_insert_with(|| RegistryAgentEngine::new(agent_id, Arc::downgrade(&self.inner)))
+            .or_insert_with(|| {
+                RegistryAgentEngine::new(agent_id, local, Arc::downgrade(&self.inner))
+            })
             .clone()
+    }
+
+    /// Record or update an `acpRegistry` instance's effective [RegistrySettings].
+    pub fn sync_instance_settings(
+        &self,
+        instance_id: &str,
+        agent_id: Option<&str>,
+        config: &BTreeMap<String, String>,
+    ) -> RegistrySettings {
+        let settings = registry_agent_settings_from_config(agent_id, config);
+        let previous =
+            lock(&self.inner.instance_settings).insert(instance_id.to_owned(), settings.clone());
+        if previous.as_ref() != Some(&settings) {
+            let key = engine_cache_key(instance_id, &settings);
+            if let Some(engine) = lock(&self.inner.agents).get(&key).cloned() {
+                engine.clear_instance_methods(instance_id);
+            }
+        }
+        settings
+    }
+
+    /// The engine for one `acpRegistry` instance (registry agent, local preset, or custom local
+    /// command). Local instances get their own engine keyed by `local:<instanceId>` so distinct
+    /// local commands never collide.
+    pub fn factory_for_instance(
+        &self,
+        instance_id: &str,
+        agent_id: Option<&str>,
+        config: &BTreeMap<String, String>,
+    ) -> Option<Arc<RegistryAgentEngine>> {
+        let settings = self.sync_instance_settings(instance_id, agent_id, config);
+        if settings.source == Source::Local {
+            let key = engine_cache_key(instance_id, &settings);
+            let label = if !settings.agent_id.is_empty() {
+                settings.agent_id.as_str()
+            } else {
+                settings.command_path.as_str()
+            };
+            return Some(
+                lock(&self.inner.agents)
+                    .entry(key)
+                    .or_insert_with(|| {
+                        RegistryAgentEngine::new(label, true, Arc::downgrade(&self.inner))
+                    })
+                    .clone(),
+            );
+        }
+        let id = agent_id.filter(|a| !a.is_empty())?;
+        Some(self.factory(id))
     }
 
     /// The setup flags of instance `instance_id` of agent `agent_id` from its latest probe.
     pub fn instance_setup(&self, agent_id: &str, instance_id: &str) -> ProviderSetup {
         self.factory(agent_id).instance_setup(instance_id)
+    }
+}
+
+fn engine_cache_key(instance_id: &str, settings: &RegistrySettings) -> String {
+    if settings.source == Source::Local {
+        format!("local:{instance_id}")
+    } else {
+        settings.agent_id.clone()
     }
 }
 
@@ -509,6 +737,43 @@ impl crate::providers::RegistryAgents for RegistrySource {
     }
     fn clear_setup(&self, agent_id: &str, instance_id: &str) {
         RegistrySource::factory(self, agent_id).clear_instance_setup(instance_id);
+    }
+    fn factory_for_instance(
+        &self,
+        instance: &crate::providers::ProviderInstance,
+    ) -> Option<Arc<dyn EngineFactory>> {
+        RegistrySource::factory_for_instance(
+            self,
+            &instance.instance_id,
+            instance.acp_agent_id.as_deref(),
+            &instance.config,
+        )
+        .map(|engine| engine as Arc<dyn EngineFactory>)
+    }
+    fn sync_instance(&self, instance: &crate::providers::ProviderInstance) {
+        self.sync_instance_settings(
+            &instance.instance_id,
+            instance.acp_agent_id.as_deref(),
+            &instance.config,
+        );
+    }
+    fn setup_for_instance(&self, instance: &crate::providers::ProviderInstance) -> ProviderSetup {
+        self.factory_for_instance(
+            &instance.instance_id,
+            instance.acp_agent_id.as_deref(),
+            &instance.config,
+        )
+        .map(|engine| engine.instance_setup(&instance.instance_id))
+        .unwrap_or_else(not_set_up)
+    }
+    fn clear_setup_for_instance(&self, instance: &crate::providers::ProviderInstance) {
+        if let Some(engine) = self.factory_for_instance(
+            &instance.instance_id,
+            instance.acp_agent_id.as_deref(),
+            &instance.config,
+        ) {
+            engine.clear_instance_setup(&instance.instance_id);
+        }
     }
 }
 
@@ -597,10 +862,10 @@ pub struct RegistryAgentEngine {
     me: Weak<RegistryAgentEngine>,
     source: Weak<SourceInner>,
     capabilities: ProviderCapabilities,
-    /// The agent's current launch. Every session, probe and sign-in that runs on it holds it, so
-    /// one a newer prepare replaced (and its temp folder lease) goes away when the last of them
-    /// ends.
-    resolved: tokio::sync::Mutex<Option<Arc<RegistryAgentFactory>>>,
+    /// Resolved launches keyed by canonical [RegistrySettings] JSON so instances with distinct
+    /// overrides (or updated settings) never share a stale launch. Every session, probe and
+    /// sign-in holds an `Arc`, so replaced launches (and temp folder leases) live until done.
+    resolved: tokio::sync::Mutex<HashMap<String, Arc<RegistryAgentFactory>>>,
     /// v1 setup flags from each instance's latest probe (driverSnapshots.ts:69-79; v1 has one
     /// driver per instance). The host reads them per instance ([Self::instance_setup]).
     setup: Mutex<SetupFlags>,
@@ -620,12 +885,12 @@ pub struct RegistryAgentEngine {
 }
 
 impl RegistryAgentEngine {
-    fn new(agent_id: &str, source: Weak<SourceInner>) -> Arc<Self> {
-        // The agent's flavor flags (v1 adapter.ts:274-282 reads only the agent id for these).
+    fn new(agent_id: &str, local: bool, source: Weak<SourceInner>) -> Arc<Self> {
+        // The agent's flavor flags (v1 adapter.ts:274-282 reads only the agent id / command).
         let capabilities = RegistryAgentFlavor::new(
             agent_id,
             LaunchCommand::new(agent_id, Vec::<String>::new()),
-            false,
+            local,
         )
         .capabilities();
         Arc::new_cyclic(|me| Self {
@@ -633,7 +898,7 @@ impl RegistryAgentEngine {
             me: me.clone(),
             source,
             capabilities,
-            resolved: tokio::sync::Mutex::new(None),
+            resolved: tokio::sync::Mutex::new(HashMap::new()),
             setup: Mutex::new(SetupFlags::default()),
             methods: Mutex::new(HashMap::new()),
             flows: Arc::default(),
@@ -653,42 +918,56 @@ impl RegistryAgentEngine {
             .ok_or_else(|| EngineError::Unavailable("the ACP registry has stopped".into()))
     }
 
+    fn settings_for(&self, source: &SourceInner, instance_id: &str) -> RegistrySettings {
+        lock(&source.instance_settings)
+            .get(instance_id)
+            .cloned()
+            .unwrap_or_else(|| registry_agent_settings(&self.agent_id))
+    }
+
     async fn resolve(
         &self,
         source: &SourceInner,
+        settings: &RegistrySettings,
         allow_install: bool,
     ) -> Result<Arc<RegistryAgentFactory>, RegistryError> {
+        let key = serde_json::to_string(settings).unwrap_or_default();
         let mut resolved = self.resolved.lock().await;
-        if let Some(built) = resolved.as_ref() {
+        if let Some(built) = resolved.get(&key) {
             return Ok(Arc::clone(built));
         }
         let built = registry_agent_factory(
             &source.catalog,
             &source.data_dir,
-            &registry_agent_settings(&self.agent_id),
+            settings,
             &source.data_dir,
             allow_install,
         )
         .await?;
         let built = Arc::new(built);
-        *resolved = Some(Arc::clone(&built));
+        resolved.insert(key, Arc::clone(&built));
         Ok(built)
     }
 
     /// The next session or probe resolves again; the old launch lives on only in what runs on it.
     async fn forget_resolved(&self) {
-        self.resolved.lock().await.take();
+        self.resolved.lock().await.clear();
         // Another version may advertise other sign-in methods.
         lock(&self.methods).clear();
     }
 
+    fn clear_instance_methods(&self, instance_id: &str) {
+        lock(&self.methods).remove(instance_id);
+    }
+
     /// v1 `bindingFor` for this agent: its settings, the instance environment and the host's.
-    fn binding(&self, source: &SourceInner, env: &BTreeMap<String, String>) -> String {
-        binding(
-            &registry_agent_settings(&self.agent_id),
-            env,
-            &source.host_environment,
-        )
+    fn binding(
+        &self,
+        source: &SourceInner,
+        settings: &RegistrySettings,
+        env: &BTreeMap<String, String>,
+    ) -> String {
+        binding(settings, env, &source.host_environment)
     }
 
     fn confirmed(&self, source: &SourceInner, instance_id: &str) -> Arc<ConfirmedSignIn> {
@@ -710,15 +989,16 @@ impl RegistryAgentEngine {
         source: &SourceInner,
         target: &ProviderTarget,
     ) -> Result<Vec<ProbeAuthMethod>, String> {
-        let key = self.binding(source, &instance_env(target));
         let instance = target.instance_id.as_str();
+        let settings = self.settings_for(source, instance);
+        let key = self.binding(source, &settings, &instance_env(target));
         if let Some((seen, methods)) = lock(&self.methods).get(instance)
             && *seen == key
         {
             return Ok(methods.clone());
         }
         let factory = self
-            .resolve(source, false)
+            .resolve(source, &settings, false)
             .await
             .map_err(|_| PREPARE_FIRST.to_owned())?;
         let methods = sign_in::discover_methods(&factory.factory, target, &source.data_dir).await?;
@@ -801,8 +1081,14 @@ fn probe_inspection(inspection: Inspection) -> Option<ProbeInspection> {
 impl EngineFactory for RegistryAgentEngine {
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError> {
         let source = self.source()?;
+        let instance_id = spec
+            .instance
+            .as_ref()
+            .map(|t| t.instance_id.as_str())
+            .unwrap_or_else(|| spec.engine.provider_instance_id.as_str());
+        let settings = self.settings_for(&source, instance_id);
         let launch = self
-            .resolve(&source, true)
+            .resolve(&source, &settings, true)
             .await
             .map_err(|e| EngineError::StartFailed(e.detail))?;
         let mut handle = launch.factory.start(spec).await?;
@@ -843,7 +1129,7 @@ impl EngineFactory for RegistryAgentEngine {
         target: &ProviderTarget,
     ) -> Result<ProviderProbeResult, EngineError> {
         let source = self.source()?;
-        let settings = registry_agent_settings(&self.agent_id);
+        let settings = self.settings_for(&source, target.instance_id.as_str());
         let snapshot = |inspection: &ProbeInspection| {
             checked_registry_snapshot(
                 true,
@@ -873,7 +1159,7 @@ impl EngineFactory for RegistryAgentEngine {
                 return not_ready(snapshot(&inspection));
             }
         };
-        let launch = match self.resolve(&source, false).await {
+        let launch = match self.resolve(&source, &settings, false).await {
             Ok(launch) => launch,
             Err(error) => {
                 return not_ready(snapshot(&ProbeInspection::Failed {
@@ -895,7 +1181,13 @@ impl EngineFactory for RegistryAgentEngine {
             match detached.remove(&instance_id) {
                 Some(Detached::Done(status)) => {
                     drop(detached);
-                    return Ok(self.checked_row(&source, target, (*status)?, documentation_url));
+                    return Ok(self.checked_row(
+                        &source,
+                        &settings,
+                        target,
+                        (*status)?,
+                        documentation_url,
+                    ));
                 }
                 Some(Detached::Running { abort, row }) => {
                     let shown = (*row).clone();
@@ -954,7 +1246,7 @@ impl EngineFactory for RegistryAgentEngine {
         tokio::select! {
             joined = &mut task => {
                 let status = joined.map_err(|_| stopped())??;
-                Ok(self.checked_row(&source, target, status, documentation_url))
+                Ok(self.checked_row(&source, &settings, target, status, documentation_url))
             }
             () = asked => {
                 // Consent requested: the list shows the sign-in now (v1 publishes it on its first
@@ -1038,10 +1330,11 @@ impl EngineFactory for RegistryAgentEngine {
         Ok(self
             .flows
             .start(&instance, known, updates, move |flow| async move {
+                let settings = engine.settings_for(&source, target.instance_id.as_str());
                 let advertised = engine.known_methods(&source, &target).await?;
                 let listed = sign_in::provider_auth_methods(&advertised);
                 flow.methods(listed.clone());
-                let configured = registry_agent_settings(&engine.agent_id).auth_method_id;
+                let configured = settings.auth_method_id.clone();
                 let chosen = method_id
                     .or_else(|| (!configured.is_empty()).then_some(configured))
                     .or_else(|| listed.first().map(|m| m.id.clone()));
@@ -1052,7 +1345,7 @@ impl EngineFactory for RegistryAgentEngine {
                     return Err("The provider did not advertise this sign-in method.".to_owned());
                 };
                 let factory = engine
-                    .resolve(&source, false)
+                    .resolve(&source, &settings, false)
                     .await
                     .map_err(|_| PREPARE_FIRST.to_owned())?;
                 let values =
@@ -1069,7 +1362,7 @@ impl EngineFactory for RegistryAgentEngine {
                 }
                 engine
                     .confirmed(&source, target.instance_id.as_str())
-                    .set(&engine.binding(&source, &env), true);
+                    .set(&engine.binding(&source, &settings, &env), true);
                 Ok(())
             }))
     }
@@ -1120,11 +1413,12 @@ impl EngineFactory for RegistryAgentEngine {
         for name in forgotten.as_deref().unwrap_or_default() {
             env.remove(name);
         }
+        let settings = self.settings_for(&source, instance);
         self.confirmed(&source, instance)
-            .set(&self.binding(&source, &env), false);
+            .set(&self.binding(&source, &settings, &env), false);
         forgotten.map_err(EngineError::Unavailable)?;
         // An agent that cannot be resolved now (not installed) runs no logout.
-        if let Ok(factory) = self.resolve(&source, false).await {
+        if let Ok(factory) = self.resolve(&source, &settings, false).await {
             sign_in::sign_out(&factory.factory, target, &source.data_dir)
                 .await
                 .map_err(EngineError::Unavailable)?;
@@ -1152,6 +1446,7 @@ impl RegistryAgentEngine {
     fn checked_row(
         &self,
         source: &SourceInner,
+        settings: &RegistrySettings,
         target: &ProviderTarget,
         status: RegistryStatus,
         documentation_url: Option<String>,
@@ -1165,7 +1460,7 @@ impl RegistryAgentEngine {
             _ => None,
         };
         let env = instance_env(target);
-        let binding = self.binding(source, &env);
+        let binding = self.binding(source, settings, &env);
         if let Some(methods) = &methods {
             lock(&self.methods).insert(
                 target.instance_id.as_str().to_owned(),
@@ -1173,13 +1468,18 @@ impl RegistryAgentEngine {
             );
         }
         // v1 driverSnapshots.ts:72-78: a probe session needs advertised methods; a failed one
-        // only needs a registry agent id.
+        // needs a configured agent id (or local command path).
+        let configured = if settings.source == Source::Local {
+            !settings.command_path.trim().is_empty()
+        } else {
+            !self.agent_id.is_empty()
+        };
         self.note_setup(
             target.instance_id.as_str(),
             row.installed
                 && match &status.probe {
                     Some(probe) => !probe.auth_methods.is_empty(),
-                    None => !self.agent_id.is_empty(),
+                    None => configured,
                 },
             documentation_url,
         );
@@ -1743,5 +2043,157 @@ mod tests {
                 engine.agent_id()
             );
         }
+    }
+
+    #[tokio::test]
+    async fn grok_factory_enables_in_app_api_key_auth() {
+        let dir = tempfile::tempdir().unwrap();
+        let factory = grok_factory(dir.path(), Some(Path::new("/goat2-no/grok")));
+        assert!(factory.setup().can_authenticate);
+        let target = ProviderTarget {
+            instance_id: "grok".into(),
+            launch: None,
+            home: None,
+            shared_home: None,
+        };
+        let methods = factory.auth_methods(&target).await.unwrap();
+        assert_eq!(methods.len(), 1);
+        assert_eq!(methods[0].id, "api-key");
+    }
+
+    #[tokio::test]
+    async fn antigravity_factory_wires_all_four_auth_modes_and_dynamic_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = AntigravityAuthConfig {
+            auth_method: AntigravityAuthMethod::OauthBusiness,
+            api_key: String::new(),
+            gcp_project: "corp-proj".into(),
+            gcp_location: "us-central1".into(),
+        };
+        let _explicit =
+            antigravity_factory_with_auth(dir.path(), Some(Path::new("/goat2-no/agy")), auth);
+        let profile = antigravity_profile(dir.path());
+        let settings =
+            std::fs::read_to_string(profile.join("antigravity-acp/settings.json")).unwrap();
+        assert!(settings.contains("oauth-business"), "{settings}");
+        assert!(settings.contains("corp-proj"), "{settings}");
+        assert!(settings.contains("us-central1"), "{settings}");
+
+        // Dynamic config updates reach an already-built antigravity_factory via for_target.
+        let dir2 = tempfile::tempdir().unwrap();
+        let factory = antigravity_factory(dir2.path(), Some(Path::new("/goat2-no/agy")));
+        let config = BTreeMap::from([
+            ("authMethod".to_owned(), "gemini-api-key".to_owned()),
+            ("apiKey".to_owned(), "AIza-dynamic-key".to_owned()),
+        ]);
+        update_antigravity_auth(dir2.path(), ANTIGRAVITY, &config);
+        let target = ProviderTarget {
+            instance_id: ANTIGRAVITY.into(),
+            launch: None,
+            home: None,
+            shared_home: None,
+        };
+        let methods = factory.auth_methods(&target).await.unwrap();
+        assert_eq!(methods[0].id, "gemini-api-key");
+        let dynamic_settings = std::fs::read_to_string(
+            antigravity_profile(dir2.path()).join("antigravity-acp/settings.json"),
+        )
+        .unwrap();
+        assert!(
+            dynamic_settings.contains("gemini-api-key"),
+            "{dynamic_settings}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn local_presets_and_custom_local_acp_commands_wire_end_to_end() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // 1. Built-in presets map cleanly via registry_agent_settings and *_from_config.
+        let omp = registry_agent_settings("omp");
+        assert_eq!(omp.source, Source::Local);
+        assert_eq!(omp.command_path, "omp");
+        assert_eq!(omp.command_args, ["acp", "--approval-mode", "always-ask"]);
+
+        let minimax = registry_agent_settings_from_config(
+            Some("minimax-code"),
+            &BTreeMap::from([("readMiniMaxCodeQuota".to_owned(), "true".to_owned())]),
+        );
+        assert_eq!(minimax.source, Source::Local);
+        assert_eq!(minimax.command_path, "mcode");
+        assert_eq!(minimax.command_args, ["acp"]);
+        assert!(minimax.is_minimax_code());
+        assert!(minimax.read_mini_max_code_quota);
+
+        // 2. Custom local ACP command (no acpAgentId) resolves and probes end-to-end without network.
+        let dir = tempfile::tempdir().unwrap();
+        let agent = dir.path().join("custom-local-acp");
+        std::fs::write(
+            &agent,
+            r#"#!/usr/bin/env python3
+import json, sys
+
+if sys.argv[1:] != ["acp", "--mode", "fast"]:
+    sys.exit(2)
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    req_id = msg.get("id")
+    method = msg.get("method")
+    if req_id is None:
+        continue
+    if method == "initialize":
+        result = {
+            "protocolVersion": 1,
+            "agentCapabilities": {},
+            "agentInfo": {"name": "custom", "version": "0.1.0"},
+            "authMethods": [],
+        }
+    elif method == "session/new":
+        result = {"sessionId": "local-s1"}
+    elif method == "session/delete":
+        result = {}
+    else:
+        continue
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": req_id, "result": result}) + "\n")
+    sys.stdout.flush()
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let (source, _index) = counting_source(dir.path(), serde_json::json!([]));
+        let config = BTreeMap::from([
+            ("source".to_owned(), "local".to_owned()),
+            (
+                "commandPath".to_owned(),
+                agent.to_string_lossy().into_owned(),
+            ),
+            ("commandArgs".to_owned(), "acp --mode fast".to_owned()),
+            ("authMethodId".to_owned(), "local-auth".to_owned()),
+            ("distribution".to_owned(), "binary".to_owned()),
+        ]);
+        let parsed = registry_agent_settings_from_config(None, &config);
+        assert_eq!(parsed.source, Source::Local);
+        assert_eq!(parsed.command_args, ["acp", "--mode", "fast"]);
+        assert_eq!(parsed.auth_method_id, "local-auth");
+        assert_eq!(parsed.distribution, DistributionPreference::Binary);
+
+        let engine = source
+            .factory_for_instance("my-local", None, &config)
+            .expect("local engine");
+        let target = ProviderTarget {
+            instance_id: "my-local".into(),
+            launch: None,
+            home: None,
+            shared_home: None,
+        };
+        let probed = engine.probe_instance(&target).await.unwrap();
+        assert!(probed.installed, "{probed:?}");
+        assert_eq!(probed.status, ServerProviderState::Ready, "{probed:?}");
     }
 }

@@ -14,6 +14,18 @@ pub const BINARY_PATH: &str = "binaryPath";
 pub const HOME_PATH: &str = "homePath";
 pub const SHADOW_HOME_PATH: &str = "shadowHomePath";
 pub const LAUNCH_ARGS: &str = "launchArgs";
+// Antigravity auth settings (v1 AntigravitySettings, AntigravityDriver.ts:167-173).
+pub const AUTH_METHOD: &str = "authMethod";
+pub const API_KEY: &str = "apiKey";
+pub const GCP_PROJECT: &str = "gcpProject";
+pub const GCP_LOCATION: &str = "gcpLocation";
+// ACP Registry and local ACP settings (v1 AcpRegistrySettings).
+pub const SOURCE: &str = "source";
+pub const COMMAND_PATH: &str = "commandPath";
+pub const COMMAND_ARGS: &str = "commandArgs";
+pub const AUTH_METHOD_ID: &str = "authMethodId";
+pub const DISTRIBUTION: &str = "distribution";
+pub const READ_MINIMAX_CODE_QUOTA: &str = "readMiniMaxCodeQuota";
 /// Environment variables per instance.
 const MAX_VARIABLES: usize = 32;
 
@@ -23,6 +35,24 @@ fn allowed_keys(driver: &str) -> &'static [&'static str] {
     match driver {
         "codex" => &[BINARY_PATH, HOME_PATH, SHADOW_HOME_PATH, LAUNCH_ARGS],
         "claudeAgent" => &[BINARY_PATH, HOME_PATH, LAUNCH_ARGS],
+        "antigravity" => &[
+            BINARY_PATH,
+            LAUNCH_ARGS,
+            AUTH_METHOD,
+            API_KEY,
+            GCP_PROJECT,
+            GCP_LOCATION,
+        ],
+        "acpRegistry" => &[
+            BINARY_PATH,
+            LAUNCH_ARGS,
+            SOURCE,
+            COMMAND_PATH,
+            COMMAND_ARGS,
+            AUTH_METHOD_ID,
+            DISTRIBUTION,
+            READ_MINIMAX_CODE_QUOTA,
+        ],
         _ => &[BINARY_PATH, LAUNCH_ARGS],
     }
 }
@@ -52,7 +82,8 @@ pub fn apply_config(
             next.insert(key.clone(), path);
             continue;
         }
-        next.insert(key.clone(), value.to_owned());
+        let checked = validate_value(driver, key, value)?;
+        next.insert(key.clone(), checked);
     }
     // Every stored key must fit the (possibly changed) driver, not only the patched ones.
     for key in next.keys() {
@@ -68,6 +99,98 @@ pub fn apply_config(
         }
     }
     Ok(next)
+}
+
+/// Validate driver-specific non-path config values. Errors name keys only, never values.
+fn validate_value(driver: &str, key: &str, value: &str) -> Result<String, String> {
+    if value.contains('\0') {
+        return Err(format!("config key {key}: contains a NUL character"));
+    }
+    match (driver, key) {
+        ("antigravity", AUTH_METHOD) => {
+            if goat2_engine_acp::agents::antigravity_auth::AntigravityAuthMethod::from_id(value)
+                .is_none()
+            {
+                return Err(format!(
+                    "config key {key}: must be oauth-personal, oauth-business, gemini-api-key, or agent-platform"
+                ));
+            }
+            Ok(value.to_owned())
+        }
+        ("antigravity", API_KEY | GCP_PROJECT | GCP_LOCATION) => {
+            if value.contains(['\r', '\n']) {
+                return Err(format!("config key {key}: must be a single line"));
+            }
+            Ok(value.to_owned())
+        }
+        ("acpRegistry", SOURCE) => match value {
+            "registry" | "local" => Ok(value.to_owned()),
+            _ => Err(format!("config key {key}: must be registry or local")),
+        },
+        ("acpRegistry", COMMAND_PATH) => {
+            if value.contains(['\r', '\n']) {
+                return Err(format!("config key {key}: must be a single line"));
+            }
+            if Path::new(value)
+                .components()
+                .any(|c| c == std::path::Component::ParentDir)
+            {
+                return Err(format!("config key {key}: must not contain .."));
+            }
+            Ok(value.to_owned())
+        }
+        ("acpRegistry", COMMAND_ARGS) => {
+            if value.starts_with('[')
+                && let Ok(serde_json::Value::Array(_)) =
+                    serde_json::from_str::<serde_json::Value>(value)
+                && serde_json::from_str::<Vec<String>>(value).is_err()
+            {
+                return Err(format!(
+                    "config key {key}: JSON array must contain only strings"
+                ));
+            }
+            Ok(value.to_owned())
+        }
+        ("acpRegistry", AUTH_METHOD_ID) => {
+            if value.chars().count() > 128 || value.chars().any(char::is_control) {
+                return Err(format!(
+                    "config key {key}: must be at most 128 printable characters"
+                ));
+            }
+            Ok(value.to_owned())
+        }
+        ("acpRegistry", DISTRIBUTION) => match value {
+            "auto" | "binary" | "npx" | "uvx" => Ok(value.to_owned()),
+            _ => Err(format!(
+                "config key {key}: must be auto, binary, npx, or uvx"
+            )),
+        },
+        ("acpRegistry", READ_MINIMAX_CODE_QUOTA) => {
+            if value.eq_ignore_ascii_case("true") {
+                Ok("true".to_owned())
+            } else if value.eq_ignore_ascii_case("false") {
+                Ok("false".to_owned())
+            } else {
+                Err(format!("config key {key}: must be true or false"))
+            }
+        }
+        _ => Ok(value.to_owned()),
+    }
+}
+
+/// Parse ACP `commandArgs`: accepts either a JSON array of strings (v1 wire format) or a
+/// shell-tokenized CLI argument string (like `launchArgs`).
+pub fn parse_command_args(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if trimmed.starts_with('[')
+        && let Ok(args) = serde_json::from_str::<Vec<String>>(trimmed)
+    {
+        return args;
+    }
+    tokenize_launch_args(trimmed)
 }
 
 /// A checked path setting in normal form: absolute or under ~/, no NUL, no "..", and no
@@ -298,6 +421,155 @@ mod tests {
         assert_eq!(normalized_path("~/x/").unwrap(), "~/x");
         assert!(normalized_path("/a/../b").is_err());
         assert!(normalized_path("relative/x").is_err());
+    }
+
+    #[test]
+    fn antigravity_auth_settings_validate_four_modes_without_echoing_keys() {
+        let patch = |pairs: &[(&str, &str)]| {
+            ProviderConfigPatch(
+                pairs
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), Some((*v).to_owned())))
+                    .collect(),
+            )
+        };
+        for mode in [
+            "oauth-personal",
+            "oauth-business",
+            "gemini-api-key",
+            "agent-platform",
+        ] {
+            let applied = apply_config(
+                "antigravity",
+                true,
+                &BTreeMap::new(),
+                &patch(&[
+                    (AUTH_METHOD, mode),
+                    (API_KEY, "AIza-secret-value"),
+                    (GCP_PROJECT, "my-proj"),
+                    (GCP_LOCATION, "us-central1"),
+                ]),
+            )
+            .unwrap();
+            assert_eq!(applied.get(AUTH_METHOD).map(String::as_str), Some(mode));
+            assert_eq!(
+                applied.get(API_KEY).map(String::as_str),
+                Some("AIza-secret-value")
+            );
+            assert_eq!(
+                applied.get(GCP_PROJECT).map(String::as_str),
+                Some("my-proj")
+            );
+            assert_eq!(
+                applied.get(GCP_LOCATION).map(String::as_str),
+                Some("us-central1")
+            );
+        }
+        let err = apply_config(
+            "antigravity",
+            true,
+            &BTreeMap::new(),
+            &patch(&[(AUTH_METHOD, "invalid-mode")]),
+        )
+        .unwrap_err();
+        assert!(err.contains(AUTH_METHOD), "{err}");
+        assert!(!err.contains("invalid-mode"), "{err}");
+
+        let multiline = apply_config(
+            "antigravity",
+            true,
+            &BTreeMap::new(),
+            &patch(&[(API_KEY, "secret-line1\nsecret-line2")]),
+        )
+        .unwrap_err();
+        assert!(multiline.contains(API_KEY), "{multiline}");
+        assert!(!multiline.contains("secret-line"), "{multiline}");
+    }
+
+    #[test]
+    fn acp_registry_settings_accept_local_presets_and_validate_fields() {
+        let patch = |pairs: &[(&str, &str)]| {
+            ProviderConfigPatch(
+                pairs
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), Some((*v).to_owned())))
+                    .collect(),
+            )
+        };
+        let applied = apply_config(
+            "acpRegistry",
+            false,
+            &BTreeMap::new(),
+            &patch(&[
+                (SOURCE, "local"),
+                (COMMAND_PATH, "mcode"),
+                (COMMAND_ARGS, r#"["acp"]"#),
+                (AUTH_METHOD_ID, "oauth"),
+                (DISTRIBUTION, "npx"),
+                (READ_MINIMAX_CODE_QUOTA, "TRUE"),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(applied.get(SOURCE).map(String::as_str), Some("local"));
+        assert_eq!(applied.get(COMMAND_PATH).map(String::as_str), Some("mcode"));
+        assert_eq!(
+            applied.get(READ_MINIMAX_CODE_QUOTA).map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            parse_command_args(r#"["acp", "--flag"]"#),
+            ["acp", "--flag"]
+        );
+        assert_eq!(
+            parse_command_args("acp --approval-mode always-ask"),
+            ["acp", "--approval-mode", "always-ask"]
+        );
+
+        assert!(
+            apply_config(
+                "acpRegistry",
+                false,
+                &BTreeMap::new(),
+                &patch(&[(SOURCE, "cloud")])
+            )
+            .is_err()
+        );
+        assert!(
+            apply_config(
+                "acpRegistry",
+                false,
+                &BTreeMap::new(),
+                &patch(&[(DISTRIBUTION, "pip")])
+            )
+            .is_err()
+        );
+        assert!(
+            apply_config(
+                "acpRegistry",
+                false,
+                &BTreeMap::new(),
+                &patch(&[(READ_MINIMAX_CODE_QUOTA, "yes")])
+            )
+            .is_err()
+        );
+        assert!(
+            apply_config(
+                "acpRegistry",
+                false,
+                &BTreeMap::new(),
+                &patch(&[(COMMAND_PATH, "/usr/../bin/mcode")])
+            )
+            .is_err()
+        );
+        assert!(
+            apply_config(
+                "acpRegistry",
+                false,
+                &BTreeMap::new(),
+                &patch(&[(COMMAND_ARGS, "[1, 2]")])
+            )
+            .is_err()
+        );
     }
 }
 
