@@ -108,6 +108,108 @@ mod tests {
     fn path() -> PathBuf {
         crate::screen::test_support::ensure_helper()
     }
+    #[tokio::test]
+    async fn installed_app_engine_receives_calls() {
+        use crate::screen::app_port::{AppMethod, Effect, fake::FakeApp};
+        let app = Arc::new(FakeApp::new());
+        app.reply(
+            AppMethod::ListApps,
+            json!({"apps": [{"pid":42}]}),
+            Effect::NotSent,
+        );
+        let s = Supervisor::with_app_engine(path(), Some(app.clone()));
+        let result = cell(&s, "t", "a", "await screen.list_apps()", false).await;
+        assert_eq!(result.frame["value"], json!({"apps":[{"pid":42}]}));
+        assert_eq!(app.calls().len(), 1);
+        let deadline = app.calls()[0].ctx.deadline;
+        assert!(deadline > tokio::time::Instant::now());
+        assert!(deadline <= tokio::time::Instant::now() + Duration::from_secs(60));
+    }
+    #[tokio::test]
+    async fn app_value_with_v_field_is_not_treated_as_a_wire_envelope() {
+        use crate::screen::app_port::{AppMethod, Effect, fake::FakeApp};
+        let app = Arc::new(FakeApp::new());
+        app.reply(
+            AppMethod::ListApps,
+            json!({"v":"actual value","other":1}),
+            Effect::NotSent,
+        );
+        let s = Supervisor::with_app_engine(path(), Some(app));
+        let result = cell(&s, "t", "a", "await screen.list_apps()", false).await;
+        assert_eq!(result.frame["value"], json!({"v":"actual value","other":1}));
+    }
+    #[tokio::test]
+    async fn not_ready_is_actionable_and_never_calls_engine() {
+        use crate::screen::app_port::fake::FakeApp;
+        let app = Arc::new(FakeApp::new());
+        app.set_not_ready("permission_missing", "Enable access.");
+        let s = Supervisor::with_app_engine(path(), Some(app.clone()));
+        let result = cell(&s, "t", "a", "try { await screen.list_apps() } catch(e) { ({code:e.code, nextStep:e.nextStep, nothingSent:e.nothingSent}) }", false).await;
+        assert_eq!(
+            result.frame["value"],
+            json!({"code":"permission_missing","nextStep":"Enable access.","nothingSent":true})
+        );
+        assert!(app.calls().is_empty());
+    }
+    #[tokio::test]
+    async fn mixed_app_and_tab_calls_keep_order() {
+        use crate::screen::app_port::{AppMethod, fake::FakeApp};
+        let app = Arc::new(FakeApp::new());
+        let s = Supervisor::with_app_engine(path(), Some(app.clone()));
+        let result = cell(&s,"t","a", "await screen.list_apps(); let code; try { await screen.listTabs() } catch(e) { code=e.code } await screen.list_windows(); code",false).await;
+        assert_eq!(result.frame["value"], "unavailable");
+        assert_eq!(
+            app.calls()
+                .iter()
+                .map(|call| call.method)
+                .collect::<Vec<_>>(),
+            vec![AppMethod::ListApps, AppMethod::ListWindows]
+        );
+    }
+    #[tokio::test]
+    async fn app_binding_is_host_owned_and_reaches_engine() {
+        use crate::screen::app_port::{AppBinding, AppMethod, Effect, fake::FakeApp};
+        let app = Arc::new(FakeApp::new());
+        app.reply(
+            AppMethod::BindApp,
+            json!({"pid":42,"windowId":7}),
+            Effect::NotSent,
+        );
+        let s = Supervisor::with_app_engine(path(), Some(app.clone()));
+        let result = cell(
+            &s,
+            "t",
+            "a",
+            "const a=await screen.app({window_id:7}); await a.bringToFront(); screen.debug=true; await a.getWindowState({baseObservationId:'obs',delivery:'background'}); 'ok'",
+            false,
+        )
+        .await;
+        assert_eq!(result.frame["value"], "ok", "{}", result.frame);
+        assert_eq!(
+            app.calls()[1].ctx.binding,
+            Some(AppBinding {
+                pid: 42,
+                window_id: 7
+            })
+        );
+        assert!(app.calls()[1].args.get("targetRef").is_none());
+        assert_eq!(
+            app.calls()[2].args,
+            json!({"baseObservationId":"obs","delivery":"background"})
+        );
+    }
+    #[tokio::test]
+    async fn app_error_receipts_and_landed_calls_are_conservative() {
+        use crate::screen::app_port::{AppMethod, Effect, fake::FakeApp};
+        let app = Arc::new(FakeApp::new());
+        for effect in [Effect::NotSent, Effect::Started, Effect::Unknown] {
+            app.fail(AppMethod::ListApps, "failed", effect);
+        }
+        let s = Supervisor::with_app_engine(path(), Some(app));
+        let result = cell(&s,"t","a", "const out=[]; for(let i=0;i<3;i++) { try { await screen.list_apps() } catch(e) { out.push(e.nothingSent) } } out",false).await;
+        assert_eq!(result.frame["value"], json!([true, false, false]));
+        assert_eq!(result.possibly_landed_call_ids, vec![2, 3]);
+    }
     fn request<'a>(id: &'a str, code: &'a str, reset: bool) -> CellRequest<'a> {
         CellRequest {
             run_id: "run",
@@ -427,6 +529,7 @@ pub struct CellResult {
     pub frame: Value,
     pub waited: bool,
     pub context_reset: bool,
+    pub possibly_landed_call_ids: Vec<u64>,
 }
 
 #[derive(Default)]
@@ -486,6 +589,7 @@ impl Drop for Startup {
 
 struct Thread {
     state: Mutex<State>,
+    bindings: Arc<Mutex<super::child::Bindings>>,
     cancel: watch::Sender<u64>,
 }
 
@@ -494,6 +598,7 @@ impl Default for Thread {
         let (cancel, _) = watch::channel(0);
         Self {
             state: Mutex::new(State::default()),
+            bindings: Arc::new(Mutex::new(super::child::Bindings::default())),
             cancel,
         }
     }
@@ -501,12 +606,20 @@ impl Default for Thread {
 
 /// The ticket is reserved under the host's run fence, before that fence is released.
 pub struct Ticket {
+    thread_id: String,
+    landed: Arc<Mutex<std::collections::BTreeSet<u64>>>,
     thread: Arc<Thread>,
     cancel: watch::Receiver<u64>,
     owns_child: bool,
     finished: bool,
     slot: Slot,
     idle_ready: Arc<Notify>,
+}
+
+impl Ticket {
+    pub fn landed_calls(&self) -> Arc<Mutex<std::collections::BTreeSet<u64>>> {
+        self.landed.clone()
+    }
 }
 
 enum Slot {
@@ -533,6 +646,7 @@ impl Drop for Ticket {
 }
 
 pub struct Supervisor {
+    app_engine: Option<Arc<dyn super::app_port::AppEngine>>,
     threads: Mutex<HashMap<String, Arc<Thread>>>,
     slots: Arc<Semaphore>,
     live_slots: Arc<Semaphore>,
@@ -545,8 +659,17 @@ impl Supervisor {
     pub fn new(path: PathBuf) -> Self {
         Self::with_idle(path, IDLE)
     }
+    pub fn with_app_engine(
+        path: PathBuf,
+        app_engine: Option<Arc<dyn super::app_port::AppEngine>>,
+    ) -> Self {
+        let mut supervisor = Self::new(path);
+        supervisor.app_engine = app_engine;
+        supervisor
+    }
     pub fn with_idle(path: PathBuf, idle: Duration) -> Self {
         Self {
+            app_engine: None,
             threads: Mutex::new(HashMap::new()),
             slots: Arc::new(Semaphore::new(CAPACITY)),
             live_slots: Arc::new(Semaphore::new(CAPACITY)),
@@ -577,6 +700,8 @@ impl Supervisor {
         drop(state);
         drop(threads);
         Ok(Ticket {
+            thread_id: thread_id.to_owned(),
+            landed: Arc::default(),
             thread,
             cancel,
             owns_child: false,
@@ -706,7 +831,7 @@ impl Supervisor {
         let reset = request.reset;
         let result = tokio::select! { biased;
             _ = ticket.cancel.changed() => { child.kill().await; return Err(SupervisorError::Stopped); },
-            result = child.child().run(request) => result,
+            result = child.child().run_with_engine(request, &ticket.thread_id, self.app_engine.clone(), ticket.thread.bindings.clone(), ticket.landed.clone()) => result,
         };
         let frame = result?;
         let expired = matches!(frame["status"].as_str(), Some("deadline" | "stopped"));
@@ -762,6 +887,7 @@ impl Supervisor {
             frame,
             waited,
             context_reset,
+            possibly_landed_call_ids: ticket.landed.lock().unwrap().iter().copied().collect(),
         })
     }
 }

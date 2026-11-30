@@ -436,6 +436,230 @@ fn private_data_refusal() -> SurfaceResult {
     )
 }
 
+impl Host {
+    async fn screen_run_owned(
+        &self,
+        caller: &Caller,
+        args: goat2_contracts::ScreenRunRequest,
+        screen_capable: bool,
+    ) -> SurfaceResult {
+        let guard = match self.fence(caller).await {
+            Ok(guard) => guard,
+            Err(error) => return *error,
+        };
+        if !screen_capable {
+            return SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "screen_engine_not_ready",
+                "This engine cannot run screen cells yet.",
+                false,
+            );
+        }
+        // Invocation tokens require the separate binding/validation implementation. Never
+        // treat a syntactically valid but unvalidated token as authority for a cell.
+        if args.invocation_token.is_some() {
+            return err(
+                ErrorCode::FailedPrecondition,
+                "screen_invocation_token_unvalidated",
+                "Screen invocation tokens cannot be validated by this host yet.",
+            );
+        }
+        let Some(runtime) = self.runtime_of(&caller.thread_id) else {
+            return err(
+                ErrorCode::FailedPrecondition,
+                "no_active_run",
+                "The run has ended.",
+            );
+        };
+        if runtime.stopping {
+            return err(
+                ErrorCode::FailedPrecondition,
+                "screen_stopped",
+                "The run is stopping.",
+            );
+        }
+        // Some engines allow MCP calls before start_turn answers. The run id is a stable,
+        // host-issued fallback until the native turn id becomes available; it is never supplied
+        // by the caller and does not grant authority.
+        let turn_id = runtime
+            .screen_turn_id
+            .clone()
+            .unwrap_or_else(|| caller.run_id.to_string());
+        let ticket = match self.inner.screen.admit(caller.thread_id.as_str()) {
+            Ok(ticket) => ticket,
+            Err(error) => {
+                return err(
+                    ErrorCode::FailedPrecondition,
+                    "screen_pending_limit",
+                    error.to_string(),
+                );
+            }
+        };
+        // Run termination marks stopping before signalling cancellation. If that signal
+        // preceded admission, do not start a ticket that missed it while holding the fence.
+        if self
+            .runtime_of(&caller.thread_id)
+            .is_some_and(|rt| rt.stopping)
+        {
+            return err(
+                ErrorCode::FailedPrecondition,
+                "screen_stopped",
+                "The run is stopping.",
+            );
+        }
+        let landed_calls = ticket.landed_calls();
+        let cell_id = new_id("cell");
+        let started = std::time::Instant::now();
+        let started_at = crate::util::now_rfc3339();
+        let wall = args
+            .limits
+            .as_ref()
+            .and_then(|l| l.cell_wall_ms)
+            .unwrap_or(goat2_contracts::SCREEN_CELL_WALL_MS);
+        let limits =
+            serde_json::to_value(args.limits.unwrap_or_default()).expect("screen limits serialize");
+        let outcome = self
+            .inner
+            .screen
+            .run(
+                ticket,
+                crate::screen::child::CellRequest {
+                    run_id: caller.run_id.as_str(),
+                    turn_id: &turn_id,
+                    cell_id: &cell_id,
+                    code: &args.code,
+                    reset: args.reset.unwrap_or(false),
+                    limits,
+                    wall_ms: u64::from(wall),
+                },
+            )
+            .await;
+        let (frame, waited, reset) = match outcome {
+            Ok(result) => (result.frame, result.waited, result.context_reset),
+            Err(error) => {
+                let (status, code, message) = if !landed_calls.lock().unwrap().is_empty() {
+                    (
+                        "failed",
+                        "unknown_outcome",
+                        "The screen call may have landed; inspect the target before retrying.",
+                    )
+                } else {
+                    match error {
+                        crate::screen::supervisor::SupervisorError::Stopped => {
+                            ("stopped", "stopped", "Screen cell stopped.")
+                        }
+                        crate::screen::supervisor::SupervisorError::Child(
+                            crate::screen::child::ChildError::Deadline,
+                        ) => ("deadline", "deadline", "Screen cell deadline exceeded."),
+                        crate::screen::supervisor::SupervisorError::PendingLimit => (
+                            "failed",
+                            "pending_limit",
+                            "A screen cell is already pending.",
+                        ),
+                        _ => (
+                            "failed",
+                            "runtime_unavailable",
+                            "The screen cell runtime is unavailable.",
+                        ),
+                    }
+                };
+                (
+                    json!({"status": status, "error": {"code":code, "message":message}, "console": []}),
+                    false,
+                    false,
+                )
+            }
+        };
+        let status = match frame["status"].as_str() {
+            Some("completed") => goat2_contracts::ScreenRunStatus::Completed,
+            Some("stopped") => goat2_contracts::ScreenRunStatus::Stopped,
+            Some("deadline") => goat2_contracts::ScreenRunStatus::Deadline,
+            Some("resource_exhausted" | "output_limit") => {
+                goat2_contracts::ScreenRunStatus::ResourceExhausted
+            }
+            _ => goat2_contracts::ScreenRunStatus::Failed,
+        };
+        let possibly_landed: Vec<_> = landed_calls.lock().unwrap().iter().copied().collect();
+        let completed_at = crate::util::now_rfc3339();
+        let item = goat2_contracts::TurnItem {
+            id: ItemId::from(cell_id.as_str()),
+            thread_id: caller.thread_id.clone(),
+            run_id: Some(caller.run_id.clone()),
+            provider_thread_id: None,
+            provider_turn_id: runtime.screen_turn_id,
+            native_item_ref: None,
+            parent_item_id: None,
+            ordinal: 0,
+            status: goat2_contracts::TurnItemStatus::Completed,
+            title: None,
+            started_at: Some(started_at),
+            completed_at: Some(completed_at.clone()),
+            updated_at: completed_at,
+            body: goat2_contracts::TurnItemBody::ScreenCell {
+                cell_status: status.clone(),
+                action: if possibly_landed.is_empty() {
+                    goat2_contracts::ScreenCellActionKind::Observe
+                } else {
+                    goat2_contracts::ScreenCellActionKind::Input
+                },
+                engine: None,
+                duration_ms: started.elapsed().as_millis().min(u64::MAX as u128) as u64,
+                images: vec![],
+            },
+        };
+        // Run end cannot pass this fence until the cell's row is persisted.
+        let _guard = guard;
+        if let Err(error) = self.append(
+            &caller.thread_id,
+            vec![LogEvent::ItemCompleted(Box::new(
+                goat2_contracts::ItemCompleted {
+                    run_id: caller.run_id.clone(),
+                    item,
+                    engine_locator: None,
+                    blob: None,
+                },
+            ))],
+        ) {
+            return internal(error);
+        }
+        let mut truncated = Vec::new();
+        if frame["valueTruncated"] == true {
+            truncated.push("value");
+        }
+        if frame["consoleTruncated"] == true {
+            truncated.push("console");
+        }
+        if reset {
+            truncated.push("context_reset");
+        }
+        let mut value = json!({"runId":caller.run_id, "turnId":turn_id, "cellId":cell_id,
+            "status":status, "console":frame["console"], "availability":[], "possiblyLandedCallIds":possibly_landed});
+        if let Some(result) = frame.get("value") {
+            value["value"] = result.clone();
+        }
+        if !truncated.is_empty() {
+            value["truncated"] = json!(truncated);
+        }
+        if status != goat2_contracts::ScreenRunStatus::Completed {
+            let code = match status {
+                goat2_contracts::ScreenRunStatus::Stopped => "stopped",
+                goat2_contracts::ScreenRunStatus::Deadline => "deadline",
+                goat2_contracts::ScreenRunStatus::ResourceExhausted => "resource_exhausted",
+                _ => frame["error"]["code"]
+                    .as_str()
+                    .unwrap_or("downstream_failure"),
+            };
+            value["error"] = json!({"code":code, "message":frame["error"]["message"],
+                "effectStarted":frame["error"]["effectStarted"].as_bool().unwrap_or(false) || !possibly_landed.is_empty(),
+                "nextStep":frame["error"]["nextStep"].as_str().unwrap_or("Inspect the cell and retry if appropriate."), "cellId":cell_id});
+        }
+        SurfaceResult::Ok {
+            value,
+            meta: waited.then(|| json!({"waitedReason":"Waiting for screen cell capacity."})),
+        }
+    }
+}
+
 #[async_trait]
 impl McpHost for Host {
     async fn workspace_search(&self, caller: &Caller, args: WorkspaceSearchArgs) -> SurfaceResult {
@@ -1394,198 +1618,21 @@ impl McpHost for Host {
         args: goat2_contracts::ScreenRunRequest,
         screen_capable: bool,
     ) -> SurfaceResult {
-        let guard = match self.fence(caller).await {
-            Ok(guard) => guard,
-            Err(error) => return *error,
-        };
-        if !screen_capable {
-            return SurfaceResult::err(
+        // The owned task outlives a disconnected MCP caller, so it can persist an in-flight
+        // effect before releasing the run fence.
+        let host = self.clone();
+        let caller = caller.clone();
+        match tokio::spawn(
+            async move { host.screen_run_owned(&caller, args, screen_capable).await },
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => err(
                 ErrorCode::Unavailable,
-                "screen_engine_not_ready",
-                "This engine cannot run screen cells yet.",
-                false,
-            );
-        }
-        // Invocation tokens require the separate binding/validation implementation. Never
-        // treat a syntactically valid but unvalidated token as authority for a cell.
-        if args.invocation_token.is_some() {
-            return err(
-                ErrorCode::FailedPrecondition,
-                "screen_invocation_token_unvalidated",
-                "Screen invocation tokens cannot be validated by this host yet.",
-            );
-        }
-        let Some(runtime) = self.runtime_of(&caller.thread_id) else {
-            return err(
-                ErrorCode::FailedPrecondition,
-                "no_active_run",
-                "The run has ended.",
-            );
-        };
-        if runtime.stopping {
-            return err(
-                ErrorCode::FailedPrecondition,
-                "screen_stopped",
-                "The run is stopping.",
-            );
-        }
-        // Some engines allow MCP calls before start_turn answers. The run id is a stable,
-        // host-issued fallback until the native turn id becomes available; it is never supplied
-        // by the caller and does not grant authority.
-        let turn_id = runtime
-            .screen_turn_id
-            .clone()
-            .unwrap_or_else(|| caller.run_id.to_string());
-        let ticket = match self.inner.screen.admit(caller.thread_id.as_str()) {
-            Ok(ticket) => ticket,
-            Err(error) => {
-                return err(
-                    ErrorCode::FailedPrecondition,
-                    "screen_pending_limit",
-                    error.to_string(),
-                );
-            }
-        };
-        drop(guard);
-        let cell_id = new_id("cell");
-        let started = std::time::Instant::now();
-        let started_at = crate::util::now_rfc3339();
-        let wall = args
-            .limits
-            .as_ref()
-            .and_then(|l| l.cell_wall_ms)
-            .unwrap_or(goat2_contracts::SCREEN_CELL_WALL_MS);
-        let limits =
-            serde_json::to_value(args.limits.unwrap_or_default()).expect("screen limits serialize");
-        let outcome = self
-            .inner
-            .screen
-            .run(
-                ticket,
-                crate::screen::child::CellRequest {
-                    run_id: caller.run_id.as_str(),
-                    turn_id: &turn_id,
-                    cell_id: &cell_id,
-                    code: &args.code,
-                    reset: args.reset.unwrap_or(false),
-                    limits,
-                    wall_ms: u64::from(wall),
-                },
-            )
-            .await;
-        let (frame, waited, reset) = match outcome {
-            Ok(result) => (result.frame, result.waited, result.context_reset),
-            Err(error) => {
-                let (status, code, message) = match error {
-                    crate::screen::supervisor::SupervisorError::Stopped => {
-                        ("stopped", "stopped", "Screen cell stopped.")
-                    }
-                    crate::screen::supervisor::SupervisorError::Child(
-                        crate::screen::child::ChildError::Deadline,
-                    ) => ("deadline", "deadline", "Screen cell deadline exceeded."),
-                    crate::screen::supervisor::SupervisorError::PendingLimit => (
-                        "failed",
-                        "pending_limit",
-                        "A screen cell is already pending.",
-                    ),
-                    _ => (
-                        "failed",
-                        "runtime_unavailable",
-                        "The screen cell runtime is unavailable.",
-                    ),
-                };
-                (
-                    json!({"status": status, "error": {"code":code, "message":message}, "console": []}),
-                    false,
-                    false,
-                )
-            }
-        };
-        let status = match frame["status"].as_str() {
-            Some("completed") => goat2_contracts::ScreenRunStatus::Completed,
-            Some("stopped") => goat2_contracts::ScreenRunStatus::Stopped,
-            Some("deadline") => goat2_contracts::ScreenRunStatus::Deadline,
-            Some("resource_exhausted" | "output_limit") => {
-                goat2_contracts::ScreenRunStatus::ResourceExhausted
-            }
-            _ => goat2_contracts::ScreenRunStatus::Failed,
-        };
-        let completed_at = crate::util::now_rfc3339();
-        let item = goat2_contracts::TurnItem {
-            id: ItemId::from(cell_id.as_str()),
-            thread_id: caller.thread_id.clone(),
-            run_id: Some(caller.run_id.clone()),
-            provider_thread_id: None,
-            provider_turn_id: runtime.screen_turn_id,
-            native_item_ref: None,
-            parent_item_id: None,
-            ordinal: 0,
-            status: goat2_contracts::TurnItemStatus::Completed,
-            title: None,
-            started_at: Some(started_at),
-            completed_at: Some(completed_at.clone()),
-            updated_at: completed_at,
-            body: goat2_contracts::TurnItemBody::ScreenCell {
-                cell_status: status.clone(),
-                action: goat2_contracts::ScreenCellActionKind::Observe,
-                engine: None,
-                duration_ms: started.elapsed().as_millis().min(u64::MAX as u128) as u64,
-                images: vec![],
-            },
-        };
-        // If turn end won the fence, drop this row: appending it would put an old
-        // run's cell after run.finished (possibly inside a subsequent run).
-        let _guard = match self.fence(caller).await {
-            Ok(guard) => guard,
-            Err(error) => return *error,
-        };
-        if let Err(error) = self.append(
-            &caller.thread_id,
-            vec![LogEvent::ItemCompleted(Box::new(
-                goat2_contracts::ItemCompleted {
-                    run_id: caller.run_id.clone(),
-                    item,
-                    engine_locator: None,
-                    blob: None,
-                },
-            ))],
-        ) {
-            return internal(error);
-        }
-        let mut truncated = Vec::new();
-        if frame["valueTruncated"] == true {
-            truncated.push("value");
-        }
-        if frame["consoleTruncated"] == true {
-            truncated.push("console");
-        }
-        if reset {
-            truncated.push("context_reset");
-        }
-        let mut value = json!({"runId":caller.run_id, "turnId":turn_id, "cellId":cell_id,
-            "status":status, "console":frame["console"], "availability":[]});
-        if let Some(result) = frame.get("value") {
-            value["value"] = result.clone();
-        }
-        if !truncated.is_empty() {
-            value["truncated"] = json!(truncated);
-        }
-        if status != goat2_contracts::ScreenRunStatus::Completed {
-            let code = match status {
-                goat2_contracts::ScreenRunStatus::Stopped => "stopped",
-                goat2_contracts::ScreenRunStatus::Deadline => "deadline",
-                goat2_contracts::ScreenRunStatus::ResourceExhausted => "resource_exhausted",
-                _ => frame["error"]["code"]
-                    .as_str()
-                    .unwrap_or("downstream_failure"),
-            };
-            value["error"] = json!({"code":code, "message":frame["error"]["message"],
-                "effectStarted":frame["error"]["effectStarted"].as_bool().unwrap_or(false),
-                "nextStep":frame["error"]["nextStep"].as_str().unwrap_or("Inspect the cell and retry if appropriate."), "cellId":cell_id});
-        }
-        SurfaceResult::Ok {
-            value,
-            meta: waited.then(|| json!({"waitedReason":"Waiting for screen cell capacity."})),
+                "unknown_outcome",
+                "The screen cell ended unexpectedly; its effects may have landed.",
+            ),
         }
     }
 
@@ -3025,14 +3072,20 @@ mod handoff_tests {
     use crate::store::{LaneAStore, ThreadStore};
 
     fn test_host() -> (tempfile::TempDir, Host, ThreadId, Caller) {
+        test_host_with_app(None)
+    }
+    fn test_host_with_app(
+        app_engine: Option<Arc<dyn crate::screen::app_port::AppEngine>>,
+    ) -> (tempfile::TempDir, Host, ThreadId, Caller) {
         let dir = tempfile::tempdir().unwrap();
         let store: Arc<dyn ThreadStore> = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
-        let opts = HostOptions::new(
+        let mut opts = HostOptions::new(
             dir.path().to_path_buf(),
             1,
             "ui-token".into(),
             dir.path().display().to_string(),
         );
+        opts.app_engine = app_engine;
         let fake = Arc::new(FakeEngine::new(FakeScript::default()));
         let stall = StallRecorder::open(dir.path()).unwrap();
         let host = Host::open(opts, store, fake, stall).unwrap();
@@ -3073,6 +3126,320 @@ mod handoff_tests {
             kind: ThreadKind::User,
         };
         (dir, host, card.id, caller)
+    }
+
+    async fn screen_value(host: &Host, caller: &Caller, code: &str) -> serde_json::Value {
+        let result = host
+            .screen_run(
+                caller,
+                serde_json::from_value(serde_json::json!({"code":code})).unwrap(),
+                true,
+            )
+            .await;
+        let SurfaceResult::Ok { value, .. } = result else {
+            panic!("screen call failed: {result:?}")
+        };
+        assert_eq!(value["status"], "completed", "{value}");
+        value["value"].clone()
+    }
+
+    #[tokio::test]
+    async fn screen_host_binds_and_clicks_app() {
+        use crate::screen::app_port::{AppBinding, AppMethod, Effect, fake::FakeApp};
+        crate::screen::test_support::ensure_helper();
+        let app = Arc::new(FakeApp::new());
+        app.reply(
+            AppMethod::BindApp,
+            serde_json::json!({"pid":42,"windowId":7}),
+            Effect::NotSent,
+        );
+        app.reply(
+            AppMethod::Click,
+            serde_json::json!({"clicked":true}),
+            Effect::Started,
+        );
+        let (_dir, host, _, caller) = test_host_with_app(Some(app.clone()));
+        let value = screen_value(&host, &caller, "screen.debug=true; const a=await screen.app({window_id:7}); const r=await a.click({window:[3,4]}); ({windowId:a.windowId, result:r.result.debug.value})").await;
+        assert_eq!(
+            value,
+            serde_json::json!({"windowId":7,"result":{"clicked":true}})
+        );
+        let calls = app.calls();
+        assert_eq!(
+            calls.iter().map(|c| c.method).collect::<Vec<_>>(),
+            vec![AppMethod::BindApp, AppMethod::Click]
+        );
+        assert_eq!(
+            calls[1].ctx.binding,
+            Some(AppBinding {
+                pid: 42,
+                window_id: 7
+            })
+        );
+        assert_eq!(
+            calls[1].args,
+            serde_json::json!({"x":3,"y":4,"coordinate_space":"window_points"})
+        );
+    }
+
+    #[tokio::test]
+    async fn screen_host_refuses_seventeenth_app_call_without_sending() {
+        use crate::screen::app_port::fake::FakeApp;
+        crate::screen::test_support::ensure_helper();
+        let app = Arc::new(FakeApp::new());
+        let (_dir, host, _, caller) = test_host_with_app(Some(app.clone()));
+        let value = screen_value(&host,&caller,"for (let i=0;i<16;i++) await screen.list_apps(); try { await screen.list_apps(); 'sent' } catch(e) { ({code:e.code,nothingSent:e.nothingSent,message:e.message}) }").await;
+        assert_eq!(value["nothingSent"], true, "{value}");
+        assert_eq!(value["code"], "call_limit", "{value}");
+        assert_eq!(app.calls().len(), 16);
+    }
+
+    #[tokio::test]
+    async fn screen_host_mixed_app_tab_calls_keep_order() {
+        use crate::screen::app_port::{AppMethod, fake::FakeApp};
+        crate::screen::test_support::ensure_helper();
+        let app = Arc::new(FakeApp::new());
+        let (_dir, host, _, caller) = test_host_with_app(Some(app.clone()));
+        let value = screen_value(&host,&caller,"await screen.list_apps(); let error; try { await screen.listTabs() } catch(e) { error={code:e.code,nothingSent:e.nothingSent} } await screen.list_windows(); error").await;
+        assert_eq!(
+            value,
+            serde_json::json!({"code":"unavailable","nothingSent":true})
+        );
+        assert_eq!(
+            app.calls().iter().map(|c| c.method).collect::<Vec<_>>(),
+            vec![AppMethod::ListApps, AppMethod::ListWindows]
+        );
+    }
+
+    #[tokio::test]
+    async fn screen_host_refuses_forged_previous_turn_and_other_thread_references() {
+        use crate::screen::app_port::{AppMethod, Effect, fake::FakeApp};
+        crate::screen::test_support::ensure_helper();
+        let app = Arc::new(FakeApp::new());
+        app.reply(
+            AppMethod::BindApp,
+            serde_json::json!({"pid":42,"windowId":7}),
+            Effect::NotSent,
+        );
+        let (dir, host, thread, caller) = test_host_with_app(Some(app.clone()));
+        let bound = screen_value(&host, &caller, "await screen.bind_app({window_id:7})").await;
+        let reference = bound["targetRef"].clone();
+        assert!(reference["id"].is_string(), "{bound}");
+        let try_ref = |reference: &serde_json::Value| {
+            format!(
+                "try {{ await screen.click({{targetRef:{reference}, x:3,y:4}}); 'sent' }} catch(e) {{ ({{code:e.code,nothingSent:e.nothingSent}}) }}"
+            )
+        };
+        let before = app.calls().len();
+        let forged = screen_value(
+            &host,
+            &caller,
+            &try_ref(&serde_json::json!({"id":"forged","kind":"app"})),
+        )
+        .await;
+        assert_eq!(
+            forged,
+            serde_json::json!({"code":"stale_reference","nothingSent":true})
+        );
+        assert_eq!(app.calls().len(), before);
+        host.runtime_update(&thread, |rt| rt.screen_turn_id = Some("next-turn".into()));
+        let stale = screen_value(&host, &caller, &try_ref(&reference)).await;
+        assert_eq!(
+            stale,
+            serde_json::json!({"code":"stale_reference","nothingSent":true})
+        );
+        assert_eq!(app.calls().len(), before);
+        let card = create_thread(
+            &host,
+            None,
+            NewThread {
+                project_id: None,
+                kind: ThreadKind::User,
+                side_chat_of: None,
+                title: "Another thread".into(),
+                bot_id: None,
+                parent: None,
+                engine: goat2_contracts::EngineConfig {
+                    provider_instance_id: "codex".into(),
+                    model_selection: ModelSelection {
+                        instance_id: "codex".into(),
+                        model: "gpt-5.3-codex".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::ApprovalRequired,
+                    cwd: dir.path().display().to_string(),
+                },
+            },
+        )
+        .unwrap();
+        let other_run = RunId::new("other_run");
+        host.runtime_update(&card.id, |rt| {
+            rt.kind = Some(ThreadKind::User);
+            rt.active_run = Some(other_run.clone());
+            rt.session_alive = true;
+            rt.process_generation = 1;
+        });
+        let other = Caller {
+            thread_id: card.id,
+            run_id: other_run,
+            process_generation: 1,
+            kind: ThreadKind::User,
+        };
+        let cross_thread = screen_value(&host, &other, &try_ref(&reference)).await;
+        assert_eq!(
+            cross_thread,
+            serde_json::json!({"code":"stale_reference","nothingSent":true})
+        );
+        assert_eq!(app.calls().len(), before);
+    }
+
+    #[tokio::test]
+    async fn dropped_screen_request_keeps_started_call_row_before_run_end() {
+        use crate::screen::app_port::{
+            AppCallCtx, AppEngine, AppError, AppMethod, AppReadiness, AppReply,
+        };
+        struct BlockingApp {
+            started: tokio::sync::Notify,
+            release: tokio::sync::Notify,
+        }
+        #[async_trait::async_trait]
+        impl AppEngine for BlockingApp {
+            async fn readiness(&self, _: &ThreadId) -> AppReadiness {
+                AppReadiness::Ready
+            }
+            async fn call(
+                &self,
+                _: AppCallCtx,
+                _: AppMethod,
+                _: serde_json::Value,
+            ) -> Result<AppReply, AppError> {
+                self.started.notify_one();
+                self.release.notified().await;
+                Ok(AppReply {
+                    value: serde_json::json!({}),
+                    effect: crate::screen::app_port::Effect::Started,
+                })
+            }
+        }
+        crate::screen::test_support::ensure_helper();
+        let app = Arc::new(BlockingApp {
+            started: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+        });
+        let (dir, host, thread, caller) = test_host_with_app(Some(app.clone()));
+        host.append(
+            &thread,
+            vec![LogEvent::RunStarted(goat2_contracts::RunStarted {
+                run_id: caller.run_id.clone(),
+                input_ids: vec![],
+                generation: 1,
+                engine_ref: None,
+            })],
+        )
+        .unwrap();
+        let worker = host.clone();
+        let invoking = caller.clone();
+        let task = tokio::spawn(async move {
+            worker
+                .screen_run(
+                    &invoking,
+                    serde_json::from_value(
+                        serde_json::json!({"code":"await screen.launch({name:'Example'})"}),
+                    )
+                    .unwrap(),
+                    true,
+                )
+                .await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(10), app.started.notified())
+            .await
+            .unwrap();
+        task.abort();
+        let _ = task.await;
+        host.inner.screen.cancel(thread.as_str());
+        app.release.notify_one();
+        let guard = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            host.fence_lock(&thread).lock_owned(),
+        )
+        .await
+        .unwrap();
+        host.runtime_update(&thread, |rt| rt.active_run = None);
+        host.append(
+            &thread,
+            vec![LogEvent::RunFinished(goat2_contracts::RunFinished {
+                run_id: caller.run_id.clone(),
+                outcome: goat2_contracts::RunOutcome::Interrupted,
+                stopped_by: None,
+                reason: None,
+                token_usage: None,
+            })],
+        )
+        .unwrap();
+        drop(guard);
+        let log = std::fs::read_to_string(
+            dir.path()
+                .join("threads")
+                .join(thread.as_str())
+                .join("goat.jsonl"),
+        )
+        .unwrap();
+        assert!(log.contains("item.completed"), "missing cell row: {log}");
+        assert!(log.find("item.completed").unwrap() < log.find("run.finished").unwrap());
+    }
+
+    #[tokio::test]
+    async fn cancelled_in_flight_call_reports_unknown_outcome() {
+        use crate::screen::app_port::{
+            AppCallCtx, AppEngine, AppError, AppMethod, AppReadiness, AppReply,
+        };
+        struct BlockingApp(tokio::sync::Notify);
+        #[async_trait::async_trait]
+        impl AppEngine for BlockingApp {
+            async fn readiness(&self, _: &ThreadId) -> AppReadiness {
+                AppReadiness::Ready
+            }
+            async fn call(
+                &self,
+                _: AppCallCtx,
+                _: AppMethod,
+                _: serde_json::Value,
+            ) -> Result<AppReply, AppError> {
+                self.0.notify_one();
+                std::future::pending().await
+            }
+        }
+        crate::screen::test_support::ensure_helper();
+        let app = Arc::new(BlockingApp(tokio::sync::Notify::new()));
+        let (_dir, host, thread, caller) = test_host_with_app(Some(app.clone()));
+        let worker = host.clone();
+        let invoking = caller.clone();
+        let task = tokio::spawn(async move {
+            worker
+                .screen_run(
+                    &invoking,
+                    serde_json::from_value(
+                        serde_json::json!({"code":"await screen.launch({name:'Example'})"}),
+                    )
+                    .unwrap(),
+                    true,
+                )
+                .await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(10), app.0.notified())
+            .await
+            .unwrap();
+        host.inner.screen.cancel(thread.as_str());
+        let result = tokio::time::timeout(std::time::Duration::from_secs(10), task)
+            .await
+            .unwrap()
+            .unwrap();
+        let SurfaceResult::Ok { value, .. } = result else {
+            panic!("unexpected result")
+        };
+        assert_eq!(value["error"]["code"], "unknown_outcome");
+        assert_eq!(value["error"]["effectStarted"], true);
+        assert_eq!(value["possiblyLandedCallIds"], serde_json::json!([1]));
     }
 
     #[tokio::test]

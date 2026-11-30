@@ -118,6 +118,8 @@ pub struct HostOptions {
     /// Password-manager reference reader used to resolve external MCP server `SecretReference`
     /// entries at session start; `None` skips reference-backed external MCP servers cleanly.
     pub secret_reader: Option<Arc<dyn crate::secrets::ReferenceReader>>,
+    /// Optional platform computer-use engine for screen cells.
+    pub app_engine: Option<Arc<dyn crate::screen::app_port::AppEngine>>,
 }
 
 impl std::fmt::Debug for HostOptions {
@@ -199,6 +201,7 @@ impl HostOptions {
             restart_stale_deadline: Duration::from_secs(5),
             bot_guards: crate::bot::guards::GuardOptions::default(),
             secret_reader: None,
+            app_engine: None,
         }
     }
 }
@@ -696,6 +699,7 @@ impl Host {
         let settings = crate::settings::SettingsStore::open(&opts.data_dir);
         let skills = crate::skills::GlobalSkills::for_data_dir(&opts.data_dir);
         let secret_reader = opts.secret_reader.clone();
+        let app_engine = opts.app_engine.clone();
         let mcp_servers = crate::mcp_servers::McpServerStore::open(&opts.data_dir)
             .map(Arc::new)
             .map_err(|e| {
@@ -751,24 +755,27 @@ impl Host {
                 preparations: Mutex::new(HashMap::new()),
                 runtime: Mutex::new(HashMap::new()),
                 tokens: Mutex::new(HashMap::new()),
-                screen: crate::screen::supervisor::Supervisor::new({
-                    let mut path =
-                        crate::screen::child::helper_path().expect("host executable path");
-                    // Integration-test executables live in target/debug/deps; packaged hosts
-                    // and their helper are siblings.
-                    if path
-                        .parent()
-                        .and_then(|p| p.file_name())
-                        .is_some_and(|n| n == "deps")
+                screen: crate::screen::supervisor::Supervisor::with_app_engine(
                     {
-                        path = path
+                        let mut path =
+                            crate::screen::child::helper_path().expect("host executable path");
+                        // Integration-test executables live in target/debug/deps; packaged hosts
+                        // and their helper are siblings.
+                        if path
                             .parent()
-                            .and_then(|p| p.parent())
-                            .unwrap()
-                            .join(path.file_name().unwrap());
-                    }
-                    path
-                }),
+                            .and_then(|p| p.file_name())
+                            .is_some_and(|n| n == "deps")
+                        {
+                            path = path
+                                .parent()
+                                .and_then(|p| p.parent())
+                                .unwrap()
+                                .join(path.file_name().unwrap());
+                        }
+                        path
+                    },
+                    app_engine,
+                ),
                 approval_values: Arc::new(
                     crate::secrets::approval_values::ApprovalValues::default(),
                 ),

@@ -493,7 +493,7 @@ impl Engine {
                 let mut b=b.borrow_mut();
                 let grouped = b.group.as_ref().is_some_and(|g| g.expected.get(g.index).is_some_and(|(m,a,k)| m == &method && a == &args && *k == binding));
                 if b.group.is_some() && !grouped { b.group = None; return Err(Exception::throw_message(&ctx,"invalid admitted batch")); }
-                if b.count>=b.limits.calls || (!grouped && b.pending_places()>=b.limits.pending) || args.len()>b.limits.args { return Err(Exception::throw_message(&ctx,"screen call limit exceeded")); }
+                if b.count>=b.limits.calls || (!grouped && b.pending_places()>=b.limits.pending) || args.len()>b.limits.args { return Err(ctx.throw(rquickjs::String::from_str(ctx.clone(), r#"{"code":"call_limit","message":"The screen cell call limit was reached.","effectStarted":false}"#)?.into_value())); }
                 let (data,target)=b.arguments(&args,binding).map_err(|e| Exception::throw_message(&ctx,e))?;
                 b.next_id+=1; b.count+=1; let id=b.next_id;
                 let mut frame=json!({"t":"call","runId":b.run,"turnId":b.turn,"cellId":b.cell,"callId":id,"method":method,"args":data,"deadlineMs":b.deadline_ms});

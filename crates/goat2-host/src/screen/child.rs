@@ -17,6 +17,43 @@ const FRAME_LIMIT: u64 = 256 * 1024;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 const BACKSTOP: Duration = Duration::from_secs(2);
 
+#[derive(Default)]
+struct CallBudget(u8);
+impl CallBudget {
+    fn admit(&mut self) -> bool {
+        if self.0 >= 16 {
+            return false;
+        }
+        self.0 += 1;
+        true
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Bindings {
+    turn: String,
+    refs: std::collections::HashMap<String, (Value, super::app_port::AppBinding)>,
+}
+
+impl Bindings {
+    fn resolve(
+        &self,
+        turn: &str,
+        target: Option<&Value>,
+        argument: Option<&Value>,
+    ) -> Option<super::app_port::AppBinding> {
+        let reference = target?;
+        if self.turn != turn || argument != Some(reference) {
+            return None;
+        }
+        let id = reference.get("id")?.as_str()?;
+        self.refs
+            .get(id)
+            .filter(|(stored, _)| stored == reference)
+            .map(|(_, binding)| *binding)
+    }
+}
+
 pub(super) async fn spawn_retry<T>(mut spawn: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     #[cfg(unix)]
     let mut attempts = 0u64;
@@ -205,6 +242,18 @@ impl ScreenChild {
 
     /// Start the wall budget only after the child has completed its handshake.
     pub async fn run(&mut self, request: CellRequest<'_>) -> Result<Value, ChildError> {
+        self.run_with_engine(request, "", None, Default::default(), Default::default())
+            .await
+    }
+
+    pub(super) async fn run_with_engine(
+        &mut self,
+        request: CellRequest<'_>,
+        thread: &str,
+        engine: Option<std::sync::Arc<dyn super::app_port::AppEngine>>,
+        bindings: std::sync::Arc<std::sync::Mutex<Bindings>>,
+        landed: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<u64>>>,
+    ) -> Result<Value, ChildError> {
         let CellRequest {
             run_id,
             turn_id,
@@ -220,6 +269,21 @@ impl ScreenChild {
             .as_millis();
         let deadline_ms = (now.min(u64::MAX as u128) as u64).saturating_add(wall_ms);
         let remaining = Duration::from_millis(wall_ms).saturating_add(BACKSTOP);
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(wall_ms);
+        let mut readiness: Option<super::app_port::AppReadiness> = None;
+        let mut call_budget = CallBudget::default();
+        // Call ids must strictly increase within a cell. The possibly-landed set is keyed by
+        // id, so a reused id could otherwise let a later NotSent result erase an earlier call
+        // that may have landed; a reused id is a protocol violation and ends the cell before
+        // it is counted or reaches the engine.
+        let mut last_call_id = 0u64;
+        {
+            let mut table = bindings.lock().unwrap();
+            if table.turn != turn_id {
+                table.turn = turn_id.into();
+                table.refs.clear();
+            }
+        }
         let work = async {
             self.send(&json!({"t":"cell", "runId":run_id, "turnId":turn_id, "cellId":cell_id, "code":code, "reset":reset, "limits":limits, "deadlineMs":deadline_ms})).await?;
             loop {
@@ -234,7 +298,150 @@ impl ScreenChild {
                             && frame["runId"] == run_id
                             && frame["turnId"] == turn_id =>
                     {
-                        self.send(&json!({"t":"reply", "cellId":cell_id, "callId":frame["callId"], "error":{"code":"unavailable", "message":"screen targets are not connected yet", "effectStarted":false, "nextStep":"Connect a screen target."}})).await?;
+                        let id = frame["callId"].as_u64().ok_or(ChildError::Protocol)?;
+                        if id <= last_call_id {
+                            return Err(ChildError::Protocol);
+                        }
+                        last_call_id = id;
+                        if !call_budget.admit() {
+                            self.send(&json!({"t":"reply","cellId":cell_id,"callId":frame["callId"],"error":{"code":"call_limit","message":"The screen cell call limit was reached.","effectStarted":false}})).await?;
+                            continue;
+                        }
+                        let app = frame["method"]
+                            .as_str()
+                            .and_then(super::app_port::AppMethod::from_wire);
+                        if let (Some(method), Some(engine)) = (app, engine.as_ref()) {
+                            use super::app_port::{AppCallCtx, AppReadiness};
+                            let thread_id = goat2_contracts::ThreadId::new(thread);
+                            let ready = match &readiness {
+                                Some(value) => value.clone(),
+                                None => {
+                                    let value = engine.readiness(&thread_id).await;
+                                    readiness = Some(value.clone());
+                                    value
+                                }
+                            };
+                            let response = match ready {
+                                AppReadiness::NotReady { code, next_step } => {
+                                    json!({"error":{"code":code,"message":next_step,"nextStep":next_step,"effectStarted":false}})
+                                }
+                                AppReadiness::Ready => {
+                                    let mut args = frame["args"]
+                                        .as_array()
+                                        .and_then(|a| a.first())
+                                        .cloned()
+                                        .unwrap_or_else(|| json!({}));
+                                    let target = frame.get("targetRef");
+                                    let argument_target = args.get("targetRef");
+                                    let binding = bindings.lock().unwrap().resolve(
+                                        turn_id,
+                                        target,
+                                        argument_target,
+                                    );
+                                    let targetless = matches!(
+                                        method,
+                                        super::app_port::AppMethod::ListApps
+                                            | super::app_port::AppMethod::ListWindows
+                                            | super::app_port::AppMethod::ListMenuBarExtras
+                                            | super::app_port::AppMethod::BindApp
+                                            | super::app_port::AppMethod::LaunchApp
+                                    );
+                                    if ((target.is_some() || argument_target.is_some())
+                                        && binding.is_none())
+                                        || (target.is_none() && !targetless)
+                                    {
+                                        self.send(&json!({"t":"reply","cellId":cell_id,"callId":frame["callId"],"error":{"code":"stale_reference","message":"The app target is no longer valid.","effectStarted":false}})).await?;
+                                        continue;
+                                    }
+                                    if let Some(args) = args.as_object_mut() {
+                                        args.remove("targetRef");
+                                        args.remove("debug");
+                                    }
+                                    let needs_binding =
+                                        matches!(method, super::app_port::AppMethod::BindApp)
+                                            || (matches!(
+                                                method,
+                                                super::app_port::AppMethod::LaunchApp
+                                            ) && args["bind"] == true);
+                                    let ctx = AppCallCtx {
+                                        thread: thread_id,
+                                        run_id: goat2_contracts::RunId::new(run_id),
+                                        turn_id: turn_id.into(),
+                                        cell_id: cell_id.into(),
+                                        call_id: frame["callId"]
+                                            .as_u64()
+                                            .ok_or(ChildError::Protocol)?,
+                                        binding,
+                                        deadline,
+                                    };
+                                    let call_id = ctx.call_id;
+                                    landed.lock().unwrap().insert(call_id);
+                                    let result = engine.call(ctx, method, args).await;
+                                    let effect = match &result {
+                                        Ok(reply) => reply.effect,
+                                        Err(error) => error.effect(),
+                                    };
+                                    if !effect.may_have_landed() {
+                                        landed.lock().unwrap().remove(&call_id);
+                                    }
+                                    match result {
+                                        Ok(mut reply) => {
+                                            if needs_binding {
+                                                let parsed = serde_json::from_value::<
+                                                    super::app_port::AppBinding,
+                                                >(
+                                                    reply
+                                                        .value
+                                                        .get("binding")
+                                                        .unwrap_or(&reply.value)
+                                                        .clone(),
+                                                );
+                                                match parsed {
+                                                    Ok(binding) => {
+                                                        let id = crate::util::new_id("target");
+                                                        let reference = json!({"kind":"app","environmentId":thread,"runId":run_id,"turnId":turn_id,"id":id,"generation":1});
+                                                        bindings.lock().unwrap().refs.insert(
+                                                            id,
+                                                            (reference.clone(), binding),
+                                                        );
+                                                        if let Some(object) =
+                                                            reply.value.as_object_mut()
+                                                        {
+                                                            object.insert(
+                                                                "targetRef".into(),
+                                                                reference,
+                                                            );
+                                                        }
+                                                    }
+                                                    Err(_) => {
+                                                        self.send(&json!({"t":"reply","cellId":cell_id,"callId":frame["callId"],"error":{"code":"invalid_binding","message":"The app engine returned an invalid binding.","effectStarted":reply.effect.may_have_landed()}})).await?;
+                                                        continue;
+                                                    }
+                                                }
+                                            }
+                                            json!({"result":{"v":reply.value}})
+                                        }
+                                        Err(error) => {
+                                            json!({"error":{"code":error.code(),"message":error.message(),"nextStep":error.next_step(),"effectStarted":error.effect().may_have_landed(),"safety":{"possibleCommit":error.effect().may_have_landed()}}})
+                                        }
+                                    }
+                                }
+                            };
+                            let mut reply =
+                                json!({"t":"reply", "cellId":cell_id, "callId":frame["callId"]});
+                            reply
+                                .as_object_mut()
+                                .unwrap()
+                                .extend(response.as_object().unwrap().clone());
+                            self.send(&reply).await?;
+                            continue;
+                        }
+                        let error = if app.is_some() {
+                            json!({"code":"computer_use_unavailable", "message":"Computer use is not available on this device yet", "effectStarted":false, "nextStep":"Computer use is not available on this device yet"})
+                        } else {
+                            json!({"code":"unavailable", "message":"screen targets are not connected yet", "effectStarted":false, "nextStep":"Connect a screen target."})
+                        };
+                        self.send(&json!({"t":"reply", "cellId":cell_id, "callId":frame["callId"], "error":error})).await?;
                     }
                     _ => return Err(ChildError::Protocol),
                 }
@@ -263,6 +470,181 @@ impl Drop for ScreenChild {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+    /// A child that speaks the frame protocol directly, so the host's own checks are tested
+    /// without the real child's checks in front of them. The handshake (ready line) proves it
+    /// started before the cell deadline is armed.
+    fn protocol_child(dir: &std::path::Path, calls: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let body = format!(
+            "#!/bin/sh\necho '{{\"t\":\"hello\",\"version\":1}}'\nread boot\necho '{{\"t\":\"ready\",\"version\":1}}'\nread cell\n{calls}echo '{{\"t\":\"result\",\"cellId\":\"cell\",\"status\":\"completed\"}}'\nread end\n"
+        );
+        let path = dir.join("protocol-child");
+        let source = dir.join("protocol-child.src");
+        std::fs::write(&source, body).unwrap();
+        assert!(
+            std::process::Command::new("cp")
+                .arg(&source)
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        path
+    }
+
+    fn call_line(id: u64, method: &str, args: &str, target: Option<&str>) -> String {
+        let target = target
+            .map(|t| format!(",\"targetRef\":{t}"))
+            .unwrap_or_default();
+        format!(
+            "echo '{{\"t\":\"call\",\"runId\":\"run\",\"turnId\":\"turn\",\"cellId\":\"cell\",\"callId\":{id},\"method\":\"{method}\",\"args\":[{args}]{target}}}'\nread reply\n"
+        )
+    }
+
+    async fn run_protocol_child(
+        calls: &str,
+    ) -> (
+        Result<Value, ChildError>,
+        std::sync::Arc<super::super::app_port::fake::FakeApp>,
+        std::collections::BTreeSet<u64>,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let app = std::sync::Arc::new(super::super::app_port::fake::FakeApp::new());
+        let landed = std::sync::Arc::new(std::sync::Mutex::new(Default::default()));
+        let mut child = ScreenChild::spawn(&protocol_child(dir.path(), calls))
+            .await
+            .unwrap();
+        let result = child
+            .run_with_engine(
+                CellRequest {
+                    run_id: "run",
+                    turn_id: "turn",
+                    cell_id: "cell",
+                    code: "",
+                    reset: false,
+                    limits: json!({}),
+                    wall_ms: 30_000,
+                },
+                "thread",
+                Some(app.clone()),
+                Default::default(),
+                landed.clone(),
+            )
+            .await;
+        let landed = landed.lock().unwrap().clone();
+        (result, app, landed)
+    }
+
+    #[tokio::test]
+    async fn a_reused_call_id_ends_the_cell_and_keeps_the_possibly_landed_call() {
+        let calls = call_line(1, "launch_app", "{\"name\":\"X\"}", None)
+            + &call_line(1, "list_apps", "{}", None);
+        let (result, app, landed) = run_protocol_child(&calls).await;
+        assert!(matches!(result, Err(ChildError::Protocol)), "{result:?}");
+        assert_eq!(
+            app.calls().len(),
+            1,
+            "the reused id never reaches the engine"
+        );
+        assert!(
+            landed.contains(&1),
+            "a later result cannot erase a possibly landed call"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_host_refuses_a_seventeenth_call_from_a_child_without_its_own_limit() {
+        let calls: String = (1..=17)
+            .map(|id| call_line(id, "list_apps", "{}", None))
+            .collect();
+        let (result, app, _) = run_protocol_child(&calls).await;
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(app.calls().len(), 16);
+    }
+
+    #[tokio::test]
+    async fn the_host_refuses_a_forged_target_from_a_child_without_its_own_checks() {
+        let calls = call_line(
+            1,
+            "click",
+            "{}",
+            Some("{\"kind\":\"app\",\"id\":\"forged\"}"),
+        ) + &call_line(2, "click", "{}", None);
+        let (result, app, landed) = run_protocol_child(&calls).await;
+        assert!(result.is_ok(), "{result:?}");
+        assert!(
+            app.calls().is_empty(),
+            "no engine call for a forged or missing target"
+        );
+        assert!(landed.is_empty());
+    }
+
+    #[test]
+    fn host_call_budget_refuses_seventeenth_call() {
+        let mut budget = CallBudget::default();
+        for _ in 0..16 {
+            assert!(budget.admit());
+        }
+        assert!(!budget.admit());
+        assert!(!budget.admit());
+    }
+
+    #[test]
+    fn rejects_forged_mismatched_and_cross_turn_references() {
+        use super::super::app_port::AppBinding;
+        let original = json!({"id":"opaque", "turnId":"one", "kind":"app"});
+        let mut table = Bindings {
+            turn: "one".into(),
+            ..Bindings::default()
+        };
+        table.refs.insert(
+            "opaque".into(),
+            (
+                original.clone(),
+                AppBinding {
+                    pid: 2,
+                    window_id: 3,
+                },
+            ),
+        );
+        assert!(
+            table
+                .resolve("one", Some(&original), Some(&original))
+                .is_some()
+        );
+        assert!(
+            table
+                .resolve("two", Some(&original), Some(&original))
+                .is_none()
+        );
+        assert!(
+            table
+                .resolve("one", Some(&json!({"id":"forged"})), Some(&original))
+                .is_none()
+        );
+        assert!(
+            table
+                .resolve("one", Some(&original), Some(&json!({"id":"other"})))
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn app_calls_without_engine_explain_unavailability() {
+        let mut child = ScreenChild::spawn(&crate::screen::test_support::ensure_helper())
+            .await
+            .unwrap();
+        let result = child.run(CellRequest {
+            run_id: "run", turn_id: "turn", cell_id: "cell",
+            code: "try { await screen.list_apps() } catch (e) { ({code:e.code, nextStep:e.nextStep, nothingSent:e.nothingSent}) }",
+            reset: false, limits: json!({}), wall_ms: 30_000,
+        }).await.unwrap();
+        assert_eq!(
+            result["value"],
+            json!({"code":"computer_use_unavailable", "nextStep":"Computer use is not available on this device yet", "nothingSent":true})
+        );
+    }
 
     #[tokio::test]
     async fn helper_has_own_process_group_and_lower_priority() {
