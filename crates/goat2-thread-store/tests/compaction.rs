@@ -112,6 +112,9 @@ fn same_thread(a: &Store, b: &Store) {
         c.updated_at = String::new();
         c.last_activity_at = None;
         c.latest_run_completed_at = None;
+        // C5-34 times come from each copy's own write time too.
+        c.created_at = None;
+        c.latest_user_message_at = None;
         c.epoch = Epoch::new("e");
         c
     };
