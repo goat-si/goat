@@ -333,7 +333,9 @@ pub enum ClientFrame {
     /// [crate::ProjectCreateInput] (v1 `project.create`, `apps/server/src/mcp/toolkits/project/tools.ts:96-101`,
     /// `ProjectCreatePayload` `packages/contracts/src/project.ts:194-200` @ 916b5ccc1b2) laid flat in the
     /// frame, decoded by the same decoder: the same field types and bounds, `defaultModelSelection`
-    /// absent or null for none, the other optional fields absent-only. The input's own retry key is
+    /// absent or null for none, the other optional fields absent-only (the real host refuses a
+    /// non-null `defaultModelSelection` here with `invalid_request` / `project_invalid`, as v1
+    /// records none at create: set it with `update_project`). The input's own retry key is
     /// this frame's `clientRequestId`. Without `workspaceRoot` GOAT creates a Git repository from the
     /// title in its own projects folder; a folder that another live project has is refused.
     ///
@@ -346,8 +348,14 @@ pub enum ClientFrame {
     /// `ProjectOperationError`, mapped to unavailable: a missing or non-directory folder, or the
     /// projects store could not be read or written). The codes are GOAT 2's choice; v1's MCP layer
     /// maps `ProjectOperationError` to `unavailable` and the other four to `invalid_request` (`apps/server/src/mcp/toolkits/project/handlers.ts:23-34`).
-    /// Until lane P5-P wires them, the real host answers all four with `not_available` through
-    /// normal deduplication.
+    /// The real host serves all four (P5-P, goat2 0b589a78fec). Two cases still answer
+    /// `unavailable` / `not_available` through normal deduplication until P5-P's next slices: a
+    /// `create_project` without `workspaceRoot` (v1 starts a title-only project in its managed
+    /// projects folder) and a forced `delete_project` of a project that still has threads (the
+    /// cascade through thread delete).
+    /// A host whose `projects.json` could not be opened at start answers every project frame
+    /// `unavailable` / `not_available` until it restarts; `project_operation` is a store failure
+    /// after the store opened.
     #[serde(deserialize_with = "closed_create_project")]
     #[schemars(extend("additionalProperties" = false))]
     CreateProject {
@@ -2239,8 +2247,9 @@ pub enum HostFrame {
     ///
     /// Every machine-scoped reset, live or on resume or for a machine that left, is followed by that machine's
     /// fresh cards (possibly none) and then a `cards_caught_up` carrying the whole cursor (for a machine that
-    /// left, without an entry for it). So a client ends that machine's replay at the next `cards_caught_up`:
-    /// a card of that machine it held before the reset and did not get again is gone.
+    /// left, without an entry for it). So a client drops that machine's cards at the reset, as above, treats
+    /// the machine as replaying, and ends the replay at the next `cards_caught_up`: the cards it got in
+    /// between are that machine's current cards.
     CardsReset {
         sub_id: String,
         reason: ResetReason,
@@ -2281,8 +2290,10 @@ pub enum HostFrame {
         card_seq: u64,
     },
     /// The subscription holds everything up to `cursor`, which is the whole cursor (local and remotes); the
-    /// client keeps the latest one it got. Later frames on the same subscription are allowed (a slow machine
-    /// caught up): each carries the whole cursor and is never behind an earlier one on that subscription,
+    /// client keeps the latest one it got. Later frames on the same subscription follow every live
+    /// machine-scoped `cards_reset` (a reset on resume comes before the first one; see there) and may also
+    /// come when a slow machine catches up: each carries the whole
+    /// cursor and is never behind an earlier one on that subscription,
     /// meaning per entry: the local `cardSeq` and each machine's `cardSeq` never fall within the same epoch
     /// (a machine-scoped reset in between starts that machine over). The host batches them (never one per
     /// card). For a cursorless subscription with `includeRemote`, the first one comes only after the local

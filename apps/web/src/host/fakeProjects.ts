@@ -4,6 +4,9 @@
 // folder by inode); the demo has no disk, so it compares folders as v1's open-workspace client does (findProjectByPath
 // with normalizeProjectPathForComparison) and titles a new project with v1's inferProjectTitleFromPath, copied below
 // from v1 @916b5ccc1b2 (docs/PROVENANCE.md).
+// Without a disk the demo treats every folder as present, so it never answers unavailable / project_operation (a
+// missing or non-directory folder on the real host). demoFolderExists (fakeWorkspace.ts) covers paths inside the demo
+// workspace tree, not project folders, so it is not used here.
 import type { Project } from "@goat2/contracts-rs";
 import type { ClientFrame, CommandError, CommandValue } from "./wire.ts";
 

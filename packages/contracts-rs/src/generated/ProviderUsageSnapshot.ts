@@ -7,10 +7,12 @@ import type { ProviderUsageWindow } from "./ProviderUsageWindow.ts";
  * The latest rate limits the host saw for one provider instance (and account), from engine
  * events only (v1 `account.rate-limits.updated`, `ServerProviderUsageLimits` subset). Feeds the
  * composer usage ring; nothing is fetched when a menu opens. `checkedAt` is when the driver
- * last handed these windows over: today the Codex driver sends only changed windows, so it means
- * "when they last changed"; with lane B's planned re-emit of unchanged observations (at most once
- * per 60 s per session) it becomes "last verified". A replayed frame carries the stored value,
- * not a fresh observation, so a UI labels it "as of checkedAt".
+ * last handed these windows over. The Codex driver (lane B, goat2 b99b3a1138c) hands changed
+ * windows over at once and unchanged ones again on an observation at least 60 s after that
+ * session's last hand-over (a rate-limit update, or its one read when the session opens; a new
+ * session hands its windows over at once), so `checkedAt` is the last time a session verified
+ * them, up to 60 s behind its latest observation. A replayed frame
+ * carries the stored value, not a fresh observation, so a UI labels it "as of checkedAt".
  */
 export type ProviderUsageSnapshot = { providerInstanceId: ProviderInstanceId, accountId?: string, checkedAt: string, windows: Array<ProviderUsageWindow>,
 /**
