@@ -61,6 +61,8 @@ pub struct PrepareExtras {
     /// (`refs/goat/snapshots/fork-<uuid>`, P5-K), applied in the new worktree under the creation
     /// lock.
     pub carry_snapshot: Option<String>,
+    #[serde(default)]
+    pub carry_snapshot_oid: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +90,8 @@ pub enum PrepareProgress {
     Planned { branch: String },
     /// Git made the worktree.
     Created(CreatedCheckout),
+    /// The carried snapshot ref was consumed after the checkout was durably recorded.
+    SnapshotConsumed { reference: String, oid: String },
 }
 
 /// Records [`PrepareProgress`] durably; an error stops a `Planned` step before git runs.
@@ -226,6 +230,8 @@ fn git_reason(reason: GitFailureReason) -> (PreparationFailureReason, bool) {
     match reason {
         GitFailureReason::DiskSpace => (PreparationFailureReason::DiskSpace, true),
         GitFailureReason::BranchAlreadyExists => (PreparationFailureReason::BranchConflict, true),
+        // The snapshot ref stays available so Retry can carry the same changes again.
+        GitFailureReason::Carry => (PreparationFailureReason::Add, true),
         GitFailureReason::InvalidInput => (PreparationFailureReason::InvalidInput, false),
         _ => (PreparationFailureReason::Add, true),
     }
@@ -246,12 +252,20 @@ pub async fn prepare_with(
     on_progress: OnProgress<'_>,
 ) -> Result<Prepared, PreparationFailure> {
     let log = Log(Arc::new(Mutex::new(PreparationLog::new())));
-    if req.extras.carry_snapshot.is_some() {
-        // Carrying a fork's uncommitted changes needs P5-K's create_worktree support; until it
-        // is in, the start fails with the reason instead of silently leaving the changes behind.
+    if req.extras.carry_snapshot.is_some()
+        && !matches!(req.strategy, WorkspaceStrategy::Worktree { .. })
+    {
         return Err(PreparationFailure {
-            error: "This host build cannot carry uncommitted changes into a new worktree yet."
-                .into(),
+            error: "Carrying uncommitted changes requires a new worktree.".into(),
+            can_retry: false,
+            reason: PreparationFailureReason::InvalidInput,
+            log: None,
+            created: None,
+        });
+    }
+    if req.extras.carry_snapshot.is_some() && req.extras.carry_snapshot_oid.is_none() {
+        return Err(PreparationFailure {
+            error: "This fork's snapshot identity is missing; its ref was kept.".into(),
             can_retry: false,
             reason: PreparationFailureReason::InvalidInput,
             log: None,
@@ -355,6 +369,44 @@ pub async fn prepare_with(
             // generated one.
             if let Some(resume) = &resume {
                 if resumable(git, req, resume).await {
+                    if let (Some(reference), Some(oid)) =
+                        (&req.extras.carry_snapshot, &req.extras.carry_snapshot_oid)
+                    {
+                        // The checkout can come from the failure card when the previous Created
+                        // write failed. Persist it before consuming the snapshot ref.
+                        on_progress(PrepareProgress::Created(resume.clone())).map_err(|e| {
+                            let mut f = fail(
+                                &log,
+                                PreparationFailureReason::Add,
+                                true,
+                                format!("Could not record the existing worktree: {e}"),
+                            );
+                            f.created = Some(Box::new(resume.clone()));
+                            f
+                        })?;
+                        cleanup_carried_snapshot(git, &req.project_root, reference, oid, true)
+                            .await
+                            .map_err(|e| {
+                                let mut f =
+                                    fail(&log, PreparationFailureReason::Add, true, e.detail);
+                                f.created = Some(Box::new(resume.clone()));
+                                f
+                            })?;
+                        on_progress(PrepareProgress::SnapshotConsumed {
+                            reference: reference.clone(),
+                            oid: oid.clone(),
+                        })
+                        .map_err(|e| {
+                            let mut f = fail(
+                                &log,
+                                PreparationFailureReason::Add,
+                                true,
+                                format!("Could not record snapshot consumption: {e}"),
+                            );
+                            f.created = Some(Box::new(resume.clone()));
+                            f
+                        })?;
+                    }
                     log.note(&format!(
                         "Continuing in the worktree {} made earlier.",
                         resume.path
@@ -483,6 +535,8 @@ pub async fn prepare_with(
                 reuse_existing_branch: true,
                 // ...but never a checkout of it: only one recorded as made is continued (above).
                 adopt_existing_checkout: false,
+                carry_snapshot: req.extras.carry_snapshot.clone(),
+                carry_snapshot_oid: req.extras.carry_snapshot_oid.clone(),
             };
             let sink = |l: &str| log.note(l);
             // Durable before git runs: a stop from here on leaves a branch Retry can find.
@@ -521,6 +575,39 @@ pub async fn prepare_with(
                 f.created = Some(Box::new(checkout));
                 return Err(f);
             }
+            if let (Some(reference), Some(oid)) =
+                (&req.extras.carry_snapshot, &created.carry_snapshot_oid)
+            {
+                cleanup_carried_snapshot(git, &req.project_root, reference, oid, false)
+                    .await
+                    .map_err(|e| {
+                        let mut f = fail(&log, PreparationFailureReason::Add, true, e.detail);
+                        f.created = Some(Box::new(checkout.clone()));
+                        f
+                    })?;
+                #[cfg(test)]
+                {
+                    let pause = test_hooks::AFTER_DELETE.lock().unwrap().remove(reference);
+                    if let Some(pause) = pause {
+                        pause.ready.notify_one();
+                        pause.release.notified().await;
+                    }
+                }
+                on_progress(PrepareProgress::SnapshotConsumed {
+                    reference: reference.clone(),
+                    oid: oid.clone(),
+                })
+                .map_err(|e| {
+                    let mut f = fail(
+                        &log,
+                        PreparationFailureReason::Add,
+                        true,
+                        format!("Could not record snapshot consumption: {e}"),
+                    );
+                    f.created = Some(Box::new(checkout.clone()));
+                    f
+                })?;
+            }
             run_setup(&created.path, &req.project_root, &req.shell, &log)
                 .await
                 .map_err(|mut f| {
@@ -534,6 +621,68 @@ pub async fn prepare_with(
             workspace.preparation = Some(WorktreePreparation::Ready);
             Ok(Prepared { workspace })
         }
+    }
+}
+
+async fn cleanup_carried_snapshot(
+    git: &Git,
+    root: &Path,
+    reference: &str,
+    oid: &str,
+    allow_missing: bool,
+) -> Result<(), super::git::GitCommandError> {
+    #[cfg(test)]
+    if test_hooks::FAIL_CLEANUP.lock().unwrap().remove(reference) {
+        return Err(super::git::GitCommandError::new(
+            "fork snapshot cleanup",
+            root,
+            GitFailureReason::Carry,
+            "Injected snapshot cleanup failure",
+        ));
+    }
+    let result = git
+        .run(
+            "fork snapshot cleanup",
+            root,
+            &["update-ref", "-d", reference, oid],
+            super::git::GitOptions::default(),
+        )
+        .await;
+    match result {
+        Ok(_) => Ok(()),
+        Err(error) if allow_missing => {
+            let symbolic = git
+                .run(
+                    "fork snapshot inspection",
+                    root,
+                    &["symbolic-ref", "--quiet", reference],
+                    super::git::GitOptions {
+                        allow_non_zero_exit: true,
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            if symbolic.exit_code != Some(1) {
+                return Err(error);
+            }
+            let exists = git
+                .run(
+                    "fork snapshot inspection",
+                    root,
+                    &["show-ref", "--verify", "--quiet", reference],
+                    super::git::GitOptions {
+                        allow_non_zero_exit: true,
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            if exists.exit_code == Some(1) {
+                Ok(())
+            } else {
+                Err(error)
+            }
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -639,4 +788,18 @@ fn goat_json_setup_script(worktree: &Path) -> Option<ProjectScriptSpec> {
         })
         .collect();
     setup_project_script(&scripts).cloned()
+}
+
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    pub(crate) static FAIL_CLEANUP: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashSet<String>>,
+    > = std::sync::LazyLock::new(Default::default);
+    pub(crate) struct Pause {
+        pub ready: tokio::sync::Notify,
+        pub release: tokio::sync::Notify,
+    }
+    pub(crate) static AFTER_DELETE: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<Pause>>>,
+    > = std::sync::LazyLock::new(Default::default);
 }

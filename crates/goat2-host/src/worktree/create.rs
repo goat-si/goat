@@ -78,6 +78,8 @@ pub struct CreateWorktreeInput {
     /// made, so a checkout found here (another launch's, or one made in between) is refused,
     /// and `git worktree add` itself refuses a branch checked out after this check.
     pub adopt_existing_checkout: bool,
+    pub carry_snapshot: Option<String>,
+    pub carry_snapshot_oid: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -119,6 +121,7 @@ pub struct CreatedWorktree {
     pub include: Option<IncludeReport>,
     /// Free space is low (v1 elevated level); the worktree was still made.
     pub disk_warning: Option<String>,
+    pub carry_snapshot_oid: Option<String>,
 }
 
 /// Creation locks this process holds (by reason) until [`release_worktree`].
@@ -904,6 +907,11 @@ pub async fn create_worktree(
         }
         fast_forwarded = state.tip != state.base_sha;
         if let Some(at) = &checked_out_at {
+            if input.carry_snapshot.is_some() {
+                return Err(conflict(
+                    "already has a worktree; carrying changes requires a new checkout".into(),
+                ));
+            }
             let at_str = at.to_string_lossy();
             if !input.adopt_existing_checkout {
                 return Err(conflict(format!(
@@ -1041,6 +1049,7 @@ pub async fn create_worktree(
         scratch: None,
         include: None,
         disk_warning,
+        carry_snapshot_oid: None,
     };
     if let Some(status) = &created.directory {
         ensure_unindexed(&status.directory).await;
@@ -1224,6 +1233,42 @@ pub async fn create_worktree(
         guard = Some(lock_guard);
         #[cfg(test)]
         test_hooks::pause_after_add(new_branch).await;
+    }
+
+    if let Some(ref_name) = input.carry_snapshot.as_deref() {
+        let carried = match input.carry_snapshot_oid.as_deref() {
+            Some(oid) => super::carry::carry_uncommitted(git, &path, ref_name, oid, log).await,
+            None => Err(GitCommandError::new(
+                OP,
+                &path,
+                GitFailureReason::Carry,
+                "Fork snapshot identity is missing.",
+            )),
+        };
+        match carried {
+            Ok(oid) => created.carry_snapshot_oid = Some(oid),
+            Err(mut error) => {
+                error.reason = GitFailureReason::Carry;
+                if let Some(g) = guard.as_mut() {
+                    unlock_if_ours(git, cwd, &path, &g.reason).await;
+                }
+                let retained = super::remove::remove_worktree(git, cwd, &path, true)
+                    .await
+                    .is_err()
+                    || path.exists();
+                if retained {
+                    error.detail = format!(
+                        "{}; unfinished worktree retained at {}",
+                        error.detail,
+                        path.display()
+                    );
+                } else if let Some(g) = guard.as_mut() {
+                    ACTIVE_LOCKS.lock().unwrap().remove(&g.reason);
+                    g.armed = false;
+                }
+                return Err(error);
+            }
+        }
     }
 
     if path.join(".gitmodules").exists() {

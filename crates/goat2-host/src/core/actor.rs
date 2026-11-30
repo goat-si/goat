@@ -2184,14 +2184,24 @@ impl Actor {
                 log: None,
                 created: None,
             }),
+            Ok(None) if self.host.inner.store.card(&self.id).is_some_and(|card| card.forked_from.is_some()) => {
+                Err(crate::worktree::prepare::PreparationFailure {
+                    error: "This fork's saved worktree launch is missing; its uncommitted changes cannot be recovered.".into(),
+                    can_retry: false,
+                    reason: goat2_contracts::PreparationFailureReason::InvalidInput,
+                    log: None,
+                    created: None,
+                })
+            }
             Ok(saved) => {
                 let saved_ref = saved.as_ref();
                 let request = crate::worktree::wiring::request(
                     &self.host.inner.opts,
                     workspace,
                     strategy.or_else(|| saved_ref.map(|s| s.strategy.clone())),
-                    extras
-                        .or_else(|| saved_ref.map(|s| s.extras.clone()))
+                    saved_ref
+                        .map(|s| s.extras.clone())
+                        .or(extras)
                         .unwrap_or_default(),
                     saved_ref,
                 );
@@ -2206,6 +2216,7 @@ impl Actor {
                             extras: req.extras.clone(),
                             planned_branch: None,
                             created: None,
+                            fork_admission: None,
                         },
                     )
                     .map(|()| req)

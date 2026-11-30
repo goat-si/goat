@@ -1120,6 +1120,7 @@ async fn a_branch_that_cannot_be_recorded_makes_no_worktree() {
     let refuse = |p: PrepareProgress| match p {
         PrepareProgress::Planned { .. } => Err(std::io::Error::other("disk full")),
         PrepareProgress::Created(_) => Ok(()),
+        PrepareProgress::SnapshotConsumed { .. } => Ok(()),
     };
     let failure = prepare_with(&Git::default(), &req, &refuse)
         .await

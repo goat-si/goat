@@ -21,7 +21,40 @@ struct Harness {
 }
 
 async fn harness() -> Harness {
+    harness_with_git(false).await
+}
+
+async fn harness_with_git(with_git: bool) -> Harness {
     let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    if with_git {
+        std::fs::create_dir(&repo).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.email", "test@example.com"],
+            &["config", "user.name", "Test"],
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .current_dir(&repo)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        std::fs::write(repo.join("tracked"), "base\n").unwrap();
+        for args in [&["add", "."][..], &["commit", "-q", "-m", "initial"]] {
+            assert!(
+                std::process::Command::new("git")
+                    .current_dir(&repo)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+    }
     let (store, _) = LaneAStore::open(dir.path()).unwrap();
     let store = Arc::new(store);
     let fake = FakeEngine::new(FakeScript::default());
@@ -37,10 +70,13 @@ async fn harness() -> Harness {
     caps.context.can_consume_handoff_summaries = true;
     caps.context.supports_full_thread_handoff = true;
     fake.set_fork_capabilities(caps);
-    let card: ThreadCard = serde_json::from_str(include_str!(
+    let mut card: ThreadCard = serde_json::from_str(include_str!(
         "../../goat2-contracts/tests/fixtures/thread_card/example.json"
     ))
     .unwrap();
+    if with_git {
+        card.engine.cwd = repo.to_string_lossy().into_owned();
+    }
     let source = ThreadId::new("fork-source");
     store
         .create(
@@ -149,6 +185,761 @@ fn frame(source: &ThreadId, key: &str, title: Option<&str>, worktree: bool) -> C
         value["worktree"] = serde_json::json!({});
     }
     serde_json::from_value(value).unwrap()
+}
+
+#[tokio::test]
+async fn worktree_fork_prepares_carried_content_before_first_run() {
+    let t = harness_with_git(true).await;
+    let repo = t._dir.path().join("repo");
+    std::fs::write(repo.join("tracked"), "changed\n").unwrap();
+    std::fs::write(repo.join("new"), "new\n").unwrap();
+    let request = frame(&t.source, "worktree-success", None, true);
+    let id = t
+        .host
+        .command(request.clone())
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    assert_eq!(
+        t.host.command(request).await.unwrap().thread_id,
+        Some(id.clone())
+    );
+    let card = t.host.store().card(&id).unwrap();
+    assert_eq!(
+        card.workspace.unwrap().preparation,
+        Some(goat2_contracts::WorktreePreparation::Preparing)
+    );
+    send_input(&t, &id, "worktree-first", "hello").await;
+    wait_for("fork first run", || {
+        t.fake
+            .turn_attempts()
+            .iter()
+            .any(|(thread, _)| thread == &id)
+    })
+    .await;
+    let workspace = t.host.store().card(&id).unwrap().workspace.unwrap();
+    assert_eq!(
+        workspace.preparation,
+        Some(goat2_contracts::WorktreePreparation::Ready)
+    );
+    let path = std::path::PathBuf::from(workspace.worktree_path.unwrap());
+    assert_eq!(std::fs::read(path.join("tracked")).unwrap(), b"changed\n");
+    assert_eq!(std::fs::read(path.join("new")).unwrap(), b"new\n");
+    assert_eq!(std::fs::read(repo.join("tracked")).unwrap(), b"changed\n");
+}
+
+#[tokio::test]
+async fn worktree_fork_without_uncommitted_changes_starts_clean() {
+    let t = harness_with_git(true).await;
+    let repo = t._dir.path().join("repo");
+    std::fs::write(repo.join("tracked"), "changed\n").unwrap();
+    std::fs::write(repo.join("new"), "new\n").unwrap();
+    let request = serde_json::from_value(serde_json::json!({
+        "type":"fork_thread", "reqId":"r", "clientRequestId":"clean-fork",
+        "threadId":t.source, "worktree":{"includeUncommitted":false}
+    }))
+    .unwrap();
+    let id = t.host.command(request).await.unwrap().thread_id.unwrap();
+    send_input(&t, &id, "clean-first", "hello").await;
+    wait_for("clean fork first run", || {
+        t.fake
+            .turn_attempts()
+            .iter()
+            .any(|(thread, _)| thread == &id)
+    })
+    .await;
+    let workspace = t.host.store().card(&id).unwrap().workspace.unwrap();
+    let path = std::path::PathBuf::from(workspace.worktree_path.unwrap());
+    assert_eq!(std::fs::read(path.join("tracked")).unwrap(), b"base\n");
+    assert!(!path.join("new").exists());
+    assert_eq!(std::fs::read(repo.join("tracked")).unwrap(), b"changed\n");
+}
+
+#[tokio::test]
+async fn worktree_fork_retains_snapshot_across_restart() {
+    let t = harness_with_git(true).await;
+    let repo = t._dir.path().join("repo");
+    std::fs::write(repo.join("tracked"), "captured\n").unwrap();
+    let id = t
+        .host
+        .command(frame(&t.source, "restart-carry", None, true))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    t.host.shutdown().await;
+    std::fs::write(repo.join("tracked"), "later\n").unwrap();
+    let opts = HostOptions::new(
+        t._dir.path().to_path_buf(),
+        2,
+        "token".into(),
+        "/tmp".into(),
+    );
+    let host = Host::open(
+        opts,
+        t.host.store().clone(),
+        Arc::new(t.fake.clone()),
+        StallRecorder::open(t._dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+    let restarted = Harness {
+        _dir: t._dir,
+        host,
+        fake: t.fake,
+        source: t.source,
+    };
+    send_input(&restarted, &id, "after-restart-carry", "hello").await;
+    wait_for("interrupted preparation", || {
+        restarted
+            .host
+            .store()
+            .card(&id)
+            .unwrap()
+            .workspace
+            .unwrap()
+            .preparation
+            == Some(goat2_contracts::WorktreePreparation::Failed)
+    })
+    .await;
+    restarted
+        .host
+        .command(ClientFrame::RetryThread {
+            req_id: "r".into(),
+            client_request_id: "retry-carry".into(),
+            thread_id: id.clone(),
+        })
+        .await
+        .unwrap();
+    wait_for("carried fork run", || {
+        restarted
+            .fake
+            .turn_attempts()
+            .iter()
+            .any(|(thread, _)| thread == &id)
+    })
+    .await;
+    let workspace = restarted.host.store().card(&id).unwrap().workspace.unwrap();
+    let path = std::path::PathBuf::from(workspace.worktree_path.unwrap());
+    assert_eq!(std::fs::read(path.join("tracked")).unwrap(), b"captured\n");
+    assert_eq!(std::fs::read(repo.join("tracked")).unwrap(), b"later\n");
+}
+
+#[tokio::test]
+async fn worktree_fork_replays_when_recording_stopped_after_card_creation() {
+    let t = harness_with_git(true).await;
+    let repo = t._dir.path().join("repo");
+    std::fs::write(repo.join("tracked"), "captured\n").unwrap();
+    let request = frame(&t.source, "record-gap", None, true);
+    let id = t
+        .host
+        .command(request.clone())
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let lines = t.host.store().read_after(&id, 0).unwrap();
+    let LogEvent::ThreadCreated(created) = &lines[0].event else {
+        panic!("missing thread.created")
+    };
+    let created = created.clone();
+    t.host.shutdown().await;
+    t.host.store().delete(&id).unwrap();
+    t.host.store().create(&id, created).unwrap();
+    let opts = HostOptions::new(
+        t._dir.path().to_path_buf(),
+        2,
+        "token".into(),
+        "/tmp".into(),
+    );
+    let host = Host::open(
+        opts,
+        t.host.store().clone(),
+        Arc::new(t.fake.clone()),
+        StallRecorder::open(t._dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+    let restarted = Harness {
+        _dir: t._dir,
+        host,
+        fake: t.fake,
+        source: t.source,
+    };
+    assert_eq!(
+        restarted.host.command(request).await.unwrap().thread_id,
+        Some(id.clone())
+    );
+    send_input(&restarted, &id, "gap-first", "hello").await;
+    wait_for("interrupted fork", || {
+        restarted
+            .host
+            .store()
+            .card(&id)
+            .unwrap()
+            .workspace
+            .unwrap()
+            .preparation
+            == Some(goat2_contracts::WorktreePreparation::Failed)
+    })
+    .await;
+    restarted
+        .host
+        .command(ClientFrame::RetryThread {
+            req_id: "r".into(),
+            client_request_id: "gap-retry".into(),
+            thread_id: id.clone(),
+        })
+        .await
+        .unwrap();
+    wait_for("fork run after gap", || {
+        restarted
+            .fake
+            .turn_attempts()
+            .iter()
+            .any(|(thread, _)| thread == &id)
+    })
+    .await;
+    let path = restarted
+        .host
+        .store()
+        .card(&id)
+        .unwrap()
+        .workspace
+        .unwrap()
+        .worktree_path
+        .unwrap();
+    assert_eq!(
+        std::fs::read(std::path::Path::new(&path).join("tracked")).unwrap(),
+        b"captured\n"
+    );
+}
+
+#[tokio::test]
+async fn worktree_fork_reuses_launch_saved_before_card() {
+    let t = harness_with_git(true).await;
+    let repo = t._dir.path().join("repo");
+    std::fs::write(repo.join("tracked"), "first\n").unwrap();
+    let request = frame(&t.source, "pre-card-gap", None, true);
+    let id = t
+        .host
+        .command(request.clone())
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let refs_before = std::process::Command::new("git")
+        .current_dir(&repo)
+        .args([
+            "for-each-ref",
+            "--format=%(refname) %(objectname)",
+            "refs/goat/snapshots",
+        ])
+        .output()
+        .unwrap()
+        .stdout;
+    assert_eq!(String::from_utf8_lossy(&refs_before).lines().count(), 1);
+    t.host.shutdown().await;
+    t.host.store().delete(&id).unwrap();
+    std::fs::write(repo.join("tracked"), "second\n").unwrap();
+    let opts = HostOptions::new(
+        t._dir.path().to_path_buf(),
+        2,
+        "token".into(),
+        "/tmp".into(),
+    );
+    let host = Host::open(
+        opts,
+        t.host.store().clone(),
+        Arc::new(t.fake.clone()),
+        StallRecorder::open(t._dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+    let restarted = Harness {
+        _dir: t._dir,
+        host,
+        fake: t.fake,
+        source: t.source,
+    };
+    assert_eq!(
+        restarted.host.command(request).await.unwrap().thread_id,
+        Some(id.clone())
+    );
+    let refs_after = std::process::Command::new("git")
+        .current_dir(&repo)
+        .args([
+            "for-each-ref",
+            "--format=%(refname) %(objectname)",
+            "refs/goat/snapshots",
+        ])
+        .output()
+        .unwrap()
+        .stdout;
+    assert_eq!(refs_before, refs_after);
+    send_input(&restarted, &id, "pre-card-first", "hello").await;
+    wait_for("fork after pre-card interruption", || {
+        restarted
+            .fake
+            .turn_attempts()
+            .iter()
+            .any(|(thread, _)| thread == &id)
+    })
+    .await;
+    let path = restarted
+        .host
+        .store()
+        .card(&id)
+        .unwrap()
+        .workspace
+        .unwrap()
+        .worktree_path
+        .unwrap();
+    assert_eq!(
+        std::fs::read(std::path::Path::new(&path).join("tracked")).unwrap(),
+        b"first\n"
+    );
+}
+
+#[tokio::test]
+async fn startup_cleans_expired_orphan_fork_without_touching_live_launch() {
+    let t = harness_with_git(true).await;
+    let repo = t._dir.path().join("repo");
+    std::fs::write(repo.join("tracked"), "changed\n").unwrap();
+    let orphan = t
+        .host
+        .command(frame(&t.source, "orphan-old", None, true))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let live = t
+        .host
+        .command(frame(&t.source, "live-old", None, true))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    t.host.shutdown().await;
+    t.host.store().delete(&orphan).unwrap();
+    let launch = |id: &ThreadId| {
+        t._dir
+            .path()
+            .join("worktree-launch")
+            .join(format!("{}.json", id.as_str()))
+    };
+    for id in [&orphan, &live] {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(launch(id))
+            .unwrap();
+        file.set_times(
+            std::fs::FileTimes::new()
+                .set_modified(std::time::SystemTime::now() - Duration::from_secs(25 * 60 * 60)),
+        )
+        .unwrap();
+    }
+    let opts = HostOptions::new(
+        t._dir.path().to_path_buf(),
+        2,
+        "token".into(),
+        "/tmp".into(),
+    );
+    let host = Host::open(
+        opts,
+        t.host.store().clone(),
+        Arc::new(t.fake.clone()),
+        StallRecorder::open(t._dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let refs = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(["for-each-ref", "--format=%(refname)", "refs/goat/snapshots"])
+                .output()
+                .unwrap();
+            assert!(refs.status.success());
+            if !launch(&orphan).exists()
+                && String::from_utf8_lossy(&refs.stdout).lines().count() == 1
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("orphan cleanup finishes");
+    assert!(!launch(&orphan).exists());
+    assert!(launch(&live).exists());
+    let refs = std::process::Command::new("git")
+        .current_dir(&repo)
+        .args(["for-each-ref", "--format=%(refname)", "refs/goat/snapshots"])
+        .output()
+        .unwrap();
+    assert!(refs.status.success());
+    assert_eq!(String::from_utf8_lossy(&refs.stdout).lines().count(), 1);
+}
+
+#[tokio::test]
+async fn startup_cleans_unreferenced_old_snapshot_but_keeps_live_snapshot() {
+    let t = harness_with_git(true).await;
+    let repo = t._dir.path().join("repo");
+    let live = t
+        .host
+        .command(frame(&t.source, "live-old-ref", None, true))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let mut launch = goat2_host::worktree::wiring::load_launch(t._dir.path(), &live)
+        .unwrap()
+        .unwrap();
+    let live_ref = launch.extras.carry_snapshot.clone().unwrap();
+    let orphan_ref = "refs/goat/snapshots/fork-11111111-1111-4111-8111-111111111111";
+    let output = std::process::Command::new("git")
+        .current_dir(&repo)
+        .args([
+            "commit-tree",
+            "HEAD^{tree}",
+            "-p",
+            "HEAD",
+            "-m",
+            "old snapshot",
+        ])
+        .env("GIT_AUTHOR_DATE", "2001-01-01T00:00:00Z")
+        .env("GIT_COMMITTER_DATE", "2001-01-01T00:00:00Z")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let oid = String::from_utf8(output.stdout).unwrap().trim().to_owned();
+    for reference in [orphan_ref, live_ref.as_str()] {
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(["update-ref", reference, &oid])
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    launch.fork_admission.as_mut().unwrap().snapshot_oid = Some(oid.clone());
+    launch.extras.carry_snapshot_oid = Some(oid);
+    goat2_host::worktree::wiring::save_launch(t._dir.path(), &live, &launch).unwrap();
+    t.host.shutdown().await;
+    let opts = HostOptions::new(
+        t._dir.path().to_path_buf(),
+        2,
+        "token".into(),
+        "/tmp".into(),
+    );
+    let host = Host::open(
+        opts,
+        t.host.store().clone(),
+        Arc::new(t.fake.clone()),
+        StallRecorder::open(t._dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let exists = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(["show-ref", "--verify", "--quiet", orphan_ref])
+                .status()
+                .unwrap()
+                .success();
+            if !exists {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("orphan ref is cleaned");
+    assert!(
+        std::process::Command::new("git")
+            .current_dir(&repo)
+            .args(["show-ref", "--verify", "--quiet", &live_ref])
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+#[tokio::test]
+async fn startup_finds_orphan_snapshot_after_source_and_launch_are_removed() {
+    let t = harness_with_git(true).await;
+    let repo = t._dir.path().join("repo");
+    let linked = t._dir.path().join("source-worktree");
+    assert!(
+        std::process::Command::new("git")
+            .current_dir(&repo)
+            .args([
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "source-linked",
+                linked.to_str().unwrap(),
+                "HEAD"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let workspace = goat2_contracts::ThreadWorkspace {
+        mode: goat2_contracts::ThreadEnvMode::Worktree,
+        root: repo.to_string_lossy().into_owned(),
+        worktree_path: Some(linked.to_string_lossy().into_owned()),
+        branch: Some("source-linked".into()),
+        base_ref: Some("main".into()),
+        managed: false,
+        preparation: None,
+        note: None,
+        repository: None,
+        same_repository: None,
+    };
+    t.host
+        .store()
+        .append(
+            &t.source,
+            vec![LogEvent::ThreadChanged(Box::new(
+                goat2_contracts::ThreadChanged {
+                    workspace: Some(Some(workspace)),
+                    ..Default::default()
+                },
+            ))],
+        )
+        .unwrap();
+    let id = t
+        .host
+        .command(frame(&t.source, "orphan-no-source", None, true))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let launch = goat2_host::worktree::wiring::load_launch(t._dir.path(), &id)
+        .unwrap()
+        .unwrap();
+    let reference = launch.extras.carry_snapshot.unwrap();
+    let registry = t._dir.path().join("fork-snapshot-repositories");
+    let records: Vec<_> = std::fs::read_dir(&registry)
+        .unwrap()
+        .map(|e| e.unwrap())
+        .collect();
+    assert_eq!(records.len(), 1);
+    let recorded: std::path::PathBuf =
+        serde_json::from_slice(&std::fs::read(records[0].path()).unwrap()).unwrap();
+    assert_eq!(recorded, std::fs::canonicalize(repo.join(".git")).unwrap());
+    let output = std::process::Command::new("git")
+        .current_dir(&repo)
+        .args([
+            "commit-tree",
+            "HEAD^{tree}",
+            "-p",
+            "HEAD",
+            "-m",
+            "old snapshot",
+        ])
+        .env("GIT_AUTHOR_DATE", "2001-01-01T00:00:00Z")
+        .env("GIT_COMMITTER_DATE", "2001-01-01T00:00:00Z")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let oid = String::from_utf8(output.stdout).unwrap().trim().to_owned();
+    assert!(
+        std::process::Command::new("git")
+            .current_dir(&repo)
+            .args(["update-ref", &reference, &oid])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let listing = std::process::Command::new("git")
+        .current_dir(&recorded)
+        .args([
+            "for-each-ref",
+            "--format=%(refname)%09%(objectname)%09%(committerdate:unix)",
+            "refs/goat/snapshots/",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        listing.status.success(),
+        "{}",
+        String::from_utf8_lossy(&listing.stderr)
+    );
+    assert!(String::from_utf8_lossy(&listing.stdout).contains(&reference));
+    let git_listing = goat2_host::worktree::git::Git::default()
+        .run(
+            "test",
+            &recorded,
+            &[
+                "--git-dir=.",
+                "for-each-ref",
+                "--format=%(refname)%09%(objectname)%09%(committerdate:unix)",
+                "refs/goat/snapshots/",
+            ],
+            goat2_host::worktree::git::GitOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(git_listing.stdout, String::from_utf8_lossy(&listing.stdout));
+    goat2_host::worktree::git::complete("test", &recorded, &git_listing).unwrap();
+    t.host.shutdown().await;
+    t.host.store().delete(&id).unwrap();
+    t.host.store().delete(&t.source).unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .current_dir(&repo)
+            .args(["worktree", "remove", "--force", linked.to_str().unwrap()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::fs::remove_file(
+        t._dir
+            .path()
+            .join("worktree-launch")
+            .join(format!("{}.json", id.as_str())),
+    )
+    .unwrap();
+    let opts = HostOptions::new(
+        t._dir.path().to_path_buf(),
+        2,
+        "token".into(),
+        "/tmp".into(),
+    );
+    let host = Host::open(
+        opts,
+        t.host.store().clone(),
+        Arc::new(t.fake.clone()),
+        StallRecorder::open(t._dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let exists = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(["show-ref", "--verify", "--quiet", &reference])
+                .status()
+                .unwrap()
+                .success();
+            if !exists {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("orphan ref is cleaned after source deletion");
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn fork_launch_save_failure_creates_no_card_or_snapshot() {
+    let t = harness_with_git(true).await;
+    let repo = t._dir.path().join("repo");
+    std::fs::write(repo.join("tracked"), "changed\n").unwrap();
+    use sha2::{Digest, Sha256};
+    let hash: String = Sha256::digest(b"save-fails")
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let launch_dir = t._dir.path().join("worktree-launch");
+    std::fs::create_dir_all(launch_dir.join(format!("thr_fork_{}.json.partial", &hash[..24])))
+        .unwrap();
+    let before = t.host.store().cards().len();
+    let err = t
+        .host
+        .command(frame(&t.source, "save-fails", None, true))
+        .await
+        .unwrap_err();
+    assert_eq!(err.message, "cannot save fork workspace");
+    assert_eq!(t.host.store().cards().len(), before);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let output = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(["for-each-ref", "--format=%(refname)", "refs/goat/snapshots"])
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            if output.stdout.is_empty() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("snapshot cleanup completes");
+}
+
+#[tokio::test]
+async fn worktree_fork_missing_launch_refuses_to_run() {
+    let t = harness_with_git(true).await;
+    let request = frame(&t.source, "missing-launch", None, true);
+    let id = t
+        .host
+        .command(request.clone())
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    t.host.shutdown().await;
+    std::fs::remove_file(
+        t._dir
+            .path()
+            .join("worktree-launch")
+            .join(format!("{}.json", id.as_str())),
+    )
+    .unwrap();
+    let opts = HostOptions::new(
+        t._dir.path().to_path_buf(),
+        2,
+        "token".into(),
+        "/tmp".into(),
+    );
+    let host = Host::open(
+        opts,
+        t.host.store().clone(),
+        Arc::new(t.fake.clone()),
+        StallRecorder::open(t._dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+    let restarted = Harness {
+        _dir: t._dir,
+        host,
+        fake: t.fake,
+        source: t.source,
+    };
+    let err = restarted.host.command(request).await.unwrap_err();
+    assert!(err.message.contains("saved worktree launch is missing"));
+    send_input(&restarted, &id, "missing-first", "hello").await;
+    wait_for("missing launch failure", || {
+        restarted
+            .host
+            .store()
+            .card(&id)
+            .unwrap()
+            .workspace
+            .unwrap()
+            .preparation
+            == Some(goat2_contracts::WorktreePreparation::Failed)
+    })
+    .await;
+    assert!(
+        !restarted
+            .fake
+            .turn_attempts()
+            .iter()
+            .any(|(thread, _)| thread == &id)
+    );
 }
 
 #[tokio::test]

@@ -67,6 +67,8 @@ fn input(cwd: &Path, data: &Path, branch: &str) -> CreateWorktreeInput {
         skip_setup_hook: false,
         reuse_existing_branch: false,
         adopt_existing_checkout: true,
+        carry_snapshot: None,
+        carry_snapshot_oid: None,
     }
 }
 
@@ -3607,4 +3609,892 @@ mod load_tolerance {
         release.join().unwrap();
         assert_eq!(out, "ok");
     }
+}
+#[tokio::test]
+async fn carry_uncommitted_copies_working_state_without_changing_source_or_target_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = repo(dir.path(), "source");
+    std::fs::write(root.join("deleted"), b"base").unwrap();
+    std::fs::write(root.join("binary"), b"base").unwrap();
+    std::fs::write(root.join(".gitignore"), b"ignored\n").unwrap();
+    sh(&root, &["add", "."]);
+    sh(&root, &["commit", "-qm", "fixtures"]);
+    std::fs::write(root.join("README.md"), b"staged\n").unwrap();
+    sh(&root, &["add", "README.md"]);
+    std::fs::write(root.join("README.md"), b"working\n").unwrap();
+    std::fs::remove_file(root.join("deleted")).unwrap();
+    std::fs::write(root.join("binary"), [0, 255, 1]).unwrap();
+    std::fs::write(root.join("untracked"), b"new").unwrap();
+    std::fs::write(root.join("ignored"), b"private").unwrap();
+    let head = sh(&root, &["rev-parse", "HEAD"]);
+    let index = sh(&root, &["ls-files", "--stage"]);
+    let status = sh(
+        &root,
+        &["status", "--porcelain=v1", "--untracked-files=all"],
+    );
+    let git = Git::default();
+    let (_, sink) = collect();
+    let mut carry = input(&root, dir.path(), "carry");
+    carry.path = Some(dir.path().join("carry"));
+    carry.carry_snapshot = Some(
+        super::carry::capture::capture_snapshot(&git, &root)
+            .await
+            .unwrap()
+            .into_published(),
+    );
+    carry.carry_snapshot_oid = Some(sh(
+        &root,
+        &["rev-parse", carry.carry_snapshot.as_deref().unwrap()],
+    ));
+    std::fs::write(root.join("README.md"), b"changed after capture\n").unwrap();
+    let target = create_worktree(&git, &carry, &sink).await.unwrap();
+    assert_eq!(
+        std::fs::read(target.path.join("README.md")).unwrap(),
+        b"working\n"
+    );
+    assert!(!target.path.join("deleted").exists());
+    assert_eq!(
+        std::fs::read(target.path.join("binary")).unwrap(),
+        [0, 255, 1]
+    );
+    assert_eq!(
+        std::fs::read(target.path.join("untracked")).unwrap(),
+        b"new"
+    );
+    assert!(!target.path.join("ignored").exists());
+    assert_eq!(
+        sh(&target.path, &["write-tree"]),
+        sh(&root, &["rev-parse", "HEAD^{tree}"])
+    );
+    let mut plain = input(&root, dir.path(), "plain");
+    plain.path = Some(dir.path().join("plain"));
+    let plain = create_worktree(&git, &plain, &sink).await.unwrap();
+    assert_eq!(
+        std::fs::read(plain.path.join("README.md")).unwrap(),
+        b"hello\n"
+    );
+    assert!(plain.path.join("deleted").exists());
+    assert!(!plain.path.join("untracked").exists());
+    assert_eq!(sh(&root, &["rev-parse", "HEAD"]), head);
+    assert_eq!(sh(&root, &["ls-files", "--stage"]), index);
+    assert_eq!(
+        sh(
+            &root,
+            &["status", "--porcelain=v1", "--untracked-files=all"]
+        ),
+        status
+    );
+    assert_eq!(std::fs::read(root.join("ignored")).unwrap(), b"private");
+    assert_eq!(
+        std::fs::read(root.join("README.md")).unwrap(),
+        b"changed after capture\n"
+    );
+    let reference = carry.carry_snapshot.as_deref().unwrap();
+    assert!(!sh(&root, &["for-each-ref", reference]).is_empty());
+    sh(
+        &root,
+        &[
+            "update-ref",
+            "-d",
+            reference,
+            target.carry_snapshot_oid.as_deref().unwrap(),
+        ],
+    );
+    assert!(sh(&root, &["for-each-ref", "refs/goat/snapshots"]).is_empty());
+    release_worktree(&git, &root, &target).await;
+    release_worktree(&git, &root, &plain).await;
+}
+
+#[tokio::test]
+async fn carry_failure_removes_new_checkout_and_refuses_reused_checkout() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = repo(dir.path(), "source");
+    std::fs::write(root.join("README.md"), b"changed\n").unwrap();
+    let git = Git::default();
+    let (_, sink) = collect();
+    for branch in ["new", "added"] {
+        if branch == "added" {
+            sh(&root, &["branch", branch]);
+        }
+        let path = dir.path().join(branch);
+        let mut request = input(&root, dir.path(), branch);
+        request.path = Some(path.clone());
+        request.reuse_existing_branch = branch == "added";
+        request.carry_snapshot = Some(
+            super::carry::capture::capture_snapshot(&git, &root)
+                .await
+                .unwrap()
+                .into_published(),
+        );
+        request.carry_snapshot_oid = Some(sh(
+            &root,
+            &["rev-parse", request.carry_snapshot.as_deref().unwrap()],
+        ));
+        let launch_id = goat2_contracts::ThreadId::new(format!("materialize-{branch}"));
+        super::wiring::save_launch(dir.path(), &launch_id, &super::wiring::StoredLaunch {
+            strategy: serde_json::from_value(serde_json::json!({"type":"worktree", "baseRef":"main", "branch":branch, "startFromOrigin":false})).unwrap(),
+            extras: super::prepare::PrepareExtras { carry_snapshot: request.carry_snapshot.clone(), carry_snapshot_oid: request.carry_snapshot_oid.clone() },
+            planned_branch: Some(branch.into()), created: None, fork_admission: None,
+        }).unwrap();
+        super::carry::fail_after_materialize(&path);
+        assert!(create_worktree(&git, &request, &sink).await.is_err());
+        let saved = super::wiring::load_launch(dir.path(), &launch_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.extras.carry_snapshot, request.carry_snapshot);
+        assert_eq!(saved.extras.carry_snapshot_oid, request.carry_snapshot_oid);
+        assert!(!path.exists());
+        assert!(
+            sh(&root, &["worktree", "list", "--porcelain"])
+                .find(path.to_str().unwrap())
+                .is_none()
+        );
+        assert_eq!(
+            sh(&root, &["rev-parse", branch]),
+            sh(&root, &["rev-parse", "HEAD"])
+        );
+        assert!(!sh(&root, &["for-each-ref", "refs/goat/snapshots"]).is_empty());
+        request.reuse_existing_branch = true;
+        let retried = create_worktree(&git, &request, &sink).await.unwrap();
+        assert_eq!(
+            std::fs::read(retried.path.join("README.md")).unwrap(),
+            b"changed\n"
+        );
+        let reference = request.carry_snapshot.as_deref().unwrap();
+        assert!(!sh(&root, &["for-each-ref", reference]).is_empty());
+        sh(
+            &root,
+            &[
+                "update-ref",
+                "-d",
+                reference,
+                retried.carry_snapshot_oid.as_deref().unwrap(),
+            ],
+        );
+        assert!(sh(&root, &["for-each-ref", "refs/goat/snapshots"]).is_empty());
+        release_worktree(&git, &root, &retried).await;
+    }
+    let existing = dir.path().join("existing");
+    std::fs::write(root.join(".git/info/exclude"), b"ignored-local\n").unwrap();
+    sh(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "existing",
+            existing.to_str().unwrap(),
+            "main",
+        ],
+    );
+    std::fs::write(existing.join("ignored-local"), b"keep").unwrap();
+    let mut request = input(&root, dir.path(), "existing");
+    request.path = Some(existing.clone());
+    request.reuse_existing_branch = true;
+    let published = super::carry::capture::capture_snapshot(&git, &root)
+        .await
+        .unwrap()
+        .into_published();
+    request.carry_snapshot = Some(published.clone());
+    let published_oid = sh(&root, &["rev-parse", &published]);
+    request.carry_snapshot_oid = Some(published_oid.clone());
+    assert!(create_worktree(&git, &request, &sink).await.is_err());
+    assert_eq!(
+        std::fs::read(existing.join("ignored-local")).unwrap(),
+        b"keep"
+    );
+    assert_eq!(std::fs::read(root.join("README.md")).unwrap(), b"changed\n");
+    let mut snapshot =
+        super::carry::capture::Snapshot::load_published(&git, &root, &published, &published_oid)
+            .await
+            .unwrap();
+    snapshot.cleanup().await.unwrap();
+}
+
+#[tokio::test]
+async fn carry_failure_is_retryable_and_releases_checkout() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = repo(dir.path(), "source");
+    let request = super::prepare::PrepareRequest {
+        project_title: "source".into(),
+        project_root: root.clone(),
+        strategy: serde_json::from_value(serde_json::json!({"type":"worktree", "baseRef":"main", "branch":"carry-fail", "startFromOrigin":false})).unwrap(),
+        default_dir: dir.path().join("worktrees"),
+        worktrees_directory: String::new(),
+        home: None,
+        shell: super::setup_script::default_shell(),
+        extras: super::prepare::PrepareExtras { carry_snapshot: Some("refs/goat/snapshots/fork-missing".into()), carry_snapshot_oid: Some(sh(&root, &["rev-parse", "HEAD"])) },
+        resume: None,
+        planned_branch: None,
+    };
+    let failure = super::prepare::prepare(&Git::default(), &request)
+        .await
+        .unwrap_err();
+    assert!(failure.can_retry);
+    assert!(failure.created.is_none());
+    assert_eq!(
+        sh(&root, &["worktree", "list", "--porcelain"])
+            .matches("worktree ")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn replaced_snapshot_is_refused_before_materialization() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = repo(dir.path(), "source");
+    let git = Git::default();
+    std::fs::write(root.join("README.md"), b"original\n").unwrap();
+    let original = super::carry::capture::capture_snapshot(&git, &root)
+        .await
+        .unwrap();
+    let expected = original.commit_oid.clone();
+    let reference = original.into_published();
+    std::fs::write(root.join("README.md"), b"replacement\n").unwrap();
+    let mut replacement = super::carry::capture::capture_snapshot(&git, &root)
+        .await
+        .unwrap();
+    let replacement_oid = replacement.commit_oid.clone();
+    sh(
+        &root,
+        &["update-ref", &reference, &replacement_oid, &expected],
+    );
+    let path = dir.path().join("destination");
+    super::carry::fail_after_materialize(&path);
+    let mut request = input(&root, dir.path(), "replaced-snapshot");
+    request.path = Some(path.clone());
+    request.carry_snapshot = Some(reference.clone());
+    request.carry_snapshot_oid = Some(expected);
+    let (_, sink) = collect();
+    let error = create_worktree(&git, &request, &sink).await.unwrap_err();
+    assert_eq!(
+        error.detail,
+        "Fork snapshot ref no longer matches its recorded identity."
+    );
+    assert!(
+        super::carry::take_materialize_failure(&path),
+        "materialization was never reached"
+    );
+    assert_eq!(
+        sh(&root, &["rev-parse", "--verify", &reference]),
+        replacement_oid
+    );
+    assert!(!path.exists());
+    replacement.cleanup().await.unwrap();
+    sh(&root, &["update-ref", "-d", &reference, &replacement_oid]);
+}
+
+#[tokio::test]
+async fn carried_snapshot_remains_until_checkout_is_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = repo(dir.path(), "source");
+    std::fs::write(root.join("README.md"), b"changed\n").unwrap();
+    let git = Git::default();
+    let snapshot = super::carry::capture::capture_snapshot(&git, &root)
+        .await
+        .unwrap()
+        .into_published();
+    let mut request = input(&root, dir.path(), "record-boundary");
+    request.carry_snapshot = Some(snapshot.clone());
+    let oid = sh(&root, &["rev-parse", &snapshot]);
+    request.carry_snapshot_oid = Some(oid.clone());
+    let (_, sink) = collect();
+    let checkout = create_worktree(&git, &request, &sink).await.unwrap();
+    assert_eq!(
+        std::fs::read(checkout.path.join("README.md")).unwrap(),
+        b"changed\n"
+    );
+    assert_eq!(sh(&root, &["rev-parse", "--verify", &snapshot]).len(), 40);
+    release_worktree(&git, &root, &checkout).await;
+    let mut snapshot =
+        super::carry::capture::Snapshot::load_published(&git, &root, &snapshot, &oid)
+            .await
+            .unwrap();
+    snapshot.cleanup().await.unwrap();
+}
+
+#[tokio::test]
+async fn preparation_deletes_snapshot_only_after_created_is_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = repo(dir.path(), "source");
+    std::fs::write(root.join("README.md"), b"changed\n").unwrap();
+    let git = Git::default();
+    let captured = super::carry::capture::capture_snapshot(&git, &root)
+        .await
+        .unwrap();
+    let oid = captured.commit_oid.clone();
+    let reference = captured.into_published();
+    let request = super::prepare::PrepareRequest {
+        project_title: "source".into(), project_root: root.clone(),
+        strategy: serde_json::from_value(serde_json::json!({"type":"worktree", "baseRef":"main", "branch":"recorded-carry", "startFromOrigin":false})).unwrap(),
+        default_dir: dir.path().join("worktrees"), worktrees_directory: String::new(),
+        home: None, shell: super::setup_script::default_shell(),
+        extras: super::prepare::PrepareExtras { carry_snapshot: Some(reference.clone()), carry_snapshot_oid: Some(oid.clone()) },
+        resume: None, planned_branch: None,
+    };
+    let recorded = std::sync::atomic::AtomicBool::new(false);
+    let progress = |p| {
+        if let super::prepare::PrepareProgress::Created(_) = p {
+            assert_eq!(sh(&root, &["rev-parse", "--verify", &reference]), oid);
+            recorded.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        Ok(())
+    };
+    let prepared = super::prepare::prepare_with(&git, &request, &progress)
+        .await
+        .unwrap();
+    assert!(recorded.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(sh(&root, &["for-each-ref", &reference]).is_empty());
+    assert_eq!(
+        std::fs::read(
+            Path::new(prepared.workspace.worktree_path.as_ref().unwrap()).join("README.md")
+        )
+        .unwrap(),
+        b"changed\n"
+    );
+}
+
+#[tokio::test]
+async fn carry_record_and_cleanup_failures_keep_launch_owned_snapshot_for_retry() {
+    for kind in ["created-record", "cleanup"] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repo(dir.path(), "source");
+        std::fs::write(root.join("README.md"), b"carried\n").unwrap();
+        let git = Git::default();
+        let captured = super::carry::capture::capture_snapshot(&git, &root)
+            .await
+            .unwrap();
+        let oid = captured.commit_oid.clone();
+        let reference = captured.into_published();
+        let strategy: goat2_contracts::WorkspaceStrategy = serde_json::from_value(serde_json::json!({"type":"worktree", "baseRef":"main", "branch":"failure-retry", "startFromOrigin":false})).unwrap();
+        let extras = super::prepare::PrepareExtras {
+            carry_snapshot: Some(reference.clone()),
+            carry_snapshot_oid: Some(oid.clone()),
+        };
+        let id = goat2_contracts::ThreadId::new(format!("failure-{kind}"));
+        super::wiring::save_launch(
+            dir.path(),
+            &id,
+            &super::wiring::StoredLaunch {
+                strategy: strategy.clone(),
+                extras: extras.clone(),
+                planned_branch: None,
+                created: None,
+                fork_admission: None,
+            },
+        )
+        .unwrap();
+        let mut req = super::prepare::PrepareRequest {
+            project_title: "source".into(),
+            project_root: root.clone(),
+            strategy,
+            default_dir: dir.path().join("worktrees"),
+            worktrees_directory: String::new(),
+            home: None,
+            shell: super::setup_script::default_shell(),
+            extras,
+            resume: None,
+            planned_branch: None,
+        };
+        if kind == "cleanup" {
+            super::prepare::test_hooks::FAIL_CLEANUP
+                .lock()
+                .unwrap()
+                .insert(reference.clone());
+        }
+        let progress = |p: super::prepare::PrepareProgress| {
+            if kind == "created-record" && matches!(p, super::prepare::PrepareProgress::Created(_))
+            {
+                return Err(std::io::Error::other("injected Created record failure"));
+            }
+            super::wiring::record_progress(dir.path(), &id, &p)
+        };
+        let failure = super::prepare::prepare_with(&git, &req, &progress)
+            .await
+            .unwrap_err();
+        assert!(failure.can_retry);
+        assert_eq!(sh(&root, &["rev-parse", "--verify", &reference]), oid);
+        let saved = super::wiring::load_launch(dir.path(), &id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            saved.extras.carry_snapshot.as_deref(),
+            Some(reference.as_str())
+        );
+        assert_eq!(
+            saved.extras.carry_snapshot_oid.as_deref(),
+            Some(oid.as_str())
+        );
+        assert_eq!(saved.created.is_some(), kind == "cleanup");
+        req.resume = Some(*failure.created.unwrap());
+        req.planned_branch = saved.planned_branch;
+        let prepared = super::prepare::prepare_with(&git, &req, &|p| {
+            super::wiring::record_progress(dir.path(), &id, &p)
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            std::fs::read(
+                Path::new(prepared.workspace.worktree_path.as_ref().unwrap()).join("README.md")
+            )
+            .unwrap(),
+            b"carried\n"
+        );
+        assert!(sh(&root, &["for-each-ref", &reference]).is_empty());
+    }
+}
+
+#[tokio::test]
+async fn carried_checkout_retries_failed_setup_without_reusing_consumed_ref() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = repo(dir.path(), "source");
+    let marker = dir.path().join("setup-allowed");
+    let script = format!("echo attempt >> attempts; test -f '{}'", marker.display());
+    std::fs::write(root.join("goat.json"), serde_json::json!({"scripts":[{"name":"Setup","command":script,"runOnWorktreeCreate":true,"async":false}]}).to_string()).unwrap();
+    sh(&root, &["add", "goat.json"]);
+    sh(&root, &["commit", "-qm", "setup"]);
+    std::fs::write(root.join("README.md"), b"carried\n").unwrap();
+    let git = Git::default();
+    let snapshot = super::carry::capture::capture_snapshot(&git, &root)
+        .await
+        .unwrap();
+    let oid = snapshot.commit_oid.clone();
+    let reference = snapshot.into_published();
+    let strategy: goat2_contracts::WorkspaceStrategy = serde_json::from_value(serde_json::json!({"type":"worktree","baseRef":"main","branch":"setup-retry-carry","startFromOrigin":false})).unwrap();
+    let extras = super::prepare::PrepareExtras {
+        carry_snapshot: Some(reference.clone()),
+        carry_snapshot_oid: Some(oid.clone()),
+    };
+    let id = goat2_contracts::ThreadId::new("setup-retry-carry");
+    let mut fixture: goat2_contracts::ThreadCard = serde_json::from_str(include_str!(
+        "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+    ))
+    .unwrap();
+    fixture.engine.cwd = root.to_string_lossy().into_owned();
+    let admission = super::wiring::ForkAdmission {
+        created: goat2_contracts::ThreadCreated {
+            kind: goat2_contracts::ThreadKind::User,
+            title: "fork".into(),
+            project_id: None,
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            forked_from: None,
+            engine_ref: None,
+            workspace: None,
+            client_request_id: Some("setup-retry-carry".into()),
+            request_hash: Some("a".repeat(64)),
+            engine: fixture.engine,
+            follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+        },
+        source_root: root.clone(),
+        snapshot_oid: Some(oid),
+    };
+    super::wiring::save_launch(
+        dir.path(),
+        &id,
+        &super::wiring::StoredLaunch {
+            strategy: strategy.clone(),
+            extras: extras.clone(),
+            planned_branch: None,
+            created: None,
+            fork_admission: Some(admission),
+        },
+    )
+    .unwrap();
+    let mut req = super::prepare::PrepareRequest {
+        project_title: "source".into(),
+        project_root: root.clone(),
+        strategy,
+        default_dir: dir.path().join("worktrees"),
+        worktrees_directory: String::new(),
+        home: None,
+        shell: super::setup_script::default_shell(),
+        extras,
+        resume: None,
+        planned_branch: None,
+    };
+    let progress = |p| super::wiring::record_progress(dir.path(), &id, &p);
+    let failure = super::prepare::prepare_with(&git, &req, &progress)
+        .await
+        .unwrap_err();
+    assert!(failure.can_retry);
+    assert!(sh(&root, &["for-each-ref", &reference]).is_empty());
+    let saved = super::wiring::load_launch(dir.path(), &id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.extras, super::prepare::PrepareExtras::default());
+    assert!(
+        saved
+            .fork_admission
+            .as_ref()
+            .unwrap()
+            .snapshot_oid
+            .is_none()
+    );
+    let original_path = saved.created.as_ref().unwrap().path.clone();
+    let workspace = super::wiring::with_created(
+        super::prepare::initial_workspace(&root, &req.strategy),
+        saved.created.as_ref().unwrap(),
+    );
+    let opts = crate::core::HostOptions::new(dir.path().to_owned(), 1, "t".into(), "/tmp".into());
+    req = super::wiring::request(
+        &opts,
+        &workspace,
+        Some(req.strategy.clone()),
+        req.extras.clone(),
+        Some(&saved),
+    )
+    .unwrap();
+    assert_eq!(
+        req.extras,
+        super::prepare::PrepareExtras::default(),
+        "saved consumption overrides stale in-memory extras"
+    );
+    std::fs::write(&marker, "").unwrap();
+    let ready = super::prepare::prepare_with(&git, &req, &progress)
+        .await
+        .unwrap();
+    let path = Path::new(ready.workspace.worktree_path.as_ref().unwrap());
+    assert_eq!(
+        path,
+        Path::new(&original_path),
+        "Retry continues the same checkout"
+    );
+    assert_eq!(std::fs::read(path.join("README.md")).unwrap(), b"carried\n");
+    assert_eq!(
+        std::fs::read(path.join("attempts")).unwrap(),
+        b"attempt\nattempt\n"
+    );
+    assert!(sh(&root, &["for-each-ref", &reference]).is_empty());
+}
+
+#[tokio::test]
+async fn carried_checkout_recovers_stop_after_ref_deletion() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = repo(dir.path(), "source");
+    std::fs::write(root.join("README.md"), b"carried\n").unwrap();
+    let git = Git::default();
+    let snapshot = super::carry::capture::capture_snapshot(&git, &root)
+        .await
+        .unwrap();
+    let oid = snapshot.commit_oid.clone();
+    let reference = snapshot.into_published();
+    let strategy: goat2_contracts::WorkspaceStrategy = serde_json::from_value(serde_json::json!({"type":"worktree","baseRef":"main","branch":"stop-after-delete","startFromOrigin":false})).unwrap();
+    let extras = super::prepare::PrepareExtras {
+        carry_snapshot: Some(reference.clone()),
+        carry_snapshot_oid: Some(oid),
+    };
+    let id = goat2_contracts::ThreadId::new("stop-after-delete");
+    super::wiring::save_launch(
+        dir.path(),
+        &id,
+        &super::wiring::StoredLaunch {
+            strategy: strategy.clone(),
+            extras: extras.clone(),
+            planned_branch: None,
+            created: None,
+            fork_admission: None,
+        },
+    )
+    .unwrap();
+    let req = super::prepare::PrepareRequest {
+        project_title: "source".into(),
+        project_root: root.clone(),
+        strategy,
+        default_dir: dir.path().join("worktrees"),
+        worktrees_directory: String::new(),
+        home: None,
+        shell: super::setup_script::default_shell(),
+        extras,
+        resume: None,
+        planned_branch: None,
+    };
+    let pause = Arc::new(super::prepare::test_hooks::Pause {
+        ready: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
+    });
+    super::prepare::test_hooks::AFTER_DELETE
+        .lock()
+        .unwrap()
+        .insert(reference.clone(), pause.clone());
+    let task = {
+        let req = req.clone();
+        let id = id.clone();
+        let data = dir.path().to_owned();
+        tokio::spawn(async move {
+            super::prepare::prepare_with(&Git::default(), &req, &|p| {
+                super::wiring::record_progress(&data, &id, &p)
+            })
+            .await
+        })
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), pause.ready.notified())
+        .await
+        .expect("snapshot deletion completed");
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    assert!(sh(&root, &["for-each-ref", &reference]).is_empty());
+    use crate::api::WsHost;
+    use crate::store::ThreadStore;
+    let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+    let mut fixture: goat2_contracts::ThreadCard = serde_json::from_str(include_str!(
+        "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+    ))
+    .unwrap();
+    fixture.engine.cwd = root.to_string_lossy().into_owned();
+    store
+        .create(
+            &id,
+            goat2_contracts::ThreadCreated {
+                kind: goat2_contracts::ThreadKind::User,
+                title: "interrupted fork".into(),
+                project_id: None,
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                forked_from: None,
+                engine_ref: None,
+                workspace: Some(super::prepare::initial_workspace(&root, &req.strategy)),
+                client_request_id: None,
+                request_hash: None,
+                engine: fixture.engine,
+                follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+            },
+        )
+        .unwrap();
+    let host = crate::core::Host::open(
+        crate::core::HostOptions::new(dir.path().to_owned(), 2, "t".into(), "/tmp".into()),
+        Arc::new(store),
+        Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+        crate::stall::StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+    let saved = super::wiring::load_launch(dir.path(), &id)
+        .unwrap()
+        .unwrap();
+    assert!(saved.created.is_some());
+    assert_eq!(
+        saved.extras.carry_snapshot.as_deref(),
+        Some(reference.as_str())
+    );
+    assert!(host.send(&id, crate::core::actor::Msg::Tick));
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while host
+            .store()
+            .card(&id)
+            .unwrap()
+            .workspace
+            .unwrap()
+            .preparation
+            != Some(goat2_contracts::WorktreePreparation::Failed)
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("interrupted preparation settles");
+    let send = serde_json::from_value(serde_json::json!({"type":"send_input", "reqId":"r", "clientRequestId":"restart-input", "threadId":id, "text":"hello", "mode":"followup"})).unwrap();
+    host.command(send).await.unwrap();
+    host.command(goat2_contracts::ClientFrame::RetryThread {
+        req_id: "r-retry".into(),
+        client_request_id: "restart-retry".into(),
+        thread_id: id.clone(),
+    })
+    .await
+    .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while host
+            .store()
+            .card(&id)
+            .unwrap()
+            .workspace
+            .unwrap()
+            .preparation
+            != Some(goat2_contracts::WorktreePreparation::Ready)
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("retry prepares the checkout");
+    let ready = host.store().card(&id).unwrap().workspace.unwrap();
+    assert_eq!(
+        std::fs::read(Path::new(ready.worktree_path.as_ref().unwrap()).join("README.md")).unwrap(),
+        b"carried\n"
+    );
+    assert!(sh(&root, &["for-each-ref", &reference]).is_empty());
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn resumed_checkout_refuses_replaced_snapshot_ref() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = repo(dir.path(), "source");
+    std::fs::write(root.join("README.md"), b"carried\n").unwrap();
+    let git = Git::default();
+    let snapshot = super::carry::capture::capture_snapshot(&git, &root)
+        .await
+        .unwrap();
+    let oid = snapshot.commit_oid.clone();
+    let reference = snapshot.into_published();
+    let strategy: goat2_contracts::WorkspaceStrategy = serde_json::from_value(serde_json::json!({"type":"worktree","baseRef":"main","branch":"replacement-after-delete","startFromOrigin":false})).unwrap();
+    let extras = super::prepare::PrepareExtras {
+        carry_snapshot: Some(reference.clone()),
+        carry_snapshot_oid: Some(oid),
+    };
+    let id = goat2_contracts::ThreadId::new("replacement-after-delete");
+    super::wiring::save_launch(
+        dir.path(),
+        &id,
+        &super::wiring::StoredLaunch {
+            strategy: strategy.clone(),
+            extras: extras.clone(),
+            planned_branch: None,
+            created: None,
+            fork_admission: None,
+        },
+    )
+    .unwrap();
+    let mut req = super::prepare::PrepareRequest {
+        project_title: "source".into(),
+        project_root: root.clone(),
+        strategy,
+        default_dir: dir.path().join("worktrees"),
+        worktrees_directory: String::new(),
+        home: None,
+        shell: super::setup_script::default_shell(),
+        extras,
+        resume: None,
+        planned_branch: None,
+    };
+    let pause = Arc::new(super::prepare::test_hooks::Pause {
+        ready: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
+    });
+    super::prepare::test_hooks::AFTER_DELETE
+        .lock()
+        .unwrap()
+        .insert(reference.clone(), pause.clone());
+    let task = {
+        let req = req.clone();
+        let id = id.clone();
+        let data = dir.path().to_owned();
+        tokio::spawn(async move {
+            super::prepare::prepare_with(&Git::default(), &req, &|p| {
+                super::wiring::record_progress(&data, &id, &p)
+            })
+            .await
+        })
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), pause.ready.notified())
+        .await
+        .expect("snapshot deletion completed");
+    let replacement = sh(&root, &["rev-parse", "HEAD"]);
+    sh(&root, &["update-ref", &reference, &replacement]);
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    let saved = super::wiring::load_launch(dir.path(), &id)
+        .unwrap()
+        .unwrap();
+    req.resume = saved.created;
+    req.planned_branch = saved.planned_branch;
+    req.extras = saved.extras;
+    let failure = super::prepare::prepare_with(&git, &req, &|p| {
+        super::wiring::record_progress(dir.path(), &id, &p)
+    })
+    .await
+    .unwrap_err();
+    assert!(failure.can_retry);
+    assert_eq!(
+        sh(&root, &["rev-parse", "--verify", &reference]),
+        replacement
+    );
+    sh(&root, &["update-ref", "-d", &reference, &replacement]);
+}
+
+#[tokio::test]
+async fn interrupted_unrecorded_carry_keeps_snapshot_and_refuses_adoption() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = repo(dir.path(), "source");
+    std::fs::write(root.join("README.md"), b"changed\n").unwrap();
+    let git = Git::default();
+    let captured = super::carry::capture::capture_snapshot(&git, &root)
+        .await
+        .unwrap();
+    let oid = captured.commit_oid.clone();
+    let reference = captured.into_published();
+    let strategy: goat2_contracts::WorkspaceStrategy = serde_json::from_value(serde_json::json!({"type":"worktree", "baseRef":"main", "branch":"interrupted-carry", "startFromOrigin":false})).unwrap();
+    let id = goat2_contracts::ThreadId::new("interrupted-carry");
+    let launch = super::wiring::StoredLaunch {
+        strategy: strategy.clone(),
+        extras: super::prepare::PrepareExtras {
+            carry_snapshot: Some(reference.clone()),
+            carry_snapshot_oid: Some(oid.clone()),
+        },
+        planned_branch: Some("interrupted-carry".into()),
+        created: None,
+        fork_admission: None,
+    };
+    super::wiring::save_launch(dir.path(), &id, &launch).unwrap();
+    let mut input = input(&root, dir.path(), "interrupted-carry");
+    let checkout_path = dir.path().join("interrupted-checkout");
+    input.path = Some(checkout_path.clone());
+    input.carry_snapshot = Some(reference.clone());
+    input.carry_snapshot_oid = Some(oid.clone());
+    let pause = Arc::new(super::carry::test_hooks::Pause {
+        ready: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
+    });
+    super::carry::test_hooks::AFTER_MATERIALIZE
+        .lock()
+        .unwrap()
+        .insert(checkout_path.clone(), pause.clone());
+    let worker =
+        tokio::spawn(async move { create_worktree(&Git::default(), &input, &|_| {}).await });
+    tokio::time::timeout(std::time::Duration::from_secs(10), pause.ready.notified())
+        .await
+        .expect("materialization completed");
+    assert_eq!(
+        std::fs::read(checkout_path.join("README.md")).unwrap(),
+        b"changed\n"
+    );
+    worker.abort();
+    assert!(worker.await.unwrap_err().is_cancelled());
+    let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+    let host = crate::core::Host::open(
+        crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "test".into(), "/tmp".into()),
+        Arc::new(store),
+        Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+        crate::stall::StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+    super::wiring::cleanup_orphan_forks(&host).await;
+    let saved = super::wiring::load_launch(dir.path(), &id)
+        .unwrap()
+        .unwrap();
+    let req = super::prepare::PrepareRequest {
+        project_title: "source".into(),
+        project_root: root.clone(),
+        strategy: saved.strategy,
+        default_dir: dir.path().join("worktrees"),
+        worktrees_directory: String::new(),
+        home: None,
+        shell: super::setup_script::default_shell(),
+        extras: saved.extras,
+        resume: saved.created,
+        planned_branch: saved.planned_branch,
+    };
+    let failure = super::prepare::prepare(&git, &req).await.unwrap_err();
+    assert!(failure.error.contains("GOAT did not finish preparing"));
+    assert_eq!(sh(&root, &["rev-parse", "--verify", &reference]), oid);
+    assert!(
+        super::wiring::load_launch(dir.path(), &id)
+            .unwrap()
+            .is_some()
+    );
+    host.shutdown().await;
 }

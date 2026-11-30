@@ -1,7 +1,8 @@
 //! Coordinate local fork creation and durable request reconciliation.
 
 use goat2_contracts::{
-    FollowUpMode, ForkWorktreeOptions, LogEvent, RunId, ThreadCreated, ThreadId, ThreadKind,
+    FollowUpMode, ForkWorktreeOptions, GitRefName, LogEvent, RunId, ThreadCreated, ThreadId,
+    ThreadKind, WorkspaceStrategy,
 };
 use sha2::{Digest, Sha256};
 
@@ -88,6 +89,22 @@ pub(crate) async fn fork_thread(
             if created.client_request_id.as_deref() == Some(request_id.as_str())
                 && created.request_hash.as_deref() == Some(request_hash.as_str()))
         }) {
+            if worktree.is_some() {
+                let card = host
+                    .inner
+                    .store
+                    .card_checked(&target_id)
+                    .map_err(|e| {
+                        command_error(Reason::Internal, format!("cannot read fork target: {e}"))
+                    })?
+                    .ok_or_else(|| command_error(Reason::Internal, "fork target is missing"))?;
+                let workspace = card.workspace.as_ref().ok_or_else(|| command_error(Reason::NotAvailable, "This fork's saved worktree launch is missing; its uncommitted changes cannot be recovered."))?;
+                if workspace.preparation.is_some() && workspace.preparation != Some(goat2_contracts::WorktreePreparation::Ready)
+                    && crate::worktree::wiring::load_launch(&host.inner.opts.data_dir, &target_id).map_err(|_| command_error(Reason::NotAvailable, "This fork's saved worktree launch is missing; its uncommitted changes cannot be recovered."))?.is_none()
+                {
+                    return Err(command_error(Reason::NotAvailable, "This fork's saved worktree launch is missing; its uncommitted changes cannot be recovered.").into());
+                }
+            }
             return Ok(target_id);
         }
         return Err(command_error(
@@ -96,13 +113,36 @@ pub(crate) async fn fork_thread(
         )
         .into());
     }
-    if worktree.is_some() {
-        return Err(Refused::passing(
-            Reason::NotAvailable,
-            "worktree forks are not available",
-        ));
+    let saved = crate::worktree::wiring::load_launch(&host.inner.opts.data_dir, &target_id)
+        .map_err(|_| command_error(Reason::Internal, "cannot read saved fork launch"))?;
+    if let Some(launch) = saved {
+        let admission = launch.fork_admission.as_ref().ok_or_else(|| {
+            command_error(
+                Reason::IdempotencyConflict,
+                "fork target belongs to a different request",
+            )
+        })?;
+        if admission.created.client_request_id.as_deref() != Some(request_id.as_str())
+            || admission.created.request_hash.as_deref() != Some(request_hash.as_str())
+        {
+            return Err(command_error(
+                Reason::IdempotencyConflict,
+                "fork target belongs to a different request",
+            )
+            .into());
+        }
+        let created = host
+            .create(&target_id, admission.created.clone())
+            .map_err(|_| command_error(Reason::Internal, "cannot restore fork card"))?;
+        crate::worktree::wiring::record_workspace_with(
+            host,
+            &created.card,
+            launch.strategy,
+            launch.extras,
+        )
+        .map_err(|_| Refused::passing(Reason::Internal, "cannot record fork workspace"))?;
+        return Ok(target_id);
     }
-
     let store = host.inner.store.clone();
     let read_id = source_id.clone();
     let (card, lines) = tokio::task::spawn_blocking(move || {
@@ -125,6 +165,67 @@ pub(crate) async fn fork_thread(
             Reason::NotAvailable,
             "side-chat forks are not available",
         ));
+    };
+    let mut snapshot = None;
+    let mut snapshot_repository = None;
+    let fork_workspace = if let Some(options) = &worktree {
+        let git = crate::worktree::git::Git::default();
+        let cwd = card
+            .workspace
+            .as_ref()
+            .and_then(|w| w.worktree_path.as_deref())
+            .unwrap_or(&card.engine.cwd);
+        let cwd = std::path::Path::new(cwd);
+        let head = git
+            .stdout("fork", cwd, &["rev-parse", "--verify", "HEAD^{commit}"])
+            .await
+            .map_err(|_| {
+                Refused::passing(
+                    Reason::NotAvailable,
+                    "worktree fork requires a git checkout",
+                )
+            })?;
+        let head = if options.include_uncommitted {
+            let common = git
+                .stdout(
+                    "fork snapshot repository",
+                    cwd,
+                    &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+                )
+                .await
+                .map_err(|_| {
+                    command_error(Reason::Internal, "cannot identify fork snapshot repository")
+                })?;
+            crate::worktree::wiring::register_snapshot_repository(
+                &host.inner.opts.data_dir,
+                std::path::Path::new(&common),
+            )
+            .map_err(|_| command_error(Reason::Internal, "cannot save fork snapshot repository"))?;
+            snapshot_repository = Some(common);
+            let captured = crate::worktree::carry::capture::capture_snapshot(&git, cwd)
+                .await
+                .map_err(|e| {
+                    if e.detail == "The uncommitted changes changed during snapshot capture. Retry the fork." {
+                        Refused::passing(Reason::NotAvailable, e.detail)
+                    } else {
+                        command_error(Reason::NotAvailable, format!("cannot capture uncommitted changes: {}", e.detail)).into()
+                    }
+                })?;
+            let head = captured.base_commit.clone();
+            snapshot = Some(captured);
+            head
+        } else {
+            head
+        };
+        let branch = format!("goat/fork-{}", uuid::Uuid::new_v4());
+        Some(WorkspaceStrategy::Worktree {
+            base_ref: GitRefName::parse(&head).expect("git returned a nonempty HEAD"),
+            branch: GitRefName::parse(&branch),
+            start_from_origin: Some(false),
+            submodules: None,
+        })
+    } else {
+        None
     };
     let point = source::resolve_source_point(&card, &lines, run_id.as_ref())?;
     let last_seq = lines
@@ -226,25 +327,67 @@ pub(crate) async fn fork_thread(
     };
 
     let native_created = engine_ref.is_some();
-    host.create(
-        &target_id,
-        ThreadCreated {
-            kind: ThreadKind::User,
-            title: title.unwrap_or_else(|| format!("{} fork", card.title)),
-            project_id: card.project_id,
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            forked_from: Some(point.forked_from),
-            engine_ref,
-            workspace: card.workspace,
-            client_request_id: Some(request_id),
-            request_hash: Some(request_hash),
-            engine: card.engine,
-            follow_up_mode: FollowUpMode::Steer,
-        },
-    )
-    .map_err(|err| {
+    let source_root = snapshot_repository.unwrap_or_else(|| {
+        card.workspace
+            .as_ref()
+            .and_then(|w| w.worktree_path.as_deref())
+            .unwrap_or(&card.engine.cwd)
+            .to_owned()
+    });
+    let snapshot_oid = snapshot.as_ref().map(|s| s.commit_oid.clone());
+    let initial_workspace = if let Some(strategy) = &fork_workspace {
+        let cwd = card
+            .workspace
+            .as_ref()
+            .and_then(|w| w.worktree_path.as_deref())
+            .unwrap_or(&card.engine.cwd);
+        Some(crate::worktree::prepare::initial_workspace(
+            std::path::Path::new(cwd),
+            strategy,
+        ))
+    } else {
+        card.workspace.clone()
+    };
+    let thread_created = ThreadCreated {
+        kind: ThreadKind::User,
+        title: title.unwrap_or_else(|| format!("{} fork", card.title)),
+        project_id: card.project_id,
+        bot_id: None,
+        parent: None,
+        side_chat_of: None,
+        forked_from: Some(point.forked_from),
+        engine_ref,
+        workspace: initial_workspace,
+        client_request_id: Some(request_id),
+        request_hash: Some(request_hash),
+        engine: card.engine,
+        follow_up_mode: FollowUpMode::Steer,
+    };
+    if let Some(strategy) = &fork_workspace {
+        crate::worktree::wiring::save_launch(
+            &host.inner.opts.data_dir,
+            &target_id,
+            &crate::worktree::wiring::StoredLaunch {
+                strategy: strategy.clone(),
+                extras: crate::worktree::prepare::PrepareExtras {
+                    carry_snapshot: snapshot.as_ref().map(|s| s.ref_name.clone()),
+                    carry_snapshot_oid: snapshot_oid.clone(),
+                },
+                planned_branch: None,
+                created: None,
+                fork_admission: Some(crate::worktree::wiring::ForkAdmission {
+                    created: thread_created.clone(),
+                    source_root: source_root.into(),
+                    snapshot_oid,
+                }),
+            },
+        )
+        .map_err(|_| command_error(Reason::Internal, "cannot save fork workspace"))?;
+        if let Some(snapshot) = snapshot.take() {
+            snapshot.into_published();
+        }
+    }
+    let created = host.create(&target_id, thread_created).map_err(|err| {
         let reason = if native_created {
             Reason::UnknownOutcome
         } else {
@@ -252,5 +395,24 @@ pub(crate) async fn fork_thread(
         };
         command_error(reason, format!("cannot create fork: {err}"))
     })?;
+    if let Some(strategy) = fork_workspace {
+        let launch = crate::worktree::wiring::load_launch(&host.inner.opts.data_dir, &target_id)
+            .map_err(|e| {
+                command_error(Reason::Internal, format!("cannot read fork workspace: {e}"))
+            })?
+            .ok_or_else(|| command_error(Reason::Internal, "fork workspace launch is missing"))?;
+        crate::worktree::wiring::record_workspace_with(
+            host,
+            &created.card,
+            strategy,
+            launch.extras,
+        )
+        .map_err(|e| {
+            Refused::passing(
+                Reason::Internal,
+                format!("cannot record fork workspace: {e}"),
+            )
+        })?;
+    }
     Ok(target_id)
 }

@@ -57,6 +57,13 @@ pub(crate) fn record_workspace_with(
     let workspace =
         super::prepare::initial_workspace(std::path::Path::new(&card.engine.cwd), &strategy);
     if workspace.preparation.is_some() {
+        let fork_admission = if card.forked_from.is_some() {
+            load_launch(&host.inner.opts.data_dir, &card.id)
+                .map_err(std::io::Error::other)?
+                .and_then(|launch| launch.fork_admission)
+        } else {
+            None
+        };
         // Saved before the card says `preparing`: a start whose launch cannot be kept fails.
         save_launch(
             &host.inner.opts.data_dir,
@@ -66,6 +73,7 @@ pub(crate) fn record_workspace_with(
                 extras: extras.clone(),
                 planned_branch: None,
                 created: None,
+                fork_admission,
             },
         )?;
         if extras != PrepareExtras::default() {
@@ -100,6 +108,482 @@ pub struct StoredLaunch {
     /// The worktree git made for it.
     #[serde(default)]
     pub created: Option<CreatedCheckout>,
+    #[serde(default)]
+    pub fork_admission: Option<ForkAdmission>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForkAdmission {
+    pub created: goat2_contracts::ThreadCreated,
+    pub source_root: PathBuf,
+    pub snapshot_oid: Option<String>,
+}
+
+/// Releases a per-key cleanup claim even if the background task is cancelled during Git.
+struct CleanupClaim {
+    host: crate::core::Host,
+    key: String,
+    done: tokio::sync::watch::Sender<bool>,
+}
+
+impl Drop for CleanupClaim {
+    fn drop(&mut self) {
+        self.host
+            .inner
+            .fork_cleanup_claims
+            .lock()
+            .expect("fork cleanup claims")
+            .remove(&self.key);
+        let _ = self.done.send(true);
+    }
+}
+
+/// Persist a repository location before publishing a snapshot, so a crash before launch
+/// admission cannot make the repository undiscoverable after its source thread is deleted.
+pub(crate) fn register_snapshot_repository(data_dir: &Path, root: &Path) -> std::io::Result<()> {
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+    let root = std::fs::canonicalize(root)?;
+    let bytes = serde_json::to_vec(&root)?;
+    let digest = Sha256::digest(&bytes);
+    let name: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    let dir = data_dir.join("fork-snapshot-repositories");
+    let new_dir = !dir.exists();
+    std::fs::create_dir_all(&dir)?;
+    #[cfg(unix)]
+    if new_dir {
+        std::fs::File::open(data_dir)?.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    let _ = new_dir;
+    let final_path = dir.join(format!("{name}.json"));
+    match std::fs::read(&final_path) {
+        Ok(existing) if existing == bytes => return Ok(()),
+        Ok(_) => {
+            return Err(std::io::Error::other(
+                "snapshot repository record does not match",
+            ));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let tmp = dir.join(format!("{name}.{}.partial", uuid::Uuid::new_v4()));
+    let result = (|| {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, &final_path)?;
+        #[cfg(unix)]
+        std::fs::File::open(&dir)?.sync_all()?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// Keep interrupted admissions available for retry for a day. Startup removes only expired,
+/// cardless fork admissions whose snapshot still has the object the admission published.
+pub(crate) async fn cleanup_orphan_forks(host: &crate::core::Host) {
+    use sha2::{Digest, Sha256};
+    #[cfg(test)]
+    {
+        let pause = test_hooks::PAUSES
+            .lock()
+            .unwrap()
+            .remove(&host.inner.opts.data_dir);
+        if let Some(pause) = pause {
+            pause.ready.notify_one();
+            pause.release.notified().await;
+        }
+    }
+    let dir = host.inner.opts.data_dir.join("worktree-launch");
+    let entries: Vec<_> = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries.flatten().collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => {
+            tracing::warn!("cannot read saved worktree launches: {e}");
+            tracing::info!(cleaned = 0, skipped = 1, "fork snapshot cleanup finished");
+            return;
+        }
+    };
+    let (mut cleaned, mut seen) = (0usize, 0usize);
+    for entry in entries {
+        seen += 1;
+        let name = entry.file_name();
+        let Some(name) = name.to_str().and_then(|n| n.strip_suffix(".json")) else {
+            continue;
+        };
+        if !name.starts_with("thr_fork_") {
+            continue;
+        }
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        let old = metadata
+            .modified()
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age >= std::time::Duration::from_secs(24 * 60 * 60));
+        if !old {
+            continue;
+        }
+        let id = ThreadId::new(name);
+        let Ok(launch_bytes) = std::fs::read(entry.path()) else {
+            continue;
+        };
+        let Ok(launch) = serde_json::from_slice::<StoredLaunch>(&launch_bytes) else {
+            continue;
+        };
+        let Some(admission) = launch.fork_admission.clone() else {
+            continue;
+        };
+        let Some(key) = admission.created.client_request_id.as_deref() else {
+            continue;
+        };
+        let digest = Sha256::digest(key.as_bytes());
+        let expected: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        if name != format!("thr_fork_{}", &expected[..24]) {
+            continue;
+        }
+        // Only admission checks and claim insertion hold the command lock; all file and Git
+        // operations happen outside it. A same-key fork waits on this claim.
+        let admission_guard = host.inner.command_lock.lock().await;
+        if !matches!(host.inner.store.card_checked(&id), Ok(None))
+            || host
+                .inner
+                .in_flight
+                .lock()
+                .expect("in flight")
+                .contains_key(key)
+        {
+            continue;
+        }
+        let claim = {
+            let mut claims = host
+                .inner
+                .fork_cleanup_claims
+                .lock()
+                .expect("fork cleanup claims");
+            if claims.contains_key(key) {
+                continue;
+            }
+            let (done, receiver) = tokio::sync::watch::channel(false);
+            claims.insert(key.to_owned(), receiver);
+            CleanupClaim {
+                host: host.clone(),
+                key: key.to_owned(),
+                done,
+            }
+        };
+        drop(admission_guard);
+        let unchanged = std::fs::read(entry.path()).is_ok_and(|bytes| bytes == launch_bytes);
+        let still_old = entry
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age >= std::time::Duration::from_secs(24 * 60 * 60));
+        if !unchanged || !still_old {
+            continue;
+        }
+        match (
+            launch.extras.carry_snapshot.as_deref(),
+            admission.snapshot_oid.as_deref(),
+        ) {
+            (Some(reference), Some(oid))
+                if reference
+                    .strip_prefix("refs/goat/snapshots/fork-")
+                    .and_then(|s| uuid::Uuid::parse_str(s).ok())
+                    .is_some()
+                    && matches!(oid.len(), 40 | 64)
+                    && oid.bytes().all(|b| b.is_ascii_hexdigit()) =>
+            {
+                let git = super::git::Git::default();
+                let others = referenced_snapshots(&host.inner.opts.data_dir, Some(&entry.path()));
+                if !matches!(others, Ok(ref refs) if !refs.contains(reference)) {
+                    continue;
+                }
+                let inspect_args = repository_git_args(
+                    &admission.source_root,
+                    &["rev-parse", "--verify", "--end-of-options", reference],
+                );
+                #[cfg(test)]
+                {
+                    let pause = test_hooks::CLAIM_PAUSES
+                        .lock()
+                        .unwrap()
+                        .remove(&host.inner.opts.data_dir);
+                    if let Some(pause) = pause {
+                        pause.ready.notify_one();
+                        pause.release.notified().await;
+                    }
+                }
+                let actual = git
+                    .run(
+                        "fork snapshot inspection",
+                        &admission.source_root,
+                        &inspect_args,
+                        super::git::GitOptions {
+                            timeout: Some(std::time::Duration::from_secs(10)),
+                            ..Default::default()
+                        },
+                    )
+                    .await;
+                if !matches!(actual, Ok(ref output) if output.stdout.trim() == oid) {
+                    continue;
+                }
+                if let Err(e) = std::fs::remove_file(entry.path()) {
+                    tracing::warn!("cannot remove orphan fork launch: {e}");
+                    continue;
+                }
+                let delete_args = repository_git_args(
+                    &admission.source_root,
+                    &["update-ref", "-d", reference, oid],
+                );
+                if let Err(e) = git
+                    .run(
+                        "fork snapshot cleanup",
+                        &admission.source_root,
+                        &delete_args,
+                        super::git::GitOptions {
+                            timeout: Some(std::time::Duration::from_secs(10)),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                {
+                    tracing::warn!("cannot clean orphan fork snapshot: {}", e.detail);
+                    continue;
+                }
+                cleaned += 1;
+            }
+            (None, None) => {
+                if let Err(e) = std::fs::remove_file(entry.path()) {
+                    tracing::warn!("cannot remove orphan fork launch: {e}");
+                } else {
+                    cleaned += 1;
+                }
+            }
+            _ => continue,
+        }
+        drop(claim);
+    }
+    let (ref_cleaned, ref_skipped) = cleanup_unreferenced_refs(host).await;
+    tracing::info!(
+        cleaned = cleaned + ref_cleaned,
+        skipped = seen - cleaned + ref_skipped,
+        "fork snapshot cleanup finished"
+    );
+}
+
+/// Read every launch before deleting an unreferenced ref. An unreadable or incomplete launch
+/// makes ownership uncertain, so the sweep refuses to delete any refs on that pass.
+fn referenced_snapshots(
+    data_dir: &Path,
+    except: Option<&Path>,
+) -> std::io::Result<std::collections::HashSet<String>> {
+    let mut refs = std::collections::HashSet::new();
+    let entries = match std::fs::read_dir(data_dir.join("worktree-launch")) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(refs),
+        Err(e) => return Err(e),
+    };
+    for entry in entries {
+        let entry = entry?;
+        if except == Some(entry.path().as_path()) {
+            continue;
+        }
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.ends_with(".json") && !name.ends_with(".json.partial") {
+            continue;
+        }
+        let bytes = std::fs::read(entry.path())?;
+        let launch: StoredLaunch = serde_json::from_slice(&bytes)?;
+        if let Some(reference) = launch.extras.carry_snapshot {
+            refs.insert(reference);
+        }
+    }
+    Ok(refs)
+}
+
+async fn cleanup_unreferenced_refs(host: &crate::core::Host) -> (usize, usize) {
+    use sha2::{Digest, Sha256};
+    let mut roots = std::collections::HashSet::new();
+    let (mut cleaned, mut skipped) = (0, 0);
+    match std::fs::read_dir(host.inner.opts.data_dir.join("fork-snapshot-repositories")) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(_) => {
+                        skipped += 1;
+                        tracing::warn!("cannot inspect a fork snapshot repository record");
+                        continue;
+                    }
+                };
+                let name = entry.file_name();
+                let Some(name) = name.to_str().and_then(|n| n.strip_suffix(".json")) else {
+                    continue;
+                };
+                let Ok(bytes) = std::fs::read(entry.path()) else {
+                    skipped += 1;
+                    tracing::warn!("cannot read a fork snapshot repository record");
+                    continue;
+                };
+                let digest = Sha256::digest(&bytes);
+                let expected: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+                if name != expected {
+                    skipped += 1;
+                    tracing::warn!("invalid fork snapshot repository record");
+                    continue;
+                }
+                match serde_json::from_slice::<PathBuf>(&bytes) {
+                    Ok(root) if root.is_absolute() => {
+                        roots.insert(root);
+                    }
+                    _ => {
+                        skipped += 1;
+                        tracing::warn!("invalid fork snapshot repository record");
+                    }
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            skipped += 1;
+            tracing::warn!("cannot read fork snapshot repositories: {e}");
+        }
+    }
+    for card in host.inner.store.cards() {
+        roots.insert(PathBuf::from(card.engine.cwd));
+        if let Some(workspace) = card.workspace {
+            roots.insert(PathBuf::from(workspace.root));
+            if let Some(path) = workspace.worktree_path {
+                roots.insert(PathBuf::from(path));
+            }
+        }
+    }
+    if let Ok(projects) = &host.inner.projects {
+        for project in projects.list(true) {
+            roots.insert(PathBuf::from(project.workspace_root.as_str()));
+        }
+    }
+    let git = super::git::Git::default();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    for root in roots {
+        let scan_args = repository_git_args(
+            &root,
+            &[
+                "for-each-ref",
+                "--format=%(refname)%09%(objectname)%09%(committerdate:unix)",
+                "refs/goat/snapshots/",
+            ],
+        );
+        let listing = git
+            .run(
+                "fork snapshot scan",
+                &root,
+                &scan_args,
+                super::git::GitOptions {
+                    timeout: Some(std::time::Duration::from_secs(10)),
+                    ..Default::default()
+                },
+            )
+            .await;
+        let Ok(listing) = listing else {
+            skipped += 1;
+            continue;
+        };
+        if super::git::complete("fork snapshot scan", &root, &listing).is_err() {
+            skipped += 1;
+            continue;
+        }
+        for line in listing.stdout.lines() {
+            let parts: Vec<_> = line.split('\t').collect();
+            if parts.len() != 3 {
+                skipped += 1;
+                continue;
+            }
+            let (reference, oid) = (parts[0], parts[1]);
+            let valid = reference
+                .strip_prefix("refs/goat/snapshots/fork-")
+                .and_then(|s| uuid::Uuid::parse_str(s).ok())
+                .is_some()
+                && matches!(oid.len(), 40 | 64)
+                && oid.bytes().all(|b| b.is_ascii_hexdigit())
+                && parts[2]
+                    .parse::<u64>()
+                    .is_ok_and(|time| now.saturating_sub(time) >= 24 * 60 * 60 && time <= now);
+            if !valid {
+                skipped += 1;
+                continue;
+            }
+            let _admission = host.inner.command_lock.lock().await;
+            if !host.inner.in_flight.lock().expect("in flight").is_empty() {
+                skipped += 1;
+                continue;
+            }
+            if !host
+                .inner
+                .fork_cleanup_claims
+                .lock()
+                .expect("fork cleanup claims")
+                .is_empty()
+            {
+                skipped += 1;
+                continue;
+            }
+            match referenced_snapshots(&host.inner.opts.data_dir, None) {
+                Ok(refs) if !refs.contains(reference) => {}
+                _ => {
+                    skipped += 1;
+                    continue;
+                }
+            }
+            drop(_admission);
+            let delete_args = repository_git_args(&root, &["update-ref", "-d", reference, oid]);
+            match git
+                .run(
+                    "fork snapshot cleanup",
+                    &root,
+                    &delete_args,
+                    super::git::GitOptions {
+                        timeout: Some(std::time::Duration::from_secs(10)),
+                        ..Default::default()
+                    },
+                )
+                .await
+            {
+                Ok(_) => cleaned += 1,
+                Err(e) => {
+                    tracing::warn!("cannot clean unreferenced fork snapshot: {}", e.detail);
+                    skipped += 1;
+                }
+            }
+        }
+    }
+    (cleaned, skipped)
+}
+
+/// Git's `safe.bareRepository=explicit` requires an explicit git-dir when scanning a common
+/// Git directory. Worktree paths from older records continue to use normal discovery.
+fn repository_git_args(root: &Path, args: &[&str]) -> Vec<String> {
+    let mut result = Vec::new();
+    if root.join("HEAD").is_file() && root.join("objects").is_dir() {
+        result.push("--git-dir=.".into());
+    }
+    result.extend(args.iter().map(|arg| (*arg).to_owned()));
+    result
 }
 
 fn launch_file(data_dir: &Path, id: &ThreadId) -> PathBuf {
@@ -173,6 +657,27 @@ pub fn record_progress(
             launch.planned_branch = Some(created.branch.clone());
             launch.created = Some(created.clone());
         }
+        PrepareProgress::SnapshotConsumed { reference, oid } => {
+            let recorded_oid = launch.extras.carry_snapshot_oid.as_ref().or_else(|| {
+                launch
+                    .fork_admission
+                    .as_ref()
+                    .and_then(|a| a.snapshot_oid.as_ref())
+            });
+            if launch.created.is_none()
+                || launch.extras.carry_snapshot.as_ref() != Some(reference)
+                || recorded_oid != Some(oid)
+            {
+                return Err(std::io::Error::other(
+                    "snapshot consumption does not match the recorded checkout",
+                ));
+            }
+            launch.extras.carry_snapshot = None;
+            launch.extras.carry_snapshot_oid = None;
+            if let Some(admission) = &mut launch.fork_admission {
+                admission.snapshot_oid = None;
+            }
+        }
     }
     save_launch(data_dir, id, &launch)
 }
@@ -189,9 +694,17 @@ pub fn request(
     opts: &HostOptions,
     workspace: &ThreadWorkspace,
     strategy: Option<WorkspaceStrategy>,
-    extras: PrepareExtras,
+    mut extras: PrepareExtras,
     saved: Option<&StoredLaunch>,
 ) -> Result<PrepareRequest, PreparationFailure> {
+    if let Some(saved) = saved {
+        extras = saved.extras.clone();
+    }
+    if extras.carry_snapshot.is_some() && extras.carry_snapshot_oid.is_none() {
+        extras.carry_snapshot_oid = saved
+            .and_then(|s| s.fork_admission.as_ref())
+            .and_then(|a| a.snapshot_oid.clone());
+    }
     let strategy = strategy.or_else(|| strategy_of(workspace)).ok_or_else(|| PreparationFailure {
         error: "This thread's workspace cannot be prepared again: its worktree settings are not known."
             .into(),
@@ -302,4 +815,24 @@ pub fn prepared_events(
             events
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    use std::{
+        collections::HashMap,
+        path::PathBuf,
+        sync::{Arc, LazyLock, Mutex},
+    };
+    pub(crate) struct Pause {
+        pub ready: tokio::sync::Notify,
+        pub release: tokio::sync::Notify,
+    }
+    pub(crate) static PAUSES: LazyLock<Mutex<HashMap<PathBuf, Arc<Pause>>>> =
+        LazyLock::new(Default::default);
+    pub(crate) static CLAIM_PAUSES: LazyLock<Mutex<HashMap<PathBuf, Arc<Pause>>>> =
+        LazyLock::new(Default::default);
+    pub(crate) static CLAIM_WAIT_READY: LazyLock<
+        Mutex<HashMap<PathBuf, Arc<tokio::sync::Notify>>>,
+    > = LazyLock::new(Default::default);
 }

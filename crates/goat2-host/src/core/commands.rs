@@ -558,9 +558,32 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
     if matches!(frame, Command::RefreshProviders { .. }) {
         return refresh_command(host, frame, key, arrived).await;
     }
-    let guard = host.inner.command_lock.lock().await;
+    let mut guard = host.inner.command_lock.lock().await;
     let args = dedupe_args(&frame);
     if matches!(frame, Command::ForkThread { .. }) {
+        loop {
+            let claim = host
+                .inner
+                .fork_cleanup_claims
+                .lock()
+                .expect("fork cleanup claims")
+                .get(&key)
+                .cloned();
+            let Some(mut claim) = claim else { break };
+            #[cfg(test)]
+            if let Some(ready) = crate::worktree::wiring::test_hooks::CLAIM_WAIT_READY
+                .lock()
+                .unwrap()
+                .remove(&host.inner.opts.data_dir)
+            {
+                ready.notify_one();
+            }
+            drop(guard);
+            claim.wait_for(|done| *done).await.map_err(|_| {
+                command_error(Reason::Internal, "fork cleanup stopped before it finished")
+            })?;
+            guard = host.inner.command_lock.lock().await;
+        }
         // Lock order: command_lock, REFRESH_ADMISSION, then dedupe/in_flight. Refresh never
         // takes command_lock; the synchronous admission drops its mutex before any await.
         let admission = fork_admission(host, &key, &args, false);

@@ -75,6 +75,8 @@ pub type LineSink<'a> = &'a (dyn Fn(&str) + Send + Sync);
 #[derive(Default)]
 pub struct GitOptions<'a> {
     pub env: Vec<(String, String)>,
+    /// Retain stdout as bytes instead of decoding it into text.
+    pub raw_stdout: bool,
     pub allow_non_zero_exit: bool,
     /// Stop when neither stream printed anything for this long.
     pub stall: Option<Duration>,
@@ -102,6 +104,8 @@ pub struct GitOptions<'a> {
 pub struct GitOutput {
     pub exit_code: Option<i32>,
     pub stdout: String,
+    /// Kept raw stdout; call [`complete`] before parsing it as a complete answer.
+    pub stdout_bytes: Vec<u8>,
     pub stderr: String,
     /// Stdout went past its cap; `stdout` holds only its beginning.
     pub stdout_truncated: bool,
@@ -140,6 +144,7 @@ pub enum GitFailureReason {
     DiskSpace,
     /// A branch a new worktree should create already exists and cannot be reused.
     BranchAlreadyExists,
+    Carry,
     InvalidInput,
 }
 
@@ -454,9 +459,15 @@ impl Git {
         out.finish(None, &mut state);
         err.finish(opts.on_line, &mut state);
         let status = exited.expect("loop ends after exit");
+        let (stdout, stdout_bytes) = if opts.raw_stdout {
+            (String::new(), out.buf)
+        } else {
+            (String::from_utf8_lossy(&out.buf).into_owned(), Vec::new())
+        };
         let output = GitOutput {
             exit_code: status.code(),
-            stdout: String::from_utf8_lossy(&out.buf).into_owned(),
+            stdout,
+            stdout_bytes,
             stderr: String::from_utf8_lossy(&err.buf).into_owned(),
             stdout_truncated: out.truncated,
             stdout_unfinished: !out_eof,
@@ -842,4 +853,47 @@ pub(crate) fn stderr_summary(stderr: &str) -> Option<String> {
     } else {
         tail
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Git, GitOptions, complete};
+    use std::path::Path;
+
+    #[tokio::test]
+    async fn stdout_bytes_preserve_invalid_utf8() {
+        let cwd = Path::new(".");
+        let out = Git::new("printf")
+            .run(
+                "test",
+                cwd,
+                &["valid\\377end"],
+                GitOptions {
+                    raw_stdout: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        complete("test", cwd, &out).unwrap();
+        assert_eq!(out.stdout_bytes, b"valid\xffend");
+        assert!(out.stdout.is_empty());
+        let decoded = Git::new("printf")
+            .run("test", cwd, &["valid\\377end"], GitOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(decoded.stdout, "valid\u{fffd}end");
+        assert!(decoded.stdout_bytes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn normal_git_output_does_not_keep_a_second_byte_copy() {
+        let cwd = Path::new(".");
+        let out = Git::new("printf")
+            .run("test", cwd, &["hello"], GitOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(out.stdout, "hello");
+        assert!(out.stdout_bytes.is_empty());
+    }
 }
