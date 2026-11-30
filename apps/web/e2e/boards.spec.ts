@@ -1192,11 +1192,15 @@ test("while the host refuses projects, the project filter shows v1's disabled st
   await expect(filter).toBeVisible();
   // The folder button itself is v1's disabled state; the reason shows on hover.
   await expect(filter.locator("button")).toBeDisabled();
-  // The new thread's Add project gives the host's reason in v1's toast, before any folder dialog (P5-U G4).
+  // The palette gives the host's projects refusal when a folder is submitted (P5-U G4).
   await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
   await page.locator("[data-draft-project-trigger]").click();
   await page.getByRole("option", { name: "Add project" }).click();
+  await page.getByRole("button", { name: /Local folder/ }).click();
+  await page.getByRole("textbox", { name: "Folder path" }).fill("/Users/you/project");
+  await page.getByRole("button", { name: /Add project/ }).click();
   await expect(page.getByText("Projects are not available yet: the projects module is not on this host yet").first()).toBeVisible();
+  await page.keyboard.press("Escape");
   await filter.hover();
   await expect(page.getByText("Projects are not available yet: the projects module is not on this host yet")).toBeVisible();
 });
@@ -1247,12 +1251,12 @@ test("new thread is v1's draft hero: no project, a chosen project as start_threa
   await page.getByLabel("Message", { exact: true }).press("Enter");
   await expect.poll(() => received(page, "start_thread")).toHaveLength(2);
   expect((await received(page, "start_thread"))[1]).toMatchObject({ cwd: "/Users/you/web-dashboard", modelSelection: { instanceId: "codex", model: "gpt-6-luna" } });
-  // "Add project" (v1 opens its command palette): in a browser without GOAT 2's desktop folder picker, v1's toast says so
-  // (e2e/add-project.spec.ts drives the picker).
+  // "Add project" opens v1's command palette (e2e/add-project-palette.spec.ts drives browsing).
   await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
   await hero.locator("[data-draft-project-trigger]").click();
   await page.getByRole("option", { name: "Add project" }).click();
-  await expect(page.getByText("Choosing a folder needs the GOAT 2 app.", { exact: false })).toBeVisible();
+  await expect(page.getByTestId("command-palette")).toBeVisible();
+  await page.keyboard.press("Escape");
   // "or start without a project" returns to the no-project draft: no cwd.
   await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
   await hero.getByRole("button", { name: "or start without a project" }).click();
