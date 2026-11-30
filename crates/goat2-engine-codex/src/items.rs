@@ -168,15 +168,15 @@ fn tool_call(
     }
 }
 
-/// Most output a finished tool item carries: goat2_contracts::limits::TOOL_OUTPUT_READ_MAX_BYTES
-/// (64 MiB; local until lane E's slice 1 puts the constant on goat2), counted in UTF-8 bytes of a
+/// Most output a finished tool item carries: [goat2_contracts::limits::TOOL_OUTPUT_READ_MAX_BYTES]
+/// (64 MiB), the store's read bound, counted in UTF-8 bytes of a
 /// command's text, or of every string and key of a tool's JSON. Up to it the output goes to the
 /// store whole: the store reads all of it through the secret rules and then makes the one visible
 /// cut at 256 KiB (a command keeps its end, v1 CommandOutputHub.ts persistedCommandOutput :85-101;
 /// a tool its start, v1 WireProjection.ts truncateDetail :45). Over it the output is omitted, never
 /// cut: a cut piece could start inside a secret whose context the rules then cannot see (lane E,
 /// slice 1 round 2).
-pub const OUTPUT_KEEP_BYTES: usize = 64 * 1024 * 1024;
+pub const OUTPUT_KEEP_BYTES: usize = goat2_contracts::limits::TOOL_OUTPUT_READ_MAX_BYTES;
 
 /// A command's output as the finished item carries it: whole up to [OUTPUT_KEEP_BYTES], else none.
 pub fn kept_text(text: &str) -> Option<String> {
