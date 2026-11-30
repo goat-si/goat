@@ -810,7 +810,9 @@ impl McpHost for Host {
                     "Unknown workspace",
                 );
             }
-            let target = match agent_workspace_path(std::path::Path::new(&root), &path, false) {
+            // Resolve a missing folder too, so the data-folder guard answers before not_found and
+            // a missing private folder cannot be told from an existing one (review B P2).
+            let target = match agent_workspace_path(std::path::Path::new(&root), &path, true) {
                 Ok(target) => target,
                 Err(e) => return agent_path_refusal(e),
             };
@@ -822,6 +824,9 @@ impl McpHost for Host {
             };
             if private.contains(&target.root, &target.path) {
                 return private_data_refusal();
+            }
+            if !target.exists {
+                return err(ErrorCode::NotFound, "not_found", "Path not found");
             }
             use sha2::{Digest, Sha256};
             let target_hash = format!(

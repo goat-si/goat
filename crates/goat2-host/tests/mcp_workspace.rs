@@ -515,7 +515,8 @@ async fn a_workspace_containing_the_data_folder_never_exposes_it() {
         .collect();
     assert!(names.contains(&"notes.txt".to_owned()), "{names:?}");
     assert!(!names.iter().any(|n| n.starts_with(".goat2")), "{names:?}");
-    for path in [".goat2", ".goat2/worktrees/own/wt"] {
+    // A missing private folder answers like an existing one: no existence oracle (review B P2).
+    for path in [".goat2", ".goat2/worktrees/own/wt", ".goat2/no-such-dir"] {
         let answer = failure(host.workspace_list(&caller, list(Some(path))).await);
         assert_eq!(answer["reason"], refused, "{path}");
     }
