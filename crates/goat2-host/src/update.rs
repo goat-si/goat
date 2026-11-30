@@ -137,43 +137,33 @@ fn safe_name(name: &str) -> bool {
             .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
 }
 
-fn copy_entry<R: Read>(
-    reader: &mut R,
-    name: &str,
-    dir: &Path,
-    found: &mut bool,
-    found_alias: &mut bool,
-) -> Result<(), String> {
-    let wanted = if cfg!(windows) {
-        "goat2-host.exe"
-    } else {
-        "goat2-host"
-    };
-    let basename = name.rsplit('/').next().unwrap_or_default();
-    let found = if basename == wanted {
-        found
-    } else if cfg!(unix) && basename == "goat2" {
-        found_alias
-    } else {
-        return Ok(());
-    };
-    if *found {
-        return Err("archive contains multiple host binaries".into());
+fn run_tool(program: &str, args: &[&str], timeout: std::time::Duration) -> Result<String, String> {
+    use crate::service::systemd::{ManagerRunner, ProcessRunner};
+    ProcessRunner
+        .run(program, args, timeout)
+        .map(|o| o.stdout)
+        .map_err(|e| format!("{program} failed: {e:?}"))
+}
+
+fn archive_members(root: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
+    for entry in fs::read_dir(root).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let meta = fs::symlink_metadata(entry.path()).map_err(|e| e.to_string())?;
+        if meta.file_type().is_symlink() {
+            return Err("unsafe archive entry".into());
+        }
+        if meta.is_dir() {
+            archive_members(&entry.path(), files)?;
+        } else if meta.is_file() {
+            files.push(entry.path());
+        } else {
+            return Err("unsafe archive entry".into());
+        }
     }
-    let path = dir.join(basename);
-    let mut out = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|e| e.to_string())?;
-    io::copy(reader, &mut out).map_err(|e| e.to_string())?;
-    out.flush().map_err(|e| e.to_string())?;
-    *found = true;
     Ok(())
 }
 
-/// Verify before unpacking. The input is copied into private staging before verification, so
-/// replacing the source path cannot change the bytes that are subsequently unpacked.
+/// Copy and verify the archive before asking tar to inspect and extract it.
 pub fn stage_archive(versions: &Path, archive: &Path, sha: Option<&str>) -> Result<Stage, String> {
     let expected = expected_checksum(archive, sha)?;
     fs::create_dir_all(versions).map_err(|e| e.to_string())?;
@@ -191,75 +181,75 @@ pub fn stage_archive(versions: &Path, archive: &Path, sha: Option<&str>) -> Resu
     if digest(&copied)? != expected {
         return Err("checksum mismatch".into());
     }
-    let version_dir = stage.root.join("version");
-    fs::create_dir(&version_dir).map_err(|e| e.to_string())?;
-    let mut found = false;
-    let mut found_alias = false;
     let name = archive
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or("archive name is not UTF-8")?;
-    if name.ends_with(".tar.gz") {
-        let file = fs::File::open(copied).map_err(|e| e.to_string())?;
-        let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
-        for item in tar.entries().map_err(|e| format!("invalid archive: {e}"))? {
-            let mut entry = item.map_err(|e| format!("invalid archive: {e}"))?;
-            let path = entry.path().map_err(|e| e.to_string())?;
-            let path = path.to_str().ok_or("non-UTF-8 archive path")?.to_owned();
-            let kind = entry.header().entry_type();
-            if !safe_name(&path) || !(kind.is_file() || kind.is_dir()) {
-                return Err("unsafe archive entry".into());
-            }
-            if kind.is_file() {
-                copy_entry(
-                    &mut entry,
-                    &path,
-                    &version_dir,
-                    &mut found,
-                    &mut found_alias,
-                )?;
-            }
-        }
+    let (list, verbose, extract) = if name.ends_with(".tar.gz") {
+        ("-tzf", "-tvzf", "-xzf")
     } else if name.ends_with(".zip") {
-        let file = fs::File::open(copied).map_err(|e| e.to_string())?;
-        let mut zip = zip::ZipArchive::new(file).map_err(|e| format!("invalid archive: {e}"))?;
-        for i in 0..zip.len() {
-            let mut entry = zip
-                .by_index(i)
-                .map_err(|e| format!("invalid archive: {e}"))?;
-            let name = entry
-                .name()
-                .map_err(|e| format!("invalid archive name: {e}"))?
-                .into_owned();
-            let mode = entry.unix_mode().unwrap_or(0) & 0o170000;
-            if !safe_name(&name) || !matches!(mode, 0 | 0o100000 | 0o040000) {
-                return Err("unsafe archive entry".into());
-            }
-            if !entry.is_dir() {
-                copy_entry(
-                    &mut entry,
-                    &name,
-                    &version_dir,
-                    &mut found,
-                    &mut found_alias,
-                )?;
-            }
-        }
+        ("-tf", "-tvf", "-xf")
     } else {
         return Err("archive must be .tar.gz or .zip".into());
+    };
+    let path = copied.to_str().ok_or("non-UTF-8 archive path")?;
+    let timeout = std::time::Duration::from_secs(120);
+    let names = run_tool("tar", &[list, path], timeout)?;
+    let types = run_tool("tar", &[verbose, path], timeout)?;
+    let entries: Vec<_> = names.lines().collect();
+    let kinds: Vec<_> = types.lines().collect();
+    if entries.is_empty()
+        || entries.len() != kinds.len()
+        || entries.iter().any(|name| !safe_name(name))
+        || kinds
+            .iter()
+            .any(|line| !matches!(line.as_bytes().first(), Some(b'-' | b'd')))
+    {
+        return Err("unsafe archive entry".into());
     }
-    if !found {
+    let unpack = stage.root.join("files");
+    fs::create_dir(&unpack).map_err(|e| e.to_string())?;
+    run_tool(
+        "tar",
+        &[
+            extract,
+            path,
+            "-C",
+            unpack.to_str().ok_or("non-UTF-8 staging path")?,
+        ],
+        timeout,
+    )?;
+    let mut files = Vec::new();
+    archive_members(&unpack, &mut files)?;
+    let wanted = if cfg!(windows) {
+        "goat2-host.exe"
+    } else {
+        "goat2-host"
+    };
+    let hosts: Vec<_> = files
+        .iter()
+        .filter(|p| p.file_name().is_some_and(|n| n == wanted))
+        .collect();
+    if hosts.len() != 1 {
         return Err("archive must contain one host binary".into());
     }
+    let version_dir = stage.root.join("version");
+    fs::create_dir(&version_dir).map_err(|e| e.to_string())?;
+    fs::copy(hosts[0], version_dir.join(wanted)).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::{PermissionsExt, symlink};
-        fs::set_permissions(
-            version_dir.join("goat2-host"),
-            fs::Permissions::from_mode(0o755),
-        )
-        .map_err(|e| e.to_string())?;
-        if found_alias {
+        fs::set_permissions(version_dir.join(wanted), fs::Permissions::from_mode(0o755))
+            .map_err(|e| e.to_string())?;
+        let aliases: Vec<_> = files
+            .iter()
+            .filter(|p| p.file_name().is_some_and(|n| n == "goat2"))
+            .collect();
+        if aliases.len() > 1 {
+            return Err("archive contains multiple goat2 binaries".into());
+        }
+        if let Some(alias) = aliases.first() {
+            fs::copy(alias, version_dir.join("goat2")).map_err(|e| e.to_string())?;
             fs::set_permissions(version_dir.join("goat2"), fs::Permissions::from_mode(0o755))
                 .map_err(|e| e.to_string())?;
         } else {
@@ -286,14 +276,12 @@ impl Stage {
         } else {
             "goat2-host"
         });
-        let output = std::process::Command::new(exe)
-            .arg("version")
-            .output()
-            .map_err(|e| format!("staged host did not run: {e}"))?;
-        if !output.status.success() {
-            return Err("staged host version command failed".into());
-        }
-        let body: serde_json::Value = serde_json::from_slice(&output.stdout)
+        let output = run_tool(
+            exe.to_str().ok_or("non-UTF-8 host path")?,
+            &["version"],
+            std::time::Duration::from_secs(10),
+        )?;
+        let body: serde_json::Value = serde_json::from_str(&output)
             .map_err(|_| "staged host returned invalid version JSON")?;
         let version = body["version"]
             .as_str()
@@ -391,9 +379,11 @@ fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
     let from: Vec<u16> = from.as_os_str().encode_wide().chain(Some(0)).collect();
     let to: Vec<u16> = to.as_os_str().encode_wide().chain(Some(0)).collect();
     // SAFETY: both paths are terminated UTF-16 buffers live through the call.
-    if unsafe { windows_sys::Win32::Storage::FileSystem::MoveFileW(from.as_ptr(), to.as_ptr()) }
-        != 0
-    {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileW(from: *const u16, to: *const u16) -> i32;
+    }
+    if unsafe { MoveFileW(from.as_ptr(), to.as_ptr()) } != 0 {
         Ok(())
     } else {
         Err(io::Error::last_os_error())
@@ -408,6 +398,59 @@ fn rename_noreplace(_: &Path, _: &Path) -> io::Result<()> {
 }
 
 /// Switch only launchers that belong to this installation, checking both names first.
+#[cfg(unix)]
+fn check_launchers(prefix: &Path, bin: &Path) -> Result<(), String> {
+    let versions = fs::canonicalize(prefix.join("versions")).map_err(|e| e.to_string())?;
+    for name in ["goat2-host", "goat2"] {
+        let path = bin.join(name);
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Ok(m)
+                if m.file_type().is_symlink()
+                    && fs::canonicalize(&path)
+                        .is_ok_and(|p| p.starts_with(&versions) && p.is_file()) => {}
+            Ok(_) => {
+                return Err(format!(
+                    "another launcher is already at {}; it was left unchanged",
+                    path.display()
+                ));
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn check_launchers(prefix: &Path, _: &Path) -> Result<(), String> {
+    use std::os::windows::fs::MetadataExt;
+    for name in ["goat2-host", "goat2"] {
+        let path = prefix.join("bin").join(format!("{name}.cmd"));
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Ok(m)
+                if m.is_file()
+                    && m.file_attributes() & 0x400 == 0
+                    && fs::read_to_string(&path).ok().is_some_and(|s| {
+                        s.lines().next() == Some("@rem GOAT2-HOST INSTALLER SHIM v1")
+                    }) => {}
+            Ok(_) => {
+                return Err(format!(
+                    "another launcher is already at {}; it was left unchanged",
+                    path.display()
+                ));
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn check_launchers(_: &Path, _: &Path) -> Result<(), String> {
+    Err("launcher updates are unsupported on this OS".into())
+}
+
 #[cfg(unix)]
 pub fn switch_launchers(prefix: &Path, bin: &Path, target: &Path) -> Result<(), String> {
     use std::os::unix::fs::symlink;
@@ -507,14 +550,11 @@ pub fn switch_launchers(prefix: &Path, _bin: &Path, target: &Path) -> Result<(),
             let a: Vec<u16> = tmp.as_os_str().encode_wide().chain(Some(0)).collect();
             let b: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
             // SAFETY: UTF-16 paths are NUL-terminated and valid throughout the call.
-            if unsafe {
-                windows_sys::Win32::Storage::FileSystem::MoveFileExW(
-                    a.as_ptr(),
-                    b.as_ptr(),
-                    windows_sys::Win32::Storage::FileSystem::MOVEFILE_REPLACE_EXISTING,
-                )
-            } == 0
-            {
+            #[link(name = "kernel32")]
+            unsafe extern "system" {
+                fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+            }
+            if unsafe { MoveFileExW(a.as_ptr(), b.as_ptr(), 1) } == 0 {
                 Err(io::Error::last_os_error().to_string())
             } else {
                 Ok(())
@@ -531,9 +571,26 @@ pub fn switch_launchers(_: &Path, _: &Path, _: &Path) -> Result<(), String> {
     Err("launcher updates are unsupported on this OS".into())
 }
 
+fn fetch(url: &url::Url, output: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    use crate::service::systemd::RunError;
+    use crate::service::systemd::{ManagerRunner, ProcessRunner};
+    let path = output.to_str().ok_or("non-UTF-8 download path")?;
+    let timeout = std::time::Duration::from_secs(120);
+    match ProcessRunner.run("curl", &["-fsSL", "-o", path, url.as_str()], timeout) {
+        Ok(_) => Ok(()),
+        #[cfg(unix)]
+        Err(RunError::Spawn(_)) => ProcessRunner
+            .run("wget", &["-q", "-O", path, url.as_str()], timeout)
+            .map(|_| ())
+            .map_err(|_| "release download failed (curl and wget unavailable or failed)".into()),
+        Err(_) => Err("release download failed".into()),
+    }
+}
+
 fn download(options: &Options, versions: &Path) -> Result<(Stage, PathBuf, String), String> {
     let base = options.base_url.as_deref().ok_or("no release base URL")?;
-    let mut url = reqwest::Url::parse(base).map_err(|_| "invalid release base URL")?;
+    let mut url = url::Url::parse(base).map_err(|_| "invalid release base URL")?;
     if !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()
         || url.password().is_some()
@@ -546,28 +603,26 @@ fn download(options: &Options, versions: &Path) -> Result<(Stage, PathBuf, Strin
         let path = format!("{}/", url.path());
         url.set_path(&path);
     }
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(120))
-        .build()
-        .map_err(|_| "cannot create download client")?;
-    let fetch = |path: &str| -> Result<reqwest::blocking::Response, String> {
-        let url = url.join(path).map_err(|_| "invalid release URL")?;
-        client
-            .get(url)
-            .send()
-            .and_then(|r| r.error_for_status())
-            .map_err(|_| format!("release download failed: {path}"))
-    };
+    fs::create_dir_all(versions).map_err(|e| e.to_string())?;
+    let root = versions.join(format!(".update.{}", uuid::Uuid::new_v4().simple()));
+    let mut mkdir = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        mkdir.mode(0o700);
+    }
+    mkdir.create(&root).map_err(|e| e.to_string())?;
+    let stage = Stage { root };
     let version = if options.version == "latest" {
-        let mut bytes = Vec::new();
-        fetch("latest")?
-            .take(1025)
-            .read_to_end(&mut bytes)
-            .map_err(|_| "cannot read release version")?;
-        if bytes.len() > 1024 {
+        let path = stage.root.join("latest");
+        fetch(
+            &url.join("latest").map_err(|_| "invalid release URL")?,
+            &path,
+        )?;
+        if fs::metadata(&path).map_err(|e| e.to_string())?.len() > 1024 {
             return Err("release version is too large".into());
         }
-        String::from_utf8(bytes)
+        fs::read_to_string(path)
             .map_err(|_| "invalid release version")?
             .trim()
             .to_owned()
@@ -590,33 +645,21 @@ fn download(options: &Options, versions: &Path) -> Result<(Stage, PathBuf, Strin
     };
     let extension = if cfg!(windows) { "zip" } else { "tar.gz" };
     let asset = format!("goat2-host-{os}-{arch}.{extension}");
-    fs::create_dir_all(versions).map_err(|e| e.to_string())?;
-    let root = versions.join(format!(".update.{}", uuid::Uuid::new_v4().simple()));
-    let mut mkdir = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        mkdir.mode(0o700);
-    }
-    mkdir.create(&root).map_err(|e| e.to_string())?;
-    let stage = Stage { root };
     let archive = stage.root.join(&asset);
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&archive)
-        .map_err(|e| e.to_string())?;
-    io::copy(&mut fetch(&format!("{version}/{asset}"))?, &mut file)
-        .map_err(|_| "cannot save release archive")?;
-    let mut sums = Vec::new();
-    fetch(&format!("{version}/SHA256SUMS"))?
-        .take(1048577)
-        .read_to_end(&mut sums)
-        .map_err(|_| "cannot read release checksums")?;
-    if sums.len() > 1048576 {
+    fetch(
+        &url.join(&format!("{version}/{asset}"))
+            .map_err(|_| "invalid release URL")?,
+        &archive,
+    )?;
+    let sums = stage.root.join("SHA256SUMS");
+    fetch(
+        &url.join(&format!("{version}/SHA256SUMS"))
+            .map_err(|_| "invalid release URL")?,
+        &sums,
+    )?;
+    if fs::metadata(&sums).map_err(|e| e.to_string())?.len() > 1048576 {
         return Err("release checksums are too large".into());
     }
-    fs::write(stage.root.join("SHA256SUMS"), sums).map_err(|e| e.to_string())?;
     Ok((stage, archive, version))
 }
 
@@ -648,21 +691,22 @@ pub fn run(options: &Options) -> Result<String, String> {
         .join(".local/bin");
     #[cfg(not(unix))]
     let bin = options.prefix.join("bin");
-    switch_launchers(&options.prefix, &bin, &target).map_err(|e| {
-        format!(
-            "Version installed at {}; launcher switch did not finish: {e}",
-            target.display()
-        )
-    })?;
     let installed = format!(
-        "Installed {version} at {}; launchers updated.",
+        "Installed {version} at {}; launchers unchanged.",
         target.display()
     );
+    check_launchers(&options.prefix, &bin).map_err(|e| format!("{installed} {e}"))?;
+    let switch = || {
+        switch_launchers(&options.prefix, &bin, &target)
+            .map_err(|e| format!("{installed} Launcher switch did not finish: {e}"))
+    };
     let status = crate::service::status_for_update(&options.data_dir, &options.prefix)
         .map_err(|(_, e)| format!("{installed} Service status failed: {e}"))?;
     if status["installed"] != true {
+        switch()?;
         return Ok(format!(
-            "{installed} No service is installed for this data directory."
+            "Installed {version} at {}; launchers updated. No service is installed for this data directory.",
+            target.display()
         ));
     }
     let old = status["server"]["version"]
@@ -720,7 +764,11 @@ pub fn run(options: &Options) -> Result<String, String> {
     if !restarted {
         return Ok(pending);
     }
-    Ok(format!("{installed} Service restarted on {version}."))
+    switch().map_err(|e| format!("Service restarted on {version}. {e}"))?;
+    Ok(format!(
+        "Installed {version} at {}; service restarted and launchers updated.",
+        target.display()
+    ))
 }
 
 fn restart_if_approved(
@@ -740,29 +788,34 @@ fn restart_if_approved(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use flate2::{Compression, write::GzEncoder};
     use std::io::Write;
 
     fn archive(path: &Path, malicious: bool) {
-        let file = fs::File::create(path).unwrap();
-        let gz = GzEncoder::new(file, Compression::default());
-        let mut tar = tar::Builder::new(gz);
-        let mut header = tar::Header::new_gnu();
-        let content = b"#!/bin/sh\necho '{\"version\":\"1\"}'\n";
-        header.set_size(content.len() as u64);
-        header.set_mode(0o755);
-        header.set_cksum();
-        tar.append_data(&mut header, "goat2-host", &content[..])
-            .unwrap();
+        let source = path.parent().unwrap().join("archive-input");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(
+            source.join("goat2-host"),
+            b"#!/bin/sh\necho '{\"version\":\"1\"}'\n",
+        )
+        .unwrap();
+        let mut command = std::process::Command::new("tar");
         if malicious {
-            let mut header = tar::Header::new_gnu();
-            header.set_size(0);
-            header.set_mode(0o644);
-            header.as_mut_bytes()[..10].copy_from_slice(b"../escape\0");
-            header.set_cksum();
-            tar.append(&header, &[][..]).unwrap();
+            fs::write(source.join("escape"), b"bad").unwrap();
+            #[cfg(target_os = "linux")]
+            command.arg("--transform=s@^escape$@../escape@");
+            #[cfg(target_os = "macos")]
+            command.args(["-s", ",^escape$,../escape,"]);
         }
-        tar.into_inner().unwrap().finish().unwrap();
+        command
+            .arg("-czf")
+            .arg(path)
+            .arg("-C")
+            .arg(&source)
+            .arg("goat2-host");
+        if malicious {
+            command.arg("escape");
+        }
+        assert!(command.status().unwrap().success());
     }
 
     #[test]
@@ -798,20 +851,25 @@ mod tests {
     }
 
     #[test]
-    fn update_zip_rejects_traversal() {
+    fn update_refuses_archive_links() {
+        use std::os::unix::fs::symlink;
         let dir = tempfile::tempdir().unwrap();
-        let archive = dir.path().join("release.zip");
-        let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
-        let options = zip::write::SimpleFileOptions::default();
-        zip.start_file("goat2-host", options).unwrap();
-        zip.write_all(b"#!/bin/sh\necho '{\"version\":\"1\"}'\n")
+        let source = dir.path().join("source");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("goat2-host"), b"fake").unwrap();
+        symlink("goat2-host", source.join("link")).unwrap();
+        let archive = dir.path().join("release.tar.gz");
+        let ok = std::process::Command::new("tar")
+            .arg("-czf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&source)
+            .args(["goat2-host", "link"])
+            .status()
             .unwrap();
-        zip.start_file("../escape", options).unwrap();
-        zip.write_all(b"bad").unwrap();
-        zip.finish().unwrap();
-        let hash = digest(&archive).unwrap();
-        assert!(stage_archive(&dir.path().join("versions"), &archive, Some(&hash)).is_err());
-        assert!(!dir.path().join("escape").exists());
+        assert!(ok.success());
+        let sum = digest(&archive).unwrap();
+        assert!(stage_archive(&dir.path().join("versions"), &archive, Some(&sum)).is_err());
     }
 
     #[test]
@@ -834,6 +892,7 @@ mod tests {
         let bin = dir.path().join("bin");
         fs::create_dir(&bin).unwrap();
         fs::write(bin.join("goat2"), b"foreign").unwrap();
+        assert!(check_launchers(&prefix, &bin).is_err());
         assert!(switch_launchers(&prefix, &bin, &target).is_err());
         assert!(!bin.join("goat2-host").exists());
         assert_eq!(fs::read(bin.join("goat2")).unwrap(), b"foreign");

@@ -941,7 +941,15 @@ fn update_with(
         .and_then(|p| u32::try_from(p).ok())
         .filter(|p| *p != 0)
         .filter(|_| report["running"] == true);
+    let old_version = report["server"]["version"]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .unwrap_or("")
+        .to_owned();
     if let Some(pid) = pid {
+        if old_version.is_empty() {
+            return Err("running service has no verifiable version; refusing update".into());
+        }
         ctx.verify_fragment()?;
         ctx.verify_loaded_values(&old.body)?;
         ctx.unchanged(&old.body)?;
@@ -953,70 +961,248 @@ fn update_with(
         if stopped["stopped"] != true || stopped["pid"].as_u64() != Some(pid.into()) {
             return Err("service stop did not confirm the expected pid exited".into());
         }
-        ctx.verify_fragment()?;
-        ctx.verify_loaded_values(&old.body)?;
+    }
+    let mut replace_attempted = false;
+    let mut replacement: Option<UnitSnapshot> = None;
+    let result = (|| -> Result<Value, String> {
+        if pid.is_some() {
+            ctx.verify_fragment()?;
+            ctx.verify_loaded_values(&old.body)?;
+            ctx.unchanged(&old.body)?;
+            ctx.require_idle(true)?;
+            runner.ensure_host_absent(dir)?;
+            // Cancel systemd's automatic restart only after confirming no process is in the job.
+            ctx.run("systemctl", &["--user", "stop", &ctx.unit])?;
+        } else {
+            // A failed health check is not evidence that the data directory has no live host.
+            // Never stop the manager job on this path: it may have started in the meantime.
+            ctx.require_idle(false)?;
+            runner.ensure_host_absent(dir)?;
+            ctx.verify_fragment()?;
+            ctx.verify_loaded_values(&old.body)?;
+        }
         ctx.unchanged(&old.body)?;
-        ctx.require_idle(true)?;
-        runner.ensure_host_absent(dir)?;
-        // Cancel systemd's automatic restart only after confirming no process is in the job.
-        ctx.run("systemctl", &["--user", "stop", &ctx.unit])?;
-    } else {
-        // A failed health check is not evidence that the data directory has no live host.
-        // Never stop the manager job on this path: it may have started in the meantime.
         ctx.require_idle(false)?;
         runner.ensure_host_absent(dir)?;
+        let tmp = unit_dir.join(format!(
+            ".{}.goat2-conflict-{}",
+            ctx.unit,
+            uuid::Uuid::new_v4().simple()
+        ));
+        use std::io::Write;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o644);
+        }
+        let mut file = options.open(&tmp).map_err(|e| e.to_string())?;
+        if let Err(e) = file.write_all(body.as_bytes()) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.to_string());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o644))
+                .map_err(|e| e.to_string())?;
+        }
+        drop(file);
+        let new_snapshot = snapshot_unit(&tmp, dir)?;
+        replace_attempted = true;
+        replace_unit(&ctx, &tmp, Some(&old))?;
+        replacement = Some(new_snapshot);
+        ctx.run("systemctl", &["--user", "daemon-reload"])?;
+        ctx.require_idle(false)?;
+        runner.ensure_host_absent(dir)?;
+        ctx.mutate("start")?;
+        let until = Instant::now() + runner.verification_timeout();
+        loop {
+            let report = ctx.report()?;
+            if report["running"] == true
+                && pid.is_none_or(|old_pid| report["mainPid"].as_u64() != Some(old_pid.into()))
+            {
+                if report["server"]["version"].as_str() != Some(version) {
+                    return Err(format!(
+                        "updated service reports unexpected version: {report}"
+                    ));
+                }
+                return Ok(report);
+            }
+            if Instant::now() >= until {
+                return Err(format!(
+                    "updated service did not verify as running: {report}"
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(200).min(ctx.remaining()?));
+        }
+    })();
+    match (result, pid) {
+        (Err(update_error), Some(old_pid)) => {
+            let rollback = rollback_update(
+                &ctx,
+                &old,
+                &body,
+                replacement.as_ref(),
+                replace_attempted,
+                old_pid,
+                &old_version,
+            );
+            match rollback {
+                Ok(()) => Err(format!(
+                    "update failed: {update_error}; rolled back to {old_version}"
+                )),
+                Err(error) => Err(format!(
+                    "update failed: {update_error}; rollback failed: {error}; manual recovery after verifying no foreign host or unit is present: {}",
+                    recovery_commands(&ctx, &old.body)
+                )),
+            }
+        }
+        (result, _) => result,
+    }
+}
+
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn recovery_commands(ctx: &Context<'_>, old_body: &str) -> String {
+    let unit = shell_quote(&ctx.unit);
+    let path = shell_quote(&ctx.unit_path.to_string_lossy());
+    let dir = shell_quote(&ctx.dir.to_string_lossy());
+    format!(
+        "systemctl --user status {unit}; goat2 service status --data-dir {dir}; printf '%s' {} > {path}; systemctl --user daemon-reload; systemctl --user start {unit}; goat2 service status --data-dir {dir}",
+        shell_quote(old_body)
+    )
+}
+
+fn rollback_update(
+    ctx: &Context<'_>,
+    old: &UnitSnapshot,
+    new_body: &str,
+    replacement: Option<&UnitSnapshot>,
+    replace_attempted: bool,
+    old_pid: u32,
+    old_version: &str,
+) -> Result<(), String> {
+    // An unsuccessful exchange can leave an uncertain entry; never replace it again.
+    if replace_attempted && replacement.is_none() {
+        return Err("unit replacement outcome is uncertain; refusing rollback".into());
+    }
+    let current = replacement.unwrap_or(old);
+    if !displaced_matches(&ctx.unit_path, current, ctx.dir) {
+        return Err("unit identity changed; refusing rollback".into());
+    }
+    ctx.verify_fragment()?;
+    // A failed daemon-reload may leave either of our exact definitions loaded.
+    if let Err(error) = ctx.verify_loaded_values(&old.body) {
+        if replacement.is_none() {
+            return Err(error);
+        }
+        ctx.verify_loaded_values(new_body)?;
+    }
+    let report = ctx.report()?;
+    if report["running"] == true {
+        let pid = report["mainPid"]
+            .as_u64()
+            .and_then(|p| u32::try_from(p).ok())
+            .filter(|p| *p != 0)
+            .ok_or("invalid running PID")?;
         ctx.verify_fragment()?;
-        ctx.verify_loaded_values(&old.body)?;
+        if let Err(error) = ctx.verify_loaded_values(&old.body) {
+            if replacement.is_none() {
+                return Err(error);
+            }
+            ctx.verify_loaded_values(new_body)?;
+        }
+        if !displaced_matches(&ctx.unit_path, current, ctx.dir) {
+            return Err("unit identity changed; refusing stop".into());
+        }
+        let again = ctx.report()?;
+        if again["running"] != true || again["mainPid"].as_u64() != Some(pid.into()) {
+            return Err("host changed; refusing stop".into());
+        }
+        let stopped = ctx.runner.stop_host(ctx.dir, pid, ctx.remaining()?)?;
+        if stopped["stopped"] != true || stopped["pid"].as_u64() != Some(pid.into()) {
+            return Err("rollback stop did not confirm expected PID".into());
+        }
+        ctx.require_idle(true)?;
+        ctx.runner.ensure_host_absent(ctx.dir)?;
+        ctx.verify_fragment()?;
+        if let Err(error) = ctx.verify_loaded_values(&old.body) {
+            if replacement.is_none() {
+                return Err(error);
+            }
+            ctx.verify_loaded_values(new_body)?;
+        }
+        if !displaced_matches(&ctx.unit_path, current, ctx.dir) {
+            return Err("unit identity changed; refusing manager stop".into());
+        }
+        ctx.require_idle(true)?;
+        ctx.runner.ensure_host_absent(ctx.dir)?;
+        ctx.run("systemctl", &["--user", "stop", &ctx.unit])?;
+    } else {
+        ctx.require_idle(false)?;
+        ctx.runner.ensure_host_absent(ctx.dir)?;
     }
-    ctx.unchanged(&old.body)?;
     ctx.require_idle(false)?;
-    runner.ensure_host_absent(dir)?;
-    let tmp = unit_dir.join(format!(
-        ".{}.goat2-conflict-{}",
-        ctx.unit,
-        uuid::Uuid::new_v4().simple()
-    ));
-    use std::io::Write;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o644);
+    ctx.runner.ensure_host_absent(ctx.dir)?;
+    if !displaced_matches(&ctx.unit_path, current, ctx.dir) {
+        return Err("unit identity changed; refusing restore".into());
     }
-    let mut file = options.open(&tmp).map_err(|e| e.to_string())?;
-    if let Err(e) = file.write_all(body.as_bytes()) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e.to_string());
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(std::fs::Permissions::from_mode(0o644))
+    if replacement.is_some() {
+        let tmp = ctx
+            .unit_path
+            .parent()
+            .ok_or("unit has no parent")?
+            .join(format!(
+                ".{}.goat2-conflict-{}",
+                ctx.unit,
+                uuid::Uuid::new_v4().simple()
+            ));
+        use std::io::Write;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o644);
+        }
+        let mut file = options.open(&tmp).map_err(|e| e.to_string())?;
+        file.write_all(old.body.as_bytes())
             .map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o644))
+                .map_err(|e| e.to_string())?;
+        }
+        drop(file);
+        replace_unit(ctx, &tmp, Some(current))?;
     }
-    drop(file);
-    replace_unit(&ctx, &tmp, Some(&old))?;
     ctx.run("systemctl", &["--user", "daemon-reload"])?;
     ctx.require_idle(false)?;
-    runner.ensure_host_absent(dir)?;
+    ctx.runner.ensure_host_absent(ctx.dir)?;
     ctx.mutate("start")?;
-    let until = Instant::now() + runner.verification_timeout();
+    let until = Instant::now() + ctx.runner.verification_timeout();
     loop {
         let report = ctx.report()?;
         if report["running"] == true
-            && pid.is_none_or(|old_pid| report["mainPid"].as_u64() != Some(old_pid.into()))
+            && report["mainPid"]
+                .as_u64()
+                .is_some_and(|pid| pid != u64::from(old_pid))
         {
-            if report["server"]["version"].as_str() != Some(version) {
+            if report["server"]["version"].as_str() != Some(old_version) {
                 return Err(format!(
-                    "updated service reports unexpected version: {report}"
+                    "rollback service reports unexpected version: {report}"
                 ));
             }
-            return Ok(report);
+            return Ok(());
         }
         if Instant::now() >= until {
             return Err(format!(
-                "updated service did not verify as running: {report}"
+                "rollback service did not verify as running: {report}"
             ));
         }
         std::thread::sleep(Duration::from_millis(200).min(ctx.remaining()?));
@@ -1110,6 +1296,11 @@ fn displaced_matches(path: &Path, original: &UnitSnapshot, dir: &Path) -> bool {
             && moved.inode == original.inode
             && moved.body == original.body
     })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn displaced_matches(_: &Path, _: &UnitSnapshot, _: &Path) -> bool {
+    false
 }
 
 #[cfg(target_os = "linux")]
@@ -1716,11 +1907,36 @@ mod tests {
         absence_error: Mutex<Option<String>>,
         host_override: Mutex<Option<Value>>,
         manager_pid_override: Mutex<Option<u32>>,
+        starts: Mutex<Vec<(u32, &'static str)>>,
+        current_version: Mutex<Option<&'static str>>,
+        fail_first_start: Mutex<bool>,
+        foreign_on_failure: Mutex<bool>,
+        fail_first_reload: Mutex<bool>,
     }
     impl ManagerRunner for UpdateFake {
         fn run(&self, program: &str, args: &[&str], timeout: Duration) -> Result<Output, RunError> {
+            if args.contains(&"daemon-reload") && *self.fail_first_reload.lock().unwrap() {
+                *self.fail_first_reload.lock().unwrap() = false;
+                return Err(RunError::Failed("scripted reload failure".into()));
+            }
             if args.contains(&"start") {
-                *self.pid.lock().unwrap() = self.replacement_pid;
+                if *self.fail_first_start.lock().unwrap() {
+                    *self.fail_first_start.lock().unwrap() = false;
+                    if *self.foreign_on_failure.lock().unwrap() {
+                        *self.host_override.lock().unwrap() =
+                            Some(json!({"running":true,"owner":"app","pid":99}));
+                    }
+                    return Err(RunError::Failed("scripted start failure".into()));
+                }
+                let mut starts = self.starts.lock().unwrap();
+                if starts.is_empty() {
+                    *self.pid.lock().unwrap() = self.replacement_pid;
+                    *self.current_version.lock().unwrap() = Some(self.version);
+                } else {
+                    let (pid, version) = starts.remove(0);
+                    *self.pid.lock().unwrap() = pid;
+                    *self.current_version.lock().unwrap() = Some(version);
+                }
             }
             let result = self.base.run(program, args, timeout)?;
             if args.contains(&"ActiveState") && !args.contains(&"--value") {
@@ -1746,7 +1962,7 @@ mod tests {
                 return host;
             }
             let pid = *self.pid.lock().unwrap();
-            json!({"running":pid != 0,"owner":self.owner,"pid":pid,"dataDir":dir,"version":self.version})
+            json!({"running":pid != 0,"owner":self.owner,"pid":pid,"dataDir":dir,"version":self.current_version.lock().unwrap().unwrap_or("old")})
         }
         fn ensure_host_absent(&self, _: &Path) -> Result<(), String> {
             match self.absence_error.lock().unwrap().clone() {
@@ -1797,6 +2013,11 @@ mod tests {
                 absence_error: Mutex::new(None),
                 host_override: Mutex::new(None),
                 manager_pid_override: Mutex::new(None),
+                starts: Mutex::new(Vec::new()),
+                current_version: Mutex::new(None),
+                fail_first_start: Mutex::new(false),
+                foreign_on_failure: Mutex::new(false),
+                fail_first_reload: Mutex::new(false),
             },
             prefix,
             new,
@@ -1815,6 +2036,53 @@ mod tests {
                 .unwrap()
                 .contains(exe.to_str().unwrap())
         );
+    }
+    #[test]
+    fn update_failure_restores_and_verifies_old_service() {
+        for failure in ["reload", "start", "version"] {
+            let f = fixture();
+            let dir = f.path().join("data");
+            let (r, prefix, exe) = update_fixture(f.path(), &dir, "service", "old", 42);
+            let path = ctx(&r.base, f.path(), &dir).unit_path;
+            let old_body = std::fs::read(&path).unwrap();
+            match failure {
+                "reload" => *r.fail_first_reload.lock().unwrap() = true,
+                "start" => *r.fail_first_start.lock().unwrap() = true,
+                _ => *r.starts.lock().unwrap() = vec![(42, "wrong")],
+            }
+            r.starts.lock().unwrap().push((43, "old"));
+            let error = update_with(&r, &dir, f.path(), &prefix, &exe, "new", "test").unwrap_err();
+            assert!(
+                error.contains("update failed") && error.contains("rolled back to old"),
+                "{failure}: {error}"
+            );
+            assert_eq!(std::fs::read(path).unwrap(), old_body);
+            assert_eq!(*r.pid.lock().unwrap(), 43);
+            assert_eq!(
+                *r.stop_calls.lock().unwrap(),
+                if failure == "version" {
+                    vec![41, 42]
+                } else {
+                    vec![41]
+                }
+            );
+        }
+    }
+    #[test]
+    fn update_rollback_refuses_foreign_host_and_reports_recovery() {
+        let f = fixture();
+        let dir = f.path().join("data");
+        let (r, prefix, exe) = update_fixture(f.path(), &dir, "service", "old", 42);
+        *r.fail_first_start.lock().unwrap() = true;
+        *r.foreign_on_failure.lock().unwrap() = true;
+        let error = update_with(&r, &dir, f.path(), &prefix, &exe, "new", "test").unwrap_err();
+        assert!(error.contains("scripted start failure") && error.contains("rollback failed"));
+        assert!(
+            error.contains("systemctl --user status")
+                && error.contains("printf '%s'")
+                && error.contains("daemon-reload")
+        );
+        assert_eq!(*r.stop_calls.lock().unwrap(), vec![41]);
     }
     #[test]
     fn update_starts_an_installed_stopped_service() {

@@ -1187,7 +1187,6 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "cua-driver-contract",
- "flate2",
  "futures-util",
  "goat2-contracts",
  "goat2-engine-acp",
@@ -1213,7 +1212,6 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2 0.10.9",
- "tar",
  "tempfile",
  "thiserror",
  "tokio",
@@ -1227,7 +1225,6 @@ dependencies = [
  "url",
  "uuid",
  "windows-sys 0.61.2",
- "zip",
 ]
 
 [[package]]
@@ -2775,7 +2772,6 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "encoding_rs",
- "futures-channel",
  "futures-core",
  "futures-util",
  "h2",

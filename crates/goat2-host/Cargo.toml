@@ -71,16 +71,12 @@ unicode-normalization = "0.1"
 # Files tab (lane P3-F, PRD part3/files.md decision 2): gitignore matching and folder watching.
 ignore = "0.4"
 notify = "8"
-flate2 = "1"
-tar = { version = "0.4", default-features = false }
-zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_Security", "Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_Security"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

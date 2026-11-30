@@ -466,9 +466,17 @@ fn update_with(
     }
     let new_spec = ctx.spec.clone();
     ctx.spec.exe = old_exe;
+    let old_spec = ctx.spec.clone();
     task::verify_xml_owned(&old_xml, &ctx.spec, account, sid)?;
     let report = ctx.report()?;
+    let old_version = report["server"]["version"]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned);
     let pid = if report["running"] == true {
+        if old_version.is_none() {
+            return Err("running service has no verifiable version; refusing update".into());
+        }
         let pid = report["mainPid"]
             .as_u64()
             .and_then(|p| u32::try_from(p).ok())
@@ -489,34 +497,39 @@ fn update_with(
         runner.ensure_host_absent(dir)?;
         None
     };
-    if ctx.xml()?.as_deref() != Some(&old_xml) {
-        return Err("service changed after stop; refusing replacement".into());
-    }
-    ctx.ensure_stopped()?;
-    if runner.host_status(dir, ctx.remaining()?.min(Duration::from_secs(2)))["running"] != false {
-        return Err("a host is running after service stop; refusing replacement".into());
-    }
-    runner.ensure_host_absent(dir)?;
-    let xml = super::render_task(&new_spec, account)?;
-    let temp = TempXml::create(dir, &super::task_xml_utf16(&xml))?;
-    if ctx.xml()?.as_deref() != Some(&old_xml) {
-        return Err("service changed before replacement".into());
-    }
-    ctx.ensure_stopped()?;
-    runner.ensure_host_absent(dir)?;
-    ctx.run(
-        "schtasks.exe",
-        &[
-            "/Create",
-            "/TN",
-            &ctx.name,
-            "/XML",
-            temp.path.to_str().ok_or("non-UTF-8 XML path")?,
-            "/F",
-        ],
-    )?;
-    ctx.spec = new_spec;
-    let result = (|| {
+    let mut registered_xml: Option<String> = None;
+    let result = (|| -> Result<Value, String> {
+        if ctx.xml()?.as_deref() != Some(&old_xml) {
+            return Err("service changed after stop; refusing replacement".into());
+        }
+        ctx.ensure_stopped()?;
+        if runner.host_status(dir, ctx.remaining()?.min(Duration::from_secs(2)))["running"] != false
+        {
+            return Err("a host is running after service stop; refusing replacement".into());
+        }
+        runner.ensure_host_absent(dir)?;
+        let xml = super::render_task(&new_spec, account)?;
+        let temp = TempXml::create(dir, &super::task_xml_utf16(&xml))?;
+        if ctx.xml()?.as_deref() != Some(&old_xml) {
+            return Err("service changed before replacement".into());
+        }
+        ctx.ensure_stopped()?;
+        runner.ensure_host_absent(dir)?;
+        ctx.run(
+            "schtasks.exe",
+            &[
+                "/Create",
+                "/TN",
+                &ctx.name,
+                "/XML",
+                temp.path.to_str().ok_or("non-UTF-8 XML path")?,
+                "/F",
+            ],
+        )?;
+        ctx.spec = new_spec.clone();
+        let registered = ctx.xml()?.ok_or("updated task disappeared")?;
+        task::verify_xml_owned(&registered, &ctx.spec, account, sid)?;
+        registered_xml = Some(registered);
         ctx.ensure_stopped()?;
         if runner.host_status(dir, ctx.remaining()?.min(Duration::from_secs(2)))["running"] != false
         {
@@ -533,8 +546,29 @@ fn update_with(
         Ok(report)
     })();
     if let Err(ref error) = result {
-        // Never overwrite a changed task or stop an unverified process during recovery.
+        // The update lock remains held throughout recovery. An unknown task or host is
+        // never stopped or overwritten, even if the new registration returned an error.
+        ctx.deadline = Instant::now() + Duration::from_secs(180);
         let rollback = (|| -> Result<(), String> {
+            let current = ctx.xml()?.ok_or("task disappeared; refusing rollback")?;
+            if current == old_xml {
+                ctx.spec = old_spec.clone();
+            } else {
+                ctx.spec = new_spec.clone();
+                if registered_xml.as_deref() != Some(current.as_str()) {
+                    return Err("task definition changed or registration outcome is unknown; refusing rollback".into());
+                }
+                task::verify_xml_owned(&current, &ctx.spec, account, sid)?;
+            }
+            if let Some(replacement_pid) = ctx.pid()? {
+                if current == old_xml {
+                    return Err("old task has a running instance; refusing rollback".into());
+                }
+                if ctx.xml()?.as_deref() != Some(current.as_str()) {
+                    return Err("task changed before rollback stop".into());
+                }
+                ctx.stop_expected(Some(replacement_pid))?;
+            }
             ctx.ensure_stopped()?;
             if runner.host_status(dir, ctx.remaining()?.min(Duration::from_secs(2)))["running"]
                 != false
@@ -542,27 +576,67 @@ fn update_with(
                 return Err("a host is running; refusing rollback".into());
             }
             runner.ensure_host_absent(dir)?;
-            let old_temp = TempXml::create(dir, &super::task_xml_utf16(&old_xml))?;
+            if current != old_xml {
+                let old_temp = TempXml::create(dir, &super::task_xml_utf16(&old_xml))?;
+                if ctx.xml()?.as_deref() != Some(current.as_str()) {
+                    return Err("task changed before rollback registration".into());
+                }
+                ctx.ensure_stopped()?;
+                runner.ensure_host_absent(dir)?;
+                ctx.run(
+                    "schtasks.exe",
+                    &[
+                        "/Create",
+                        "/TN",
+                        &ctx.name,
+                        "/XML",
+                        old_temp.path.to_str().ok_or("non-UTF-8 XML path")?,
+                        "/F",
+                    ],
+                )?;
+            }
+            ctx.spec = old_spec.clone();
+            if ctx.xml()?.as_deref() != Some(old_xml.as_str()) {
+                return Err("restored task definition differs from the original".into());
+            }
             ctx.ensure_stopped()?;
             runner.ensure_host_absent(dir)?;
-            ctx.run(
-                "schtasks.exe",
-                &[
-                    "/Create",
-                    "/TN",
-                    &ctx.name,
-                    "/XML",
-                    old_temp.path.to_str().ok_or("non-UTF-8 XML path")?,
-                    "/F",
-                ],
-            )?;
+            if pid.is_some() {
+                ctx.start()?;
+                let restored = ctx.verify_running(pid)?;
+                if restored["server"]["version"].as_str() != old_version.as_deref() {
+                    return Err(format!(
+                        "restored service reports unexpected version: {restored}"
+                    ));
+                }
+            }
             Ok(())
         })();
         return Err(match rollback {
-            Ok(()) => {
-                format!("{error}; previous task definition restored, service remains stopped")
+            Ok(()) if pid.is_some() => format!(
+                "update failed: {error}; rolled back to {}",
+                old_version.as_deref().unwrap()
+            ),
+            Ok(()) => format!(
+                "update failed: {error}; previous task definition restored, service remains stopped"
+            ),
+            Err(e) => {
+                let encoded = base64::engine::general_purpose::STANDARD
+                    .encode(super::task_xml_utf16(&old_xml));
+                let recovery_path = dir
+                    .join("goat2-recovery-task.xml")
+                    .to_string_lossy()
+                    .replace('\'', "''");
+                let name = ctx.name.replace('\'', "''");
+                let start_command = if pid.is_some() {
+                    format!("\nschtasks.exe /Run /TN '{name}'")
+                } else {
+                    String::new()
+                };
+                format!(
+                    "update failed: {error}; rollback refused or failed: {e}. After independently confirming the task is owned and no host or task instance is running, recover in PowerShell:\n[IO.File]::WriteAllBytes('{recovery_path}', [Convert]::FromBase64String('{encoded}'))\nschtasks.exe /Create /TN '{name}' /XML '{recovery_path}' /F{start_command}"
+                )
             }
-            Err(e) => format!("{error}; rollback refused or failed: {e}"),
         });
     }
     result
@@ -583,6 +657,9 @@ mod tests {
         last_pid: u32,
         version: String,
         fail_run: bool,
+        run_failures: VecDeque<bool>,
+        create_failures: VecDeque<bool>,
+        new_version_override: Option<String>,
         refuse_stop: bool,
         keep_pid: bool,
         scheduler_running: bool,
@@ -630,13 +707,16 @@ mod tests {
                     pid.map(|p| p.to_string()).unwrap_or_default()
                 }
                 "/Create" => {
+                    if state.create_failures.pop_front().unwrap_or(false) {
+                        return Err("scripted registration failure".into());
+                    }
                     let index = args.iter().position(|a| *a == "/XML").unwrap();
                     let bytes = std::fs::read(args[index + 1]).unwrap();
                     state.xml = Some(task::decode_output(&bytes).unwrap());
                     String::new()
                 }
                 "/Run" => {
-                    if state.fail_run {
+                    if state.fail_run || state.run_failures.pop_front().unwrap_or(false) {
                         return Err("scripted run failure".into());
                     }
                     let pid = if state.last_pid == 0 {
@@ -647,6 +727,23 @@ mod tests {
                     state.pid = Some(pid);
                     state.host_pid = pid;
                     state.last_pid = pid;
+                    if let Some(xml) = &state.xml {
+                        let exe = task::task_executable(xml).unwrap();
+                        if let Some(version) = exe
+                            .parent()
+                            .and_then(Path::file_name)
+                            .and_then(|v| v.to_str())
+                        {
+                            if version == "old" {
+                                state.version = "old".into();
+                            } else if version == "new" {
+                                state.version = state
+                                    .new_version_override
+                                    .clone()
+                                    .unwrap_or_else(|| "new".into());
+                            }
+                        }
+                    }
                     String::new()
                 }
                 "/End" => {
@@ -902,7 +999,7 @@ mod tests {
         state.pid = Some(42);
         state.host_pid = 42;
         state.last_pid = 42;
-        state.version = "new".into();
+        state.version = "old".into();
         (prefix, old, new)
     }
 
@@ -1107,7 +1204,7 @@ mod tests {
         let tmp = temp();
         let fake = Fake::default();
         let (prefix, old, new) = update_fixture(tmp.path(), &fake);
-        fake.0.borrow_mut().fail_run = true;
+        fake.0.borrow_mut().run_failures.extend([true, false]);
         let err = update_with(
             &fake,
             tmp.path(),
@@ -1118,7 +1215,7 @@ mod tests {
             "S-1-5-21-123",
         )
         .unwrap_err();
-        assert!(err.contains("previous task definition restored"), "{err}");
+        assert!(err.contains("rolled back to old"), "{err}");
         let state = fake.0.borrow();
         assert_eq!(
             task::task_executable(state.xml.as_ref().unwrap()).unwrap(),
@@ -1128,11 +1225,11 @@ mod tests {
     }
 
     #[test]
-    fn update_wrong_version_does_not_stop_running_replacement() {
+    fn update_wrong_version_stops_verified_replacement_and_restores_old() {
         let tmp = temp();
         let fake = Fake::default();
         let (prefix, _, new) = update_fixture(tmp.path(), &fake);
-        fake.0.borrow_mut().version = "other".into();
+        fake.0.borrow_mut().new_version_override = Some("other".into());
         let err = update_with(
             &fake,
             tmp.path(),
@@ -1144,17 +1241,86 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            err.contains("unexpected version") && err.contains("rollback refused"),
+            err.contains("unexpected version") && err.contains("rolled back to old"),
             "{err}"
         );
         let state = fake.0.borrow();
         assert_eq!(
             state.calls.iter().filter(|v| *v == "graceful-stop").count(),
-            1
+            2
         );
         assert_eq!(
-            task::task_executable(state.xml.as_ref().unwrap()).unwrap(),
-            new
+            task::task_executable(state.xml.as_ref().unwrap())
+                .unwrap()
+                .parent()
+                .unwrap()
+                .file_name()
+                .unwrap(),
+            "old"
+        );
+    }
+    #[test]
+    fn update_registration_failure_restarts_original_service() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let (prefix, _, new) = update_fixture(tmp.path(), &fake);
+        let original = fake.0.borrow().xml.clone();
+        fake.0.borrow_mut().create_failures.push_back(true);
+        let err = update_with(
+            &fake,
+            tmp.path(),
+            &prefix,
+            &new,
+            "new",
+            "S-1-5-21-123",
+            "S-1-5-21-123",
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("scripted registration failure") && err.contains("rolled back to old"),
+            "{err}"
+        );
+        let state = fake.0.borrow();
+        assert_eq!(state.xml, original);
+        assert_eq!(state.pid, Some(43));
+        assert_eq!(state.version, "old");
+    }
+
+    #[test]
+    fn update_reports_both_failures_and_recovery_commands() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let (prefix, _, new) = update_fixture(tmp.path(), &fake);
+        fake.0.borrow_mut().run_failures.extend([true, true]);
+        let err = update_with(
+            &fake,
+            tmp.path(),
+            &prefix,
+            &new,
+            "new",
+            "S-1-5-21-123",
+            "S-1-5-21-123",
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("update failed: scripted run failure")
+                && err.contains("rollback refused or failed: scripted run failure"),
+            "{err}"
+        );
+        assert!(
+            err.contains("FromBase64String")
+                && err.contains("schtasks.exe /Create")
+                && err.contains("schtasks.exe /Run"),
+            "{err}"
+        );
+        assert_eq!(
+            fake.0
+                .borrow()
+                .calls
+                .iter()
+                .filter(|v| *v == "/Run")
+                .count(),
+            2
         );
     }
 }
