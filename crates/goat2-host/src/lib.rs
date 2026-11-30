@@ -11,6 +11,7 @@ pub mod bot;
 pub mod checkpoint;
 pub mod config;
 pub mod core;
+pub mod cua;
 pub mod cursor;
 pub mod engine;
 pub mod files;

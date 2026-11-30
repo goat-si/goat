@@ -1,0 +1,624 @@
+//! One running cua-driver: spawn, typed calls, shutdown.
+//!
+//! The driver is started as `cua-driver mcp --direct --embedded` with a cleared environment:
+//! only the names goat-cu's own embedded host passes through (cua-driver-sdk embedded.rs
+//! `allowed_environment_name`) plus GOAT's fixed settings, so no GOAT credential, provider key
+//! or user policy file reaches it. Embedded mode ties its lifetime to this process (kqueue on
+//! macOS, parent-death signal on Linux) and its TCC identity to the app the host runs in.
+
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use cua_driver_contract::{ToolInput, ToolOutput};
+use rmcp::model::CallToolRequestParams;
+use rmcp::service::RunningService;
+use rmcp::transport::TokioChildProcess;
+use rmcp::{RoleClient, ServiceExt};
+use serde_json::Value;
+use tokio::io::AsyncBufReadExt;
+
+use super::{manifest, pin};
+
+/// Environment variable naming the driver executable (the Dev app sets it to its bundled copy).
+pub const DRIVER_ENV: &str = "GOAT2_CUA_DRIVER";
+
+/// How long one call may take before GOAT stops waiting. The driver may still have acted, so a
+/// timeout is reported as unverifiable, never as "nothing happened".
+pub const CALL_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The capability manifest's file name in [DriverLaunch::state_dir].
+const MANIFEST_FILE: &str = "capability-manifest.yaml";
+
+/// Names passed through from the host environment: goat-cu's embedded allow list
+/// (cua-driver-sdk/src/embedded.rs `allowed_environment_name`, unchanged from 4691caa3 to the
+/// pinned 47b4f00f) minus the CUA_*
+/// settings GOAT sets itself.
+const PASSED_ENV: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "LANG",
+    "SYSTEMROOT",
+    "WINDIR",
+    "COMSPEC",
+    "PATHEXT",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PROGRAMDATA",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XDG_RUNTIME_DIR",
+    "XDG_SESSION_TYPE",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_SESSION_DESKTOP",
+    "DESKTOP_SESSION",
+    "NO_AT_BRIDGE",
+    "XAUTHORITY",
+];
+
+/// Where the driver is and where its private state goes.
+#[derive(Debug, Clone)]
+pub struct DriverLaunch {
+    pub executable: PathBuf,
+    /// Private directory (0700): the capability manifest and the driver's home.
+    pub state_dir: PathBuf,
+}
+
+impl DriverLaunch {
+    /// The driver named by [DRIVER_ENV]; None when computer use is not configured.
+    pub fn from_env(state_dir: impl Into<PathBuf>) -> Option<Self> {
+        let executable = std::env::var_os(DRIVER_ENV).filter(|v| !v.is_empty())?;
+        Some(Self {
+            executable: executable.into(),
+            state_dir: state_dir.into(),
+        })
+    }
+
+    pub fn manifest_path(&self) -> PathBuf {
+        self.state_dir.join(MANIFEST_FILE)
+    }
+
+    /// The exact environment the driver gets, from `host_env`.
+    pub fn environment(
+        &self,
+        host_env: impl IntoIterator<Item = (String, String)>,
+    ) -> Vec<(String, String)> {
+        let mut env: Vec<(String, String)> = host_env
+            .into_iter()
+            .filter(|(name, _)| PASSED_ENV.iter().any(|p| p.eq_ignore_ascii_case(name)))
+            .collect();
+        let path = |p: PathBuf| p.to_string_lossy().into_owned();
+        for (name, value) in [
+            ("CUA_DRIVER_RS_HOME", path(self.state_dir.join("home"))),
+            ("CUA_DRIVER_RS_TELEMETRY_ENABLED", "false".into()),
+            ("CUA_TELEMETRY_ENABLED", "false".into()),
+            ("CUA_DRIVER_RS_UPDATE_CHECK", "false".into()),
+            ("CUA_DRIVER_PERMISSION_MODE", "standard".into()),
+            ("CUA_DRIVER_DISABLE_UNRESTRICTED", "1".into()),
+            (
+                "CUA_DRIVER_CAPABILITY_MANIFEST_FILE",
+                path(self.manifest_path()),
+            ),
+            ("CUA_DRIVER_CAPABILITY_MANIFEST_APPROVED", "1".into()),
+        ] {
+            env.push((name.into(), value));
+        }
+        env
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CuaError {
+    #[error("computer use driver could not start: {0}")]
+    Start(String),
+    #[error(
+        "computer use driver reports version {got}, GOAT pins {}",
+        pin::DRIVER_VERSION
+    )]
+    Version { got: String },
+    #[error("{tool} is not allowed by GOAT's capability manifest; nothing was sent")]
+    NotAllowed { tool: String },
+    #[error("{tool} request is invalid: {reason}; nothing was sent")]
+    Invalid { tool: String, reason: String },
+    /// The driver answered with `isError`: a refusal or a failure it reported.
+    #[error("{tool}: {message}")]
+    Tool {
+        tool: String,
+        code: Option<String>,
+        message: String,
+        /// The refusal or failure record as the driver sent it.
+        structured: Option<Box<Value>>,
+    },
+    /// The call left GOAT but no usable answer came back: it may have acted.
+    #[error("{tool}: no answer from the driver ({reason}); the action may have happened")]
+    Unverifiable { tool: String, reason: String },
+    #[error("{tool} answer does not match the pinned contract: {reason}")]
+    Protocol { tool: String, reason: String },
+}
+
+/// An image content item of a driver answer (window screenshots, zoom), as sent: the caller
+/// gets the picture itself, never only a count.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolImage {
+    pub mime_type: String,
+    pub data_base64: String,
+}
+
+/// A driver answer that was not an error.
+#[derive(Debug, Clone)]
+pub struct ToolReply {
+    pub tool: String,
+    pub structured: Option<Value>,
+    /// The text content items joined by newlines.
+    pub text: String,
+    /// Image content items in answer order.
+    pub images: Vec<ToolImage>,
+}
+
+impl ToolReply {
+    /// The structured result as the contract's output record (cua-driver-sdk typed_success).
+    pub fn typed<O: ToolOutput>(self) -> Result<O, CuaError> {
+        let tool = self.tool;
+        let structured = self.structured.ok_or_else(|| CuaError::Protocol {
+            tool: tool.clone(),
+            reason: "no structuredContent".into(),
+        })?;
+        let output: O = serde_json::from_value(structured).map_err(|e| CuaError::Protocol {
+            tool: tool.clone(),
+            reason: e.to_string(),
+        })?;
+        output
+            .validate()
+            .map_err(|reason| CuaError::Protocol { tool, reason })?;
+        Ok(output)
+    }
+}
+
+/// A running driver. Dropping it kills the child; [CuaDriver::shutdown] closes it cleanly.
+pub struct CuaDriver {
+    client: RunningService<RoleClient, ()>,
+    manifest: String,
+    pid: Option<u32>,
+    version: String,
+}
+
+impl CuaDriver {
+    /// Write `manifest_text` to the private state dir, start the driver and check its version.
+    pub async fn start(launch: &DriverLaunch, manifest_text: &str) -> Result<Self, CuaError> {
+        write_private(&launch.state_dir, MANIFEST_FILE, manifest_text)
+            .map_err(|e| CuaError::Start(format!("writing the capability manifest: {e}")))?;
+        let mut command = tokio::process::Command::new(&launch.executable);
+        command
+            .args(["mcp", "--direct", "--embedded"])
+            .env_clear()
+            .envs(launch.environment(std::env::vars()))
+            .current_dir(&launch.state_dir)
+            .kill_on_drop(true);
+        let (transport, stderr) = TokioChildProcess::builder(command)
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| CuaError::Start(format!("{}: {e}", launch.executable.display())))?;
+        let pid = transport.id();
+        if let Some(stderr) = stderr {
+            tokio::spawn(async move {
+                let mut lines = tokio::io::BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    tracing::debug!(target: "goat2_host::cua::driver", "{line}");
+                }
+            });
+        }
+        let client = ()
+            .serve(transport)
+            .await
+            .map_err(|e| CuaError::Start(format!("MCP initialize failed: {e}")))?;
+        let version = client
+            .peer_info()
+            .and_then(|info| info.server_info.as_ref().map(|i| i.version.clone()))
+            .unwrap_or_default();
+        let driver = Self {
+            client,
+            manifest: manifest_text.to_owned(),
+            pid,
+            version,
+        };
+        if driver.version != pin::DRIVER_VERSION {
+            let got = driver.version.clone();
+            driver.shutdown().await;
+            return Err(CuaError::Version { got });
+        }
+        Ok(driver)
+    }
+
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
+    }
+
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+
+    /// One typed call: the contract's tool name, input validation and output record.
+    pub async fn call<I: ToolInput, O: ToolOutput>(&self, input: &I) -> Result<O, CuaError> {
+        input.validate().map_err(|reason| CuaError::Invalid {
+            tool: I::TOOL_NAME.into(),
+            reason,
+        })?;
+        let args = serde_json::to_value(input).map_err(|e| CuaError::Invalid {
+            tool: I::TOOL_NAME.into(),
+            reason: e.to_string(),
+        })?;
+        self.call_raw(I::TOOL_NAME, args).await?.typed()
+    }
+
+    /// [CuaDriver::call] that also returns the answer's images (get_window_state with
+    /// `include_screenshot`, zoom): the typed record and the pictures it describes.
+    pub async fn call_with_images<I: ToolInput, O: ToolOutput>(
+        &self,
+        input: &I,
+    ) -> Result<(O, Vec<ToolImage>), CuaError> {
+        input.validate().map_err(|reason| CuaError::Invalid {
+            tool: I::TOOL_NAME.into(),
+            reason,
+        })?;
+        let args = serde_json::to_value(input).map_err(|e| CuaError::Invalid {
+            tool: I::TOOL_NAME.into(),
+            reason: e.to_string(),
+        })?;
+        let mut reply = self.call_raw(I::TOOL_NAME, args).await?;
+        let images = std::mem::take(&mut reply.images);
+        Ok((reply.typed()?, images))
+    }
+
+    /// A tool outside the contract's typed slice (`check_permissions`, `launch_app`, ...).
+    /// Refused here, before anything is sent, when the manifest does not allow it.
+    pub async fn call_raw(&self, tool: &str, args: Value) -> Result<ToolReply, CuaError> {
+        if !manifest::manifest_allows_tool(&self.manifest, tool) {
+            return Err(CuaError::NotAllowed { tool: tool.into() });
+        }
+        let Value::Object(arguments) = args else {
+            return Err(CuaError::Invalid {
+                tool: tool.into(),
+                reason: "arguments must be a JSON object".into(),
+            });
+        };
+        let params = CallToolRequestParams::new(tool.to_owned()).with_arguments(arguments);
+        let result = match tokio::time::timeout(CALL_TIMEOUT, self.client.call_tool(params)).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(e)) => {
+                return Err(CuaError::Unverifiable {
+                    tool: tool.into(),
+                    reason: e.to_string(),
+                });
+            }
+            Err(_) => {
+                return Err(CuaError::Unverifiable {
+                    tool: tool.into(),
+                    reason: format!("no answer within {}s", CALL_TIMEOUT.as_secs()),
+                });
+            }
+        };
+        let content = serde_json::to_value(&result.content).unwrap_or(Value::Null);
+        let reply = reply_from_parts(
+            tool,
+            content,
+            result.structured_content,
+            result.is_error == Some(true),
+        )?;
+        Ok(reply)
+    }
+
+    /// Close the driver's stdin and wait for it to exit (rmcp kills it after a grace period).
+    pub async fn shutdown(self) {
+        if let Err(e) = self.client.cancel().await {
+            tracing::warn!("cua-driver shutdown: {e}");
+        }
+    }
+}
+
+/// Split an MCP tool result into a reply or the driver's own error (cua-driver-sdk
+/// normalize_result / refusal_message: `code` or `refusal.code`, `message` or
+/// `refusal.message`, else the text).
+fn reply_from_parts(
+    tool: &str,
+    content: Value,
+    structured: Option<Value>,
+    is_error: bool,
+) -> Result<ToolReply, CuaError> {
+    let items = content.as_array().cloned().unwrap_or_default();
+    let text = items
+        .iter()
+        .filter(|i| i.get("type").and_then(Value::as_str) == Some("text"))
+        .filter_map(|i| i.get("text").and_then(Value::as_str))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let images = items
+        .iter()
+        .filter(|i| i.get("type").and_then(Value::as_str) == Some("image"))
+        .filter_map(|i| {
+            Some(ToolImage {
+                mime_type: i.get("mimeType")?.as_str()?.to_owned(),
+                data_base64: i.get("data")?.as_str()?.to_owned(),
+            })
+        })
+        .collect();
+    let structured = structured.filter(Value::is_object);
+    if is_error {
+        let field = |key: &str| {
+            structured.as_ref().and_then(|s| {
+                s.get(key)
+                    .and_then(Value::as_str)
+                    .or_else(|| s.get("refusal")?.get(key)?.as_str())
+                    .map(str::to_owned)
+            })
+        };
+        return Err(CuaError::Tool {
+            tool: tool.into(),
+            code: field("code"),
+            message: field("message").unwrap_or_else(|| text.clone()),
+            structured: structured.map(Box::new),
+        });
+    }
+    Ok(ToolReply {
+        tool: tool.into(),
+        structured,
+        text,
+        images,
+    })
+}
+
+/// Publish `text` as `dir`/`name`, readable by this user only (v1 cuaDriverManifest.ts
+/// writes to a private temp dir and renames): `dir` must be a real directory this user owns
+/// (a wider mode is narrowed to 0700, a symlink or someone else's directory is refused), the text
+/// goes to a new 0600 file that did not exist before, is synced, and is renamed over `name`, so
+/// an existing file, or a symlink planted at `name`, is replaced, never written through.
+fn write_private(dir: &Path, name: &str, text: &str) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+        builder.mode(0o700);
+        builder.create(dir)?;
+        let meta = std::fs::symlink_metadata(dir)?;
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        let me = unsafe { libc::geteuid() };
+        if !meta.file_type().is_dir() || meta.uid() != me {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("{} is not a directory this user owns", dir.display()),
+            ));
+        }
+        if meta.mode() & 0o077 != 0 {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    #[cfg(not(unix))]
+    builder.create(dir)?;
+    let target = dir.join(name);
+    let temp = dir.join(format!(
+        ".{name}.{}.{}.tmp",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let written = (|| {
+        let mut file = options.open(&temp)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&temp, &target)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    written.map(|()| target)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn launch() -> DriverLaunch {
+        DriverLaunch {
+            executable: "/opt/cua-driver".into(),
+            state_dir: "/data/cua".into(),
+        }
+    }
+
+    #[test]
+    fn the_driver_gets_no_goat_secrets_and_cannot_be_switched_to_unrestricted() {
+        let host = [
+            ("PATH", "/usr/bin"),
+            ("HOME", "/Users/me"),
+            ("GOAT2_MCP_TOKEN", "secret"),
+            ("OPENAI_API_KEY", "sk-x"),
+            ("CUA_DRIVER_PERMISSION_MODE", "unrestricted"),
+            ("CUA_DRIVER_DANGEROUSLY_BYPASS_APPROVALS", "1"),
+            ("CUA_DRIVER_POLICY_FILE", "/tmp/p"),
+            ("DYLD_INSERT_LIBRARIES", "/tmp/x.dylib"),
+        ]
+        .map(|(k, v)| (k.to_owned(), v.to_owned()));
+        let env = launch().environment(host);
+        let get = |name: &str| {
+            let values: Vec<&str> = env
+                .iter()
+                .filter(|(n, _)| n == name)
+                .map(|(_, v)| v.as_str())
+                .collect();
+            assert!(values.len() <= 1, "{name} set twice");
+            values.first().copied()
+        };
+        assert_eq!(get("PATH"), Some("/usr/bin"));
+        assert_eq!(get("HOME"), Some("/Users/me"));
+        for gone in [
+            "GOAT2_MCP_TOKEN",
+            "OPENAI_API_KEY",
+            "CUA_DRIVER_DANGEROUSLY_BYPASS_APPROVALS",
+            "CUA_DRIVER_POLICY_FILE",
+            "DYLD_INSERT_LIBRARIES",
+        ] {
+            assert_eq!(get(gone), None, "{gone} must not reach the driver");
+        }
+        assert_eq!(get("CUA_DRIVER_PERMISSION_MODE"), Some("standard"));
+        assert_eq!(get("CUA_DRIVER_DISABLE_UNRESTRICTED"), Some("1"));
+        assert_eq!(get("CUA_DRIVER_RS_TELEMETRY_ENABLED"), Some("false"));
+        assert_eq!(get("CUA_DRIVER_RS_UPDATE_CHECK"), Some("false"));
+        assert_eq!(
+            get("CUA_DRIVER_CAPABILITY_MANIFEST_FILE"),
+            Some("/data/cua/capability-manifest.yaml")
+        );
+        assert_eq!(get("CUA_DRIVER_CAPABILITY_MANIFEST_APPROVED"), Some("1"));
+        assert_eq!(get("CUA_DRIVER_RS_HOME"), Some("/data/cua/home"));
+    }
+
+    #[test]
+    fn both_refusal_shapes_carry_their_code_and_message() {
+        // Window-target paths: {"code", "effect": "refused", "message"}.
+        let flat = reply_from_parts(
+            "click",
+            json!([{"type": "text", "text": "refused"}]),
+            Some(json!({"code": "os_security_prompt", "effect": "refused", "message": "SecurityAgent is showing"})),
+            true,
+        )
+        .unwrap_err();
+        let CuaError::Tool { code, message, .. } = flat else {
+            panic!("{flat:?}")
+        };
+        assert_eq!(code.as_deref(), Some("os_security_prompt"));
+        assert_eq!(message, "SecurityAgent is showing");
+        // Element-token and daemon paths: {"status": "refused", "refusal": {code, message}}.
+        let nested = reply_from_parts(
+            "click",
+            json!([]),
+            Some(json!({"status": "refused", "refusal": {"code": "stale_token", "message": "snapshot changed"}})),
+            true,
+        )
+        .unwrap_err();
+        let CuaError::Tool { code, message, .. } = nested else {
+            panic!("{nested:?}")
+        };
+        assert_eq!(code.as_deref(), Some("stale_token"));
+        assert_eq!(message, "snapshot changed");
+        // No structure: the text is the message.
+        let bare = reply_from_parts(
+            "click",
+            json!([{"type": "text", "text": "boom"}]),
+            None,
+            true,
+        )
+        .unwrap_err();
+        let CuaError::Tool { code, message, .. } = bare else {
+            panic!("{bare:?}")
+        };
+        assert_eq!((code, message.as_str()), (None, "boom"));
+    }
+
+    #[test]
+    fn a_success_without_the_contract_shape_is_a_protocol_error() {
+        let reply =
+            reply_from_parts("list_apps", json!([]), Some(json!({"apps": "nope"})), false).unwrap();
+        let error = reply
+            .typed::<cua_driver_contract::ListAppsOutput>()
+            .unwrap_err();
+        assert!(matches!(error, CuaError::Protocol { .. }), "{error:?}");
+        let missing = reply_from_parts("list_apps", json!([]), None, false).unwrap();
+        assert!(matches!(
+            missing.typed::<cua_driver_contract::ListAppsOutput>(),
+            Err(CuaError::Protocol { .. })
+        ));
+    }
+
+    #[test]
+    fn images_reach_the_caller_with_their_data() {
+        let reply = reply_from_parts(
+            "get_window_state",
+            json!([
+                {"type": "text", "text": "window"},
+                {"type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo="},
+                {"type": "image", "mimeType": "image/jpeg", "data": "/9j/4AAQ"}
+            ]),
+            Some(json!({"pid": 1, "window_id": 2})),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            reply.images,
+            [
+                ToolImage {
+                    mime_type: "image/png".into(),
+                    data_base64: "iVBORw0KGgo=".into()
+                },
+                ToolImage {
+                    mime_type: "image/jpeg".into(),
+                    data_base64: "/9j/4AAQ".into()
+                },
+            ]
+        );
+        assert_eq!(reply.text, "window");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_manifest_is_private_and_never_written_through_a_planted_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("cua");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Someone left a link where the manifest goes, pointing at a file they want rewritten.
+        let victim = root.path().join("victim.txt");
+        std::fs::write(&victim, "keep me").unwrap();
+        std::os::unix::fs::symlink(&victim, dir.join(MANIFEST_FILE)).unwrap();
+
+        let path = write_private(&dir, MANIFEST_FILE, "version: 3\n").unwrap();
+        assert_eq!(path, dir.join(MANIFEST_FILE));
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
+        let meta = std::fs::symlink_metadata(&path).unwrap();
+        assert!(
+            meta.file_type().is_file(),
+            "the link was replaced, not followed"
+        );
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "version: 3\n");
+        let dir_mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700, "a wider state dir is narrowed");
+        // A rewrite replaces the file; no temp file is left behind.
+        write_private(&dir, MANIFEST_FILE, "version: 3\n# again\n").unwrap();
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [std::ffi::OsString::from(MANIFEST_FILE)]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_state_dir_that_is_a_link_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = root.path().join("cua");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let error = write_private(&link, MANIFEST_FILE, "version: 3\n").unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(
+            std::fs::read_dir(&real).unwrap().next().is_none(),
+            "nothing written"
+        );
+    }
+}
