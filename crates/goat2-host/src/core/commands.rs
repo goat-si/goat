@@ -3119,6 +3119,10 @@ impl WsHost for Host {
         self.inner.remote_links.get().map(|links| links.hub())
     }
 
+    fn overflow_trigger(&self) -> Option<Arc<crate::ws::OverflowTrigger>> {
+        self.inner.overflow_trigger.get().cloned()
+    }
+
     fn fleet(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {
         let machine = match self.inner.machine.get()? {
             Ok(machine) => machine.clone(),

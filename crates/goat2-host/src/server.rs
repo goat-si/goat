@@ -985,7 +985,10 @@ pub async fn start_with_engine(
     }
     let _ = host.inner.remote_links.set(links.clone());
     if mesh_test {
-        crate::ws::debug_overflow::enable();
+        let _ = host
+            .inner
+            .overflow_trigger
+            .set(Arc::new(crate::ws::OverflowTrigger::default()));
     }
     // This host's Pen service goat2 (R-D S14): other machines of its mesh read its cards over Pen.
     let _ = host.inner.pen_service.set(crate::pen_service::spawn(
@@ -1034,6 +1037,11 @@ pub async fn start_with_engine(
         Some(links) if mesh_test => app.merge(crate::remote_links::debug_router(
             links.clone(),
             crate::api::WsHost::ui_token(&host),
+            host.inner
+                .overflow_trigger
+                .get()
+                .cloned()
+                .unwrap_or_default(),
         )),
         _ => app,
     };

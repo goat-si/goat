@@ -379,7 +379,7 @@ async fn connection(socket: WebSocket, app: App) {
                             ClientFrame::SubscribeCards { include_remote, sub_id, after } => {
                                 if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
                                 let host=app.host.clone(); let tx=tx.for_subscription(); let id=sub_id.clone(); let remote=(include_remote==Some(true)).then_some(app.options.first_remote_wait);
-                                debug_overflow::register(&tx);
+                                if let Some(trigger) = app.host.overflow_trigger() { trigger.register(&tx); }
                                 let handle=tokio::spawn(async move { cards(host,tx,id,after,remote).await }); subs.insert(sub_id,(handle,None));
                             }
                             ClientFrame::SubscribeThread { sub_id, thread_id, after } => {
@@ -1242,7 +1242,15 @@ impl RemoteSide {
 
     /// `cards_caught_up` with the whole cursor: the store's local cursor and, sorted by node id, each machine's
     /// delivered seq (never behind an earlier one within a generation).
+    ///
+    /// Only a caught_up that is on the queue moves the client's cursor: once this subscription is behind (a frame of
+    /// it was dropped over the cap or by the overflow trigger), this one would be dropped too, and a cursor the client
+    /// never got would make the recovery skip the very cards that were dropped. The recovery answer then sends the
+    /// caught_up (lane C flake report on the_first_caught_up_waits_for_a_slow_machine_but_local_cards_do_not).
     fn caught_up(&mut self, tx: &Tx, sub_id: &str, client: &mut CardsClient) {
+        if tx.behind() {
+            return;
+        }
         let Some(mut cursor) = self.local.clone() else {
             return;
         };
@@ -1274,6 +1282,11 @@ impl RemoteSide {
                 cursor: cursor.clone(),
             },
         );
+        if tx.behind() {
+            // dropped on the queue: the recovery answer sends it (with every card dropped before it)
+            self.left_early = left_early;
+            return;
+        }
         client.cursor = Some(cursor);
         self.waiting = None;
         self.later = None;
@@ -1373,37 +1386,30 @@ fn send_machine_reset(
 /// subscription registers its drop flag, and [trigger] marks each live one behind, as a full queue would: its frames
 /// drop until the client has read the queue down, then it catches up in place from its cursor (taking effect at the
 /// subscription's next card change).
-pub mod debug_overflow {
-    use std::sync::{
-        Mutex, Weak,
-        atomic::{AtomicBool, Ordering},
-    };
+/// The test-only overflow trigger of one host (lane D's POST /debug/overflow, behind the mesh test switch): every
+/// live cards subscription of that host is marked behind, so it catches up in place from its client's cursor. Per
+/// host, never process-wide, so one host's trigger cannot reach another's subscriptions (two hosts in one test
+/// process raced each other this way).
+#[derive(Default)]
+pub struct OverflowTrigger {
+    subs: std::sync::Mutex<Vec<std::sync::Weak<AtomicBool>>>,
+}
 
-    static ON: AtomicBool = AtomicBool::new(false);
-    static SUBS: Mutex<Vec<Weak<AtomicBool>>> = Mutex::new(Vec::new());
-
-    /// Turn the trigger on (the mesh test switch only).
-    pub fn enable() {
-        ON.store(true, Ordering::SeqCst);
-    }
-
-    pub(super) fn register(tx: &super::Tx) {
-        if !ON.load(Ordering::SeqCst) {
-            return;
-        }
+impl OverflowTrigger {
+    fn register(&self, tx: &Tx) {
         if let Some(flag) = &tx.dropped {
-            let mut subs = SUBS.lock().unwrap_or_else(|p| p.into_inner());
+            let mut subs = self.subs.lock().unwrap_or_else(|p| p.into_inner());
             subs.retain(|w| w.strong_count() > 0);
-            subs.push(std::sync::Arc::downgrade(flag));
+            subs.push(Arc::downgrade(flag));
         }
     }
 
-    /// Mark every live cards subscription behind; returns how many.
-    pub fn trigger() -> usize {
-        let mut subs = SUBS.lock().unwrap_or_else(|p| p.into_inner());
+    /// Mark every live cards subscription of this host behind; returns how many.
+    pub fn trigger(&self) -> usize {
+        let mut subs = self.subs.lock().unwrap_or_else(|p| p.into_inner());
         subs.retain(|w| w.strong_count() > 0);
         subs.iter()
-            .filter_map(Weak::upgrade)
+            .filter_map(std::sync::Weak::upgrade)
             .map(|flag| flag.store(true, Ordering::SeqCst))
             .count()
     }
@@ -2371,11 +2377,16 @@ mod tests {
         /// The inbox list; served by [WsHost::watch_inbox] only while `serves_inbox` is set.
         inbox: tokio::sync::watch::Sender<crate::core::inbox_feed::InboxItems>,
         serves_inbox: std::sync::atomic::AtomicBool,
+        /// This fake host's own overflow trigger (never shared with another test's host).
+        overflow: Arc<OverflowTrigger>,
     }
     #[async_trait]
     impl WsHost for Fake {
         fn remote_cards(&self) -> Option<Arc<RemoteCards>> {
             self.remote.lock().unwrap().clone()
+        }
+        fn overflow_trigger(&self) -> Option<Arc<OverflowTrigger>> {
+            Some(self.overflow.clone())
         }
         fn this_machine(&self) -> Option<MachineRef> {
             serde_json::from_value(json!({"nodeId": "this-host", "name": "This host"})).ok()
@@ -2524,6 +2535,7 @@ mod tests {
             providers: tokio::sync::watch::channel(None).0,
             running: Default::default(),
             remote: Default::default(),
+            overflow: Default::default(),
             inbox: tokio::sync::watch::channel(Arc::default()).0,
             serves_inbox: std::sync::atomic::AtomicBool::new(false),
         });
@@ -4591,6 +4603,7 @@ mod tests {
             providers: tokio::sync::watch::channel(None).0,
             running: Default::default(),
             remote: Default::default(),
+            overflow: Default::default(),
             inbox: tokio::sync::watch::channel(Arc::default()).0,
             serves_inbox: std::sync::atomic::AtomicBool::new(false),
         });
