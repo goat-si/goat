@@ -3631,6 +3631,10 @@ impl WsHost for Host {
         self.inner.phones.get().cloned()
     }
 
+    fn screen_relay(&self) -> Option<Arc<crate::screen::relay::TabRelay>> {
+        Some(self.inner.screen_relay.clone())
+    }
+
     fn fleet(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {
         let machine = match self.inner.machine.get()? {
             Ok(machine) => machine.clone(),

@@ -331,6 +331,10 @@ pub trait WsHost: Send + Sync + 'static {
     fn phones(&self) -> Option<Arc<crate::phones::Phones>> {
         None
     }
+    /// The desktop tab relay screen cells use (P3-S); None = this host takes no relay.
+    fn screen_relay(&self) -> Option<Arc<crate::screen::relay::TabRelay>> {
+        None
+    }
     /// This host's test-only overflow trigger (the mesh test switch, debug builds only); None everywhere else.
     fn overflow_trigger(&self) -> Option<Arc<crate::ws::OverflowTrigger>> {
         None

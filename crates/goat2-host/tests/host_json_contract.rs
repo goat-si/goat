@@ -11,6 +11,7 @@ fn host_written_record_roundtrips_through_contract_without_losing_fields() {
         port: 3873,
         generation: 42,
         token: Some("secret-token-sentinel".into()),
+        screen_relay_credential: Some("relay-credential-sentinel".into()),
         instance: "instance-1".into(),
         owner: HostOwner::App,
         version: "2.0".into(),
@@ -28,6 +29,11 @@ fn host_written_record_roundtrips_through_contract_without_losing_fields() {
     written["engineGroups"][0]["futureGroupField"] = json!({"retained": true});
     let contract: HostJsonFile = serde_json::from_value(written.clone()).unwrap();
     assert!(!format!("{contract:?}").contains("secret-token-sentinel"));
+    assert!(!format!("{contract:?}").contains("relay-credential-sentinel"));
+    assert_eq!(
+        contract.screen_relay_credential.as_deref(),
+        Some("relay-credential-sentinel")
+    );
     assert_eq!(serde_json::to_value(contract).unwrap(), written);
     let schema: Value = serde_json::from_str(include_str!(
         "../../../packages/contracts-rs/schema/HostJsonFile.schema.json"

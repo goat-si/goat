@@ -262,6 +262,12 @@ enum Body {
         /// The rest of the frame after the `items` array.
         tail: String,
     },
+    /// A desktop relay request (P3-S): written only if its gate admits it right before the
+    /// write (still pending on this attachment, deadline not passed); otherwise dropped unsent.
+    Relay {
+        text: String,
+        gate: crate::screen::relay::WriteGate,
+    },
 }
 impl Outgoing {
     fn text(text: String) -> Self {
@@ -275,6 +281,7 @@ impl Outgoing {
         match &self.body {
             Body::Text(text) => text.len(),
             Body::Inbox { head, items, tail } => head.len() + items.len() + tail.len(),
+            Body::Relay { text, .. } => text.len(),
         }
     }
     fn is(&self, marker: &str) -> bool {
@@ -288,6 +295,7 @@ impl Outgoing {
     fn into_text(self) -> String {
         match self.body {
             Body::Text(text) => text,
+            Body::Relay { text, .. } => text,
             Body::Inbox { head, items, tail } => {
                 let mut text = String::with_capacity(head.len() + items.len() + tail.len());
                 text.push_str(&head);
@@ -605,6 +613,8 @@ async fn connection(socket: WebSocket, app: App) {
     let (mut sink, mut stream) = socket.split();
     let (raw_tx, mut rx) = mpsc::unbounded_channel::<Outgoing>();
     let tx = Tx::new(raw_tx, app.options.queue_cap_bytes);
+    // This connection's desktop tab relay attachment, once it attached with the relay credential.
+    let mut relay_seq: Option<u64> = None;
     let mut subs: HashMap<String, Sub> = HashMap::new();
     if let Some(pause) = &app.pause {
         pause
@@ -641,6 +651,9 @@ async fn connection(socket: WebSocket, app: App) {
                 match msg {
                     Message::Text(text) => {
                         let value: Value = match serde_json::from_str(&text) { Ok(v) => v, Err(e) => { error(&tx,None,None,"bad_frame",bad_frame_message(None,Some(&e))); continue; } };
+                        // The relay attach carries a secret: answered here from the raw frame (credential
+                        // first, then version), never through the command path or its cache.
+                        if value.get("type").and_then(Value::as_str) == Some("desktop_screen_attach") { relay_attach(&app, &tx, &value, &mut relay_seq); continue; }
                         let req_id = value.get("reqId").and_then(Value::as_str).map(str::to_owned);
                         let frame: ClientFrame = match serde_json::from_value(value.clone()) { Ok(f) => f, Err(_) => { error(&tx,None,None,"bad_frame",bad_frame_message(Some(&value),None)); continue; } };
                         // Terminal frames (lane P3-T) and workspace frames (lane P3-F) are served by their
@@ -670,6 +683,18 @@ async fn connection(socket: WebSocket, app: App) {
                             continue;
                         }
                         match frame {
+                            ClientFrame::ScreenTabReply { id, outcome } => {
+                                match (app.host.screen_relay(), relay_seq) {
+                                    (Some(relay), Some(seq)) => { relay.reply(seq, &id, outcome); }
+                                    _ => error(&tx,None,None,"not_authorized","this connection is not the attached screen relay"),
+                                }
+                            }
+                            ClientFrame::ScreenTabEvent { thread_key, tab_ref, kind, reset, .. } => {
+                                match (app.host.screen_relay(), relay_seq) {
+                                    (Some(relay), Some(seq)) => { relay.event(seq, &thread_key, &tab_ref, &kind, reset.as_ref()); }
+                                    _ => error(&tx,None,None,"not_authorized","this connection is not the attached screen relay"),
+                                }
+                            }
                             ClientFrame::SubscribeCards { include_remote, sub_id, after } => {
                                 subs.remove(&sub_id);
                                 let host=app.host.clone(); let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let remote=(include_remote==Some(true)).then_some(app.options.first_remote_wait);
@@ -805,7 +830,12 @@ async fn connection(socket: WebSocket, app: App) {
                 if out.is(AFTER_CARDS_SENT) { if !out.retired() { app.host.cards_caught_up(); } continue; }
                 let len=out.len();
                 // An ended subscription's frame is not written; the client never asked for it.
-                if out.retired() { tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); continue; } let sent=sink.send(Message::Text(out.into_text().into())).await; tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); if sent.is_err() { break; }
+                if out.retired() { tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); continue; } let text = match out.body {
+                    // A relay request whose gate refuses is dropped unsent (its cell already ended it).
+                    Body::Relay { text, gate } => { if !gate.admit() { tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); continue; } text }
+                    body => Outgoing { body, live: None }.into_text(),
+                };
+                let sent=sink.send(Message::Text(text.into())).await; tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); if sent.is_err() { break; }
             }
             // An ended subscription's terminal output or workspace frame is not written ([Sub]).
             Some((value, live)) = terminal_rx.recv(), if !held => { if !retired(&live) && sink.send(Message::Text(within_frame_cap(value.to_string()).into())).await.is_err() { break; } }
@@ -819,6 +849,109 @@ async fn connection(socket: WebSocket, app: App) {
     }
     // Every subscription's task stops with the connection ([Sub]).
     drop(subs);
+    if let (Some(seq), Some(relay)) = (relay_seq, app.host.screen_relay()) {
+        relay.detach(seq);
+    }
+}
+
+/// desktop_screen_attach: credential, then version, then the whole frame; on success this
+/// connection becomes the host's one desktop tab relay (replacing an older one). The answer is a
+/// command_result for reqId; the frame itself is never echoed, logged or cached.
+fn relay_attach(app: &App, tx: &Tx, value: &Value, relay_seq: &mut Option<u64>) {
+    let Some(req_id) = value
+        .get("reqId")
+        .and_then(Value::as_str)
+        .filter(|r| !r.is_empty() && r.encode_utf16().count() <= 256)
+        .map(str::to_owned)
+    else {
+        error(
+            tx,
+            None,
+            None,
+            "bad_frame",
+            "not a valid desktop_screen_attach frame",
+        );
+        return;
+    };
+    let refuse = |code, reason: &str, message: &str| {
+        send(
+            tx,
+            HostFrame::command_err(
+                req_id.clone(),
+                goat2_contracts::CommandError {
+                    code,
+                    reason: reason.into(),
+                    message: message.into(),
+                    retryable: false,
+                    details: None,
+                },
+            ),
+        )
+    };
+    let Some(relay) = app.host.screen_relay() else {
+        refuse(
+            goat2_contracts::AgentSurfaceErrorCode::Unavailable,
+            "not_available",
+            "this host takes no desktop screen relay",
+        );
+        return;
+    };
+    if let Err(refusal) = relay.check_attach(value) {
+        let (code, message) = match refusal {
+            crate::screen::relay::AttachRefusal::Disabled => (
+                goat2_contracts::AgentSurfaceErrorCode::Unavailable,
+                "the desktop screen relay is not switched on for this host",
+            ),
+            crate::screen::relay::AttachRefusal::NotAuthorized => (
+                goat2_contracts::AgentSurfaceErrorCode::PermissionDenied,
+                "the relay credential is missing or wrong",
+            ),
+            crate::screen::relay::AttachRefusal::VersionUnsupported => (
+                goat2_contracts::AgentSurfaceErrorCode::FailedPrecondition,
+                "this host speaks screen relay version 1 only",
+            ),
+        };
+        refuse(code, refusal.reason(), message);
+        return;
+    }
+    let Ok(ClientFrame::DesktopScreenAttach { epoch, .. }) =
+        serde_json::from_value::<ClientFrame>(value.clone())
+    else {
+        error(
+            tx,
+            None,
+            Some(req_id),
+            "bad_frame",
+            "not a valid desktop_screen_attach frame",
+        );
+        return;
+    };
+    let sink_tx = tx.clone();
+    let sink: crate::screen::relay::RelaySink = Arc::new(move |frame, gate| {
+        if sink_tx.inner.is_closed() {
+            return false;
+        }
+        let Ok(text) = serde_json::to_string(&frame) else {
+            return false;
+        };
+        // Request frames are small (url <= 8192); one over the cap is not queued at all.
+        if text.len() > limits::HOST_FRAME_MAX_BYTES {
+            return false;
+        }
+        enqueue(
+            &sink_tx,
+            Outgoing {
+                body: Body::Relay { text, gate },
+                live: None,
+            },
+        );
+        !sink_tx.inner.is_closed()
+    });
+    if let Some(old) = relay_seq.take() {
+        relay.detach(old);
+    }
+    *relay_seq = Some(relay.attach(epoch, sink));
+    send(tx, HostFrame::command_ok(req_id, Default::default()));
 }
 
 /// subscribe_settings: the whole settings at once and after every change (structure/71 I-2).
@@ -3191,6 +3324,8 @@ mod tests {
         answer_bytes: std::sync::atomic::AtomicUsize,
         /// What [WsHost::store] answers instead of `store` while set.
         store_override: std::sync::Mutex<Option<Arc<dyn ThreadStore>>>,
+        /// The desktop tab relay (P3-S).
+        screen_relay: Arc<crate::screen::relay::TabRelay>,
     }
     /// The start of the large answers the fake host gives, so a test can tell content in a log.
     const ANSWER_MARK: &str = "ANSWER-CONTENT-";
@@ -3201,6 +3336,9 @@ mod tests {
         }
         fn overflow_trigger(&self) -> Option<Arc<OverflowTrigger>> {
             Some(self.overflow.clone())
+        }
+        fn screen_relay(&self) -> Option<Arc<crate::screen::relay::TabRelay>> {
+            Some(self.screen_relay.clone())
         }
         fn this_machine(&self) -> Option<MachineRef> {
             serde_json::from_value(json!({"nodeId": "this-host", "name": "This host"})).ok()
@@ -3452,6 +3590,9 @@ mod tests {
             attention_reads: Default::default(),
             answer_bytes: std::sync::atomic::AtomicUsize::new(0),
             store_override: std::sync::Mutex::new(None),
+            screen_relay: Arc::new(crate::screen::relay::TabRelay::with_credential(
+                crate::screen::relay::new_credential(),
+            )),
         });
         tokio::spawn(host.cursor.clone().run());
         let listener = super::test_listener();
@@ -5893,6 +6034,9 @@ mod tests {
             attention_reads: Default::default(),
             answer_bytes: std::sync::atomic::AtomicUsize::new(0),
             store_override: std::sync::Mutex::new(None),
+            screen_relay: Arc::new(crate::screen::relay::TabRelay::with_credential(
+                crate::screen::relay::new_credential(),
+            )),
         });
         tokio::spawn(host.cursor.clone().run());
         let listener = super::test_listener();
@@ -9161,5 +9305,100 @@ mod tests {
         assert_eq!(frames.len(), 1, "{frames:?}");
         assert_eq!(sequences(&frames[0]), [130]);
         assert!(frames[0].get("gap").is_none(), "{}", frames[0]);
+    }
+
+    /// P3-S relay: desktop_screen_attach is answered from the raw frame, credential first and
+    /// then version (a missing credential is not_authorized, never a parse error), and nothing of
+    /// the frame is echoed. Replies count only from the attached connection, and a newer attach
+    /// replaces the older one, whose request in flight ends without an answer.
+    #[tokio::test]
+    async fn the_desktop_screen_relay_attaches_with_its_credential_only() {
+        use crate::screen::relay::{TabPort, TabSend};
+        use goat2_contracts::screen_relay::{ScreenRelayUrl, ScreenTabOutcome, ScreenTabRequest};
+        let (_dir, host, url) = setup().await;
+        host.screen_relay.set_environment("env".into());
+        let credential = host.screen_relay.credential_for_host_json().to_owned();
+        let wrong = crate::screen::relay::new_credential();
+        let epoch = "0123456789abcdef0123456789abcdef";
+        let attach = |req: &str, version: Value, credential: Option<&str>| {
+            let mut frame =
+                json!({"type":"desktop_screen_attach","reqId":req,"version":version,"epoch":epoch});
+            if let Some(c) = credential {
+                frame["relayCredential"] = json!(c);
+            }
+            frame
+        };
+        async fn answer(ws: &mut Socket, frame: Value) -> Value {
+            write(ws, frame).await;
+            read_until(ws, |f| f["type"] == "command_result").await
+        }
+        let mut ws = connect(&url).await;
+        for (req, version, sent, reason) in [
+            ("a1", json!(1), None, "not_authorized"),
+            ("a2", json!(7), Some(wrong.as_str()), "not_authorized"),
+            (
+                "a3",
+                json!(2),
+                Some(credential.as_str()),
+                "version_unsupported",
+            ),
+        ] {
+            let result = answer(&mut ws, attach(req, version, sent)).await;
+            assert_eq!(result["reqId"], req);
+            assert_eq!(result["ok"], false);
+            assert_eq!(result["error"]["reason"], reason, "{result}");
+            assert!(
+                !result.to_string().contains(&credential) && !result.to_string().contains(&wrong)
+            );
+        }
+        assert!(!host.screen_relay.is_attached());
+        let result = answer(&mut ws, attach("a4", json!(1), Some(&credential))).await;
+        assert_eq!(result["ok"], true, "{result}");
+        assert!(!result.to_string().contains(&credential));
+
+        let open = || ScreenTabRequest::Open {
+            url: ScreenRelayUrl::new("http://localhost:3000").unwrap(),
+        };
+        let deadline = || tokio::time::Instant::now() + Duration::from_secs(5);
+        let relay = host.screen_relay.clone();
+        let sent =
+            tokio::spawn(async move { relay.send(&ThreadId::from("t"), open(), deadline()).await });
+        let request = read_until(&mut ws, |f| f["type"] == "screen_tab_request").await;
+        assert_eq!(request["threadKey"], "env:t", "{request}");
+        assert_eq!(request["request"]["op"], "open");
+        let reply = json!({"type":"screen_tab_reply","id":request["id"],"outcome":{"kind":"ok"}});
+
+        let mut other = connect(&url).await;
+        write(&mut other, reply.clone()).await;
+        let refused = read_until(&mut other, |f| f["type"] == "error").await;
+        assert_eq!(refused["code"], "not_authorized");
+        write(&mut ws, reply).await;
+        assert!(matches!(
+            sent.await.unwrap(),
+            TabSend::Answered(ScreenTabOutcome::Ok { .. })
+        ));
+
+        let relay = host.screen_relay.clone();
+        let pending =
+            tokio::spawn(async move { relay.send(&ThreadId::from("t"), open(), deadline()).await });
+        read_until(&mut ws, |f| f["type"] == "screen_tab_request").await;
+        let result = answer(&mut other, attach("b1", json!(1), Some(&credential))).await;
+        assert_eq!(result["ok"], true, "{result}");
+        assert!(matches!(pending.await.unwrap(), TabSend::NoAnswer));
+        drop(ws);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            host.screen_relay.is_attached(),
+            "the replaced connection's close keeps the newer one"
+        );
+        drop(other);
+        let deadline_end = tokio::time::Instant::now() + Duration::from_secs(5);
+        while host.screen_relay.is_attached() {
+            assert!(
+                tokio::time::Instant::now() < deadline_end,
+                "the closed attachment detaches"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 }

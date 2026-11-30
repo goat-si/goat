@@ -26,7 +26,7 @@ use crate::stall::StallRecorder;
 use crate::store::LaneAStore;
 
 /// `<dataDir>/host.json`, mode 0600.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostJson {
     pub pid: u32,
@@ -38,6 +38,10 @@ pub struct HostJson {
     /// attaches reads it here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
+    /// The desktop tab relay credential of this server start (P3-S): Electron main reads it here
+    /// to attach as the screen relay. Like the token, only ever in this mode-0600 file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_relay_credential: Option<String>,
     /// Random per start. `/health` answers it, so a client can tell this server from anything
     /// else listening on the port.
     #[serde(default)]
@@ -65,6 +69,33 @@ pub struct HostJson {
     /// The data dir this host serves (absolute).
     #[serde(default)]
     pub data_dir: String,
+}
+
+/// Debug never prints the two secrets (the UI token and the relay credential), only whether
+/// they are set; StartError::AlreadyRunning's Debug goes through this.
+impl std::fmt::Debug for HostJson {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let secret = |s: &Option<String>| if s.is_some() { "<redacted>" } else { "<none>" };
+        f.debug_struct("HostJson")
+            .field("pid", &self.pid)
+            .field("pgid", &self.pgid)
+            .field("port", &self.port)
+            .field("generation", &self.generation)
+            .field("token", &secret(&self.token))
+            .field(
+                "screen_relay_credential",
+                &secret(&self.screen_relay_credential),
+            )
+            .field("instance", &self.instance)
+            .field("owner", &self.owner)
+            .field("version", &self.version)
+            .field("identity", &self.identity)
+            .field("engine_groups", &self.engine_groups)
+            .field("owner_id", &self.owner_id)
+            .field("started_at_ms", &self.started_at_ms)
+            .field("data_dir", &self.data_dir)
+            .finish()
+    }
 }
 
 /// `<dataDir>/server-owner.log`: one JSON line per host start, appended once that host holds the
@@ -247,7 +278,7 @@ pub enum StartError {
     #[error("another goat2-host serves {}{}", .data_dir.display(), holder_text(.holder))]
     AlreadyRunning {
         data_dir: PathBuf,
-        holder: Option<HostJson>,
+        holder: Option<Box<HostJson>>,
     },
     #[error("{0}")]
     Failed(String),
@@ -259,7 +290,7 @@ impl From<String> for StartError {
     }
 }
 
-fn holder_text(holder: &Option<HostJson>) -> String {
+fn holder_text(holder: &Option<Box<HostJson>>) -> String {
     match holder {
         Some(h) => format!(
             " (pid {}, port {}, owner {})",
@@ -831,7 +862,7 @@ pub async fn start_with_engine(
         Err(crate::store::StoreError::Locked) => {
             return Err(StartError::AlreadyRunning {
                 data_dir,
-                holder: read_host_json(&host_json),
+                holder: read_host_json(&host_json).map(Box::new),
             });
         }
         Err(e) => return Err(format!("thread store: {e}").into()),
@@ -938,6 +969,8 @@ pub async fn start_with_engine(
         port,
         generation,
         token: Some(ui_token.clone()),
+        screen_relay_credential: crate::api::WsHost::screen_relay(&host)
+            .map(|relay| relay.credential_for_host_json().to_owned()),
         instance: instance.clone(),
         owner: cfg.owner,
         version: version(),
@@ -1504,6 +1537,27 @@ fn parse_auto_settle_after(
 
 #[cfg(all(test, unix))]
 mod tests {
+
+    /// host.json's secrets never reach Debug output, directly or through StartError.
+    #[test]
+    fn host_json_debug_redacts_the_token_and_the_relay_credential() {
+        let record = HostJson {
+            token: Some("TOKEN-SENTINEL".into()),
+            screen_relay_credential: Some("RELAY-SENTINEL".into()),
+            ..HostJson::default()
+        };
+        let error = StartError::AlreadyRunning {
+            data_dir: "/d".into(),
+            holder: Some(Box::new(record.clone())),
+        };
+        for printed in [
+            format!("{record:?}"),
+            format!("{error:?}"),
+            error.to_string(),
+        ] {
+            assert!(!printed.contains("SENTINEL"), "{printed}");
+        }
+    }
     use super::test_support::fake_cfg;
     use super::*;
 

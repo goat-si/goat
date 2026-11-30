@@ -6,4 +6,9 @@ import type { JsonValue } from "./serde_json/JsonValue.ts";
 /**
  * Disk-only token-bearing record. Never put this on a wire frame.
  */
-export type HostJsonFile = { pid: number, pgid: number, port: number, generation: number, token?: string | null, instance?: string, owner?: HostOwner, version?: string, identity?: string | null, engineGroups?: Array<HostEngineGroup>, ownerId?: string | null, startedAtMs?: number, dataDir?: string, } & ({ [key in string]: number | string | boolean | Array<JsonValue> | { [key in string]: JsonValue } | null });
+export type HostJsonFile = { pid: number, pgid: number, port: number, generation: number, token?: string | null,
+/**
+ * The desktop tab relay credential (P3-S, [crate::screen_relay]): Electron main reads it to
+ * send desktop_screen_attach. Secret, like token.
+ */
+screenRelayCredential?: string | null, instance?: string, owner?: HostOwner, version?: string, identity?: string | null, engineGroups?: Array<HostEngineGroup>, ownerId?: string | null, startedAtMs?: number, dataDir?: string, } & ({ [key in string]: number | string | boolean | Array<JsonValue> | { [key in string]: JsonValue } | null });

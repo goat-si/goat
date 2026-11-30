@@ -1006,7 +1006,7 @@
       "type": "string"
     },
     "ScreenRelayCredential": {
-      "description": "The relay credential the host minted and wrote only to host.json (base64url of 32\nrandom bytes). Secret: Debug prints a redaction; never log or persist it.",
+      "description": "The relay credential the host minted and wrote only to host.json (base64url of 32 random\nbytes, no padding). Secret: Debug prints a redaction; never log or persist it. It has no Hash\nand no ordering, and its equality (needed by the frame's derived PartialEq) compares in\nconstant time; the host checks it with [ScreenRelayCredential::verify].",
       "maxLength": 43,
       "minLength": 43,
       "pattern": "^[A-Za-z0-9_-]{43}$",
