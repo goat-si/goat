@@ -2063,3 +2063,22 @@ test("a remote machine's cards_reset keeps its open thread opening, never the ne
   await expect(hero).toHaveCount(0);
   await expect(page.locator("[data-timeline]").first()).toHaveAttribute("data-timeline", threadId!);
 });
+
+test("the composer's context ring sits before the model chip, as in v1 (ComposerControlsBar.tsx:325-326)", async ({ page }) => {
+  const ringBeforeChip = async (chipName: RegExp) => {
+    const composer = page.locator("[data-goat2-composer]").last();
+    const ring = composer.getByRole("button", { name: /^Context window/ });
+    const chip = composer.locator("[data-chat-composer-footer]").getByRole("button", { name: chipName }).first();
+    await expect(ring).toBeVisible();
+    await expect(chip).toBeVisible();
+    const [r, c] = [await ring.boundingBox(), await chip.boundingBox()];
+    expect(r!.x + r!.width).toBeLessThanOrEqual(c!.x);
+  };
+  await open(page, "1NEM-1");
+  await page.locator('[data-sidebar-row="goat2-local:t-billing"]').first().click();
+  await ringBeforeChip(/model/i);
+  await open(page, "2R-1");
+  await page.locator("[data-bot-row=standup]").click();
+  await expect(page.getByLabel("Message Standup")).toBeVisible();
+  await ringBeforeChip(/Standup model/);
+});

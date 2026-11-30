@@ -917,7 +917,7 @@ export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id:
             />
           }
           attachments={{ title: plannedTooltip("attachments") }}
-          picker={<div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}><BotModelPicker bot={bot} openRequestNonce={modelPickerNonce} />{bot.threadId ? <ContextUsageRing usage={contextUsage} modelName={modelSelection.model} /> : null}</div>}
+          picker={<div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>{bot.threadId ? <ContextUsageRing usage={contextUsage} modelName={modelSelection.model} /> : null}<BotModelPicker bot={bot} openRequestNonce={modelPickerNonce} /></div>}
           send={dock.primary ?? stopAndSend}
         />
       </div>}
