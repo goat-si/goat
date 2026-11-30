@@ -97,7 +97,7 @@ impl NotifyBackend {
     }
 }
 
-fn classify(event: notify::Event) -> RawEvent {
+pub(super) fn classify(event: notify::Event) -> RawEvent {
     use notify::EventKind;
     use notify::event::{Flag, ModifyKind};
     if event.flag() == Some(Flag::Rescan) {

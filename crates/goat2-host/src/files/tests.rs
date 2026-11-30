@@ -1223,7 +1223,15 @@ async fn a_recreated_folder_is_watched_again() {
 
 /// S14 on 956edd6: an append to a file in an open folder reaches the subscriber (an open viewer rereads,
 /// the tree's git colours follow), with the real OS watcher; reading the file reports nothing.
+/// Ignored by default on macOS (owner ruling 2026-11-30): FSEvents is one queue per Mac, and a busy
+/// fseventsd delivers late or not within any bound (macbookpro2: an append reached a plain FSEventStream
+/// client after 6 s, 19 s, then not within 60 s). Lane G's Dev gate on mac-studio runs it explicitly
+/// (--ignored) every build; the mapping itself is tested on every OS below. Keep this test's path stable.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "real FSEvents delivery has no bound on a busy Mac; lane G's Dev gate runs it with --ignored"
+)]
 #[tokio::test]
 async fn an_append_to_a_file_in_an_open_folder_is_reported_and_a_read_is_not() {
     use std::io::Write;
@@ -1267,6 +1275,41 @@ async fn an_append_to_a_file_in_an_open_folder_is_reported_and_a_read_is_not() {
         .unwrap()
         .unwrap();
     assert_eq!(change, Change::Dirs(vec!["docs".into()]));
+}
+
+/// What notify 8.2 makes of the OS events, on every OS: an append or truncate is a content write
+/// (FSEvents ItemIsFile|ItemModified 0x11000, inotify IN_MODIFY), which reaches the open folder; a
+/// read (Access) and a metadata-only change are not; a rescan flag is Overflow.
+#[test]
+fn os_events_map_writes_to_content_and_reads_to_nothing() {
+    use notify::event::{AccessKind, DataChange, Flag, MetadataKind, ModifyKind};
+    use notify::{Event, EventKind};
+    let p = PathBuf::from("/r/docs/notes.md");
+    let ev = |kind| Event::new(kind).add_path(p.clone());
+    let paths = |e: Event| match watch::classify(e) {
+        RawEvent::Paths { paths, kind } => Some((paths, kind)),
+        RawEvent::Overflow => None,
+    };
+    assert_eq!(
+        paths(ev(EventKind::Modify(ModifyKind::Data(DataChange::Content)))),
+        Some((vec![p.clone()], PathChange::Content))
+    );
+    assert_eq!(
+        paths(ev(EventKind::Modify(ModifyKind::Metadata(
+            MetadataKind::Any
+        )))),
+        Some((vec![p.clone()], PathChange::Metadata))
+    );
+    assert_eq!(
+        paths(ev(EventKind::Access(AccessKind::Read))),
+        Some((Vec::new(), PathChange::Metadata))
+    );
+    assert_eq!(
+        paths(ev(EventKind::Modify(ModifyKind::Any))),
+        Some((vec![p.clone()], PathChange::Listing)),
+        "Windows reports a write as Modify(Any): the folder is reread"
+    );
+    assert_eq!(paths(ev(EventKind::Any).set_flag(Flag::Rescan)), None);
 }
 
 /// Review round 2 probes on c0216a1: a BOM, config includes, and config.worktree without worktreeConfig.
