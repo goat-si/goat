@@ -40,11 +40,11 @@ export function Toggle({ on, onChange, disabled, label, title }: { on: boolean; 
 }
 
 /** Provider logo: the real mark (@goat2/provider-icons) or a registry icon, on the board's grey tile when sized. */
-export function Logo({ icon, tile }: { icon: { driver: string } | { url: string }; tile?: 32 | 36 }) {
+export function Logo({ icon, tile, size = 16 }: { icon: { driver: string } | { url: string }; tile?: 32 | 36; size?: number }) {
   const mark = "url" in icon
-    ? <span style={{ backgroundImage: `url("${icon.url}")`, backgroundPosition: "50%", backgroundRepeat: "no-repeat", backgroundSize: "contain", height: 16, width: 16, flexShrink: 0 }} />
-    : <ProviderGlyph driver={icon.driver} size={16} />;
-  if (!tile) return <span style={{ display: "flex", flexShrink: 0, height: 16, width: 16, alignItems: "center", justifyContent: "center" }}>{mark}</span>;
+    ? <span style={{ backgroundImage: `url("${icon.url}")`, backgroundPosition: "50%", backgroundRepeat: "no-repeat", backgroundSize: "contain", height: size, width: size, flexShrink: 0 }} />
+    : <ProviderGlyph driver={icon.driver} size={size} />;
+  if (!tile) return <span style={{ display: "flex", flexShrink: 0, height: size, width: size, alignItems: "center", justifyContent: "center" }}>{mark}</span>;
   return <span style={{ alignItems: "center", backgroundColor: "#F3F3F3", borderRadius: 8, display: "flex", flexShrink: 0, height: tile, width: tile, justifyContent: "center" }}>{mark}</span>;
 }
 

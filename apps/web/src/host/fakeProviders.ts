@@ -21,13 +21,15 @@ export type ProviderCommandOutcome =
 const model = (slug: string, name: string, isDefault = false): ServerProviderModel =>
   ({ slug, name, isCustom: false, ...(isDefault ? { isDefault: true } : {}), capabilities: null });
 
-/** Codex models offer reasoning effort and service tier (v1 codex option descriptors; goat2-engine-codex probe.rs). */
-const codexModel = (slug: string, name: string, isDefault = false): ServerProviderModel => ({
+/** Codex models offer reasoning effort and service tier (v1 codex option descriptors; goat2-engine-codex probe.rs): Standard
+ * and Fast, plus Ultrafast where the catalog lists it (GPT-6.1 Sol here). */
+const codexModel = (slug: string, name: string, isDefault = false, ultrafast = false): ServerProviderModel => ({
   ...model(slug, name, isDefault),
   capabilities: { optionDescriptors: [{ type: "select", id: "reasoningEffort", label: "Reasoning", currentValue: "high",
     options: [{ id: "low", label: "Low" }, { id: "medium", label: "Medium" }, { id: "high", label: "High", isDefault: true }] },
     { type: "select", id: "serviceTier", label: "Service Tier", currentValue: "default",
-      options: [{ id: "default", label: "Standard", isDefault: true }, { id: "fast", label: "Fast" }] }] },
+      options: [{ id: "default", label: "Standard", isDefault: true }, { id: "fast", label: "Fast" },
+        ...(ultrafast ? [{ id: "ultrafast", label: "Ultrafast", description: "Even faster, more expensive" }] : [])] }] },
 });
 
 /** A Cursor model with a Fast switch and no reasoning steps (engine-helper cursor catalog maps Cursor's "fast" to
@@ -35,6 +37,15 @@ const codexModel = (slug: string, name: string, isDefault = false): ServerProvid
 const cursorFastModel = (slug: string, name: string): ServerProviderModel => ({
   ...model(slug, name),
   capabilities: { optionDescriptors: [{ type: "boolean", id: "fastMode", label: "Fast Mode", currentValue: true }] },
+});
+
+/** An ACP agent's model with the session Mode select and an agent boolean config option (goat2-engine-acp probe_models.rs):
+ * neither is reasoning or speed, so the picker shows them as option rows. */
+const acpOptionsModel = (slug: string, name: string): ServerProviderModel => ({
+  ...model(slug, name, true),
+  capabilities: { optionDescriptors: [{ type: "select", id: "mode", label: "Mode", currentValue: "ask",
+    options: [{ id: "ask", label: "Ask", isDefault: true }, { id: "code", label: "Code" }] },
+    { type: "boolean", id: "webSearch", label: "Web search", currentValue: false }] },
 });
 
 const probe = (at: string, p: Partial<ProviderProbeResult> & Pick<ProviderProbeResult, "installed" | "status">): ProviderProbeResult =>
@@ -54,7 +65,7 @@ const agentAuth = (instanceId: string): ProviderAuthState => ({
 export function demoProviderEntries(at: string): ServerProviderEntry[] {
   const e = (instanceId: string, driver: string, p: ProviderProbeResult, extra: Partial<ServerProviderEntry> = {}): ServerProviderEntry =>
     ({ instanceId, driver, enabled: true, capabilities: CAPABILITIES as ProviderCapabilities, probe: p, ...extra });
-  const codexModels = [codexModel("gpt-6.1-sol", "GPT-6.1 Sol", true), codexModel("gpt-6.1-terra", "GPT-6.1 Terra"), codexModel("gpt-6-luna", "GPT-6 Luna"), codexModel("gpt-6-astra", "GPT-6 Astra")];
+  const codexModels = [codexModel("gpt-6.1-sol", "GPT-6.1 Sol", true, true), codexModel("gpt-6.1-terra", "GPT-6.1 Terra"), codexModel("gpt-6-luna", "GPT-6 Luna"), codexModel("gpt-6-astra", "GPT-6 Astra")];
   return [
     e("codex", "codex", probe(at, { installed: true, version: "0.167.0", cli: "present", status: "ready", binaryPath: "/Users/you/.local/bin/codex",
       auth: { status: "authenticated", type: "chatgpt", label: "ChatGPT Pro", email: "you@example.com", canLogout: true },
@@ -86,7 +97,7 @@ export function demoProviderEntries(at: string): ServerProviderEntry[] {
     e("omo", "omo", probe(at, { installed: true, version: "0.42.0", cli: "present", status: "error", auth: { status: "unknown" },
       message: "Runtime target missing. Reinstall to repair." }), { setup: setup(false, true) }),
     e("acp-kimi-code", "acpRegistry", probe(at, { installed: true, version: "2.8.1", status: "ready", auth: { status: "authenticated" },
-      models: [model("default", "Kimi default", true)] }), { displayName: "Kimi Code", acpAgentId: "kimi-code", setup: setup(true, true), authFlow: agentAuth("acp-kimi-code") }),
+      models: [acpOptionsModel("default", "Kimi default")] }), { displayName: "Kimi Code", acpAgentId: "kimi-code", setup: setup(true, true), authFlow: agentAuth("acp-kimi-code") }),
     e("acp-kilo", "acpRegistry", probe(at, { installed: true, version: "7.8.31", status: "warning", auth: { status: "authenticated" },
       models: [model("default", "Kilo default", true)], message: "Updating to 7.8.32" }),
       { displayName: "Kilo", acpAgentId: "kilo", setup: setup(true, true), authFlow: agentAuth("acp-kilo"),

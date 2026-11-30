@@ -951,11 +951,12 @@ test("a new pin goes on top of Pinned with a v1 order key (v1 topOfPinnedRunOrde
   expect(await pinnedRows()).toEqual(["goat2-local:t-copy2", "goat2-local:t-copy"]);
 });
 
-test("thread composer is v1's footer: one model control, one effort control, attachments Planned, runtime mode changes the thread", async ({ page }) => {
+test("thread composer is v1's footer: one model control (picker v2), attachments Planned, runtime mode changes the thread", async ({ page }) => {
   await open(page, "1NEM-1");
   const composer = page.locator("[data-goat2-composer]");
-  // Gap G5: exactly one effort control (GOAT 2's ModelChip, v1 ComposerTraitsPicker values); the Paper placeholder is gone.
-  await expect(composer.getByRole("button", { name: / reasoning:/ })).toHaveCount(1);
+  // Gap G5 + picker v2 (Jun 2026-11-30): one model control that also carries the effort; no separate effort control.
+  await expect(composer.getByRole("button", { name: / model: / })).toHaveCount(1);
+  await expect(composer.getByRole("button", { name: / reasoning:/ })).toHaveCount(0);
   await expect(composer.locator('[data-planned="runtime-picker-change"]')).toHaveCount(0);
   await expect(composer.locator('[data-planned="attachments"] button[aria-label="Attach files"]')).toHaveCount(1);
   // v1 ComposerFooterModeControls: the open thread shows its own mode; a change goes to the host for its next turn.
@@ -1057,18 +1058,16 @@ test("a narrow composer keeps the model name on one line and truncates it (gap G
   const label = composer.getByRole("button", { name: / model: / }).locator("span").last();
   const oneLine = async () => (await label.boundingBox())!.height;
   const wide = await oneLine();
-  const effortWidth = (await composer.getByRole("button", { name: / reasoning:/ }).boundingBox())!.width;
   // The right panel (Browser) squeezes the composer like this: the footer gets narrower than its controls.
   await page.addStyleTag({ content: "[data-chat-composer-form] { max-width: 250px !important; }" });
   await expect.poll(async () => (await composer.locator("[data-chat-composer-form]").boundingBox())!.width).toBeLessThanOrEqual(250);
   expect(await oneLine()).toBe(wide);
   expect(await label.evaluate((el) => el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === "ellipsis")).toBe(true);
-  // The chip and the effort control stay inside the footer, and the effort label keeps its width.
+  // The chip stays inside the footer on one line.
   const footer = (await composer.locator("[data-chat-composer-footer]").boundingBox())!;
-  const effort = (await composer.getByRole("button", { name: / reasoning:/ }).boundingBox())!;
-  expect(effort.x + effort.width).toBeLessThanOrEqual(footer.x + footer.width);
-  expect(effort.height).toBeLessThanOrEqual(30);
-  expect(effort.width).toBe(effortWidth);
+  const chip = (await composer.getByRole("button", { name: / model: / }).boundingBox())!;
+  expect(chip.x + chip.width).toBeLessThanOrEqual(footer.x + footer.width);
+  expect(chip.height).toBeLessThanOrEqual(30);
 });
 
 test("rail Inbox lists what waits on the person, counted per request; an item opens its thread, where the dock answers it (gap G6)", async ({ page }) => {
@@ -1233,6 +1232,7 @@ test("new thread is v1's draft hero: no project, a chosen project as start_threa
   // The person's own pick survives the host re-sending the same projects (a reconnect sends them again).
   await page.getByRole("button", { name: "New thread model: gpt-6-luna" }).click();
   await page.getByRole("dialog", { name: "Choose a model" }).getByRole("button", { name: "GPT-6.1 Terra", exact: true }).click();
+  await page.keyboard.press("Escape"); // the panel stays open after a pick (picker v2)
   await expect(page.getByRole("button", { name: "New thread model: gpt-6.1-terra" })).toBeVisible();
   // Re-send the same projects with only the chosen project's title changed, so the re-send is observable on screen.
   await page.evaluate(() => {

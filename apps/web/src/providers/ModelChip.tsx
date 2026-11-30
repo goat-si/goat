@@ -1,16 +1,15 @@
-// The composer's model and effort controls (boards 1QM8-2, 2O3S-0, 1QYE-2; GOAT 1's two controls): the model control
-// (logo + short name) opens the model list - a provider rail (favourites, the providers you added, + to add one) and
-// the selected provider's models with stars; a provider that needs you carries a red status dot and offers its sign-in
-// in place of its list (principle 8: pickers pick; the flow continues in Settings > Providers). The effort control
-// (the reasoning step, shown when the model has reasoning steps) opens v1's ComposerTraitsPicker: step name, model
-// (opens the model list), reasoning slider, other options. The choice applies from the thread's next turn through
-// change_thread (docs/part2/provider-wire.md); a composer without a thread yet keeps it for start_thread.
+// The composer's model picker v2 (Jun 2026-11-30, docs/DECISIONS.md; image design/proposals/model-list-effort-speed.png;
+// boards 1QM8-2, 2O3S-0, 1QYE-2): one control ("<model> · <effort>", a bolt when the speed is not Standard) opens one
+// panel - v1's provider rail (favourites, the providers you added with red status dots, + to add one), search and the
+// model list, a vertical effort slider on the right that follows the selected model, a speed row with exactly the
+// tiers the model offers, and a row for each other option the model reports (v1 traits: selects, switches). A provider that needs you offers its sign-in in place of its list (principle 8: pickers pick;
+// the flow continues in Settings > Providers). The choice applies from the thread's next turn through change_thread
+// (docs/part2/provider-wire.md); a composer without a thread yet keeps it for start_thread.
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Slider as SliderPrimitive } from "@base-ui/react/slider";
 import { useClient } from "../host/HostProvider.tsx";
 import { resolveModelShortName } from "../v1/packages/client-runtime/src/modelShortName.ts";
-import { descriptorsWithSelection, effortStepFraction, findReasoningDescriptor, resolveEffortStepIndex, selectableProviderOptionChoices, composerTraitsLabel, withImplicitFastModeDefault } from "./modelTraits.ts";
-import { ChevronRightIcon as AltArrowRightIcon } from "../v1/components/solar/index.tsx";
+import { effortStepFraction, findReasoningDescriptor, resolveEffortStepIndex, selectableProviderOptionChoices, withImplicitFastModeDefault } from "./modelTraits.ts";
 import { useProviderCall, useProviderEntries } from "./context.tsx";
 import { favoriteKey, toggleFavorite, useFavorites } from "./favorites.ts";
 import { openProviders } from "./navigation.ts";
@@ -101,12 +100,37 @@ const persisted = (selection: Selection, m: ServerProviderModel | undefined): Se
   const options = withImplicitFastModeDefault(descriptorsOf(m), selection.options);
   return options ? { ...selection, options: [...options] } : selection;
 };
-/** The effort control's label: v1 buildTraitsTriggerDisplay ("High", "Low Fast", "Normal"). */
-const triggerLabel = (selection: Selection, m: ServerProviderModel | undefined): string =>
-  composerTraitsLabel(descriptorsWithSelection(descriptorsOf(m), persisted(selection, m).options));
-/** v1 getTraitsSectionVisibility hasAnyControls: a select (effort, tier, ...), a Fast switch or a Thinking switch. */
-const hasTraits = (m: ServerProviderModel | undefined): boolean =>
-  descriptorsOf(m).some((d) => d.type === "select" || d.id === "fastMode" || d.id === "thinking");
+type Speed = { id: string; choices: Array<{ key: string; label: string; value: string | boolean; description?: string | undefined }> };
+/**
+ * The speed tiers a model offers (picker v2, owner 2026-11-30): Codex's service tier select exactly as the host reports it
+ * (Standard first, then the catalog's tiers: Fast, Ultrafast where listed), or v1's Fast switch as Standard | Fast; null
+ * when it offers none.
+ */
+function speedOf(m: ServerProviderModel | undefined): Speed | null {
+  const ds = descriptorsOf(m);
+  const tier = ds.find((d): d is SelectDescriptor => d.type === "select" && d.id === "serviceTier");
+  if (tier) {
+    const choices = selectableProviderOptionChoices(tier);
+    if (choices.length > 1) return { id: tier.id, choices: choices.map((o) => ({ key: o.id, label: o.label, value: o.id, description: o.description })) };
+  }
+  if (ds.some((d) => d.type === "boolean" && d.id === "fastMode")) {
+    return { id: "fastMode", choices: [{ key: "standard", label: "Standard", value: false }, { key: "fast", label: "Fast", value: true }] };
+  }
+  return null;
+}
+/** The chosen speed tier's index (0 = Standard), read from the selection as v1 persists it. */
+function speedIndex(selection: Selection, m: ServerProviderModel | undefined, speed: Speed): number {
+  const d = descriptorsOf(m).find((x) => x.id === speed.id);
+  const v = d ? optionValue(persisted(selection, m), d) : undefined;
+  return Math.max(0, speed.choices.findIndex((c) => c.value === v));
+}
+/** The reasoning step's name for the chip ("High"), or null when the model has no steps. */
+function effortLabel(selection: Selection, m: ServerProviderModel | undefined): string | null {
+  const reasoning = reasoningOf(m);
+  if (!reasoning) return null;
+  const v = optionValue(selection, reasoning);
+  return selectableProviderOptionChoices(reasoning)[resolveEffortStepIndex(reasoning, typeof v === "string" ? v : null)]?.label ?? null;
+}
 const needsYou = (e: ServerProviderEntry | undefined) => {
   const need = e ? providerState(e).need : "none";
   return need === "sign-in" || need === "install" || need === "repair" ? need : null;
@@ -117,173 +141,221 @@ function StatusDot({ ring }: { ring: string }) {
   return <span data-status-dot="" aria-hidden="true" style={{ backgroundColor: "#D83A3A", borderRadius: 99, boxShadow: `${ring} 0px 0px 0px 2px`, height: 8, left: -2, position: "absolute", top: -2, width: 8 }} />;
 }
 
-type Layer = "effort" | "model";
+/** Speed glyphs (proposal image): a bolt for Fast, a bolt with speed lines for Ultrafast. */
+function Bolt({ ultra = false, size = 10, color = "currentColor" }: { ultra?: boolean; size?: number; color?: string }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" style={{ flexShrink: 0 }}>
+      <path d="M13.5 2 4.5 13.5h6.5L9.5 22l9-11.5H12L13.5 2z" fill={color} />
+      {ultra ? <path d="M2 8h4M1 12h3M2 16h3" stroke={color} strokeWidth="1.8" strokeLinecap="round" /> : null}
+    </svg>
+  );
+}
 
 export function ModelChip({ selection, onChange, label, disabled, error, applying, locked = null, variant = "composer" }: {
   selection: Selection;
   /** A model change is waiting for the host: sending waits too, so the chip says why (review 17). */
   applying?: boolean;
   onChange: ((selection: Selection) => void) | null;
-  /** Whose model it is, for the triggers' accessible names ("Reviewer", "Thread"). */
+  /** Whose model it is, for the trigger's accessible name ("Reviewer", "Thread"). */
   label: string;
   disabled?: boolean;
   error?: string | null;
   /** A started thread's provider lock (v1 lockedProvider, providers/lock.ts): only that provider's models are offered. */
   locked?: ProviderLock | null;
-  /** composer: compact controls that open upward; field: the bot settings fields that open below. */
+  /** composer: the compact chip that opens upward; field: the bot settings field that opens below. */
   variant?: "composer" | "field";
 }) {
   const entries = useProviderEntries() ?? [];
-  const [layer, setLayer] = useState<Layer | null>(null);
+  const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!layer) return;
-    const close = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setLayer(null); };
-    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setLayer(null); };
+    if (!open) return;
+    const close = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
     document.addEventListener("mousedown", close);
     document.addEventListener("keydown", esc);
     return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", esc); };
-  }, [layer]);
+  }, [open]);
   const entry = entries.find((e) => e.instanceId === selection.instanceId);
   const model = entry?.probe.models.find((m) => m.slug === selection.model);
   const short = model ? resolveModelShortName(model, entry?.driver) ?? model.name : selection.model;
-  const traits = hasTraits(model);
-  const effort = triggerLabel(selection, model);
+  const effort = effortLabel(selection, model);
+  const speed = speedOf(model);
+  const tier = speed ? speedIndex(selection, model, speed) : 0;
+  const tierChoice = speed && tier > 0 ? speed.choices[tier] : undefined;
   const off = disabled === true || onChange === null;
   const driver = entry?.driver ?? (selection.instanceId.split("-")[0] ?? "codex");
   const composer = variant === "composer";
-  const modelBg = composer ? (layer === "model" ? "#E8E8E8" : "#F3F3F3") : "#FFFFFF";
+  const bg = composer ? (open ? "#E8E8E8" : "#F3F3F3") : "#FFFFFF";
   const logo = (
     <span style={{ display: "flex", flexShrink: 0, height: 16, position: "relative", width: 16 }}>
       <Logo icon={entry ? iconOf(entry) : { driver }} />
-      {needsYou(entry) ? <StatusDot ring={modelBg} /> : null}
+      {needsYou(entry) ? <StatusDot ring={bg} /> : null}
     </span>
   );
-  const toggle = (l: Layer) => setLayer((cur) => (cur === l ? null : l));
   const place = composer ? { bottom: 36, right: 0 } : { top: 36, left: 0 };
-  const fieldStyle = { alignItems: "center", borderRadius: 8, boxShadow: "#DFDFDF 0px 0px 0px 1px inset", display: "flex", gap: 6, height: 30, paddingInline: 10 } as const;
   // v1 keeps the trigger on one line and truncates the name (ProviderModelPicker.tsx:284 "min-w-0 shrink
   // whitespace-nowrap", label :340 "min-w-0 flex-1 overflow-hidden truncate" @916b5ccc1b2): every box from the chip to
   // the label may shrink below its content, and the name ellipsizes instead of wrapping at its hyphens (gap G10). The
-  // chip's own box only shrinks: nowrap stays on the trigger, since the popovers inside the chip wrap their text.
+  // chip's own box only shrinks: nowrap stays on the trigger, since the panel inside the chip wraps its text.
   const shrinkBox = { minWidth: 0, flexShrink: 1, whiteSpace: "nowrap" } as const;
   const nameStyle = { ...text(13, INK, 500), minWidth: 0, flex: "1 1 auto", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } as const;
+  // Picker v2: one control, "<model> · <effort>" plus a bolt when the speed is not Standard; every part opens the panel.
+  const shown = [...(composer ? [] : [entry ? title(entry) : selection.instanceId]), short, ...(effort ? [effort] : [])].join(" \u00b7 ");
+  const frame = composer
+    ? { alignItems: "center", backgroundColor: bg, borderRadius: 8, display: "flex", gap: 6, height: 28, paddingInline: 8 } as const
+    : { alignItems: "center", borderRadius: 8, boxShadow: "#DFDFDF 0px 0px 0px 1px inset", display: "flex", gap: 6, height: 30, paddingInline: 10 } as const;
   return (
     <div ref={ref} data-model-chip="" style={{ position: "relative", display: "flex", alignItems: "center", gap: composer ? 2 : 8, minWidth: 0, flexShrink: 1 }}>
-      <button type="button" aria-label={`${label} model: ${selection.model}`} aria-haspopup="dialog" aria-expanded={layer === "model"} disabled={off}
-        onClick={() => toggle("model")} style={{ all: "unset", cursor: off ? "default" : "pointer", opacity: off ? 0.6 : 1, display: "flex", ...shrinkBox }}>
-        {composer ? (
-          <span style={{ alignItems: "center", backgroundColor: modelBg, borderRadius: 8, display: "flex", gap: 6, height: 28, paddingInline: 8, ...shrinkBox }}>
-            {logo}<span data-model-chip-label="" title={short} style={nameStyle}>{short}</span>
-          </span>
-        ) : (
-          <span style={{ ...fieldStyle, ...shrinkBox }}>{logo}<span data-model-chip-label="" title={[entry ? title(entry) : selection.instanceId, short].join(" \u00b7 ")} style={nameStyle}>{[entry ? title(entry) : selection.instanceId, short].join(" \u00b7 ")}</span></span>
-        )}
+      <button type="button" aria-label={`${label} model: ${selection.model}`} aria-haspopup="dialog" aria-expanded={open} disabled={off}
+        onClick={() => setOpen((o) => !o)} style={{ all: "unset", cursor: off ? "default" : "pointer", opacity: off ? 0.6 : 1, display: "flex", ...shrinkBox }}>
+        <span style={{ ...frame, ...shrinkBox }}>
+          {logo}<span data-model-chip-label="" title={shown} style={nameStyle}>{shown}</span>
+          {tierChoice ? <span data-model-chip-speed={tierChoice.key} title={tierChoice.label} style={{ display: "flex", flexShrink: 0 }}><Bolt ultra={tierChoice.key === "ultrafast"} size={12} color={INK} /></span> : null}
+        </span>
       </button>
-      {traits ? (
-        <button type="button" aria-label={`${label} reasoning: ${effort ?? ""}`} aria-haspopup="dialog" aria-expanded={layer === "effort"} disabled={off}
-          onClick={() => toggle("effort")} style={{ all: "unset", cursor: off ? "default" : "pointer", opacity: off ? 0.6 : 1, flexShrink: 0, whiteSpace: "nowrap" }}>
-          {composer ? (
-            <span style={{ alignItems: "center", borderRadius: 8, display: "flex", height: 28, paddingInline: 8, ...(layer === "effort" ? { backgroundColor: "#EDEDED" } : {}) }}>
-              <span style={text(13, MUTED)}>{effort}</span>
-            </span>
-          ) : (
-            <span style={fieldStyle}><span style={text(13, INK, 500)}>{effort}</span></span>
-          )}
-        </button>
-      ) : null}
       {applying ? <span role="status" style={{ ...text(12, FAINT), whiteSpace: "nowrap" }}>Applying model…</span> : null}
       {error ? <span role="alert" title={error} style={{ ...text(12, "#D83A3A"), maxWidth: 224, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{error}</span> : null}
-      {layer && onChange ? (
+      {open && onChange ? (
         <div style={{ position: "absolute", zIndex: 30, ...place }}>
-          {layer === "effort" ? (
-            <EffortLayer model={model} entry={entry} selection={selection} onPick={onChange} onModels={() => setLayer("model")} />
-          ) : (
-            <ModelPicker entries={entries} selection={selection} width={composer ? 420 : 440} onPick={onChange} onClose={() => setLayer(null)} locked={locked} />
-          )}
+          <ModelPicker entries={entries} selection={selection} width={406} onPick={onChange} onClose={() => setOpen(false)} locked={locked} />
         </div>
       ) : null}
     </div>
   );
 }
 
-const EFFORT_THUMB = 32;
-/** v1 effortStopPosition: the dots sit under each thumb stop (edge-aligned thumb). */
-const stopPosition = (index: number, count: number) => `calc(${EFFORT_THUMB / 2}px + (100% - ${EFFORT_THUMB}px) * ${effortStepFraction(index, count)})`;
+const EFFORT = 27; // track width and thumb size (proposal image at 2x: 54px)
+/** v1 effortStopPosition turned vertical: the dots sit under each thumb stop (edge-aligned thumb), from the bottom. */
+const stopPosition = (index: number, count: number) => `calc(${EFFORT / 2}px + (100% - ${EFFORT}px) * ${effortStepFraction(index, count)})`;
 
 /**
- * The effort layer: v1 ComposerTraitsPicker (components/chat/TraitsPicker.tsx at goat 916b5ccc1b2) with the values of
- * board 2O3S-0 - the step name, the model it applies to (opens the model layer), a base-ui slider over the model's
- * reasoning steps, then the other selects (segmented, v1 ToggleGroup: Codex Service Tier) and the switches last (v1
- * order: Fast Mode at the bottom). Every pick goes out with Fast stated (withImplicitFastModeDefault), as v1 persists it.
+ * The effort column (picker v2): v1 ComposerTraitsPicker's reasoning slider (TraitsPicker.tsx:834-877 @916b5ccc1b2: base-ui
+ * Slider, edge-aligned thumb, ink fill up to the thumb, a dot per step) turned vertical, the step name on top and
+ * "Effort" under it. It follows the selected model and is absent when the model has no reasoning steps.
  */
-function EffortLayer({ model, entry, selection: given, onPick, onModels }: {
-  model: ServerProviderModel | undefined; entry: ServerProviderEntry | undefined; selection: Selection; onPick: (s: Selection) => void; onModels: () => void;
-}) {
-  const selection = persisted(given, model);
+function EffortColumn({ selection, model, onPick }: { selection: Selection; model: ServerProviderModel | undefined; onPick: (s: Selection) => void }) {
   const reasoning = reasoningOf(model);
-  const steps = reasoning ? (selectableProviderOptionChoices(reasoning)) : [];
-  const current = reasoning ? optionValue(selection, reasoning) : undefined;
-  const stepIndex = reasoning ? resolveEffortStepIndex(reasoning, typeof current === "string" ? current : null) : 0;
-  const rest = descriptorsOf(model).filter((d) => d !== reasoning);
-  const others = [...rest.filter((d) => d.type === "select"), ...rest.filter((d) => d.type === "boolean")];
-  const modelName = model ? model.name : selection.model;
-  // v1 ComposerTraitsPicker: the step name, or the trigger label when the model has no steps ("Normal", "Fast").
-  const heading = reasoning ? steps[stepIndex]?.label ?? modelName : triggerLabel(selection, model);
+  if (!reasoning) return null;
+  const steps = selectableProviderOptionChoices(reasoning);
+  if (steps.length < 2) return null;
+  const sel = persisted(selection, model);
+  const v = optionValue(sel, reasoning);
+  const index = resolveEffortStepIndex(reasoning, typeof v === "string" ? v : null);
   return (
-    <div role="dialog" aria-label="Reasoning" data-effort-layer="" style={{ backgroundColor: "#FFFFFF", borderRadius: 14, boxShadow: "#ECECEC 0px 0px 0px 1px, #0000001A 0px 12px 32px", boxSizing: "border-box", display: "flex", flexDirection: "column", gap: 12, padding: 12, width: 256 }}>
-      <div style={{ alignItems: "center", display: "flex", flexDirection: "column", gap: 2 }}>
-        <div aria-live="polite" style={{ fontFamily: FONT, fontSize: 16, fontWeight: 600, lineHeight: "24px", color: INK }}>{heading}</div>
-        <button type="button" onClick={onModels} aria-label={`Change model, current ${modelName}${entry ? ` (${title(entry)})` : ""}`}
-          style={{ all: "unset", alignItems: "center", borderRadius: 4, cursor: "pointer", display: "flex", gap: 2, maxWidth: "100%", paddingInline: 4 }}>
-          <span style={{ ...text(14, MUTED), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{modelName}</span>
-          <AltArrowRightIcon size={14} color={MUTED} />
-        </button>
-      </div>
-      {reasoning && steps.length > 1 ? (
-        <SliderPrimitive.Root value={stepIndex} min={0} max={steps.length - 1} step={1} thumbAlignment="edge"
-          onValueChange={(value) => { const option = steps[value as number]; if (option && value !== stepIndex) onPick(withOption(selection, reasoning.id, option.id)); }}
-          style={{ width: "100%" }}>
-          <SliderPrimitive.Control style={{ alignItems: "center", cursor: "pointer", display: "flex", height: 32, position: "relative", touchAction: "none", userSelect: "none", width: "100%" }}>
-            <SliderPrimitive.Track style={{ backgroundColor: "#0D0D0D14", borderRadius: 99, height: 32, overflow: "hidden", position: "relative", width: "100%" }}>
-              <span aria-hidden="true" style={{ backgroundColor: INK, borderRadius: 99, bottom: 0, left: 0, position: "absolute", top: 0,
-                width: `calc(${EFFORT_THUMB}px + (100% - ${EFFORT_THUMB}px) * ${effortStepFraction(stepIndex, steps.length)})` }} />
-              {steps.map((option, index) => (
-                <span key={option.id} aria-hidden="true" style={{ backgroundColor: index < stepIndex ? "#FFFFFFB3" : "#5D5D5D80", borderRadius: 99, height: 4, left: stopPosition(index, steps.length),
-                  position: "absolute", top: "50%", transform: "translate(-50%, -50%)", width: 4 }} />
-              ))}
-              <SliderPrimitive.Thumb getAriaLabel={() => reasoning.label} getAriaValueText={(_f, value) => steps[value]?.label ?? ""}
-                style={{ backgroundColor: "#FFFFFF", borderRadius: 99, boxShadow: "#0000001A 0px 4px 6px -1px, #0000001A 0px 2px 4px -2px, #00000014 0px 0px 0px 1px", height: EFFORT_THUMB, width: EFFORT_THUMB }} />
-            </SliderPrimitive.Track>
-          </SliderPrimitive.Control>
-        </SliderPrimitive.Root>
-      ) : null}
-      {others.map((d) => d.type === "select" ? (
-        <div key={d.id} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          <span style={text(12, MUTED, 500)}>{d.label}</span>
-          <div role="group" aria-label={d.label} style={{ backgroundColor: "#ECECEC66", borderRadius: 8, display: "flex", gap: 2, padding: 2 }}>
-            {selectableProviderOptionChoices(d).map((o) => {
-              const on = o.id === optionValue(selection, d);
-              return (
-                <button key={o.id} type="button" aria-pressed={on} title={o.description} onClick={() => onPick(withOption(selection, d.id, o.id))}
-                  style={{ all: "unset", alignItems: "center", borderRadius: 6, cursor: "pointer", display: "flex", flex: "1 1 0%", height: 24, justifyContent: "center",
-                    ...(on ? { backgroundColor: "#FFFFFF", boxShadow: "#0000001A 0px 1px 2px" } : {}) }}>
-                  <span style={text(12, on ? INK : MUTED, 500)}>{o.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      ) : (
-        <label key={d.id} style={{ alignItems: "center", cursor: "pointer", display: "flex", gap: 12, justifyContent: "space-between" }}>
-          <span style={text(12, MUTED, 500)}>{d.label}</span>
-          <TraitSwitch on={optionValue(selection, d) === true} label={d.label} onChange={(on) => onPick(withOption(selection, d.id, on))} />
-        </label>
-      ))}
+    <div data-effort-column="" style={{ alignItems: "center", borderLeft: `1px solid ${LINE}`, boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, minWidth: 56, paddingInline: 6, paddingTop: 8 }}>
+      <div aria-live="polite" style={{ fontFamily: FONT, fontSize: 13, fontWeight: 600, lineHeight: "16px", color: INK, whiteSpace: "nowrap" }}>{steps[index]?.label}</div>
+      <SliderPrimitive.Root orientation="vertical" value={index} min={0} max={steps.length - 1} step={1} thumbAlignment="edge"
+        onValueChange={(value) => { const option = steps[value as number]; if (option && value !== index) onPick(withOption(sel, reasoning.id, option.id)); }}
+        style={{ height: 166, marginTop: 6 }}>
+        <SliderPrimitive.Control style={{ cursor: "pointer", display: "flex", height: "100%", justifyContent: "center", position: "relative", touchAction: "none", userSelect: "none", width: EFFORT }}>
+          <SliderPrimitive.Track style={{ backgroundColor: "#0D0D0D14", borderRadius: 99, height: "100%", overflow: "hidden", position: "relative", width: EFFORT }}>
+            <span aria-hidden="true" style={{ backgroundColor: INK, borderRadius: 99, bottom: 0, left: 0, position: "absolute", right: 0,
+              height: `calc(${EFFORT}px + (100% - ${EFFORT}px) * ${effortStepFraction(index, steps.length)})` }} />
+            {steps.map((option, i) => (
+              <span key={option.id} aria-hidden="true" style={{ backgroundColor: i < index ? "#FFFFFFB3" : "#5D5D5D80", borderRadius: 99, bottom: stopPosition(i, steps.length), height: 4,
+                left: "50%", position: "absolute", transform: "translate(-50%, 50%)", width: 4 }} />
+            ))}
+            <SliderPrimitive.Thumb getAriaLabel={() => "Effort"} getAriaValueText={(_f, value) => steps[value]?.label ?? ""}
+              style={{ backgroundColor: "#FFFFFF", borderRadius: 99, boxShadow: "#0000001A 0px 4px 6px -1px, #0000001A 0px 2px 4px -2px, #00000014 0px 0px 0px 1px", height: EFFORT, width: EFFORT }} />
+          </SliderPrimitive.Track>
+        </SliderPrimitive.Control>
+      </SliderPrimitive.Root>
+      <div style={{ ...text(12, FAINT), marginTop: 6 }}>Effort</div>
     </div>
   );
 }
 
+/**
+ * The speed row (picker v2): "Speed" and one compact segmented control (v1 ToggleGroup, TraitsPicker.tsx:905-933) with
+ * exactly the tiers the selected model offers; absent when it offers none.
+ */
+function SpeedRow({ selection, model, onPick }: { selection: Selection; model: ServerProviderModel | undefined; onPick: (s: Selection) => void }) {
+  const speed = speedOf(model);
+  if (!speed) return null;
+  const sel = persisted(selection, model);
+  const index = speedIndex(sel, model, speed);
+  return (
+    <div data-speed-row="" style={{ alignItems: "center", borderTop: `1px solid ${LINE}`, boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 12, height: 42, justifyContent: "space-between", paddingLeft: 12, paddingRight: 6 }}>
+      <span style={text(12, FAINT)}>Speed</span>
+      <div role="group" aria-label="Speed" style={{ backgroundColor: "#F3F3F3", borderRadius: 6, display: "flex", gap: 2, padding: 1 }}>
+        {speed.choices.map((c, i) => {
+          const on = i === index;
+          return (
+            <button key={c.key} type="button" aria-pressed={on} title={c.description} onClick={() => { if (!on) onPick(withOption(sel, speed.id, c.value)); }}
+              style={{ all: "unset", alignItems: "center", borderRadius: 5, cursor: "pointer", display: "flex", gap: 3, height: 20, paddingInline: 8,
+                ...(on ? { backgroundColor: "#FFFFFF", boxShadow: "#0000001F 0px 1px 2px" } : {}) }}>
+              {i > 0 ? <Bolt ultra={c.key === "ultrafast"} size={12} color={on ? INK : MUTED} /> : null}
+              <span style={{ ...text(12, on ? INK : MUTED, on ? 500 : undefined), whiteSpace: "nowrap" }}>{c.label}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The model's other options (review of picker v2, P1): every descriptor that is neither the reasoning steps nor the speed -
+ * Pi's thinking level, an ACP agent's session mode or its boolean config options, Codex Cyber Access - keeps a control,
+ * as in v1's ComposerTraitsPicker (TraitsPicker.tsx:878-948: selects as the segmented ToggleGroup, booleans as ui/switch
+ * size sm). One row each under the speed row, label left, control right.
+ */
+function OptionRows({ selection, model, onPick }: { selection: Selection; model: ServerProviderModel | undefined; onPick: (s: Selection) => void }) {
+  const reasoning = reasoningOf(model);
+  const speed = speedOf(model);
+  const rest = descriptorsOf(model).filter((d) => d !== reasoning && d.id !== speed?.id && !(d.type === "select" && selectableProviderOptionChoices(d).length < 2));
+  if (rest.length === 0) return null;
+  const sel = persisted(selection, model);
+  const ordered = [...rest.filter((d) => d.type === "select"), ...rest.filter((d) => d.type === "boolean")];
+  return (
+    <>
+      {ordered.map((d) => (
+        <div key={d.id} data-option-row={d.id} style={{ alignItems: "center", borderTop: `1px solid ${LINE}`, boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 12, minHeight: 42, justifyContent: "space-between", paddingBlock: 6, paddingLeft: 12, paddingRight: 6 }}>
+          <span style={{ ...text(12, FAINT), whiteSpace: "nowrap" }}>{d.label}</span>
+          {d.type === "select" ? (
+            <div role="group" aria-label={d.label} style={{ backgroundColor: "#F3F3F3", borderRadius: 6, display: "flex", flexWrap: "wrap", gap: 2, justifyContent: "flex-end", padding: 1 }}>
+              {selectableProviderOptionChoices(d).map((o) => {
+                const on = o.id === optionValue(sel, d);
+                return (
+                  <button key={o.id} type="button" aria-pressed={on} title={o.description} onClick={() => { if (!on) onPick(withOption(sel, d.id, o.id)); }}
+                    style={{ all: "unset", alignItems: "center", borderRadius: 5, cursor: "pointer", display: "flex", height: 20, paddingInline: 8, ...(on ? { backgroundColor: "#FFFFFF", boxShadow: "#0000001F 0px 1px 2px" } : {}) }}>
+                    <span style={{ ...text(12, on ? INK : MUTED, on ? 500 : undefined), whiteSpace: "nowrap" }}>{o.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <TraitSwitch on={optionValue(sel, d) === true} label={d.label} onChange={(on) => onPick(withOption(sel, d.id, on))} />
+          )}
+        </div>
+      ))}
+    </>
+  );
+}
+
+/**
+ * v1 ui/switch.tsx size "sm" at the desktop breakpoint (--thumb-size 14px): 26 x 16 track with 2px padding, a 12px
+ * thumb that moves 10px when on, ink (--primary) on, #DFDFDF (--input) off.
+ */
+function TraitSwitch({ on, label, onChange }: { on: boolean; label: string; onChange: (on: boolean) => void }) {
+  return (
+    <button type="button" role="switch" aria-checked={on} aria-label={label} onClick={() => onChange(!on)}
+      style={{ all: "unset", alignItems: "center", backgroundColor: on ? INK : "#DFDFDF", borderRadius: 99, boxSizing: "border-box", cursor: "pointer",
+        display: "inline-flex", flexShrink: 0, height: 16, padding: 2, transition: "background-color 200ms", width: 26 }}>
+      <span aria-hidden="true" style={{ backgroundColor: "#FFFFFF", borderRadius: 99, boxShadow: "#0000000D 0px 1px 2px", display: "block", height: 12,
+        transform: on ? "translateX(10px)" : "none", transition: "transform 150ms", width: 12 }} />
+    </button>
+  );
+}
+
+
+/**
+ * The picker panel (picker v2, proposal image design/proposals/model-list-effort-speed.png): v1's provider rail
+ * (ModelPickerSidebar: favourites, providers with red status dots, + to add), search and the model list in the middle
+ * (ModelPickerContent: stars, a check on the selected model), the effort column on the right and the speed row below.
+ * Picking a model keeps the panel open so effort and speed follow it.
+ */
 export function ModelPicker({ entries, selection, width, onPick, onClose, locked = null }: {
   entries: ServerProviderEntry[]; selection: Selection; width: number; onPick: (s: Selection) => void; onClose: () => void; locked?: ProviderLock | null;
 }) {
@@ -300,7 +372,9 @@ export function ModelPicker({ entries, selection, width, onPick, onClose, locked
   const tabNeed = !q && tabEntry ? needsYou(tabEntry) : null;
   const rows: Array<{ entry: ServerProviderEntry; model: ServerProviderModel }> = [];
   for (const p of providers) {
-    if (!matchesProviderLock(p, locked)) continue;
+    // A locked-out provider that needs you still opens its sign-in panel (owner 2026-11-30); its models show below it,
+    // greyed and not pickable, as the thread keeps its provider.
+    if (!matchesProviderLock(p, locked) && !(!q && tab === p.instanceId && needsYou(p))) continue;
     if (!q && tab !== "favorites" && p.instanceId !== tab) continue;
     for (const m of p.probe.models) {
       if (tab === "favorites" && !q && !favorites.includes(favoriteKey(p.instanceId, m.slug))) continue;
@@ -309,70 +383,79 @@ export function ModelPicker({ entries, selection, width, onPick, onClose, locked
     }
   }
   const header = q ? "Results" : tab === "favorites" || !tabEntry ? "Favorites" : title(tabEntry);
+  const current = entries.find((e) => e.instanceId === selection.instanceId)?.probe.models.find((m) => m.slug === selection.model);
   const pick = (entry: ServerProviderEntry, model: ServerProviderModel) => {
-    const keep = entry.instanceId === selection.instanceId && model.slug === selection.model ? selection.options : undefined;
+    if (entry.instanceId === selection.instanceId && model.slug === selection.model) return;
     // A model with a Fast switch goes out with Fast stated, as the chip shows it (v1 withImplicitFastModeDefault).
-    onPick(persisted({ instanceId: entry.instanceId, model: model.slug, ...(keep ? { options: keep } : {}) }, model));
-    onClose();
+    onPick(persisted({ instanceId: entry.instanceId, model: model.slug }, model));
   };
   return (
-    <div role="dialog" aria-label="Choose a model" style={{ backgroundColor: "#FFFFFF", borderRadius: 14, boxShadow: "#ECECEC 0px 0px 0px 1px, #0000001A 0px 12px 32px", display: "flex", overflow: "clip", width }}>
-      <div role="group" aria-label="Providers" style={{ alignItems: "center", borderRight: `1px solid ${LINE}`, display: "flex", flexDirection: "column", flexShrink: 0, gap: 4, paddingBlock: 8, width: 48 }}>
-        <RailButton label="Favorites" active={tab === "favorites"} onClick={() => setTab("favorites")}><Star filled /></RailButton>
-        <div style={{ backgroundColor: "#ECECEC", flexShrink: 0, height: 1, marginBlock: 2, width: 18 }} />
+    <div role="dialog" aria-label="Choose a model" data-model-panel="" style={{ backgroundColor: "#FFFFFF", borderRadius: 12, boxShadow: "#ECECEC 0px 0px 0px 1px, #0000001A 0px 12px 32px", display: "flex", maxHeight: 440, minHeight: 265, overflow: "clip", width }}>
+      <div role="group" aria-label="Providers" style={{ alignItems: "center", borderRight: `1px solid ${LINE}`, boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, gap: 4, overflowY: "auto", paddingBlock: 6, width: 40 }}>
+        <RailButton label="Favorites" active={tab === "favorites"} onClick={() => setTab("favorites")}><Star filled size={12} /></RailButton>
+        <div style={{ backgroundColor: "#ECECEC", flexShrink: 0, height: 1, marginBlock: 0.5, width: 16 }} />
         {providers.map((p) => (
           // v1 ModelPickerSidebar.tsx:149-155: an unavailable provider says why first, then a locked-out one gives the lock's reason.
           <RailButton key={p.instanceId} label={needsYou(p) ? `${title(p)} (needs you)` : matchesProviderLock(p, locked) ? title(p) : lockedProviderReason(p)}
             active={tab === p.instanceId} onClick={() => setTab(p.instanceId)} needs={needsYou(p) !== null} lockedOut={!matchesProviderLock(p, locked)}
             description={needsYou(p) && !matchesProviderLock(p, locked) ? lockedProviderReason(p) : undefined}>
-            <Logo icon={iconOf(p)} />
+            <Logo icon={iconOf(p)} size={14} />
           </RailButton>
         ))}
         <div style={{ flex: "1 1 0%" }} />
         <RailButton label="Add a provider" active={false} onClick={() => { onClose(); openProviders({ view: "add" }); }}>
-          <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" fill="none" stroke={MUTED} strokeWidth="2" strokeLinecap="round" /></svg>
+          <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16" fill="none" stroke={MUTED} strokeWidth="2" strokeLinecap="round" /></svg>
         </RailButton>
       </div>
-      <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", padding: 8, minWidth: 0 }}>
-        {tabNeed && tabEntry ? (
-          <NeedsYouPanel entry={tabEntry} need={tabNeed} onDone={onClose} />
-        ) : (
-          <>
-            <label style={{ alignItems: "center", backgroundColor: "#F3F3F3", borderRadius: 8, display: "flex", flexShrink: 0, gap: 8, height: 32, marginBottom: 6, paddingInline: 10 }}>
-              <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke={FAINT} strokeWidth="2" /><path d="m20 20-3.5-3.5" stroke={FAINT} strokeWidth="2" strokeLinecap="round" /></svg>
-              <input autoFocus aria-label="Search models" placeholder="Search models" value={query} onChange={(e) => setQuery(e.target.value)} style={{ all: "unset", flex: 1, minWidth: 0, ...text(13) }} />
-            </label>
-            <div style={{ paddingBottom: 2, paddingInline: 10, paddingTop: 6 }}>
-              <div style={{ ...text(11, FAINT, 600), letterSpacing: "0.02em", textTransform: "uppercase" }}>{header}</div>
+      <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
+        <div style={{ display: "flex", flex: "1 1 0%", minHeight: 0 }}>
+          <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0, padding: 7, paddingBottom: 4 }}>
+            {tabNeed && tabEntry ? (
+              <NeedsYouPanel entry={tabEntry} need={tabNeed} onDone={onClose} />
+            ) : (
+              <>
+                <label style={{ alignItems: "center", backgroundColor: "#F3F3F3", borderRadius: 6, display: "flex", flexShrink: 0, gap: 7, height: 27, paddingInline: 8 }}>
+                  <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke={FAINT} strokeWidth="2.2" /><path d="m20 20-3.5-3.5" stroke={FAINT} strokeWidth="2.2" strokeLinecap="round" /></svg>
+                  <input autoFocus aria-label="Search models" placeholder="Search models" value={query} onChange={(e) => setQuery(e.target.value)} style={{ all: "unset", flex: 1, minWidth: 0, ...text(13) }} />
+                </label>
+                <div style={{ flexShrink: 0, paddingBottom: 1, paddingInline: 9, paddingTop: 9 }}>
+                  <div style={{ ...text(11, FAINT, 500), letterSpacing: "0.04em", lineHeight: "15px", textTransform: "uppercase" }}>{header}</div>
+                </div>
+              </>
+            )}
+            <div role="list" aria-label="Models" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0, overflow: "auto" }}>
+              {rows.map(({ entry, model }) => {
+                const selected = entry.instanceId === selection.instanceId && model.slug === selection.model;
+                const fav = favorites.includes(favoriteKey(entry.instanceId, model.slug));
+                const lockedOut = !matchesProviderLock(entry, locked);
+                const blocked = lockedOut || needsYou(entry) !== null;
+                return (
+                  <div key={`${entry.instanceId}/${model.slug}`} role="listitem"
+                    style={{ alignItems: "center", borderRadius: 6, display: "flex", flexShrink: 0, gap: 10, height: 27, paddingInline: 8, ...(selected ? { backgroundColor: "#F3F3F3" } : {}), opacity: blocked ? 0.5 : 1 }}>
+                    <button type="button" aria-pressed={selected} disabled={blocked} onClick={() => pick(entry, model)} title={lockedOut ? lockedProviderReason(entry) : blocked ? `${title(entry)} needs you first.` : undefined}
+                      style={{ all: "unset", flex: "1 1 0%", minWidth: 0, cursor: blocked ? "default" : "pointer", ...text(13, INK), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {model.name}{q || tab === "favorites" ? <span style={{ color: FAINT }}> · {title(entry)}</span> : null}
+                    </button>
+                    <button type="button" aria-label={fav ? `Remove ${model.name} from favorites` : `Add ${model.name} to favorites`} aria-pressed={fav}
+                      onClick={() => toggleFavorite(favoriteKey(entry.instanceId, model.slug))} style={{ all: "unset", cursor: "pointer", display: "flex", width: 11 }}>
+                      <Star filled={fav} size={11} />
+                    </button>
+                    <span style={{ display: "flex", width: 11 }}>{selected ? <svg width="11" height="11" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5" fill="none" stroke={INK} strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" /></svg> : null}</span>
+                  </div>
+                );
+              })}
+              {rows.length === 0 && !tabNeed ? <div style={{ ...text(12, FAINT), padding: "8px 9px" }}>{tab === "favorites" && !q ? "Star a model to keep it here." : q ? "No model matches." : "This provider has not reported its models yet."}</div> : null}
             </div>
-          </>
-        )}
-        <div role="list" aria-label="Models" style={{ display: "flex", flexDirection: "column", maxHeight: 256, overflow: "auto" }}>
-          {rows.map(({ entry, model }) => {
-            const selected = entry.instanceId === selection.instanceId && model.slug === selection.model;
-            const fav = favorites.includes(favoriteKey(entry.instanceId, model.slug));
-            const blocked = needsYou(entry) !== null;
-            return (
-              <div key={`${entry.instanceId}/${model.slug}`} role="listitem"
-                style={{ alignItems: "center", borderRadius: 8, display: "flex", flexShrink: 0, gap: 10, height: 32, paddingInline: 10, ...(selected ? { backgroundColor: "#F3F3F3" } : {}), opacity: blocked ? 0.5 : 1 }}>
-                <button type="button" aria-pressed={selected} disabled={blocked} onClick={() => pick(entry, model)} title={blocked ? `${title(entry)} needs you first.` : undefined}
-                  style={{ all: "unset", flex: "1 1 0%", minWidth: 0, cursor: blocked ? "default" : "pointer", ...text(13, INK, selected ? 500 : undefined), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                  {model.name}{q || tab === "favorites" ? <span style={{ color: FAINT }}> · {title(entry)}</span> : null}
-                </button>
-                <button type="button" aria-label={fav ? `Remove ${model.name} from favorites` : `Add ${model.name} to favorites`} aria-pressed={fav}
-                  onClick={() => toggleFavorite(favoriteKey(entry.instanceId, model.slug))} style={{ all: "unset", cursor: "pointer", display: "flex", width: 14 }}>
-                  <Star filled={fav} />
-                </button>
-                <span style={{ display: "flex", width: 14 }}>{selected ? <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5" fill="none" stroke={INK} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg> : null}</span>
-              </div>
-            );
-          })}
-          {rows.length === 0 && !tabNeed ? <div style={{ ...text(12, FAINT), padding: "8px 10px" }}>{tab === "favorites" && !q ? "Star a model to keep it here." : q ? "No model matches." : "This provider has not reported its models yet."}</div> : null}
+          </div>
+          <EffortColumn selection={selection} model={current} onPick={onPick} />
         </div>
+        <SpeedRow selection={selection} model={current} onPick={onPick} />
+        <OptionRows selection={selection} model={current} onPick={onPick} />
       </div>
     </div>
   );
 }
+
 
 /**
  * A provider that needs you, in place of its list (board 2O3S-0 state 4): what is missing (v1 getProviderStatusMessage
@@ -428,26 +511,27 @@ function NeedsYouPanel({ entry, need, onDone }: { entry: ServerProviderEntry; ne
   );
 }
 
-function Star({ filled }: { filled: boolean }) {
+function Star({ filled, size = 14 }: { filled: boolean; size?: number }) {
   return (
-    <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
-      <path d="m12 2 3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" fill={filled ? INK : "none"} stroke={filled ? INK : "#BDBDBD"} strokeWidth="1.6" strokeLinejoin="round" />
+    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+      <path d="m12 2 3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" fill={filled ? INK : "none"} stroke={filled ? INK : "#BDBDBD"} strokeWidth="1.8" strokeLinejoin="round" />
     </svg>
   );
 }
 
 /**
- * A rail button. A provider that needs you: icon dimmed (0.45), red status dot at full opacity (board 2O3S-0). A provider
- * a started thread's lock rules out: disabled at half opacity (v1 ModelPickerSidebar.tsx:139-160).
+ * A rail button (27px, proposal image). A provider that needs you: icon dimmed (0.45), red status dot at full opacity
+ * (board 2O3S-0). A provider a started thread's lock rules out: disabled at half opacity (v1 ModelPickerSidebar.tsx:139-160),
+ * unless it needs you: its tab then opens the sign-in panel (owner 2026-11-30).
  */
 function RailButton({ children, label, active, needs, lockedOut = false, description, onClick }: { children: ReactNode; label: string; active: boolean; needs?: boolean; lockedOut?: boolean; description?: string | undefined; onClick: () => void }) {
   const bg = active ? "#EDEDED" : "#FFFFFF";
-  const off = lockedOut;
+  const off = lockedOut && !needs;
   return (
     <button type="button" aria-pressed={active} aria-label={label} title={description ? `${label}. ${description}` : label} aria-description={description} aria-disabled={off || undefined} data-locked-out={off ? "" : undefined}
       onClick={off ? undefined : onClick}
-      style={{ all: "unset", alignItems: "center", borderRadius: 8, display: "flex", flexShrink: 0, height: 32, justifyContent: "center", width: 32, cursor: off ? "not-allowed" : "pointer", ...(off ? { opacity: 0.5 } : {}), ...(active ? { backgroundColor: bg } : {}) }}>
-      <span style={{ display: "flex", height: 16, position: "relative", width: 16 }}>
+      style={{ all: "unset", alignItems: "center", borderRadius: 7, display: "flex", flexShrink: 0, height: 27, justifyContent: "center", width: 27, cursor: off ? "not-allowed" : "pointer", ...(off ? { opacity: 0.5 } : {}), ...(active ? { backgroundColor: bg } : {}) }}>
+      <span style={{ display: "flex", height: 14, position: "relative", width: 14 }}>
         <span style={{ display: "flex", ...(needs ? { opacity: 0.45 } : {}) }}>{children}</span>
         {needs ? <StatusDot ring={bg} /> : null}
       </span>
@@ -455,20 +539,6 @@ function RailButton({ children, label, active, needs, lockedOut = false, descrip
   );
 }
 
-/**
- * v1 ui/switch.tsx size "sm" at the desktop breakpoint (--thumb-size 14px): 26 x 16 track with 2px padding, a 12px
- * thumb that moves 10px when on, ink (--primary) on, #DFDFDF (--input) off. TraitsPicker uses it for Fast Mode.
- */
-function TraitSwitch({ on, label, onChange }: { on: boolean; label: string; onChange: (on: boolean) => void }) {
-  return (
-    <button type="button" role="switch" aria-checked={on} aria-label={label} onClick={() => onChange(!on)}
-      style={{ all: "unset", alignItems: "center", backgroundColor: on ? INK : "#DFDFDF", borderRadius: 99, boxSizing: "border-box", cursor: "pointer",
-        display: "inline-flex", flexShrink: 0, height: 16, padding: 2, transition: "background-color 200ms", width: 26 }}>
-      <span aria-hidden="true" style={{ backgroundColor: "#FFFFFF", borderRadius: 99, boxShadow: "#0000000D 0px 1px 2px", display: "block", height: 12,
-        transform: on ? "translateX(10px)" : "none", transition: "transform 150ms", width: 12 }} />
-    </button>
-  );
-}
 
 /**
  * The selection as it goes out (start_thread, change_thread): a model with a Fast switch states Fast, so what the host
