@@ -13,6 +13,8 @@ export interface AgentsSurfaceProps {
   visible: boolean
   onOpenThread: (threadId: string) => void
   loadDetail: LoadAgentDetail
+  onOpenAgent?: (agent: AgentEntry) => void
+  sendMessage?: (threadId: string, text: string) => Promise<void>
   stopAgents?: StopAgentsPort
   error?: string | null
   onRetryHistory?: () => void
@@ -20,7 +22,7 @@ export interface AgentsSurfaceProps {
   selectionRevision?: number
 }
 
-export function AgentsSurface({ projection, providers, bot = null, visible, onOpenThread, loadDetail, stopAgents, error, onRetryHistory, selectedAgentKey = null, selectionRevision }: AgentsSurfaceProps) {
+export function AgentsSurface({ projection, providers, bot = null, visible, onOpenThread, loadDetail, sendMessage, onOpenAgent, stopAgents, error, onRetryHistory, selectedAgentKey = null, selectionRevision }: AgentsSurfaceProps) {
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState<AgentStatusFilter>('all')
   const [origin, setOrigin] = useState<AgentOriginFilter>('all')
@@ -84,9 +86,9 @@ export function AgentsSurface({ projection, providers, bot = null, visible, onOp
     {!projection.loading && !error && entries.length === 0 && <p className="p-3 text-sm text-muted-foreground">{projection.entries.length ? 'No agents match these filters.' : partial ? 'No agents loaded yet; history is incomplete.' : 'No agents in this thread.'}</p>}
     <div className="flex min-h-0 flex-1">
       <div className={`min-h-0 min-w-0 ${active ? 'w-1/2 border-r border-border' : 'w-full'}`}>
-        <AgentsVirtualList entries={entries} providers={providers} bot={bot} selected={selected} activeKey={activeKey} results={results} pending={pending} stopEnabled={!!controller} onSelect={select} onDetail={agent => setActiveKey(agent.key)} onOpenThread={onOpenThread} onStop={agent => void submit([agent])} />
+        <AgentsVirtualList entries={entries} providers={providers} bot={bot} selected={selected} activeKey={activeKey} results={results} pending={pending} stopEnabled={!!controller} onSelect={select} onDetail={agent => onOpenAgent ? onOpenAgent(agent) : setActiveKey(agent.key)} onOpenThread={onOpenThread} onStop={agent => void submit([agent])} />
       </div>
-      {active && <AgentDetail key={JSON.stringify([active.key, active.runId])} agent={active} visible={visible} loadDetail={loadDetail} onBack={() => setActiveKey(null)} onOpenThread={onOpenThread} />}
+      {active && <AgentDetail key={JSON.stringify([active.key, active.runId])} agent={active} visible={visible} loadDetail={loadDetail} {...(sendMessage ? { sendMessage } : {})} onBack={() => setActiveKey(null)} onOpenThread={onOpenThread} />}
     </div>
   </section>
 }

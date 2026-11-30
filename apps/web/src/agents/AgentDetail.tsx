@@ -1,17 +1,49 @@
 import { useEffect, useState } from 'react'
 import type { AgentEntry } from './model'
+import type { LogLine, TurnItem, ContentStreamKind } from '../host/wire'
+import { AgentTranscript } from './AgentTranscript'
+import { V1ProviderSubagentRow } from '@v1/surfaces'
+import type { ServerProviderEntry } from '@goat2/contracts-rs'
 
 export type AgentDetailData =
   /** task: the full recorded delegated task when the read returns it; the projected task can be bounded (native
    * summaries keep at most 200 UTF-16 units). */
-  | { kind: 'available'; activity: string | null; finalResponse: string | null; task?: string | null }
+  | { kind: 'available'; activity: string | null; finalResponse: string | null; task?: string | null; thread?: { lines: readonly LogLine[]; streaming: Readonly<Record<string, string>>; running: Readonly<Record<string, TurnItem>>; streamKinds: Readonly<Record<string, ContentStreamKind>> } }
   | { kind: 'unavailable'; reason: string }
 export type LoadAgentDetail = (agent: AgentEntry, signal: AbortSignal, onUpdate?: (data: AgentDetailData) => void) => Promise<AgentDetailData>
 
-export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread }: {
-  agent: AgentEntry; visible: boolean; loadDetail: LoadAgentDetail; onBack: () => void; onOpenThread: (threadId: string) => void
+const NICKNAMES = ['Galileo', 'Kepler', 'Noether', 'Hopper', 'Curie', 'Turing', 'Faraday', 'Lovelace'] as const
+export function agentName(agent: AgentEntry): string {
+  // The current projection exposes neither Codex agentNickname nor a role; never use its prompt-derived title as a name.
+  let hash = 0
+  for (const char of agent.key) hash = (Math.imul(hash, 31) + char.charCodeAt(0)) >>> 0
+  return NICKNAMES[hash % NICKNAMES.length]!
+}
+export function taskTitle(task: string | null): string {
+  const title = (task ?? '').replace(/^(\s*\[[A-Z0-9_-]+\][^\n]*\n?)+/u, '').replace(/^This is one bounded delegated task[^.]*\.\s*/i, '').replace(/[#*_`\[\]]/g, '').trim().split(/(?<=[.!?])\s/)[0] ?? ''
+  return title.length > 60 ? `${title.slice(0, 59).trimEnd()}…` : title
+}
+function statusText(agent: AgentEntry, now: number): string {
+  if (agent.needsYou) return 'Needs you'
+  if (agent.lifecycle === 'running') return agent.createdAt === null ? 'Working' : `${Math.max(0, Math.floor((now - agent.createdAt) / 1000))}s`
+  if (agent.lifecycle === 'done') {
+    if (agent.updatedAt === null) return 'Finished'
+    const minutes = Math.max(0, Math.floor((now - agent.updatedAt) / 60000))
+    return minutes < 1 ? 'Just now' : minutes < 60 ? `${minutes}m ago` : minutes < 1440 ? `${Math.floor(minutes / 60)}h ago` : `${Math.floor(minutes / 1440)}d ago`
+  }
+  if (agent.lifecycle === 'failed') return 'Failed'
+  if (agent.lifecycle === 'interrupted') return 'Stopped'
+  return agent.lifecycle === 'queued' ? 'Queued' : 'Status unavailable'
+}
+
+export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, sendMessage, nativeMain = false, provider = null }: {
+  agent: AgentEntry; visible: boolean; loadDetail: LoadAgentDetail; onBack: () => void; onOpenThread: (threadId: string) => void; sendMessage?: (threadId: string, text: string) => Promise<void>; nativeMain?: boolean; provider?: ServerProviderEntry | null
 }) {
   const [state, setState] = useState<{ kind: 'loading' } | { kind: 'error'; message: string } | AgentDetailData>({ kind: 'loading' })
+  const [now, setNow] = useState(Date.now())
+  useEffect(() => { if (agent.lifecycle !== 'running') return; const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer) }, [agent.lifecycle])
+  const [draft, setDraft] = useState('')
+  const [sendError, setSendError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     if (!visible) return
@@ -27,22 +59,34 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread }
       error => { if (!controller.signal.aborted) setState({ kind: 'error', message: error instanceof Error ? error.message : String(error) }) },
     )
     return () => controller.abort()
-  }, [agent.key, agent.runId, agent.origin, agent.itemId, agent.childThreadId, agent.canOpenDetail, visible, loadDetail, attempt])
-  return <section aria-label="Agent detail" className="min-w-0 flex-1 overflow-auto p-4 text-sm">
-    <div className="flex items-center justify-between gap-3"><button type="button" onClick={onBack}>← Back</button>
-      {agent.canOpen && agent.childThreadId && <button type="button" onClick={() => onOpenThread(agent.childThreadId!)}>Open thread</button>}</div>
-    <h2 className="mt-4 break-words font-medium text-foreground">{agent.title || agent.model || 'Agent'}</h2>
-    <dl className="mt-4 space-y-4">
-      <div><dt className="font-medium">Status</dt><dd className="text-muted-foreground">{agent.needsYou ? 'Needs you' : agent.lifecycle}</dd></div>
-      <div><dt className="font-medium">Source</dt><dd className="text-muted-foreground">{agent.origin === 'provider_native' ? `Provider subagent (${agent.driver ?? 'unknown'})` : 'GOAT thread'}</dd></div>
-      <div><dt className="font-medium">Delegated task</dt><dd className="whitespace-pre-wrap break-words text-muted-foreground">{(state.kind === 'available' && state.task) || agent.task || 'No task recorded'}</dd></div>
-      <div><dt className="font-medium">Activity</dt><dd className="whitespace-pre-wrap break-words text-muted-foreground">
-        {state.kind === 'loading' && 'Loading activity…'}
-        {state.kind === 'unavailable' && state.reason}
-        {state.kind === 'error' && <span role="alert">Could not load activity: {state.message} <button type="button" onClick={() => setAttempt(n => n + 1)}>Retry</button></span>}
-        {state.kind === 'available' && (state.activity || 'No activity recorded')}
-      </dd></div>
-      <div><dt className="font-medium">{agent.origin === 'app_owned' && !agent.runId ? 'Latest recorded response' : 'Final response'}</dt><dd className="whitespace-pre-wrap break-words text-muted-foreground">{state.kind === 'available' ? state.finalResponse || 'No final response recorded' : 'Unavailable'}</dd></div>
-    </dl>
+  }, [agent.key, agent.runId, agent.origin, agent.itemId, agent.childThreadId, agent.canOpenDetail, agent.origin === 'provider_native' ? agent.updatedAt : null, visible, loadDetail, attempt])
+  const name = agentName(agent)
+  const reason = agent.origin === 'provider_native' ? (agent.lifecycle === 'done' ? 'This subagent has finished' : "Codex subagents can't take messages yet") : !agent.childThreadId || !sendMessage ? 'Messaging is unavailable' : null
+  const submit = async () => {
+    const text = draft.trim()
+    if (!text || reason || !agent.childThreadId || !sendMessage) return
+    setSendError(null)
+    try { await sendMessage(agent.childThreadId, text); setDraft(current => current.trim() === text ? '' : current) }
+    catch (error) { setSendError(error instanceof Error ? error.message : String(error)) }
+  }
+  return <section aria-label="Agent detail" className="flex min-h-0 min-w-0 flex-1 flex-col text-sm">
+    {!nativeMain && <header className="border-b border-border p-3 space-y-2">
+      <div className="flex items-center justify-between gap-3"><button type="button" className="text-muted-foreground hover:text-foreground" onClick={onBack}>← Back</button>
+        {agent.canOpen && agent.childThreadId && <button type="button" className="text-muted-foreground hover:text-foreground" onClick={() => onOpenThread(agent.childThreadId!)}>Open thread</button>}</div>
+      <div className="flex flex-wrap items-center gap-2"><h2 className="break-words font-semibold text-foreground">{name}</h2><span className={`text-xs tabular-nums ${agent.lifecycle === 'failed' && !agent.needsYou ? 'text-red-600' : 'text-muted-foreground'}`}>{agent.needsYou && <span aria-hidden="true" className="mr-1 inline-block h-1.5 w-1.5 rounded-full bg-[#0169CC]" />}{statusText(agent, now)}</span></div>
+      <p className="text-xs text-muted-foreground" title={[agent.model, agent.effort].filter(Boolean).join(' · ')}>{agent.origin === 'provider_native' ? (agent.driver === 'codex' ? 'Codex subagent' : 'Provider subagent') : 'GOAT thread'}{taskTitle(agent.task) ? ` · ${taskTitle(agent.task)}` : ''}</p>
+    </header>}
+    {state.kind === 'loading' && <p className="p-4 text-muted-foreground">Loading activity…</p>}
+    {state.kind === 'unavailable' && <div className="p-4 text-muted-foreground"><p>{state.reason}</p><dl className="mt-3 space-y-3"><div><dt className="font-medium text-foreground">Delegated task</dt><dd className="whitespace-pre-wrap">{agent.task || 'No task recorded'}</dd></div>{agent.summary && <div><dt className="font-medium text-foreground">Last update</dt><dd className="whitespace-pre-wrap">{agent.summary}</dd></div>}</dl></div>}
+    {state.kind === 'error' && <p className="p-4" role="alert">Could not load activity: {state.message} <button type="button" className="underline" onClick={() => setAttempt(n => n + 1)}>Retry</button></p>}
+    {state.kind === 'available' && <AgentTranscript agent={agent} data={state} onOpenThread={onOpenThread} />}
+    {!nativeMain && <form className="border-t border-border p-3" onSubmit={event => { event.preventDefault(); void submit() }}>
+      <div className="flex gap-2 rounded-xl border border-border bg-background p-2"><textarea aria-label={`Message ${name}`} placeholder={`Message ${name}…`} className="min-h-10 min-w-0 flex-1 resize-y bg-transparent p-1 outline-none" disabled={!!reason} value={draft} onChange={event => setDraft(event.target.value)} /><button className="rounded-lg bg-foreground px-3 py-1 text-background disabled:opacity-40" type="submit" disabled={!!reason || !draft.trim()}>Send</button></div>
+      {reason && <p className="mt-1 text-xs text-muted-foreground">{reason}</p>}{sendError && <p role="alert" className="mt-1">{sendError}</p>}
+    </form>}
+    {nativeMain && <div className="border-t border-border px-4 pb-3" style={{ containerType: 'inline-size', containerName: 'composer-surface' }}>
+      <p className="px-5 pt-2 text-xs text-muted-foreground">{reason}</p>
+      <V1ProviderSubagentRow provider={provider} showInstanceBadge={false} modelLabel={agent.model ?? 'Model not reported'} effortLabel={agent.effort} status={{ status: agent.lifecycle === 'done' ? 'completed' : agent.lifecycle === 'queued' ? 'pending' : agent.lifecycle === 'unknown' ? 'idle' : agent.lifecycle, startedAt: agent.createdAt === null ? null : new Date(agent.createdAt).toISOString(), completedAt: agent.lifecycle === 'running' || agent.updatedAt === null ? null : new Date(agent.updatedAt).toISOString() }} onOpenParent={onBack} />
+    </div>}
   </section>
 }

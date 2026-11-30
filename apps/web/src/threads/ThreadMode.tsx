@@ -36,12 +36,13 @@ import { ContextUsageRing } from "./ContextUsageRing.tsx";
 import { deriveStatusBanners, StatusBanners } from "./StatusBanners.tsx";
 import { createStopAgentsPort } from "../agents/stopAgents.ts";
 import { AgentHistoryRecovery } from "../agents/agentHistory.ts";
-import type { LoadAgentDetail } from "../agents/AgentDetail.tsx";
+import { AgentDetail, type LoadAgentDetail } from "../agents/AgentDetail.tsx";
+import type { AgentEntry } from "../agents/model.ts";
 import type { HostClient } from "../host/client.ts";
 
-function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevision, onOpenThread }: {
+function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevision, onOpenThread, onOpenAgent }: {
   threadId: string; client: HostClient; selectedAgentKey: string | undefined;
-  selectionRevision: number | undefined; onOpenThread: (threadId: string) => void;
+  selectionRevision: number | undefined; onOpenThread: (threadId: string) => void; onOpenAgent: (agent: AgentEntry) => void;
 }) {
   const projection = useAgents(client, threadId);
   const stopAgents = useMemo(() => createStopAgentsPort(client, threadId), [client, threadId]);
@@ -81,14 +82,45 @@ function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevision, on
         const items = view.lines.slice(-256).flatMap((line) => line.type === "item.completed" && (!agent.runId || line.runId === agent.runId) && isKnownTurnItem(line.item) ? [line.item] : []);
         const response = items.filter((item) => item.type === "assistant_message" && item.phase === "final_answer").at(-1);
         const activity = items.filter((item) => item.type !== "assistant_message" && item.type !== "user_message").slice(-20).map((item) => item.title || item.type.replaceAll("_", " ")).join("\n") || null;
-        const data = { kind: "available" as const, activity, finalResponse: response && response.type === "assistant_message" ? response.text : null };
+        const data = { kind: "available" as const, activity, finalResponse: response && response.type === "assistant_message" ? response.text : null, thread: { lines: view.lines, streaming: view.streaming, running: view.running, streamKinds: view.streamKinds } };
         if (settled) onUpdate?.(data); else { settled = true; resolve(data); }
       };
       unsubscribe = client.subscribe(update);
       if (signal.aborted) abort(); else update();
     });
   }, [client, threadId]);
-  return <AgentsSurface projection={projection} providers={providers ?? []} visible stopAgents={stopAgents} selectedAgentKey={selectedAgentKey ?? null} {...(selectionRevision === undefined ? {} : { selectionRevision })} onOpenThread={onOpenThread} loadDetail={loadDetail} error={error} onRetryHistory={() => { setError(null); recoveryRef.current?.retry(); }} />;
+  const handledSelection = useRef<string | null>(null);
+  useEffect(() => {
+    if (!selectedAgentKey) return;
+    const selection = `${selectedAgentKey}:${selectionRevision ?? 0}`;
+    const agent = projection.entries.find(entry => entry.key === selectedAgentKey);
+    if (agent && handledSelection.current !== selection) { handledSelection.current = selection; onOpenAgent(agent); }
+  }, [selectedAgentKey, selectionRevision, projection.entries, onOpenAgent]);
+  const sendAgentMessage = useCallback(async (child: string, text: string) => {
+    const card = client.getSnapshot().state.cards[child];
+    if (card?.fenced) throw new Error(FENCED_TEXT);
+    if (modelChangePending(child)) throw new Error("A model change is pending");
+    client.sendMessage({ threadId: child }, text, followUpModeOf(card));
+  }, [client]);
+  return <AgentsSurface onOpenAgent={onOpenAgent} sendMessage={sendAgentMessage} projection={projection} providers={providers ?? []} visible stopAgents={stopAgents} selectedAgentKey={selectedAgentKey ?? null} {...(selectionRevision === undefined ? {} : { selectionRevision })} onOpenThread={onOpenThread} loadDetail={loadDetail} error={error} onRetryHistory={() => { setError(null); recoveryRef.current?.retry(); }} />;
+}
+
+// Native subagents have no GOAT child thread. The v1 provider bar and timeline are shown in the main column.
+function NativeAgentView({ initial, client, onParent, providers }: { initial: AgentEntry; client: HostClient; onParent: () => void; providers: readonly import("@goat2/contracts-rs").ServerProviderEntry[] }) {
+  const projection = useAgents(client, initial.parentThreadId);
+  const agent = projection.entries.find(entry => entry.key === initial.key) ?? initial;
+  const load = useCallback<LoadAgentDetail>(async (entry) => {
+    if (!entry.itemId) return { kind: "unavailable", reason: "Transcript is not available for this agent" };
+    const result = await client.command({ type: "get_turn_item", threadId: entry.parentThreadId, itemId: entry.itemId });
+    if (!result.ok) {
+      if (result.error?.reason === "not_available") return { kind: "unavailable", reason: "Transcript is not available for this agent" };
+      throw new Error(result.error?.message ?? "Could not read agent activity");
+    }
+    const item = result.value?.turnItem;
+    if (!item || !isKnownTurnItem(item) || item.type !== "subagent") return { kind: "unavailable", reason: "Transcript is not available for this agent" };
+    return { kind: "available", activity: item.progress ?? null, finalResponse: item.result, task: item.prompt ?? null };
+  }, [client]);
+  return <V1Boundary style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0 }}><AgentDetail agent={agent} visible nativeMain provider={providers.find(p => p.instanceId === agent.providerInstanceId) ?? null} loadDetail={load} onBack={onParent} onOpenThread={onParent} /></V1Boundary>;
 }
 
 // A card shown with this client's unread flag: one copy per card object and flag, so the sidebar's per-card shell cache
@@ -225,7 +257,13 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
     void markReadRef.current(id);
     return () => { void markReadRef.current(id); };
   }, [ui.threadId, selectedLoaded]);
-  const open = (id: string) => setUi({ threadId: id });
+  const [nativeAgent, setNativeAgent] = useState<AgentEntry | null>(null);
+  const open = (id: string) => { setNativeAgent(null); setUi({ threadId: id }); };
+  const openAgent = useCallback((agent: AgentEntry) => {
+    if (agent.origin === "app_owned" && agent.childThreadId) { setNativeAgent(null); setUi({ threadId: agent.childThreadId }); }
+    else if (agent.origin === "provider_native") setNativeAgent(agent);
+  }, [setUi]);
+  useEffect(() => { setNativeAgent(current => current && current.parentThreadId !== ui.threadId ? null : current); }, [ui.threadId]);
   // Side chats (P3-T, PRD part3/side-chat.md; v1 ChatView.tsx:919-928, 3236-3242): a main thread's side chats are tabs
   // of its right panel (P3-W), "Side 1", "Side 2", ...; a side chat has none of its own (v1 canOpenSideChat).
   const sideChatAvailable = selected !== null && !selected.sideChatOf;
@@ -417,7 +455,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
       rightPanel={<V1Boundary data-right-panel-column="" style={{ display: "flex", flex: panelInline && rightPanel.maximized ? "1 1 0%" : "none", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
         <V1ThreadRightPanel threadId={ui.threadId} cwd={selected?.engine.cwd ?? null} container={workspaceRow} onOpenThread={open}
           agentsCount={panelAgents.counts.total}
-          agentsSurface={ui.threadId === null ? undefined : (key, revision) => <AgentsPanel key={ui.threadId!} threadId={ui.threadId!} client={client} selectedAgentKey={key} selectionRevision={revision} onOpenThread={open} />}
+          agentsSurface={ui.threadId === null ? undefined : (key, revision) => <AgentsPanel key={ui.threadId!} threadId={ui.threadId!} client={client} selectedAgentKey={key} selectionRevision={revision} onOpenThread={open} onOpenAgent={openAgent} />}
           onAsk={threadComposer ? (page) => threadComposer.insert(askText(page)) : undefined}
           // A side chat tab's page (P3-T; v1 ChatView.tsx:3236-3242): nothing when the thread offers no side chat.
           sideChat={sideChatAvailable ? (id: string) => (
@@ -447,7 +485,9 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
       main={<div data-chat-column="" style={{ backgroundColor: "#FFFFFF", display: "flex", flexDirection: "column", height: "100%", minHeight: 0, overflow: "clip", width: "100%" }}>
         {/* An open thread whose card has not arrived yet (cold start without a cache, or after cards_reset): a blank pane
             until the cards catch up, never the new-thread hero; once caught up a thread id with no card is a new thread. */}
-        {opening
+        {nativeAgent && nativeAgent.parentThreadId === ui.threadId
+          ? <NativeAgentView key={nativeAgent.key} initial={nativeAgent} client={client} providers={providers ?? []} onParent={() => setNativeAgent(null)} />
+          : opening
           ? <div data-thread-opening="" role="status" style={{ alignItems: "center", color: "#8F8F8F", display: "flex", flex: 1, fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, justifyContent: "center", minHeight: 0 }}>
               {snap.connection === "closed" ? "Not connected to GOAT host" : "Updating"}
             </div>
