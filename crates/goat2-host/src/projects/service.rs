@@ -811,6 +811,12 @@ impl Projects {
     /// folder, unarchived first when it is archived (v1 :80-86), or a new project titled after the folder
     /// ([infer_project_title_from_path]) with no scripts and no auto-created folder (v1 :55-64). `true` when
     /// it was created. Lookup, unarchive and create run under one operations lock.
+    ///
+    /// Keyed: the key's receipt is consulted before the folder is looked at, so a retry (also after a
+    /// restart) replays the first outcome through [Self::replay] (argument check, expiry, durability):
+    /// a create receipt for `project_id` is `created: true`, an unarchive receipt is `created: false`,
+    /// anything else refuses the reuse. An open that only finds a live project changes nothing and
+    /// records nothing; its retry answers the same again.
     pub fn open_folder(
         &self,
         workspace_root: &str,
@@ -818,13 +824,46 @@ impl Projects {
         key: Option<ProjectKey>,
     ) -> Result<(Project, bool), ProjectsError> {
         let _op = self.op_lock();
+        if let Some(key) = &key {
+            let seen = {
+                let now = Utc::now();
+                let retention = chrono::Duration::hours(PROJECT_RECEIPT_RETENTION_HOURS);
+                self.lock()
+                    .receipts
+                    .iter()
+                    .rev()
+                    .find(|r| {
+                        r.client_request_id == key.client_request_id
+                            && !older_than(&r.at, now, retention)
+                    })
+                    .map(|r| (r.tool.clone(), r.project_id.clone()))
+            };
+            if let Some((tool, receipt_project)) = seen {
+                let (known, created) =
+                    if tool == ProjectReceiptTool::from(ProjectReceiptToolKnown::Create) {
+                        (ProjectReceiptToolKnown::Create, true)
+                    } else {
+                        (ProjectReceiptToolKnown::Update, false)
+                    };
+                // A create receipt must be this open's own project; replay refuses any other tool,
+                // project or arguments.
+                let expected = if created {
+                    &project_id
+                } else {
+                    &receipt_project
+                };
+                if let Some(replayed) = self.replay(key, known, expected) {
+                    return replayed.map(|p| (p, created));
+                }
+            }
+        }
         if let Some(existing) = self.get_by_workspace_root(workspace_root, false)? {
             if existing.archived_at.is_none() {
                 return Ok((existing, false));
             }
             let mut patch = ProjectPatch::new(existing.id.clone());
             patch.archived = Some(false);
-            let project = self.commit(ProjectCommand::MetaUpdate(Box::new(patch)), None)?;
+            let project = self.commit(ProjectCommand::MetaUpdate(Box::new(patch)), key.as_ref())?;
             return Ok((project, false));
         }
         let title =

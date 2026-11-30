@@ -1327,3 +1327,88 @@ fn an_opened_folder_is_titled_after_its_last_segment_like_v1() {
     assert_eq!(title(" C:\\code\\app\\ "), "app");
     assert_eq!(title("/"), "/");
 }
+
+fn open_key(k: &str, root: &str) -> ProjectKey {
+    ProjectKey {
+        client_request_id: serde_json::from_value(json!(k)).unwrap(),
+        args_digest: goat2_contracts::project_args_digest(&json!({ "workspaceRoot": root }))
+            .unwrap(),
+    }
+}
+
+/// Review r1 (ae81c8b) P1: a keyed open replays its first outcome from the receipt, also after a restart,
+/// and the key cannot be reused for another folder.
+#[test]
+fn a_keyed_open_replays_after_a_restart_and_refuses_other_arguments() {
+    let env = env();
+    let a = env.repo("a").display().to_string();
+    let b = env.repo("b").display().to_string();
+    {
+        let projects = env.open();
+        let (p, created) = projects
+            .open_folder(&a, pid("open-1"), Some(open_key("k1", &a)))
+            .unwrap();
+        assert!(created);
+        assert_eq!(p.id, pid("open-1"));
+    }
+    let projects = env.open();
+    let (p, created) = projects
+        .open_folder(&a, pid("open-1"), Some(open_key("k1", &a)))
+        .unwrap();
+    assert!(
+        created,
+        "the retry after a restart answers as the first time"
+    );
+    assert_eq!(p.id, pid("open-1"));
+    let err = projects
+        .open_folder(&b, pid("open-1"), Some(open_key("k1", &b)))
+        .unwrap_err();
+    assert!(err.to_string().contains("other arguments"), "{err}");
+    assert!(projects.get_by_workspace_root(&b, false).unwrap().is_none());
+}
+
+#[test]
+fn a_keyed_unarchive_by_open_replays_as_not_created() {
+    let env = env();
+    let a = env.repo("a").display().to_string();
+    let projects = env.open();
+    projects.create(create("p1", Path::new(&a))).unwrap();
+    let mut patch = ProjectPatch::new(pid("p1"));
+    patch.archived = Some(true);
+    projects.update(patch).unwrap();
+    let (p, created) = projects
+        .open_folder(&a, pid("open-x"), Some(open_key("k2", &a)))
+        .unwrap();
+    assert!(!created && p.archived_at.is_none() && p.id == pid("p1"));
+    drop(projects);
+    let projects = env.open();
+    let (p, created) = projects
+        .open_folder(&a, pid("open-x"), Some(open_key("k2", &a)))
+        .unwrap();
+    assert!(!created && p.id == pid("p1"));
+}
+
+/// Review r1 (ae81c8b) P2: a forced delete of a project with threads is a missing capability
+/// (not_available) in this build; without force it is project_not_empty.
+#[test]
+fn a_forced_delete_with_threads_is_not_available_and_unforced_is_not_empty() {
+    use super::frames::ProjectFrame;
+    let env = env();
+    let projects = env.open();
+    projects.create(create("p1", &env.repo("a"))).unwrap();
+    let threads = FakeThreads {
+        ids: vec![ThreadId::new("t1")],
+        ..FakeThreads::default()
+    };
+    for (force, reason) in [(true, "not_available"), (false, "project_not_empty")] {
+        let frame = json!({"type":"delete_project","reqId":"r","clientRequestId":format!("k-{force}"),"projectId":"p1","force":force});
+        let err = ProjectFrame::decode(&frame)
+            .unwrap()
+            .unwrap()
+            .run(&projects, &threads)
+            .unwrap_err();
+        assert_eq!(err.reason, reason);
+    }
+    assert!(projects.get(&pid("p1"), false).is_some());
+    assert!(threads.deleted.lock().unwrap().is_empty());
+}

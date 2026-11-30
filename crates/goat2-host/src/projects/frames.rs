@@ -206,16 +206,28 @@ impl ProjectFrame {
                         .map_err(|e| Box::new(project_error(e)))?,
                 ))
             }
-            Self::Delete { input, key } => Ok(FrameAnswer::Project(
-                projects
-                    .delete(
-                        &input.project_id,
-                        input.force.unwrap_or(false),
-                        Some(&key),
-                        threads,
-                    )
-                    .map_err(|e| Box::new(project_error(e)))?,
-            )),
+            Self::Delete { input, key } => {
+                let force = input.force.unwrap_or(false);
+                // This build cannot delete threads (delete_thread is not available yet), so a forced delete
+                // of a project that has threads is a missing capability, said before anything is touched.
+                // Without force the service's own project_not_empty refusal applies.
+                if force
+                    && threads
+                        .thread_ids(&input.project_id)
+                        .is_ok_and(|ids| !ids.is_empty())
+                {
+                    return Err(Box::new(refusal(
+                        AgentSurfaceErrorCode::Unavailable,
+                        "not_available",
+                        "Deleting a project together with its threads is not available in this host build yet; delete or move its threads first.",
+                    )));
+                }
+                Ok(FrameAnswer::Project(
+                    projects
+                        .delete(&input.project_id, force, Some(&key), threads)
+                        .map_err(|e| Box::new(project_error(e)))?,
+                ))
+            }
             Self::Open {
                 workspace_root,
                 key,
