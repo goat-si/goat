@@ -741,16 +741,35 @@ mod posix {
         }
         #[test]
         fn probe_fake_shell_and_timeout() {
-            use std::os::unix::fs::PermissionsExt;
+            // The fake shells are written by a child sh, so the write descriptor never exists in this
+            // test process: a fork by another test thread can't inherit it and make the exec below
+            // fail with ETXTBSY ("Text file busy", seen once in a lidge merge gate).
+            fn write_script(path: &std::path::Path, body: &str) {
+                use std::io::Write;
+                let mut child = Command::new("/bin/sh")
+                    .args(["-c", "cat > \"$1\" && chmod 700 \"$1\"", "sh"])
+                    .arg(path)
+                    .stdin(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                child
+                    .stdin
+                    .take()
+                    .unwrap()
+                    .write_all(body.as_bytes())
+                    .unwrap();
+                assert!(child.wait().unwrap().success());
+            }
             let dir = tempfile::tempdir().unwrap();
             let fake = dir.path().join("fake-shell");
             let ready = dir.path().join("ready");
-            std::fs::write(
+            write_script(
                 &fake,
-                format!("#!/bin/sh\ntouch '{}'; printf '__GOAT_ENV_PATH_START__\\n/fake\\n__GOAT_ENV_PATH_END__\\n'\n", ready.display()),
-            )
-            .unwrap();
-            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+                &format!(
+                    "#!/bin/sh\ntouch '{}'; printf '__GOAT_ENV_PATH_START__\\n/fake\\n__GOAT_ENV_PATH_END__\\n'\n",
+                    ready.display()
+                ),
+            );
             let output = run_with_reaper(
                 (fake.to_str().unwrap(), &["-ilc", "ignored"]),
                 Duration::from_secs(5),
@@ -763,8 +782,10 @@ mod posix {
             .unwrap();
             assert_eq!(parse(&output).get("PATH").unwrap(), "/fake");
             std::fs::remove_file(&ready).unwrap();
+            // A second file: the first was just executed and is never rewritten.
+            let fake = dir.path().join("fake-shell-slow");
             let script = format!("#!/bin/sh\ntouch '{}'; exec sleep 30\n", ready.display());
-            std::fs::write(&fake, script).unwrap();
+            write_script(&fake, &script);
             let result = run_with_reaper(
                 (fake.to_str().unwrap(), &["-ilc", "ignored"]),
                 Duration::from_millis(100),
