@@ -29,7 +29,6 @@ pub enum SupervisorError {
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[cfg(unix)]
     fn write_script(path: &std::path::Path, body: &str) {
@@ -117,11 +116,7 @@ mod tests {
             code,
             reset,
             limits: json!({}),
-            deadline_ms: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_millis() as u64
-                + 60_000,
+            wall_ms: 60_000,
         }
     }
     async fn cell(s: &Supervisor, thread: &str, id: &str, code: &str, reset: bool) -> CellResult {
@@ -240,6 +235,26 @@ mod tests {
         );
         assert!(cell(&s, "a", "after", "1", false).await.context_reset);
         assert!(!cell(&s, "a", "after2", "1", false).await.context_reset);
+    }
+
+    #[tokio::test]
+    async fn queued_cell_gets_its_full_wall_budget() {
+        let s = Supervisor::new(path());
+        cell(&s, "queued", "ready", "1", false).await;
+        let mut permits = Vec::new();
+        for _ in 0..CAPACITY {
+            permits.push(s.slots.clone().acquire_owned().await.unwrap());
+        }
+        let mut req = request("queued", "42", false);
+        req.wall_ms = 200;
+        let mut waiting = Box::pin(s.run(s.admit("queued").unwrap(), req));
+        assert!(futures_util::poll!(waiting.as_mut()).is_pending());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        drop(permits.pop());
+        let result = waiting.await.unwrap();
+        assert!(result.waited);
+        assert_eq!(result.frame["status"], "completed");
+        assert_eq!(result.frame["value"], 42);
     }
 
     #[tokio::test]

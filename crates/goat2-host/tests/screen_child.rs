@@ -1,20 +1,9 @@
 use goat2_host::screen::child::{CellRequest, ScreenChild};
 use serde_json::json;
-use std::{
-    path::PathBuf,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::{path::PathBuf, time::Duration};
 
 fn binary() -> PathBuf {
     goat2_host::screen::test_support::ensure_helper()
-}
-
-fn deadline(ms: u64) -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as u64
-        + ms
 }
 
 #[tokio::test]
@@ -28,7 +17,7 @@ async fn real_child_runs_reuses_state_and_refuses_targets() {
             code: "1+1",
             reset: false,
             limits: json!({}),
-            deadline_ms: deadline(10_000),
+            wall_ms: 10_000,
         })
         .await
         .unwrap();
@@ -41,7 +30,7 @@ async fn real_child_runs_reuses_state_and_refuses_targets() {
             code: "screen.state.answer=42",
             reset: false,
             limits: json!({}),
-            deadline_ms: deadline(10_000),
+            wall_ms: 10_000,
         })
         .await
         .unwrap();
@@ -53,7 +42,7 @@ async fn real_child_runs_reuses_state_and_refuses_targets() {
             code: "screen.state.answer",
             reset: false,
             limits: json!({}),
-            deadline_ms: deadline(10_000),
+            wall_ms: 10_000,
         })
         .await
         .unwrap();
@@ -66,7 +55,7 @@ async fn real_child_runs_reuses_state_and_refuses_targets() {
             code: "await screen.listTabs()",
             reset: false,
             limits: json!({}),
-            deadline_ms: deadline(10_000),
+            wall_ms: 10_000,
         })
         .await
         .unwrap();
@@ -92,7 +81,7 @@ async fn real_child_stops_an_infinite_loop_at_deadline() {
             code: "while(true) {}",
             reset: false,
             limits: json!({}),
-            deadline_ms: deadline(500),
+            wall_ms: 500,
         }),
     )
     .await

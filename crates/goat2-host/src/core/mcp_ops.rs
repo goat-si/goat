@@ -1455,12 +1455,6 @@ impl McpHost for Host {
             .as_ref()
             .and_then(|l| l.cell_wall_ms)
             .unwrap_or(goat2_contracts::SCREEN_CELL_WALL_MS);
-        let deadline = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis()
-            .min(u64::MAX as u128) as u64
-            + u64::from(wall);
         let limits =
             serde_json::to_value(args.limits.unwrap_or_default()).expect("screen limits serialize");
         let outcome = self
@@ -1475,7 +1469,7 @@ impl McpHost for Host {
                     code: &args.code,
                     reset: args.reset.unwrap_or(false),
                     limits,
-                    deadline_ms: deadline,
+                    wall_ms: u64::from(wall),
                 },
             )
             .await;
@@ -1539,8 +1533,12 @@ impl McpHost for Host {
                 images: vec![],
             },
         };
-        let fence = self.fence_lock(&caller.thread_id);
-        let _guard = fence.lock_owned().await;
+        // If turn end won the fence, drop this row: appending it would put an old
+        // run's cell after run.finished (possibly inside a subsequent run).
+        let _guard = match self.fence(caller).await {
+            Ok(guard) => guard,
+            Err(error) => return *error,
+        };
         if let Err(error) = self.append(
             &caller.thread_id,
             vec![LogEvent::ItemCompleted(Box::new(
@@ -3075,6 +3073,74 @@ mod handoff_tests {
             kind: ThreadKind::User,
         };
         (dir, host, card.id, caller)
+    }
+
+    #[tokio::test]
+    async fn screen_cell_does_not_follow_finished_run() {
+        crate::screen::test_support::ensure_helper();
+        let (dir, host, thread, caller) = test_host();
+        host.append(
+            &thread,
+            vec![LogEvent::RunStarted(goat2_contracts::RunStarted {
+                run_id: caller.run_id.clone(),
+                input_ids: vec![],
+                generation: 1,
+                engine_ref: None,
+            })],
+        )
+        .unwrap();
+        let worker = host.clone();
+        let invoking = caller.clone();
+        let task = tokio::spawn(async move {
+            worker
+                .screen_run(
+                    &invoking,
+                    serde_json::from_value(serde_json::json!({"code":"while(true) {}"})).unwrap(),
+                    true,
+                )
+                .await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                if matches!(
+                    host.inner.screen.admit(thread.as_str()),
+                    Err(crate::screen::supervisor::SupervisorError::PendingLimit)
+                ) {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let guard = host.fence_lock(&thread).lock_owned().await;
+        host.inner.screen.cancel(thread.as_str());
+        host.runtime_update(&thread, |rt| rt.active_run = None);
+        host.append(
+            &thread,
+            vec![LogEvent::RunFinished(goat2_contracts::RunFinished {
+                run_id: caller.run_id.clone(),
+                outcome: goat2_contracts::RunOutcome::Interrupted,
+                stopped_by: None,
+                reason: None,
+                token_usage: None,
+            })],
+        )
+        .unwrap();
+        drop(guard);
+        let _ = task.await.unwrap();
+        let log = std::fs::read_to_string(
+            dir.path()
+                .join("threads")
+                .join(thread.as_str())
+                .join("goat.jsonl"),
+        )
+        .unwrap();
+        let tail = log.split("run.finished").last().unwrap();
+        assert!(
+            !tail.contains("item.completed"),
+            "cell followed run.finished: {log}"
+        );
     }
 
     #[tokio::test]

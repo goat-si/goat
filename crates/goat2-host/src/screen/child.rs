@@ -58,7 +58,7 @@ pub struct CellRequest<'a> {
     pub code: &'a str,
     pub reset: bool,
     pub limits: Value,
-    pub deadline_ms: u64,
+    pub wall_ms: u64,
 }
 
 /// The packaged helper sits next to the host executable.
@@ -89,6 +89,20 @@ impl ScreenChild {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
+        #[cfg(unix)]
+        {
+            command.process_group(0);
+            // SAFETY: setpriority is async-signal-safe and touches only the child process.
+            unsafe {
+                command.pre_exec(|| {
+                    let current = libc::getpriority(libc::PRIO_PROCESS, 0);
+                    if libc::setpriority(libc::PRIO_PROCESS, 0, (current + 10).min(19)) == -1 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        }
         // A freshly installed executable can briefly be held open by another fork. Match the
         // host's Git spawn retry; every error other than ETXTBSY is returned immediately.
         let mut child = tokio::select! {
@@ -147,8 +161,19 @@ impl ScreenChild {
     }
 
     pub async fn kill(&mut self) {
+        self.kill_group();
         let _ = self.child.kill().await;
         let _ = self.child.wait().await;
+    }
+
+    fn kill_group(&self) {
+        #[cfg(unix)]
+        if let Some(pid) = self.child.id() {
+            // SAFETY: the child is the leader of its own process group.
+            unsafe {
+                libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+            }
+        }
     }
 
     pub fn is_alive(&mut self) -> io::Result<bool> {
@@ -178,7 +203,7 @@ impl ScreenChild {
         serde_json::from_slice(&line).map_err(|_| ChildError::Protocol)
     }
 
-    /// `deadline_ms` is an absolute Unix-millisecond deadline, not a duration.
+    /// Start the wall budget only after the child has completed its handshake.
     pub async fn run(&mut self, request: CellRequest<'_>) -> Result<Value, ChildError> {
         let CellRequest {
             run_id,
@@ -187,15 +212,14 @@ impl ScreenChild {
             code,
             reset,
             limits,
-            deadline_ms,
+            wall_ms,
         } = request;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|_| ChildError::Protocol)?
             .as_millis();
-        let remaining =
-            Duration::from_millis(deadline_ms.saturating_sub(now.min(u64::MAX as u128) as u64))
-                .saturating_add(BACKSTOP);
+        let deadline_ms = (now.min(u64::MAX as u128) as u64).saturating_add(wall_ms);
+        let remaining = Duration::from_millis(wall_ms).saturating_add(BACKSTOP);
         let work = async {
             self.send(&json!({"t":"cell", "runId":run_id, "turnId":turn_id, "cellId":cell_id, "code":code, "reset":reset, "limits":limits, "deadlineMs":deadline_ms})).await?;
             loop {
@@ -227,5 +251,34 @@ impl ScreenChild {
                 Err(ChildError::Deadline)
             }
         }
+    }
+}
+
+impl Drop for ScreenChild {
+    fn drop(&mut self) {
+        self.kill_group();
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn helper_has_own_process_group_and_lower_priority() {
+        let mut child = ScreenChild::spawn(&crate::screen::test_support::ensure_helper())
+            .await
+            .unwrap();
+        let pid = child.child.id().unwrap() as libc::pid_t;
+        // SAFETY: querying the live child does not change process state.
+        let (group, priority) = unsafe {
+            (
+                libc::getpgid(pid),
+                libc::getpriority(libc::PRIO_PROCESS, pid as libc::id_t),
+            )
+        };
+        child.kill().await;
+        assert_eq!(group, pid);
+        assert!(priority >= 10, "priority was {priority}");
     }
 }
