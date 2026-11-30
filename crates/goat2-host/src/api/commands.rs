@@ -66,6 +66,9 @@ pub enum Reason {
     IdentityChanged,
     /// An external operation may have succeeded, so repeating it is unsafe.
     UnknownOutcome,
+    /// A provider move whose context handoff has not settled yet (G16, C5-24): a second move
+    /// waits for it.
+    HandoffPending,
     Internal,
 }
 
@@ -98,6 +101,7 @@ impl Reason {
             Self::MachineNotFound => "machine_not_found",
             Self::IdentityChanged => "identity_changed",
             Self::UnknownOutcome => "unknown_outcome",
+            Self::HandoffPending => "handoff_pending",
             Self::Internal => "internal",
         }
     }
@@ -124,7 +128,8 @@ impl Reason {
             | Self::NotQueued
             | Self::StaleRun
             | Self::NotesChanged
-            | Self::IdentityChanged => AgentSurfaceErrorCode::Conflict,
+            | Self::IdentityChanged
+            | Self::HandoffPending => AgentSurfaceErrorCode::Conflict,
             Self::ChildBudget => AgentSurfaceErrorCode::ResourceExhausted,
             Self::PayloadTooLarge | Self::InvalidRequest => AgentSurfaceErrorCode::InvalidRequest,
             Self::NotAvailable => AgentSurfaceErrorCode::Unavailable,

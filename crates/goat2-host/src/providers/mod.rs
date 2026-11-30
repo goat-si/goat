@@ -458,6 +458,16 @@ impl Providers {
         self.list.borrow().clone()
     }
 
+    /// The capabilities an instance's driver reports (G16: a provider move needs both sides to
+    /// support switching through a handoff). None when the instance or its driver is unknown.
+    pub fn capabilities_of(
+        &self,
+        instance_id: &str,
+    ) -> Option<goat2_contracts::ProviderCapabilities> {
+        let instance = self.instance(instance_id)?;
+        Some(self.factory_of(&instance)?.capabilities())
+    }
+
     /// A saved provider instance, if any.
     pub fn instance(&self, instance_id: &str) -> Option<ProviderInstance> {
         let state = self.state.lock().expect("providers");

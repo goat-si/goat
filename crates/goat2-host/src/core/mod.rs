@@ -91,6 +91,10 @@ pub struct HostOptions {
     /// How long `stop_agents` waits for its stopped runs to end before it answers stopping
     /// (C5-12: 10 s per command, all targets at once).
     pub stop_agents_wait: Duration,
+    /// G16: a started thread may move to another provider instance through a context handoff
+    /// (`change_thread` with another instance's model). Off until the handoff is delivered (H2),
+    /// which turns it on together with `providers.providerHandoff`.
+    pub provider_handoff: bool,
     /// Settle a thread after this long without activity (v1 `sidebarAutoSettleAfterDays`,
     /// default 7 days, settingsAppearance.ts:37); `None` turns automatic settlement off.
     pub auto_settle_after: Option<Duration>,
@@ -139,6 +143,7 @@ impl HostOptions {
             refresh_answer_within: crate::providers::REFRESH_ANSWER_WITHIN,
             refresh_busy_within: crate::providers::PROBE_DEADLINE,
             stop_agents_wait: Duration::from_secs(10),
+            provider_handoff: false,
             auto_settle_after: Some(Duration::from_millis(
                 (crate::thread_actions::rules::DEFAULT_AUTO_SETTLE_AFTER_DAYS
                     * crate::thread_actions::rules::DAY_MS) as u64,

@@ -201,6 +201,10 @@ pub enum Msg {
     /// A terminal of this host may have finished, or the hold's fallback re-check is due: queued
     /// work waiting for the session's terminal UI tries again.
     TuiReleased,
+    /// G16: move this started thread to another provider instance through a context handoff
+    /// (the caller checked [super::commands::provider_switch]). Written only while the thread is
+    /// idle; refused while a run is going (see [Actor::switch_provider]).
+    SwitchProvider(goat2_contracts::ModelSelection, Reply<()>),
     /// One run, fenced ([Host::interrupt_thread]): interrupts the active run when it is
     /// `run_id` (or any active run when `run_id` is none), never its wait-mode children; with
     /// `hold` the queue is held as a Stop holds it.
@@ -292,6 +296,7 @@ impl std::fmt::Debug for Msg {
             Msg::Wake(..) => "wake",
             Msg::OpenTui(..) => "open_tui",
             Msg::TuiReleased => "tui_released",
+            Msg::SwitchProvider(..) => "switch_provider",
             Msg::Stop { .. } => "stop",
             Msg::Interrupt { .. } => "interrupt",
             Msg::ResumeQueue(_) => "resume_queue",
@@ -355,6 +360,37 @@ pub(crate) async fn acquire_fork_head(
         .await
         .map_err(|_| Refusal::new(Reason::NotAvailable, "source actor unavailable"))??;
     Ok(guard)
+}
+
+/// What keeps a started thread from moving to another provider now (the store's
+/// `provider.switched` rules, C5-24 / lane A), as the person reads it; None when it can move.
+/// `runless`: also the open runless engine requests (checked after the old session ended, which
+/// closes its own).
+fn switch_blocker(fold: &goat2_contracts::Fold, runless: bool) -> Option<&'static str> {
+    if fold.active_run_id.is_some()
+        || !fold.pending_steers.is_empty()
+        || !fold.starting_input_ids.is_empty()
+    {
+        return Some("The thread is running; switch providers once it is idle.");
+    }
+    if !fold.held_inputs.is_empty()
+        || fold
+            .open_requests
+            .iter()
+            .any(|r| r.kind == RequestKind::Resend)
+    {
+        return Some("Resend or drop the unconfirmed message before switching providers.");
+    }
+    if runless
+        && fold.open_requests.iter().any(|r| {
+            r.run_id.is_none()
+                && !matches!(r.kind, RequestKind::Resend | RequestKind::UsageLimit)
+                && !matches!(r.origin, Some(goat2_contracts::RequestOrigin::Agent))
+        })
+    {
+        return Some("Answer the open request before switching providers.");
+    }
+    None
 }
 
 fn portable_fork_input(
@@ -1230,6 +1266,10 @@ impl Actor {
             Msg::TuiReleased => {
                 self.tui_wait_armed = false;
                 self.maybe_start();
+            }
+            Msg::SwitchProvider(selection, reply) => {
+                let result = self.switch_provider(selection).await;
+                let _ = reply.send(result);
             }
             Msg::OpenTui(size, reply) => {
                 let result = self.open_tui(size).await;
@@ -2517,6 +2557,94 @@ impl Actor {
             }),
         );
         self.append(events);
+    }
+
+    /// G16 [Msg::SwitchProvider]: refused while an earlier handoff is pending, and while a run is
+    /// going: the store moves a thread only with nothing in flight, and an answer of success for a
+    /// move held until the run ends could not be kept if the end brought a resend hold or an open
+    /// request (or a restart). v1 (ChatView.logic.ts:959, ProviderSwitchWait.ts `916b5ccc1b2)
+    /// applies the selection at the next turn start; here the person switches once it is idle.
+    async fn switch_provider(
+        &mut self,
+        selection: goat2_contracts::ModelSelection,
+    ) -> Result<(), Refusal> {
+        let fold = self
+            .host
+            .inner
+            .store
+            .fold(&self.id)
+            .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
+        if fold.pending_handoff.is_some() {
+            return Err(Refusal::new(
+                Reason::HandoffPending,
+                "The last provider switch is still being handed off; try again once it finishes.",
+            ));
+        }
+        if !matches!(self.phase, Phase::Idle) {
+            return Err(Refusal::new(
+                Reason::ThreadRunning,
+                "The thread is running; switch providers once it is idle.",
+            ));
+        }
+        if !self.fork_holds.is_empty() {
+            // A fork is copying the head; the source keeps its provider until the copy is done.
+            return Err(Refusal::new(
+                Reason::ThreadRunning,
+                "The thread is being forked; switch providers once the fork is made.",
+            ));
+        }
+        self.write_switch(selection).await
+    }
+
+    /// Write `provider.switched` (C5-24): the old instance's session ends first, so the next run
+    /// starts on the new instance; the handoff stays pending until that run delivers it (H2).
+    async fn write_switch(
+        &mut self,
+        selection: goat2_contracts::ModelSelection,
+    ) -> Result<(), Refusal> {
+        let store = self.host.inner.store.clone();
+        let card = store
+            .card(&self.id)
+            .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
+        if card.engine.provider_instance_id == selection.instance_id {
+            return Ok(());
+        }
+        if store
+            .fold(&self.id)
+            .is_some_and(|f| f.pending_handoff.is_some())
+        {
+            return Err(Refusal::new(
+                Reason::HandoffPending,
+                "The last provider switch is still being handed off; try again once it finishes.",
+            ));
+        }
+        // The store refuses a move with something in flight (C5-24, lane A); a refused append
+        // would fence the thread, so the same conditions are answered here first: what ending
+        // the session cannot clear before it ends, its runless requests after.
+        if let Some(fold) = store.fold(&self.id)
+            && let Some(why) = switch_blocker(&fold, false)
+        {
+            return Err(Refusal::new(Reason::InvalidRequest, why));
+        }
+        if self.session.is_some() {
+            // Ends the old instance's session; its runless requests close with it.
+            self.stop_session("provider switched").await;
+        }
+        if let Some(fold) = store.fold(&self.id)
+            && let Some(why) = switch_blocker(&fold, true)
+        {
+            return Err(Refusal::new(Reason::InvalidRequest, why));
+        }
+        let switched = goat2_contracts::ProviderSwitched {
+            context_handoff_id: goat2_contracts::ContextHandoffId::new(new_id("handoff")),
+            provider_instance_id: selection.instance_id.clone(),
+            model_selection: selection,
+            from_provider_instance_id: card.engine.provider_instance_id.clone(),
+            from_model_selection: card.engine.model_selection.clone(),
+            strategy: goat2_contracts::HandoffStrategy::FullThreadSummary,
+        };
+        self.write_durable(vec![LogEvent::ProviderSwitched(Box::new(switched))])?;
+        Ok(())
     }
 
     fn maybe_start(&mut self) {
@@ -5726,5 +5854,70 @@ mod fork_guard_tests {
         .await
         .expect("source must start after failed acquisition reply");
         host.shutdown().await;
+    }
+}
+
+#[cfg(test)]
+mod switch_blocker_tests {
+    use super::*;
+
+    fn request(kind: RequestKind, run: Option<&str>, agent: bool) -> RequestOpened {
+        RequestOpened {
+            opened_at: None,
+            request_id: RequestId::new("req"),
+            run_id: run.map(RunId::new),
+            item_id: None,
+            kind,
+            summary: "s".into(),
+            context: None,
+            options: None,
+            recommended: None,
+            item: None,
+            origin: agent.then_some(goat2_contracts::RequestOrigin::Agent),
+            expires_at: None,
+            secret: None,
+            handoff: None,
+        }
+    }
+
+    /// G16: the host answers the store's provider.switched in-flight rules (lane A) before
+    /// writing, so a refused move never fences the thread.
+    #[test]
+    fn the_switch_waits_for_what_the_store_would_refuse() {
+        let idle = goat2_contracts::Fold::default();
+        assert_eq!(switch_blocker(&idle, true), None);
+        let mut running = idle.clone();
+        running.active_run_id = Some(RunId::new("run"));
+        assert!(switch_blocker(&running, true).unwrap().contains("running"));
+        let mut resend = idle.clone();
+        resend
+            .open_requests
+            .push(request(RequestKind::Resend, Some("run"), false));
+        assert!(
+            switch_blocker(&resend, false)
+                .unwrap()
+                .contains("Resend or drop")
+        );
+        let mut signin = idle.clone();
+        signin
+            .open_requests
+            .push(request(RequestKind::Signin, None, false));
+        assert!(
+            switch_blocker(&signin, true)
+                .unwrap()
+                .contains("open request")
+        );
+        // Before the old session ends, its own runless requests are not counted (ending it
+        // closes them).
+        assert_eq!(switch_blocker(&signin, false), None);
+        // A usage limit and an agent's own runless ask do not hold the move (the store's rule).
+        let mut others = idle.clone();
+        others
+            .open_requests
+            .push(request(RequestKind::UsageLimit, None, false));
+        others
+            .open_requests
+            .push(request(RequestKind::Question, None, true));
+        assert_eq!(switch_blocker(&others, true), None);
     }
 }

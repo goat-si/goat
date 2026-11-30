@@ -1976,6 +1976,30 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             follow_up_mode,
             ..
         } => {
+            // G16: on a started thread, another instance's model is a provider move through a
+            // context handoff, when both drivers support it; the thread's actor writes it while
+            // the thread is idle. The other settings are written only after it succeeds.
+            if let Some(selection) = &model_selection
+                && provider_switch(host, &thread_id, selection)?
+            {
+                let selection = selection.clone();
+                ask(host, &thread_id, |reply| {
+                    Msg::SwitchProvider(selection, reply)
+                })
+                .await?;
+                if runtime_mode.is_some() || follow_up_mode.is_some() {
+                    change(
+                        host,
+                        &thread_id,
+                        ThreadChanged {
+                            runtime_mode,
+                            follow_up_mode,
+                            ..Default::default()
+                        },
+                    )?;
+                }
+                return Ok(thread_value(&thread_id));
+            }
             let provider_instance_id = match &model_selection {
                 Some(selection) => provider_change(host, &thread_id, selection)?,
                 None => None,
@@ -2887,6 +2911,87 @@ fn change(host: &Host, thread_id: &ThreadId, changed: ThreadChanged) -> CommandR
     Ok(thread_value(thread_id))
 }
 
+/// G16 (v1 ChatView.logic.ts:959, ProviderSessionTransitionPolicy.ts @ 916b5ccc1b2): true when
+/// `selection` moves this started thread to another provider instance through a context handoff,
+/// allowed when this host delivers handoffs ([super::HostOptions::provider_handoff]) and both
+/// drivers report `supportsProviderSwitchingViaHandoff`. False otherwise, and [provider_change]
+/// answers (G9's refusal for a started thread).
+///
+/// Gap against v1, recorded in PROVENANCE: v1's continuation key is per shared home
+/// (CodexHomeLayout.ts:61/70 `codex:home:<path>`, Claude likewise), so two instances sharing a
+/// home get `restart_and_resume` and keep the native session. Here every cross-instance move is
+/// a summary handoff.
+///
+/// The store moves only a thread with an input or a run (lane A's `provider.switched` rule); a
+/// native fork carries an engine ref before its first input and is left to G9's answer, since a
+/// refused append would fence the thread.
+#[allow(clippy::result_large_err)]
+pub(crate) fn provider_switch(
+    host: &Host,
+    thread_id: &ThreadId,
+    selection: &goat2_contracts::ModelSelection,
+) -> Result<bool, goat2_contracts::CommandError> {
+    if !host.inner.opts.provider_handoff {
+        return Ok(false);
+    }
+    let Some(card) = host.inner.store.card(thread_id) else {
+        return Err(command_error(Reason::ThreadNotFound, "thread not found"));
+    };
+    let current = card.engine.provider_instance_id.to_string();
+    let wanted = selection.instance_id.to_string();
+    let has_turns = host
+        .inner
+        .store
+        .fold(thread_id)
+        .is_some_and(|f| f.counters.inputs > 0 || f.counters.runs > 0);
+    if wanted == current || !has_turns {
+        return Ok(false);
+    }
+    let providers = &host.inner.providers;
+    let Some(target) = providers.instance(&wanted) else {
+        return Ok(false);
+    };
+    let handoff = |id: &str| {
+        providers
+            .capabilities_of(id)
+            .is_some_and(|c| c.sessions.supports_provider_switching_via_handoff)
+    };
+    if !handoff(&current) || !handoff(&wanted) {
+        return Ok(false);
+    }
+    if !target.enabled {
+        return Err(command_error(
+            Reason::InvalidRequest,
+            format!("provider {wanted} is turned off in settings"),
+        ));
+    }
+    // The move takes the model with it: one only another driver lists would run under the
+    // wrong driver there (as for a move before the first input).
+    if let Some(other) = providers.model_elsewhere(&wanted, &selection.model) {
+        let (to, theirs) = provider_names(host, &wanted, &other);
+        return Err(command_error(
+            Reason::InvalidRequest,
+            format!(
+                "{} is a {theirs} model; pick a {to} model.",
+                selection.model
+            ),
+        ));
+    }
+    Ok(true)
+}
+
+/// The store's condition for a started thread (lane C, goat2_contracts_g9): an engine session
+/// recorded, or an input or a run.
+fn thread_started(host: &Host, card: &goat2_contracts::ThreadCard) -> bool {
+    card.engine_ref.is_some()
+        || host
+            .inner
+            .store
+            .fold(&card.id)
+            .as_ref()
+            .is_none_or(|f| f.counters.inputs > 0 || f.counters.runs > 0)
+}
+
 /// Gap G9 (owner decision following v1 deriveLockedProvider, ChatView.logic.ts:910
 /// @916b5ccc1b2): a model on another provider instance moves the thread to that instance only
 /// before the thread's first input (the store refuses it later too); a started thread keeps its
@@ -2926,14 +3031,7 @@ pub(crate) fn provider_change(
         return Ok(None);
     }
     let to_instance = host.inner.providers.instance(&wanted);
-    // The store's own condition (lane C, goat2_contracts_g9): no input and no run yet, and no
-    // engine session recorded.
-    let fold = host.inner.store.fold(thread_id);
-    let started = card.engine_ref.is_some()
-        || fold
-            .as_ref()
-            .is_none_or(|f| f.counters.inputs > 0 || f.counters.runs > 0);
-    if !started {
+    if !thread_started(host, &card) {
         return match &to_instance {
             None => Err(command_error(
                 Reason::InvalidRequest,
