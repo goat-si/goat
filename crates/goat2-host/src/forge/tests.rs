@@ -127,6 +127,140 @@ impl ForgeBackend for FakeBackend {
             rebase_required: None,
         })
     }
+    async fn read_detail(
+        &self,
+        request: &PullRequestRef,
+    ) -> Result<PullRequestDetail, ForgeBackendError> {
+        Ok(PullRequestDetail {
+            summary: self.read_pull_request(request).await?,
+            body: None,
+            head_sha: None,
+            reviewers: None,
+            checks: None,
+            merge_capabilities: None,
+        })
+    }
+    async fn read_providers(
+        &self,
+        request: &PullRequestRef,
+    ) -> Result<Vec<ForgeProviderStatus>, ForgeBackendError> {
+        self.read_pull_request(request).await?;
+        Ok(vec![])
+    }
+}
+
+#[tokio::test]
+async fn fake_operations_isolate_flights_cache_and_invalidation() {
+    let (service, backend, _) = setup();
+    let gate = Arc::new(Semaphore::new(0));
+    for title in ["summary", "detail", "status"] {
+        backend.push(Reply::blocked(title, gate.clone()));
+    }
+    let id = service.open_surface(request());
+    let mut summary = Box::pin(service.read(id));
+    let mut detail = Box::pin(service.read_detail(id));
+    let mut status = Box::pin(service.read_providers(id));
+    assert!(poll!(summary.as_mut()).is_pending());
+    assert!(poll!(detail.as_mut()).is_pending());
+    assert!(poll!(status.as_mut()).is_pending());
+    assert_eq!(backend.calls().len(), 3);
+    gate.add_permits(3);
+    assert_eq!(summary.await.unwrap().title, "summary");
+    assert_eq!(detail.await.unwrap().summary.title, "detail");
+    assert!(status.await.unwrap().is_empty());
+    assert_eq!(service.read(id).await.unwrap().title, "summary");
+    assert_eq!(
+        service.read_detail(id).await.unwrap().summary.title,
+        "detail"
+    );
+    service.invalidate(&request());
+    backend.push(Reply::success("new summary", PullRequestState::Open));
+    backend.push(Reply::success("new detail", PullRequestState::Open));
+    assert_eq!(service.read(id).await.unwrap().title, "new summary");
+    assert_eq!(
+        service.read_detail(id).await.unwrap().summary.title,
+        "new detail"
+    );
+}
+
+#[tokio::test]
+async fn fresh_read_is_independent_and_does_not_refresh_cache() {
+    let (service, backend, _) = setup();
+    let gate = Arc::new(Semaphore::new(0));
+    backend.push(Reply::blocked("visible", gate.clone()));
+    backend.push(Reply::success("fresh", PullRequestState::Open));
+    let id = service.open_surface(request());
+    let mut visible = Box::pin(service.read(id));
+    assert!(poll!(visible.as_mut()).is_pending());
+    let fresh = service
+        .read_fresh(request(), ForgeOperation::PullRequestSummary)
+        .await
+        .unwrap();
+    assert!(matches!(fresh, ForgeRead::Summary(s) if s.title == "fresh"));
+    assert_eq!(backend.calls().len(), 2);
+    gate.add_permits(1);
+    assert_eq!(visible.await.unwrap().title, "visible");
+    assert_eq!(service.read(id).await.unwrap().title, "visible");
+    backend.push(Reply::success(
+        "fresh despite cache",
+        PullRequestState::Open,
+    ));
+    assert!(
+        matches!(service.read_fresh(request(), ForgeOperation::PullRequestSummary).await, Ok(ForgeRead::Summary(s)) if s.title == "fresh despite cache")
+    );
+    assert_eq!(service.read(id).await.unwrap().title, "visible");
+    assert_eq!(service.state.lock().unwrap().surfaces.len(), 1);
+}
+
+#[tokio::test]
+async fn fresh_invalidation_and_failure_close_leases() {
+    let (service, backend, _) = setup();
+    let gate = Arc::new(Semaphore::new(0));
+    backend.push(Reply::blocked("stale", gate.clone()));
+    let mut fresh = Box::pin(service.read_fresh(request(), ForgeOperation::PullRequestSummary));
+    assert!(poll!(fresh.as_mut()).is_pending());
+    service.invalidate(&request());
+    gate.add_permits(1);
+    assert!(matches!(fresh.await, Err(ForgeError::Invalidated)));
+    backend.push(Reply::failure());
+    assert!(matches!(
+        service
+            .read_fresh(request(), ForgeOperation::PullRequestSummary)
+            .await,
+        Err(ForgeError::BackendFailed)
+    ));
+    let state = service.state.lock().unwrap();
+    assert!(state.cache.is_empty());
+    assert!(state.surfaces.is_empty());
+    assert_eq!(state.fresh_flights, 0);
+}
+
+#[tokio::test]
+async fn fresh_admission_is_bounded_and_drop_releases_it() {
+    let (service, backend, _) = setup();
+    let gate = Arc::new(Semaphore::new(0));
+    let mut reads = Vec::new();
+    for _ in 0..MAX_FLIGHTS {
+        backend.push(Reply::blocked("held", gate.clone()));
+        let mut read = Box::pin(service.read_fresh(request(), ForgeOperation::PullRequestSummary));
+        assert!(poll!(read.as_mut()).is_pending());
+        reads.push(read);
+    }
+    assert!(matches!(
+        service
+            .read_fresh(request(), ForgeOperation::PullRequestSummary)
+            .await,
+        Err(ForgeError::Busy)
+    ));
+    drop(reads.pop());
+    backend.push(Reply::success("released", PullRequestState::Open));
+    assert!(
+        matches!(service.read_fresh(request(), ForgeOperation::PullRequestSummary).await, Ok(ForgeRead::Summary(s)) if s.title == "released")
+    );
+    drop(reads);
+    let state = service.state.lock().unwrap();
+    assert_eq!(state.fresh_flights, 0);
+    assert!(state.surfaces.is_empty());
 }
 
 fn request() -> PullRequestRef {
@@ -1287,6 +1421,66 @@ impl CredentialSource for FixedSnapshot {
         self.1.fetch_add(1, Ordering::SeqCst);
         Ok(self.0.lock().unwrap().clone())
     }
+}
+
+#[tokio::test]
+async fn fresh_scoped_rotation_fences_completion_and_closes_lease() {
+    let snapshot = |value| {
+        CredentialSnapshot::external(metadata("account-a"), SecretValue::new(value)).unwrap()
+    };
+    let source = Arc::new(FixedSnapshot(
+        Mutex::new(snapshot("old-secret")),
+        AtomicUsize::new(0),
+    ));
+    let (service, backend) = scoped_setup();
+    let gate = Arc::new(Semaphore::new(0));
+    backend.push("old", Some(gate.clone()));
+    let mut fresh =
+        Box::pin(service.read_fresh_scoped(request(), context("machine"), source.clone()));
+    assert!(poll!(fresh.as_mut()).is_pending());
+    *source.0.lock().unwrap() = snapshot("new-secret");
+    gate.add_permits(1);
+    assert!(matches!(fresh.await, Err(ForgeError::Invalidated)));
+    let state = service.state.lock().unwrap();
+    assert!(state.cache.is_empty());
+    assert!(state.surfaces.is_empty());
+    assert!(state.admitted_values.is_empty());
+    assert_eq!(state.fresh_flights, 0);
+}
+
+#[tokio::test]
+async fn fresh_admission_bounds_pending_credential_snapshots() {
+    struct PendingSource;
+    #[async_trait]
+    impl CredentialSource for PendingSource {
+        async fn snapshot(&self) -> Result<CredentialSnapshot, CredentialError> {
+            std::future::pending().await
+        }
+    }
+    let (service, _) = scoped_setup();
+    let source = Arc::new(PendingSource);
+    let mut reads = Vec::new();
+    for _ in 0..MAX_FLIGHTS {
+        let mut read =
+            Box::pin(service.read_fresh_scoped(request(), context("machine"), source.clone()));
+        assert!(poll!(read.as_mut()).is_pending());
+        reads.push(read);
+    }
+    assert!(matches!(
+        service
+            .read_fresh_scoped(request(), context("machine"), source.clone())
+            .await,
+        Err(ForgeError::Busy)
+    ));
+    drop(reads.pop());
+    let mut replacement =
+        Box::pin(service.read_fresh_scoped(request(), context("machine"), source));
+    assert!(poll!(replacement.as_mut()).is_pending());
+    drop(replacement);
+    drop(reads);
+    let state = service.state.lock().unwrap();
+    assert_eq!(state.fresh_flights, 0);
+    assert!(state.surfaces.is_empty());
 }
 
 #[tokio::test]

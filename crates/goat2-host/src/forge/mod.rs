@@ -55,6 +55,18 @@ pub trait ForgeBackend: Send + Sync + 'static {
         &self,
         request: &PullRequestRef,
     ) -> Result<PullRequestSummary, ForgeBackendError>;
+    async fn read_detail(
+        &self,
+        _request: &PullRequestRef,
+    ) -> Result<PullRequestDetail, ForgeBackendError> {
+        Err(Box::new(ForgeError::Unavailable))
+    }
+    async fn read_providers(
+        &self,
+        _request: &PullRequestRef,
+    ) -> Result<Vec<ForgeProviderStatus>, ForgeBackendError> {
+        Err(Box::new(ForgeError::Unavailable))
+    }
 }
 
 /// A real adapter builds the credential-bearing frame synchronously while the snapshot is
@@ -184,7 +196,7 @@ impl Clock for SystemClock {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum ReadScope {
-    Fake,
+    Fake(ForgeOperation),
     Credential {
         context: ExecutionContext,
         identity: CredentialIdentity,
@@ -199,7 +211,7 @@ impl ReadKey {
     fn credential_id(&self) -> Option<&CredentialId> {
         match &self.scope {
             ReadScope::Credential { identity, .. } => identity.configured().map(|(id, _)| id),
-            ReadScope::Fake => None,
+            ReadScope::Fake(_) => None,
         }
     }
 }
@@ -243,6 +255,7 @@ struct State {
     flights: HashMap<ReadKey, Flight>,
     generations: HashMap<ReadKey, Generation>,
     admitted_values: HashMap<CredentialIdentity, AdmittedValue>,
+    fresh_flights: usize,
 }
 #[derive(Clone)]
 enum Backend {
@@ -352,7 +365,7 @@ impl ForgeService {
     /// Acquire identity only after lease admission and before consulting cache or flights.
     pub async fn read(&self, id: SurfaceId) -> Result<PullRequestSummary, ForgeError> {
         match self
-            .read_operation(id, ForgeOperation::PullRequestSummary)
+            .read_operation(id, ForgeOperation::PullRequestSummary, false)
             .await?
         {
             ForgeRead::Summary(value) => Ok(value),
@@ -361,7 +374,7 @@ impl ForgeService {
     }
     pub async fn read_detail(&self, id: SurfaceId) -> Result<PullRequestDetail, ForgeError> {
         match self
-            .read_operation(id, ForgeOperation::PullRequestDetail)
+            .read_operation(id, ForgeOperation::PullRequestDetail, false)
             .await?
         {
             ForgeRead::Detail(value) => Ok(value),
@@ -373,14 +386,69 @@ impl ForgeService {
         id: SurfaceId,
     ) -> Result<Vec<ForgeProviderStatus>, ForgeError> {
         match self
-            .read_operation(id, ForgeOperation::ProviderStatus)
+            .read_operation(id, ForgeOperation::ProviderStatus, false)
             .await?
         {
             ForgeRead::Providers(value) => Ok(value),
             _ => Err(ForgeError::Transport),
         }
     }
-    async fn read_operation(&self, id: SurfaceId, operation: ForgeOperation) -> ReadResult {
+    /// Perform one independent read and close its lease even if the future is dropped.
+    pub async fn read_fresh(
+        &self,
+        request: PullRequestRef,
+        operation: ForgeOperation,
+    ) -> ReadResult {
+        if !matches!(self.backend, Backend::Fake(_)) {
+            return Err(ForgeError::Unavailable);
+        }
+        let lease = self.open_fresh(request, SurfaceScope::Fake)?;
+        let id = lease.id;
+        self.read_operation(id, operation, true).await
+    }
+    /// Credential-scoped counterpart to `read_fresh`.
+    pub async fn read_fresh_scoped(
+        &self,
+        request: PullRequestRef,
+        context: ExecutionContext,
+        source: Arc<dyn CredentialSource>,
+    ) -> ReadResult {
+        let operation = context.operation;
+        if !matches!(self.backend, Backend::Scoped(_))
+            || context.execution.trim().is_empty()
+            || context.execution != context.execution.trim()
+            || context.execution.chars().any(char::is_control)
+            || !valid_repository(&request.repository)
+        {
+            return Err(ForgeError::Unavailable);
+        }
+        let lease = self.open_fresh(request, SurfaceScope::Credential { context, source })?;
+        let id = lease.id;
+        self.read_operation(id, operation, true).await
+    }
+    fn open_fresh(
+        &self,
+        request: PullRequestRef,
+        scope: SurfaceScope,
+    ) -> Result<FreshLease, ForgeError> {
+        {
+            let mut state = self.state.lock().expect("forge state poisoned");
+            if state.fresh_flights >= MAX_FLIGHTS {
+                return Err(ForgeError::Busy);
+            }
+            state.fresh_flights += 1;
+        }
+        Ok(FreshLease {
+            service: self.clone(),
+            id: self.open(request, scope),
+        })
+    }
+    async fn read_operation(
+        &self,
+        id: SurfaceId,
+        operation: ForgeOperation,
+        fresh: bool,
+    ) -> ReadResult {
         let (request, scope, mut closed) = {
             let state = self.state.lock().expect("forge state poisoned");
             let surface = state.surfaces.get(&id).ok_or(ForgeError::SurfaceClosed)?;
@@ -391,13 +459,13 @@ impl ForgeService {
             )
         };
         if match &scope {
-            SurfaceScope::Fake => operation != ForgeOperation::PullRequestSummary,
+            SurfaceScope::Fake => false,
             SurfaceScope::Credential { context, .. } => context.operation != operation,
         } {
             return Err(ForgeError::Unavailable);
         }
         let (key_scope, snapshot) = match &scope {
-            SurfaceScope::Fake => (ReadScope::Fake, None),
+            SurfaceScope::Fake => (ReadScope::Fake(operation), None),
             SurfaceScope::Credential { context, source } => {
                 let snapshot = tokio::select! {
                     biased;
@@ -418,7 +486,9 @@ impl ForgeService {
         };
         // Provider discovery sends only cwd and credential. PR identity must not split its
         // flights, while execution context and the complete credential identity still do.
-        let request = if operation == ForgeOperation::ProviderStatus {
+        let request = if operation == ForgeOperation::ProviderStatus
+            && matches!(scope, SurfaceScope::Credential { .. })
+        {
             PullRequestRef {
                 cwd: request.cwd,
                 host: String::new(),
@@ -432,7 +502,7 @@ impl ForgeService {
             request,
             scope: key_scope,
         };
-        let admit = || self.admit(id, &key, &scope, snapshot.as_ref());
+        let admit = || self.admit(id, &key, &scope, snapshot.as_ref(), fresh);
         let admitted = if let Some(snapshot) = &snapshot {
             snapshot
                 .if_current(&self.state, admit)
@@ -491,6 +561,7 @@ impl ForgeService {
         key: &ReadKey,
         scope: &SurfaceScope,
         snapshot: Option<&CredentialSnapshot>,
+        fresh: bool,
     ) -> Result<Admission, ForgeError> {
         let mut state = self.state.lock().expect("forge state poisoned");
         if !state.surfaces.contains_key(&id) {
@@ -505,11 +576,11 @@ impl ForgeService {
                 ReadScope::Credential {
                     identity: previous, ..
                 } => old.credential_id() == Some(credential_id) && previous != identity,
-                ReadScope::Fake => false,
+                ReadScope::Fake(_) => false,
             });
         }
         let now = self.clock.now();
-        if let Some(entry) = state.cache.get(key) {
+        if !fresh && let Some(entry) = state.cache.get(key) {
             if now < entry.expires_at {
                 if snapshot
                     .and_then(|s| s.value())
@@ -526,11 +597,11 @@ impl ForgeService {
             }
             state.cache.remove(key);
         }
-        if let Some(flight) = state.flights.get(key) {
+        if !fresh && let Some(flight) = state.flights.get(key) {
             if flight.waiters >= MAX_WAITERS {
                 return Err(ForgeError::Busy);
             }
-        } else if state.flights.len() >= MAX_FLIGHTS {
+        } else if !fresh && state.flights.len() >= MAX_FLIGHTS {
             return Err(ForgeError::Busy);
         }
         let generation = state
@@ -556,7 +627,7 @@ impl ForgeService {
                 identity
             })
         });
-        let flight = state.flights.entry(key.clone()).or_insert_with(|| {
+        let make_flight = || {
             let (abort, registration) = AbortHandle::new_pair();
             let read = self.make_read(
                 key.clone(),
@@ -578,7 +649,21 @@ impl ForgeService {
                 waiters: 0,
                 waiters_by_surface: HashMap::new(),
             }
-        });
+        };
+        if fresh {
+            let flight = make_flight();
+            let guard = ReadGuard {
+                state: self.state.clone(),
+                key: key.clone(),
+                identity: flight.identity,
+                generation: invalidated.clone(),
+                surface: id,
+                admitted_identity,
+                fresh: true,
+            };
+            return Ok(Admission::Flight(invalidated, flight.future, guard));
+        }
+        let flight = state.flights.entry(key.clone()).or_insert_with(make_flight);
         flight.waiters += 1;
         *flight.waiters_by_surface.entry(id).or_default() += 1;
         let guard = ReadGuard {
@@ -588,6 +673,7 @@ impl ForgeService {
             generation: invalidated.clone(),
             surface: id,
             admitted_identity,
+            fresh: false,
         };
         Ok(Admission::Flight(invalidated, flight.future.clone(), guard))
     }
@@ -603,11 +689,26 @@ impl ForgeService {
         let state = self.state.clone();
         async move {
             match (backend, scope, snapshot) {
-                (Backend::Fake(backend), SurfaceScope::Fake, None) => backend
-                    .read_pull_request(&key.request)
-                    .await
-                    .map(ForgeRead::Summary)
-                    .map_err(map_backend_error),
+                (Backend::Fake(backend), SurfaceScope::Fake, None) => {
+                    let ReadScope::Fake(operation) = key.scope else {
+                        return Err(ForgeError::Unavailable);
+                    };
+                    match operation {
+                        ForgeOperation::PullRequestSummary => backend
+                            .read_pull_request(&key.request)
+                            .await
+                            .map(ForgeRead::Summary),
+                        ForgeOperation::PullRequestDetail => backend
+                            .read_detail(&key.request)
+                            .await
+                            .map(ForgeRead::Detail),
+                        ForgeOperation::ProviderStatus => backend
+                            .read_providers(&key.request)
+                            .await
+                            .map(ForgeRead::Providers),
+                    }
+                    .map_err(map_backend_error)
+                }
                 (
                     Backend::Scoped(backend),
                     SurfaceScope::Credential { context, source },
@@ -692,10 +793,11 @@ impl ForgeService {
             }
             other => other,
         };
-        if state
-            .flights
-            .get(key)
-            .is_some_and(|flight| Arc::ptr_eq(&flight.identity, &guard.identity))
+        if !guard.fresh
+            && state
+                .flights
+                .get(key)
+                .is_some_and(|flight| Arc::ptr_eq(&flight.identity, &guard.identity))
         {
             state.flights.remove(key);
             if let Ok(summary) = &result {
@@ -827,6 +929,7 @@ struct ReadGuard {
     generation: Arc<AtomicBool>,
     surface: SurfaceId,
     admitted_identity: Option<CredentialIdentity>,
+    fresh: bool,
 }
 impl Drop for ReadGuard {
     fn drop(&mut self) {
@@ -850,7 +953,8 @@ impl Drop for ReadGuard {
                     state.generations.remove(&self.key);
                 }
             }
-            let remove = if let Some(flight) = state.flights.get_mut(&self.key)
+            let remove = if !self.fresh
+                && let Some(flight) = state.flights.get_mut(&self.key)
                 && Arc::ptr_eq(&flight.identity, &self.identity)
             {
                 if let Some(count) = flight.waiters_by_surface.get_mut(&self.surface) {
@@ -873,6 +977,21 @@ impl Drop for ReadGuard {
         if let Some(flight) = cancelled {
             flight.abort.abort();
         }
+    }
+}
+
+struct FreshLease {
+    service: ForgeService,
+    id: SurfaceId,
+}
+impl Drop for FreshLease {
+    fn drop(&mut self) {
+        self.service.close_surface(self.id);
+        self.service
+            .state
+            .lock()
+            .expect("forge state poisoned")
+            .fresh_flights -= 1;
     }
 }
 
