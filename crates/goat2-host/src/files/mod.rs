@@ -77,6 +77,30 @@ impl FilesService {
         search::search_contents(&self.ignore, input)
     }
 
+    /// [Self::search_entries] leaving out `internal`, the host's data folder (MCP `workspace.search`,
+    /// lane P5-M): never walked into, under any name or spelling (by identity on Unix); a file link
+    /// into it is listed under its own name only and never read; a workspace inside it, outside its managed
+    /// worktrees, is refused (`workspace_path_outside_root`). Blocking: run on a blocking thread.
+    pub fn search_entries_excluding(
+        &self,
+        input: &goat2_contracts::project_search::ProjectSearchEntriesInput,
+        internal: Option<&std::path::Path>,
+    ) -> Result<goat2_contracts::project_search::ProjectSearchEntriesResult, search::SearchFailure>
+    {
+        search::search_entries_excluding(&self.ignore, input, internal)
+    }
+
+    /// [Self::search_contents] leaving out `internal` as [Self::search_entries_excluding] does; no
+    /// file whose real path is inside it is read. Blocking: run on a blocking thread.
+    pub fn search_contents_excluding(
+        &self,
+        input: &goat2_contracts::project_search::ProjectSearchContentsInput,
+        internal: Option<&std::path::Path>,
+    ) -> Result<goat2_contracts::project_search::ProjectSearchContentsResult, search::SearchFailure>
+    {
+        search::search_contents_excluding(&self.ignore, input, internal)
+    }
+
     /// The canonical folders to watch for `directories` under `cwd`, checked as a listing checks
     /// them; the rest come back as failed.
     pub fn resolve_watch(

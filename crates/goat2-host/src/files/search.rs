@@ -51,6 +51,8 @@ pub enum SearchFailure {
     RootStatFailed,
     ScanTimedOut,
     SearchFailed,
+    /// The workspace is inside the host's own data folder (outside its managed worktrees).
+    OutsideRoot,
 }
 
 impl SearchFailure {
@@ -61,6 +63,7 @@ impl SearchFailure {
             Self::RootStatFailed => "workspace_root_stat_failed",
             Self::ScanTimedOut => "search_index_scan_timed_out",
             Self::SearchFailed => "search_index_search_failed",
+            Self::OutsideRoot => "workspace_path_outside_root",
         }
     }
 
@@ -83,6 +86,10 @@ impl SearchFailure {
                 "Searching the workspace took too long.",
             ),
             Self::SearchFailed => (AgentSurfaceErrorCode::Internal, "The search failed."),
+            Self::OutsideRoot => (
+                AgentSurfaceErrorCode::FailedPrecondition,
+                "The workspace is inside the host's own data.",
+            ),
         };
         CommandError {
             code,
@@ -119,6 +126,7 @@ fn walk(
     cwd: &str,
     root: &Path,
     held: Option<&list::HeldRoot>,
+    excluded: Option<&Excluded>,
     deadline: Instant,
 ) -> Result<(Vec<Walked>, bool), SearchFailure> {
     let mut out = Vec::new();
@@ -140,6 +148,18 @@ fn walk(
                 return Ok((out, true));
             }
             let dir = entry.kind == WorkspaceEntryKind::Directory;
+            // The host's data folder is never walked into, under any name (P5-M review); a folder
+            // that cannot be resolved is left out and the answer says it may be incomplete.
+            if dir && let Some(excluded) = excluded {
+                match std::fs::canonicalize(root.join(&entry.path)) {
+                    Ok(real) if excluded.is(&real) => continue,
+                    Ok(_) => {}
+                    Err(_) => {
+                        incomplete = true;
+                        continue;
+                    }
+                }
+            }
             if dir {
                 folders.push_back(entry.path.clone());
             }
@@ -261,16 +281,94 @@ fn name_score(path: &str, words: &[Word]) -> Option<(u32, usize)> {
 }
 
 /// v1 `search` (:690-704): names (and folders) matching the query, best first.
+/// The host's data folder a search leaves out: its canonical path, and on Unix its identity (device and
+/// inode), so a case- or normalization-insensitive volume cannot reach it under another spelling
+/// (review on 9facea0f3, as read_anchored).
+pub(crate) struct Excluded {
+    path: PathBuf,
+    id: Option<(u64, u64)>,
+}
+
+#[cfg(unix)]
+fn identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+}
+#[cfg(not(unix))]
+fn identity(_: &Path) -> Option<(u64, u64)> {
+    // Windows canonical paths carry the names' real case, so the path compare suffices there.
+    None
+}
+
+impl Excluded {
+    /// `folder` (resolved) is the data folder or inside it, by path or by identity.
+    fn is(&self, folder: &Path) -> bool {
+        folder.starts_with(&self.path) || (self.id.is_some() && identity(folder) == self.id)
+    }
+
+    /// `real` (resolved, under `root`) lies inside the data folder: by path, or a folder between the root
+    /// and it is the data folder.
+    fn holds(&self, root: &Path, real: &Path) -> bool {
+        real.starts_with(&self.path)
+            || (self.id.is_some()
+                && real
+                    .ancestors()
+                    .take_while(|a| *a != root && a.starts_with(root))
+                    .any(|a| identity(a) == self.id))
+    }
+}
+
+/// The host's data folder to leave out of a search of `root` (canonical), as reads leave it out
+/// (P5-M review): a configured folder that cannot be resolved fails the search, and a root inside it
+/// is refused unless the root is inside one of its managed worktrees, which a walk down never leaves.
+/// Inside is decided by path and by identity of the root's folders.
+fn excluded_dir(internal: Option<&Path>, root: &Path) -> Result<Option<Excluded>, SearchFailure> {
+    let Some(internal) = internal else {
+        return Ok(None);
+    };
+    let path = std::fs::canonicalize(internal).map_err(|_| SearchFailure::SearchFailed)?;
+    let excluded = Excluded {
+        id: identity(&path),
+        path,
+    };
+    let worktrees = excluded.path.join(super::file_io::MANAGED_WORKTREES);
+    let worktrees_id = identity(&worktrees);
+    let in_data = root.starts_with(&excluded.path)
+        || (excluded.id.is_some() && root.ancestors().any(|a| identity(a) == excluded.id));
+    if !in_data {
+        return Ok(Some(excluded));
+    }
+    // Inside a managed worktree the walk never reaches the rest of the data folder (no "..", links
+    // out of the workspace are not listed), and every file there is under the data folder by path.
+    let in_worktrees = root.starts_with(&worktrees)
+        || (worktrees_id.is_some() && root.ancestors().any(|a| identity(a) == worktrees_id));
+    if in_worktrees {
+        return Ok(None);
+    }
+    Err(SearchFailure::OutsideRoot)
+}
+
 pub fn search_entries(
     cache: &IgnoreCache,
     input: &ProjectSearchEntriesInput,
 ) -> Result<ProjectSearchEntriesResult, SearchFailure> {
+    search_entries_excluding(cache, input, None)
+}
+
+/// [search_entries] leaving out `internal`, the host's data folder (see [excluded_dir]).
+pub fn search_entries_excluding(
+    cache: &IgnoreCache,
+    input: &ProjectSearchEntriesInput,
+    internal: Option<&Path>,
+) -> Result<ProjectSearchEntriesResult, SearchFailure> {
     let root = root_of(input.cwd.as_str())?;
+    let excluded = excluded_dir(internal, &root)?;
     let (walked, walk_truncated) = walk(
         cache,
         input.cwd.as_str(),
         &root,
         None,
+        excluded.as_ref(),
         Instant::now() + SCAN_TIMEOUT,
     )?;
     let candidates: Vec<&Walked> = walked
@@ -375,6 +473,16 @@ pub fn search_contents(
     cache: &IgnoreCache,
     input: &ProjectSearchContentsInput,
 ) -> Result<ProjectSearchContentsResult, SearchFailure> {
+    search_contents_excluding(cache, input, None)
+}
+
+/// [search_contents] leaving out `internal`, the host's data folder (see [excluded_dir]): never
+/// walked into, and no file whose real path is inside it is read.
+pub fn search_contents_excluding(
+    cache: &IgnoreCache,
+    input: &ProjectSearchContentsInput,
+    internal: Option<&Path>,
+) -> Result<ProjectSearchContentsResult, SearchFailure> {
     let started = Instant::now();
     // The root held once for the whole search, before anything else touches it (reviews on
     // 0b8e879b3, 4bce109aa, a33658bed and c3bc2a110): the named path is opened first, it and the
@@ -397,11 +505,13 @@ pub fn search_contents(
     // The walk lists every folder through the same held root the reads use (P5-M review follow-up).
     #[cfg(unix)]
     let held: list::HeldRoot = (root.clone(), held);
+    let excluded = excluded_dir(internal, &root)?;
     let (walked, walk_truncated) = walk(
         cache,
         input.cwd.as_str(),
         &root,
         Some(&held),
+        excluded.as_ref(),
         started + SCAN_TIMEOUT,
     )?;
     #[cfg(unix)]
@@ -423,7 +533,7 @@ pub fn search_contents(
             stopped_early = true;
             break;
         }
-        let text = match read_text(&root, &held, &file.absolute) {
+        let text = match read_text(&root, &held, excluded.as_ref(), &file.absolute) {
             Ok(Some((text, cut))) => {
                 // Bytes past the read cap were not searched (review on 2a5a534cc).
                 stopped_early |= cut;
@@ -507,10 +617,19 @@ fn read_text(
     root: &Path,
     #[cfg(unix)] held: &std::os::fd::OwnedFd,
     #[cfg(not(unix))] _held: &(),
+    excluded: Option<&Excluded>,
     path: &Path,
 ) -> Result<Option<(String, bool)>, ()> {
     use std::io::Read;
     let real = std::fs::canonicalize(path).map_err(|_| ())?;
+    // A link into the host's data folder is never read through. A file reached without a link sits
+    // in folders the walk already checked; one reached through a link has its folders checked here.
+    if let Some(excluded) = excluded
+        && real != path
+        && excluded.holds(root, &real)
+    {
+        return Ok(None);
+    }
     let Some(relative) = real.strip_prefix(root).ok().map(Path::to_path_buf) else {
         return Ok(None);
     };

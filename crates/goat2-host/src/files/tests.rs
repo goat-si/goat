@@ -348,6 +348,83 @@ mod search_tests {
         let _ = Path::new(&cwd);
     }
 
+    /// P5-M review: with the host's data folder inside the workspace, search never walks into it under
+    /// any name, never reads a file through a link into it, and its contents cannot change the answer
+    /// or its truncated flag; a workspace inside it is refused unless it is one of its worktrees.
+    #[test]
+    fn search_leaves_out_the_host_data_folder() {
+        let (_d, cwd) = ws(&[
+            ("a.txt", b"needle here".as_slice()),
+            (".goat2/secret.txt", b"needle secret"),
+            (".goat2/needle-name.txt", b""),
+            (".goat2/worktrees/w/b.txt", b"needle in a worktree"),
+        ]);
+        let root = Path::new(&cwd);
+        let data = root.join(".goat2");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(data.join("secret.txt"), root.join("l.txt")).unwrap();
+        let input = |cwd: &str, query: &str| -> ProjectSearchContentsInput {
+            serde_json::from_value(serde_json::json!({"cwd": cwd, "query": query, "limit": 50,
+                "caseSensitive": false, "wholeWord": false, "useRegex": false}))
+            .unwrap()
+        };
+        let cache = IgnoreCache::default();
+        let hits =
+            search::search_contents_excluding(&cache, &input(&cwd, "needle"), Some(&data)).unwrap();
+        let paths: Vec<&str> = hits.matches.iter().map(|m| m.path.as_str()).collect();
+        assert_eq!(paths, vec!["a.txt"]);
+        assert!(!hits.truncated);
+        let names: ProjectSearchEntriesInput =
+            serde_json::from_value(serde_json::json!({"cwd": cwd, "query": "needle", "limit": 50}))
+                .unwrap();
+        let found = search::search_entries_excluding(&cache, &names, Some(&data)).unwrap();
+        assert!(
+            found.entries.is_empty() && !found.truncated,
+            "{:?}",
+            found.entries
+        );
+        // Review on 9facea0f3: the data folder named in another case (a case-insensitive volume,
+        // the macOS default) is left out all the same, by identity.
+        if root.join(".GOAT2").exists() {
+            let other = root.join(".GOAT2");
+            let hits =
+                search::search_contents_excluding(&cache, &input(&cwd, "needle"), Some(&other))
+                    .unwrap();
+            let paths: Vec<&str> = hits.matches.iter().map(|m| m.path.as_str()).collect();
+            assert_eq!(paths, vec!["a.txt"], "case-variant data folder");
+        }
+        // Without the exclusion the data folder is searched (the test sees what it guards).
+        let open = search::search_contents(&cache, &input(&cwd, "needle")).unwrap();
+        assert!(
+            open.matches
+                .iter()
+                .any(|m| m.path.as_str() == ".goat2/secret.txt")
+        );
+        let inside = data.to_str().unwrap();
+        assert_eq!(
+            search::search_contents_excluding(&cache, &input(inside, "needle"), Some(&data))
+                .unwrap_err(),
+            SearchFailure::OutsideRoot
+        );
+        let tree = data.join("worktrees/w");
+        let in_tree = search::search_contents_excluding(
+            &cache,
+            &input(tree.to_str().unwrap(), "needle"),
+            Some(&data),
+        )
+        .unwrap();
+        assert_eq!(in_tree.matches.len(), 1);
+        assert_eq!(
+            search::search_contents_excluding(
+                &cache,
+                &input(&cwd, "needle"),
+                Some(&root.join("gone"))
+            )
+            .unwrap_err(),
+            SearchFailure::SearchFailed
+        );
+    }
+
     /// Review on 2a5a534cc: `**/` also matches no folder, a brace query that finds nothing as a
     /// glob is searched again without `{` (v1 :694-701), and a file longer than the read cap marks
     /// the answer incomplete.
