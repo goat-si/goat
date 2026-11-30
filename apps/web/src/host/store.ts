@@ -835,7 +835,8 @@ export function botRows(state: HostState): BotRowData[] {
   for (const botId of ids) {
     const bot = state.bots[botId];
     const card = (bot ? state.cards[bot.sessionThreadId] : undefined) ?? cardsByBot.get(botId) ?? null;
-    const st: BotState = card?.status === "needs_you" ? "needs-you" : card?.status === "running" || card?.status === "queued" ? "working" : "idle";
+    // A queued card whose workspace preparation failed (P5-W) waits for Retry: nothing works on it.
+    const st: BotState = card?.status === "needs_you" ? "needs-you" : card?.status === "running" || (card?.status === "queued" && !preparationFailed(card)) ? "working" : "idle";
     rows.push({
       botId,
       threadId: bot?.sessionThreadId ?? card?.id ?? null,

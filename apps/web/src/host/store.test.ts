@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { apply, COMMAND_OUTPUT_TAIL_UTF16, deriveThread, emptyState, emptyThread, isToolOutputFrame, keepTail, mergeLines, presentFenced, stoppedThread, type HostState } from "./store.ts";
+import { apply, botRows, COMMAND_OUTPUT_TAIL_UTF16, deriveThread, emptyState, emptyThread, isToolOutputFrame, keepTail, mergeLines, presentFenced, stoppedThread, type HostState } from "./store.ts";
 import { line, item } from "./fakeHost.ts";
 import type { HostFrame, LogLine, ThreadCard } from "./wire.ts";
 import { blankCard } from "./fakeHost.ts";
@@ -585,5 +585,15 @@ describe("G12 streaming cleanup, offset-0 replay guard, and queue sync", () => {
     expect(deriveThread(s4.threads.t).openRequests.map((r) => r.requestId)).toEqual(["resend:r4"]);
     s4 = run(s4, ev(line(7, "2026-11-30T01:00:05Z", { type: "request.resolved", requestId: "resend:r4", outcome: "resend" })));
     expect(deriveThread(s4.threads.t).queued.map((q) => q.inputId)).toEqual(["st1"]);
+  });
+});
+
+describe("botRows", () => {
+  it("a bot whose workspace preparation failed is not working while its input waits (P5-W, cc-02 P3)", () => {
+    const queued = card("tb", 1, { kind: "bot", botId: "b1", status: "queued" });
+    const state = (c: ThreadCard): HostState => ({ ...emptyState(), cards: { [c.id]: c } });
+    expect(botRows(state(queued))[0]!.state).toBe("working");
+    const failed = { ...queued, workspace: { mode: "worktree", root: "/r", worktreePath: null, branch: null, baseRef: "HEAD", managed: true, preparation: "failed" } } as ThreadCard;
+    expect(botRows(state(failed))[0]!.state).toBe("idle");
   });
 });

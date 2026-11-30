@@ -1420,6 +1420,15 @@ test("a failed workspace preparation shows no Working row and no Stop while its 
   await expect(tl.locator('[data-timeline-row-kind="working"]')).toHaveCount(0);
   await expect(page.getByLabel("Stop")).toHaveCount(0);
   await expect(tl).toContainText("make it in a worktree");
+  // Retry: the host prepares again (preparing), and the waiting input is the starting run's again.
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: { cardSubs: Set<string>; world: { threads: Record<string, { card: Record<string, unknown> }> }; emit: (f: unknown) => void } }).__goat2Fake;
+    const prev = fake.world.threads["t-billing"]!.card;
+    const card = { ...prev, status: "queued", cardSeq: (prev.cardSeq as number) + 2,
+      workspace: { mode: "worktree", root: "/Users/you/api-server", worktreePath: null, branch: null, baseRef: "HEAD", managed: true, preparation: "preparing" } };
+    for (const subId of fake.cardSubs) fake.emit({ type: "card_changed", subId, card });
+  });
+  await expect(tl.locator('[data-timeline-row-kind="working"]')).toHaveCount(1);
 });
 
 test("a fenced bot thread takes nothing from bot home: the draft stays with the notice (lane C C5-3)", async ({ page }) => {
