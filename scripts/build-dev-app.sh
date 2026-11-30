@@ -238,6 +238,38 @@ install_app() {
   fi
 }
 
+# After a successful install, prune the build worktree's target/ to its last build (owner 2026-11-30: it
+# had grown to 78 GB on mac-studio). The bulk is target/debug, the test gate's per-commit test binaries
+# and debug units; they go. target/release (the app's goat2-host and helpers) stays, so the next build
+# still starts warm, and kache restores cleared units from its cache. Best effort: the app is already
+# installed, so a failed prune only warns. It never runs while another Dev build holds the build lock.
+PRUNE_BODY="$(cat <<'PRUNE_EOF'
+cd "$HOME/Developer/goat2_devbuild" 2>/dev/null || exit 0
+before="$(du -sk target 2>/dev/null | cut -f1)"
+cargo clean -q --profile dev || exit 1
+after="$(du -sk target 2>/dev/null | cut -f1)"
+echo "pruned goat2_devbuild/target on $(hostname -s): $(( ${before:-0} / 1048576 )) GB -> $(( ${after:-0} / 1048576 )) GB (target/debug cleared, release kept)"
+PRUNE_EOF
+)"
+prune_devbuild_local() {
+  # Called with this run's build lock still held.
+  bash -c "$PRUNE_BODY" || echo "warning: could not prune $DEVBUILD/target (the install itself succeeded)" >&2
+}
+prune_devbuild_remote() {
+  # The build host released its lock when it handed the app over; take it again so a build that
+  # started meanwhile is never pruned under its feet. The script goes over stdin (no quoting layers).
+  {
+    printf 'LOCK=%q\n' "$BUILD_LOCK"
+    cat <<'LOCK_EOF'
+mkdir "$LOCK" 2>/dev/null || { echo "skipping the prune: another Dev build holds $LOCK on $(hostname -s)"; exit 0; }
+echo "goat2_desktop prune $(hostname -s) $$" > "$LOCK/owner"
+trap 'rm -rf "$LOCK"' EXIT
+LOCK_EOF
+    printf '%s\n' "$PRUNE_BODY"
+  } | ssh -o BatchMode=yes "$BUILD_HOST" "zsh -l -c 'bash -s'" \
+    || echo "warning: could not prune goat2_devbuild/target on $BUILD_HOST (the install itself succeeded)" >&2
+}
+
 if [[ -n "${GOAT2_DEVBUILD_CHECK_ONLY:-}" ]]; then
   # Test hook for the build-folder guard: no lock, fetch, checkout, clean, build or install.
   INVOKED_REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -288,6 +320,7 @@ if [[ $INSTALL == 1 ]]; then
       exit 1
     fi
     install_app "$FETCHED" "goat2 $COMMIT, built on $BUILD_HOST"
+    prune_devbuild_remote
     exit 0
   fi
   prepare_devbuild "$INVOKED_REPO" "$SHA"
@@ -533,3 +566,4 @@ if [[ $INSTALL == 0 ]]; then
 fi
 
 install_app "$APP" "$BRANCH $COMMIT$DIRTY_MARK"
+prune_devbuild_local
