@@ -31,7 +31,6 @@ import { AgentTimelineSection } from "../agents/AgentTimelineSection.tsx";
 import { AgentRunningChip } from "../agents/AgentRunningChip.tsx";
 import { createAgentRowsFilter } from "../agents/rowsFilter.ts";
 import { AgentsSurface } from "../agents/AgentsSurface.tsx";
-import { UsageRing } from "../agents/UsageRing.tsx";
 import { useProviderUsage } from "../agents/useProviderUsage.ts";
 import { ContextUsageRing } from "./ContextUsageRing.tsx";
 import { deriveStatusBanners, StatusBanners } from "./StatusBanners.tsx";
@@ -830,7 +829,7 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
           input={<>{card && reviewComments.length > 0 && <lineComments.Chips threadId={card.id} comments={reviewComments} />}<textarea ref={inputRef} className="goat2-input" rows={2} value={draft} placeholder={dock.placeholder ?? "Ask anything. @ files, $ skills, / commands"} aria-label="Message" disabled={dock.inputDisabled}
             onChange={(e) => dock.onInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); } }}
             style={{ color: "#0D0D0D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 14, lineHeight: "22px" }} /></>}
-          picker={<><ModelChip selection={displayedSelection} onChange={card ? modelChange.change : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} locked={providerLock} />{card ? <ContextUsageRing usage={contextUsage} modelName={displayedSelection.model} /> : null}<UsageRing usage={usage} /></>}
+          picker={<><ModelChip selection={displayedSelection} onChange={card ? modelChange.change : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} locked={providerLock} />{card ? <ContextUsageRing usage={contextUsage} modelName={displayedSelection.model} /> : null}</>}
           runtimeMode={runtimeMode} onRuntimeModeChange={changeRuntimeMode} attachments={{ title: plannedTooltip("attachments") }}
           {...(!card && sideChatOf === undefined ? { contextStrip: <NewThreadToolbar /> } : {})}
           send={dock.primary ?? sendButton} />
