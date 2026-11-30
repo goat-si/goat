@@ -1163,7 +1163,7 @@
     },
     "idempotencyReason": "An answered item is no longer open; a repeat is refused with decision_not_found.",
     "capability": "none",
-    "capabilityReason": "Checked against the profile the decision names; approvals need a person or an approve-scoped client."
+    "capabilityReason": "Only a thread that started the asking worker answers; approvals and sign-ins need the person."
   },
   {
     "path": "decision.escalate",

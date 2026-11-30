@@ -1144,7 +1144,7 @@
     "name": "goat_project_create",
     "summary": "Register a project directory through the existing project service.",
     "description": "Register a project directory, optionally creating it. Title-only creation is not available in this build yet; choose a folder. Retry with the same clientRequestId to reuse the first project.",
-    "guide": "Set createWorkspaceRootIfMissing to create a missing directory. Title-only creation is not available in this build yet; choose a folder.\n\nRetry with the same clientRequestId and arguments to reuse the first creation. An already registered workspace is rejected. Clone separately with goat_project_clone, then register the returned cwd with goat_project_create.\n\nRegistration goes through the existing project service.",
+    "guide": "Set createWorkspaceRootIfMissing to create a missing directory. Title-only creation is not available in this build yet; choose a folder.\n\nRetry with the same clientRequestId and arguments to reuse the first creation. An already registered workspace is rejected. Cloning is not available through this surface yet: clone the repository yourself, then register its folder with goat_project_create.\n\nRegistration goes through the existing project service.",
     "idempotency": "key",
     "keyRequired": true,
     "reconcile": "project.list",
