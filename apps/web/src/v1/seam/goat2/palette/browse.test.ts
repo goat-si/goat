@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { getFilesystemBrowsePath } from '@goat/client-runtime/state/filesystem';
-import { filterFilesystemBrowseEntries, getFilesystemBrowseTabCompletion } from './browse';
+import { browseErrorMessage, browseRequestPath, filterFilesystemBrowseEntries, getFilesystemBrowseTabCompletion } from './browse';
 
 const entries = [
   { name: 'goat', fullPath: '/work/goat' },
@@ -8,6 +8,17 @@ const entries = [
   { name: '.hidden', fullPath: '/work/.hidden' },
 ];
 describe('add-project browsing', () => {
+  it('requests the typed prefix only after the directory is truncated', () => {
+    expect(browseRequestPath('/work/', 'Go', false)).toBe('/work/');
+    expect(browseRequestPath('/work/', 'Go', true)).toBe('/work/Go');
+    expect(browseRequestPath('/work/', '', true)).toBe('/work/');
+    expect(filterFilesystemBrowseEntries(entries, 'GO').visibleEntries.map((e) => e.name)).toEqual(['goat', 'goat2']);
+  });
+  it('treats a missing path as a create candidate but surfaces read failures and unavailability', () => {
+    expect(browseErrorMessage({ code: 'not_found', reason: 'path_missing', message: 'missing' })).toBeNull();
+    expect(browseErrorMessage({ code: 'failed_precondition', reason: 'read_directory_failed', message: 'read failed' })).toBe('read failed');
+    expect(browseErrorMessage({ code: 'unavailable', reason: 'not_available', message: 'unavailable' })).toBe('unavailable');
+  });
   it('splits a typed path into the directory request and filter', () => {
     expect(getFilesystemBrowsePath('/work/go')).toMatchObject({ isBrowsing: true, directoryPath: '/work/', filterQuery: 'go' });
     expect(getFilesystemBrowsePath('~/')).toMatchObject({ directoryPath: '~/', filterQuery: '' });

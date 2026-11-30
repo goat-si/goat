@@ -13,10 +13,10 @@ import { stackedThreadToast, toastManager } from '../../../components/ui/toast';
 import { addProjectFromFolder } from '../addProject';
 import { GOAT2_ENVIRONMENT_ID } from '../environment';
 import { targetNewThread } from '../newThreadDraft';
-import { filterFilesystemBrowseEntries, getFilesystemBrowseTabCompletion } from './browse';
+import { browseErrorMessage, browseRequestPath, filterFilesystemBrowseEntries, getFilesystemBrowseTabCompletion } from './browse';
 
 export interface AddProjectPaletteProps {
-  readonly browse: (partialPath: string, cwd?: string) => Promise<DirectoryBrowse | { error: string }>;
+  readonly browse: (partialPath: string, cwd?: string) => Promise<DirectoryBrowse | { error: { code?: string; reason?: string; message: string } }>;
   readonly openProjectFolder: (workspaceRoot: string) => Promise<{ project: Project; created: boolean } | { error: string }>;
   readonly cards: () => Readonly<Record<string, ThreadCard>>;
   readonly openThread: (threadId: string) => void;
@@ -35,24 +35,29 @@ export function AddProjectPalette(props: AddProjectPaletteProps) {
   const [loading, setLoading] = useState(false);
   const [sourceQuery, setSourceQuery] = useState('');
   const [highlight, setHighlight] = useState(-1);
+  const [truncatedDirectory, setTruncatedDirectory] = useState<string | null>(null);
   const latest = useRef(props);
   latest.current = props;
   useEffect(() => onOpenCommandPalette((detail) => {
     if (detail.open !== 'add-project') return;
-    setView('sources'); setSourceQuery(''); setQuery('~/'); setResult(null); setError(null); setHighlight(-1); setOpen(true);
+    setView('sources'); setSourceQuery(''); setQuery('~/'); setResult(null); setError(null); setHighlight(-1); setTruncatedDirectory(null); setOpen(true);
   }), []);
   const path = getFilesystemBrowsePath(query);
+  const requestPath = browseRequestPath(path.directoryPath, path.filterQuery, truncatedDirectory === path.directoryPath);
   useEffect(() => {
     if (!open || view !== 'browse' || !path.isBrowsing || !path.directoryPath) { setLoading(false); setResult(null); setError(null); return; }
     let current = true;
     setResult(null); setError(null); setLoading(true);
-    void latest.current.browse(path.directoryPath, latest.current.cwd ?? undefined).then((response) => {
+    void latest.current.browse(requestPath, latest.current.cwd ?? undefined).then((response) => {
       if (!current) return;
-      if ('error' in response) setError(response.error); else setResult(response);
+      if ('error' in response) setError(browseErrorMessage(response.error)); else {
+        setResult(response);
+        if (response.truncated) setTruncatedDirectory(path.directoryPath);
+      }
       setLoading(false);
     }).catch((reason: unknown) => { if (current) { setError(reason instanceof Error ? reason.message : 'Could not browse folders.'); setLoading(false); } });
     return () => { current = false; };
-  }, [open, view, path.directoryPath, path.isBrowsing, props.cwd]);
+  }, [open, view, path.directoryPath, path.isBrowsing, requestPath, props.cwd]);
   const { visibleEntries: entries, exactEntry: exact } = filterFilesystemBrowseEntries(result?.entries ?? [], path.filterQuery);
   const submit = async () => {
     if (busy || loading) return;
@@ -104,6 +109,8 @@ export function AddProjectPalette(props: AddProjectPaletteProps) {
         </div>
         <div className="max-h-80 overflow-y-auto p-2">
           {error && <p role="alert" className="px-2 py-2 text-sm text-muted-foreground">{error}</p>}
+          {loading && <p role="status" className="px-2 py-2 text-sm text-muted-foreground">Loading folders...</p>}
+          {!loading && !error && !result && query.trim() && <p className="px-2 py-2 text-sm text-muted-foreground">Press Enter to create this folder and add it as a project.</p>}
           {(entries.length > 0 || path.canBrowseUp) && <div className="px-2 py-1.5 font-medium text-muted-foreground text-xs">Directories</div>}
           {path.canBrowseUp && <button type="button" className="block w-full rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent" onClick={() => { if (path.parentPath) setQuery(path.parentPath); setHighlight(-1); }}>↑ ..</button>}
           {entries.map((entry, i) => <button type="button" key={entry.fullPath} onMouseEnter={() => setHighlight(i)} onClick={() => browseTo(entry.name)} className={`flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm ${highlight === i ? 'bg-accent' : ''}`}><FolderIcon className="size-4 text-icon-muted" />{entry.name}</button>)}

@@ -2,6 +2,14 @@
 import type { DirectoryBrowseEntry } from "@goat2/contracts-rs";
 import { scoreQueryMatch } from "@goat/shared/searchRanking";
 
+export function browseRequestPath(directoryPath: string, filterQuery: string, truncated: boolean): string {
+  return truncated && filterQuery ? `${directoryPath}${filterQuery}` : directoryPath;
+}
+
+export function browseErrorMessage(error: { code?: string; reason?: string; message: string }): string | null {
+  return error.code === 'not_found' && error.reason === 'path_missing' ? null : error.message;
+}
+
 export function filterFilesystemBrowseEntries(
   entries: ReadonlyArray<DirectoryBrowseEntry>,
   query: string,

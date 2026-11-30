@@ -279,7 +279,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
   const addProjectProps = {
     browse: async (partialPath: string, cwd?: string) => {
       const r = await client.command({ type: "browse_directory", partialPath, ...(cwd ? { cwd } : {}) });
-      return (r.ok ? r.value?.directoryBrowse : undefined) ?? { error: r.error?.message ?? "The host did not take this." };
+      return (r.ok ? r.value?.directoryBrowse : undefined) ?? { error: r.error ?? { message: "The host did not take this." } };
     },
     openProjectFolder: async (workspaceRoot: string) => {
       const r = await client.command({ type: "open_project_folder", workspaceRoot });

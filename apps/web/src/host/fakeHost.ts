@@ -116,6 +116,7 @@ export class FakeHost implements Transport {
   state: ConnectionState = "connecting";
   /** E2E-only injected directory replies; absent entries retain the demo's unavailable response. */
   browseDirectories: Record<string, import("@goat2/contracts-rs").DirectoryBrowse> = {};
+  browseErrors: Record<string, NonNullable<CommandResult['error']>> = {};
   /** Tests only: when set, mark_read is refused with this error code. */
   refuseMarkRead: string | null = null;
   private frameCbs = new Set<(f: HostFrame) => void>();
@@ -535,6 +536,8 @@ export class FakeHost implements Transport {
       case "trust_machine":
         return this.fail("not_available", "Remote machines are not available in this demo.");
       case "browse_directory": {
+        const error = this.browseErrors[frame.partialPath];
+        if (error) return { type: "command_result", ok: false, error };
         const directoryBrowse = this.browseDirectories[frame.partialPath];
         if (directoryBrowse) return this.ok({ directoryBrowse });
         return this.fail("not_available", "Browsing the host's folders is not available in this demo.");
