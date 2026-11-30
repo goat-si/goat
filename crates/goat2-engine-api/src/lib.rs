@@ -525,6 +525,11 @@ pub enum EngineError {
     /// The driver does not support this operation (see its capabilities).
     #[error("not supported by this engine: {0}")]
     Unsupported(String),
+    /// The driver supports the operation but declines it under the thread's current settings
+    /// (Pi's terminal UI for a thread that is not on full access). The message is fixed,
+    /// value-free text the person is shown and can act on.
+    #[error("not allowed by this engine: {0}")]
+    NotAllowed(String),
     /// The provider refused the request for a reason a retry cannot fix (v1's non-retryable
     /// auth, permission and quota failures). A driver returns it only on positive evidence: an
     /// error code or exit status the provider documents, never a guess from stderr text;
