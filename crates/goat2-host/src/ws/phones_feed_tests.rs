@@ -6,11 +6,12 @@ const INVITE: &str = "0Fh_z1uKAGoODu_-";
 const KEY_A: &str = "ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY";
 const KEY_B: &str = "iIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIg";
 
-async fn next(rx: &mut mpsc::UnboundedReceiver<String>) -> serde_json::Value {
+async fn next(rx: &mut mpsc::UnboundedReceiver<Outgoing>) -> serde_json::Value {
     let text = tokio::time::timeout(Duration::from_secs(10), rx.recv())
         .await
         .expect("a frame")
-        .expect("open");
+        .expect("open")
+        .into_text();
     serde_json::from_str(&text).unwrap()
 }
 

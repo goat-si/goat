@@ -94,6 +94,8 @@ impl Default for WsOptions {
 struct App {
     host: Arc<dyn WsHost>,
     options: WsOptions,
+    /// Each inbox snapshot's wire form, shared by every connection's subscriptions.
+    inbox_wires: Arc<InboxWires>,
 }
 #[derive(Deserialize)]
 struct Auth {
@@ -104,9 +106,11 @@ pub fn router(host: Arc<dyn WsHost>) -> Router {
     router_with(host, WsOptions::default())
 }
 pub fn router_with(host: Arc<dyn WsHost>, options: WsOptions) -> Router {
-    Router::new()
-        .route("/ws", get(upgrade))
-        .with_state(App { host, options })
+    Router::new().route("/ws", get(upgrade)).with_state(App {
+        host,
+        options,
+        inbox_wires: Arc::default(),
+    })
 }
 async fn upgrade(
     State(app): State<App>,
@@ -140,9 +144,50 @@ async fn upgrade(
 /// write ends the connection first, so it never fires for frames that did not go out). Frames
 /// are JSON objects, so this text never collides with one.
 const AFTER_CARDS_SENT: &str = "\u{0}goat2:after-cards-caught-up";
+
+/// One frame on a connection's outgoing queue. An `inbox` frame keeps the `items` JSON it
+/// shares with every other subscription of the same snapshot ([InboxWire]) and becomes one text
+/// only when the socket writer sends it, so a queued snapshot costs each subscription its own
+/// ids and part fields, never another copy of the list.
+#[derive(Debug)]
+pub(crate) enum Outgoing {
+    Text(String),
+    Inbox {
+        /// The frame up to and including `"items":`.
+        head: String,
+        items: Arc<str>,
+        /// The rest of the frame after the `items` array.
+        tail: String,
+    },
+}
+impl Outgoing {
+    /// Bytes of the frame as it goes on the socket.
+    fn len(&self) -> usize {
+        match self {
+            Self::Text(text) => text.len(),
+            Self::Inbox { head, items, tail } => head.len() + items.len() + tail.len(),
+        }
+    }
+    fn is(&self, marker: &str) -> bool {
+        matches!(self, Self::Text(text) if text == marker)
+    }
+    /// The frame's text, joined here for an `inbox` frame.
+    fn into_text(self) -> String {
+        match self {
+            Self::Text(text) => text,
+            Self::Inbox { head, items, tail } => {
+                let mut text = String::with_capacity(head.len() + items.len() + tail.len());
+                text.push_str(&head);
+                text.push_str(&items);
+                text.push_str(&tail);
+                text
+            }
+        }
+    }
+}
 #[derive(Clone)]
 struct Tx {
-    inner: mpsc::UnboundedSender<String>,
+    inner: mpsc::UnboundedSender<Outgoing>,
     queued: Arc<AtomicUsize>,
     /// Bytes ever queued and ever written to the socket on this connection.
     enqueued: Arc<AtomicU64>,
@@ -157,7 +202,7 @@ struct Tx {
     burst_end: Arc<AtomicU64>,
 }
 impl Tx {
-    fn new(inner: mpsc::UnboundedSender<String>, cap: usize) -> Self {
+    fn new(inner: mpsc::UnboundedSender<Outgoing>, cap: usize) -> Self {
         Self {
             inner,
             queued: Arc::new(AtomicUsize::new(0)),
@@ -265,19 +310,23 @@ fn send_whole_if_large(tx: &Tx, full: &Tx, frame: impl serde::Serialize) {
 fn send_text(tx: &Tx, text: String) {
     // C5-28: a frame over the cap becomes its refusal before the queue sees it, so the
     // subscription queue's overflow drop below never swallows it (and the queue never holds it).
-    let text = within_frame_cap(text);
+    enqueue(tx, Outgoing::Text(within_frame_cap(text)));
+}
+
+/// Puts a frame within [limits::HOST_FRAME_MAX_BYTES] on the queue, or drops it on a
+/// subscription's sender over the cap ([Tx::for_subscription]).
+fn enqueue(tx: &Tx, out: Outgoing) {
+    let len = out.len();
     if let Some(dropped) = &tx.dropped
         && (dropped.load(Ordering::SeqCst)
-            || tx.queued.load(Ordering::SeqCst) + text.len()
-                > tx.cap.saturating_add(tx.unread_burst()))
+            || tx.queued.load(Ordering::SeqCst) + len > tx.cap.saturating_add(tx.unread_burst()))
     {
         dropped.store(true, Ordering::SeqCst);
         return;
     }
-    let len = text.len();
     tx.queued.fetch_add(len, Ordering::SeqCst);
     tx.enqueued.fetch_add(len as u64, Ordering::SeqCst);
-    if tx.inner.send(text).is_err() {
+    if tx.inner.send(out).is_err() {
         tx.queued.fetch_sub(len, Ordering::SeqCst);
         tx.sent.fetch_add(len as u64, Ordering::SeqCst);
     }
@@ -424,7 +473,7 @@ fn bad_frame_message(value: Option<&Value>, parse: Option<&serde_json::Error>) -
 }
 async fn connection(socket: WebSocket, app: App) {
     let (mut sink, mut stream) = socket.split();
-    let (raw_tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let (raw_tx, mut rx) = mpsc::unbounded_channel::<Outgoing>();
     let tx = Tx::new(raw_tx, app.options.queue_cap_bytes);
     let mut subs: HashMap<String, (JoinHandle<()>, Option<mpsc::UnboundedSender<ItemId>>)> =
         HashMap::new();
@@ -541,8 +590,8 @@ async fn connection(socket: WebSocket, app: App) {
                                 if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
                                 match app.host.watch_inbox() {
                                     Some(rx) => {
-                                        let tx=tx.for_subscription(); let id=sub_id.clone(); let accept = accept_parts == Some(true);
-                                        let handle=tokio::spawn(async move { inbox(rx,tx,id,accept).await }); subs.insert(sub_id,(handle,None));
+                                        let tx=tx.for_subscription(); let id=sub_id.clone(); let accept = accept_parts == Some(true); let wires=app.inbox_wires.clone();
+                                        let handle=tokio::spawn(async move { inbox(rx,tx,id,accept,wires).await }); subs.insert(sub_id,(handle,None));
                                     }
                                     None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
                                 }
@@ -609,11 +658,11 @@ async fn connection(socket: WebSocket, app: App) {
                     _ => {}
                 }
             }
-            text = rx.recv() => {
-                let Some(text)=text else { break };
+            out = rx.recv() => {
+                let Some(out)=out else { break };
                 // Not a frame (never counted in the queue): every frame before it is written.
-                if text == AFTER_CARDS_SENT { app.host.cards_caught_up(); continue; }
-                let len=text.len(); let sent=sink.send(Message::Text(text.into())).await; tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); if sent.is_err() { break; }
+                if out.is(AFTER_CARDS_SENT) { app.host.cards_caught_up(); continue; }
+                let len=out.len(); let sent=sink.send(Message::Text(out.into_text().into())).await; tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); if sent.is_err() { break; }
             }
             Some(value) = terminal_rx.recv() => { if sink.send(Message::Text(within_frame_cap(value.to_string()).into())).await.is_err() { break; } }
             Some(value) = terminal_ctrl_rx.recv() => { if sink.send(Message::Text(within_frame_cap(value.to_string()).into())).await.is_err() { break; } }
@@ -654,41 +703,136 @@ async fn settings_feed(
 /// Largest inbox frame sent whole: the largest WebSocket message a client of this host is held to.
 const INBOX_FRAME_MAX_BYTES: usize = limits::WS_MAX_CLIENT_MESSAGE_BYTES;
 
-/// Partition `items` into non-empty chunks whose serialized `items` JSON array is at most
-/// `max_items_bytes` bytes (C5-20). Never cuts a single item: an item whose JSON alone exceeds
-/// `max_items_bytes` travels alone in its own chunk.
-fn split_inbox_chunks(
+/// The wire form of one published inbox snapshot: the `items` JSON of the whole list and,
+/// built the first time an `acceptParts` subscription needs them, of each C5-20 part. Built once
+/// per snapshot ([InboxWires]) and shared by every subscription of every connection, whose queued
+/// frames hold it ([Outgoing::Inbox]) until they are written.
+struct InboxWire {
+    whole: Arc<str>,
+    /// None: an item failed to serialize (logged once).
+    parts: std::sync::OnceLock<Option<Vec<Arc<str>>>>,
+}
+
+impl InboxWire {
+    /// The `items` JSON of each part of at most [limits::INBOX_PART_MAX_BYTES] (C5-20).
+    fn parts(&self, items: &[goat2_contracts::DecisionItem]) -> Option<&[Arc<str>]> {
+        self.parts
+            .get_or_init(
+                || match split_inbox_parts(items, limits::INBOX_PART_MAX_BYTES) {
+                    Ok(parts) => Some(parts),
+                    Err(_) => {
+                        tracing::error!("an inbox frame failed to split and was not sent");
+                        None
+                    }
+                },
+            )
+            .as_deref()
+    }
+}
+
+/// The wire form of each inbox snapshot that a subscription still holds ([InboxWire]). An entry
+/// lives while its snapshot does (the feed's current value, or a subscription's last sent list);
+/// frames already queued keep their own share of its JSON.
+#[derive(Default)]
+struct InboxWires {
+    wires: std::sync::Mutex<Vec<(InboxSnapshot, Arc<InboxWireCell>)>>,
+    /// Snapshots serialized so far (a test probe).
+    built: AtomicU64,
+}
+
+impl InboxWires {
+    /// The wire form of `items`, serialized by the first subscription that asks for it; the
+    /// others wait for it and share it. None: the list failed to serialize (logged once).
+    fn wire(&self, items: &crate::core::inbox_feed::InboxItems) -> Option<Arc<InboxWireCell>> {
+        let cell = {
+            let mut wires = self.wires.lock().unwrap_or_else(|p| p.into_inner());
+            // A snapshot nobody holds any more is never asked for again: its allocation stays
+            // while a Weak points at it, so its address is not reused by a live one meanwhile.
+            wires.retain(|(snapshot, _)| snapshot.strong_count() > 0);
+            match wires
+                .iter()
+                .find(|(snapshot, _)| std::ptr::eq(snapshot.as_ptr(), Arc::as_ptr(items)))
+            {
+                Some((_, cell)) => cell.clone(),
+                None => {
+                    let cell = Arc::default();
+                    wires.push((Arc::downgrade(items), Arc::clone(&cell)));
+                    cell
+                }
+            }
+        };
+        cell.get_or_init(|| {
+            self.built.fetch_add(1, Ordering::SeqCst);
+            match serde_json::to_string(items.as_ref()) {
+                Ok(whole) => Some(InboxWire {
+                    whole: whole.into(),
+                    parts: std::sync::OnceLock::new(),
+                }),
+                Err(_) => {
+                    tracing::error!("an inbox frame failed to serialize and was not sent");
+                    None
+                }
+            }
+        });
+        cell.get().is_some_and(Option::is_some).then_some(cell)
+    }
+}
+
+type InboxWireCell = std::sync::OnceLock<Option<InboxWire>>;
+/// A snapshot [InboxWires] keeps a wire for, without keeping the snapshot itself.
+type InboxSnapshot = std::sync::Weak<Vec<goat2_contracts::DecisionItem>>;
+
+/// The `items` JSON of non-empty consecutive runs of `items` of at most `max_items_bytes`
+/// each (C5-20). Never cuts an item: one whose JSON alone is over `max_items_bytes` travels
+/// alone. An empty list is one empty part.
+fn split_inbox_parts(
     items: &[goat2_contracts::DecisionItem],
     max_items_bytes: usize,
-) -> Result<Vec<Vec<goat2_contracts::DecisionItem>>, serde_json::Error> {
-    if items.is_empty() {
-        return Ok(vec![Vec::new()]);
-    }
-    let mut chunks: Vec<Vec<goat2_contracts::DecisionItem>> = Vec::new();
-    let mut current: Vec<goat2_contracts::DecisionItem> = Vec::new();
-    // JSON array brackets `[]` take 2 bytes.
-    let mut current_bytes: usize = 2;
+) -> Result<Vec<Arc<str>>, serde_json::Error> {
+    let mut parts = Vec::new();
+    let mut current = String::from("[");
     for item in items {
-        let item_bytes = serde_json::to_string(item)?.len();
-        let added = if current.is_empty() {
-            item_bytes
-        } else {
-            // Leading comma `,` between array elements.
-            1 + item_bytes
-        };
-        if !current.is_empty() && current_bytes + added > max_items_bytes {
-            chunks.push(std::mem::take(&mut current));
-            current_bytes = 2 + item_bytes;
-            current.push(item.clone());
-        } else {
-            current_bytes += added;
-            current.push(item.clone());
+        let item = serde_json::to_string(item)?;
+        // The run's items, the comma before this one and the closing bracket.
+        if current.len() > 1 && current.len() + 1 + item.len() + 1 > max_items_bytes {
+            current.push(']');
+            parts.push(Arc::from(std::mem::replace(
+                &mut current,
+                String::from("["),
+            )));
         }
+        if current.len() > 1 {
+            current.push(',');
+        }
+        current.push_str(&item);
     }
-    if !current.is_empty() {
-        chunks.push(current);
-    }
-    Ok(chunks)
+    current.push(']');
+    parts.push(Arc::from(current));
+    Ok(parts)
+}
+
+/// An `inbox` frame for `sub_id` whose `items` are the shared JSON `items` ([Outgoing::Inbox]):
+/// the frame serialized with no items, cut around its empty `items` array. That key appears
+/// once: inside the JSON string of an id every quote is escaped.
+fn inbox_frame(
+    sub_id: &str,
+    part: Option<goat2_contracts::InboxPart>,
+    items: &Arc<str>,
+) -> Option<Outgoing> {
+    const EMPTY_ITEMS: &str = "\"items\":[]";
+    let empty = serde_json::to_string(&HostFrame::Inbox {
+        sub_id: sub_id.to_owned(),
+        items: Vec::new(),
+        part,
+    })
+    .ok()?;
+    let at = empty.find(EMPTY_ITEMS)?;
+    let key = EMPTY_ITEMS.len() - 2;
+    Some(Outgoing::Inbox {
+        head: empty[..at + key].to_owned(),
+        items: Arc::clone(items),
+        tail: empty[at + EMPTY_ITEMS.len()..].to_owned(),
+    })
 }
 
 /// `subscribe_inbox` (structure/71 I-1, v1 DecisionFeed; C5-20 `acceptParts`): every open item at
@@ -703,11 +847,16 @@ fn split_inbox_chunks(
 /// sent: the parts before it go out, then the `payload_too_large` error frame for this `subId`
 /// ([over_cap_refusal]), and the subscription ends (no later part, no later list); the client
 /// subscribes again with a new `subId`.
+///
+/// Memory: the list's JSON is built once per snapshot for every subscription ([InboxWires]), and
+/// each queued frame shares it ([Outgoing::Inbox]): many subscriptions to a large inbox hold one
+/// copy of it, not one each.
 async fn inbox(
     mut rx: tokio::sync::watch::Receiver<crate::core::inbox_feed::InboxItems>,
     tx: Tx,
     sub_id: String,
     accept_parts: bool,
+    wires: Arc<InboxWires>,
 ) {
     let full = tx.unbounded();
     let mut last: Option<crate::core::inbox_feed::InboxItems> = None;
@@ -723,85 +872,74 @@ async fn inbox(
             .as_ref()
             .is_none_or(|sent| !Arc::ptr_eq(sent, &items) && **sent != *items)
         {
-            let frame = HostFrame::Inbox {
-                sub_id: sub_id.clone(),
-                items: items.as_ref().clone(),
-                part: None,
-            };
+            let wire = wires.wire(&items);
+            let wire = wire
+                .as_ref()
+                .and_then(|cell| cell.get())
+                .and_then(Option::as_ref);
             let single_limit = if accept_parts {
                 limits::INBOX_PART_MAX_BYTES
             } else {
                 INBOX_FRAME_MAX_BYTES
             };
-            match serde_json::to_string(&frame) {
-                Ok(text) if text.len() > single_limit && accept_parts => {
-                    match split_inbox_chunks(items.as_ref(), limits::INBOX_PART_MAX_BYTES) {
-                        Ok(chunks) => {
-                            snapshot_seq += 1;
-                            let snapshot_id = format!("s-{snapshot_seq}");
-                            let total = chunks.len();
-                            let mut serialized = Vec::with_capacity(total);
-                            // C5-28 rule 4: the first part over the cap ends this snapshot.
-                            let mut over_cap: Option<usize> = None;
-                            let mut ok = true;
-                            for (idx, chunk) in chunks.into_iter().enumerate() {
-                                let part_frame = HostFrame::Inbox {
-                                    sub_id: sub_id.clone(),
-                                    items: chunk,
-                                    part: Some(goat2_contracts::InboxPart {
-                                        snapshot_id: snapshot_id.clone(),
-                                        index: u32::try_from(idx).unwrap_or(u32::MAX),
-                                        last: idx + 1 == total,
-                                    }),
-                                };
-                                match serde_json::to_string(&part_frame) {
-                                    Ok(part_text)
-                                        if part_text.len() > limits::HOST_FRAME_MAX_BYTES =>
-                                    {
-                                        over_cap = Some(part_text.len());
-                                        break;
-                                    }
-                                    Ok(part_text) => serialized.push(part_text),
-                                    Err(_) => {
-                                        tracing::error!(
-                                            "a chunked inbox frame failed to serialize and was not sent"
-                                        );
-                                        ok = false;
-                                        break;
-                                    }
+            match wire.and_then(|wire| Some((wire, inbox_frame(&sub_id, None, &wire.whole)?))) {
+                Some((wire, frame)) if frame.len() > single_limit && accept_parts => {
+                    if let Some(parts) = wire.parts(items.as_ref()) {
+                        snapshot_seq += 1;
+                        let snapshot_id = format!("s-{snapshot_seq}");
+                        let total = parts.len();
+                        let mut frames = Vec::with_capacity(total);
+                        // C5-28 rule 4: the first part over the cap ends this snapshot.
+                        let mut over_cap: Option<usize> = None;
+                        let mut ok = true;
+                        for (idx, part) in parts.iter().enumerate() {
+                            let meta = goat2_contracts::InboxPart {
+                                snapshot_id: snapshot_id.clone(),
+                                index: u32::try_from(idx).unwrap_or(u32::MAX),
+                                last: idx + 1 == total,
+                            };
+                            match inbox_frame(&sub_id, Some(meta), part) {
+                                Some(frame) if frame.len() > limits::HOST_FRAME_MAX_BYTES => {
+                                    over_cap = Some(frame.len());
+                                    break;
                                 }
-                            }
-                            if ok {
-                                for part_text in serialized {
-                                    send_text(&full, part_text);
-                                }
-                                if let Some(bytes) = over_cap {
-                                    send(
-                                        &full,
-                                        over_cap_refusal(
-                                            Some("inbox"),
-                                            bytes,
-                                            Some(sub_id.clone()),
-                                            None,
-                                        ),
+                                Some(frame) => frames.push(frame),
+                                None => {
+                                    tracing::error!(
+                                        "a chunked inbox frame failed to serialize and was not sent"
                                     );
-                                    tx.burst_done();
-                                    return;
+                                    ok = false;
+                                    break;
                                 }
-                                tx.burst_done();
-                                refused = false;
                             }
                         }
-                        Err(_) => {
-                            tracing::error!("an inbox frame failed to split and was not sent")
+                        if ok {
+                            for frame in frames {
+                                enqueue(&full, frame);
+                            }
+                            if let Some(bytes) = over_cap {
+                                send(
+                                    &full,
+                                    over_cap_refusal(
+                                        Some("inbox"),
+                                        bytes,
+                                        Some(sub_id.clone()),
+                                        None,
+                                    ),
+                                );
+                                tx.burst_done();
+                                return;
+                            }
+                            tx.burst_done();
+                            refused = false;
                         }
                     }
                 }
-                Ok(text) if text.len() > INBOX_FRAME_MAX_BYTES => {
+                Some((_, frame)) if frame.len() > INBOX_FRAME_MAX_BYTES => {
                     if !warned {
                         tracing::warn!(
                             items = items.len(),
-                            bytes = text.len(),
+                            bytes = frame.len(),
                             "an inbox frame is larger than a WebSocket message; not sent"
                         );
                         warned = true;
@@ -817,12 +955,12 @@ async fn inbox(
                         refused = true;
                     }
                 }
-                Ok(text) => {
-                    send_text(&full, text);
+                Some((_, frame)) => {
+                    enqueue(&full, frame);
                     tx.burst_done();
                     refused = false;
                 }
-                Err(_) => tracing::error!("an inbox frame failed to serialize and was not sent"),
+                None => tracing::error!("an inbox frame failed to serialize and was not sent"),
             }
             last = Some(items);
         }
@@ -1250,7 +1388,7 @@ async fn cards(
     let mut seen = cards_answer(&host, &full, &sub_id, &mut client, remote.as_mut());
     // The writer calls cards_caught_up once these frames are on the socket (P5-S backfill). A peer stream's writer
     // (ws/peer.rs) skips this marker: a peer's cards never start the UI backfill.
-    let _ = full.inner.send(AFTER_CARDS_SENT.to_owned());
+    let _ = full.inner.send(Outgoing::Text(AFTER_CARDS_SENT.to_owned()));
     tx.burst_done();
     loop {
         // Dropped over the cap, or the card feed overflowed this receiver: once the client has
@@ -7244,6 +7382,142 @@ mod tests {
 
         // 3. A part over the host frame cap ends the snapshot and the subscription (C5-28 rule 4):
         // an_inbox_part_over_the_cap_ends_the_snapshot_and_the_subscription.
+    }
+
+    /// An inbox frame joined from shared items JSON ([inbox_frame]) is the frame serde writes,
+    /// whole or as a part, for ids that hold quotes, backslashes, the `"items":[]` key itself
+    /// and control characters.
+    #[test]
+    fn an_inbox_frame_joined_from_shared_items_is_the_serialized_frame() {
+        let items = vec![decision("d1", ""), decision("d2", "\"items\":[]\\")];
+        let shared: Arc<str> = serde_json::to_string(&items).unwrap().into();
+        let part = goat2_contracts::InboxPart {
+            snapshot_id: "s-1".into(),
+            index: 2,
+            last: true,
+        };
+        for sub_id in ["in", "\"items\":[]", "a\\", "x\"y", "\u{fc}\u{1}\n", ""] {
+            for part in [None, Some(part.clone())] {
+                let expected = serde_json::to_string(&HostFrame::Inbox {
+                    sub_id: sub_id.into(),
+                    items: items.clone(),
+                    part: part.clone(),
+                })
+                .unwrap();
+                let frame = inbox_frame(sub_id, part, &shared).expect("an inbox frame");
+                assert!(matches!(frame, Outgoing::Inbox { .. }));
+                assert_eq!(frame.len(), expected.len());
+                assert_eq!(frame.into_text(), expected, "subId {sub_id:?}");
+            }
+        }
+    }
+
+    /// Eight subscriptions (half with acceptParts) to a 3 MB inbox, each on its own connection
+    /// queue that nobody reads: the list is serialized once, every queued frame shares that one
+    /// copy of its items, and the bytes held stay at one list plus its parts however many
+    /// subscriptions there are; the frames still read as the list in order.
+    #[tokio::test]
+    async fn many_subscriptions_to_a_large_inbox_share_one_copy_of_it() {
+        const SUBSCRIPTIONS: usize = 8;
+        let pad = "x".repeat(16 * 1024);
+        let items: Vec<_> = (0..200).map(|n| decision(&format!("h{n}"), &pad)).collect();
+        let list_bytes = serde_json::to_string(&items).unwrap().len();
+        assert!(
+            list_bytes > 3 * limits::INBOX_PART_MAX_BYTES && list_bytes < INBOX_FRAME_MAX_BYTES
+        );
+        let (feed, _) = tokio::sync::watch::channel(Arc::new(items));
+        let wires = Arc::new(InboxWires::default());
+        let mut queues = Vec::new();
+        let mut tasks = Vec::new();
+        for n in 0..SUBSCRIPTIONS {
+            let (raw, rx) = mpsc::unbounded_channel();
+            let tx = Tx::new(raw, 64 << 20).for_subscription();
+            let sub = inbox(
+                feed.subscribe(),
+                tx,
+                format!("s{n}"),
+                n % 2 == 0,
+                wires.clone(),
+            );
+            tasks.push(tokio::spawn(sub));
+            queues.push(rx);
+        }
+        // (items JSON pointer, bytes) of every frame by its place in the snapshot, and the bytes
+        // each frame holds of its own (ids and part fields).
+        let mut shared: HashMap<(bool, usize), (*const u8, usize)> = HashMap::new();
+        let (mut own_bytes, mut wire_bytes) = (0, 0);
+        for (n, rx) in queues.iter_mut().enumerate() {
+            let parts = n % 2 == 0;
+            let mut ids = Vec::new();
+            for index in 0.. {
+                let out = tokio::time::timeout(Duration::from_secs(30), rx.recv())
+                    .await
+                    .expect("a frame")
+                    .expect("open");
+                let Outgoing::Inbox { head, items, tail } = &out else {
+                    panic!("subscription {n} queued its own copy of the list: {out:?}");
+                };
+                let at = shared
+                    .entry((parts, index))
+                    .or_insert((items.as_ptr(), items.len()));
+                assert_eq!(
+                    *at,
+                    (items.as_ptr(), items.len()),
+                    "subscription {n}, frame {index}"
+                );
+                own_bytes += head.len() + tail.len();
+                wire_bytes += out.len();
+                let frame: Value = serde_json::from_str(&out.into_text()).unwrap();
+                assert_eq!(frame["subId"], format!("s{n}"));
+                ids.extend(inbox_ids(&frame));
+                if !parts || frame["part"]["last"] == true {
+                    assert_eq!(parts, frame.get("part").is_some(), "{n}");
+                    break;
+                }
+            }
+            let expected: Vec<String> = (0..200).map(|n| format!("h{n}")).collect();
+            assert_eq!(ids, expected, "subscription {n}");
+        }
+        assert_eq!(
+            wires.built.load(Ordering::SeqCst),
+            1,
+            "the list is serialized once"
+        );
+        assert!(
+            shared.len() > 3,
+            "the parts subscriptions got parts: {}",
+            shared.len()
+        );
+        let held = shared.values().map(|(_, bytes)| bytes).sum::<usize>() + own_bytes;
+        assert!(wire_bytes >= SUBSCRIPTIONS * list_bytes);
+        assert!(
+            held <= 2 * list_bytes + 64 * 1024,
+            "{held} bytes held for {SUBSCRIPTIONS} subscriptions to a {list_bytes}-byte list"
+        );
+        for task in tasks {
+            task.abort();
+        }
+    }
+
+    /// [InboxWires] keeps a snapshot's wire only while something holds the snapshot.
+    #[test]
+    fn an_inbox_wire_is_released_with_its_snapshot() {
+        let wires = InboxWires::default();
+        let first = Arc::new(vec![decision("d1", "")]);
+        let wire = wires.wire(&first).expect("a wire");
+        assert!(Arc::ptr_eq(
+            &wire,
+            &wires.wire(&first).expect("the same wire")
+        ));
+        drop(first);
+        let second = Arc::new(vec![decision("d2", "")]);
+        wires.wire(&second).expect("a wire");
+        assert_eq!(
+            wires.wires.lock().unwrap().len(),
+            1,
+            "the first snapshot's entry is gone"
+        );
+        assert_eq!(wires.built.load(Ordering::SeqCst), 2);
     }
 
     thread_local! {

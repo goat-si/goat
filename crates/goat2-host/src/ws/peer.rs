@@ -270,7 +270,7 @@ async fn upgrade(
 
 async fn peer_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
     let (mut sink, mut stream) = socket.split();
-    let (raw_tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let (raw_tx, mut rx) = mpsc::unbounded_channel::<super::Outgoing>();
     let tx = Tx::new(raw_tx, app.options.queue_cap_bytes);
     // the first frame, exactly once: this host's mesh_hello (contract HostFrame::MeshHello); a host that does not
     // know its own machine yet serves no peer
@@ -328,14 +328,14 @@ async fn peer_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
                     _ => {}
                 }
             }
-            text = rx.recv() => {
-                let Some(text) = text else { break };
+            out = rx.recv() => {
+                let Some(out) = out else { break };
                 // the UI's backfill signal; a peer's cards do not start host work
-                if text == AFTER_CARDS_SENT {
+                if out.is(AFTER_CARDS_SENT) {
                     continue;
                 }
-                let len = text.len();
-                let sent = sink.send(Message::Text(text.into())).await;
+                let len = out.len();
+                let sent = sink.send(Message::Text(out.into_text().into())).await;
                 tx.queued.fetch_sub(len, std::sync::atomic::Ordering::SeqCst);
                 tx.sent.fetch_add(len as u64, std::sync::atomic::Ordering::SeqCst);
                 if sent.is_err() {
