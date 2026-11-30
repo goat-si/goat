@@ -69,3 +69,28 @@ test("a cut output starts after the first whitespace, so a token cut in half is 
   assert.ok(tail.startsWith("line\n"), JSON.stringify(tail.slice(0, 20)));
   assert.equal(outputTail("short"), "short");
 });
+
+import { outputHead } from "../src/items.ts";
+
+test("a dynamic tool's long output keeps its start (v1 truncateDetail), commands keep their end", () => {
+  const long = "BEGIN " + "y".repeat(300 * 1024) + " END";
+  const tool = projectTool(part("mcp__docs__lookup", done({}, long)), "turn", host, "opencode");
+  if (tool.type !== "dynamic_tool") assert.fail(tool.type);
+  assert.equal(tool.output, long); // under the 8 MiB bound: passed whole, the store cuts its blob
+  const muse = projectMuseItem({ itemId: "i", kind: "toolCall", tool: "lookup", status: "completed", args: "{}", visibleOutput: long }, "turn", "turn:i", "2026-01-01T00:00:00Z", "muse");
+  if (muse?.type !== "dynamic_tool") assert.fail(muse?.type);
+  assert.equal(muse.output, long);
+  const command = projectTool(part("bash", done({ command: "yes" }, long)), "turn", host, "opencode");
+  if (command.type !== "command_execution") assert.fail(command.type);
+  assert.ok(command.output!.endsWith(" END") && !command.output!.startsWith("BEGIN"));
+});
+
+test("outputHead keeps whole characters and stops before a token cut in half", () => {
+  const emoji = "\u{1F600}".repeat(100);
+  const head = outputHead(emoji, 31); // 7 whole emoji = 28 bytes; a cut through the 8th is dropped
+  assert.equal(head, "\u{1F600}".repeat(7));
+  assert.equal(JSON.stringify(head).includes("\\ud"), false);
+  const cut = outputHead("line one sk-proj-SECRETTOKEN1234", 20);
+  assert.equal(cut, "line one ");
+  assert.equal(outputHead("short", 10), "short");
+});

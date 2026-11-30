@@ -1,13 +1,13 @@
 import type { ToolPart } from "@opencode-ai/sdk/v2";
 import type { EngineHost } from "../../engine.ts";
-import { item, outputTail } from "../../items.ts";
+import { item, outputHead, outputTail } from "../../items.ts";
 import type { HelperItem } from "../../protocol.ts";
 
 /** v1 toolItems.ts:63-70: a completed tool's output, a failed tool's error text. */
 function toolOutput(part: ToolPart): string | undefined {
   const output = part.state.status === "completed" ? part.state.output : part.state.status === "error" ? part.state.error : undefined;
   if (typeof output !== "string" || output.length === 0) return undefined;
-  return outputTail(output);
+  return output;
 }
 
 // Adapted from toolItems.ts:96-135, 200-250 at 916b5ccc1b2.
@@ -27,7 +27,7 @@ export function projectTool(part: ToolPart, turnId: string, host: EngineHost, in
   }
   const mcp = norm.startsWith("mcp__") || norm.startsWith("goat_");
   if (!mcp && (norm.includes("bash") || norm.includes("shell"))) {
-    return item(base, "command_execution", { input: text("command", "cmd"), ...(output === undefined ? {} : { output }) });
+    return item(base, "command_execution", { input: text("command", "cmd"), ...(output === undefined ? {} : { output: outputTail(output) }) });
   }
   if (!mcp && (norm.includes("edit") || norm.includes("write") || norm.includes("patch"))) {
     return item(base, "file_change", { fileName: text("filePath", "path", "file") || name, patchOmitted: true });
@@ -38,6 +38,6 @@ export function projectTool(part: ToolPart, turnId: string, host: EngineHost, in
   }
   // Inputs may contain credentials: keep tool identity and title, not arbitrary input. The output is
   // kept as v1 did (toolItems.ts:262-279); the helper's redaction and the store's blob rule cover it.
-  return item(base, "dynamic_tool", { toolName: name, input: null, ...(output === undefined ? {} : { output }),
+  return item(base, "dynamic_tool", { toolName: name, input: null, ...(output === undefined ? {} : { output: outputHead(output) }),
     ...(base.title ? { toolSummary: base.title } : {}) });
 }

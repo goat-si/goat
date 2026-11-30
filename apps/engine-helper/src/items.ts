@@ -2,13 +2,16 @@
 // providerThreadId (see ../PROTOCOL.md).
 import type { HelperItem } from "./protocol.ts";
 
-/** The tail of a tool's output an item keeps; the store caps and redacts it again (owner data rule 2026-12-01). */
+/**
+ * A command's output keeps its END, as v1 did (CommandOutputHub.ts:85-101 persistedCommandOutput,
+ * last 256K chars); the store keeps the end of a command too (lane E, slice 1).
+ */
 export const OUTPUT_TAIL_CHARS = 256 * 1024;
 
 /**
- * The last `max` UTF-16 units of `text`. The cut never starts inside a surrogate pair: a lone low
- * surrogate serializes as an escape the Rust driver cannot parse, and the whole record would be
- * dropped. When the text was cut, the tail starts after the first whitespace in its first KiB, so a
+ * The last `max` UTF-16 units of a command's output. The cut never starts inside a surrogate pair: a
+ * lone low surrogate serializes as an escape the Rust driver cannot parse, and the whole record would
+ * be dropped. When the text was cut, the tail starts after the first whitespace in its first KiB, so a
  * token cut in half (which redaction could no longer match) is not kept.
  */
 export function outputTail(text: string, max = OUTPUT_TAIL_CHARS): string {
@@ -18,6 +21,29 @@ export function outputTail(text: string, max = OUTPUT_TAIL_CHARS): string {
   if (space >= 0) tail = tail.slice(space + 1);
   else if (/^[\udc00-\udfff]/.test(tail)) tail = tail.slice(1);
   return tail;
+}
+
+/**
+ * A dynamic (MCP) tool's output keeps its START, as v1 did (WireProjection.ts:38-60,271,280
+ * truncateDetail). The helper passes it up to the store's read bound (8 MiB) and leaves the 256 KiB
+ * blob cut to the store (lane E, slice 1).
+ */
+export const OUTPUT_MAX_BYTES = 8 * 1024 * 1024;
+
+/**
+ * The start of `text`, at most `maxBytes` of UTF-8. The cut is on a whole character (TextEncoder
+ * encodeInto never writes half a surrogate pair, which would serialize as an escape the Rust driver
+ * cannot parse, dropping the whole record) and moves back to the last whitespace in the last KiB, so
+ * a token cut in half (which redaction could no longer match) is not kept.
+ */
+export function outputHead(text: string, maxBytes = OUTPUT_MAX_BYTES): string {
+  if (text.length * 3 <= maxBytes) return text;
+  const { read } = new TextEncoder().encodeInto(text, new Uint8Array(maxBytes));
+  if (read >= text.length) return text;
+  const head = text.slice(0, read);
+  const lastKiB = head.slice(-1024);
+  const space = lastKiB.search(/\s\S*$/);
+  return space >= 0 ? head.slice(0, head.length - lastKiB.length + space + 1) : head;
 }
 
 type Item<T extends HelperItem["type"]> = Extract<HelperItem, { type: T }>;
