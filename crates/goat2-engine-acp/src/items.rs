@@ -570,11 +570,30 @@ fn tool_status(state: &ToolState, turn_end: Option<TurnItemStatus>) -> TurnItemS
     }
 }
 
+/// v1 `update.messageId` of a text chunk (adapter.ts:3966, :3979); empty counts as none
+/// (v1 `messageId || null`, adapter.ts:1520). Full `agent_message` / `agent_thought` updates
+/// keep appending to the open segment as before.
+fn chunk_message_id(update: &Value) -> Option<String> {
+    match update.get("sessionUpdate").and_then(Value::as_str) {
+        Some("agent_message_chunk" | "agent_thought_chunk") => update
+            .get("messageId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned),
+        _ => None,
+    }
+}
+
 #[derive(Debug)]
 struct Segment {
     item_id: ItemId,
     text: String,
     started_ms: i64,
+    /// The agent's `messageId` (v1 `sourceMessageId`): a tool does not close a named segment.
+    message_id: Option<String>,
+    /// Taken at the first visible text (v1 `resolveItemOrdinal` at the first emission,
+    /// adapter.ts:1115-1122, :1304), so a segment that continues across a tool stays above it.
+    ordinal: Option<u32>,
 }
 
 /// The flavor hooks the projector calls.
@@ -807,7 +826,9 @@ impl TurnProjector {
             }
             self.answer.push_str(&segment.text);
             let message_id = MessageId::new(segment.item_id.as_str());
-            let item = self.item(
+            let ordinal = segment.ordinal.unwrap_or_else(|| self.take_ordinal());
+            let item = self.item_at(
+                ordinal,
                 segment.item_id,
                 None,
                 TurnItemStatus::Completed,
@@ -831,7 +852,9 @@ impl TurnProjector {
             if segment.text.trim().is_empty() {
                 return;
             }
-            let item = self.item(
+            let ordinal = segment.ordinal.unwrap_or_else(|| self.take_ordinal());
+            let item = self.item_at(
+                ordinal,
                 segment.item_id,
                 None,
                 TurnItemStatus::Completed,
@@ -850,6 +873,95 @@ impl TurnProjector {
     pub fn close_segments(&mut self, out: &mut Vec<EngineEvent>) {
         self.close_reasoning(out);
         self.close_assistant(out);
+    }
+
+    /// v1 emitTool (adapter.ts:2480-2483): a tool closes only a segment without a `messageId`.
+    fn close_unnamed_segments(&mut self, out: &mut Vec<EngineEvent>) {
+        if self
+            .assistant
+            .as_ref()
+            .is_some_and(|s| s.message_id.is_none())
+        {
+            self.close_assistant(out);
+        }
+        if self
+            .reasoning
+            .as_ref()
+            .is_some_and(|s| s.message_id.is_none())
+        {
+            self.close_reasoning(out);
+        }
+    }
+
+    /// v1 appendText (adapter.ts:1509-1537) for the assistant or reasoning segment: another
+    /// `messageId` closes the open one, an open segment without one takes the first later id.
+    /// Returns the segment's item id.
+    fn append_segment(
+        &mut self,
+        reasoning: bool,
+        text: &str,
+        message_id: Option<String>,
+        out: &mut Vec<EngineEvent>,
+    ) -> ItemId {
+        let current = if reasoning {
+            &self.reasoning
+        } else {
+            &self.assistant
+        };
+        let switches = current.as_ref().is_some_and(
+            |s| matches!((&s.message_id, &message_id), (Some(open), Some(new)) if open != new),
+        );
+        if switches {
+            if reasoning {
+                self.close_reasoning(out);
+            } else {
+                self.close_assistant(out);
+            }
+        }
+        let opens = if reasoning {
+            self.reasoning.is_none()
+        } else {
+            self.assistant.is_none()
+        };
+        if opens {
+            let item_id = self.new_item_id(if reasoning { "reasoning" } else { "assistant" });
+            let segment = Some(Segment {
+                item_id,
+                text: String::new(),
+                started_ms: now_ms(),
+                message_id: None,
+                ordinal: None,
+            });
+            if reasoning {
+                self.reasoning = segment;
+            } else {
+                self.assistant = segment;
+            }
+        }
+        let needs_ordinal = {
+            let segment = if reasoning {
+                &self.reasoning
+            } else {
+                &self.assistant
+            };
+            let segment = segment.as_ref().expect("segment");
+            segment.ordinal.is_none() && !(segment.text.trim().is_empty() && text.trim().is_empty())
+        };
+        let ordinal = needs_ordinal.then(|| self.take_ordinal());
+        let segment = if reasoning {
+            self.reasoning.as_mut()
+        } else {
+            self.assistant.as_mut()
+        }
+        .expect("segment");
+        if segment.message_id.is_none() {
+            segment.message_id = message_id;
+        }
+        if ordinal.is_some() {
+            segment.ordinal = ordinal;
+        }
+        segment.text.push_str(text);
+        segment.item_id.clone()
     }
 
     pub fn tool(&self, tool_call_id: &str) -> Option<&ToolState> {
@@ -983,19 +1095,10 @@ impl TurnProjector {
                     return;
                 };
                 self.close_reasoning(out);
-                if self.assistant.is_none() {
-                    let item_id = self.new_item_id("assistant");
-                    self.assistant = Some(Segment {
-                        item_id,
-                        text: String::new(),
-                        started_ms: now_ms(),
-                    });
-                }
-                let segment = self.assistant.as_mut().expect("segment");
-                segment.text.push_str(&text);
+                let item_id = self.append_segment(false, &text, chunk_message_id(update), out);
                 out.push(EngineEvent::TextDelta {
                     turn_id: self.turn_id.clone(),
-                    item_id: segment.item_id.clone(),
+                    item_id,
                     text,
                 });
             }
@@ -1004,26 +1107,17 @@ impl TurnProjector {
                     return;
                 };
                 self.close_assistant(out);
-                if self.reasoning.is_none() {
-                    let item_id = self.new_item_id("reasoning");
-                    self.reasoning = Some(Segment {
-                        item_id,
-                        text: String::new(),
-                        started_ms: now_ms(),
-                    });
-                }
-                let segment = self.reasoning.as_mut().expect("segment");
-                segment.text.push_str(&text);
+                let item_id = self.append_segment(true, &text, chunk_message_id(update), out);
                 // Reasoning streams as reasoning (live UI, side chat), never as assistant text.
                 out.push(EngineEvent::ContentDelta {
                     turn_id: self.turn_id.clone(),
-                    item_id: segment.item_id.clone(),
+                    item_id,
                     stream_kind: ContentStreamKind::ReasoningText,
                     text,
                 });
             }
             "tool_call" | "tool_call_update" => {
-                self.close_segments(out);
+                self.close_unnamed_segments(out);
                 if self.observe_tool_call(update).is_none() {
                     return;
                 }
@@ -1602,5 +1696,198 @@ mod tests {
         let old: String = (0..3000).map(|i| format!("old {i}\n")).collect();
         let new: String = (0..3000).map(|i| format!("new {i}\n")).collect();
         assert_eq!(counts(&edit(&old, &new)), (None, None));
+    }
+
+    // Gap audit G19: v1 keys text segments by messageId (adapter.ts:1509-1537, :3966) and a tool
+    // closes only a segment without one (adapter.ts:2480-2483).
+    fn chunk(kind: &str, text: &str, message_id: Option<&str>) -> Value {
+        let mut update = json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}});
+        if let Some(id) = message_id {
+            update["messageId"] = json!(id);
+        }
+        update
+    }
+
+    fn tool_between(p: &mut TurnProjector, out: &mut Vec<EngineEvent>) {
+        p.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Read a.rs", "kind": "read", "status": "pending"}), out);
+        p.apply(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "in_progress"}), out);
+        p.apply(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed"}), out);
+    }
+
+    /// (ordinal, text) of each completed assistant (or reasoning) item, in event order.
+    fn texts(out: &[EngineEvent], reasoning: bool) -> Vec<(u32, String)> {
+        out.iter()
+            .filter_map(|e| match e {
+                EngineEvent::ItemCompleted { item, .. } => match &item.body {
+                    TurnItemBody::AssistantMessage { text, .. } if !reasoning => {
+                        Some((item.ordinal, text.clone()))
+                    }
+                    TurnItemBody::Reasoning { text, .. } if reasoning => {
+                        Some((item.ordinal, text.clone()))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn tool_ordinal(out: &[EngineEvent]) -> u32 {
+        out.iter()
+            .find_map(|e| match e {
+                EngineEvent::ItemStarted { item, .. } => Some(item.ordinal),
+                _ => None,
+            })
+            .expect("tool shown running")
+    }
+
+    #[test]
+    fn assistant_text_with_one_message_id_stays_one_item_across_a_tool() {
+        let mut p = projector();
+        let mut out = Vec::new();
+        p.apply(
+            &chunk("agent_message_chunk", "Hello ", Some("m1")),
+            &mut out,
+        );
+        tool_between(&mut p, &mut out);
+        p.apply(&chunk("agent_message_chunk", "world", Some("m1")), &mut out);
+        p.finish(TurnItemStatus::Completed, &mut out);
+        let items = texts(&out, false);
+        assert_eq!(items.len(), 1, "{out:?}");
+        assert_eq!(items[0].1, "Hello world");
+        // v1 resolveItemOrdinal (adapter.ts:1115-1122) fixes the place at the first emission:
+        // the message stays above the tool row it continues across.
+        assert!(items[0].0 < tool_ordinal(&out), "{out:?}");
+        let delta_ids: HashSet<&ItemId> = out
+            .iter()
+            .filter_map(|e| match e {
+                EngineEvent::TextDelta { item_id, .. } => Some(item_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(delta_ids.len(), 1);
+        assert_eq!(p.answer, "Hello world");
+    }
+
+    #[test]
+    fn assistant_text_without_message_id_still_closes_at_a_tool() {
+        let mut p = projector();
+        let mut out = Vec::new();
+        p.apply(&chunk("agent_message_chunk", "Hello ", None), &mut out);
+        tool_between(&mut p, &mut out);
+        p.apply(&chunk("agent_message_chunk", "world", None), &mut out);
+        p.finish(TurnItemStatus::Completed, &mut out);
+        let items = texts(&out, false);
+        let tool = tool_ordinal(&out);
+        assert_eq!(
+            items.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>(),
+            vec!["Hello ", "world"]
+        );
+        assert!(items[0].0 < tool && tool < items[1].0, "{out:?}");
+    }
+
+    #[test]
+    fn thoughts_with_one_message_id_stay_one_item_across_a_tool() {
+        let mut p = projector();
+        let mut out = Vec::new();
+        p.apply(&chunk("agent_thought_chunk", "Think", Some("r1")), &mut out);
+        tool_between(&mut p, &mut out);
+        p.apply(&chunk("agent_thought_chunk", "ing", Some("r1")), &mut out);
+        p.finish(TurnItemStatus::Completed, &mut out);
+        let items = texts(&out, true);
+        assert_eq!(items.len(), 1, "{out:?}");
+        assert_eq!(items[0].1, "Thinking");
+        assert!(items[0].0 < tool_ordinal(&out));
+        // Reasoning keeps streaming as reasoning (P3-T), under the one item's id.
+        let ids: HashSet<&ItemId> = out
+            .iter()
+            .filter_map(|e| match e {
+                EngineEvent::ContentDelta {
+                    item_id,
+                    stream_kind: ContentStreamKind::ReasoningText,
+                    ..
+                } => Some(item_id),
+                EngineEvent::TextDelta { .. } => panic!("reasoning streamed as assistant text"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids.len(), 1);
+
+        let mut p = projector();
+        let mut out = Vec::new();
+        p.apply(&chunk("agent_thought_chunk", "Think", None), &mut out);
+        tool_between(&mut p, &mut out);
+        p.apply(&chunk("agent_thought_chunk", "ing", None), &mut out);
+        p.finish(TurnItemStatus::Completed, &mut out);
+        assert_eq!(texts(&out, true).len(), 2, "{out:?}");
+    }
+
+    #[test]
+    fn another_message_id_after_a_tool_starts_a_new_item() {
+        let mut p = projector();
+        let mut out = Vec::new();
+        p.apply(
+            &chunk("agent_message_chunk", "Hello ", Some("m1")),
+            &mut out,
+        );
+        tool_between(&mut p, &mut out);
+        p.apply(&chunk("agent_message_chunk", "world", Some("m2")), &mut out);
+        p.finish(TurnItemStatus::Completed, &mut out);
+        let items = texts(&out, false);
+        let tool = tool_ordinal(&out);
+        assert_eq!(
+            items.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>(),
+            vec!["Hello ", "world"]
+        );
+        // m1 keeps its place above the tool; m2 opens below it.
+        assert!(items[0].0 < tool && tool < items[1].0, "{out:?}");
+    }
+
+    #[test]
+    fn a_first_chunk_without_message_id_takes_the_first_later_id() {
+        // v1 adapter.ts:1532-1535: agents may omit the first messageId.
+        let mut p = projector();
+        let mut out = Vec::new();
+        p.apply(&chunk("agent_message_chunk", "Hello ", None), &mut out);
+        p.apply(
+            &chunk("agent_message_chunk", "there ", Some("m1")),
+            &mut out,
+        );
+        tool_between(&mut p, &mut out);
+        p.apply(&chunk("agent_message_chunk", "world", Some("m1")), &mut out);
+        p.finish(TurnItemStatus::Completed, &mut out);
+        let items = texts(&out, false);
+        assert_eq!(items.len(), 1, "{out:?}");
+        assert_eq!(items[0].1, "Hello there world");
+    }
+
+    #[test]
+    fn a_markdown_link_cut_by_a_tool_call_stays_whole() {
+        // The shape of the Dev split (synthetic chunks): one message, cut mid-URL by a tool.
+        let mut p = projector();
+        let mut out = Vec::new();
+        p.apply(
+            &chunk(
+                "agent_message_chunk",
+                "See [the thread](conversation://b0575585-8fc2-439d-b246-7",
+                Some("m1"),
+            ),
+            &mut out,
+        );
+        tool_between(&mut p, &mut out);
+        p.apply(
+            &chunk("agent_message_chunk", "6b93df9ee41)).", Some("m1")),
+            &mut out,
+        );
+        p.finish(TurnItemStatus::Completed, &mut out);
+        let items = texts(&out, false);
+        assert_eq!(items.len(), 1, "{out:?}");
+        assert!(
+            items[0]
+                .1
+                .contains("(conversation://b0575585-8fc2-439d-b246-76b93df9ee41)"),
+            "{:?}",
+            items[0].1
+        );
     }
 }
