@@ -16,7 +16,7 @@ it("retains caller tar options and limits sorting to amd64 deb builds", () => {
     ["arm64", "deb", "--atime-preserve"],
     ["x64", "rpm", "--atime-preserve"],
   ] as const) {
-    const env = { TAR_OPTIONS: "--atime-preserve" };
+    const env: NodeJS.ProcessEnv = { TAR_OPTIONS: "--atime-preserve" };
     configureLinuxArchives(env, arch, target);
     assert.deepEqual(env, { TAR_OPTIONS: expected, XZ_DEFAULTS: "-T0" });
   }
