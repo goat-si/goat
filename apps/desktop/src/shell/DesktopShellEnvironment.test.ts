@@ -204,7 +204,9 @@ describe("login shell probe, for real", () => {
         timeoutMs: 15_000,
       });
       const values = extractEnvironmentValues(out, ["PATH", "HOME"]);
-      assert.ok(values.PATH && values.PATH.includes("/usr/bin"), `no PATH from ${shell}`);
+      // The person's own profile decides what PATH holds (mac-studio's ~/.bash_profile sets one without /usr/bin),
+      // so check only that the capture returned an absolute PATH, not what is on it.
+      assert.ok(values.PATH && values.PATH.split(":").some((entry) => entry.startsWith("/")), `no PATH from ${shell}`);
       assert.equal(values.HOME, process.env.HOME);
     });
   }
