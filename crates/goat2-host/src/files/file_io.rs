@@ -324,6 +324,36 @@ pub(crate) fn resolve_asset_file(
     Ok(target)
 }
 
+/// The workspace file an asset URL serves, resolved by [resolve_asset_file] and opened for reading
+/// (P3-R asset route). On Unix it is opened from the held workspace root one name at a time without
+/// following links, so a folder swapped for a link between the check and the open is refused instead
+/// of followed (reviews on fcb161bd0 and 91738bfb8). Returns the file and its resolved path.
+pub(crate) fn open_asset_file(
+    cwd: &str,
+    requested: &str,
+    internal: Option<&Path>,
+) -> Outcome<(File, PathBuf)> {
+    let target = resolve_asset_file(cwd, requested, internal)?;
+    #[cfg(unix)]
+    let file = {
+        let root = paths::normalize_root(cwd).map_err(|_| FileFailure::OperationFailed)?;
+        let (real_root, held) = super::anchored::hold_root(&root).or_else(failed)?;
+        let relative = target
+            .strip_prefix(&real_root)
+            .map_err(|_| FileFailure::ResolvedPathOutsideRoot)?;
+        super::anchored::open_file_in(&held, relative).map_err(|e| match e.raw_os_error() {
+            Some(libc::ELOOP | libc::ENOTDIR) => FileFailure::ResolvedPathOutsideRoot,
+            _ => FileFailure::OperationFailed,
+        })?
+    };
+    #[cfg(not(unix))]
+    let file = open_read(&target).or_else(failed)?;
+    if !file.metadata().or_else(failed)?.is_file() {
+        return Err(FileFailure::PathNotFile);
+    }
+    Ok((file, target))
+}
+
 /// Reads a workspace file (v1 `readFile`), or one page of it when `range` is given (v1
 /// `readFilePage` rules: the page starts on a character boundary and ends on one).
 /// `internal` is the host's own data folder, never readable (v1 `isServerInternalPath`) except

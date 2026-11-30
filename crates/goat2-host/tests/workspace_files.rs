@@ -203,10 +203,30 @@ async fn a_workspace_asset_url_is_minted_and_served() {
         .await
         .unwrap();
     assert_eq!(served.status(), 200);
+    assert_eq!(served.headers()["accept-ranges"], "bytes");
     assert_eq!(
         &served.bytes().await.unwrap()[..],
         b"\x89PNG\r\n\x1a\nbytes"
     );
+    // Pages of a large file (v1 LargeTextViewer fetches 16 KB with a Range header): 206 with only
+    // those bytes, a suffix range, and 416 past the end.
+    let http = reqwest::Client::new();
+    let ranged = |range: &'static str| {
+        http.get(format!("http://{addr}{relative}"))
+            .header("range", range)
+            .send()
+    };
+    let first = ranged("bytes=0-3").await.unwrap();
+    assert_eq!(first.status(), 206);
+    assert_eq!(first.headers()["content-range"], "bytes 0-3/13");
+    assert_eq!(&first.bytes().await.unwrap()[..], b"\x89PNG");
+    let tail = ranged("bytes=-5").await.unwrap();
+    assert_eq!(tail.status(), 206);
+    assert_eq!(tail.headers()["content-range"], "bytes 8-12/13");
+    assert_eq!(&tail.bytes().await.unwrap()[..], b"bytes");
+    let past = ranged("bytes=40-").await.unwrap();
+    assert_eq!(past.status(), 416);
+    assert_eq!(past.headers()["content-range"], "bytes */13");
     // Review on fcb161bd0: an asset URL needs no token once minted, so it never reaches a host file
     // outside the workspace (v1 workspaceAssetFile.ts inspectCanonicalWorkspaceFile): absolute and ~
     // paths, links leading out, .git and the host's data folder are refused at mint.
@@ -245,4 +265,26 @@ async fn a_workspace_asset_url_is_minted_and_served() {
             .unwrap();
         assert_eq!(again.status(), 404);
     }
+}
+
+/// The asset route's Range rules (RFC 9110 14.1.2, one range; anything else serves the whole file).
+#[test]
+fn asset_ranges_follow_http() {
+    use goat2_host::assets::{MAX_WORKSPACE_FILE, RangeAsk, parse_range};
+    assert_eq!(parse_range(None, 10), RangeAsk::Whole);
+    assert_eq!(parse_range(Some("bytes=2-4"), 10), RangeAsk::Bytes(2, 4));
+    assert_eq!(parse_range(Some("bytes=2-"), 10), RangeAsk::Bytes(2, 9));
+    assert_eq!(parse_range(Some("bytes=5-99"), 10), RangeAsk::Bytes(5, 9));
+    assert_eq!(parse_range(Some("bytes=-3"), 10), RangeAsk::Bytes(7, 9));
+    assert_eq!(parse_range(Some("bytes=-30"), 10), RangeAsk::Bytes(0, 9));
+    assert_eq!(parse_range(Some("bytes=10-"), 10), RangeAsk::Unsatisfiable);
+    assert_eq!(parse_range(Some("bytes=-0"), 10), RangeAsk::Unsatisfiable);
+    assert_eq!(parse_range(Some("bytes=0-1"), 0), RangeAsk::Unsatisfiable);
+    assert_eq!(parse_range(Some("bytes=0-1,4-5"), 10), RangeAsk::Whole);
+    assert_eq!(parse_range(Some("bytes=4-2"), 10), RangeAsk::Whole);
+    assert_eq!(parse_range(Some("items=0-1"), 10), RangeAsk::Whole);
+    assert_eq!(
+        parse_range(Some("bytes=0-"), u64::MAX),
+        RangeAsk::Bytes(0, MAX_WORKSPACE_FILE - 1)
+    );
 }
