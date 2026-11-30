@@ -21,7 +21,10 @@
 // of LOG_BUFFER entries: console text from primitive arguments (objects only as their CDP description), exception
 // text, failed requests and HTTP >= 400 responses with method / status / URL. logs(ref, since) finalizes (URLs
 // scrubbed, masked) and admits through the thread's delivery session.
-// Not yet (refused method_not_allowed until their slice): capture / fillSecret / requestHandoff (I4).
+// I4a: capture(requestId, ref) is the person's redacted screenshot path (CaptureRedaction: masks installed and verified
+// before and after the pixels; a refusal writes nothing) plus the thread's dynamic secrets as an extra text mask; the
+// result carries the artifact and what was masked, through the ledger (a replay answers the same artifact).
+// Not yet (refused method_not_allowed until their slice): fillSecret / requestHandoff (I4b).
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import { normalizePreviewUrl } from "../previewUrl.ts";
 import { isSensitiveField, redactText, REDACTION_REPLACEMENT } from "@goat2/secret-redaction";
@@ -48,6 +51,7 @@ import {
   EFFECTING_CDP_METHODS,
   projectCdpEvent,
   projectCdpResult,
+  type CaptureResult,
   type CdpLease,
   createBoundedQueue,
   createReceiptLedger,
@@ -87,8 +91,17 @@ export interface ObserveSources {
   readonly cookies: ReadonlyArray<{ readonly name: string; readonly value: string }>;
 }
 
+/** An agent capture's outcome from the Manager (Screencast.captureScreenshot with the thread's masking). */
+export type AgentCaptureOutcome =
+  | { readonly artifact: { readonly path: string; readonly mimeType: "image/png"; readonly sizeBytes: number }; readonly coverage: NonNullable<CaptureResult["coverage"]> }
+  | "redaction_refused"
+  | "unavailable"
+  | null;
+
 /** The Manager surface the port needs (runtime tab ids). */
 export interface AutomationTabSource {
+  /** A redacted screenshot; maskText masks text a known secret of the thread appears in. Nothing is written on refusal. */
+  capture(runtimeTabId: string, maskText: (text: string) => boolean): Promise<AgentCaptureOutcome>;
   observeSources(runtimeTabId: string): Promise<ObserveSources | "devtools_open" | "unavailable" | null>;
   /** The tab's debugger session, "devtools_open" while DevTools holds it, or null without a live guest. */
   cdp(runtimeTabId: string): Promise<AutomationCdpSession | "devtools_open" | "unavailable" | null>;
@@ -115,6 +128,8 @@ export function runtimeTabIdFor(threadKey: string, tabId: string): string | null
 /** Agent tabs per thread and per desktop process (review P2 on ba281b4: each one starts a page process at once). */
 export const MAX_AGENT_TABS_PER_THREAD = 6;
 export const MAX_AGENT_TABS = 24;
+/** Agent capture results kept for replay. */
+const MAX_KEPT_CAPTURES = 64;
 
 /** Requests remembered per tab to name a failed one (url, method) (bounded). */
 const MAX_TRACKED_REQUESTS = 512;
@@ -260,6 +275,8 @@ export function createAutomationPorts(deps: {
     void session.send("Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0, maxPostDataSize: 0 }).catch(() => undefined);
     return true;
   };
+  /** Capture results by thread + request id, so a replay after a lost reply still gets its artifact (bounded). */
+  const captures = new Map<string, { artifact: NonNullable<CaptureResult["artifact"]>; coverage: NonNullable<CaptureResult["coverage"]> }>();
   /** Collectors whose debugger detached, kept until the next logs() resumes them. */
   const pendingLogs = new Map<string, LogCollector>();
   /** runtime tab id -> agent tab. */
@@ -600,8 +617,27 @@ export function createAutomationPorts(deps: {
         if ("kind" in delivery) return delivery;
         return { ...logs, delivery };
       },
-      async capture() {
-        return { receipt: notYet("capture()") };
+      async capture(requestId, ref) {
+        const checked = live(ref);
+        if ("kind" in checked) return { receipt: checked };
+        const reservation = threadLedger().reserve(requestId, `capture|${ref.tabId}`);
+        if (reservation.kind !== "new") {
+          const kept = captures.get(`${threadKey}|${requestId}`);
+          return kept && reservation.receipt.kind === "dispatched" ? { receipt: reservation.receipt, ...kept } : { receipt: reservation.receipt };
+        }
+        const masking = sessions.masking(threadKey);
+        if ("kind" in masking) return { receipt: threadLedger().settle(requestId, masking) };
+        const outcome = await deps.tabs.capture(ref.tabId, (text) => masking.maskDynamic(text) !== text).catch(() => "unavailable" as const);
+        if (outcome === null) return { receipt: threadLedger().settle(requestId, refusal("tab_closed", `Tab ${ref.tabId} has no live page.`)) };
+        // A capture has no effect on the page, so a refusal (nothing written) is final and true.
+        if (outcome === "redaction_refused")
+          return { receipt: threadLedger().settle(requestId, refusal("redaction_refused", "The page could not be verified as masked; nothing was captured.")) };
+        if (outcome === "unavailable") return { receipt: threadLedger().settle(requestId, refusal("unavailable", "The page could not be captured; try again.")) };
+        const receipt = threadLedger().settle(requestId, { kind: "dispatched", requestId, ref, at: now() });
+        const kept = { artifact: outcome.artifact, coverage: outcome.coverage };
+        captures.set(`${threadKey}|${requestId}`, kept);
+        if (captures.size > MAX_KEPT_CAPTURES) captures.delete(captures.keys().next().value as string);
+        return { receipt, ...kept };
       },
       async fillSecret() {
         return notYet("fillSecret()");

@@ -17,7 +17,7 @@
 import * as path from "node:path";
 import { AsyncLock } from "./asyncLock.ts";
 import { artifactSiteSlug } from "./artifactSiteSlug.ts";
-import { prepareCaptureRedaction, type RedactionDebuggee } from "./CaptureRedaction.ts";
+import { prepareCaptureRedaction, type CaptureCoverage, type RedactionDebuggee } from "./CaptureRedaction.ts";
 import { confirmPreviewPaint } from "./confirmPreviewPaint.ts";
 import type { ControlSessions } from "./ControlSession.ts";
 import { RECORDING_CURSOR_CHANNEL } from "./GuestProtocol.ts";
@@ -316,7 +316,14 @@ export const createScreencast = (deps: {
   };
   const artifactDirectory = (): string => path.resolve(requireArtifacts("resolveArtifactPath").directory);
 
-  const captureScreenshot = (tabId: string): Promise<DesktopPreviewScreenshotArtifact> =>
+  /**
+   * options (agent capture, automation port): maskText masks text a known secret of the thread appears in; onCoverage
+   * receives what was masked, after the second verification and before the file is written.
+   */
+  const captureScreenshot = (
+    tabId: string,
+    options?: { readonly maskText?: (text: string) => boolean; readonly onCoverage?: (coverage: CaptureCoverage) => void },
+  ): Promise<DesktopPreviewScreenshotArtifact> =>
     withCaptureLock(tabId, async () => {
       const artifacts = requireArtifacts("captureScreenshot");
       const wc = deps.requireWebContents(tabId);
@@ -334,6 +341,7 @@ export const createScreencast = (deps: {
           tabId,
           webContentsId: wc.id,
           log: port.log,
+          ...(options?.maskText ? { maskText: options.maskText } : {}),
         });
         try {
           const [confirmed] = await Promise.all([
@@ -349,6 +357,7 @@ export const createScreencast = (deps: {
           image = await capture();
           // And after: a frame that navigated or a mask that broke while the pixels were taken voids them.
           await redaction.verify();
+          options?.onCoverage?.(redaction.coverage());
         } finally {
           await redaction.cleanup();
         }

@@ -151,3 +151,12 @@ their new-tab placeholder and the panel's open or closed state stay as they are,
 "no guest until shown" rule does not apply to agent tabs; at most 6 per thread and 24 per app). v1 ran agent tabs as
 server Playwright sessions. After an app restart an agent tab comes back as an ordinary Browser tab of the thread (no
 guest until shown); the port no longer drives it, and the agent opens a new one.
+
+### Agent capture (automation port, slice I4a)
+
+An agent's capture() is the person's redacted screenshot path (masks installed and verified before and after the pixels
+are taken; a refusal writes no file), with one addition: text or a field value that contains a secret the thread's
+delivery session knows (field values seen in observe(), values GOAT filled, cookies) is masked too. The result carries
+what was masked (fields, texts, frames masked whole, frames left blank). Image, canvas and video pixels are not text
+and are never read or masked: a secret drawn into an image reaches the agent's screenshot (accepted residual, as for
+the person's own captures).

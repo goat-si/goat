@@ -62,6 +62,16 @@ describe("decideFrame", () => {
     assert.equal(decision.maskAllText, false);
   });
 
+  it("agent capture: a known secret of the thread masks the text and the field it appears in", () => {
+    const known = (text: string) => text.includes("Zq8Wn4Tr6Yp");
+    const decision = decideFrame(
+      { fields: [field(0, {}, "Zq8Wn4Tr6Yp"), field(1, {}, "plain")], texts: [{ index: 0, text: "you typed Zq8Wn4Tr6Yp" }, { index: 1, text: "Welcome" }], used: 0, overflow: false },
+      known,
+    );
+    assert.deepEqual(decision.show, [1]);
+    assert.deepEqual(decision.mask, [0]);
+  });
+
   it("masks every text-bearing element once the text budget ran out", () => {
     assert.equal(decideFrame({ fields: [], texts: [], used: CAPTURE_TEXT_BUDGET_BYTES, overflow: true }).maskAllText, true);
   });

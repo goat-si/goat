@@ -40,6 +40,8 @@ export interface RedactionDebuggee {
 type RedactionMessageListener = (event: unknown, method: string, params: unknown, sessionId?: string) => void;
 
 export interface CaptureRedaction {
+  /** What was masked so far (fields, texts, whole frames, hidden frames). */
+  readonly coverage: () => CaptureCoverage;
   /** Step 5 again (also adopts shadow roots made since): throws PreviewCaptureRedactionError on a mismatch. */
   readonly verify: () => Promise<void>;
   /** Step 7: removes sheets, attributes, inline masks and listeners, detaches the sessions it attached. Never throws. */
@@ -47,17 +49,28 @@ export interface CaptureRedaction {
 }
 
 /** Main's decision for one frame (step 4), from the shared ruleset only. */
-export const decideFrame = (collected: CollectedFrame): FrameDecision => ({
+export const decideFrame = (collected: CollectedFrame, maskText?: (text: string) => boolean): FrameDecision => ({
   show: collected.fields
     .filter(
       (field) =>
         !isSensitiveField({ type: field.type, autocomplete: field.autocomplete, name: field.name, id: field.id }) &&
-        redactText(field.value) === field.value,
+        redactText(field.value) === field.value &&
+        !(maskText?.(field.value) ?? false),
     )
     .map((field) => field.index),
-  mask: collected.texts.filter((text) => redactText(text.text) !== text.text).map((text) => text.index),
+  mask: collected.texts.filter((text) => redactText(text.text) !== text.text || (maskText?.(text.text) ?? false)).map((text) => text.index),
   maskAllText: collected.overflow,
 });
+
+/** What a capture masked (agent capture reports it with the artifact). */
+export interface CaptureCoverage {
+  readonly fieldsMasked: number;
+  readonly textsMasked: number;
+  /** Frames whose text was masked whole (text budget spent). */
+  readonly framesMaskedWhole: number;
+  /** Frames left hidden (no mask could be installed or verified there). */
+  readonly framesHidden: number;
+}
 
 interface FrameTreeNode {
   readonly frame: { readonly id: string; readonly parentId?: string };
@@ -129,7 +142,13 @@ export const prepareCaptureRedaction = async (input: {
   readonly log: (line: string) => void;
   /** Test seam: the per-capture random token. */
   readonly token?: string;
+  /**
+   * Agent capture (automation port): text a known secret of the thread appears in is masked too, besides P3-V's rules
+   * (the delivery session's dynamic secrets); undefined for the person's own captures.
+   */
+  readonly maskText?: (text: string) => boolean;
 }): Promise<CaptureRedaction> => {
+  const coverage = { fieldsMasked: 0, textsMasked: 0, framesMaskedWhole: 0, framesHidden: 0 };
   const { debuggee, tabId, webContentsId, log } = input;
   const token = input.token ?? randomToken();
   const showAttribute = `data-goat2-show-${token}`;
@@ -376,7 +395,11 @@ export const prepareCaptureRedaction = async (input: {
       try {
         const collected = await callHelper<CollectedFrame>(frame, "collect", budget);
         budget = Math.max(0, budget - collected.used);
-        await callHelper(frame, "apply", decideFrame(collected));
+        const decision = decideFrame(collected, input.maskText);
+        coverage.fieldsMasked += collected.fields.length - decision.show.length;
+        coverage.textsMasked += decision.mask.length;
+        if (decision.maskAllText) coverage.framesMaskedWhole += 1;
+        await callHelper(frame, "apply", decision);
       } catch (cause) {
         failFrame(frame, "collect", cause);
       }
@@ -402,6 +425,7 @@ export const prepareCaptureRedaction = async (input: {
   }
 
   return {
+    coverage: () => ({ ...coverage, framesHidden: [...frames.values()].filter((frame) => frame.state !== "verified").length }),
     verify: async () => {
       try {
         await verifyFrames();

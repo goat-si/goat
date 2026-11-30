@@ -38,6 +38,8 @@ function harness(openWaitMs = 1000) {
   let sendResult: unknown = {};
   let sendFails = false;
   let sources: unknown = null;
+  const captureCalls: Array<(text: string) => boolean> = [];
+  let captureOutcome: unknown = { artifact: { path: "/artifacts/shot.png", mimeType: "image/png", sizeBytes: 10 }, coverage: { fieldsMasked: 1, textsMasked: 2, framesMaskedWhole: 0, framesHidden: 0 } };
   let next = 0;
   const ports = createAutomationPorts({
     epoch: "0".repeat(32),
@@ -51,6 +53,10 @@ function harness(openWaitMs = 1000) {
       },
     },
     tabs: {
+      capture: async (id, maskText) => {
+        captureCalls.push(maskText);
+        return tabs.get(id)?.webContentsId ? (captureOutcome as never) : null;
+      },
       observeSources: async (id) => (devtools ? "devtools_open" : tabs.get(id)?.webContentsId ? (sources as never) : null),
       cdp: async (id) =>
         devtools
@@ -103,6 +109,8 @@ function harness(openWaitMs = 1000) {
     setSendResult: (value: unknown) => (sendResult = value),
     setSendFails: (value: boolean) => (sendFails = value),
     setSources: (value: unknown) => (sources = value),
+    captureCalls,
+    setCaptureOutcome: (value: unknown) => (captureOutcome = value),
   };
 }
 const flush = () => new Promise((resolve) => setImmediate(resolve));
@@ -537,4 +545,31 @@ test("I3b: a guest replaced during a pending start attaches nothing to the old g
   h.detach();
   h.setDevtools(true);
   assert.equal(((await port.logs({ ...ref, generation: 2 }, 0)) as { reason?: string }).reason, "devtools_open");
+});
+
+test("I4a capture: artifact + coverage through the ledger, replay without a second capture, thread secrets mask text, refusals", async () => {
+  const h = harness();
+  const port = h.ports.portFor(THREAD);
+  const { ref } = await openTab(h, port);
+  h.setSources(echoPage("Zq8Wn4Tr6Yp"));
+  await port.observe(ref);
+  const shot = await port.capture(id(5), ref);
+  assert.equal(shot.receipt.kind, "dispatched");
+  assert.deepEqual(shot.artifact, { path: "/artifacts/shot.png", mimeType: "image/png", sizeBytes: 10 });
+  assert.equal(shot.coverage?.textsMasked, 2);
+  // The extra mask knows the secret the thread learned in observe().
+  const maskText = h.captureCalls[0] as (text: string) => boolean;
+  assert.equal(maskText("you typed Zq8Wn4Tr6Yp"), true);
+  assert.equal(maskText("ordinary words"), false);
+  const replay = await port.capture(id(5), ref);
+  assert.equal(h.captureCalls.length, 1);
+  assert.deepEqual(replay.artifact, shot.artifact);
+  h.setCaptureOutcome("redaction_refused");
+  const refused = await port.capture(id(6), ref);
+  assert.equal((refused.receipt as { reason?: string }).reason, "redaction_refused");
+  assert.equal(refused.artifact, undefined);
+  assert.equal((port.receipt(id(6)) as { reason?: string }).reason, "redaction_refused");
+  const other = h.ports.portFor(OTHER);
+  assert.equal(((await other.capture(id(7), ref)).receipt as { reason?: string }).reason, "not_owner");
+  assert.equal(h.captureCalls.length, 2);
 });

@@ -8,7 +8,8 @@ import { createControlSessions } from "./ControlSession.ts";
 import { createGuestInput } from "./Input.ts";
 import { createAutomationPorts } from "./automation/AutomationPorts.ts";
 import { SNAPSHOT_STYLES } from "./automation/ObservationDraftBuilder.ts";
-import { PreviewAutomationDevToolsOpenError } from "./ManagerErrors.ts";
+import type { CaptureCoverage } from "./CaptureRedaction.ts";
+import { PreviewAutomationDevToolsOpenError, PreviewCaptureRedactionError } from "./ManagerErrors.ts";
 import type { DesktopPreviewAgentTabRequest, DesktopPreviewTabDefaults, PreviewForwardedShortcut } from "./previewContracts.ts";
 import type { PreviewArtifactPort, PreviewPort } from "./previewPort.ts";
 import { createRecording, type Recording } from "./Recording.ts";
@@ -101,6 +102,18 @@ export const createPreviewManager = (
             return () => debuggerOf.off("detach", onDetach);
           },
         };
+      },
+      // Agent capture: the person's redacted screenshot path with the thread's dynamic secrets as an extra text mask.
+      capture: async (tabId, maskText) => {
+        if (store.get().get(tabId)?.webContentsId == null) return null;
+        let coverage: CaptureCoverage | undefined;
+        try {
+          const artifact = await screencast.captureScreenshot(tabId, { maskText, onCoverage: (value) => (coverage = value) });
+          if (!coverage) return "redaction_refused";
+          return { artifact: { path: artifact.path, mimeType: artifact.mimeType, sizeBytes: artifact.sizeBytes }, coverage };
+        } catch (error) {
+          return error instanceof PreviewCaptureRedactionError ? "redaction_refused" : store.get().get(tabId) ? "unavailable" : null;
+        }
       },
       // observe(): Chromium's own snapshots, no page script (ObservationDraftBuilder.ts); cookies for masking only.
       observeSources: async (tabId) => {

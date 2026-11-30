@@ -167,6 +167,11 @@ export interface CaptureResult {
   readonly receipt: AutomationReceipt;
   /** Present only when dispatched: the redacted PNG artifact (desktop artifacts dir). */
   readonly artifact?: { readonly path: string; readonly mimeType: "image/png"; readonly sizeBytes: number };
+  /**
+   * With the artifact: what the redaction masked. Images, canvas and video pixels are not text and are never read or
+   * masked (accepted residual, docs/parity); a hidden frame is painted blank.
+   */
+  readonly coverage?: { readonly fieldsMasked: number; readonly textsMasked: number; readonly framesMaskedWhole: number; readonly framesHidden: number };
 }
 
 export interface AutomationPort {
