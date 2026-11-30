@@ -63,6 +63,7 @@ to members marked offline, including retries and resulting line counts.
 real Pen node and relaytest fleet. `--pen-only` leaves the host stopped and measures Pen's own
 mesh-sync floor. This mode uses prebuilt `relaytest` and `goat2-pen` at
 `~/.cache/goat2/scratch/goat2_parity/rg1b-build/` and the worktree's `target/debug/goat2-host`.
+
 Build both Go binaries from `pen/` into that folder before running; the shell runs disk preflight.
 Every process uses a scratch HOME; the Pen state is the host data directory's `pen/`. Relaytest
 maps each `#i` to a distinct listener and writes the node IDs in `members.txt`. Each listener
@@ -77,15 +78,15 @@ zero auth and control messages are kept separately. Every member's messages, ses
 transitions are in the JSON. Counts include Pen's own mesh sync. The separately measured Pen-only
 run is a floor; subtracting it from a host run is an estimate because the runs' timing and control
 traffic differ. The host's first-use service probe and subsequent card link use the same member
-but distinct sessions. Relaytest's `service_open` and mesh `session_open` events do not carry a
-SID, so concurrently active sessions cannot always be attributed unambiguously to those two service
-uses or to mesh sync.
+but distinct sessions. Relaytest now records the SID on service and mesh events. The harness matches
+each remote stream to a unique service lifetime for that member and reports ambiguous overlaps as
+unattributed; it then counts messages and direction transitions for that SID.
 
 The remote logs `mesh_hello`, `subscribe_cards` and `cards_caught_up` for each card link: the last
 two form one observed application request/answer exchange without setup handshakes. It also records
 the caught-up time from host start for each member. Exact end-to-end sequential exchanges including
 TCP, WebSocket, Noise and auth handshakes are not determined by these observations: TCP handshakes
-are not logged and overlapping sessions cannot always be mapped to the service event. Per-member
+are not logged and overlapping service sessions cannot always be matched to a remote stream. Per-member
 counts of all node messages from host start through caught-up are explicitly labelled upper bounds,
 not round-trip counts. Times use the relay's start wall clock plus its monotonic offsets; remote
 and host event times are wall-clock milliseconds, and debug snapshots are sampled after each target.
@@ -115,3 +116,41 @@ A comparable v1 count is feasible in principle with an instrumented relay and fa
 4. Which v1 configuration should define the comparison: persisted environments, Pen-only roster, SSH hub, or all separately? These paths have distinct startup prerequisites (`packages/client-runtime/src/connection/registry.ts:413-427`, `packages/client-runtime/src/connection/hubProxyDiscovery.ts:367-385`).
 
 NOT RUN: builds, tests, servers, model calls, live network measurements, and v1/GOAT 2 runtime startup. Source inspection only.
+
+## Probe-then-redial delay
+
+On lidge on 2026-12-01 at G1b `78c48763fb2`, two 200-member runs with a pre-seeded
+binding cache and no probes synced in 32,028 and 31,430 ms. They opened 202 `goat2`
+service streams each: two early subscriptions closed and 200 opened after the restart.
+An additional info-logged seeded run synced in 31,509 ms with 200 service opens and no
+probes; it too logged the first session ending at +83 ms and registration at +30,089 ms.
+Two normal diagnostic runs synced in 31,634 and 31,479 ms, with 200 probes and 400 and 401 service
+opens respectively; a normal control synced in 31,401 ms with 200 probes and 403 service opens. Results are from host start, not from fleet creation. The seed uses
+`--seed-bindings`; bindings are sorted by device ID, as required by
+`crates/goat2-contracts/src/machine.rs:13-21,58-75`, and the fake hello names the same
+device (`crates/goat2-parity/mesh-start/fake_pen.py:104`).
+
+In the second normal run the host logged service registered at +79 ms, "pen service
+goat2 ended; starting it again later" at +83 ms, and registered again at +30,089 ms.
+Probe closes ran from +105 to +2,625 ms, after the first session ended. At +5, +10 and
++20 seconds `/debug/mesh` had no link entries; by +40 seconds it had 200 connected
+links, started at +30,092 to +31,372 ms, with no failures in the retained histories.
+Those histories do not retain attempts from a removed link. At +40 seconds relaytest
+had observed 401 service opens and 201 closes, all `piped`, and no session refusals.
+The host waits 30 seconds after a service session ends (`crates/goat2-host/src/pen_service.rs:28-29,78-85`);
+this explains the observed delay without a probe-then-redial wait in Pen or the relay.
+The cause was a snapshot-generation burst that lagged the 16-line watch buffer: the Pen run
+ended 4 ms after registration and the host waited a flat 30-second RETRY. Commit 2829edcba0d
+drains the watch continuously, retaining the newest snapshot and reopening an ended watch;
+an ended run now restarts with a one-second backoff.
+The second diagnostic's Python runner wrote its complete result and reaped its children, but
+the shell wrapper exited 2 after the script was edited during execution; a further clean run
+synced in 31,666 ms with 400 service opens and 200 probes. Its service ended at +314 ms,
+registered again at +30,319 ms, and its 200 retained link dials started at +30,325–31,579 ms
+without a recorded failure.
+
+After 2829edcba0d, three unseeded N=20 runs synced in 755, 389 and 721 ms; three
+unseeded N=200 runs synced in 4,721, 2,585 and 4,072 ms. Two seeded N=200 runs
+synced in 1,600 and 1,359 ms. No host run logged a service end; the three unseeded
+and two seeded N=200 runs each reopened the watch once, and N=20 reopened it zero
+times. Per-run costs, floors and SID splits are in [the baseline](mesh-start-baseline/RESULT.md).

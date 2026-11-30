@@ -1,9 +1,14 @@
 import unittest
 
 from counts import count, gates
+from fake_pen import first_response
 
 
 class CountsTest(unittest.TestCase):
+    def test_unknown_first_control_op(self):
+        self.assertEqual(first_response({'op': 'nonesuch'}, {}), {'error': 'unknown op "nonesuch"'})
+        self.assertEqual(first_response({'op': 'watch.snapshot'}, {'t': 'snapshot'}), {'t': 'snapshot'})
+        self.assertEqual(first_response({'op': 'service.register', 'name': 'goat2', 'port': 5}, {})['t'], 'registered')
     def test_cutoffs_and_probe(self):
         events = [
             {'at': 1, 'kind': 'dial_start', 'streamId': 1},

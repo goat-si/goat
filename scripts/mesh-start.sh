@@ -1,15 +1,15 @@
 #!/bin/sh
-# Usage: mesh-start.sh PEERS OUT_DIR [--enforce-zero] [--real-pen [--pen-only]]
+# Usage: mesh-start.sh PEERS OUT_DIR [--enforce-zero] [--real-pen [--pen-only|--seed-bindings]]
 set -eu
 cd "$(dirname "$0")/.."
-if [ "$#" -lt 2 ]; then echo 'usage: mesh-start.sh PEERS OUT_DIR [--enforce-zero] [--real-pen [--pen-only]]' >&2; exit 2; fi
+if [ "$#" -lt 2 ]; then echo 'usage: mesh-start.sh PEERS OUT_DIR [--enforce-zero] [--real-pen [--pen-only|--seed-bindings]]' >&2; exit 2; fi
 case "$1" in 20|200) ;; *) echo 'PEERS must be 20 or 200' >&2; exit 2;; esac
 peers=$1
 case "$2" in /*) out=$2 ;; *) out=$PWD/$2 ;; esac
 shift 2
 real=0
 for arg in "$@"; do
-    case "$arg" in --real-pen) real=1 ;; --pen-only|--enforce-zero) ;; *) echo "unknown option: $arg" >&2; exit 2 ;; esac
+    case "$arg" in --real-pen) real=1 ;; --pen-only|--enforce-zero|--seed-bindings) ;; *) echo "unknown option: $arg" >&2; exit 2 ;; esac
 done
 base="$HOME/.cache/goat2/scratch/goat2_parity"
 mkdir -p "$base"

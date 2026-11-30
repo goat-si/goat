@@ -28,7 +28,7 @@ def await_condition(description, fn, processes, timeout=120):
     raise RuntimeError(f'{description}: timed out after {timeout}s')
 
 
-def run_real(work, out, peers, binaries, pen_only=False, enforce_zero=False):
+def run_real(work, out, peers, binaries, pen_only=False, enforce_zero=False, seed_bindings=False):
     load = subprocess.check_output(['uptime'], text=True).strip()
     work.mkdir(parents=True, exist_ok=False)
     out.mkdir(parents=True, exist_ok=False)
@@ -40,6 +40,7 @@ def run_real(work, out, peers, binaries, pen_only=False, enforce_zero=False):
     token = secrets.token_urlsafe(24)
     env.update(HOME=str(home), GOAT2_DATA_DIR=str(data), GOAT2_HOST_PORT='0',
                GOAT2_HOST_TOKEN=token, GOAT2_MESH_TEST='1',
+               RUST_LOG='info,goat2_host::pen_service=debug', GOAT2_LOG='info,goat2_host::pen_service=debug',
                PATH=str(binaries) + os.pathsep + os.environ.get('PATH', ''),
                XDG_STATE_HOME=str(home / 'state'))
     for key in ('GOAT2_MESH_REMOTES', 'GOAT2_PEN_HOME', 'GOAT2_PEN_SERVICE', 'GOAT2_PEN_HOSTKEYS', 'GOAT2_PEN_SSH_DIR'):
@@ -86,6 +87,13 @@ def run_real(work, out, peers, binaries, pen_only=False, enforce_zero=False):
         members = {int(i): n for i, n in (line.split() for line in (out / 'members.txt').read_text().splitlines())}
         if set(members) != set(range(1, peers + 1)) or len(set(members.values())) != peers:
             raise RuntimeError('invalid member list')
+        if seed_bindings:
+            mesh = data / 'mesh'
+            mesh.mkdir()
+            bindings = [{'deviceId': f'fake-machine-{i}', 'penNodeId': node,
+                         'firstSeenAt': '2026-12-01T00:00:00Z'} for i, node in members.items()]
+            bindings.sort(key=lambda b: b['deviceId'])
+            (mesh / 'cache.json').write_text(json.dumps({'machines': [], 'bindings': bindings}))
         pen = start([str(binaries / 'goat2-pen'), 'up', '--foreground', '--no-service'], 'pen', child_env=pen_env)
         await_condition('Pen control socket', lambda: (data / 'pen' / 'control.sock').exists(), [pen, relay])
         started = time.monotonic()
@@ -112,17 +120,18 @@ def run_real(work, out, peers, binaries, pen_only=False, enforce_zero=False):
                     member_synced.setdefault(m, round((time.monotonic() - started) * 1000))
                 if got == expected:
                     synced_at = round((time.monotonic() - started) * 1000)
-            for label, delay in [('ready', 0), ('plus10s', 10), ('plus60s', 60)]:
+            for label, delay in [('ready', 0), ('plus5s', 5), ('plus10s', 10), ('plus20s', 20),
+                                 ('plus30s', 30), ('plus40s', 40), ('plus60s', 60)]:
                 if label not in samples and now >= ready_mono + delay:
                     samples[label] = {'cutoffWallMs': ready_wall + delay * 1000,
                                       'observedDelayMs': round((time.monotonic() - ready_mono - delay) * 1000),
                                       'debug': state}
-            if len(samples) == 3 and (pen_only or synced_at is not None):
+            if len(samples) == 7 and (pen_only or synced_at is not None):
                 break
             time.sleep(.1)
-        if len(samples) != 3 or (host and synced_at is None):
+        if len(samples) != 7 or (host and synced_at is None):
             raise RuntimeError('sampling or all-synced deadline exceeded')
-        result = {'peers': peers, 'penOnly': pen_only, 'loadBefore': load, 'observedNode': observed,
+        result = {'peers': peers, 'penOnly': pen_only, 'seedBindings': seed_bindings, 'loadBefore': load, 'observedNode': observed,
                   'members': members, 'membersReadyMs': members_ms, 'hostStartUnixMs': start_wall,
                   'hostReadyMs': None if pen_only else round((ready_mono - started) * 1000),
                   'allSyncedMs': synced_at, 'memberSyncedMs': member_synced, 'samples': samples}
@@ -135,6 +144,9 @@ def run_real(work, out, peers, binaries, pen_only=False, enforce_zero=False):
         for sig, handler in old_handlers.items():
             signal.signal(sig, handler)
         if 'result' in locals():
+            host_log = (out / 'host.log').read_text() if host else ''
+            result['penServiceEnded'] = [line for line in host_log.splitlines() if 'pen service goat2 ended' in line]
+            result['snapshotWatchReopens'] = [line for line in host_log.splitlines() if 'pen snapshot watch ended; opening it again' in line]
             relay_events = events(out / 'relay.jsonl')
             remote_events = events(out / 'remote.jsonl')
             if not relay_events or relay_events[-1].get('ev') != 'summary':

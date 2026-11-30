@@ -170,15 +170,18 @@ def main():
     parser.add_argument('--enforce-zero', action='store_true')
     parser.add_argument('--real-pen', action='store_true')
     parser.add_argument('--pen-only', action='store_true')
+    parser.add_argument('--seed-bindings', action='store_true')
     parser.add_argument('--binaries', type=Path)
     args = parser.parse_args()
+    if args.pen_only and args.seed_bindings:
+        parser.error('--seed-bindings requires a running host')
     if args.real_pen:
         if not args.binaries:
             parser.error('--real-pen requires --binaries')
         from real_run import run_real
-        result = run_real(args.work.resolve(), args.out.resolve(), args.peers, args.binaries.resolve(), args.pen_only, args.enforce_zero)
+        result = run_real(args.work.resolve(), args.out.resolve(), args.peers, args.binaries.resolve(), args.pen_only, args.enforce_zero, args.seed_bindings)
     else:
-        if args.pen_only or args.binaries:
+        if args.pen_only or args.binaries or args.seed_bindings:
             parser.error('--pen-only and --binaries require --real-pen')
         result = run(args.work.resolve(), args.out.resolve(), args.peers, args.enforce_zero)
     print(json.dumps(result, indent=2))

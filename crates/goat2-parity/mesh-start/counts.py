@@ -81,7 +81,35 @@ def relay_counts(relay, remote, members, observed, cutoff_wall, host_start_wall=
                                   'startRelayMs': start, 'endRelayMs': end,
                                   'label': 'all member-node messages from host start to caught-up; upper bound, not round trips'}
     pairs_by_member = {str(i): sum(v['clientToNodeTransitions'] for (n, sid), v in sessions.items() if n == node and sid != 0) for i, node in members.items()}
+    service_sessions = {}
+    for index, node in members.items():
+        opened = [e for e in services if e['to'] == node]
+        records = [e for e in remote if e.get('member') == str(index)]
+        remote_opens = [e for e in records if e['kind'] == 'stream_open']
+        entries = []
+        for e in opened:
+            sid = e['sid']
+            end = next((c['ts_ms'] for c in closed if c['to'] == node and c['sid'] == sid), cutoff)
+            # Relay monotonic offsets and remote wall timestamps are separately truncated to ms.
+            matches = [r for r in remote_opens if e['ts_ms'] - 2 <= r['at'] - origin <= end + 2]
+            # Only attribute when exactly one service interval contains this remote open.
+            matched = []
+            for r in matches:
+                active = [s for s in opened if s['ts_ms'] - 2 <= r['at'] - origin <= next((c['ts_ms'] for c in closed if c['to'] == node and c['sid'] == s['sid']), cutoff) + 2]
+                if len(active) == 1:
+                    matched.append(r)
+            classification = 'unattributed'
+            if len(matched) == 1:
+                stream = matched[0]['streamId']
+                kinds = {r['kind'] for r in records if r.get('streamId') == stream}
+                if 'subscribe_cards' in kinds:
+                    classification = 'link'
+                elif 'hello_sent' in kinds and 'stream_close' in kinds:
+                    classification = 'probe'
+            entries.append({'sid': sid, 'classification': classification, **sessions.get((node, sid), {'messages': 0, 'kinds': {}, 'directionChanges': 0, 'clientToNodeTransitions': 0, 'nodeToClientTransitions': 0})})
+        service_sessions[str(index)] = entries
     return {'relayMessages': len(msgs), 'relayMessagesPerMember': per_member,
+            'serviceSessionsPerMember': service_sessions,
             'sessionMessages': [{'node': n, 'sid': sid, **v} for (n, sid), v in sorted(sessions.items())],
             'relayPairsPerMember': pairs_by_member,
             'relayPairsTotal': sum(v['clientToNodeTransitions'] for (n, sid), v in sessions.items() if sid != 0),

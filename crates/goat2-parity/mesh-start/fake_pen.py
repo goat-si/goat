@@ -30,6 +30,15 @@ def encode(value):
     return json.dumps(value, separators=(',', ':')).encode()
 
 
+def first_response(request, snapshot):
+    op = request.get('op')
+    if op == 'watch.snapshot':
+        return snapshot
+    if op == 'service.register' and request.get('name') == 'goat2':
+        return dict(t='registered', id='fake-registration', name='goat2', port=request['port'])
+    return {'error': f'unknown op "{op}"'}
+
+
 def event(log, kind, **fields):
     log.write(encode(dict(at=time.time_ns() // 1_000_000, kind=kind, **fields)).decode() + '\n')
     log.flush()
@@ -148,12 +157,7 @@ async def run(opts):
             request = json.loads(await r.readline())
             op = request.get('op')
             event(log, 'control', op=op)
-            if op == 'watch.snapshot':
-                answer = snapshot
-            elif op == 'service.register' and request.get('name') == 'goat2':
-                answer = dict(t='registered', id='fake-registration', name='goat2', port=request['port'])
-            else:
-                answer = dict(t='refused', op=op, reason='unsupported operation')
+            answer = first_response(request, snapshot)
             w.write(encode(answer) + b'\n')
             await w.drain()
             if answer.get('t') == 'registered':
@@ -165,7 +169,7 @@ async def run(opts):
                     else:
                         w.write(encode(dict(t='refused', op=request.get('op'), reason='unsupported operation')) + b'\n')
                     await w.drain()
-            else:
+            elif answer.get('t') == 'snapshot':
                 await r.read()  # keep the watch alive until host closes
         except (ValueError, KeyError, ConnectionError, asyncio.IncompleteReadError) as e:
             event(log, 'control_error', error=str(e))

@@ -9,10 +9,10 @@ class RelayCountsTest(unittest.TestCase):
         relay = [{'ev': 'start', 'ts_ms': 0, 'wall_ms': 1000},
                  {'ev': 'msg', 'node': 'n1', 'sid': 1, 'kind': 'data', 'role': 'client', 'ts_ms': 2},
                  {'ev': 'session_open', 'from': 'self', 'to': 'n1', 'ts_ms': 3},
-                 {'ev': 'service_open', 'from': 'self', 'to': 'n1', 'name': 'goat2', 'ts_ms': 4},
+                 {'ev': 'service_open', 'from': 'self', 'to': 'n1', 'sid': 1, 'name': 'goat2', 'ts_ms': 4},
                  {'ev': 'msg', 'node': 'n1', 'sid': 1, 'kind': 'data', 'role': 'client', 'ts_ms': 5},
                  {'ev': 'msg', 'node': 'n1', 'sid': 1, 'kind': 'data', 'role': 'client', 'ts_ms': 6},
-                 {'ev': 'service_close', 'from': 'self', 'to': 'n1', 'name': 'goat2', 'result': 'piped', 'ts_ms': 7},
+                 {'ev': 'service_close', 'from': 'self', 'to': 'n1', 'sid': 1, 'name': 'goat2', 'result': 'piped', 'ts_ms': 7},
                  {'ev': 'msg', 'node': 'n1', 'sid': 1, 'kind': 'data', 'role': 'client', 'ts_ms': 9}]
         remote = [{'kind': 'cards_caught_up', 'member': '1', 'at': 1006}]
         r = relay_counts(relay, remote, {1: 'n1'}, 'self', 1008)
@@ -49,6 +49,27 @@ class RelayCountsTest(unittest.TestCase):
         self.assertEqual(grouped[('member', 1)]['clientToNodeTransitions'], 2)
         self.assertEqual(grouped[('member', 2)]['clientToNodeTransitions'], 2)
         self.assertEqual(grouped[('member', 1)]['nodeToClientTransitions'], 2)
+
+    def test_service_sid_attribution_on_recorded_messages(self):
+        messages = [json.loads(line) for line in Path(__file__).with_name('interleaved-recorded.jsonl').read_text().splitlines()]
+        # Non-overlapping service lifetimes make the remote stream attribution unambiguous.
+        events = [{'ev': 'start', 'wall_ms': 1000, 'ts_ms': 0},
+                  {'ev': 'service_open', 'from': 'self', 'to': 'member', 'name': 'goat2', 'sid': 1, 'ts_ms': 0},
+                  {'ev': 'service_close', 'from': 'self', 'to': 'member', 'name': 'goat2', 'sid': 1, 'ts_ms': 3, 'result': 'piped'},
+                  {'ev': 'service_open', 'from': 'self', 'to': 'member', 'name': 'goat2', 'sid': 2, 'ts_ms': 20}] + messages
+        remote = [{'kind': 'stream_open', 'member': '1', 'streamId': 1, 'at': 1001},
+                  {'kind': 'hello_sent', 'member': '1', 'streamId': 1, 'at': 1002},
+                  {'kind': 'stream_close', 'member': '1', 'streamId': 1, 'at': 1003},
+                  {'kind': 'stream_open', 'member': '1', 'streamId': 2, 'at': 1021},
+                  {'kind': 'subscribe_cards', 'member': '1', 'streamId': 2, 'at': 1022}]
+        entries = relay_counts(events, remote, {1: 'member'}, 'self', 1100)['serviceSessionsPerMember']['1']
+        self.assertEqual([(e['sid'], e['classification']) for e in entries], [(1, 'probe'), (2, 'link')])
+        self.assertEqual([e['clientToNodeTransitions'] for e in entries], [2, 2])
+
+        # Overlapping intervals cannot be assigned by timestamp alone.
+        events[2]['ts_ms'] = 30
+        entries = relay_counts(events, remote, {1: 'member'}, 'self', 1100)['serviceSessionsPerMember']['1']
+        self.assertEqual(entries[1]['classification'], 'unattributed')
 
     def test_probe_and_live_link(self):
         remote = [{'kind': 'stream_open', 'at': 1, 'streamId': 1},
