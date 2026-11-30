@@ -22,7 +22,8 @@ import { FaceGallery, type RenderFace } from "@goat2/bot-face";
 import { NewBotDialog } from "./bot-home/NewBot.tsx";
 import { ThreadMode } from "./threads/ThreadMode.tsx";
 import { WorkerPanel } from "./bot-home/WorkerPanel.tsx";
-import { SETTINGS_ARCHIVED_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_PROVIDERS_PATH } from "./settings/SettingsMode.tsx";
+import { SETTINGS_ARCHIVED_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_PROJECTS_PATH } from "./settings/SettingsMode.tsx";
+import { ProjectsSettingsMain } from "./settings/ProjectsSettingsPage.tsx";
 import { SETTINGS_GROUPS, SettingsNav, settingsSection } from "./settings/SettingsNav.tsx";
 import { PlannedSettingsPage } from "./settings/PlannedSettingsPage.tsx";
 import { NotificationsSettingsMain, SETTINGS_NOTIFICATIONS_PATH } from "./settings/NotificationsPage.tsx";
@@ -351,6 +352,8 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
                 main={<MachinesSettingsMain machineId={ui.settingsSearch?.machine ?? null} onSelect={(machine) => setUi({ settingsSearch: { machine } })} />} />
           : ui.settingsPath === SETTINGS_ARCHIVED_PATH
             ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<ArchivedThreadsMain />} />
+          : ui.settingsPath === SETTINGS_PROJECTS_PATH
+            ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<ProjectsSettingsMain />} />
           : (ui.settingsPath ?? SETTINGS_PROVIDERS_PATH) === SETTINGS_PROVIDERS_PATH
             ? <ProvidersMode ui={ui} setUi={setUi} top={top} rail={rail} nav={settingsNav} />
             : <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<PlannedSettingsPage label={settingsSection(ui.settingsPath!)?.label ?? "Settings"} />} />}

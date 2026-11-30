@@ -1686,13 +1686,13 @@ test("the rail's account avatar replaces the settings gear: its menu opens each 
   await avatar.click();
   await expect(page.getByRole("menuitem", { name: "General", exact: true })).toBeVisible();
   const items = await page.getByRole("menuitem").allTextContents();
-  expect(items).toEqual(["General", "Notifications", "Providers", "Bots", "Machines", "Archived threads", "Demo"]);
+  expect(items).toEqual(["General", "Notifications", "Providers", "Bots", "Machines", "Projects", "Archived threads", "Demo"]);
   await expect(page.getByRole("menuitem", { name: "Demo" })).toHaveAttribute("aria-disabled", "true");
   await page.getByRole("menuitem", { name: "Notifications", exact: true }).click();
   await expect(page.locator('[data-settings-page="notifications"]')).toBeVisible();
   await expect(avatar).toHaveAttribute("aria-current", "page");
   // Every section opens its own page: the Settings nav marks it current.
-  for (const label of ["General", "Notifications", "Providers", "Bots", "Machines", "Archived threads"]) {
+  for (const label of ["General", "Notifications", "Providers", "Bots", "Machines", "Projects", "Archived threads"]) {
     await avatar.click();
     await page.getByRole("menuitem", { name: label, exact: true }).click();
     await expect(page.locator("[data-settings-nav]").getByRole("button", { name: label, exact: true })).toHaveAttribute("aria-current", "page");

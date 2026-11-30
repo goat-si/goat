@@ -2378,6 +2378,16 @@ Sources read from GOAT v1 (`goat-si/goat` at `/Users/jun/Developer/goat`, MIT).
 
 | MCP `thread.interrupt` | `packages/contracts/src/agentSurface/entries/thread.ts:353-390`, `packages/contracts/src/orchestratorMcp.ts:958-981` @ `916b5ccc1b2` | Adapted to local direct children; stopCascade unavailable. GOAT 2 requires a durable key and replays the first outcome with `thread.read` reconciliation; v1 uses domain idempotency and ignores keys with host or stopCascade. GOAT 2 also requires `runId` (v1: optional, newest interruptible run): the keyed receipt expires 24 h after completion, so the named run is what keeps a later retry from interrupting a later run (it answers `already_finished`); callers read the active run with `thread.read` first. Test: `tests/mcp_interrupt.rs` retry with a later run active. |
 
+### P5-U Settings > Projects (2026-11-30)
+
+| GOAT 2 | Source file:line at 916b5ccc1b2 | How |
+|---|---|---|
+| `apps/web/src/v1/components/settings/ProjectSettingsPanel.logic.ts` | `apps/web/src/components/settings/ProjectSettingsPanel.logic.ts:1` | Verbatim lift; `scripts/v1-lift.d/settings-projects.txt` records it. |
+| `apps/web/src/settings/ProjectsSettingsPage.tsx` | `apps/web/src/components/settings/ProjectSettingsPanel.tsx:317`, `:355`, `:576`, `:691`, `:722`; `ProjectDefaultsSettings.tsx:166` | Single-host adaptation: feed, rename, model, archive and removal use GOAT 2 host commands. Removal uses v1 wording for an unknown thread count and the mounted destructive confirm. Project scripts are omitted; another slice owns editing. |
+| `apps/web/src/settings/SettingsNav.tsx`, `SettingsMode.tsx`, `App.tsx` | `apps/web/src/routes/_chat.settings.projects.tsx:1`, `apps/web/src/components/settings/SettingsSidebarNav.tsx:1` | Route and navigation adaptation to the GOAT 2 settings frame. |
+| `apps/web/src/v1/seam/goat2/surfaces.ts`, `surfaces.types.ts` | `apps/web/src/components/ui/toast.tsx:1`, `ProjectSettingsPanel.logic.ts:28` | Typed bridge to v1 toast and rename logic. |
+| `apps/web/src/settings/ProjectsSettingsPage.test.ts`, `apps/web/e2e/settings-projects.spec.ts` | `ProjectSettingsPanel.tsx:355` | New unit and demo-host browser tests. |
+| `apps/web/e2e/boards.spec.ts` | `apps/web/src/components/settings/SettingsSidebarNav.tsx:1` | Extend the existing live-settings navigation assertion for Projects. |
 ## Desktop preload wiring, open-in-editor, quote-reply, table PNG & terminal preview (Neon Worker 11 `goat2_neon_w3_timeline_desktop_wiring`, Wave 3-3, 2026-11-30)
 
 Sources read from GOAT v1 (`goat-si/goat` at `/Users/jun/Developer/goat`, `@916b5ccc1b2`, MIT).

@@ -3,6 +3,8 @@
 // surfaces.ts, and tsconfig.v1.json checks that surfaces.ts implements exactly these declarations. Declarations only,
 // valid under both compiler setups.
 import type { ComponentType, HTMLAttributes, ReactNode, SVGProps } from "react";
+export declare function projectTitleNeedsUpdate(title: string, custom: boolean, next: string, edited: boolean): boolean;
+export declare function projectSettingsToast(type: "error" | "warning", title: string, description?: string): void;
 
 export interface V1ProviderSubagentRowProps {
   readonly provider: import("@goat2/contracts-rs").ServerProviderEntry | null;
