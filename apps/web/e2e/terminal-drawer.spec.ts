@@ -35,11 +35,17 @@ async function openThreadPage(page: Page) {
 // A thread's row in the v1 thread sidebar.
 const threadRow = (page: Page, threadId: string) =>
   page.locator(`[data-sidebar-row="goat2-local:${threadId}"][data-testid=sidebar-row-card]`);
+/** Answers the app's close question: v1 ConfirmDialogHost, mounted at the app root (it replaced window.confirm). */
+async function answerClose(page: Page, title: string | RegExp, answer: "Confirm" | "Cancel") {
+  const dialog = page.getByRole("alertdialog", { name: title });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: answer, exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+}
 
 test("thread shortcut opens Ghostty, echoes input, caps splits and drag, and closes the shell", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  page.on("dialog", (dialog) => { void dialog.accept(); });
   await openThreadPage(page);
   await threadRow(page, "t-copy").click();
   const terminal = page.locator(drawer);
@@ -77,6 +83,7 @@ test("thread shortcut opens Ghostty, echoes input, caps splits and drag, and clo
   await expect.poll(height).toBe(675);
 
   await terminal.getByRole("button", { name: /^Close Demo Terminal/ }).first().click();
+  await answerClose(page, 'Close terminal "Demo Terminal"?', "Confirm");
   await expect(terminal.locator(input)).toHaveCount(3);
   expect(await countFrames(page, "terminal_close")).toBe(1);
   await page.keyboard.press("ControlOrMeta+j");
@@ -250,7 +257,6 @@ test("the TUI hand-off is disabled with the host's reason without a session, for
 });
 
 test("an idle Codex thread opens its session as a drawer terminal; sends are refused while it runs and go through once it is closed", async ({ page }) => {
-  page.on("dialog", (dialog) => { void dialog.accept(); });
   await openThreadPage(page);
   await setEngineRef(page, "t-copy", { driver: "codex", id: "019d-copy" });
   await threadRow(page, "t-copy").click();
@@ -285,6 +291,7 @@ test("an idle Codex thread opens its session as a drawer terminal; sends are ref
   expect(await accepted("while the TUI runs")).toBe(false);
 
   await terminal.getByRole("button", { name: closeTui }).click();
+  await answerClose(page, /^Close terminal "t\d+"\?$/, "Confirm");
   await expect(terminal.getByRole("button", { name: closeTui })).toHaveCount(0);
   expect(await countFrames(page, "terminal_close")).toBe(1);
   await message.fill("after the TUI");

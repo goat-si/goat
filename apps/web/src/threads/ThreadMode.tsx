@@ -288,7 +288,10 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
   sideChatAvailableRef.current = sideChatAvailable;
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.repeat || event.isComposing) return;
+      // The TipTap composer's ProseMirror view prevents the default of every Escape typed in it (prosemirror-view
+      // captureKeyDown), so a prevented Escape from inside an editor still reaches shift+Esc.
+      const editorEscape = event.key === "Escape" && event.target instanceof Element && event.target.closest(".ProseMirror") !== null;
+      if ((event.defaultPrevented && !editorEscape) || event.repeat || event.isComposing) return;
       const key = sideChat.sideChatKey(event);
       if (key === null) return;
       const chats = sideChatsRef.current;

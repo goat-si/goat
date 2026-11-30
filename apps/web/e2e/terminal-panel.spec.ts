@@ -24,6 +24,13 @@ const activeDrawerLabel = async (page: Page) =>
 const panelTab = (page: Page, name: string) => page.getByRole("tab", { name, exact: true });
 const closePanelTab = (page: Page, name: string) =>
   page.locator("[data-right-panel-tabbar]").getByRole("button", { name: `Close ${name}`, exact: true });
+/** Answers the app's close question: v1 ConfirmDialogHost, mounted at the app root (it replaced window.confirm). */
+async function answerClose(page: Page, title: string, answer: "Confirm" | "Cancel") {
+  const dialog = page.getByRole("alertdialog", { name: title });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: answer, exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+}
 
 async function openThread(page: Page) {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -180,20 +187,16 @@ test("closing a terminal tab asks first; cancel keeps it, confirm closes its hos
   page.on("pageerror", (error) => errors.push(error.message));
   const { moved, label } = await moveSecondTerminalToPanel(page);
   const [kept] = await listed(page);
-  const dialogs: string[] = [];
 
-  page.once("dialog", (dialog) => { dialogs.push(dialog.message()); void dialog.dismiss(); });
   await closePanelTab(page, label).click();
-  await expect.poll(() => dialogs.length).toBe(1);
-  expect(dialogs[0]).toContain('Close terminal "Demo Terminal"?');
+  await answerClose(page, 'Close terminal "Demo Terminal"?', "Cancel");
   await expect(inputsOf(page, "right-panel")).toHaveCount(1);
   expect(await listed(page)).toEqual([kept, moved]);
   expect((await frames(page)).filter((frame) => frame.type === "terminal_close")).toHaveLength(0);
 
-  page.once("dialog", (dialog) => { dialogs.push(dialog.message()); void dialog.accept(); });
   await closePanelTab(page, label).click();
+  await answerClose(page, 'Close terminal "Demo Terminal"?', "Confirm");
   await expect.poll(() => listed(page)).toEqual([kept]);
-  expect(dialogs).toHaveLength(2);
   expect((await frames(page)).filter((frame) => frame.type === "terminal_close").map((frame) => frame.terminalId)).toEqual([moved]);
   // Drawn nowhere: the tab (its last one) is gone with the panel, and the drawer still shows only the terminal it kept.
   await expect(page.locator("[data-right-panel-tabbar]")).toHaveCount(0);
@@ -211,6 +214,7 @@ test("close all closes the terminal tabs' host terminals without the single-tab 
   await panelTab(page, label).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Close all" }).click();
   await expect.poll(() => listed(page)).toEqual([kept]);
+  await expect(page.getByRole("alertdialog")).toHaveCount(0);
   expect((await frames(page)).filter((frame) => frame.type === "terminal_close").map((frame) => frame.terminalId)).toEqual([moved]);
   await expect(page.locator("[data-right-panel-tabbar]")).toHaveCount(0);
   await expect(inputsOf(page, "drawer")).toHaveCount(1);
@@ -243,7 +247,6 @@ test("a terminal tab whose terminal the host no longer lists closes", async ({ p
 test("a closed terminal does not come back on a relist; a shell that ended while away is drawn from the layout", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  page.on("dialog", (dialog) => void dialog.accept());
   await openThread(page);
   const toggle = page.locator("[data-terminal-drawer-toggle]");
   await toggle.click();
@@ -263,6 +266,7 @@ test("a closed terminal does not come back on a relist; a shell that ended while
   await expect.poll(() => painted(page, "drawer", "before-it-ended")).toBe(true);
   // The host removes the closed terminal's record.
   await drawer.getByRole("button", { name: /^Close Demo Terminal/ }).nth(2).click();
+  await answerClose(page, 'Close terminal "Demo Terminal"?', "Confirm");
   await expect.poll(() => listed(page)).toEqual([live, ended]);
   await expect(inputsOf(page, "drawer")).toHaveCount(2);
 
