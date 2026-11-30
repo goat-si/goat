@@ -154,10 +154,15 @@ impl LogEvent {
     }
 
     /// The `v` a line carrying this event is written with: [LOG_FORMAT_VERSION], or
-    /// [crate::limits::PROVIDER_SWITCHED_LINE_VERSION] for `provider.switched`.
+    /// [crate::limits::PROVIDER_SWITCHED_LINE_VERSION] for `provider.switched` and for a
+    /// `checkpoint` whose fold holds a pending handoff (so the fence survives compaction moving
+    /// the switch into a sealed segment).
     pub fn line_version(&self) -> u32 {
         match self {
             Self::ProviderSwitched(_) => crate::limits::PROVIDER_SWITCHED_LINE_VERSION,
+            Self::Checkpoint(c) if c.fold.pending_handoff.is_some() => {
+                crate::limits::PROVIDER_SWITCHED_LINE_VERSION
+            }
             _ => LOG_FORMAT_VERSION,
         }
     }
@@ -578,8 +583,8 @@ pub struct InputSteering {
 /// Store validation (lane A, refused as an invalid event otherwise): the thread has started (an
 /// input or a run); `providerInstanceId` differs from the card's and comes with its
 /// `modelSelection`; nothing is in flight (no active run, pending steer, starting input, open
-/// steer or resend hold, or other pending handoff). Queued inputs stay queued and go to the new
-/// instance.
+/// steer or resend hold, open engine request outside a run, or other pending handoff). Queued
+/// inputs stay queued and go to the new instance.
 ///
 /// Fold: `card.engine.providerInstanceId` and `modelSelection` follow the move, `card.engineRef`
 /// clears (the old native session never resumes; the next `run.started` records the new one), and

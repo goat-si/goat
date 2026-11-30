@@ -19,8 +19,11 @@ pub const LOG_FORMAT_VERSION: u32 = 1;
 /// `v` of a `provider.switched` line (C5-24): one above [LOG_FORMAT_VERSION], so a reader that
 /// does not fold the move stops at it (unsupported line: the thread reads as written by a newer
 /// build) instead of skipping it and folding later lines, such as the next `run.started` and its
-/// engine ref, under the old instance. A reader that folds `provider.switched` reads lines up to
-/// this version; every other line stays at [LOG_FORMAT_VERSION].
+/// engine ref, under the old instance. A `checkpoint` whose fold holds a pending handoff is written
+/// at this version too, so the fence survives compaction (the switch moved into a sealed segment,
+/// the hot log starting at that checkpoint). A reader that folds `provider.switched` reads a line
+/// whose `v` equals its event's `LogEvent::line_version`; every other line stays at
+/// [LOG_FORMAT_VERSION].
 pub const PROVIDER_SWITCHED_LINE_VERSION: u32 = 2;
 
 /// Bot instructions limit in characters (Unicode scalar values), checked by serde and by the JSON

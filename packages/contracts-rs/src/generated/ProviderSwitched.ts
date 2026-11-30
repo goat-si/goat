@@ -17,8 +17,8 @@ import type { ProviderInstanceId } from "./ProviderInstanceId.ts";
  * Store validation (lane A, refused as an invalid event otherwise): the thread has started (an
  * input or a run); `providerInstanceId` differs from the card's and comes with its
  * `modelSelection`; nothing is in flight (no active run, pending steer, starting input, open
- * steer or resend hold, or other pending handoff). Queued inputs stay queued and go to the new
- * instance.
+ * steer or resend hold, open engine request outside a run, or other pending handoff). Queued
+ * inputs stay queued and go to the new instance.
  *
  * Fold: `card.engine.providerInstanceId` and `modelSelection` follow the move, `card.engineRef`
  * clears (the old native session never resumes; the next `run.started` records the new one), and

@@ -75,3 +75,30 @@ fn a_provider_switch_line_is_written_as_v2() {
         LOG_FORMAT_VERSION
     );
 }
+
+/// A checkpoint whose fold holds a pending handoff is written at v 2 too, so the fence survives
+/// compaction moving the switch into a sealed segment (C5-24 delta review P1); one without stays
+/// at v 1.
+#[test]
+fn a_checkpoint_holding_a_pending_handoff_is_written_as_v2() {
+    let file: CardFile =
+        serde_json::from_str(include_str!("fixtures/card_file/pending_handoff.json")).unwrap();
+    let pending = LogEvent::Checkpoint(Box::new(Checkpoint {
+        card: file.card.clone(),
+        fold: file.fold.clone(),
+    }));
+    assert_eq!(
+        LogLine::new(9, "2026-11-28T10:00:00Z", pending).v,
+        PROVIDER_SWITCHED_LINE_VERSION
+    );
+    let mut fold = file.fold;
+    fold.pending_handoff = None;
+    let settled = LogEvent::Checkpoint(Box::new(Checkpoint {
+        card: file.card,
+        fold,
+    }));
+    assert_eq!(
+        LogLine::new(9, "2026-11-28T10:00:00Z", settled).v,
+        LOG_FORMAT_VERSION
+    );
+}
