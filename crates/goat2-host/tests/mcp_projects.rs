@@ -53,6 +53,7 @@ async fn project_reads_and_pages_live_projects_for_bots_and_workers() {
     .unwrap();
     for kind in [ThreadKind::Bot, ThreadKind::Worker] {
         let caller = Caller {
+            process_generation: 1,
             thread_id: ThreadId::from("caller"),
             run_id: RunId::from("run"),
             kind,

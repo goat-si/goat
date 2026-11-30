@@ -110,6 +110,7 @@ async fn interrupt_child_fences_finished_run_and_refuses_unrelated() {
     };
     // A call from a run that has ended interrupts nothing (lane E P2): the caller's run fence.
     let ended = goat2_host::api::Caller {
+        process_generation: 1,
         thread_id: caller.thread_id.clone(),
         run_id: "run:ended".into(),
         kind: caller.kind.clone(),

@@ -573,6 +573,7 @@ async fn a_parent_stopping_a_child_while_its_worktree_is_prepared_keeps_the_chil
         })
         .unwrap();
     let caller = goat2_host::api::Caller {
+        process_generation: 1,
         thread_id: parent.clone(),
         run_id,
         kind: ThreadKind::User,

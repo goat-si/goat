@@ -1684,6 +1684,7 @@ fn active_run(t: &T, id: &ThreadId) -> goat2_contracts::RunId {
 
 fn caller(t: &T, id: &ThreadId) -> goat2_host::api::Caller {
     goat2_host::api::Caller {
+        process_generation: 1,
         thread_id: id.clone(),
         run_id: active_run(t, id),
         kind: ThreadKind::User,

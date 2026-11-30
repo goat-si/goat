@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 fn caller(id: &str, kind: ThreadKind) -> Caller {
     Caller {
+        process_generation: 1,
         thread_id: ThreadId::from(id),
         run_id: RunId::from("run"),
         kind,

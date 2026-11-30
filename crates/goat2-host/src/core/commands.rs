@@ -546,7 +546,22 @@ fn digest_of(args: &Value) -> Value {
 }
 
 /// Run one command with the dedupe rule.
+#[derive(Debug, Clone)]
+pub(crate) struct CallerRun {
+    pub thread_id: ThreadId,
+    pub run_id: goat2_contracts::RunId,
+    pub process_generation: u64,
+}
+
 pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
+    handle_merge_back_for(host, frame, None).await
+}
+
+pub(crate) async fn handle_merge_back_for(
+    host: &Host,
+    frame: Command,
+    caller_run: Option<CallerRun>,
+) -> CommandReply {
     // refresh_providers answers within REFRESH_ANSWER_WITHIN of its arrival.
     let arrived = tokio::time::Instant::now();
     // A secret answer is refused before anything keeps it (dedupe cache, logs): lanes E and P2-E
@@ -594,7 +609,7 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
                         if !pause_test_merge(&owned_host, &key).await {
                             return;
                         }
-                        let executed = merge_back(&owned_host, frame).await;
+                        let executed = merge_back(&owned_host, frame, caller_run).await;
                         let _guard = owned_host.inner.command_lock.lock().await;
                         // The durable receipt, including its expiry and uncertain states, is the
                         // authority for every completed retry. Keep only the key for conflicts.
@@ -1130,7 +1145,7 @@ fn merge_rejection(code: crate::mcp::key_domains::merge_back::Rejection) -> Comm
     command_error(reason, message)
 }
 
-async fn merge_back(host: &Host, frame: Command) -> Executed {
+async fn merge_back(host: &Host, frame: Command, caller_run: Option<CallerRun>) -> Executed {
     use crate::core::fork::{merge, merge_receipt as receipt, source};
     use crate::mcp::key_domains::merge_back::{self as domain, Rejection};
     use goat2_contracts::{InputId, InputKind, InputMode, MergeBackSource};
@@ -1316,6 +1331,7 @@ async fn merge_back(host: &Host, frame: Command) -> Executed {
         source: Some(selected),
         request_hash: Some(digest),
         target_boundary: Some(cursor),
+        caller_run,
     };
     let (tx, rx) = oneshot::channel();
     if !host.send(&target_thread_id, Msg::Input(input, tx)) {
@@ -1599,6 +1615,7 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                 host,
                 &thread_id,
                 NewInput {
+                    caller_run: None,
                     from: InputSource::User,
                     kind: None,
                     source: None,
@@ -1733,6 +1750,7 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                     host,
                     &card.id,
                     NewInput {
+                        caller_run: None,
                         from: InputSource::User,
                         kind: None,
                         source: None,
@@ -3310,10 +3328,45 @@ mod dedupe_tests {
         merge_test("bounded").await;
     }
 
+    #[tokio::test]
+    async fn merge_back_caller_ends_after_admission_releases_receipt() {
+        merge_test("fence-ended").await;
+    }
+
+    #[tokio::test]
+    async fn merge_back_stopping_caller_releases_receipt() {
+        merge_test("fence-stopping").await;
+    }
+
+    #[tokio::test]
+    async fn merge_back_replaced_caller_releases_receipt() {
+        merge_test("fence-replaced").await;
+    }
+
+    #[tokio::test]
+    async fn merge_back_concurrent_caller_ending_releases_receipt() {
+        merge_test("fence-concurrent").await;
+    }
+
+    #[tokio::test]
+    async fn merge_back_ended_caller_receipt_absent_after_restart() {
+        merge_test("fence-restart").await;
+    }
+
+    #[tokio::test]
+    async fn merge_back_self_caller_ends_before_actor_step() {
+        merge_test("fence-self").await;
+    }
+
+    #[tokio::test]
+    async fn merge_back_late_turn_started_keeps_stop_fence() {
+        merge_test("fence-late-start").await;
+    }
+
     async fn merge_test(case: &str) {
-        use crate::api::WsHost;
+        use crate::api::{McpHost, SurfaceResult, WsHost};
         use crate::core::HostOptions;
-        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::engine::fake::{FakeCall, FakeEngine, FakeScript};
         use crate::stall::StallRecorder;
         use crate::store::{LaneAStore, ThreadStore};
         use goat2_contracts::{
@@ -3331,6 +3384,11 @@ mod dedupe_tests {
         .unwrap();
         let target = ThreadId::new("concurrent-merge-target");
         let source = ThreadId::new("concurrent-merge-source");
+        let caller_id = if case == "fence-self" {
+            target.clone()
+        } else {
+            ThreadId::new("concurrent-merge-caller")
+        };
         let created = |forked_from| ThreadCreated {
             kind: ThreadKind::User,
             title: "merge".into(),
@@ -3346,19 +3404,25 @@ mod dedupe_tests {
             engine: example.engine.clone(),
             follow_up_mode: FollowUpMode::Followup,
         };
-        store.create(&target, created(None)).unwrap();
+        if case.starts_with("fence-") && case != "fence-self" {
+            store.create(&caller_id, created(None)).unwrap();
+        }
+        let parent = (case == "fence-late-start").then(|| goat2_contracts::ParentRef {
+            thread_id: caller_id.clone(),
+            by_item_id: "item".into(),
+        });
+        let mut target_created = created(None);
+        target_created.parent = parent.clone();
+        store.create(&target, target_created).unwrap();
         let card = store.card(&target).unwrap();
-        store
-            .create(
-                &source,
-                created(Some(ForkedFrom {
-                    thread_id: target.clone(),
-                    epoch: Some(card.epoch),
-                    seq: card.applied_seq,
-                    run_id: None,
-                })),
-            )
-            .unwrap();
+        let mut source_created = created(Some(ForkedFrom {
+            thread_id: target.clone(),
+            epoch: Some(card.epoch),
+            seq: card.applied_seq,
+            run_id: None,
+        }));
+        source_created.parent = parent;
+        store.create(&source, source_created).unwrap();
         store
             .append(
                 &source,
@@ -3379,10 +3443,14 @@ mod dedupe_tests {
                 ],
             )
             .unwrap();
+        let fake = FakeEngine::new(FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        });
         let host = Host::open(
             HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
             store.clone(),
-            Arc::new(FakeEngine::new(FakeScript::default())),
+            Arc::new(fake.clone()),
             StallRecorder::open(dir.path()).unwrap(),
         )
         .unwrap();
@@ -3398,6 +3466,264 @@ mod dedupe_tests {
             }
             serde_json::from_value(value).unwrap()
         };
+        if case == "fence-late-start" {
+            fake.hold_turn_started(&caller_id, true);
+            fake.hold_interrupts(true);
+            let start = serde_json::from_value(serde_json::json!({
+                "type":"send_input", "reqId":"r", "clientRequestId":"late-start-input",
+                "threadId":caller_id, "text":"work", "mode":"followup"
+            }))
+            .unwrap();
+            host.command(start).await.unwrap();
+            let grant = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                loop {
+                    let token = fake.calls().into_iter().find_map(|call| match call {
+                        FakeCall::Start {
+                            thread_id,
+                            mcp_token,
+                            ..
+                        } if thread_id == caller_id => Some(mcp_token),
+                        _ => None,
+                    });
+                    if fake.active_turn(&caller_id).is_some()
+                        && matches!(
+                            host.start_gate_probe(&caller_id),
+                            Some((crate::core::GateState::Waiting, _))
+                        )
+                        && let Some(grant) = token.as_deref().and_then(|token| host.grant(token))
+                    {
+                        break grant;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("turn and waiting gate");
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            assert!(host.send(
+                &caller_id,
+                Msg::Stop {
+                    hold: true,
+                    reply: Some(tx)
+                }
+            ));
+            tokio::time::timeout(std::time::Duration::from_secs(10), rx)
+                .await
+                .expect("Stop reply")
+                .unwrap()
+                .unwrap();
+            assert!(host.runtime_of(&caller_id).unwrap().stopping);
+            fake.hold_turn_started(&caller_id, false);
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                while !matches!(
+                    host.start_gate_probe(&caller_id),
+                    Some((crate::core::GateState::Bound, _))
+                ) {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("late TurnStarted bound");
+            assert!(host.runtime_of(&caller_id).unwrap().stopping);
+            let caller = host.caller(&grant).await.unwrap();
+            let args = crate::api::ThreadMergeBackArgs {
+                source_thread_id: Some(source.clone()),
+                target_thread_id: target.clone(),
+                source_point: crate::api::MergeBackSourcePoint::Run {
+                    run_id: "finished".into(),
+                },
+                client_request_id: key.clone(),
+            };
+            host.authorize_thread_merge_back(&caller, &args)
+                .await
+                .unwrap();
+            match tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                host.thread_merge_back(&caller, args),
+            )
+            .await
+            .expect("merge reply")
+            {
+                SurfaceResult::Error { error } => assert_eq!(error.reason, "no_active_run"),
+                other => panic!("stopping caller must be refused: {other:?}"),
+            }
+            assert_eq!(store.read_after(&target, 0).unwrap().iter().filter(|line| matches!(
+                &line.event, LogEvent::InputAccepted(input) if input.kind == Some(InputKind::MergeBack)
+            )).count(), 0);
+            let count: i64 = host
+                .keys()
+                .durable()
+                .unwrap()
+                .with_db(|db| {
+                    db.query_row("SELECT count(*) FROM merge_back_receipts", [], |row| {
+                        row.get(0)
+                    })
+                })
+                .unwrap();
+            assert_eq!(count, 0, "no admitting or rejected receipt remains");
+            assert_eq!(fake.release_interrupts(&caller_id), 1);
+            host.shutdown().await;
+            return;
+        }
+        if case.starts_with("fence-") {
+            async fn active(host: &Host, id: &ThreadId) -> CallerRun {
+                tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                    loop {
+                        if let Some(rt) = host.runtime_of(id)
+                            && let Some(run_id) = rt.active_run
+                        {
+                            return CallerRun {
+                                thread_id: id.clone(),
+                                run_id,
+                                process_generation: rt.process_generation,
+                            };
+                        }
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .expect("caller run did not start")
+            }
+            let send = |key: &str| {
+                serde_json::from_value(serde_json::json!({
+                    "type":"send_input", "reqId":"r", "clientRequestId":key,
+                    "threadId":caller_id, "text":"work", "mode":"followup"
+                }))
+                .unwrap()
+            };
+            host.command(send("fence-start")).await.unwrap();
+            let caller = active(&host, &caller_id).await;
+            let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+            let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+            MERGE_TEST_ADMIT_PAUSE.lock().unwrap().insert(
+                key.clone(),
+                MergeTestPause {
+                    entered: entered_tx,
+                    release: release_rx,
+                },
+            );
+            let first_host = host.clone();
+            let first_caller = caller.clone();
+            let first_frame = frame(Some("finished"));
+            let first = tokio::spawn(async move {
+                handle_merge_back_for(&first_host, first_frame, Some(first_caller)).await
+            });
+            entered_rx.await.unwrap();
+            let mut concurrent = if case == "fence-concurrent" {
+                Some(Box::pin(handle_merge_back_for(
+                    &host,
+                    frame(Some("finished")),
+                    Some(caller.clone()),
+                )))
+            } else {
+                None
+            };
+            if let Some(second) = concurrent.as_mut() {
+                assert!(futures_util::poll!(second.as_mut()).is_pending());
+            }
+            if case == "fence-stopping" {
+                fake.hold_interrupts(true);
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                assert!(host.send(
+                    &caller_id,
+                    Msg::Stop {
+                        hold: true,
+                        reply: Some(tx)
+                    }
+                ));
+                rx.await.unwrap().unwrap();
+                assert!(host.runtime_of(&caller_id).unwrap().stopping);
+            } else {
+                assert!(fake.finish_turn(&caller_id, "done"));
+                tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                    while host.runtime_of(&caller_id).unwrap().active_run.is_some() {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .expect("caller run did not end");
+            }
+            if case == "fence-replaced" {
+                host.command(send("fence-replacement")).await.unwrap();
+                assert_ne!(active(&host, &caller_id).await.run_id, caller.run_id);
+            }
+            release_tx.send(()).unwrap();
+            assert_eq!(first.await.unwrap().unwrap_err().reason, "no_active_run");
+            if let Some(second) = concurrent {
+                assert_eq!(second.await.unwrap_err().reason, "no_active_run");
+            }
+            let count_receipts = || {
+                host.keys()
+                    .durable()
+                    .unwrap()
+                    .with_db(|db| {
+                        db.query_row(
+                            "SELECT count(*) FROM merge_back_receipts WHERE key = ?1",
+                            [crate::mcp::key_domains::merge_back::key(&key)],
+                            |row| row.get::<_, i64>(0),
+                        )
+                    })
+                    .unwrap()
+            };
+            assert_eq!(count_receipts(), 0);
+            assert_eq!(store.read_after(&target, 0).unwrap().iter().filter(|line| matches!(
+                &line.event, LogEvent::InputAccepted(input) if input.kind == Some(InputKind::MergeBack)
+            )).count(), 0);
+            if case == "fence-restart" {
+                host.shutdown().await;
+                let reopened = Host::open(
+                    HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
+                    store.clone(),
+                    Arc::new(FakeEngine::new(FakeScript::default())),
+                    StallRecorder::open(dir.path()).unwrap(),
+                )
+                .unwrap();
+                reopened.start(&[]).await.unwrap();
+                let count: i64 = reopened
+                    .keys()
+                    .durable()
+                    .unwrap()
+                    .with_db(|db| {
+                        db.query_row(
+                            "SELECT count(*) FROM merge_back_receipts WHERE key = ?1",
+                            [crate::mcp::key_domains::merge_back::key(&key)],
+                            |row| row.get(0),
+                        )
+                    })
+                    .unwrap();
+                assert_eq!(count, 0);
+                reopened.shutdown().await;
+                return;
+            }
+            if case == "fence-stopping" {
+                assert_eq!(fake.release_interrupts(&caller_id), 1);
+                tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                    while host.runtime_of(&caller_id).unwrap().active_run.is_some() {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .unwrap();
+            }
+            if case != "fence-replaced" {
+                host.command(send("fence-retry-start")).await.unwrap();
+            }
+            let next = active(&host, &caller_id).await;
+            assert_ne!(next.run_id, caller.run_id);
+            let accepted =
+                handle_merge_back_for(&host, frame(Some("finished")), Some(next.clone()))
+                    .await
+                    .unwrap();
+            let replay = handle_merge_back_for(&host, frame(Some("finished")), Some(next))
+                .await
+                .unwrap();
+            assert_eq!(accepted.input_id, replay.input_id);
+            assert_eq!(store.read_after(&target, 0).unwrap().iter().filter(|line| matches!(
+                &line.event, LogEvent::InputAccepted(input) if input.kind == Some(InputKind::MergeBack)
+            )).count(), 1);
+            host.shutdown().await;
+            return;
+        }
         if case == "settlement" {
             MERGE_TEST_FAIL_SETTLEMENT
                 .lock()

@@ -108,6 +108,7 @@ mod screen_driver_tests {
 /// A new input for a thread.
 #[derive(Debug, Clone)]
 pub struct NewInput {
+    pub(crate) caller_run: Option<super::commands::CallerRun>,
     pub from: InputSource,
     pub text: String,
     pub attachments: Vec<ChatAttachment>,
@@ -1070,6 +1071,7 @@ impl Actor {
     fn sync_runtime(&self) {
         let busy = !matches!(self.phase, Phase::Idle) || !self.pending().is_empty();
         let running = self.active_run_id();
+        let stopping = matches!(&self.phase, Phase::Running(run) if run.stopping);
         let run_slot = match &self.phase {
             Phase::Running(run) => Some(run.permit.slot()),
             _ => None,
@@ -1104,6 +1106,7 @@ impl Actor {
             }
             let bound = active.is_some();
             rt.active_run = active;
+            rt.stopping = stopping;
             rt.run_slot = if bound { run_slot } else { None };
             rt.session_alive = alive;
             rt.process_generation = pgen;
@@ -1610,6 +1613,16 @@ impl Actor {
     ) -> Result<InputAck, Refusal> {
         // A fenced thread would never run it: refused, never accepted silently.
         if self.is_fenced() {
+            if input
+                .caller_run
+                .as_ref()
+                .is_some_and(|caller| caller.thread_id == self.id)
+            {
+                return Err(Refusal::passing(
+                    Reason::NoActiveRun,
+                    "the calling run is no longer active, so nothing was written",
+                ));
+            }
             return Err(fenced_refusal());
         }
         let card = self
@@ -1674,12 +1687,29 @@ impl Actor {
             let order = self.host.publish_order(&self.id);
             let _ordered = order.lock().expect("publish order");
             let mut archived = false;
+            let mut caller_ended = false;
             let appended = self
                 .host
                 .inner
                 .store
                 .append_recovery_decided(&self.id, boundary, &mut |card| {
-                    if accepted.kind == Some(InputKind::MergeBack) && card.archived_at.is_some() {
+                    // Store slot -> runtime mutex; runtime_update closures do not take store locks.
+                    // For another thread its run can end after this snapshot and before the append.
+                    let caller_live = input.caller_run.as_ref().is_none_or(|caller| {
+                        let runtime = self.host.runtime_of(&caller.thread_id);
+                        if caller.thread_id == self.id {
+                            !self.is_fenced()
+                                && matches!(&self.phase, Phase::Running(run) if run.run_id == caller.run_id && !run.stopping)
+                                && runtime.is_some_and(|rt| rt.process_generation == caller.process_generation && rt.fenced.is_none())
+                        } else {
+                            runtime.is_some_and(|rt| rt.active_run.as_ref() == Some(&caller.run_id)
+                                && rt.process_generation == caller.process_generation && !rt.stopping && rt.fenced.is_none())
+                        }
+                    });
+                    if !caller_live {
+                        caller_ended = true;
+                        Vec::new()
+                    } else if accepted.kind == Some(InputKind::MergeBack) && card.archived_at.is_some() {
                         archived = true;
                         Vec::new()
                     } else {
@@ -1695,6 +1725,9 @@ impl Actor {
                     )
                 })?
                 .ok_or_else(|| {
+                    if caller_ended {
+                        return Refusal::passing(Reason::NoActiveRun, "the calling run is no longer active, so nothing was written");
+                    }
                     if archived {
                         return Refusal::new(Reason::NotAllowed, "merge target is archived");
                     }
@@ -1754,6 +1787,7 @@ impl Actor {
                 if let Phase::Running(run) = &mut self.phase {
                     run.stopping = true;
                     let (turn, run_id) = (run.turn_id.clone(), run.run_id.clone());
+                    self.host.runtime_update(&self.id, |rt| rt.stopping = true);
                     self.stop_wait_children(&run_id);
                     self.interrupt_or_fence(&turn).await;
                 }
@@ -2164,6 +2198,7 @@ impl Actor {
         match self
             .accept_with(
                 NewInput {
+                    caller_run: None,
                     from: InputSource::System,
                     text,
                     attachments: Vec::new(),
@@ -3001,6 +3036,7 @@ impl Actor {
                 }
                 rt.busy = true;
                 rt.active_run = Some(run_id.clone());
+                rt.stopping = false;
                 rt.run_slot = Some(slot);
                 rt.session_alive = true;
                 rt.process_generation = pgen;
@@ -3914,12 +3950,10 @@ impl Actor {
     ) {
         let fence = self.host.fence_lock(&self.id);
         let fenced = fence.lock_owned().await;
-        // Built under the fence: MCP writes for the run in the start window are all in by now.
-        let events = events(self);
-        self.append(events);
         self.host.runtime_update(&self.id, |rt| {
             if rt.active_run.as_ref() == Some(run_id) {
                 rt.active_run = None;
+                rt.stopping = false;
                 rt.run_slot = None;
             }
             // A late TurnStarted must not republish the ended run.
@@ -3927,6 +3961,9 @@ impl Actor {
                 gate.state.send_if_modified(super::refuse);
             }
         });
+        // Built under the fence: MCP writes for the run in the start window are all in by now.
+        let events = events(self);
+        self.append(events);
         drop(fenced);
         self.stop_wait_children(run_id);
         self.host.forget_wait_mode(run_id);
@@ -3944,6 +3981,15 @@ impl Actor {
         let Phase::Running(run) = std::mem::replace(&mut self.phase, Phase::Idle) else {
             return;
         };
+        // Publish the end alongside the phase change, before any async cleanup.
+        self.host.runtime_update(&self.id, |rt| {
+            rt.active_run = None;
+            rt.stopping = false;
+            rt.run_slot = None;
+            if let Some(gate) = rt.start_gate.take() {
+                gate.state.send_if_modified(super::refuse);
+            }
+        });
         let mut events = Vec::new();
         // A start whose answer was lost (its turn was never accepted): the inputs still queued
         // are held as maybe delivered. Without this, an agent's request in the start window
@@ -4088,14 +4134,6 @@ impl Actor {
                 &rt.last_answer,
             );
         }
-        self.host.runtime_update(&self.id, |rt| {
-            rt.active_run = None;
-            rt.run_slot = None;
-            // A late TurnStarted must not republish the ended run.
-            if let Some(gate) = rt.start_gate.take() {
-                gate.state.send_if_modified(super::refuse);
-            }
-        });
         drop(fenced);
         if run.no_cascade {
             // Interrupted on its own: the waits on its children end with it, the children run on.
@@ -4357,6 +4395,7 @@ impl Actor {
         // A run a Stop or an earlier interrupt already reached is not interrupted again: a
         // second engine interrupt that fails would stop the whole session.
         let already = std::mem::replace(&mut run.stopping, true);
+        self.host.runtime_update(&self.id, |rt| rt.stopping = true);
         if !already && turn_id.is_empty() {
             self.finish_run(RunOutcome::Interrupted, reason).await;
         } else if !already {
@@ -4382,6 +4421,9 @@ impl Actor {
             Phase::Running(run) => std::mem::replace(&mut run.stopping, true),
             _ => false,
         };
+        if matches!(&self.phase, Phase::Running(_)) {
+            self.host.runtime_update(&self.id, |rt| rt.stopping = true);
+        }
         match &mut self.phase {
             // Preparing a workspace is work that has not started yet either (v1 ChildNeedsStop
             // counts preparing): hold, so the input waits once the preparation ends instead of
@@ -4655,6 +4697,7 @@ impl Actor {
                 expiring,
             );
             Some(NewInput {
+                caller_run: None,
                 from: InputSource::System,
                 text,
                 attachments: Vec::new(),
@@ -4975,6 +5018,7 @@ impl Actor {
             self.phase = Phase::Idle;
             self.host.runtime_update(&self.id, |rt| {
                 rt.active_run = None;
+                rt.stopping = false;
                 rt.run_slot = None;
             });
             if let Some(run_id) = run_id {
@@ -5190,6 +5234,7 @@ pub(crate) fn wake_input(outcome: &ChildOutcome, child_title: &str) -> NewInput 
         outcome.child_thread_id, child_title, status, outcome.summary
     );
     NewInput {
+        caller_run: None,
         from: InputSource::Child {
             thread_id: outcome.child_thread_id.clone(),
         },
@@ -5429,6 +5474,7 @@ mod fork_guard_tests {
         actor
             .send(Msg::Input(
                 NewInput {
+                    caller_run: None,
                     from: InputSource::System,
                     text: "merged result".into(),
                     attachments: vec![],
@@ -5459,6 +5505,7 @@ mod fork_guard_tests {
         actor
             .send(Msg::Input(
                 NewInput {
+                    caller_run: None,
                     from: InputSource::System,
                     text: "merged result".into(),
                     attachments: vec![],
@@ -5496,6 +5543,7 @@ mod fork_guard_tests {
         actor
             .send(Msg::Input(
                 NewInput {
+                    caller_run: None,
                     from: InputSource::System,
                     text: "normal send".into(),
                     attachments: vec![],

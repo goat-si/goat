@@ -405,6 +405,7 @@ pub struct McpGrant {
 pub struct Caller {
     pub thread_id: ThreadId,
     pub run_id: RunId,
+    pub process_generation: u64,
     pub kind: ThreadKind,
 }
 

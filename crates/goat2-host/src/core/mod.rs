@@ -163,6 +163,9 @@ pub struct Runtime {
     pub process_generation: u64,
     pub session_alive: bool,
     pub active_run: Option<RunId>,
+    /// A stop or interrupt has reached the run. Cleared when the run ends or a new run is
+    /// published; never cleared for the same run while it is stopping.
+    pub stopping: bool,
     /// Engine-native subagents of this session still working (they outlive their turn and keep
     /// the engine; stopping the host ends them too).
     pub live_subagents: usize,
@@ -1764,6 +1767,7 @@ impl Host {
             rt.session_alive = true;
             rt.process_generation = process_generation;
             rt.active_run = None;
+            rt.stopping = false;
             rt.run_slot = None;
             rt.report = None;
             rt.notified.clear();
@@ -2481,6 +2485,39 @@ impl Host {
         let run_id =
             commands::ask(self, thread_id, |tx| Msg::StartQueued(input_id.clone(), tx)).await?;
         Ok(QueuedStart { run_id })
+    }
+}
+
+#[cfg(test)]
+mod start_gate_tests {
+    use super::*;
+    use crate::store::LaneAStore;
+
+    #[tokio::test]
+    async fn late_start_gate_binding_preserves_stopping_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        let id = ThreadId::new("late-gate-caller");
+        let run = RunId::new("late-gate-run");
+        let permit = host
+            .inner
+            .sched
+            .acquire(sched::Priority::Human)
+            .await
+            .unwrap();
+        host.open_start_gate(&id, &run, 1, permit.slot());
+        host.runtime_update(&id, |rt| rt.stopping = true);
+        host.bind_start_gate(&id, 1, &run);
+        let runtime = host.runtime_of(&id).unwrap();
+        assert_eq!(runtime.active_run.as_ref(), Some(&run));
+        assert!(runtime.stopping, "late TurnStarted cleared Stop");
     }
 }
 
