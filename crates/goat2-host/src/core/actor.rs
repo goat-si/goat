@@ -3393,6 +3393,26 @@ impl Actor {
             .find(|q| q.request_id == r.request_id)
             .cloned()
             .ok_or_else(|| Refusal::new(Reason::RequestNotFound, "request is not open"))?;
+        // An agent's own ask past its expiresAt takes no answer (v1 DecisionInbox answers only
+        // "expires_at > now"): it closes as expired now, then the answer is refused.
+        if r.outcome != RequestOutcome::Expired
+            && crate::bot::asks::is_agent_ask(&request)
+            && crate::bot::asks::expired(&request)
+        {
+            let expire = Resolution {
+                request_id: r.request_id.clone(),
+                outcome: RequestOutcome::Expired,
+                option_id: None,
+                text: None,
+                answers: None,
+                answered_by: None,
+            };
+            Box::pin(self.resolve(expire)).await?;
+            return Err(Refusal::new(
+                Reason::NotAllowed,
+                "this ask expired before it was answered",
+            ));
+        }
         // An agent's own ask closes `expired` only once its expiresAt passed (the host's
         // expiry timer, v1 DecisionInbox.expire); nobody answers it that way early.
         let expiring = r.outcome == RequestOutcome::Expired

@@ -79,7 +79,7 @@ fn caller_limit(host: &Host, caller: &Caller) -> Option<RuntimeMode> {
         .map(|c| c.engine.runtime_mode.clone())
 }
 
-fn human_required(kind: &RequestKind) -> bool {
+pub(crate) fn human_required(kind: &RequestKind) -> bool {
     // Only a person can sign in, type a secret or finish a step on a handed-over screen; a
     // newer kind this host does not know needs the person too (never granted to an agent).
     matches!(
@@ -115,6 +115,9 @@ fn project(
         .open_requests
         .into_iter()
         .filter(|r| resend || r.kind != RequestKind::Resend)
+        // An agent's ask past its expiresAt is no longer open, even before the expiry timer
+        // closes it (v1 DecisionInbox runs expire() first on every read).
+        .filter(|r| !(super::asks::is_agent_ask(r) && super::asks::expired(r)))
         .collect();
     if open.is_empty() {
         return Vec::new();
@@ -511,6 +514,11 @@ pub(crate) async fn escalate(
                 .unwrap_or(item);
             SurfaceResult::ok(json!({ "item": item, "escalation": escalation }))
         }
+        Err("routes_unwritable") => err(
+            ErrorCode::Unavailable,
+            "routes_unwritable",
+            "the escalation could not be saved; try again",
+        ),
         Err(_) => err(
             ErrorCode::PermissionDenied,
             "not_allowed",

@@ -796,7 +796,7 @@
     "path": "decision.list",
     "name": "goat_decision_list",
     "summary": "List open decisions and questions of this thread and its workers.",
-    "description": "List the open decisions and questions asked in this thread and in the worker threads it started, as inbox items with their asking thread (from.threadId) and parent (from.parentThreadId). Example: goat_decision_list {status: \"open\"}.",
+    "description": "List the decisions and questions asked in this thread and in the worker threads it started, as inbox items with their asking thread (from.threadId) and parent (from.parentThreadId): open ones by default, or history with status answered, expired or withdrawn. Example: goat_decision_list {status: \"open\"}.",
     "effect": "read",
     "requires": "thread",
     "inputSchema": {

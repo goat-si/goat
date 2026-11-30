@@ -32,6 +32,25 @@ fn guards() -> GuardOptions {
     }
 }
 
+/// A host whose expiry timer does not run during the test (an answer must meet the deadline
+/// itself).
+async fn setup_slow_expiry() -> T {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let (store, _) = LaneAStore::open(&path).unwrap();
+    let stall = StallRecorder::open(&path).unwrap();
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let mut opts = options(path, 1);
+    opts.bot_guards.expiry_tick = Duration::from_secs(3600);
+    let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+    T { host, fake, dir }
+}
+
 fn options(path: std::path::PathBuf, generation: u64) -> HostOptions {
     HostOptions {
         idle_stop: Duration::from_secs(30),
@@ -2187,4 +2206,59 @@ async fn inbox_items_carry_kind_bot_counted_and_dock() {
     let dock = item.dock.as_ref().unwrap();
     assert_eq!(dock.thread_id, id);
     assert_eq!(dock.request_id.as_str(), handoff.handoff_id);
+}
+
+#[tokio::test]
+async fn an_answer_past_the_deadline_is_refused_and_the_ask_expires() {
+    let t = setup_slow_expiry().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "dl-1", "decide").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let soon = (chrono::Utc::now() + chrono::Duration::milliseconds(300)).to_rfc3339();
+    let SurfaceResult::NeedsHuman { handoff, .. } = t
+        .host
+        .request_ask(&me, ask_args("Ship tonight?", Some(soon)))
+        .await
+    else {
+        panic!()
+    };
+    t.fake.finish_turn(&id, "Asked.");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // The timer has not run; the deadline still holds.
+    assert!(
+        listed(&t, &me).await.is_empty(),
+        "an overdue ask is not listed open"
+    );
+    let late = command(
+        &t,
+        serde_json::json!({
+            "type": "resolve_request", "reqId": "r", "clientRequestId": "late-1",
+            "threadId": id, "requestId": handoff.handoff_id, "outcome": "decided", "optionId": "a",
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(late.reason, "not_allowed", "{late:?}");
+    let resolved: Vec<goat2_contracts::RequestOutcome> = t
+        .host
+        .store()
+        .read_after(&id, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|l| match l.event {
+            LogEvent::RequestResolved(d) if d.request_id.as_str() == handoff.handoff_id => {
+                Some(d.outcome)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(resolved, vec![goat2_contracts::RequestOutcome::Expired]);
+    eventually("the bot hears it expired", || {
+        t.fake
+            .turn_texts(&id)
+            .iter()
+            .any(|x| x.starts_with("Decision expired: Ship tonight?"))
+    })
+    .await;
 }

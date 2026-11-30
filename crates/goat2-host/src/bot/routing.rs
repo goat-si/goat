@@ -67,14 +67,19 @@ fn changed(host: &Host) {
     host.inner.bot.inbox_gen.send_modify(|g| *g += 1);
 }
 
-fn save(host: &Host) {
-    let bytes = with(host, |routes| serde_json::to_vec_pretty(routes));
-    let Ok(bytes) = bytes else { return };
+/// Write the route table: serialized, written and renamed under the routes lock (a unique temp
+/// file per write), so an older snapshot never lands after a newer one.
+fn save(host: &Host) -> std::io::Result<()> {
     let target = path(host);
-    let tmp = target.with_extension("json.tmp");
-    if let Err(err) = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &target)) {
-        tracing::warn!(%err, "decision routes not written");
-    }
+    with(host, |routes| {
+        let bytes = serde_json::to_vec_pretty(routes).map_err(std::io::Error::other)?;
+        let tmp = target.with_extension(format!("{}.tmp", crate::util::new_id("w")));
+        std::fs::write(&tmp, bytes)
+            .and_then(|()| std::fs::rename(&tmp, &target))
+            .inspect_err(|_| {
+                let _ = std::fs::remove_file(&tmp);
+            })
+    })
 }
 
 /// v1 runtimeModeRank. A mode this host does not know has no rank (None).
@@ -97,14 +102,11 @@ pub fn exceeds(limit: &RuntimeMode, mode: &RuntimeMode) -> bool {
     }
 }
 
-fn is_approval(r: &RequestOpened) -> bool {
-    matches!(r.kind, RequestKind::Approval | RequestKind::Signin)
-}
-
 /// A worker opened `request`: wake its parent once and route the item to it first. Approvals and
 /// sign-ins go to the person only (v1: parentFirst needs no approval).
 pub(crate) async fn opened(host: Host, child: ThreadId, request: RequestOpened) {
-    if is_approval(&request) || request.kind == RequestKind::Resend {
+    // Only what a parent may answer wakes it (the same rule decision.answer applies).
+    if super::decisions::human_required(&request.kind) || request.kind == RequestKind::Resend {
         return;
     }
     let store = host.store().clone();
@@ -178,7 +180,9 @@ pub(crate) async fn opened(host: Host, child: ThreadId, request: RequestOpened) 
         // A refused wake routes the item to the person (v1 failed_at).
         Err(err) => tracing::warn!(item = %id, err = %err.message, "decision wake not delivered"),
     }
-    save(&host);
+    if let Err(err) = save(&host) {
+        tracing::warn!(%err, "decision routes not written");
+    }
     changed(&host);
 }
 
@@ -248,7 +252,16 @@ pub(crate) fn escalate(
     });
     let (escalation, changed) = result?;
     if changed {
-        save(host);
+        if let Err(err) = save(host) {
+            // Not acknowledged unless it is kept: the item stays with the parent.
+            tracing::warn!(%err, "decision routes not written");
+            with(host, |routes| {
+                if let Some(r) = routes.get_mut(item_id) {
+                    r.escalation = None;
+                }
+            });
+            return Err("routes_unwritable");
+        }
         self::changed(host);
     }
     Ok(escalation)
