@@ -69,14 +69,30 @@ pub struct AlertBounds {
     pub lost_through: u64,
 }
 
+/// One page for a feed ([page_after]): the gap right after the client's position (numbers it
+/// will never get: events removed by retention or dropped at the queue cap; numbers that never
+/// held an event may lie inside, C5-29), then the kept events after it, oldest first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttentionPage {
+    pub gap: Option<(u64, u64)>,
+    pub events: Vec<ChannelAttentionEvent>,
+}
+
+/// Lost ranges kept at most; past it the oldest folds into the retention prefix.
+pub const LOST_RANGES_MAX: usize = 256;
+
 /// `attention.seq`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SeqFile {
     pub reserved: u64,
     pub newest: u64,
     /// [AlertBounds::lost_through], kept across restarts (absent in older files = 0).
     #[serde(default)]
     pub lost_through: u64,
+    /// The lost ranges, sorted and merged (absent in older files: `lost_through` reads as the
+    /// prefix 1..=lost_through).
+    #[serde(default)]
+    pub lost: Vec<(u64, u64)>,
 }
 
 /// Attention events in memory, mirrored to the file.
@@ -99,6 +115,8 @@ pub struct Alerts {
     lost: u64,
     /// [AlertBounds::lost_through].
     lost_through: u64,
+    /// Sequences the store will never deliver, sorted and merged ([page_after]).
+    lost_ranges: Vec<(u64, u64)>,
     /// The file writer (one thread, in order): the publish path never touches the disk.
     writer: Option<std::sync::mpsc::Sender<FileWrite>>,
 }
@@ -110,8 +128,8 @@ enum FileWrite {
     Rewrite(Vec<ChannelAttentionEvent>),
     /// Reserve sequences below this (nothing to write when already reserved).
     Reserve(u64),
-    /// Raise [SeqFile::lost_through] to this.
-    Lost(u64),
+    /// The lost ranges now (written when they differ from what is on disk).
+    Lost(Vec<(u64, u64)>),
     /// Answered once every earlier write is done (host shutdown).
     Flush(std::sync::mpsc::Sender<()>),
 }
@@ -132,7 +150,7 @@ fn start_writer(
                     FileWrite::Rewrite(events) => (rewrite_events(&path, &events), events),
                     FileWrite::Reserve(upto) if upto <= seq.reserved => (Ok(()), Vec::new()),
                     FileWrite::Reserve(upto) => {
-                        let before = seq;
+                        let before = seq.clone();
                         seq.reserved = seq.reserved.max(upto);
                         let result = write_seq(&seq_path, &seq);
                         match result {
@@ -143,10 +161,11 @@ fn start_writer(
                         }
                         (result, Vec::new())
                     }
-                    FileWrite::Lost(through) if through <= seq.lost_through => (Ok(()), Vec::new()),
-                    FileWrite::Lost(through) => {
-                        let before = seq;
-                        seq.lost_through = through;
+                    FileWrite::Lost(ranges) if ranges == seq.lost => (Ok(()), Vec::new()),
+                    FileWrite::Lost(ranges) => {
+                        let before = seq.clone();
+                        seq.lost_through = ranges.last().map_or(0, |r| r.1);
+                        seq.lost = ranges;
                         let result = write_seq(&seq_path, &seq);
                         if result.is_err() {
                             seq = before;
@@ -348,6 +367,7 @@ struct Loaded {
     newest: u64,
     reserved: u64,
     lost_through: u64,
+    lost_ranges: Vec<(u64, u64)>,
 }
 
 /// Load the store if it is not loaded. The disk work runs outside the alerts lock, so a publish
@@ -366,6 +386,7 @@ fn ensure_loaded(host: &Host) -> Result<(), AlertsError> {
         a.reserved = Arc::new(AtomicU64::new(loaded.reserved));
         a.requested = loaded.reserved;
         a.lost_through = loaded.lost_through;
+        a.lost_ranges = loaded.lost_ranges;
         a.loaded = true;
     }
     // A store loaded after a failed preload: the watch moves to its newest now, not at the next
@@ -400,18 +421,36 @@ fn read_loaded(host: &Host) -> Result<Loaded, AlertsError> {
     let reserved = next + SEQ_BLOCK;
     // Retention at load counts as lost (a skipped reservation block does not).
     let pruned = prune_events(&mut events);
-    let lost_through = seq.lost_through.max(pruned.unwrap_or(0));
+    let mut lost_ranges = seq.lost.clone();
+    if lost_ranges.is_empty() && seq.lost_through > 0 {
+        // Written by a build before lost ranges: its summary is the prefix.
+        lost_ranges.push((1, seq.lost_through));
+    }
+    if let Some(removed) = pruned.filter(|r| *r > 0) {
+        add_range(&mut lost_ranges, (1, removed));
+    }
+    // Events inside a lost range (retired by a fold before a restart, still in the file) are
+    // not loaded, so every read agrees with page_after.
+    let before = events.len();
+    events.retain(|e| {
+        !lost_ranges
+            .iter()
+            .any(|&(s, end)| e.sequence >= s && e.sequence <= end)
+    });
+    let retired = events.len() != before;
+    let lost_through = lost_ranges.last().map_or(0, |r| r.1);
     let record = SeqFile {
         reserved,
         newest,
         lost_through,
+        lost: lost_ranges.clone(),
     };
     write_seq(&seq_file(host), &record).map_err(|err| {
         tracing::warn!(%err, "attention.seq not written");
         AlertsError::Reserve
     })?;
     // A torn line or events past retention leave the file: append never lands after a torn line.
-    if (pruned.is_some() || torn)
+    if (pruned.is_some() || torn || retired)
         && let Err(err) = rewrite_events(&file(host), &events)
     {
         tracing::warn!(%err, "attention.jsonl not rewritten");
@@ -423,6 +462,7 @@ fn read_loaded(host: &Host) -> Result<Loaded, AlertsError> {
         newest,
         reserved,
         lost_through,
+        lost_ranges,
     })
 }
 
@@ -454,6 +494,7 @@ fn writer_of(host: &Host, a: &mut Alerts) -> Option<std::sync::mpsc::Sender<File
             reserved: a.reserved.load(Ordering::SeqCst),
             newest: a.newest,
             lost_through: a.lost_through,
+            lost: a.lost_ranges.clone(),
         };
         a.writer = Some(start_writer(
             file(host),
@@ -512,8 +553,8 @@ fn drain(
             return out;
         }
         a.newest = a.next;
-        a.lost_through = a.next;
-        let _ = writer.send(FileWrite::Lost(a.lost_through));
+        let n = a.next;
+        record_lost(a, (n, n));
         a.next += 1;
         a.lost -= 1;
     }
@@ -579,13 +620,42 @@ fn prune(a: &mut Alerts) -> bool {
     };
     // Dedupe ids go with their events (the id set never outgrows what is kept).
     a.ids = a.events.iter().map(|e| e.event_id.clone()).collect();
-    if removed > a.lost_through {
-        a.lost_through = removed;
-        if let Some(writer) = &a.writer {
-            let _ = writer.send(FileWrite::Lost(removed));
-        }
+    if removed > 0 {
+        record_lost(a, (1, removed));
     }
     true
+}
+
+/// Add `r` to sorted, merged ranges (overlapping or touching ranges become one).
+fn add_range(ranges: &mut Vec<(u64, u64)>, r: (u64, u64)) {
+    ranges.push(r);
+    ranges.sort_unstable();
+    let mut merged: Vec<(u64, u64)> = Vec::with_capacity(ranges.len());
+    for (start, end) in ranges.drain(..) {
+        match merged.last_mut() {
+            Some(last) if start <= last.1.saturating_add(1) => last.1 = last.1.max(end),
+            _ => merged.push((start, end)),
+        }
+    }
+    *ranges = merged;
+}
+
+/// Numbers the store will never deliver: kept as ranges (bounded: past [LOST_RANGES_MAX] the
+/// two oldest fold into one prefix, and kept events under it go with it, so no kept event is
+/// ever inside a lost range) and saved through the writer.
+fn record_lost(a: &mut Alerts, r: (u64, u64)) {
+    add_range(&mut a.lost_ranges, r);
+    while a.lost_ranges.len() > LOST_RANGES_MAX {
+        let end = a.lost_ranges[1].1;
+        a.lost_ranges.drain(..2);
+        a.lost_ranges.insert(0, (1, end));
+        a.events.retain(|e| e.sequence > end);
+        a.ids = a.events.iter().map(|e| e.event_id.clone()).collect();
+    }
+    a.lost_through = a.lost_ranges.last().map_or(0, |r| r.1);
+    if let Some(writer) = &a.writer {
+        let _ = writer.send(FileWrite::Lost(a.lost_ranges.clone()));
+    }
 }
 
 /// v1 pruneOwner on a list; the highest sequence it removed, None when nothing went.
@@ -754,6 +824,51 @@ pub fn events_after(host: &Host, sequence: u64) -> Result<Vec<ChannelAttentionEv
         .collect())
 }
 
+/// One feed page after `sequence`, gap and events decided together under the alerts lock
+/// (lane E, C5-22/C5-29). When a lost range begins at or right after `sequence + 1`, the page
+/// opens with it as the gap, then the kept events after it; otherwise there is no gap. Either
+/// way the events stop before the next lost range, so a page carries at most one gap and it
+/// comes first, and at most [PAGE_SIZE] events. Numbers a restart's reservation skipped are
+/// never a gap. Same disk rule as [events_after].
+pub fn page_after(host: &Host, sequence: u64) -> Result<AttentionPage, AlertsError> {
+    ensure_loaded(host)?;
+    settle(host);
+    let mut a = host.inner.bot.alerts.lock().expect("alerts");
+    prune(&mut a);
+    Ok(page_of(&a, sequence))
+}
+
+fn page_of(a: &Alerts, sequence: u64) -> AttentionPage {
+    let ranges = &a.lost_ranges;
+    let next = ranges.iter().find(|r| r.1 > sequence).copied();
+    // The next lost range is this page's gap when nothing deliverable lies before it: it starts
+    // right after the position, or only numbers that never held an event (a restart's skipped
+    // block) lie between. Otherwise the page is the kept events up to it, and the gap comes next.
+    let gap_next = next.filter(|&(start, _)| {
+        start <= sequence + 1
+            || !a
+                .events
+                .iter()
+                .any(|e| e.sequence > sequence && e.sequence < start)
+    });
+    let (gap, from, until) = match (gap_next, next) {
+        (Some((start, end)), _) => {
+            let after = ranges.iter().find(|r| r.0 > end).map(|r| r.0);
+            (Some((start.max(sequence + 1), end)), end, after)
+        }
+        (None, Some((start, _))) => (None, sequence, Some(start)),
+        (None, None) => (None, sequence, None),
+    };
+    let events = a
+        .events
+        .iter()
+        .filter(|e| e.sequence > from && until.is_none_or(|u| e.sequence < u))
+        .take(PAGE_SIZE)
+        .cloned()
+        .collect();
+    AttentionPage { gap, events }
+}
+
 /// The oldest kept and the newest handed-out sequence. Same disk rule as [events_after].
 pub fn bounds(host: &Host) -> Result<AlertBounds, AlertsError> {
     ensure_loaded(host)?;
@@ -806,6 +921,113 @@ mod tests {
     }
 
     /// Lane E 1: once events wait, a new one goes behind them, so sequences follow arrival.
+    fn with(seqs: &[u64]) -> Alerts {
+        let mut a = Alerts::default();
+        loaded_from(&mut a, 1000);
+        a.events = seqs
+            .iter()
+            .map(|s| {
+                let mut e = ev(&format!("e{s}"));
+                e.sequence = *s;
+                e
+            })
+            .collect();
+        a
+    }
+
+    fn seqs(p: &AttentionPage) -> Vec<u64> {
+        p.events.iter().map(|e| e.sequence).collect()
+    }
+
+    /// Lane E case 1: a loss inside what would be one page is its own gap, in order.
+    #[test]
+    fn a_dropped_event_between_two_kept_ones_is_a_gap_of_its_own() {
+        let mut a = with(&[1, 3]);
+        record_lost(&mut a, (2, 2));
+        let p = page_of(&a, 0);
+        assert_eq!((p.gap, seqs(&p)), (None, vec![1]), "stops before the gap");
+        let p = page_of(&a, 1);
+        assert_eq!((p.gap, seqs(&p)), (Some((2, 2)), vec![3]));
+        let p = page_of(&a, 3);
+        assert_eq!((p.gap, seqs(&p)), (None, vec![]));
+    }
+
+    /// Lane E case 2: numbers a restart skipped are never a gap; a later drop is, and only for
+    /// a client past what is still delivered.
+    #[test]
+    fn skipped_numbers_are_no_gap_and_a_later_drop_is_its_own() {
+        let mut a = with(&[1, 129, 131]);
+        record_lost(&mut a, (130, 130));
+        let p = page_of(&a, 1);
+        assert_eq!((p.gap, seqs(&p)), (None, vec![129]));
+        let p = page_of(&a, 129);
+        assert_eq!((p.gap, seqs(&p)), (Some((130, 130)), vec![131]));
+        assert_eq!(a.lost_through, 130);
+    }
+
+    /// cc-02 P1: a lost range behind numbers that never held an event (a restart's skipped
+    /// block) is the next gap; a client never stalls in front of it.
+    #[test]
+    fn a_lost_range_behind_skipped_numbers_is_the_next_gap() {
+        let mut a = with(&[5, 1003]);
+        record_lost(&mut a, (1001, 1002));
+        let p = page_of(&a, 5);
+        // The gap is the lost range itself; 6..1000 never held an event.
+        assert_eq!((p.gap, seqs(&p)), (Some((1001, 1002)), vec![1003]));
+        // Several skipped blocks and ranges in a row.
+        let mut a = with(&[5, 3001]);
+        record_lost(&mut a, (1001, 1002));
+        record_lost(&mut a, (2001, 2001));
+        let p = page_of(&a, 5);
+        assert_eq!((p.gap, seqs(&p)), (Some((1001, 1002)), vec![]));
+        let p = page_of(&a, 1002);
+        assert_eq!((p.gap, seqs(&p)), (Some((2001, 2001)), vec![3001]));
+        // A kept event before the range still comes first, without a gap.
+        let mut a = with(&[5, 900, 1003]);
+        record_lost(&mut a, (1001, 1002));
+        let p = page_of(&a, 5);
+        assert_eq!((p.gap, seqs(&p)), (None, vec![900]));
+    }
+
+    /// Retention is one prefix range; a client inside a range gets the rest of it.
+    #[test]
+    fn retention_is_a_prefix_gap_and_ranges_merge() {
+        let mut a = with(&[5, 6]);
+        record_lost(&mut a, (1, 4));
+        let p = page_of(&a, 0);
+        assert_eq!((p.gap, seqs(&p)), (Some((1, 4)), vec![5, 6]));
+        let p = page_of(&a, 2);
+        assert_eq!(p.gap, Some((3, 4)), "only what the client has not passed");
+        let mut r = vec![(1, 3), (5, 6)];
+        add_range(&mut r, (4, 4));
+        assert_eq!(r, [(1, 6)]);
+        add_range(&mut r, (9, 9));
+        add_range(&mut r, (8, 8));
+        assert_eq!(r, [(1, 6), (8, 9)]);
+    }
+
+    /// The range list is bounded: the two oldest fold into one prefix, and kept events under it
+    /// go with it (nothing kept is ever inside a lost range).
+    #[test]
+    fn lost_ranges_are_bounded_by_folding_the_oldest_into_the_prefix() {
+        let kept: Vec<u64> = (0..=LOST_RANGES_MAX as u64).map(|i| 3 * i + 2).collect();
+        let mut a = with(&kept);
+        for i in 0..=LOST_RANGES_MAX as u64 {
+            record_lost(&mut a, (3 * i + 1, 3 * i + 1));
+        }
+        assert_eq!(a.lost_ranges.len(), LOST_RANGES_MAX);
+        assert_eq!(a.lost_ranges[0], (1, 4));
+        assert!(a.events.iter().all(|e| e.sequence > 4));
+        let p = page_of(&a, 0);
+        assert_eq!((p.gap, seqs(&p)), (Some((1, 4)), vec![5]));
+        // A client inside the folded area (it had the retired event 2): the rest of the prefix
+        // is its gap, and the retired events are never served.
+        let p = page_of(&a, 2);
+        assert_eq!((p.gap, seqs(&p)), (Some((3, 4)), vec![5]));
+        let p = page_of(&a, 3);
+        assert_eq!((p.gap, seqs(&p)), (Some((4, 4)), vec![5]));
+    }
+
     #[test]
     fn lost_through_never_passes_a_kept_event_after_a_clock_step_back() {
         // cc-02 P3: sequence 4 is stamped older than sequence 3 (the clock stepped back).
@@ -846,7 +1068,10 @@ mod tests {
         assert!(prune(&mut a));
         assert_eq!(a.lost_through, 4);
         assert_eq!(a.events.len(), 1);
-        assert!(rx.try_iter().any(|w| matches!(w, FileWrite::Lost(4))));
+        assert!(
+            rx.try_iter()
+                .any(|w| matches!(w, FileWrite::Lost(ref v) if v == &[(1, 4)]))
+        );
         assert!(!prune(&mut a), "nothing more to remove");
     }
 

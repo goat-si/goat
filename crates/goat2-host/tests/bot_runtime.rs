@@ -2824,6 +2824,11 @@ async fn lost_through_counts_retention_and_survives_a_restart_but_not_a_skipped_
     let t = reopen(t).await;
     let b = alerts::bounds(&t.host).unwrap();
     assert_eq!(b.lost_through, 5, "kept across the restart");
+    // The lost range itself is kept: a client from the start is told 1..=5 is gone, in the
+    // same page.
+    let page = alerts::page_after(&t.host, 0).unwrap();
+    assert_eq!(page.gap, Some((1, 5)));
+    assert!(page.events.is_empty());
     let (_, id) = bot(&t);
     say(&t, &id, "lt-1", "ask me").await;
     eventually("running", || running(&t, &id)).await;
@@ -2844,6 +2849,9 @@ async fn lost_through_counts_retention_and_survives_a_restart_but_not_a_skipped_
         5,
         "a skipped block is not lost"
     );
+    let page = alerts::page_after(&t.host, 5).unwrap();
+    assert_eq!(page.gap, None, "the skipped block is no gap");
+    assert_eq!(page.events.len(), 1);
 }
 
 /// Lane E P2: a store that loads after a failed preload moves the watch to its newest at once,
