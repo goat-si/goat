@@ -1548,7 +1548,7 @@ async fn start_worker(t: &T, me: &Caller, task: &str) -> ThreadId {
             },
         )
         .await;
-    let SurfaceResult::Ok { value } = started else {
+    let SurfaceResult::Ok { value, .. } = started else {
         panic!("{started:?}")
     };
     ThreadId::new(value["started"]["childThreadId"].as_str().unwrap())
@@ -1577,7 +1577,7 @@ async fn listed(t: &T, c: &Caller) -> Vec<serde_json::Value> {
         .host
         .decision_list(c, goat2_host::bot::decisions::DecisionListArgs::default())
         .await;
-    let SurfaceResult::Ok { value } = r else {
+    let SurfaceResult::Ok { value, .. } = r else {
         panic!("{r:?}")
     };
     value["items"].as_array().unwrap().clone()
@@ -1701,7 +1701,7 @@ async fn a_bot_lists_and_answers_its_workers_decision() {
             },
         )
         .await;
-    let SurfaceResult::Ok { value } = started else {
+    let SurfaceResult::Ok { value, .. } = started else {
         panic!("{started:?}")
     };
     let worker = ThreadId::new(value["started"]["childThreadId"].as_str().unwrap());
@@ -1736,7 +1736,7 @@ async fn a_bot_lists_and_answers_its_workers_decision() {
         .host
         .decision_list(&me, goat2_host::bot::decisions::DecisionListArgs::default())
         .await;
-    let SurfaceResult::Ok { value } = listed else {
+    let SurfaceResult::Ok { value, .. } = listed else {
         panic!("{listed:?}")
     };
     let items = value["items"].as_array().unwrap();
@@ -1881,13 +1881,13 @@ async fn a_workers_decision_goes_to_its_bot_first_until_the_bots_turn_ends() {
         "{refused:?}"
     );
     let done = t.host.decision_escalate(&me, esc("Needs the person")).await;
-    let SurfaceResult::Ok { value } = done else {
+    let SurfaceResult::Ok { value, .. } = done else {
         panic!("{done:?}")
     };
     assert_eq!(value["item"]["routedTo"], "person");
     assert_eq!(value["item"]["escalation"]["reason"], "Needs the person");
     let again = t.host.decision_escalate(&me, esc("other")).await;
-    let SurfaceResult::Ok { value } = again else {
+    let SurfaceResult::Ok { value, .. } = again else {
         panic!("{again:?}")
     };
     assert_eq!(value["escalation"]["reason"], "Needs the person");
@@ -2170,7 +2170,7 @@ async fn history_lists_answered_expired_and_withdrawn_items() {
                     },
                 )
                 .await;
-            let SurfaceResult::Ok { value } = r else {
+            let SurfaceResult::Ok { value, .. } = r else {
                 panic!("{r:?}")
             };
             value["items"]
