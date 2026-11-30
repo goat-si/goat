@@ -30,6 +30,11 @@ fn options(path: std::path::PathBuf, generation: u64) -> HostOptions {
 }
 
 async fn setup() -> T {
+    setup_with(|_| {}).await
+}
+
+/// A host with test options changed by `change`.
+async fn setup_with(change: impl FnOnce(&mut HostOptions)) -> T {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
     let (store, _) = LaneAStore::open(&path).unwrap();
@@ -38,13 +43,9 @@ async fn setup() -> T {
         auto_finish: false,
         ..FakeScript::default()
     });
-    let host = Host::open(
-        options(path, 1),
-        Arc::new(store),
-        Arc::new(fake.clone()),
-        stall,
-    )
-    .unwrap();
+    let mut opts = options(path, 1);
+    change(&mut opts);
+    let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
     host.start(&[]).await.unwrap();
     T {
@@ -268,8 +269,8 @@ async fn no_more_lists(t: &T, rx: &mut watch::Receiver<InboxItems>) -> usize {
     lists_since(rx)
 }
 
-/// The inbox folds only threads whose card shows needsYou (decisions::inbox). A resend hold and
-/// a usage limit, the two open requests no agent asks for, on threads with no run and nothing
+/// The inbox folds only threads whose card shows needsYou (decisions::inbox). A resend hold, a
+/// usage limit and a screen handoff, open requests no agent asks for, on threads with no run and nothing
 /// else open, are both in the feed's first list after a restart (cards from the index): the
 /// store's "open request <=> needsYou" invariant covers them.
 #[tokio::test]
@@ -313,6 +314,27 @@ async fn resend_holds_and_usage_limits_on_quiet_threads_are_in_the_feed() {
         let limit = open_request(RequestKind::UsageLimit, "limit-1", None);
         let card = store.append(&limited, vec![limit]).unwrap().card;
         assert!(card.needs_you.is_some());
+        // A screen handoff as the host opens one (a step for the person on the agent's browser
+        // tab): v1 sent approval handoffs beside the items (DecisionInbox.ts:608); GOAT 2 lists
+        // the open Handoff request as an ordinary item (lane C, C5-30).
+        let handed = ThreadId::new("handed-over");
+        store.create(&handed, quiet_thread("handed-over")).unwrap();
+        let mut handoff = open_request(RequestKind::Handoff, "ho_browser_1", None);
+        if let goat2_contracts::LogEvent::RequestOpened(r) = &mut handoff {
+            r.summary = "Finish sign-in".into();
+            r.handoff = Some(goat2_contracts::RequestHandoff {
+                target: goat2_contracts::HandoffTarget::Known(
+                    goat2_contracts::HandoffTargetKnown::Browser {
+                        tab_id: goat2_contracts::HandoffTargetId::parse("tab-1").unwrap(),
+                    },
+                ),
+                title: goat2_contracts::HandoffTitle::parse("Finish a step in Sign in").unwrap(),
+                location: goat2_contracts::HandoffLocation::parse("The agent's browser tab")
+                    .unwrap(),
+            });
+        }
+        let card = store.append(&handed, vec![handoff]).unwrap().card;
+        assert!(card.needs_you.is_some());
         store
             .create(&ThreadId::new("idle"), quiet_thread("idle"))
             .unwrap();
@@ -347,10 +369,18 @@ async fn resend_holds_and_usage_limits_on_quiet_threads_are_in_the_feed() {
     assert_eq!(
         listed,
         [
+            ("handed-over".to_owned(), Some(RequestKind::Handoff)),
             ("resend-held".to_owned(), Some(RequestKind::Resend)),
             ("usage-limited".to_owned(), Some(RequestKind::UsageLimit)),
         ]
     );
+    let handoff = rx
+        .borrow()
+        .iter()
+        .find(|i| i.kind == Some(RequestKind::Handoff))
+        .map(|i| (i.title.clone(), i.counted))
+        .unwrap();
+    assert_eq!(handoff, ("Finish sign-in".to_owned(), true));
     host.shutdown().await;
 }
 
@@ -1021,4 +1051,123 @@ async fn inbox_cost_with_2000_cards_and_50_open_requests() {
         times[times.len() / 2],
         times[times.len() - 1]
     );
+}
+
+/// expiresAt of an ask three seconds from now: time for the ask to open and list on a loaded
+/// machine before it expires.
+fn soon() -> String {
+    (chrono::Utc::now() + chrono::Duration::seconds(3))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// Until `at` (an ask's expiresAt) has passed on the wall clock.
+async fn until_past(at: &str) {
+    let at = chrono::DateTime::parse_from_rfc3339(at).unwrap();
+    while chrono::Utc::now() <= at {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// v1 parity (DecisionInbox.ts:586: feedSnapshot runs expire() first, and runDueWork closes due
+/// items): an agent's ask past its expiresAt leaves the inbox feed. The host's expiry timer
+/// (bot/expiry.rs) closes it as expired, which changes the card and wakes the feed, with no other
+/// change.
+#[tokio::test]
+async fn an_expired_ask_leaves_the_feed_when_the_timer_closes_it() {
+    let t = setup_with(|o| o.bot_guards.expiry_tick = Duration::from_millis(100)).await;
+    let mut rx = t.host.watch_inbox().expect("the host serves the inbox");
+    let id = bot(&t);
+    say(&t, &id, "x-1", "plan the release").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let mut ask = decision_args("Before noon?");
+    ask.expires_at = Some(soon());
+    assert!(matches!(
+        t.host.request_ask(&me, ask).await,
+        SurfaceResult::NeedsHuman { .. }
+    ));
+    let start = Instant::now();
+    while !rx
+        .borrow_and_update()
+        .iter()
+        .any(|i| i.title == "Before noon?")
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the ask never listed"
+        );
+        let _ = tokio::time::timeout(Duration::from_millis(200), rx.changed()).await;
+    }
+    let items = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            rx.changed().await.unwrap();
+            let items = rx.borrow_and_update().clone();
+            if !items.iter().any(|i| i.title == "Before noon?") {
+                return items;
+            }
+        }
+    })
+    .await
+    .expect("the expired ask never left the feed");
+    assert_eq!(*items, decisions::inbox(&t.host).unwrap().items);
+    let closed = t
+        .host
+        .store()
+        .fold(&id)
+        .unwrap()
+        .open_requests
+        .iter()
+        .any(|r| r.summary == "Before noon?");
+    assert!(!closed, "the timer closed the ask");
+}
+
+/// The same with the expiry timer stalled: the inbox read itself leaves an expired ask out
+/// (decisions::project drops an agent ask past its expiresAt on every read), so the next list the
+/// feed computes for any other change no longer has it, though the ask is still open.
+#[tokio::test]
+async fn an_expired_ask_is_left_out_of_the_next_list_before_the_timer_closes_it() {
+    let t = setup_with(|o| o.bot_guards.expiry_tick = Duration::from_secs(3600)).await;
+    let mut rx = t.host.watch_inbox().expect("the host serves the inbox");
+    let id = bot(&t);
+    say(&t, &id, "x-1", "plan the release").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let at = soon();
+    let mut ask = decision_args("Before noon?");
+    ask.expires_at = Some(at.clone());
+    assert!(matches!(
+        t.host.request_ask(&me, ask).await,
+        SurfaceResult::NeedsHuman { .. }
+    ));
+    until_past(&at).await;
+    settled_recomputes(&t).await;
+    rx.borrow_and_update();
+
+    // Another change recomputes the list.
+    assert!(matches!(
+        t.host.request_ask(&me, decision_args("After lunch?")).await,
+        SurfaceResult::NeedsHuman { .. }
+    ));
+    let items = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            rx.changed().await.unwrap();
+            let items = rx.borrow_and_update().clone();
+            if items.iter().any(|i| i.title == "After lunch?") {
+                return items;
+            }
+        }
+    })
+    .await
+    .expect("the second ask never listed");
+    let titles: Vec<&str> = items.iter().map(|i| i.title.as_str()).collect();
+    assert_eq!(titles, ["After lunch?"], "the expired ask is left out");
+    let still_open = t
+        .host
+        .store()
+        .fold(&id)
+        .unwrap()
+        .open_requests
+        .iter()
+        .any(|r| r.summary == "Before noon?");
+    assert!(still_open, "the stalled timer has not closed it");
 }
