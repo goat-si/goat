@@ -28,6 +28,35 @@
 
 R1 specifies one relay session per relay, a summary subscription carrying cached roster hash, a delta if changed, 2–3 round trips independent of member count, zero peer lines and zero per-machine thread subscriptions at startup (`goat2-design/prd-src/mesh.md:178-181`). The above is a source comparison, not a measured startup result; neither exact GOAT 2 RTTs nor all line counts can be concluded from it.
 
+## Baseline harness
+
+`scripts/mesh-start.sh 20 <new-output-directory>` (or `200`) starts a debug `goat2-host` in
+an isolated data directory, with a fake Pen control socket and a fake `goat2-pen pipe` on its PATH.
+The argument counts **other** members, so the total including the host is 21 or 201. The fake
+peers supply an empty card set and a unique `mesh_hello`; the host performs its real first-use
+binding probes and card links. The runner records stream opens and closes, subscriptions, dials,
+completed probes, host readiness, maximum dial slots, and time until all peers report synced.
+It samples at host ready and 10 and 60 seconds later. A probe is counted only after hello and
+close without a subscription; open or failed streams are reported separately. The host-ready sample
+is informational: host readiness can precede Pen linking, so it is not an R1 gate. The zero peer
+line and subscription gates count cumulatively through the 60-second observation window; failures
+are expected for the eager-linking baseline. Fixture failures and a missing all-synced milestone
+fail the run separately when any dial occurred.
+If there are no dials, all-synced is not applicable; the harness still requires the snapshot watch,
+registration and client-list control operations, so a missing Pen session is not a zero-link pass.
+Add `--enforce-zero` after the output directory to make either cumulative zero gate fail the command, for the
+wanted-set implementation; the baseline mode records expected failures without failing the harness.
+Event counts are cut off at the target timestamp; `/debug/mesh` is fetched just afterward, and the
+result records its sampling delay. Time to all synced is observed by polling, not an exact transition time.
+The six measured runs are in [RESULT.md](mesh-start-baseline/RESULT.md) and
+[RESULT.json](mesh-start-baseline/RESULT.json).
+
+This measures local fake-Pen IPC and logical service streams, not physical peer connections or
+relay round trips. The latter require R-B's room summary and a relay fixture. It does not validate
+the Pen transport, authentication, relay uplinks, or non-empty card snapshots.
+Follow-up: add a mixed online/offline member variant and observe whether PenLinks attempts dials
+to members marked offline, including retries and resulting line counts.
+
 ## Harness gaps and proposed scenarios
 
 **OBSERVED:** R-A's 200-device relay test mode is a done criterion, not evidence that it was run (`goat2/docs/lanes/PART4.md:108-113`); R-G asks for 20/200 measurements (`goat2/docs/lanes/PART4.md:151-152`, `goat2-design/prd-src/mesh-design.md:220`). Pen has a relay test server with uplink observation and fault controls (`goat2/pen/internal/relaytest/relaytest.go:83-84`, `goat2/pen/internal/relaytest/relaytest.go:199-205`, `goat2/pen/internal/relaytest/relaytest.go:262-277`); no source evidence inspected here establishes a 200-member R1 relay test mode. The existing mesh-30 real-host gate expects 30 fake remote subscriptions and uses host/remote metrics (`goat2/crates/goat2-parity/src/mesh30/real_gate.rs:354-367`, `goat2/crates/goat2-parity/src/mesh30/real_gate.rs:462-477`). Debug `/debug/mesh` exposes per-link dial history, connected state and gate counts, not relay RTT counts or physical sockets (`goat2/crates/goat2-host/src/remote_links.rs:468-486`, `goat2/crates/goat2-host/src/remote_links.rs:522-572`).

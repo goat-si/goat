@@ -1,0 +1,334 @@
+{
+  "runs": [
+    {
+      "label": "baseline: eager linking (R-D wanted set not landed)",
+      "peers": 20,
+      "loadBefore": "02:36:34 up 22 days,  2:53, 15 users,  load average: 14.36, 12.21, 8.30",
+      "totalMachinesIncludingHost": 21,
+      "hostStartUnixMs": 1796060195016,
+      "hostReadyMs": 41,
+      "allSyncedMs": 566,
+      "samples": {
+        "ready": {
+          "peerLines": 0,
+          "peerLinesOpened": 0,
+          "cardSubscriptions": 0,
+          "bindingProbes": 0,
+          "dialStarts": 0,
+          "startsWithoutOpen": 0,
+          "unfinishedNoSubscription": 0,
+          "closedWithoutHello": 0,
+          "maxDialsInFlight": 4,
+          "dialsInFlight": 4,
+          "observedDelayMs": 16
+        },
+        "plus10s": {
+          "peerLines": 20,
+          "peerLinesOpened": 40,
+          "cardSubscriptions": 20,
+          "bindingProbes": 20,
+          "dialStarts": 40,
+          "startsWithoutOpen": 0,
+          "unfinishedNoSubscription": 0,
+          "closedWithoutHello": 0,
+          "maxDialsInFlight": 4,
+          "dialsInFlight": 0,
+          "observedDelayMs": 14
+        },
+        "plus60s": {
+          "peerLines": 20,
+          "peerLinesOpened": 40,
+          "cardSubscriptions": 20,
+          "bindingProbes": 20,
+          "dialStarts": 40,
+          "startsWithoutOpen": 0,
+          "unfinishedNoSubscription": 0,
+          "closedWithoutHello": 0,
+          "maxDialsInFlight": 4,
+          "dialsInFlight": 0,
+          "observedDelayMs": 83
+        }
+      },
+      "gatesThrough60s": {
+        "zeroPeerLinesOpened": false,
+        "zeroCardSubscriptions": false
+      },
+      "readySampleNote": "Informational: host ready preceded Pen linking in this run."
+    },
+    {
+      "label": "baseline: eager linking (R-D wanted set not landed)",
+      "peers": 20,
+      "loadBefore": "02:40:43 up 22 days,  2:57, 15 users,  load average: 17.78, 18.31, 11.89",
+      "totalMachinesIncludingHost": 21,
+      "hostStartUnixMs": 1796060443637,
+      "hostReadyMs": 44,
+      "allSyncedMs": 571,
+      "samples": {
+        "ready": {
+          "peerLines": 0,
+          "peerLinesOpened": 0,
+          "cardSubscriptions": 0,
+          "bindingProbes": 0,
+          "dialStarts": 0,
+          "startsWithoutOpen": 0,
+          "unfinishedNoSubscription": 0,
+          "closedWithoutHello": 0,
+          "maxDialsInFlight": 4,
+          "dialsInFlight": 4,
+          "observedDelayMs": 18
+        },
+        "plus10s": {
+          "peerLines": 20,
+          "peerLinesOpened": 40,
+          "cardSubscriptions": 20,
+          "bindingProbes": 20,
+          "dialStarts": 40,
+          "startsWithoutOpen": 0,
+          "unfinishedNoSubscription": 0,
+          "closedWithoutHello": 0,
+          "maxDialsInFlight": 4,
+          "dialsInFlight": 0,
+          "observedDelayMs": 23
+        },
+        "plus60s": {
+          "peerLines": 20,
+          "peerLinesOpened": 40,
+          "cardSubscriptions": 20,
+          "bindingProbes": 20,
+          "dialStarts": 40,
+          "startsWithoutOpen": 0,
+          "unfinishedNoSubscription": 0,
+          "closedWithoutHello": 0,
+          "maxDialsInFlight": 4,
+          "dialsInFlight": 0,
+          "observedDelayMs": 26
+        }
+      },
+      "gatesThrough60s": {
+        "zeroPeerLinesOpened": false,
+        "zeroCardSubscriptions": false
+      },
+      "readySampleNote": "Informational: host ready preceded Pen linking in this run."
+    },
+    {
+      "label": "baseline: eager linking (R-D wanted set not landed)",
+      "peers": 20,
+      "loadBefore": "02:41:48 up 22 days,  2:58, 17 users,  load average: 20.56, 18.25, 12.26",
+      "totalMachinesIncludingHost": 21,
+      "hostStartUnixMs": 1796060509164,
+      "hostReadyMs": 2575,
+      "allSyncedMs": 3245,
+      "samples": {
+        "ready": {
+          "peerLines": 0,
+          "peerLinesOpened": 0,
+          "cardSubscriptions": 0,
+          "bindingProbes": 0,
+          "dialStarts": 0,
+          "startsWithoutOpen": 0,
+          "unfinishedNoSubscription": 0,
+          "closedWithoutHello": 0,
+          "maxDialsInFlight": 4,
+          "dialsInFlight": 4,
+          "observedDelayMs": 53
+        },
+        "plus10s": {
+          "peerLines": 20,
+          "peerLinesOpened": 40,
+          "cardSubscriptions": 20,
+          "bindingProbes": 20,
+          "dialStarts": 40,
+          "startsWithoutOpen": 0,
+          "unfinishedNoSubscription": 0,
+          "closedWithoutHello": 0,
+          "maxDialsInFlight": 4,
+          "dialsInFlight": 0,
+          "observedDelayMs": 59
+        },
+        "plus60s": {
+          "peerLines": 20,
+          "peerLinesOpened": 40,
+          "cardSubscriptions": 20,
+          "bindingProbes": 20,
+          "dialStarts": 40,
+          "startsWithoutOpen": 0,
+          "unfinishedNoSubscription": 0,
+          "closedWithoutHello": 0,
+          "maxDialsInFlight": 4,
+          "dialsInFlight": 0,
+          "observedDelayMs": 85
+        }
+      },
+      "gatesThrough60s": {
+        "zeroPeerLinesOpened": false,
+        "zeroCardSubscriptions": false
+      },
+      "readySampleNote": "Informational: host ready preceded Pen linking in this run."
+    },
+    {
+      "label": "baseline: eager linking (R-D wanted set not landed)",
+      "peers": 200,
+      "loadBefore": "02:37:36 up 22 days,  2:54, 14 users,  load average: 20.46, 13.86, 9.08",
+      "totalMachinesIncludingHost": 201,
+      "hostStartUnixMs": 1796060256857,
+      "hostReadyMs": 47,
+      "allSyncedMs": 4421,
+      "samples": {
+        "ready": {
+          "peerLines": 0,
+          "peerLinesOpened": 0,
+          "cardSubscriptions": 0,
+          "bindingProbes": 0,
+          "dialStarts": 0,
+          "startsWithoutOpen": 0,
+          "unfinishedNoSubscription": 0,
+          "closedWithoutHello": 0,
+          "maxDialsInFlight": 4,
+          "dialsInFlight": 4,
+          "observedDelayMs": 22
+        },
+        "plus10s": {
+          "peerLines": 200,
+          "peerLinesOpened": 400,
+          "cardSubscriptions": 200,
+          "bindingProbes": 200,
+          "dialStarts": 400,
+          "startsWithoutOpen": 0,
+          "unfinishedNoSubscription": 0,
+          "closedWithoutHello": 0,
+          "maxDialsInFlight": 4,
+          "dialsInFlight": 0,
+          "observedDelayMs": 112
+        },
+        "plus60s": {
+          "peerLines": 200,
+          "peerLinesOpened": 400,
+          "cardSubscriptions": 200,
+          "bindingProbes": 200,
+          "dialStarts": 400,
+          "startsWithoutOpen": 0,
+          "unfinishedNoSubscription": 0,
+          "closedWithoutHello": 0,
+          "maxDialsInFlight": 4,
+          "dialsInFlight": 0,
+          "observedDelayMs": 41
+        }
+      },
+      "gatesThrough60s": {
+        "zeroPeerLinesOpened": false,
+        "zeroCardSubscriptions": false
+      },
+      "readySampleNote": "Informational: host ready preceded Pen linking in this run."
+    },
+    {
+      "label": "baseline: eager linking (R-D wanted set not landed)",
+      "peers": 200,
+      "loadBefore": "02:38:38 up 22 days,  2:55, 15 users,  load average: 36.47, 18.58, 10.97",
+      "totalMachinesIncludingHost": 201,
+      "hostStartUnixMs": 1796060318488,
+      "hostReadyMs": 92,
+      "allSyncedMs": 8272,
+      "samples": {
+        "ready": {
+          "peerLines": 0,
+          "peerLinesOpened": 0,
+          "cardSubscriptions": 0,
+          "bindingProbes": 0,
+          "dialStarts": 0,
+          "startsWithoutOpen": 0,
+          "unfinishedNoSubscription": 0,
+          "closedWithoutHello": 0,
+          "maxDialsInFlight": 4,
+          "dialsInFlight": 4,
+          "observedDelayMs": 36
+        },
+        "plus10s": {
+          "peerLines": 200,
+          "peerLinesOpened": 400,
+          "cardSubscriptions": 200,
+          "bindingProbes": 200,
+          "dialStarts": 400,
+          "startsWithoutOpen": 0,
+          "unfinishedNoSubscription": 0,
+          "closedWithoutHello": 0,
+          "maxDialsInFlight": 4,
+          "dialsInFlight": 0,
+          "observedDelayMs": 39
+        },
+        "plus60s": {
+          "peerLines": 200,
+          "peerLinesOpened": 400,
+          "cardSubscriptions": 200,
+          "bindingProbes": 200,
+          "dialStarts": 400,
+          "startsWithoutOpen": 0,
+          "unfinishedNoSubscription": 0,
+          "closedWithoutHello": 0,
+          "maxDialsInFlight": 4,
+          "dialsInFlight": 0,
+          "observedDelayMs": 58
+        }
+      },
+      "gatesThrough60s": {
+        "zeroPeerLinesOpened": false,
+        "zeroCardSubscriptions": false
+      },
+      "readySampleNote": "Informational: host ready preceded Pen linking in this run."
+    },
+    {
+      "label": "baseline: eager linking (R-D wanted set not landed)",
+      "peers": 200,
+      "loadBefore": "02:39:39 up 22 days,  2:56, 15 users,  load average: 24.15, 18.85, 11.58",
+      "totalMachinesIncludingHost": 201,
+      "hostStartUnixMs": 1796060379555,
+      "hostReadyMs": 40,
+      "allSyncedMs": 3850,
+      "samples": {
+        "ready": {
+          "peerLines": 0,
+          "peerLinesOpened": 0,
+          "cardSubscriptions": 0,
+          "bindingProbes": 0,
+          "dialStarts": 0,
+          "startsWithoutOpen": 0,
+          "unfinishedNoSubscription": 0,
+          "closedWithoutHello": 0,
+          "maxDialsInFlight": 4,
+          "dialsInFlight": 4,
+          "observedDelayMs": 17
+        },
+        "plus10s": {
+          "peerLines": 200,
+          "peerLinesOpened": 400,
+          "cardSubscriptions": 200,
+          "bindingProbes": 200,
+          "dialStarts": 400,
+          "startsWithoutOpen": 0,
+          "unfinishedNoSubscription": 0,
+          "closedWithoutHello": 0,
+          "maxDialsInFlight": 4,
+          "dialsInFlight": 0,
+          "observedDelayMs": 22
+        },
+        "plus60s": {
+          "peerLines": 200,
+          "peerLinesOpened": 400,
+          "cardSubscriptions": 200,
+          "bindingProbes": 200,
+          "dialStarts": 400,
+          "startsWithoutOpen": 0,
+          "unfinishedNoSubscription": 0,
+          "closedWithoutHello": 0,
+          "maxDialsInFlight": 4,
+          "dialsInFlight": 0,
+          "observedDelayMs": 94
+        }
+      },
+      "gatesThrough60s": {
+        "zeroPeerLinesOpened": false,
+        "zeroCardSubscriptions": false
+      },
+      "readySampleNote": "Informational: host ready preceded Pen linking in this run."
+    }
+  ]
+}
