@@ -945,7 +945,7 @@ async fn fix_tests_acks_starts_a_briefed_worker_and_reports_the_result() {
             },
         )
         .await;
-    let SurfaceResult::Ok { value } = started else {
+    let SurfaceResult::Ok { value, .. } = started else {
         panic!("{started:?}")
     };
     let worker = ThreadId::new(value["started"]["childThreadId"].as_str().unwrap());
