@@ -25,7 +25,7 @@ use crate::api::{
     AskKind, Caller, ErrorCode, Handoff, HandoffObservation, HandoffWithdrawArgs, HtmlRenderArgs,
     McpGrant, McpHost, NextCall, ReportResultArgs, RequestAskArgs, SurfaceError, SurfaceResult,
     ThreadListArgs, ThreadReadArgs, ThreadSendArgs, ThreadStartArgs, ThreadStopArgs,
-    ThreadWaitArgs, UserSendArgs, WorkspaceListArgs, WorkspaceReadArgs,
+    ThreadWaitArgs, UserSendArgs, WorkspaceListArgs, WorkspaceReadArgs, WorkspaceSearchArgs,
 };
 use crate::util::new_id;
 
@@ -310,6 +310,94 @@ fn agent_path_refusal(e: crate::mcp::workspace_path::AgentPathError) -> SurfaceR
 
 #[async_trait]
 impl McpHost for Host {
+    async fn workspace_search(&self, caller: &Caller, args: WorkspaceSearchArgs) -> SurfaceResult {
+        use crate::mcp::workspace_path::{agent_workspace_path, valid_agent_relative_path};
+        use goat2_contracts::project_search::{
+            ProjectSearchContentsInput, ProjectSearchEntriesInput,
+        };
+        if !args.valid() {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "Invalid workspace search",
+            );
+        }
+        let (root, known) =
+            match self.workspace_root(caller, args.thread_id.as_ref(), args.project_id.as_ref()) {
+                Ok(v) => v,
+                Err(e) => return *e,
+            };
+        match tokio::task::spawn_blocking(move || {
+            if !crate::files::file_io::known_workspace(&root, &known) {
+                return err(
+                    ErrorCode::PermissionDenied,
+                    "workspace_path_outside_root",
+                    "Unknown workspace",
+                );
+            }
+            let cwd = match goat2_contracts::ProjectText::parse(&root) {
+                Ok(cwd) => cwd,
+                Err(_) => return internal("Invalid workspace root"),
+            };
+            let allowed = |path: &str| {
+                valid_agent_relative_path(path, false)
+                    && agent_workspace_path(std::path::Path::new(&root), path, false).is_ok()
+            };
+            let service = crate::files::FilesService::shared();
+            let limit = u64::from(args.limit.unwrap_or(100));
+            if args.kind.as_deref() == Some("content") {
+                let input = ProjectSearchContentsInput {
+                    cwd,
+                    query: args.query,
+                    limit,
+                    case_sensitive: args.case_sensitive.unwrap_or(false),
+                    whole_word: args.whole_word.unwrap_or(false),
+                    use_regex: args.use_regex.unwrap_or(false),
+                };
+                match service.search_contents(&input) {
+                    Ok(mut result) => {
+                        let before = result.matches.len();
+                        result.matches.retain(|item| allowed(item.path.as_str()));
+                        result.truncated |= result.matches.len() != before;
+                        SurfaceResult::ok(json!(result))
+                    }
+                    Err(failure) => {
+                        let e = failure.to_command_error();
+                        SurfaceResult::err(e.code, &e.reason, e.message, e.retryable)
+                    }
+                }
+            } else {
+                let input = ProjectSearchEntriesInput {
+                    cwd,
+                    query: args.query,
+                    limit,
+                    kind: None,
+                    image_only: None,
+                };
+                match service.search_entries(&input) {
+                    Ok(mut result) => {
+                        let before = result.entries.len();
+                        result.entries.retain(|item| allowed(item.path.as_str()));
+                        result.truncated |= result.entries.len() != before;
+                        result
+                            .entries
+                            .sort_by(|a, b| a.path.as_str().cmp(b.path.as_str()));
+                        SurfaceResult::ok(json!(result))
+                    }
+                    Err(failure) => {
+                        let e = failure.to_command_error();
+                        SurfaceResult::err(e.code, &e.reason, e.message, e.retryable)
+                    }
+                }
+            }
+        })
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => internal("Workspace search failed"),
+        }
+    }
+
     async fn workspace_read(&self, caller: &Caller, args: WorkspaceReadArgs) -> SurfaceResult {
         use crate::files::file_io::{self, FileFailure};
         use crate::mcp::workspace_path::{

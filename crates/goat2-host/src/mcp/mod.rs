@@ -430,6 +430,10 @@ async fn dispatch(
             host.workspace_list(caller, decode!(args, e, api::WorkspaceListArgs))
                 .await
         }
+        "workspace.search" => {
+            host.workspace_search(caller, decode!(args, e, api::WorkspaceSearchArgs))
+                .await
+        }
         "workspace.read" => {
             host.workspace_read(caller, decode!(args, e, api::WorkspaceReadArgs))
                 .await
@@ -629,6 +633,9 @@ impl Service {
             "workspace.list" => {
                 serde_json::from_value::<api::WorkspaceListArgs>(args.clone()).map(|_| ())
             }
+            "workspace.search" => {
+                serde_json::from_value::<api::WorkspaceSearchArgs>(args.clone()).map(|_| ())
+            }
             "workspace.read" => {
                 serde_json::from_value::<api::WorkspaceReadArgs>(args.clone()).map(|_| ())
             }
@@ -689,6 +696,13 @@ impl Service {
         };
         if let Err(err) = valid {
             return invalid(e, err.to_string());
+        }
+        if path == "workspace.search" {
+            let a: api::WorkspaceSearchArgs =
+                serde_json::from_value(args.clone()).expect("decoded");
+            if !a.valid() {
+                return invalid(e, "Invalid workspace search".into());
+            }
         }
         if path == "workspace.read" {
             let a: api::WorkspaceReadArgs = serde_json::from_value(args.clone()).expect("decoded");

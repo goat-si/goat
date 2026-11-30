@@ -205,5 +205,151 @@
         }
       }
     ]
+  },
+  {
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "annotations": {
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "path": "workspace.search",
+    "name": "goat_workspace_search",
+    "summary": "Search live workspace file names and paths.",
+    "description": "Search live workspace file names and paths, or file contents. GOAT threads may target their own workspace, a direct child, or their own project. Results are bounded; truncated means more may exist. Connect directly to the destination MCP; host forwarding is unsupported.",
+    "guide": "Search live workspace file names and paths, or file contents. GOAT threads may target their own workspace, a direct child, or their own project. Results are bounded; truncated means more may exist. Connect directly to the destination MCP; host forwarding is unsupported.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 100
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "name",
+            "content"
+          ],
+          "default": "name"
+        },
+        "caseSensitive": {
+          "type": "boolean"
+        },
+        "wholeWord": {
+          "type": "boolean"
+        },
+        "useRegex": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "file",
+                  "directory"
+                ]
+              },
+              "ignored": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "path",
+              "kind"
+            ]
+          }
+        },
+        "matches": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "lineNumber": {
+                "type": "integer"
+              },
+              "lineContent": {
+                "type": "string"
+              },
+              "matchRanges": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "start": {
+                      "type": "integer"
+                    },
+                    "end": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "start",
+                    "end"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "path",
+              "lineNumber",
+              "lineContent",
+              "matchRanges"
+            ]
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "regexFallbackError": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "truncated"
+      ]
+    },
+    "examples": [
+      {
+        "title": "Search workspace paths",
+        "args": {
+          "query": "src",
+          "limit": 10
+        }
+      }
+    ]
   }
 ]
