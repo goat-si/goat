@@ -3,13 +3,17 @@
 //! rotation, receipt guards for a person's messages (bot-reply.md), and the bot commands from the
 //! UI. The core calls in through single-call hooks (boundary agreed with lane E).
 
+pub mod asks;
 pub mod brief;
 pub mod commands;
+pub mod decisions;
+pub mod expiry;
 pub mod guards;
 pub mod mcp;
 pub mod models;
 pub mod notes;
 pub mod registry;
+pub mod routing;
 
 use std::sync::Mutex;
 
@@ -21,14 +25,29 @@ use crate::core::Host;
 use crate::engine::EngineInput;
 
 /// Bot state the host keeps in memory.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct BotState {
     pub(crate) briefed: Mutex<brief::Briefed>,
     pub(crate) guards: Mutex<guards::Guards>,
+    pub(crate) routes: Mutex<routing::Routes>,
+    /// Bumped when routing changes what the inbox shows ([decisions::watch]).
+    pub(crate) inbox_gen: tokio::sync::watch::Sender<u64>,
+}
+
+impl Default for BotState {
+    fn default() -> Self {
+        Self {
+            briefed: Mutex::default(),
+            guards: Mutex::default(),
+            routes: Mutex::default(),
+            inbox_gen: tokio::sync::watch::channel(0).0,
+        }
+    }
 }
 
 /// Hook (host start): background work of the bot module.
 pub(crate) fn start(host: &Host) {
+    expiry::start(host);
     models::start(host);
 }
 

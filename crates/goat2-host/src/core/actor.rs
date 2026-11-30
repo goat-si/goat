@@ -116,6 +116,8 @@ pub struct Resolution {
     pub option_id: Option<String>,
     pub text: Option<String>,
     pub answers: Option<serde_json::Map<String, serde_json::Value>>,
+    /// Who answered, for an agent's own ask (None = the person in the app).
+    pub answered_by: Option<String>,
 }
 
 pub enum Msg {
@@ -2484,7 +2486,7 @@ impl Actor {
                         blob: None,
                     })));
                 }
-                events.push(LogEvent::RequestOpened(RequestOpened {
+                let opened = RequestOpened {
                     opened_at: None,
                     request_id,
                     run_id: Some(run_id),
@@ -2502,8 +2504,17 @@ impl Actor {
                     expires_at: None,
                     secret: None,
                     handoff: None,
-                }));
+                };
+                events.push(LogEvent::RequestOpened(opened.clone()));
                 self.append(events);
+                // A worker's question goes to the thread that started it first (O-1).
+                if self.parent.is_some() {
+                    tokio::spawn(crate::bot::routing::opened(
+                        self.host.clone(),
+                        self.id.clone(),
+                        opened,
+                    ));
+                }
             }
             EngineEvent::RequestClosed { key } => {
                 let mut request = match &mut self.phase {
@@ -3440,45 +3451,71 @@ impl Actor {
             .find(|q| q.request_id == r.request_id)
             .cloned()
             .ok_or_else(|| Refusal::new(Reason::RequestNotFound, "request is not open"))?;
-        let allowed = match &request.kind {
-            RequestKind::Resend => {
-                matches!(r.outcome, RequestOutcome::Resend | RequestOutcome::Dropped)
-            }
-            RequestKind::Decision => {
-                matches!(r.outcome, RequestOutcome::Decided | RequestOutcome::Cancel)
-            }
-            RequestKind::Approval => matches!(
-                r.outcome,
-                RequestOutcome::Accept
-                    | RequestOutcome::AcceptForSession
-                    | RequestOutcome::Decline
-                    | RequestOutcome::Cancel
-            ),
-            RequestKind::Signin => matches!(
-                r.outcome,
-                RequestOutcome::Accept
-                    | RequestOutcome::AcceptForSession
-                    | RequestOutcome::AcceptAlways
-                    | RequestOutcome::Answered
-                    | RequestOutcome::Cancel
-                    | RequestOutcome::Decline
-            ),
-            RequestKind::Unknown(_) => matches!(r.outcome, RequestOutcome::Cancel),
-            // A person hands the screen back (accept) or dismisses the ask (cancel); a Stop, the
-            // deadline and the asking turn ending are the host's own closes (lane P3-V stage 0).
-            RequestKind::Handoff => {
-                matches!(r.outcome, RequestOutcome::Accept | RequestOutcome::Cancel)
-            }
-            // A secret is answered through answer_secret_request, and a usage limit is closed by
-            // the host when it clears (step 3h-2); resolve_request takes neither.
-            RequestKind::Secret | RequestKind::UsageLimit => false,
-            RequestKind::Question => {
-                matches!(
+        // An agent's own ask past its expiresAt takes no answer (v1 DecisionInbox answers only
+        // "expires_at > now"): it closes as expired now, then the answer is refused.
+        if r.outcome != RequestOutcome::Expired
+            && crate::bot::asks::is_agent_ask(&request)
+            && crate::bot::asks::expired(&request)
+        {
+            let expire = Resolution {
+                request_id: r.request_id.clone(),
+                outcome: RequestOutcome::Expired,
+                option_id: None,
+                text: None,
+                answers: None,
+                answered_by: None,
+            };
+            Box::pin(self.resolve(expire)).await?;
+            return Err(Refusal::new(
+                Reason::NotAllowed,
+                "this ask expired before it was answered",
+            ));
+        }
+        // An agent's own ask closes `expired` only once its expiresAt passed (the host's
+        // expiry timer, v1 DecisionInbox.expire); nobody answers it that way early.
+        let expiring = r.outcome == RequestOutcome::Expired
+            && crate::bot::asks::is_agent_ask(&request)
+            && crate::bot::asks::expired(&request);
+        let allowed = expiring
+            || match &request.kind {
+                RequestKind::Resend => {
+                    matches!(r.outcome, RequestOutcome::Resend | RequestOutcome::Dropped)
+                }
+                RequestKind::Decision => {
+                    matches!(r.outcome, RequestOutcome::Decided | RequestOutcome::Cancel)
+                }
+                RequestKind::Approval => matches!(
                     r.outcome,
-                    RequestOutcome::Answered | RequestOutcome::Cancel | RequestOutcome::Decline
-                )
-            }
-        };
+                    RequestOutcome::Accept
+                        | RequestOutcome::AcceptForSession
+                        | RequestOutcome::Decline
+                        | RequestOutcome::Cancel
+                ),
+                RequestKind::Signin => matches!(
+                    r.outcome,
+                    RequestOutcome::Accept
+                        | RequestOutcome::AcceptForSession
+                        | RequestOutcome::AcceptAlways
+                        | RequestOutcome::Answered
+                        | RequestOutcome::Cancel
+                        | RequestOutcome::Decline
+                ),
+                RequestKind::Unknown(_) => matches!(r.outcome, RequestOutcome::Cancel),
+                // A person hands the screen back (accept) or dismisses the ask (cancel); a Stop, the
+                // deadline and the asking turn ending are the host's own closes (lane P3-V stage 0).
+                RequestKind::Handoff => {
+                    matches!(r.outcome, RequestOutcome::Accept | RequestOutcome::Cancel)
+                }
+                // A secret is answered through answer_secret_request, and a usage limit is closed by
+                // the host when it clears (step 3h-2); resolve_request takes neither.
+                RequestKind::Secret | RequestKind::UsageLimit => false,
+                RequestKind::Question => {
+                    matches!(
+                        r.outcome,
+                        RequestOutcome::Answered | RequestOutcome::Cancel | RequestOutcome::Decline
+                    )
+                }
+            };
         if !allowed {
             return Err(Refusal::new(
                 Reason::InvalidRequest,
@@ -3579,6 +3616,7 @@ impl Actor {
             }
         } else if request.item_id.is_some()
             && !matches!(request.kind, RequestKind::Resend | RequestKind::Signin)
+            && !crate::bot::asks::is_agent_ask(&request)
             && r.outcome != RequestOutcome::Cancel
         {
             return Err(Refusal::new(
@@ -3593,21 +3631,36 @@ impl Actor {
             text: r.text.clone(),
             answers: r.answers.clone(),
         };
-        // An agent's own question (MCP request.ask): the answer comes back as an input, written
-        // in the same append as the resolution (one write; lane A's tail repair can still keep a
+        // An agent's own ask (MCP request.ask / decision.request): the answer, or that it was
+        // withdrawn or expired, comes back as an input in v1's delivery format, written in the
+        // same append as the resolution (one write; lane A's tail repair can still keep a
         // complete prefix of a torn append, so all-or-nothing is lane A's store contract).
-        let answer_input = if request.item_id.is_none()
-            && request.kind != RequestKind::Resend
-            && r.outcome != RequestOutcome::Cancel
+        let answer_input = if crate::bot::asks::is_agent_ask(&request)
+            && !matches!(request.kind, RequestKind::Resend | RequestKind::Signin)
         {
-            let answer = match (&chosen, &r.text) {
-                (Some(option), _) => format!("chose \"{}\" ({})", option.label, option.id),
-                (None, Some(text)) => text.clone(),
-                (None, None) => format!("{:?}", r.outcome).to_lowercase(),
+            let questions = match &request.item_id {
+                Some(item) => crate::bot::asks::questions_of(&self.host, &self.id, item),
+                None => Vec::new(),
             };
+            let answer = (!matches!(r.outcome, RequestOutcome::Cancel | RequestOutcome::Expired))
+                .then(|| match (&chosen, &r.answers, &r.text) {
+                    (Some(option), _, _) => option.label.clone(),
+                    (None, Some(answers), _) if !questions.is_empty() => {
+                        crate::bot::asks::answers_text(&questions, answers, r.text.as_deref())
+                    }
+                    (None, _, Some(text)) => text.clone(),
+                    (None, _, None) => format!("{:?}", r.outcome).to_lowercase(),
+                });
+            let text = crate::bot::asks::delivery_text(
+                &request,
+                &self.id,
+                answer.as_deref(),
+                r.answered_by.as_deref(),
+                expiring,
+            );
             Some(NewInput {
                 from: InputSource::System,
-                text: format!("[answer to \"{}\"] {answer}", request.summary),
+                text,
                 attachments: Vec::new(),
                 mode: Some(InputMode::Followup),
                 client_request_id: format!("answer:{}", r.request_id),

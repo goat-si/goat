@@ -41,6 +41,8 @@ pub struct GuardOptions {
     pub ack_after: Duration,
     pub fixed_after: Duration,
     pub check_every: Duration,
+    /// How often expired agent asks are closed ([super::expiry]).
+    pub expiry_tick: Duration,
 }
 
 impl Default for GuardOptions {
@@ -49,6 +51,7 @@ impl Default for GuardOptions {
             ack_after: Duration::from_millis(20_000),
             fixed_after: Duration::from_millis(55_000),
             check_every: Duration::from_millis(5_000),
+            expiry_tick: Duration::from_millis(5_000),
         }
     }
 }

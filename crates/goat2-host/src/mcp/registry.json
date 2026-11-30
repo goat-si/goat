@@ -454,7 +454,7 @@
     "path": "request.ask",
     "name": "goat_ask",
     "summary": "Request a durable decision",
-    "description": "Create a question, approval, or decision request. Retry with the same clientRequestId to reuse the result. Silence never approves.",
+    "description": "Create a question, approval, or decision request. A question can carry 1 to 4 questions with 2 to 4 options each, shown on one card. Retry with the same clientRequestId to reuse the result. Silence never approves.",
     "effect": "write",
     "requires": "thread",
     "inputSchema": {
@@ -497,6 +497,65 @@
         },
         "clientRequestId": {
           "type": "string"
+        },
+        "recommended": {
+          "type": "string"
+        },
+        "questions": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "header": {
+                "type": "string"
+              },
+              "question": {
+                "type": "string"
+              },
+              "options": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 4,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "label": {
+                      "type": "string"
+                    },
+                    "description": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "label",
+                    "description"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "multiSelect": {
+                "type": "boolean"
+              },
+              "allowCustomAnswer": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "header",
+              "question",
+              "options"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "expiresAt": {
+          "type": "string"
         }
       },
       "required": [
@@ -526,11 +585,51 @@
           ],
           "clientRequestId": "merge-decision-1"
         }
+      },
+      {
+        "title": "Ask the person to choose, two questions on one card",
+        "args": {
+          "kind": "question",
+          "summary": "How should I fix the failing tests?",
+          "questions": [
+            {
+              "id": "scope",
+              "header": "Scope",
+              "question": "Which tests should I fix first?",
+              "options": [
+                {
+                  "label": "Unit tests (Recommended)",
+                  "description": "Fast, isolated failures"
+                },
+                {
+                  "label": "E2E tests",
+                  "description": "Slower, need the dev server"
+                }
+              ]
+            },
+            {
+              "id": "pr",
+              "header": "Delivery",
+              "question": "How should I deliver the fix?",
+              "options": [
+                {
+                  "label": "One PR (Recommended)",
+                  "description": "Single review"
+                },
+                {
+                  "label": "Separate PRs",
+                  "description": "One per area"
+                }
+              ]
+            }
+          ],
+          "clientRequestId": "fix-tests-plan-1"
+        }
       }
     ],
     "idempotency": "key",
     "reconcile": "thread.read",
-    "guide": "A decision requires at least two options. The host returns a needs_human handoff.",
+    "guide": "A decision requires at least two options; recommended names one of their ids. For choices, ask kind question with questions[{id, header, question, options[{label, description}]}]; put the option you recommend first and end its label with \" (Recommended)\". End your turn after asking: the person's answer arrives as a new message. The host returns a needs_human handoff.",
     "annotations": {
       "idempotentHint": false,
       "openWorldHint": false
@@ -538,7 +637,10 @@
     "parameters": {
       "summary": "The decision, as one short question.",
       "detail": "What the person needs to know to decide.",
-      "options": "Choices as {id, label, consequence}; a decision needs at least two."
+      "options": "Choices as {id, label, consequence}; a decision needs at least two.",
+      "questions": "1 to 4 questions shown in turn on one card, each {id, header (12 characters or fewer), question, options: 2 to 4 {label, description}}.",
+      "recommended": "decision: the option id you recommend.",
+      "expiresAt": "RFC 3339 time when the request closes unanswered. Expiry never approves: you are told it expired, which means no."
     }
   },
   {
@@ -689,5 +791,187 @@
     },
     "idempotency": "key",
     "idempotencyReason": "A note saved with a clientRequestId is saved once."
+  },
+  {
+    "path": "decision.list",
+    "name": "goat_decision_list",
+    "summary": "List open decisions and questions of this thread and its workers.",
+    "description": "List the decisions and questions asked in this thread and in the worker threads it started, as inbox items with their asking thread (from.threadId) and parent (from.parentThreadId): open ones by default, or history with status answered, expired or withdrawn. Example: goat_decision_list {status: \"open\"}.",
+    "effect": "read",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "open",
+            "answered",
+            "expired",
+            "withdrawn"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Open items",
+        "args": {
+          "status": "open"
+        }
+      }
+    ],
+    "guide": "Listing does not answer an item. A worker's question is also in the person's inbox; answer it here only when the person's earlier instructions already settle it.",
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "parameters": {
+      "status": "Only open items are listed."
+    }
+  },
+  {
+    "path": "decision.read",
+    "name": "goat_decision_get",
+    "summary": "Read one open decision or question by id.",
+    "description": "Read one open durable decision or projected pending question by id, with its asking thread and parent. Example: goat_decision_get {id: \"pending:thr_…:ask_…\"}.",
+    "effect": "read",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Read an item",
+        "args": {
+          "id": "pending:thr_1:ask_2"
+        }
+      }
+    ],
+    "guide": "Use the id from goat_decision_list: decision:<threadId>:<requestId> or pending:<threadId>:<requestId>.",
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "parameters": {
+      "id": "The item id."
+    }
+  },
+  {
+    "path": "decision.answer",
+    "name": "goat_decision_answer",
+    "summary": "Answer a worker's open decision with optionId, or its question with answers, plus reason.",
+    "description": "Answer an open decision or question asked by a worker thread you started. Example: goat_decision_answer {id: \"decision:thr_…:ask_…\", optionId: \"sqlite\", reason: \"The task says no new servers\"}.",
+    "effect": "destructive",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "optionId": {
+          "type": "string"
+        },
+        "answers": {
+          "type": "object"
+        },
+        "decision": {
+          "type": "string",
+          "enum": [
+            "accept",
+            "decline"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        }
+      },
+      "required": [
+        "id",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Pick an option",
+        "args": {
+          "id": "decision:thr_1:ask_2",
+          "optionId": "sqlite",
+          "reason": "The task says no new servers"
+        }
+      }
+    ],
+    "guide": "Use optionId for a durable decision; for a projected question send answers {questionId: label}. A reason is required. Approvals and sign-ins need the person and are refused here. Silence never approves. The answer goes to the asking thread as a new message.",
+    "annotations": {
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "parameters": {
+      "id": "The item id.",
+      "optionId": "A decision's chosen option id.",
+      "answers": "A question's answers by question id.",
+      "decision": "Not accepted from agents (approvals need the person).",
+      "reason": "Why, 1 to 2000 characters."
+    },
+    "idempotencyReason": "An answered item is no longer open; a repeat is refused with decision_not_found."
+  },
+  {
+    "path": "decision.escalate",
+    "name": "goat_decision_escalate",
+    "summary": "Hand an open decision or question from a thread you started to the person, with a reason.",
+    "description": "Hand an open decision or question from a worker thread you started to the person when you cannot or should not answer it. Records who escalated, when and why; it reaches the person's inbox right away and stays open until someone answers. Example: goat_decision_escalate {id: \"decision:thr_…:ask_…\", reason: \"Needs the user's approval to deploy\"}.",
+    "effect": "write",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        }
+      },
+      "required": [
+        "id",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Hand a decision to the person",
+        "args": {
+          "id": "decision:thr_1:ask_2",
+          "reason": "Needs the user's approval to deploy"
+        }
+      }
+    ],
+    "guide": "Only the parent the item was routed to may escalate, and only while the item is open. Use the id from the wake message or goat_decision_list. The first escalation is kept; repeating it returns the item unchanged. Escalating never answers or approves anything.",
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "parameters": {
+      "id": "The item id.",
+      "reason": "Why the person must decide, 1 to 2000 characters."
+    },
+    "idempotencyReason": "The first escalation of an item is stored with its route; later calls find it recorded and change nothing."
   }
 ]
