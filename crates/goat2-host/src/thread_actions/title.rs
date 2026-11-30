@@ -14,14 +14,15 @@
 //! cannot be saved is retried, then settled by the next request. GOAT 2 deltas: a second request
 //! while a job runs is refused (the store keeps one pending request; v1 replaced it); a title
 //! change made while the job ran wins (the completion is "unchanged"; v1 dropped the pending
-//! request on a rename); v1's two retries for an initial title come with the first-message title.
+//! request on a rename). A person's first message requests the automatic title in its own append
+//! (`initial_title_request`, written by the actor), with v1's two retries.
 
 use std::time::Duration;
 
 use goat2_contracts::{
     InputSource, LastTitleRegeneration, LogEvent, ProviderOptionSelectionValue, RequestId,
-    ThreadChanged, ThreadId, TitleRegeneration, TitleRegenerationOutcome, TitleSource,
-    TurnItemBody,
+    ThreadCard, ThreadChanged, ThreadId, ThreadKind, TitleRegeneration, TitleRegenerationOutcome,
+    TitleSource, TurnItemBody,
 };
 use goat2_engine_api::TextGenerationRequest;
 
@@ -155,37 +156,57 @@ pub fn title_set_before_first_message(
         && !seeds.iter().any(|seed| seed.trim() == title)
 }
 
+/// Whether a person's message on this card may be its first one (v1 `getMessageCount === 0`):
+/// no input, run or engine session yet. A card cached before lane A folded `lastActivityAt` has
+/// it absent; such a thread has an engine ref once it ran, so it is never taken for a new one.
+pub(crate) fn never_used(card: &ThreadCard) -> bool {
+    card.last_activity_at.is_none()
+        && card.active_run_id.is_none()
+        && card.latest_run_completed_at.is_none()
+        && card.engine_ref.is_none()
+}
+
+/// v1 `thread.message.send` (Orchestrator.ts:5277-5310): a person's first message records a
+/// pending title request in the same commit as the message, unless the title was set on purpose
+/// ([title_set_before_first_message]) or a request is already pending. Bot threads keep their
+/// bot's name. The caller writes the returned change in the message's own append, so a crash
+/// keeps both or neither (a pending request found at restart is settled by the store).
+pub(crate) fn initial_title_request(
+    card: &ThreadCard,
+    first_message: &str,
+    request_id: &RequestId,
+    now: &str,
+) -> Option<ThreadChanged> {
+    let wanted = never_used(card)
+        && card.kind != ThreadKind::Bot
+        && card.title_regeneration.is_none()
+        && !first_message.trim().is_empty()
+        && !title_set_before_first_message(
+            &card.title,
+            first_message,
+            card.side_chat_of.is_some(),
+            card.title_source == Some(TitleSource::Person),
+        );
+    wanted.then(|| ThreadChanged {
+        title_regeneration: Some(TitleRegeneration {
+            request_id: request_id.clone(),
+            started_at: now.to_owned(),
+        }),
+        ..Default::default()
+    })
+}
+
 impl Host {
-    /// v1's automatic first-message title (kind "initial"): after a thread's first message, unless
-    /// its title was set on purpose ([title_set_before_first_message]). Recorded and answered like
-    /// a regeneration; a request already pending is left alone.
-    pub(crate) fn start_initial_title(&self, id: &ThreadId, first_message: String) {
-        let request_id = RequestId::new(format!("title_{}", uuid::Uuid::new_v4().simple()));
-        let now = format_ms(now_ms());
-        let mut running = self.inner.title_running.lock().expect("title jobs");
-        if running.contains(id) {
-            return;
-        }
-        let mut start_title = String::new();
-        let appended = self.append_decided(id, |card| {
-            start_title = card.title.clone();
-            if card.title_regeneration.is_some() || card.title_source == Some(TitleSource::Person) {
-                return Vec::new();
-            }
-            vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
-                title_regeneration: Some(TitleRegeneration {
-                    request_id: request_id.clone(),
-                    started_at: now.clone(),
-                }),
-                ..Default::default()
-            }))]
-        });
-        let Ok(Some(appended)) = appended else {
-            return;
-        };
-        let start_seq = appended.lines.last().map_or(0, |l| l.seq);
-        running.insert(id.clone());
-        drop(running);
+    /// Starts the job for a first-message title request the caller committed
+    /// ([initial_title_request]) while holding the running set, with the thread already in it.
+    pub(crate) fn spawn_initial_title(
+        &self,
+        id: &ThreadId,
+        request_id: RequestId,
+        start_title: String,
+        first_message: String,
+        start_seq: u64,
+    ) {
         let job = Job {
             host: self.clone(),
             id: id.clone(),

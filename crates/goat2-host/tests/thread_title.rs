@@ -878,3 +878,108 @@ async fn the_first_title_is_tried_three_times_then_fails_quietly() {
     assert_eq!(card(&t, &id).title, "plan the release");
     let _ = status;
 }
+
+/// Cards' lines for one thread.
+fn lines(t: &T, id: &ThreadId) -> Vec<goat2_contracts::LogLine> {
+    t.host.store().read_after(id, 0).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_first_message_sent_after_an_empty_start_is_titled_once_in_its_own_append() {
+    // Review P2 on 93fa2a1ed4: v1 requests the title on any first thread.message.send
+    // (Orchestrator.ts:5277-5310), in the same commit as the message.
+    let t = open(Duration::from_secs(10)).await;
+    t.fake.set_text_answer(
+        Some(Ok(
+            serde_json::json!({"title": "Release Plan", "needsRefinement": false}),
+        )),
+        Duration::ZERO,
+    );
+    let id = t
+        .host
+        .command(frame(serde_json::json!({
+            "type": "start_thread", "reqId": "r", "clientRequestId": "empty", "kind": "user",
+            "modelSelection": {"instanceId": "codex", "model": "test-model"}, "cwd": "/tmp"
+        })))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    assert!(card(&t, &id).title_regeneration.is_none());
+    assert!(text_calls(&t).is_empty(), "no message, no title");
+    t.host
+        .command(frame(serde_json::json!({
+            "type": "send_input", "reqId": "r", "clientRequestId": "first", "threadId": id,
+            "text": "plan the release", "mode": "followup"
+        })))
+        .await
+        .unwrap();
+    // The request and the message are one append: consecutive lines with the batch's one time.
+    let log = lines(&t, &id);
+    let request = log
+        .iter()
+        .find(|l| matches!(&l.event, goat2_contracts::LogEvent::ThreadChanged(c) if c.title_regeneration.is_some()))
+        .expect("the title request is written with the message");
+    let message = log
+        .iter()
+        .find(|l| matches!(&l.event, goat2_contracts::LogEvent::InputAccepted(_)))
+        .unwrap();
+    assert_eq!(request.seq, message.seq + 1);
+    assert_eq!(request.at, message.at);
+    eventually("titled", || card(&t, &id).title == "Release Plan").await;
+    assert_eq!(card(&t, &id).title_source, Some(TitleSource::Auto));
+    eventually("the run finishes", || {
+        card(&t, &id).latest_run_completed_at.is_some()
+    })
+    .await;
+    // A second message is not a first message: no new request.
+    t.host
+        .command(frame(serde_json::json!({
+            "type": "send_input", "reqId": "r", "clientRequestId": "second", "threadId": id,
+            "text": "and the changelog", "mode": "followup"
+        })))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(text_calls(&t).len(), 1);
+    assert!(card(&t, &id).title_regeneration.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_while_the_first_title_runs_keeps_the_message_and_ends_the_request_as_failed() {
+    // Review P2 on 93fa2a1ed4: the request is on disk with the message, so a stop before the
+    // title comes back leaves a pending request the store settles, never a message without one.
+    let t = open(Duration::from_secs(60)).await;
+    t.fake.set_text_answer(
+        Some(Ok(
+            serde_json::json!({"title": "Never Written", "needsRefinement": false}),
+        )),
+        Duration::ZERO,
+    );
+    t.fake.hold_text();
+    let id = start_untitled(&t, "crash", "fix the login page").await;
+    eventually("generation started", || !text_calls(&t).is_empty()).await;
+    t.host.shutdown().await;
+    let T {
+        host,
+        fake: old_fake,
+        _dir: dir,
+    } = t;
+    drop(host);
+    let t = open_in(dir, Duration::from_secs(60)).await;
+    old_fake.release_text();
+    let after = card(&t, &id);
+    assert!(after.title_regeneration.is_none());
+    assert_eq!(after.title, "fix the login page");
+    assert_eq!(
+        outcome(&t, &id),
+        Some((
+            TitleRegenerationOutcome::Failed,
+            Some("The host restarted before the title was generated.".into())
+        ))
+    );
+    assert!(lines(&t, &id).iter().any(|l| matches!(
+        &l.event,
+        goat2_contracts::LogEvent::InputAccepted(a) if a.text == "fix the login page"
+    )));
+}

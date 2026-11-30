@@ -1154,6 +1154,71 @@ impl Actor {
         self.accept_with(input, Vec::new(), false).await
     }
 
+    /// Writes an accepted input in one append on the current card: v1 dispatchMessage's leaving
+    /// Done and (for a non-automatic input) the snooze, decided on the card the batch commits on
+    /// (the auto-settle sweep or a pin may write in between), and with `title_candidate` a person's
+    /// first message's title request, whose job starts once the append is on disk. The title
+    /// running set is held across the write, as a regeneration holds it, so the two never both
+    /// start.
+    fn write_accepted(
+        &self,
+        pre: &[LogEvent],
+        accepted: &InputAccepted,
+        automatic: bool,
+        title_candidate: bool,
+    ) -> Result<(), Refusal> {
+        let title_request = title_candidate.then(|| {
+            (
+                RequestId::new(format!("title_{}", uuid::Uuid::new_v4().simple())),
+                crate::thread_actions::format_ms(crate::thread_actions::now_ms()),
+            )
+        });
+        let mut title_jobs = title_request
+            .as_ref()
+            .map(|_| self.host.inner.title_running.lock().expect("title jobs"))
+            .filter(|running| !running.contains(&self.id));
+        let title_started: std::cell::RefCell<Option<String>> = Default::default();
+        let appended = self.write_on_card(|card| {
+            let mut events = pre.to_vec();
+            if let Some(change) = crate::thread_actions::on_input_accepted(
+                card,
+                automatic,
+                crate::thread_actions::now_ms(),
+            ) {
+                events.push(LogEvent::ThreadChanged(Box::new(change)));
+            }
+            events.push(LogEvent::InputAccepted(accepted.clone()));
+            *title_started.borrow_mut() = None;
+            if let (Some(_), Some((request_id, now))) = (&title_jobs, &title_request)
+                && let Some(change) = crate::thread_actions::title::initial_title_request(
+                    card,
+                    &accepted.text,
+                    request_id,
+                    now,
+                )
+            {
+                *title_started.borrow_mut() = Some(card.title.clone());
+                events.push(LogEvent::ThreadChanged(Box::new(change)));
+            }
+            events
+        })?;
+        if let (Some(mut running), Some((request_id, _)), Some(start_title)) =
+            (title_jobs.take(), title_request, title_started.into_inner())
+        {
+            running.insert(self.id.clone());
+            drop(running);
+            let start_seq = appended.lines.last().map_or(0, |l| l.seq);
+            self.host.spawn_initial_title(
+                &self.id,
+                request_id,
+                start_title,
+                accepted.text.clone(),
+                start_seq,
+            );
+        }
+        Ok(())
+    }
+
     /// Accept an input, writing `pre` in the same append (a child's `child.reported` and its
     /// wake input land together, so a crash cannot keep one without the other).
     /// `automatic`: an engine continuation (set by the actor itself, never from a client's
@@ -1195,21 +1260,14 @@ impl Actor {
             client_request_id: input.client_request_id,
             starts_run,
         };
-        // v1 dispatchMessage: an accepted message leaves Done, and a non-automatic one its
-        // snooze, decided on the card the batch commits on (the auto-settle sweep or a pin may
-        // write in between).
-        self.write_on_card(|card| {
-            let mut events = pre.clone();
-            if let Some(change) = crate::thread_actions::on_input_accepted(
-                card,
-                automatic,
-                crate::thread_actions::now_ms(),
-            ) {
-                events.push(LogEvent::ThreadChanged(Box::new(change)));
-            }
-            events.push(LogEvent::InputAccepted(accepted.clone()));
-            events
-        })?;
+        // P5-T: v1's automatic first-message title, decided on the card the message commits on
+        // and written in its append (title.rs initial_title_request). Only a person's message
+        // carries v1's titleSeed; an agent's thread.send or a continuation does not.
+        let title_candidate = accepted.from == InputSource::User
+            && !automatic
+            && !accepted.client_request_id.starts_with(CONTINUATION_PREFIX)
+            && crate::thread_actions::title::never_used(&card);
+        self.write_accepted(&pre, &accepted, automatic, title_candidate)?;
         self.starts_admitted |= starts_run;
         crate::bot::input_accepted(&self.host, &card, &input_id, &input.from);
         self.host.runtime_update(&self.id, |rt| rt.busy = true);

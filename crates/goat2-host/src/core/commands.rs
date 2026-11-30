@@ -894,7 +894,6 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                 )
                 .map_err(store_error)?;
             }
-            let first_message = text.clone().filter(|t| !t.trim().is_empty());
             let reply = match text.filter(|t| !t.trim().is_empty()) {
                 // The thread exists (and a child's start is in its parent's log) before this
                 // send, so any refusal of it is replayed: a repeat must not start another thread
@@ -916,20 +915,8 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             };
             // The child slot stays reserved until its first input made it busy.
             drop(reservation);
-            // P5-T: v1's automatic first-message title, once the first message was taken, unless
-            // the title was set on purpose (title.rs title_set_before_first_message). Bot threads
-            // keep their bot's name.
-            if let (Ok(_), Some(message)) = (&reply, first_message)
-                && card.kind != ThreadKind::Bot
-                && !crate::thread_actions::title::title_set_before_first_message(
-                    &card.title,
-                    &message,
-                    card.side_chat_of.is_some(),
-                    false,
-                )
-            {
-                host.start_initial_title(&card.id, message);
-            }
+            // P5-T: the first message's automatic title is requested in its own append by the
+            // actor (actor.rs accept_with), for this first message and for one sent later.
             reply
         }
         Command::StopThread { thread_id, .. } => {
