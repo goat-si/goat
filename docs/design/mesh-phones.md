@@ -85,3 +85,58 @@ An end-to-end run (M-A's pen/mobile client against a real host) is possible afte
 2. The pairing confirmation: code shown on the desktop and accepted there (proposed, as v1's 202 flow), or the code
    alone with no desktop accept?
 3. More than 8 phones per machine is impossible (Pen cap). Enough?
+## Revision 2 (2026-11-30): owner answers and review corrections
+
+Owner (relayed by lane G): (a) a paired phone gets the full UI (threads, bots, inbox answers and approvals, settle and
+snooze, send, stop, library, usage, PRs, per-person settings such as appearance and notifications) minus identity and
+pairing controls (no adding or removing phones or machines, no mesh join or leave, no secrets or provider credentials,
+no host shutdown); one phone_may check, deny by default for anything new. (b) The desktop accepts the code (Paper P1:
+QR, the same code on both screens, desktop confirms). (c) 8 phones per machine is enough; the UI shows the cap.
+
+Corrections taken in (they replace the matching text above):
+
+- phone_may is an allow list keyed by ClientFrame kind (lane E 1): a frame kind not on it is refused (bad_frame,
+  fixed text), so a frame added later reaches no phone until someone allows it. The first list follows owner (a); it is
+  spelled out frame by frame in slice 4 for lane E's review, with terminal/TUI input, workspace file writes, provider
+  sign-in, secrets, host settings that change Pen or the mesh, and every phone/machine/identity frame left off
+  (lane E 2, M-A 2). A test sends an unknown kind and every left-off kind and expects the refusal.
+- subscribe_cards from a phone: includeRemote is forced off, as on the peer router (lane E 3); a phone dials the
+  machine it opens.
+- Assets and uploads (lane E 4): the phone router also serves the asset GET and upload routes the UI uses on the TCP
+  listener, behind phone_may, so images, html.render pages and attachments work on a phone.
+- Remove phone fails toward revoking (lane E 5): memory drops the key, service.clients goes out and the phone's
+  streams close even when phones.json cannot be written; the write failure is then reported. Adding a phone keeps the
+  S16 rule (no add without a durable write).
+- gen (lane E 6): kept in its own file next to phones.json and never below a time-derived floor, so a moved-aside
+  phones.json never restarts it below what the node already saw.
+- Attribution (lane E 7): a phone's commands act with the person's authority; the phone id is logged with each
+  accepted command and the command dedupe is namespaced per client (local UI, each phone id).
+- Pairing answers (lane E 8, R-E 4): answer_phone_pairing only on the local UI socket, only for a pending pairing of
+  the current invite; a second answer is refused already_answered (fixed reason). phone_pairing_ended comes for every
+  outcome, answered elsewhere included.
+- Contract shape (R-E 1-6): the UI says "Pair a device" under "Devices that can connect"; one remove command takes a
+  list (remove_phones {phoneIds}) for "Revoke all others"; the phone list is a subscribe_phones feed on the local UI
+  socket only (id, name, platform, pairedAt, optional lastSeenAt and connected), not FleetSnapshot; create_phone_invite
+  answers {inviteId, qr, expiresAt} and phone_pairing names its inviteId; the host announces a phones capability once
+  slices 3 and 4 are on goat2, so R-E's controls stay Planned until then (PART1 Fast merge 6).
+- Pairing answers stay byte-compatible with v1 PairResponse (pairingFlow.ts:63-73): 202, 204, 200 {deviceId,
+  environmentId, label}, 409 {reason} (M-A 3).
+- Relays in the QR (M-A 4): the host writes its Pen node's configured relays. The phone's decodePairQr accepts only
+  relays compiled into its build, so both must come from one list per channel. pen/ has no such constant today; the
+  proposal is one checked-in list per channel under pen/ (R-A's area), read by goat2-host when it builds the QR and by
+  M-A's build. To settle with R-A before slice 3.
+- pen/mobile additions for M-A (HandshakeHash, identity from the stored X25519 key) are forwarded to R-A.
+
+## Open question for the owner: one pairing, many machines (M-A 1)
+
+Part 9 says one QR pair shows the phone the paired machine and keeps the other machines visible when one is off. With
+a per-host phones.json only the host that issued the invite lists the phone; every other node refuses its Dial.
+v1's phone flow keeps one pairing record per server node id (pairingFlow.ts PairingRecord), so it already supports
+one pairing per machine.
+
+- Proposal, phase 1 (slices 3-4 as written): pair per machine. "Pair a device" on each desktop; the phone keeps one
+  pairing per machine. Simple, no new replication, ships 12-01.
+- Phase 2: one pairing for the whole mesh. The phone list becomes a replicated record (goat2-control, R-I, or a Pen
+  mesh record, R-A), and every host sends service.clients from it; Remove revokes on every machine. Needs R-I or R-A.
+
+Which one for 12-01, and who owns phase 2?
