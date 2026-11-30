@@ -1127,6 +1127,7 @@ dependencies = [
  "async-trait",
  "goat2-contracts",
  "goat2-engine-api",
+ "goat2-engine-support",
  "libc",
  "serde",
  "serde_json",
