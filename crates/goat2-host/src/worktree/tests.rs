@@ -4675,3 +4675,128 @@ mod inventory_tests {
         assert_eq!(threads_within(&t, Path::new("/tmp/goat-x/w")).len(), 0);
     }
 }
+
+mod snapshot_tests {
+    use super::*;
+    use crate::worktree::snapshot::*;
+
+    async fn worktree(git: &Git, root: &Path, data: &Path, branch: &str) -> PathBuf {
+        let (_l, sink) = collect();
+        let c = create_worktree(git, &input(root, data, branch), &sink)
+            .await
+            .unwrap();
+        release_worktree(git, root, &c).await;
+        c.path
+    }
+
+    fn capture_input(root: &Path, wt: &Path) -> CaptureInput {
+        CaptureInput {
+            thread_id: "thread:a/b".into(),
+            project_id: None,
+            workspace_root: root.to_path_buf(),
+            worktree_path: wt.to_path_buf(),
+            branch: Some("s/one".into()),
+            base_ref: Some("main".into()),
+            reason: "unused for 7 days".into(),
+        }
+    }
+
+    // v1 captureSnapshot.ts program/verifySnapshot and WorktreeSnapshotStoreLive capture/expire.
+    #[tokio::test]
+    async fn a_snapshot_keeps_uncommitted_and_untracked_work_but_not_ignored_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let root = repo(dir.path(), "project");
+        std::fs::write(root.join(".gitignore"), ".env\n").unwrap();
+        sh(&root, &["add", ".gitignore"]);
+        sh(&root, &["commit", "-q", "-m", "ignore"]);
+        let git = Git::default();
+        let wt = worktree(&git, &root, &data, "s/one").await;
+        std::fs::write(wt.join("README.md"), "edited\n").unwrap();
+        std::fs::write(wt.join("new.txt"), "untracked\n").unwrap();
+        std::fs::write(wt.join(".env"), "TOKEN=zq7opaque\n").unwrap();
+        sh(&wt, &["add", "new.txt"]);
+        std::fs::write(wt.join("loose.txt"), "never added\n").unwrap();
+
+        let store = SnapshotStore::new(&data);
+        let row = store
+            .capture(&git, &capture_input(&root, &wt))
+            .await
+            .unwrap();
+        assert!(
+            row.snapshot_ref
+                .starts_with("refs/goat/snapshots/thread_a_b/"),
+            "{}",
+            row.snapshot_ref
+        );
+        assert_eq!(
+            sh(&root, &["rev-parse", &row.snapshot_ref]),
+            row.snapshot_sha
+        );
+        let files = sh(&root, &["ls-tree", "-r", "--name-only", &row.snapshot_sha]);
+        assert!(
+            files.contains("new.txt") && files.contains("loose.txt"),
+            "{files}"
+        );
+        assert!(
+            !files.contains(".env"),
+            "an ignored file is never captured: {files}"
+        );
+        assert_eq!(
+            sh(&root, &["show", &format!("{}:README.md", row.snapshot_sha)]),
+            "edited"
+        );
+        // The second parent is the index: new.txt was staged, loose.txt was not.
+        let index_files = sh(
+            &root,
+            &[
+                "ls-tree",
+                "-r",
+                "--name-only",
+                &format!("{}^2", row.snapshot_sha),
+            ],
+        );
+        assert!(index_files.contains("new.txt") && !index_files.contains("loose.txt"));
+        assert_eq!(store.rows().unwrap().len(), 1);
+        assert_eq!(
+            store.latest_for_thread(&git, "thread:a/b").await.unwrap(),
+            row
+        );
+
+        // The worktree changing after capture fails verification.
+        let captured = capture(&git, &wt).await.unwrap();
+        std::fs::write(wt.join("loose.txt"), "changed again\n").unwrap();
+        let e = verify(&git, &wt, &row.snapshot_ref, &captured)
+            .await
+            .unwrap_err();
+        assert_eq!(e.detail, "changed while cleaning up");
+
+        // A merge in progress is refused.
+        let git_dir = sh(&wt, &["rev-parse", "--absolute-git-dir"]);
+        std::fs::write(Path::new(&git_dir).join("MERGE_HEAD"), "x").unwrap();
+        let e = capture(&git, &wt).await.unwrap_err();
+        assert_eq!(e.detail, "Git operation in progress: MERGE_HEAD");
+        std::fs::remove_file(Path::new(&git_dir).join("MERGE_HEAD")).unwrap();
+
+        // A hidden (assume-unchanged) edit is refused, since git add would skip it.
+        sh(&wt, &["update-index", "--assume-unchanged", "README.md"]);
+        std::fs::write(wt.join("README.md"), "hidden edit\n").unwrap();
+        let e = capture(&git, &wt).await.unwrap_err();
+        assert_eq!(
+            e.detail,
+            "has uncommitted changes hidden from git status (README.md)"
+        );
+
+        // Expiry deletes the ref and its row; younger snapshots stay.
+        assert_eq!(store.expire(&git, now_ms(), 30).await, 0);
+        assert_eq!(store.expire(&git, now_ms() + 31 * 86_400_000, 30).await, 1);
+        assert!(store.rows().unwrap().is_empty());
+        let gone = Command::new("git")
+            .args(["rev-parse", "--verify", "--quiet", &row.snapshot_ref])
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(!gone.status.success(), "the ref went with its row");
+        assert!(store.latest_for_thread(&git, "thread:a/b").await.is_none());
+    }
+}
