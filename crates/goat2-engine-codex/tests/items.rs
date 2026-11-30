@@ -51,7 +51,7 @@ fn command_execution() {
     assert!(v.get("output").is_none());
 }
 #[test]
-fn a_finished_command_carries_its_output_bounded_to_its_end() {
+fn a_finished_command_carries_its_output_whole_or_not_at_all() {
     // Owner data rule 2026-12-01: the finished item carries the output; the host keeps it in
     // the thread's blobs (no re-read from Codex needed once the session is gone).
     let v = project(
@@ -59,18 +59,23 @@ fn a_finished_command_carries_its_output_bounded_to_its_end() {
     );
     assert_eq!(v["output"], "a\nb\n");
     assert!(v.get("outputOmitted").is_none());
-    // Longer than the engine's bound (the store's 8 MiB read bound): its end is kept, never cut
-    // inside a character, as the store keeps a command's end (lane E slice 1, v1
-    // persistedCommandOutput); the cut is made after redaction (crate::output::scrub_tool_call).
+    // Over the bound (limits::TOOL_OUTPUT_READ_MAX_BYTES): omitted, never cut (lane E); up to
+    // it, whole. The store makes the one visible cut after reading everything.
     let bound = goat2_engine_codex::items::OUTPUT_KEEP_BYTES;
-    let long = format!("{}END", "é".repeat(bound / 2 + 10));
-    let kept = goat2_engine_codex::items::kept_text(&long);
-    assert!(kept.ends_with("éEND"));
-    assert!(
-        kept.len() <= bound && kept.len() >= bound - 1,
-        "{}",
-        kept.len()
+    let at = "é".repeat(bound / 2);
+    assert_eq!(
+        goat2_engine_codex::items::kept_text(&at).map(|t| t.len()),
+        Some(bound)
     );
+    assert_eq!(
+        goat2_engine_codex::items::kept_text(&format!("{at}x")),
+        None
+    );
+    let v = project(
+        json!({"type":"commandExecution","id":"c","command":"ls","status":"completed","aggregatedOutput":format!("{at}x")}),
+    );
+    assert!(v.get("output").is_none());
+    assert_eq!(v["outputOmitted"], true);
 }
 #[test]
 fn a_tool_output_too_large_to_keep_whole_is_left_to_codex() {
