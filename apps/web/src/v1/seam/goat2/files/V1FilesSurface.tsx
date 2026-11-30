@@ -56,8 +56,11 @@ export function V1FilesSurface({
 }) {
   const client = useClient();
   // The host client and this thread's folder for the viewer's reads, saves and asset URLs (seam/state/projects.ts,
-  // seam/assets/assetUrls.ts). Installed while rendering: the viewer is a child, and React runs its effects (its first
-  // read, a linked image's asset URL) before this component's. The effect forgets the folder on unmount.
+  // seam/assets/assetUrls.ts). Installed while rendering: v1's file atoms start the first read while the viewer (a
+  // child) renders, before any effect of this component, insertion effects included (tried: the file-link browser
+  // test then reads through the previous client). Both writes are idempotent; a render React discards can leave this
+  // thread mapped to the folder it rendered with until the next mount, which only names the thread's own workspace.
+  // The effect forgets the folder on unmount.
   setGoat2FilesClient(client);
   registerFilesThread(threadRef.threadId, cwd);
   useEffect(() => setGoat2FilesClient(client), [client]);

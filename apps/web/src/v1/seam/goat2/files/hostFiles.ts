@@ -84,6 +84,13 @@ export async function readWorkspaceFile(input: {
   return result as unknown as ProjectReadFileResult;
 }
 
+function isWorkspaceRelative(path: string): boolean {
+  const trimmed = path.trim();
+  if (!trimmed || trimmed.startsWith("/") || trimmed.startsWith("\\") || trimmed.startsWith("~")) return false;
+  if (/^[a-zA-Z]:/.test(trimmed)) return false;
+  return !trimmed.split(/[\\/]/).includes("..");
+}
+
 export async function writeWorkspaceFile(input: {
   readonly cwd: string;
   readonly relativePath: string;
@@ -91,6 +98,15 @@ export async function writeWorkspaceFile(input: {
   readonly expectedVersion?: string;
   readonly textFormat?: ProjectTextFormat;
 }): Promise<ProjectWriteFileResult> {
+  // v1: only a workspace-relative path is writable (the host refuses the rest too; this keeps an agent-written plan
+  // path such as "../x.md" or "/etc/x" from reaching it). Names with "#", "%" or "?" stay valid file names.
+  if (!isWorkspaceRelative(input.relativePath)) {
+    throw new ProjectWriteFileError({
+      cwd: input.cwd,
+      relativePath: input.relativePath,
+      failure: "workspace_path_outside_root",
+    });
+  }
   const answer = await connected().workspaceWriteFile(
     input as unknown as Parameters<HostClient["workspaceWriteFile"]>[0],
   );

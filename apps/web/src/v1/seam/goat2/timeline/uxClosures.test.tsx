@@ -8,7 +8,8 @@ import { HostProvider } from "../../../../host/HostProvider.tsx";
 import { emptyState } from "../../../../host/store.ts";
 import { installTimelineHost } from "./hostItems.ts";
 import { ScrollToEndButton } from "./TimelineOverlays.tsx";
-import { runWriteWorkspaceFile } from "../../state/projects.ts";
+import { appAtomRegistry } from "../../../rpc/atomRegistry";
+import { projectEnvironment } from "../../state/projects.ts";
 import { MarkdownFileLink } from "../../components/chat/MarkdownFileLink.tsx";
 import { MarkdownThreadLink } from "../../components/chat/MarkdownThreadLink.tsx";
 import { setGoat2Navigator } from "../../npm/tanstack-react-router.tsx";
@@ -49,49 +50,51 @@ describe("Timeline UX closures", () => {
     expect(onScrollToEnd).toHaveBeenCalledTimes(1);
   });
 
-  it("ProposedPlanCard workspace save calls workspace_write_file and guards path traversal", async () => {
+  it("ProposedPlanCard workspace save runs v1's writeFile through the timeline's client and refuses paths outside", async () => {
     const command = vi.fn(async (body: Record<string, unknown>) => {
       if (body.type === "workspace_write_file") {
-        return { ok: true, value: { workspaceFileWritten: { relativePath: body.relativePath } } };
+        return { ok: true, value: { workspaceFileWritten: { relativePath: body.relativePath, version: "v2" } } };
       }
       return { ok: false, error: { message: "refused" } };
     });
     const snapshot = { state: emptyState(), connection: "open" as const, fromCache: false, outbox: [], demo: null };
     const fakeClient = {
       command,
+      workspaceWriteFile: (input: Record<string, unknown>) => command({ type: "workspace_write_file", ...input }),
       getSnapshot: () => snapshot,
       subscribe: () => () => {},
       watchWorkspace: () => ({ update: () => {}, close: () => {} }),
-      workspaceListEntries: async () => ({
-        ok: true,
-        value: { workspaceListing: { entries: [], truncated: false } },
-      }),
     } as unknown as HostClient;
+    const save = (relativePath: string) =>
+      projectEnvironment.writeFile.run(appAtomRegistry, {
+        environmentId: EnvironmentId.make("goat2-local"),
+        input: { cwd: "/repo", relativePath, contents: "# Plan\n" },
+      });
     const uninstall = installTimelineHost(fakeClient);
     try {
-      const ok = await runWriteWorkspaceFile({
-        input: { cwd: "/repo", relativePath: "docs/plan.md", contents: "# Plan\n" },
-      });
+      const ok = await save("docs/plan#1.md");
       expect(ok._tag).toBe("Success");
-      if (ok._tag === "Success") expect(ok.value.relativePath).toBe("docs/plan.md");
+      if (ok._tag === "Success") expect(ok.value.relativePath).toBe("docs/plan#1.md");
       expect(command).toHaveBeenCalledWith({
         type: "workspace_write_file",
         cwd: "/repo",
-        relativePath: "docs/plan.md",
+        relativePath: "docs/plan#1.md",
         contents: "# Plan\n",
       });
-
-      const traversal = await runWriteWorkspaceFile({
-        input: { cwd: "/repo", relativePath: "../outside.md", contents: "# Bad" },
-      });
-      expect(traversal._tag).toBe("Failure");
+      command.mockClear();
+      for (const outside of ["../outside.md", "docs/../../x.md", "/etc/x.md", "~/x.md", "C:\\x.md", "..\\x.md"]) {
+        const refused = await save(outside);
+        expect(refused._tag, outside).toBe("Failure");
+        if (refused._tag === "Failure") {
+          expect(JSON.stringify(refused.cause), outside).toContain("workspace_path_outside_root");
+        }
+      }
+      expect(command).not.toHaveBeenCalled();
     } finally {
       uninstall();
     }
 
-    const disconnected = await runWriteWorkspaceFile({
-      input: { cwd: "/repo", relativePath: "docs/plan.md", contents: "# Plan" },
-    });
+    const disconnected = await save("docs/plan.md");
     expect(disconnected._tag).toBe("Failure");
   });
 
