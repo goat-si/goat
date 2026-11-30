@@ -26,7 +26,7 @@ Gates (macbookpro2, 2026-11-30):
 | `expo prebuild --clean` ios / android (development) | pass |
 | iOS: `pod install` + `xcodebuild` Debug, iphonesimulator, shared "GOAT Dev iPhone" (iOS 26.0) | BUILD SUCCEEDED; installs and launches into the dev client launcher |
 | `expo export --platform ios` (Metro, Hermes) | 5,876 modules, 31 MB bytecode |
-| Android: `./gradlew assembleDebug` (JDK 17) | BUILD SUCCESSFUL, debug APK 437 MB. The Android Gradle plugin downloaded what the v1 project pins into `~/Library/Android/sdk`: platform 37, build-tools 37.0.0, NDK 27.1.12297006, CMake 3.22.1. The build writes ~36 GB into `node_modules` (React Native libraries built from source); `./gradlew clean` removes it |
+| Android: `./gradlew assembleDebug` (JDK 17) | BUILD SUCCESSFUL, debug APK 437 MB (M-0 ran it once on macbookpro2, before the lidge rule below; the owner then removed that Mac's Android SDK, `~/.gradle` and build dirs) |
 | `expo install --check` | fails by design: it wants Expo 58.1 / newer patches; see Versions |
 
 Tests not run, by name:
@@ -39,6 +39,10 @@ Tests not run, by name:
 - EAS / TestFlight builds: not part of M-0 (no EAS project or credentials in goat2 yet).
 
 Merge gate: `scripts/lane-merge.sh` `mobile_gate` runs `pnpm --filter @goat/mobile test` when a squash touches `apps/mobile/`, `packages/v1/`, `patches/`, the pnpm manifests, `scripts/lib/`, root `package.json`, the tsconfig bases, the license inputs or `assets/{dev,nightly,prod}/`; `pnpm -r typecheck` already covers both trees. The merge machine needs Node 26.12.1 (root `engines`), which v1's test setup enforces.
+
+Where mobile builds run (owner rule 2026-11-30): **Android builds run on lidge only**, through `scripts/android-build.sh [gradle task, default assembleDebug]` from a goat2 worktree there (via `goat_task_create` with target host lidge, or `ssh lidge`). It copies the APK/AAB to `~/.cache/goat2/android-out/<sha>/` (last 5 kept) and always removes the Android build leftovers (`android/build`, `app/build`, `.gradle`, `.cxx`, also inside `node_modules` native modules; one build writes ~36 GB there), Gradle daemons and old build caches. Never build Android on macbookpro2 or any other Mac. iOS builds stay on macbookpro2 (`xcodebuild -derivedDataPath ~/.cache/goat2/derived/<lane>`, shared "GOAT Dev iPhone", delete the derived data at the end).
+
+To check on the script's first real run (not yet run): it calls `expo prebuild` without `APP_VARIANT`, and `apps/mobile/app.config.ts:123` turns an unset variant into `production`, so `assembleDebug` builds the production app id rather than the development dev client M-0 tested (M-0 used `APP_VARIANT=development`); it reuses an existing `android/` folder instead of `prebuild --clean` (a stale project after a dependency change); and M-0 also set `CI=1 EXPO_NO_GIT_STATUS=1` so prebuild never prompts. The lane that runs it first fixes what it finds in that slice.
 
 ## M-A and M-B: what to replace first
 
