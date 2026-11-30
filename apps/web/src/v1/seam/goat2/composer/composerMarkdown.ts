@@ -1,0 +1,435 @@
+// Markdown <-> TipTap JSON conversion, ProseMirror caret visual-edge detection, and send-shortcut logic.
+// Adapted from GOAT v1 apps/web/src/composer-rich-text-doc.ts, composer-rich-text.ts, and composer-logic.ts
+// (@916b5ccc1b2, MIT; docs/PROVENANCE.md).
+import type { JSONContent } from "@tiptap/core";
+import type { Mark as ProseMirrorMark, Node as ProseMirrorNode } from "@tiptap/pm/model";
+import type { EditorState } from "@tiptap/pm/state";
+import type { EditorView } from "@tiptap/pm/view";
+import type { ClientSettings } from "@goat/contracts/settings";
+
+export type ComposerSendShortcut = ClientSettings["sendShortcut"];
+
+export interface ComposerEnterEventLike {
+  readonly key: string;
+  readonly shiftKey: boolean;
+  readonly altKey: boolean;
+  readonly ctrlKey: boolean;
+  readonly metaKey: boolean;
+  readonly repeat?: boolean;
+  readonly isComposing?: boolean;
+  readonly keyCode?: number;
+}
+
+/**
+ * Returns true when the selection sits inside a codeBlock or listItem so plain Enter
+ * inserts a newline / continues the list instead of submitting (v1 ComposerPromptEditorTiptap.tsx:1177-1219).
+ */
+export function isSelectionInMultilineBlock(state: EditorState): boolean {
+  const { $from } = state.selection;
+  for (let depth = $from.depth; depth > 0; depth -= 1) {
+    const name = $from.node(depth).type.name;
+    if (name === "codeBlock" || name === "listItem") return true;
+  }
+  return false;
+}
+
+/**
+ * Decides whether an Enter keydown inside the composer should submit the prompt or insert a newline.
+ * Honors ClientSettings["sendShortcut"] ("enter" | "mod-enter-multiline" | "mod-enter") and guards IME composition.
+ * Adapted from GOAT v1 apps/web/src/composer-logic.ts:51-93.
+ */
+export function shouldSubmitComposerOnEnter(input: {
+  readonly event: ComposerEnterEventLike;
+  readonly sendShortcut: ComposerSendShortcut | undefined;
+  readonly prompt: string;
+  readonly macPlatform: boolean;
+  readonly inMultilineBlock?: boolean;
+}): boolean {
+  const { event, sendShortcut = "enter", prompt, macPlatform, inMultilineBlock = false } = input;
+  if (event.key !== "Enter") return false;
+  if (event.isComposing || event.keyCode === 229 || event.repeat) return false;
+  if (event.shiftKey || event.altKey) return false;
+
+  const mod = macPlatform ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+  const requiresMod =
+    sendShortcut === "mod-enter" ||
+    (sendShortcut === "mod-enter-multiline" && /[\r\n]/.test(prompt));
+
+  if (requiresMod) {
+    return mod;
+  }
+  // Inside a codeBlock or listItem, plain Enter inserts a newline / splits the list; Mod+Enter still submits.
+  if (inMultilineBlock) {
+    return mod;
+  }
+  // When plain Enter sends, accept plain Enter (and Mod+Enter as an explicit submit chord).
+  return (!event.metaKey && !event.ctrlKey) || mod;
+}
+
+const MARK_ORDER = ["strike", "bold", "italic", "code"] as const;
+type RichMarkName = (typeof MARK_ORDER)[number];
+
+const MARK_DELIMITERS: Readonly<Record<RichMarkName, string>> = {
+  bold: "**",
+  italic: "*",
+  strike: "~~",
+  code: "`",
+};
+
+function serializeInlineContent(parent: ProseMirrorNode, richText: boolean): string {
+  let out = "";
+  parent.forEach((node) => {
+    if (node.type.name === "hardBreak") {
+      out += "\n";
+      return;
+    }
+    if (node.isText) {
+      const text = node.text ?? "";
+      if (!richText || node.marks.length === 0) {
+        out += text;
+        return;
+      }
+      const markNames = new Set(node.marks.map((m: ProseMirrorMark) => m.type.name));
+      const active = MARK_ORDER.filter((name) => markNames.has(name));
+      if (active.length === 0) {
+        out += text;
+        return;
+      }
+      let wrapped = text;
+      // Apply innermost (code) to outermost (strike)
+      for (let i = active.length - 1; i >= 0; i -= 1) {
+        const delim = MARK_DELIMITERS[active[i]!];
+        wrapped = `${delim}${wrapped}${delim}`;
+      }
+      out += wrapped;
+      return;
+    }
+    // Extensible hook for future W5-S2 inline atom nodes (e.g. @mentions, $skills, context chips)
+    const source = node.attrs?.source ?? node.attrs?.raw;
+    if (typeof source === "string") {
+      out += source;
+      return;
+    }
+    out += node.textContent;
+  });
+  return out;
+}
+
+function serializeListNode(
+  node: ProseMirrorNode,
+  richText: boolean,
+  ordered: boolean,
+  indent: string,
+): string {
+  const start = ordered && typeof node.attrs?.start === "number" ? node.attrs.start : 1;
+  const lines: string[] = [];
+  let itemIndex = 0;
+  node.forEach((item) => {
+    const marker = ordered ? `${start + itemIndex}. ` : "- ";
+    const childIndent = `${indent}${" ".repeat(marker.length)}`;
+    const parts: string[] = [];
+    item.forEach((child, _offset, childIdx) => {
+      if (child.type.name === "bulletList") {
+        parts.push(serializeListNode(child, richText, false, childIndent));
+      } else if (child.type.name === "orderedList") {
+        parts.push(serializeListNode(child, richText, true, childIndent));
+      } else if (child.type.name === "paragraph") {
+        const text = serializeInlineContent(child, richText);
+        if (childIdx === 0) {
+          parts.push(`${indent}${marker}${text}`);
+        } else {
+          parts.push(`${childIndent}${text}`);
+        }
+      } else {
+        const serialized = serializeBlockNode(child, richText);
+        parts.push(
+          serialized
+            .split("\n")
+            .map((line, i) => (childIdx === 0 && i === 0 ? `${indent}${marker}${line}` : `${childIndent}${line}`))
+            .join("\n"),
+        );
+      }
+    });
+    if (parts.length === 0) {
+      parts.push(`${indent}${marker}`);
+    }
+    lines.push(parts.join("\n"));
+    itemIndex += 1;
+  });
+  return lines.join("\n");
+}
+
+function serializeBlockNode(node: ProseMirrorNode, richText: boolean): string {
+  switch (node.type.name) {
+    case "paragraph":
+      return serializeInlineContent(node, richText);
+    case "heading": {
+      const level = Math.max(1, Math.min(6, Number(node.attrs?.level ?? 1)));
+      return `${"#".repeat(level)} ${serializeInlineContent(node, richText)}`;
+    }
+    case "blockquote": {
+      const inner: string[] = [];
+      node.forEach((child) => {
+        inner.push(serializeBlockNode(child, richText));
+      });
+      return inner
+        .join("\n")
+        .split("\n")
+        .map((line) => (line.length > 0 ? `> ${line}` : ">"))
+        .join("\n");
+    }
+    case "codeBlock": {
+      const lang = typeof node.attrs?.language === "string" ? node.attrs.language : "";
+      const code = node.textContent;
+      const fence = code.includes("```") ? "````" : "```";
+      return `${fence}${lang}\n${code}\n${fence}`;
+    }
+    case "bulletList":
+      return serializeListNode(node, richText, false, "");
+    case "orderedList":
+      return serializeListNode(node, richText, true, "");
+    case "horizontalRule":
+      return "---";
+    default:
+      return node.textContent;
+  }
+}
+
+/** Serializes a TipTap/ProseMirror document back into clean Markdown (or plain text when richText=false). */
+export function serializeComposerDoc(doc: ProseMirrorNode, richText: boolean): string {
+  const blocks: string[] = [];
+  doc.forEach((node) => {
+    blocks.push(serializeBlockNode(node, richText));
+  });
+  return blocks.join("\n");
+}
+
+// Inline markdown tokenizer for converting stored markdown into TipTap JSON inline nodes.
+const INLINE_PATTERN =
+  /(`[^`\n]+`|\*\*[^*\n]+?\*\*|~~[^~\n]+?~~|\*(?!\s)[^*\n]+?(?<!\s)\*)/g;
+
+function parseInlineMarkdownToJson(text: string, richText: boolean): JSONContent[] {
+  if (text.length === 0) return [];
+  if (!richText) {
+    return [{ type: "text", text }];
+  }
+  const nodes: JSONContent[] = [];
+  let cursor = 0;
+  INLINE_PATTERN.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = INLINE_PATTERN.exec(text)) !== null) {
+    if (match.index > cursor) {
+      nodes.push({ type: "text", text: text.slice(cursor, match.index) });
+    }
+    const token = match[0];
+    if (token.startsWith("`") && token.endsWith("`")) {
+      nodes.push({ type: "text", text: token.slice(1, -1), marks: [{ type: "code" }] });
+    } else if (token.startsWith("**") && token.endsWith("**")) {
+      nodes.push({ type: "text", text: token.slice(2, -2), marks: [{ type: "bold" }] });
+    } else if (token.startsWith("~~") && token.endsWith("~~")) {
+      nodes.push({ type: "text", text: token.slice(2, -2), marks: [{ type: "strike" }] });
+    } else if (token.startsWith("*") && token.endsWith("*")) {
+      nodes.push({ type: "text", text: token.slice(1, -1), marks: [{ type: "italic" }] });
+    } else {
+      nodes.push({ type: "text", text: token });
+    }
+    cursor = match.index + token.length;
+  }
+  if (cursor < text.length) {
+    nodes.push({ type: "text", text: text.slice(cursor) });
+  }
+  return nodes;
+}
+
+function paragraphNode(text: string, richText: boolean): JSONContent {
+  const content = parseInlineMarkdownToJson(text, richText);
+  return content.length > 0 ? { type: "paragraph", content } : { type: "paragraph" };
+}
+
+/**
+ * Parses a Markdown (or plain-text) string into TipTap JSONContent for hydrating the editor
+ * from persisted drafts, quote-replies, history recall, or prompt stash restores.
+ */
+export function parseMarkdownToTiptapContent(markdown: string, richText: boolean): JSONContent {
+  const normalized = markdown.replace(/\r\n?/g, "\n");
+  if (normalized.length === 0) {
+    return { type: "doc", content: [{ type: "paragraph" }] };
+  }
+  const lines = normalized.split("\n");
+  if (!richText) {
+    return {
+      type: "doc",
+      content: lines.map((line) => paragraphNode(line, false)),
+    };
+  }
+
+  const blocks: JSONContent[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i]!;
+
+    // Fenced code block
+    const fenceMatch = /^(`{3,})([\w.+-]*)\s*$/.exec(line);
+    if (fenceMatch) {
+      const fence = fenceMatch[1]!;
+      const language = fenceMatch[2] || null;
+      let closeIndex = -1;
+      for (let j = i + 1; j < lines.length; j += 1) {
+        if (lines[j]!.trim() === fence) {
+          closeIndex = j;
+          break;
+        }
+      }
+      if (closeIndex !== -1) {
+        const code = lines.slice(i + 1, closeIndex).join("\n");
+        blocks.push({
+          type: "codeBlock",
+          attrs: language ? { language } : {},
+          ...(code.length > 0 ? { content: [{ type: "text", text: code }] } : {}),
+        });
+        i = closeIndex + 1;
+        continue;
+      }
+    }
+
+    // Horizontal rule
+    if (/^(?:---|\*\*\*|___)\s*$/.test(line)) {
+      blocks.push({ type: "horizontalRule" });
+      i += 1;
+      continue;
+    }
+
+    // Heading
+    const headingMatch = /^(#{1,6}) (.*)$/.exec(line);
+    if (headingMatch) {
+      const level = headingMatch[1]!.length;
+      const content = parseInlineMarkdownToJson(headingMatch[2]!, true);
+      blocks.push({
+        type: "heading",
+        attrs: { level },
+        ...(content.length > 0 ? { content } : {}),
+      });
+      i += 1;
+      continue;
+    }
+
+    // Blockquote (consecutive lines starting with >)
+    if (/^>(?: |$)/.test(line)) {
+      const quoteLines: string[] = [];
+      while (i < lines.length && /^>(?: |$)/.test(lines[i]!)) {
+        quoteLines.push(lines[i]!.replace(/^> ?/, ""));
+        i += 1;
+      }
+      blocks.push({
+        type: "blockquote",
+        content: quoteLines.map((qLine) => paragraphNode(qLine, true)),
+      });
+      continue;
+    }
+
+    // Bullet list
+    if (/^[-*+] /.test(line)) {
+      const items: JSONContent[] = [];
+      while (i < lines.length && /^[-*+] /.test(lines[i]!)) {
+        const itemText = lines[i]!.replace(/^[-*+] /, "");
+        items.push({ type: "listItem", content: [paragraphNode(itemText, true)] });
+        i += 1;
+      }
+      blocks.push({ type: "bulletList", content: items });
+      continue;
+    }
+
+    // Ordered list
+    const orderedFirst = /^(\d+)\. (.*)$/.exec(line);
+    if (orderedFirst) {
+      const start = Number(orderedFirst[1]);
+      const items: JSONContent[] = [];
+      while (i < lines.length) {
+        const m = /^(\d+)\. (.*)$/.exec(lines[i]!);
+        if (!m) break;
+        items.push({ type: "listItem", content: [paragraphNode(m[2]!, true)] });
+        i += 1;
+      }
+      blocks.push({ type: "orderedList", attrs: { start }, content: items });
+      continue;
+    }
+
+    blocks.push(paragraphNode(line, true));
+    i += 1;
+  }
+
+  return {
+    type: "doc",
+    content: blocks.length > 0 ? blocks : [{ type: "paragraph" }],
+  };
+}
+
+/**
+ * Checks whether the caret sits on the first visual line ("start") or last visual line ("end")
+ * of the ProseMirror editor so ArrowUp / ArrowDown can navigate prompt history without hijacking
+ * normal multi-line caret movement.
+ * Works cleanly in both real browsers (using visual coordinates when available) and jsdom.
+ */
+export function isCaretAtVisualEdge(view: EditorView, edge: "start" | "end"): boolean {
+  const { selection, doc } = view.state;
+  if (!selection.empty) return false;
+  const pos = selection.from;
+
+  if (doc.textContent.length === 0) return true;
+
+  // Determine the first and last textblock positions in the document.
+  let firstBlockStart = -1;
+  let firstBlockEnd = -1;
+  let lastBlockStart = -1;
+  let lastBlockEnd = -1;
+  doc.descendants((node, nodePos) => {
+    if (node.isTextblock) {
+      const start = nodePos + 1;
+      const end = nodePos + 1 + node.content.size;
+      if (firstBlockStart === -1) {
+        firstBlockStart = start;
+        firstBlockEnd = end;
+      }
+      lastBlockStart = start;
+      lastBlockEnd = end;
+      return false;
+    }
+    return true;
+  });
+
+  if (firstBlockStart === -1) return true;
+
+  if (edge === "start") {
+    if (pos < firstBlockStart || pos > firstBlockEnd) return false;
+    // Check for embedded hardBreaks or newlines before the caret inside the first block.
+    const textBefore = doc.textBetween(firstBlockStart, pos, "\n", "\n");
+    if (textBefore.includes("\n")) return false;
+    // In real browsers with layout, verify wrapped-line visual top matches the first char's top.
+    try {
+      const caretRect = view.coordsAtPos(pos);
+      const startRect = view.coordsAtPos(firstBlockStart);
+      if (caretRect.bottom > caretRect.top && startRect.bottom > startRect.top) {
+        return Math.abs(caretRect.top - startRect.top) <= 4;
+      }
+    } catch {
+      // jsdom or detached view falls back to structural check above.
+    }
+    return true;
+  }
+
+  // edge === "end"
+  if (pos < lastBlockStart || pos > lastBlockEnd) return false;
+  const textAfter = doc.textBetween(pos, lastBlockEnd, "\n", "\n");
+  if (textAfter.includes("\n")) return false;
+  try {
+    const caretRect = view.coordsAtPos(pos);
+    const endRect = view.coordsAtPos(lastBlockEnd);
+    if (caretRect.bottom > caretRect.top && endRect.bottom > endRect.top) {
+      return Math.abs(caretRect.bottom - endRect.bottom) <= 4;
+    }
+  } catch {
+    // jsdom or detached view falls back to structural check above.
+  }
+  return true;
+}

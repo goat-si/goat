@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveDailyShortcut, visibleSidebarThreadIds, type DailyShortcutContext, type ShortcutKeyEventLike } from "./shortcuts.ts";
+import { readDomShortcutContext, resolveDailyShortcut, visibleSidebarThreadIds, type DailyShortcutContext, type ShortcutKeyEventLike } from "./shortcuts.ts";
 
 const macCtx = (patch: Partial<DailyShortcutContext> = {}): DailyShortcutContext => ({
   platform: "MacIntel",
@@ -93,5 +93,41 @@ describe("daily keyboard shortcuts", () => {
       querySelectorAll: () => fakeRows as unknown as NodeListOf<HTMLElement>,
     });
     expect(ids).toEqual(["t1", "t2", "t3"]);
+  });
+
+  it("classifies a TipTap contenteditable main composer as isMainComposer (allows Escape stop_turn, skips Cmd+B)", () => {
+    const fakeComposerNode = {
+      tagName: "DIV",
+      isContentEditable: true,
+      classList: { contains: (cls: string) => cls === "goat2-input" },
+      closest: (selector: string) =>
+        selector.includes("goat2-input") || selector.includes("data-goat2-composer-editor") || selector.includes("contenteditable")
+          ? fakeComposerNode
+          : null,
+    } as unknown as HTMLElement;
+
+    const fakeOtherEditable = {
+      tagName: "DIV",
+      isContentEditable: true,
+      classList: { contains: () => false },
+      closest: (selector: string) => (selector.includes("contenteditable") ? fakeOtherEditable : null),
+    } as unknown as HTMLElement;
+
+    const composerCtx = readDomShortcutContext(
+      { target: fakeComposerNode },
+      { confirmDialogActive: false, canStopTurn: true, platform: "MacIntel", doc: null },
+    );
+    expect(composerCtx.inEditable).toBe(true);
+    expect(composerCtx.inContentEditable).toBe(true);
+    expect(composerCtx.inNonComposerInput).toBe(false);
+    expect(resolveDailyShortcut(keyEvent("Escape"), composerCtx)).toEqual({ type: "stop_turn" });
+    expect(resolveDailyShortcut(keyEvent("b", { metaKey: true }), composerCtx)).toBeNull();
+
+    const otherCtx = readDomShortcutContext(
+      { target: fakeOtherEditable },
+      { confirmDialogActive: false, canStopTurn: true, platform: "MacIntel", doc: null },
+    );
+    expect(otherCtx.inNonComposerInput).toBe(true);
+    expect(resolveDailyShortcut(keyEvent("Escape"), otherCtx)).toBeNull();
   });
 });

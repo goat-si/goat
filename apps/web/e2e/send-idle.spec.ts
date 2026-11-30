@@ -43,7 +43,7 @@ test("send when idle: no Queued banner frame for an idle send, a send right afte
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await openThread(page);
-  const input = page.locator('[data-chat-column] textarea[aria-label="Message"]');
+  const input = page.locator('[data-chat-column] [role="textbox"][aria-label="Message"]');
   const timeline = page.locator('[data-timeline="t-copy"]');
   await setFake(page, { startDelayMs: 900, runStepMs: 400 });
   await watchQueue(page);
@@ -87,7 +87,7 @@ test("send when idle: no Queued banner frame for an idle send, a send right afte
 
 test("a send while a run is active still shows the Queued banner", async ({ page }) => {
   await openThread(page);
-  const input = page.locator('[data-chat-column] textarea[aria-label="Message"]');
+  const input = page.locator('[data-chat-column] [role="textbox"][aria-label="Message"]');
   await setFake(page, { startDelayMs: 0, runStepMs: 60_000 });
   await input.fill("first");
   await input.press("Enter");

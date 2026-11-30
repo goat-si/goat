@@ -65,11 +65,11 @@ async function openThread(page: Page, threadId = "t-copy", settled = true) {
 async function newSideChat(page: Page, name: string) {
   await page.keyboard.press("ControlOrMeta+Alt+KeyS");
   await expect(tab(page, name)).toHaveAttribute("aria-selected", "true");
-  await expect(page.locator(panel + ' textarea[aria-label="Message"]')).toBeFocused();
+  await expect(page.locator(panel + ' [role="textbox"][aria-label="Message"]')).toBeFocused();
 }
 
 async function ask(page: Page, text: string) {
-  const input = page.locator(panel + ' textarea[aria-label="Message"]');
+  const input = page.locator(panel + ' [role="textbox"][aria-label="Message"]');
   await input.fill(text);
   await input.press("Enter");
   await expect(page.locator(panel + " [data-timeline]")).toContainText(text);
@@ -85,7 +85,7 @@ test("mod+alt+S twice makes Side 1 and Side 2 tabs with their own conversations;
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await openThread(page);
-  const mainInput = page.locator('[data-chat-column] textarea[aria-label="Message"]');
+  const mainInput = page.locator('[data-chat-column] [role="textbox"][aria-label="Message"]');
   await mainInput.focus();
 
   await newSideChat(page, "Side 1");
@@ -117,7 +117,7 @@ test("mod+alt+S twice makes Side 1 and Side 2 tabs with their own conversations;
   await expect(page.locator("[data-testid=sidebar-row-card]", { hasText: /^Side \d/ })).toHaveCount(0);
 
   // shift+Esc: from the side chat's composer back to the main composer.
-  await page.locator(panel + ' textarea[aria-label="Message"]').focus();
+  await page.locator(panel + ' [role="textbox"][aria-label="Message"]').focus();
   await page.keyboard.press("Shift+Escape");
   await expect(mainInput).toBeFocused();
   expect(errors).toEqual([]);
@@ -125,13 +125,13 @@ test("mod+alt+S twice makes Side 1 and Side 2 tabs with their own conversations;
 
 test("/side q asks in a new tab (Side 3) and nothing reaches the main timeline; /side and mod+/ go to the last viewed tab", async ({ page }) => {
   await openThread(page);
-  const mainInput = page.locator('[data-chat-column] textarea[aria-label="Message"]');
+  const mainInput = page.locator('[data-chat-column] [role="textbox"][aria-label="Message"]');
   await newSideChat(page, "Side 1");
   await newSideChat(page, "Side 2");
 
   await mainInput.fill("/side why does this fail?");
   await mainInput.press("Enter");
-  await expect(mainInput).toHaveValue("");
+  await expect(mainInput).toHaveText("");
   await expect(tab(page, "Side 3")).toHaveAttribute("aria-selected", "true");
   await expect(page.locator(panel + " [data-timeline]")).toContainText("why does this fail?");
   await expect(page.locator('[data-timeline="t-copy"]')).not.toContainText("why does this fail?");
@@ -159,10 +159,10 @@ test("/side q asks in a new tab (Side 3) and nothing reaches the main timeline; 
 test("/side q is asked once even when another thread is shown before its side chat arrives", async ({ page }) => {
   await openThread(page);
   await page.evaluate(() => { (window as SideChatTestWindow).__goat2Fake!.opts.latency = 800; });
-  const mainInput = page.locator('[data-chat-column] textarea[aria-label="Message"]');
+  const mainInput = page.locator('[data-chat-column] [role="textbox"][aria-label="Message"]');
   await mainInput.fill("/side asked while away");
   await mainInput.press("Enter");
-  await expect(mainInput).toHaveValue("");
+  await expect(mainInput).toHaveText("");
   // Leave before the host answers: the new Side 1 tab opens on t-copy's panel, which is not on screen.
   await page.locator('[data-sidebar-row="goat2-local:t-billing"]').click();
   await expect(page.locator('[data-timeline="t-billing"]')).toBeVisible();
@@ -232,33 +232,33 @@ test("an unsent side chat draft stays with its tab while other tabs are shown, a
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await openThread(page);
-  const sideInput = page.locator(panel + ' textarea[aria-label="Message"]');
+  const sideInput = page.locator(panel + ' [role="textbox"][aria-label="Message"]');
   await newSideChat(page, "Side 1");
   await sideInput.fill("half a thought for side 1");
   await newSideChat(page, "Side 2");
-  await expect(sideInput).toHaveValue("");
+  await expect(sideInput).toHaveText("");
   await sideInput.fill("side 2 draft");
 
   await tab(page, "Side 1").click();
-  await expect(sideInput).toHaveValue("half a thought for side 1");
+  await expect(sideInput).toHaveText("half a thought for side 1");
   await tab(page, "Side 2").click();
-  await expect(sideInput).toHaveValue("side 2 draft");
+  await expect(sideInput).toHaveText("side 2 draft");
   // Hiding the panel and showing it again keeps it too.
   await page.getByRole("button", { name: "Toggle side chat" }).click();
   await expect(page.locator(panel)).toHaveCount(0);
   await page.getByRole("button", { name: "Toggle side chat" }).click();
-  await expect(sideInput).toHaveValue("side 2 draft");
+  await expect(sideInput).toHaveText("side 2 draft");
 
   // Sent: the draft goes, and the other tab keeps its own.
   await sideInput.press("Enter");
   await expect(page.locator(panel + " [data-timeline]")).toContainText("side 2 draft");
-  await expect(sideInput).toHaveValue("");
+  await expect(sideInput).toHaveText("");
   await tab(page, "Side 1").click();
-  await expect(sideInput).toHaveValue("half a thought for side 1");
+  await expect(sideInput).toHaveText("half a thought for side 1");
   await tab(page, "Side 2").click();
-  await expect(sideInput).toHaveValue("");
+  await expect(sideInput).toHaveText("");
   // The main composer's text is its own.
-  await expect(page.locator('[data-chat-column] textarea[aria-label="Message"]')).toHaveValue("");
+  await expect(page.locator('[data-chat-column] [role="textbox"][aria-label="Message"]')).toHaveText("");
   expect(errors).toEqual([]);
 });
 
@@ -315,7 +315,7 @@ test("a burst of mod+alt+S and toggles while a side chat starts sends one start_
   await toggle.click();
   await toggle.click();
   await expect(tab(page, "Side 1")).toBeVisible();
-  await expect(page.locator(panel + ' textarea[aria-label="Message"]')).toBeVisible();
+  await expect(page.locator(panel + ' [role="textbox"][aria-label="Message"]')).toBeVisible();
   expect(await sideChatStarts(page)).toEqual([{ title: "Side 1" }]);
   expect((await sideChats(page, "t-copy")).map((c) => c.title)).toEqual(["Side 1"]);
   expect(await tabNames(page)).toEqual(["Side 1"]);
@@ -329,7 +329,7 @@ test("archiving the main thread closes its side tabs; a new one is refused with 
   await hostCommand(page, { type: "archive_thread", threadId: "t-copy", archived: true });
   await expect(page.getByRole("tablist", { name: "Panel tabs" })).toHaveCount(0);
 
-  await page.locator('[data-chat-column] textarea[aria-label="Message"]').focus();
+  await page.locator('[data-chat-column] [role="textbox"][aria-label="Message"]').focus();
   await page.keyboard.press("ControlOrMeta+Alt+KeyS");
   await expect(page.locator("[data-side-chat-notice]")).toContainText("Unarchive the main thread before opening a new side chat.");
   await page.locator("[data-side-chat-notice]").getByRole("button", { name: "Dismiss" }).click();
@@ -344,7 +344,7 @@ test("archiving the main thread closes its side tabs; a new one is refused with 
 
 test("/side asks under the side thread's follow-up rule: a collect side chat collects", async ({ page }) => {
   await openThread(page);
-  const mainInput = page.locator('[data-chat-column] textarea[aria-label="Message"]');
+  const mainInput = page.locator('[data-chat-column] [role="textbox"][aria-label="Message"]');
   await newSideChat(page, "Side 1");
   const [side] = await sideChats(page, "t-copy");
   await hostCommand(page, { type: "change_thread", threadId: side!.id, followUpMode: "collect" });
@@ -362,10 +362,10 @@ test("Send to main thread posts exactly one 'From side chat: ...' through the ma
   page.on("pageerror", (error) => errors.push(error.message));
   await openThread(page);
   await newSideChat(page, "Side 1");
-  const sideInput = page.locator(panel + ' textarea[aria-label="Message"]');
+  const sideInput = page.locator(panel + ' [role="textbox"][aria-label="Message"]');
   await sideInput.fill("use the smaller fix");
   await page.locator(panel).getByRole("button", { name: "Send to main thread" }).click();
-  await expect(sideInput).toHaveValue("");
+  await expect(sideInput).toHaveText("");
   await expect(page.locator('[data-timeline="t-copy"]')).toContainText("From side chat: use the smaller fix");
   expect((await sendInputs(page)).filter((input) => input.threadId === "t-copy"))
     .toEqual([{ threadId: "t-copy", text: "From side chat: use the smaller fix", mode: "steer" }]);
@@ -378,7 +378,7 @@ test("Send to main thread follows the main composer: disabled with its reason ov
   page.on("pageerror", (error) => errors.push(error.message));
   await openThread(page, "t-csv", false);
   const side = page.locator(panel);
-  const sideInput = side.locator('textarea[aria-label="Message"]');
+  const sideInput = side.locator('[role="textbox"][aria-label="Message"]');
   const toMain = side.getByRole("button", { name: "Send to main thread" });
   await page.getByRole("button", { name: "Toggle side chat" }).click();
   await expect(side.getByRole("status", { name: /^Main thread: / })).toHaveAccessibleName("Main thread: Needs input");
@@ -386,7 +386,7 @@ test("Send to main thread follows the main composer: disabled with its reason ov
   await expect(toMain).toHaveAttribute("aria-disabled", "true");
   await expect(toMain).toHaveAttribute("title", "Answer the main thread's question first.");
   await toMain.click({ force: true });
-  await expect(sideInput).toHaveValue("ship all columns");
+  await expect(sideInput).toHaveText("ship all columns");
   expect((await sendInputs(page)).filter((input) => input.threadId === "t-csv")).toEqual([]);
 
   await page.locator('[data-sidebar-row="goat2-local:t-auth"][data-testid=sidebar-row-card]').click();
@@ -396,7 +396,7 @@ test("Send to main thread follows the main composer: disabled with its reason ov
   await sideInput.fill("skip the e2e run");
   await expect(toMain).toHaveAttribute("aria-disabled", "false");
   await toMain.click();
-  await expect(sideInput).toHaveValue("");
+  await expect(sideInput).toHaveText("");
   const frames = await page.evaluate(() => (window as SideChatTestWindow).__goat2Fake!.received
     .filter((f) => (f.type === "resolve_request" || f.type === "send_input") && "threadId" in f && f.threadId === "t-auth")
     .map((f) => (f.type === "send_input" ? { type: f.type, text: f.text, mode: f.mode } : { type: f.type, requestId: (f as { requestId: string }).requestId, outcome: (f as { outcome?: string }).outcome })));
@@ -413,7 +413,7 @@ test("/side while the main thread runs keeps the plain Send instead of Stop (v1 
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?fake=1NEM-1");
   await page.locator('[data-sidebar-row="goat2-local:t-billing"]').click();
-  const mainInput = page.locator('[data-chat-column] textarea[aria-label="Message"]');
+  const mainInput = page.locator('[data-chat-column] [role="textbox"][aria-label="Message"]');
   const stop = page.locator("[data-chat-column]").getByLabel("Stop");
   const send = page.locator("[data-chat-column] [data-send]");
   await expect(stop).toBeVisible();
@@ -426,7 +426,7 @@ test("/side while the main thread runs keeps the plain Send instead of Stop (v1 
   await expect(send).toHaveAccessibleName("Send");
   await expect(stop).toHaveCount(0);
   await send.click();
-  await expect(mainInput).toHaveValue("");
+  await expect(mainInput).toHaveText("");
   await expect(tab(page, "Side 1")).toHaveAttribute("aria-selected", "true");
   await expect(page.locator(panel + " [data-timeline]")).toContainText("what is billing waiting on?");
   await expect(stop).toBeVisible();

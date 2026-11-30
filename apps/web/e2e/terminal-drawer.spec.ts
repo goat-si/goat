@@ -276,7 +276,7 @@ test("an idle Codex thread opens its session as a drawer terminal; sends are ref
   // The session's TUI is open: a second hand-off is the host's refusal in the drawer, a send is refused with its message.
   await handoff.click();
   await expect(page.getByRole("alert").filter({ hasText: HELD })).toHaveCount(1);
-  const message = page.locator('[data-chat-column] textarea[aria-label="Message"]');
+  const message = page.locator('[data-chat-column] [role="textbox"][aria-label="Message"]');
   await message.fill("while the TUI runs");
   await message.press("Enter");
   await expect(page.locator('[data-outbox="failed"]')).toContainText("Not sent · " + HELD);

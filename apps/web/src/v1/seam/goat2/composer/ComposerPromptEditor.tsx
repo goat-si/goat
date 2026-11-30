@@ -1,0 +1,443 @@
+// TipTap rich composer editor for GOAT 2 threads (W5-S1).
+// Adapted from GOAT v1 apps/web/src/components/ComposerPromptEditorTiptap.tsx (@916b5ccc1b2, MIT; docs/PROVENANCE.md).
+// Replaces the plain <textarea> in ThreadMode while staying cleanly extensible for W5-S2 inline mention/skill/slash chips.
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef } from "react";
+import type { AnyExtension } from "@tiptap/core";
+import { Fragment, Slice } from "@tiptap/pm/model";
+import { EditorContent, useEditor } from "@tiptap/react";
+import StarterKit from "@tiptap/starter-kit";
+import { cn, isMacPlatform } from "../../../lib/utils";
+import { useClientSettings } from "../../hooks/useSettings.ts";
+import {
+  isCaretAtVisualEdge,
+  isSelectionInMultilineBlock,
+  parseMarkdownToTiptapContent,
+  serializeComposerDoc,
+  shouldSubmitComposerOnEnter,
+  type ComposerSendShortcut,
+} from "./composerMarkdown.ts";
+import {
+  createPasteAsTextArm,
+  DESKTOP_PASTE_AS_TEXT_EVENT,
+  isPasteAsPlainTextShortcut,
+  shouldCollapseLargePaste,
+  type LargePasteChip,
+} from "./largePaste.ts";
+import { isPromptStashShortcut } from "./promptStashStore.ts";
+import { LargePasteStrip } from "./LargePasteStrip.tsx";
+
+export interface ComposerEditorHandle {
+  readonly focus: () => void;
+  readonly focusAtEnd: () => void;
+  readonly insertText: (text: string) => void;
+  readonly getValue: () => string;
+  readonly setValue: (markdown: string, options?: { readonly focus?: "start" | "end" | false }) => void;
+  readonly isCaretAtVisualEdge: (edge: "start" | "end") => boolean;
+}
+
+export interface ComposerPromptEditorProps {
+  readonly value: string;
+  readonly placeholder: string;
+  readonly ariaLabel?: string;
+  readonly disabled?: boolean;
+  /** Override client setting for send shortcut (defaults to useClientSettings().sendShortcut). */
+  readonly sendShortcut?: ComposerSendShortcut;
+  /** Override client setting for rich text rendering (defaults to useClientSettings().composerRichTextEnabled). */
+  readonly richTextEnabled?: boolean;
+  /** Extra TipTap extensions (extensibility hook for W5-S2 @/#/$// inline nodes). */
+  readonly extraExtensions?: ReadonlyArray<AnyExtension>;
+  /** Collapsed >= 32KB pasted text chips rendered above the editor surface. */
+  readonly largePastes?: ReadonlyArray<LargePasteChip>;
+  readonly className?: string;
+  readonly onChange: (nextValue: string) => void;
+  readonly onSubmit: () => void;
+  readonly onHistoryNavigate?: (direction: "backward" | "forward") => boolean;
+  readonly onStash?: () => boolean;
+  readonly onLargePaste?: (pastedText: string) => void;
+  readonly onRemoveLargePaste?: (id: string) => void;
+  readonly onExpandLargePaste?: (id: string) => void;
+  /** File/image paste hook to keep S24 attachment paste intact. */
+  readonly onPasteFiles?: (files: ReadonlyArray<File>) => void;
+}
+
+function buildExtensions(
+  richText: boolean,
+  extraExtensions?: ReadonlyArray<AnyExtension>,
+): AnyExtension[] {
+  return [
+    StarterKit.configure({
+      // Match GOAT v1 StarterKit exclusions so markdown stays deterministic.
+      link: false,
+      underline: false,
+      dropcursor: false,
+      gapcursor: false,
+      trailingNode: false,
+      ...(richText
+        ? {}
+        : {
+            bold: false,
+            italic: false,
+            strike: false,
+            code: false,
+            codeBlock: false,
+            blockquote: false,
+            bulletList: false,
+            orderedList: false,
+            listItem: false,
+            heading: false,
+            horizontalRule: false,
+          }),
+    }),
+    ...(extraExtensions ?? []),
+  ];
+}
+
+export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPromptEditorProps>(
+  function ComposerPromptEditor(props, ref) {
+    const {
+      value,
+      placeholder,
+      ariaLabel = "Message",
+      disabled = false,
+      extraExtensions,
+      largePastes = [],
+      className,
+      onChange,
+      onSubmit,
+      onHistoryNavigate,
+      onStash,
+      onLargePaste,
+      onRemoveLargePaste,
+      onExpandLargePaste,
+      onPasteFiles,
+    } = props;
+
+    const storedSendShortcut = useClientSettings((s) => s.sendShortcut);
+    const storedRichText = useClientSettings((s) => s.composerRichTextEnabled);
+    const sendShortcut = props.sendShortcut ?? storedSendShortcut;
+    const richText = props.richTextEnabled ?? storedRichText;
+
+    const macPlatform = typeof navigator !== "undefined" ? isMacPlatform(navigator.platform) : false;
+
+    const pasteAsTextArmRef = useRef(createPasteAsTextArm());
+    const lastSerializedRef = useRef(value);
+    const syncingExternalRef = useRef(false);
+
+    const callbacksRef = useRef({
+      value,
+      disabled,
+      richText,
+      sendShortcut,
+      macPlatform,
+      onChange,
+      onSubmit,
+      onHistoryNavigate,
+      onStash,
+      onLargePaste,
+      onPasteFiles,
+    });
+    callbacksRef.current = {
+      value,
+      disabled,
+      richText,
+      sendShortcut,
+      macPlatform,
+      onChange,
+      onSubmit,
+      onHistoryNavigate,
+      onStash,
+      onLargePaste,
+      onPasteFiles,
+    };
+
+    const extensions = useMemo(
+      () => buildExtensions(richText, extraExtensions),
+      [richText, extraExtensions],
+    );
+
+    const initialContent = useMemo(
+      () => parseMarkdownToTiptapContent(value, richText),
+      // Only evaluated when the editor instance mounts or recreates on richText toggle.
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      [richText],
+    );
+
+    const editor = useEditor(
+      {
+        extensions,
+        content: initialContent,
+        editable: !disabled,
+        immediatelyRender: true,
+        // Prevent TipTap's markdown paste rules from double-formatting literal pasted text (v1 :1011).
+        enablePasteRules: false,
+        editorProps: {
+          attributes: {
+            class: cn(
+              "composer-tiptap goat2-input block max-h-52 min-h-[44px] w-full overflow-y-auto whitespace-pre-wrap break-words bg-transparent text-[14px] leading-[22px] text-[#0D0D0D] focus:outline-none",
+              className,
+            ),
+            role: "textbox",
+            "aria-label": ariaLabel,
+            "aria-multiline": "true",
+            "aria-placeholder": placeholder,
+            ...(disabled ? { "aria-disabled": "true", "aria-readonly": "true" } : {}),
+            "data-testid": "composer-editor",
+            "data-goat2-composer-editor": "true",
+            "data-composer-rich-text": richText ? "true" : "false",
+          },
+          handleKeyDown(view, event) {
+            const cb = callbacksRef.current;
+            // Never intercept keys during IME composition (CJK / dead keys).
+            if (event.isComposing || event.keyCode === 229 || view.composing) {
+              return false;
+            }
+
+            // Cmd+Shift+V (macOS) / Ctrl+Shift+V (non-mac) arms paste-as-plain-text.
+            if (isPasteAsPlainTextShortcut(event, cb.macPlatform)) {
+              pasteAsTextArmRef.current.arm();
+              return false;
+            }
+
+            // Mod+S / Alt+S stashes the current draft without opening browser save dialog.
+            if (isPromptStashShortcut(event, cb.macPlatform)) {
+              event.preventDefault();
+              event.stopPropagation();
+              if (!cb.disabled) cb.onStash?.();
+              return true;
+            }
+
+            // ArrowUp / ArrowDown prompt history when caret sits on the visual start/end edge.
+            if (
+              (event.key === "ArrowUp" || event.key === "ArrowDown") &&
+              !event.shiftKey &&
+              !event.altKey &&
+              !event.metaKey &&
+              !event.ctrlKey &&
+              !cb.disabled
+            ) {
+              const edge = event.key === "ArrowUp" ? "start" : "end";
+              if (isCaretAtVisualEdge(view, edge)) {
+                const handled =
+                  cb.onHistoryNavigate?.(event.key === "ArrowUp" ? "backward" : "forward") ?? false;
+                if (handled) {
+                  event.preventDefault();
+                  return true;
+                }
+              }
+              return false;
+            }
+
+            // Enter submission (honors sendShortcut setting; Shift+Enter always inserts newline).
+            if (event.key === "Enter") {
+              if (cb.disabled) {
+                event.preventDefault();
+                return true;
+              }
+              const currentPrompt = serializeComposerDoc(view.state.doc, cb.richText);
+              if (
+                shouldSubmitComposerOnEnter({
+                  event,
+                  sendShortcut: cb.sendShortcut,
+                  prompt: currentPrompt,
+                  macPlatform: cb.macPlatform,
+                  inMultilineBlock: isSelectionInMultilineBlock(view.state),
+                })
+              ) {
+                event.preventDefault();
+                cb.onSubmit();
+                return true;
+              }
+              // Explicit Shift+Enter inserts a hardBreak cleanly (or newline inside code block).
+              if (event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
+                return false;
+              }
+            }
+
+            return false;
+          },
+          handlePaste(view, event) {
+            const cb = callbacksRef.current;
+            if (cb.disabled) return true;
+            const clipboardData = event.clipboardData;
+            if (!clipboardData) return false;
+
+            const plainText = clipboardData.getData("text/plain");
+            const files = Array.from(clipboardData.files ?? []);
+            const pasteAsPlainText = pasteAsTextArmRef.current.consume();
+
+            // Preserve file/image paste delegation (S24 attachment flow) when not forcing plain-text paste.
+            if (files.length > 0 && !pasteAsPlainText && plainText.length === 0 && cb.onPasteFiles) {
+              event.preventDefault();
+              cb.onPasteFiles(files);
+              return true;
+            }
+
+            if (plainText.length > 0) {
+              // Normal paste >= 32KB UTF-8 auto-collapses into a compact pill instead of dumping into DOM.
+              // Cmd/Ctrl+Shift+V bypasses HTML formatting AND auto-collapse (v1 desktopPasteAsText semantics).
+              if (
+                !pasteAsPlainText &&
+                cb.onLargePaste &&
+                shouldCollapseLargePaste(plainText, { bypass: false })
+              ) {
+                event.preventDefault();
+                cb.onLargePaste(plainText);
+                return true;
+              }
+
+              if (pasteAsPlainText) {
+                event.preventDefault();
+                const normalized = plainText.replace(/\r\n?/g, "\n");
+                const lines = normalized.split("\n");
+                const paragraphType = view.state.schema.nodes.paragraph;
+                if (lines.length > 1 && paragraphType) {
+                  const nodes = lines.map((line) =>
+                    line.length > 0
+                      ? paragraphType.create(null, view.state.schema.text(line))
+                      : paragraphType.create(),
+                  );
+                  view.dispatch(view.state.tr.replaceSelection(new Slice(Fragment.fromArray(nodes), 1, 1)));
+                } else {
+                  const { from, to } = view.state.selection;
+                  view.dispatch(view.state.tr.insertText(normalized, from, to));
+                }
+                return true;
+              }
+            }
+
+            return false;
+          },
+        },
+        onUpdate({ editor: updated }) {
+          if (syncingExternalRef.current) return;
+          const serialized = serializeComposerDoc(updated.state.doc, callbacksRef.current.richText);
+          if (serialized === lastSerializedRef.current) return;
+          lastSerializedRef.current = serialized;
+          callbacksRef.current.onChange(serialized);
+        },
+      },
+      [extensions],
+    );
+
+    // Keep editable & accessibility attributes synchronized when props change without recreating the editor.
+    useEffect(() => {
+      if (!editor) return;
+      editor.setEditable(!disabled, false);
+      const dom = editor.view.dom;
+      dom.setAttribute("aria-label", ariaLabel);
+      dom.setAttribute("aria-placeholder", placeholder);
+      if (disabled) {
+        dom.setAttribute("aria-disabled", "true");
+        dom.setAttribute("aria-readonly", "true");
+      } else {
+        dom.removeAttribute("aria-disabled");
+        dom.removeAttribute("aria-readonly");
+      }
+    }, [editor, disabled, ariaLabel, placeholder]);
+
+    // Listen for desktop menu "paste-as-text" event (v1 desktopPasteAsText.ts).
+    useEffect(() => {
+      if (typeof window === "undefined") return;
+      const onDesktopPasteAsText = () => {
+        pasteAsTextArmRef.current.arm();
+      };
+      window.addEventListener(DESKTOP_PASTE_AS_TEXT_EVENT, onDesktopPasteAsText);
+      return () => window.removeEventListener(DESKTOP_PASTE_AS_TEXT_EVENT, onDesktopPasteAsText);
+    }, []);
+
+    // Sync external value updates (thread switch, clear on send, quote-reply, Ask insert, history, stash).
+    useEffect(() => {
+      if (!editor) return;
+      const currentSerialized = serializeComposerDoc(editor.state.doc, richText);
+      if (value === currentSerialized) {
+        lastSerializedRef.current = value;
+        return;
+      }
+      syncingExternalRef.current = true;
+      try {
+        const nextDoc = parseMarkdownToTiptapContent(value, richText);
+        editor.commands.setContent(nextDoc, { emitUpdate: false });
+        lastSerializedRef.current = value;
+      } finally {
+        syncingExternalRef.current = false;
+      }
+    }, [editor, value, richText]);
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        focus: () => {
+          editor?.commands.focus();
+        },
+        focusAtEnd: () => {
+          editor?.commands.focus("end");
+        },
+        insertText: (text: string) => {
+          if (!editor || !text) return;
+          editor.commands.focus("end");
+          editor.commands.insertContent(text);
+        },
+        getValue: () => {
+          if (!editor) return callbacksRef.current.value;
+          return serializeComposerDoc(editor.state.doc, callbacksRef.current.richText);
+        },
+        setValue: (markdown: string, options) => {
+          if (!editor) {
+            callbacksRef.current.onChange(markdown);
+            return;
+          }
+          syncingExternalRef.current = true;
+          try {
+            const nextDoc = parseMarkdownToTiptapContent(markdown, callbacksRef.current.richText);
+            editor.commands.setContent(nextDoc, { emitUpdate: false });
+            lastSerializedRef.current = markdown;
+          } finally {
+            syncingExternalRef.current = false;
+          }
+          callbacksRef.current.onChange(markdown);
+          if (options?.focus === "end") {
+            editor.commands.focus("end");
+          } else if (options?.focus === "start") {
+            editor.commands.focus("start");
+          }
+        },
+        isCaretAtVisualEdge: (edge: "start" | "end") => {
+          if (!editor) return true;
+          return isCaretAtVisualEdge(editor.view, edge);
+        },
+      }),
+      [editor],
+    );
+
+    const showPlaceholder = value.length === 0;
+
+    return (
+      <div
+        data-composer-editor-container="true"
+        className="relative w-full"
+        style={{ fontFamily: '"SF Pro", system-ui, sans-serif' }}
+      >
+        {largePastes.length > 0 && onRemoveLargePaste ? (
+          <LargePasteStrip
+            pastes={largePastes}
+            disabled={disabled}
+            onRemove={onRemoveLargePaste}
+            {...(onExpandLargePaste ? { onExpandInline: onExpandLargePaste } : {})}
+          />
+        ) : null}
+        <div className="relative w-full">
+          {showPlaceholder ? (
+            <span
+              aria-hidden="true"
+              data-composer-placeholder="true"
+              className="pointer-events-none absolute top-0 left-0 select-none truncate right-0 text-[14px] leading-[22px] text-[#5D5D5D]"
+            >
+              {placeholder}
+            </span>
+          ) : null}
+          <EditorContent editor={editor} />
+        </div>
+      </div>
+    );
+  },
+);

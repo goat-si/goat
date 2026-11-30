@@ -149,7 +149,10 @@ export function readDomShortcutContext(
   const tag = target?.tagName?.toUpperCase() ?? "";
   const inContentEditable = Boolean(target?.isContentEditable || target?.closest?.('[contenteditable="true"]'));
   const inEditable = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || inContentEditable;
-  const isMainComposer = tag === "TEXTAREA" && target?.classList?.contains("goat2-input") === true;
+  const isMainComposer =
+    (tag === "TEXTAREA" && target?.classList?.contains("goat2-input") === true) ||
+    (inContentEditable && Boolean(target?.closest?.('.goat2-input, [data-goat2-composer-editor="true"]'))) ||
+    Boolean(target?.closest?.('[data-goat2-composer-editor="true"]'));
   const inNonComposerInput = inEditable && !isMainComposer;
   const inSideChat = Boolean(target?.closest?.("[data-side-chat-surface]"));
   const inTerminal = Boolean(target?.closest?.(TERMINAL_SELECTOR));

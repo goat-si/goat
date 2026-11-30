@@ -8,7 +8,7 @@ import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
 import { useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { confirmDialog, reviewComments as lineComments, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, resetNewThreadWorkspace, sideChat, ThreadSidebarHeader, ThreadHeaderBreadcrumb, ThreadSidebarList, ThreadTitlebarControls, useAddProjectRequests, useNewThreadTarget, prepareThreadShells, usePublishHostProjects, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, V1AgentsDetailsSection, V1Boundary, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadDetailsPopover, V1ThreadNotesButton, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline } from "@v1/surfaces";
+import { confirmDialog, reviewComments as lineComments, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, resetNewThreadWorkspace, sideChat, ThreadSidebarHeader, ThreadHeaderBreadcrumb, ThreadSidebarList, ThreadTitlebarControls, useAddProjectRequests, useNewThreadTarget, prepareThreadShells, usePublishHostProjects, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashButton, V1ComposerStashMenu, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadDetailsPopover, V1ThreadNotesButton, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline, type V1ComposerEditorHandle } from "@v1/surfaces";
 import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
@@ -282,7 +282,9 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
       if (key === "focus-main") {
         // PRD part3/side-chat.md section 6 (shift+Esc): from anywhere in a side chat tab back to the main composer.
         const at = document.activeElement;
-        const main = document.querySelector<HTMLTextAreaElement>('[data-chat-column] textarea[aria-label="Message"]');
+        const main =
+          document.querySelector<HTMLElement>('[data-chat-column] [role="textbox"][aria-label="Message"]') ??
+          document.querySelector<HTMLTextAreaElement>('[data-chat-column] textarea[aria-label="Message"]');
         if (!(at instanceof Element) || !at.closest("[data-side-chat-surface]") || !main) return;
         event.preventDefault();
         main.focus();
@@ -558,19 +560,42 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
   const [expandedThread, setExpandedThread] = useState<string | null>(null);
   const agentSectionRef = useRef<HTMLDivElement | null>(null);
   // A side chat's draft outlives its tab (only the active tab is mounted): kept per side thread (sideChatDrafts.ts).
-  const [localDraft, setLocalDraft] = useState("");
+  // Main & new-thread drafts persist in localStorage alongside large-paste chips, prompt history, and Prompt Stash (W5-S1).
   const [sideDraft, setSideDraft] = sideChat.useSideChatDraft(sideChatOf && card ? card.id : null);
   const keepsSideDraft = sideChatOf !== undefined && card !== null;
-  const draft = keepsSideDraft ? sideDraft : localDraft;
-  const setDraft = keepsSideDraft ? setSideDraft : setLocalDraft;
-  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const inputRef = useRef<V1ComposerEditorHandle | null>(null);
+  const [editing, setEditing] = useState<string | null>(null);
+  // Ephemeral queued-message edit buffer isolated from persistent composerDraftStore.
+  const [editingDraft, setEditingDraft] = useState("");
+  const timelinePrompts = useMemo(() => {
+    if (!view) return [];
+    const out: string[] = [];
+    for (const line of view.lines) {
+      if (line.type === "item.completed" && isKnownTurnItem(line.item) && line.item.type === "user_message" && line.item.text.trim().length > 0) {
+        out.push(line.item.text.trim());
+      }
+    }
+    return out;
+  }, [view]);
+  const sideDraftAdapter = useMemo(
+    () => (keepsSideDraft ? { draft: sideDraft, setDraft: setSideDraft } : null),
+    [keepsSideDraft, sideDraft, setSideDraft],
+  );
+  const composer = useV1ThreadComposerState({
+    threadId: card?.id ?? null,
+    sideChatDraft: sideDraftAdapter,
+    timelinePrompts,
+    editorRef: inputRef,
+    suspended: editing !== null,
+  });
+  const draft = composer.draft;
+  const setDraft = composer.setDraft;
   // A side chat started with mod+alt+S takes the focus once its composer shows (sideChatPort.ts takeComposerFocus).
   const cardId = card?.id ?? null;
   useEffect(() => {
     if (sideChatOf && cardId !== null && sideChat.takeComposerFocus(cardId)) inputRef.current?.focus();
   }, [sideChatOf, cardId]);
   const [error, setError] = useState<string | null>(null);
-  const [editing, setEditing] = useState<string | null>(null);
   // P3-D: the line comment blocks of the queued message being edited (put back after its text on save).
   const [editingBlocks, setEditingBlocks] = useState("");
   const [queueOpen, setQueueOpen] = useState(true);
@@ -683,32 +708,39 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
     if (busy.current) return;
     // `/side …` in a main thread opens its side chat with the question instead of sending (v1 useComposerSend.ts:800-818;
     // over an open question it leaves the question pending, v1 sideChatFromComposer.ts:33-67). A side chat has none.
-    if (!editing && card && !card.sideChatOf) {
+    if (!editing && card && !card.sideChatOf && composer.largePastes.length === 0) {
       const command = onSideCommand ? sideChat.sideChatCommand(draft) : null;
       if (command) { if (onSideCommand?.(command.prompt)) setDraft(""); return; }
     }
     // A question in the dock: Enter answers it (Next question / Submit). Editing a queued message never touches the dock.
     if (!editing && dock.active === "question") { await dock.beforeSend(); return; }
-    const text = draft.trim();
-    if (!text && reviewComments.length === 0) return;
+    const snapshot = composer.snapshotForSend();
+    const expanded = editing !== null ? editingDraft.trim() : composer.buildSubmitPayload(snapshot.text).trim();
+    if (!expanded && (editing !== null || reviewComments.length === 0)) return;
     if (!editing && card && modelChangePending(card.id)) return;
     busy.current = true; setSubmitting(true);
-    try { await submitText(text); } finally { busy.current = false; if (mounted.current) setSubmitting(false); }
+    try { await submitText(expanded, snapshot); } finally { busy.current = false; if (mounted.current) setSubmitting(false); }
   };
-  const submitText = async (text: string) => {
+  const submitText = async (
+    text: string,
+    snapshot: { readonly text: string; readonly largePastes: typeof composer.largePastes },
+  ) => {
     if (editing && card) {
       // P3-D: a queued message's line comments stay with it (they were set aside while its text was edited).
       const r = await run({ type: "edit_queued", threadId: card.id, inputId: editing, text: lineComments.join(text, editingBlocks) });
-      if (r.ok) { setEditing(null); setEditingBlocks(""); setDraft(""); }
+      if (r.ok && mounted.current) { setEditing(null); setEditingBlocks(""); setEditingDraft(""); }
       return;
     }
     if (card) {
       // P3-D: the thread's line comments ride after the text (v1 legacy send); only those sent are cleared.
       const sentComments = reviewComments;
-      // Text typed while the approval was being declined stays.
+      // Text typed while the approval was being declined stays; failed sends preserve draft + largePastes.
       if (await followUp(card, lineComments.messageWith(text, sentComments))) {
-        setDraft((d) => (d.trim() === text ? "" : d));
+        composer.recordSent(text);
+        composer.clearAfterSend(snapshot.text, snapshot.largePastes);
         lineComments.remove(card.id, sentComments.map((comment) => comment.id));
+      } else {
+        composer.restoreAfterFailedSend(snapshot);
       }
       return;
     }
@@ -717,9 +749,15 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
     const startable = startableSelection(newSelection, providerEntries, providersRefused);
     if (!startable.ok) { setError(startable.reason); return; }
     const r = await run({ type: "start_thread", kind: "user", title: text.slice(0, 80), modelSelection: selectionToSend(startable.selection, providerEntries ?? []), runtimeMode: newRuntimeMode, text, ...(newTarget.cwd ? { cwd: newTarget.cwd } : {}), ...(newTarget.projectId ? { projectId: newTarget.projectId } : {}), ...(newTarget.workspaceStrategy ? { workspaceStrategy: newTarget.workspaceStrategy } : {}) });
-    // The person may have opened another thread while this one was being created.
-    if (r.ok && r.value?.threadId) resetNewThreadWorkspace();
-    if (r.ok && r.value?.threadId && mounted.current) { setDraft(""); replaceNextPlace(); onStarted(r.value.threadId); }
+    // Clear persisted __new_thread__ draft on success even if the user switched away while start_thread was in flight.
+    if (r.ok && r.value?.threadId) {
+      composer.recordSent(text);
+      composer.clearAfterSend(snapshot.text, snapshot.largePastes);
+      resetNewThreadWorkspace();
+      if (mounted.current) { replaceNextPlace(); onStarted(r.value.threadId); }
+    } else if (!r.ok) {
+      composer.restoreAfterFailedSend(snapshot);
+    }
   };
   const queued = card && !fenced ? thread.queued : [];
   const banner = queued.length > 0 ? (
@@ -733,14 +771,14 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
             e.preventDefault(); [ids[i], ids[j]] = [ids[j]!, ids[i]!];
             void run({ type: "reorder_queued", threadId: card.id, inputIds: ids });
           } }}
-          edit={btn("Edit queued message", () => { const parts = lineComments.split(q.text); setEditing(q.inputId); setEditingBlocks(parts.blocks); setDraft(parts.text); })}
+          edit={btn("Edit queued message", () => { const parts = lineComments.split(q.text); setEditing(q.inputId); setEditingBlocks(parts.blocks); setEditingDraft(parts.text); })}
           steer={running || i === 0
             ? btn(running ? "Steer now" : "Send now (the queue resumes from the first message)", () => card && void run(running ? { type: "promote_to_steer", threadId: card.id, inputId: q.inputId } : { type: "resume_queue", threadId: card.id }))
             : { "aria-hidden": true, "data-hidden": true }}
           remove={btn("Delete queued message", () => card && void run({ type: "cancel_queued", threadId: card.id, inputId: q.inputId }))} />
       )) : null} />
   ) : null;
-  const canSend = (draft.trim() !== "" || reviewComments.length > 0) && !submitting;
+  const canSend = (editing !== null ? editingDraft.trim() !== "" : composer.hasContent || reviewComments.length > 0) && !submitting;
   // v1 ChatComposer.tsx:3776-3785: a `/side …` draft in a main thread is a local command, so the composer shows its plain
   // Send (which opens the side chat) instead of the running turn's Stop (lifted composerSideChatPresentation.ts).
   const sideChatAvailable = card !== null && !card.sideChatOf && !editing && onSideCommand !== undefined;
@@ -768,15 +806,14 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
     return publishMainComposer(card?.id ?? NEW_THREAD_COMPOSER, {
       blocked: card ? followUpBlocked : "Start the thread first.",
       send: (text) => (cardRef.current ? followUpRef.current(cardRef.current, text) : Promise.resolve(false)),
+      getDraft: () => typeRef.current.draft,
+      focusAtEnd: () => inputRef.current?.focusAtEnd(),
       // P3-B Ask: the text joins the draft and the composer takes focus with the caret at the end.
       insert: (text) => {
         const typed = typeRef.current;
         typed.onInput(draftWithInsert(typed.draft, text));
         requestAnimationFrame(() => {
-          const input = inputRef.current;
-          if (!input) return;
-          input.focus();
-          input.setSelectionRange(input.value.length, input.value.length);
+          inputRef.current?.focusAtEnd();
         });
       },
     });
@@ -787,13 +824,14 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
   const mainComposer = useMainComposer(sideChatOf?.id ?? null);
   const toMainBlocked = sideChatOf === undefined ? null : mainComposer === null ? "The main thread is not open." : mainComposer.blocked;
   const [sendingToMain, setSendingToMain] = useState(false);
-  const canSendToMain = sideChatOf !== undefined && !editing && draft.trim() !== "" && toMainBlocked === null && !sendingToMain;
+  const canSendToMain = sideChatOf !== undefined && !editing && composer.hasContent && toMainBlocked === null && !sendingToMain;
   const sendToMain = async () => {
-    const text = draft.trim();
-    if (!canSendToMain || !mainComposer) return;
+    const snapshot = composer.snapshotForSend();
+    const text = composer.buildSubmitPayload(snapshot.text).trim();
+    if (!canSendToMain || !mainComposer || !text) return;
     setSendingToMain(true);
     try {
-      if (await mainComposer.send(`${FROM_SIDE_CHAT_PREFIX} ${text}`)) setDraft((d) => (d.trim() === text ? "" : d));
+      if (await mainComposer.send(`${FROM_SIDE_CHAT_PREFIX} ${text}`)) composer.clearAfterSend(snapshot.text, snapshot.largePastes);
     } finally { if (mounted.current) setSendingToMain(false); }
   };
   const toMain = sideChatOf ? (
@@ -811,7 +849,7 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
   );
   // While a turn runs, Stop stays; a draft (or a queued edit) also gets its own send/save button.
   const sendButton = runningPrimary && card
-    ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{(draft.trim() !== "" || editing || reviewComments.length > 0) && send}<P.ComposerStop button={btn("Stop", () => void run({ type: "stop_thread", threadId: card.id }))} /></div>
+    ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{(composer.hasContent || editing || reviewComments.length > 0) && send}<P.ComposerStop button={btn("Stop", () => void run({ type: "stop_thread", threadId: card.id }))} /></div>
     : toMain ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{send}</div> : send;
   return (
     <div data-thread-main="" style={{ boxSizing: "border-box", display: "flex", flex: 1, flexDirection: "column", minHeight: 0, overflow: "clip", width: "100%" }}>
@@ -863,12 +901,17 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
         </div>}
         {dock.error && <div role="alert" style={{ maxWidth: 672, margin: "0 auto 6px", padding: "0 48px", color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>{dock.error}</div>}
         {(error || editing) && <div role={error ? "alert" : undefined} style={{ maxWidth: 672, margin: "0 auto 6px", padding: "0 48px", color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
-          {error ?? <>Editing a queued message · <span {...(btn("Cancel editing", () => { setEditing(null); setEditingBlocks(""); setDraft(""); }) as object)} style={{ textDecoration: "underline" }}>Cancel</span></>}
+          {error ?? <>Editing a queued message · <span {...(btn("Cancel editing", () => { setEditing(null); setEditingBlocks(""); setEditingDraft(""); }) as object)} style={{ textDecoration: "underline" }}>Cancel</span></>}
         </div>}
         <V1ThreadComposer banner={<>{banner}{card && <AgentRunningChip projection={agents} onReveal={() => { setExpandedThread(card.id); agentSectionRef.current?.scrollIntoView({ block: "nearest" }); }} />}</>} drawer={dock.drawer}
-          input={<>{card && reviewComments.length > 0 && <lineComments.Chips threadId={card.id} comments={reviewComments} />}<textarea ref={inputRef} className="goat2-input" rows={2} value={draft} placeholder={dock.placeholder ?? "Ask anything. @ files, $ skills, / commands"} aria-label="Message" disabled={dock.inputDisabled}
-            onChange={(e) => dock.onInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); } }}
-            style={{ color: "#0D0D0D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 14, lineHeight: "22px" }} /></>}
+          stashBadge={!editing && dock.active !== "question" && composer.stashEntries.length > 0 ? <V1ComposerStashBadge count={composer.stashEntries.length} menuOpen={composer.stashMenuOpen} onToggleMenu={() => composer.setStashMenuOpen((open) => !open)} /> : null}
+          stashMenu={!editing && dock.active !== "question" && composer.stashMenuOpen ? <V1ComposerStashMenu entries={composer.stashEntries} shortcutLabel={composer.stashShortcutLabel} onRestore={composer.restoreStashEntry} onDelete={composer.deleteStashEntry} onClose={() => composer.setStashMenuOpen(false)} /> : null}
+          footerExtra={!editing && dock.active !== "question" ? <V1ComposerStashButton disabled={!composer.hasContent || dock.inputDisabled} shortcutLabel={composer.stashShortcutLabel} onStash={() => void composer.stashCurrentDraft()} /> : null}
+          input={<>{card && reviewComments.length > 0 && <lineComments.Chips threadId={card.id} comments={reviewComments} />}<V1ComposerEditor ref={inputRef} value={editing !== null ? editingDraft : draft} placeholder={dock.placeholder ?? "Ask anything. @ files, $ skills, / commands"} ariaLabel="Message" disabled={dock.inputDisabled} largePastes={editing !== null ? [] : composer.largePastes}
+            onChange={editing !== null ? setEditingDraft : dock.onInput} onSubmit={() => void submit()}
+            onHistoryNavigate={(dir) => (editing !== null || dock.active === "question" ? false : composer.navigateHistory(dir))}
+            onStash={() => (editing !== null || dock.active === "question" ? false : composer.stashCurrentDraft())}
+            {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste } : {})} /></>}
           picker={<><ModelChip selection={displayedSelection} onChange={card ? modelChange.change : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} locked={providerLock} />{card ? <ContextUsageRing usage={contextUsage} modelName={displayedSelection.model} /> : null}</>}
           runtimeMode={runtimeMode} onRuntimeModeChange={changeRuntimeMode} attachments={{ title: plannedTooltip("attachments") }}
           {...(!card && sideChatOf === undefined ? { contextStrip: <NewThreadToolbar /> } : {})}

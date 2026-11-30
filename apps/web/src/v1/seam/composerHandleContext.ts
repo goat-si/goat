@@ -52,23 +52,30 @@ export function extractQuotedReplyText(response: unknown): string | null {
   return null;
 }
 
-function queryActiveComposerTextarea(): HTMLTextAreaElement | null {
+function queryActiveComposerInput(): HTMLElement | null {
   if (typeof document === "undefined") return null;
   return (
-    document.querySelector<HTMLTextAreaElement>('[data-chat-column] textarea[aria-label="Message"]') ??
+    document.querySelector<HTMLElement>('[data-chat-column] [role="textbox"][aria-label="Message"]') ??
+    document.querySelector<HTMLElement>('[data-chat-column] textarea[aria-label="Message"]') ??
+    document.querySelector<HTMLElement>('[data-goat2-composer-editor="true"]') ??
     document.querySelector<HTMLTextAreaElement>("textarea.goat2-input")
   );
 }
 
-function focusActiveComposerTextarea(): void {
-  const input = queryActiveComposerTextarea();
+function focusActiveComposerInput(): void {
+  const input = queryActiveComposerInput();
   if (!input) return;
   input.focus();
-  input.setSelectionRange(input.value.length, input.value.length);
+  if (input instanceof HTMLTextAreaElement) {
+    input.setSelectionRange(input.value.length, input.value.length);
+  }
 }
 
 function readActiveComposerDraft(): string {
-  return queryActiveComposerTextarea()?.value ?? "";
+  const input = queryActiveComposerInput();
+  if (!input) return "";
+  if (input instanceof HTMLTextAreaElement) return input.value;
+  return input.textContent ?? "";
 }
 
 /** Formats a quoted Markdown block so it always starts at column 0 of a new line when appended to a non-empty draft. */
@@ -85,9 +92,15 @@ export function createMainComposerHandle(
   composer: MainComposerSend,
   options?: { readonly readDraft?: () => string },
 ): ComposerHandle {
-  const readDraft = options?.readDraft ?? readActiveComposerDraft;
+  const readDraft = options?.readDraft ?? composer.getDraft ?? readActiveComposerDraft;
   return {
-    focusAtEnd: focusActiveComposerTextarea,
+    focusAtEnd: () => {
+      if (composer.focusAtEnd) {
+        composer.focusAtEnd();
+        return;
+      }
+      focusActiveComposerInput();
+    },
     insertTextAtEnd: (text) => {
       if (!text) return false;
       composer.insert(text);

@@ -734,9 +734,9 @@ test("thread view: reorder queued with arrow keys; edit state resets when switch
   await page.keyboard.press("ArrowDown");
   await expect(page.locator("[data-timeline] ~ * , body").getByText(/regression test|second queued/).first()).toHaveText("second queued");
   await page.getByLabel("Edit queued message").first().click();
-  await expect(page.getByLabel("Message", { exact: true })).toHaveValue("second queued");
+  await expect(page.getByLabel("Message", { exact: true })).toHaveText("second queued");
   await page.locator("[data-sidebar-row=\"goat2-local:t-auth\"]").click();
-  await expect(page.getByLabel("Message", { exact: true })).toHaveValue("");
+  await expect(page.getByLabel("Message", { exact: true })).toHaveText("");
   await expect(drawer(page)).toContainText("Command approval");
   await expect(drawer(page)).toContainText("bun run test:e2e");
 });
@@ -747,9 +747,9 @@ test("thread mode: start a thread, approve a request, workspace follows the wind
   await page.getByLabel("Message", { exact: true }).fill("Count the TODOs in api-server");
   await page.getByLabel("Message", { exact: true }).press("Enter");
   await expect(page.locator("[data-timeline]")).toContainText("Count the TODOs in api-server");
-  await expect(page.getByLabel("Message", { exact: true })).toHaveValue("");
+  await expect(page.getByLabel("Message", { exact: true })).toHaveText("");
   await page.locator("[data-sidebar-row=\"goat2-local:t-auth\"]").click();
-  await expect(page.getByLabel("Message", { exact: true })).toHaveAttribute("placeholder", "Send a message to decline and redirect the agent");
+  await expect(page.getByLabel("Message", { exact: true })).toHaveAttribute("aria-placeholder", "Send a message to decline and redirect the agent");
   await drawer(page).getByRole("button", { name: "Approve", exact: true }).click();
   await expect(drawer(page)).toHaveCount(0);
   expect(await received(page, "resolve_request")).toEqual([expect.objectContaining({ requestId: "req-e2e", outcome: "accept" })]);
@@ -796,7 +796,7 @@ test("question answers survive resolution exactly (typed text overrides the opti
   await expect(drawer(page)).toContainText("3/3");
   // The delimiter question is choice-only: the composer input is disabled.
   await expect(box).toBeDisabled();
-  await expect(box).toHaveAttribute("placeholder", "Choose an option above");
+  await expect(box).toHaveAttribute("aria-placeholder", "Choose an option above");
   await primary(page, "Previous").click();
   // The composer input is the active question's free-text answer; typing clears the chosen option (v1).
   await box.fill("  report q4.csv");
@@ -804,7 +804,7 @@ test("question answers survive resolution exactly (typed text overrides the opti
   await primary(page, "Next question").click();
   await choice(page, "Semicolon").click();
   await expect(drawer(page)).toHaveCount(0);
-  await expect(box).toHaveValue("");
+  await expect(box).toHaveText("");
   const answers = await page.evaluate(() => (window as unknown as { __goat2FakeAnswers?: unknown }).__goat2FakeAnswers);
   expect(answers).toEqual({ columns: ["Customer"], name: "  report q4.csv", format: "Semicolon" });
 });
@@ -816,15 +816,15 @@ test("paging keeps each question's own answer when two questions in a row take t
   await box.fill("Region");
   await primary(page, "Next question").click();
   await expect(drawer(page)).toContainText("2/3");
-  await expect(box).toHaveValue("");
+  await expect(box).toHaveText("");
   await choice(page, "report.csv").click();
   await expect(drawer(page)).toContainText("3/3");
   await primary(page, "Previous").click();
   await primary(page, "Previous").click();
   await expect(drawer(page)).toContainText("1/3");
-  await expect(box).toHaveValue("Region");
+  await expect(box).toHaveText("Region");
   await primary(page, "Next question").click();
-  await expect(box).toHaveValue("");
+  await expect(box).toHaveText("");
   await expect(choice(page, "report.csv")).toHaveAttribute("aria-pressed", "true");
 });
 
@@ -836,10 +836,10 @@ test("a message typed before a question docks comes back once the question is an
     questions: [{ id: "pick", header: "Branch", question: "Which branch?", options: [{ label: "main", description: "" }, { label: "release", description: "" }] }] }), status: "waiting" } });
   await fakeAppend(page, "t-billing", { type: "request.opened", requestId: "req-pick", runId: "run-b2", itemId: "it-pick", kind: "question", summary: "Which branch?" });
   await expect(drawer(page)).toContainText("Which branch?");
-  await expect(box).toHaveValue("");
+  await expect(box).toHaveText("");
   await choice(page, "release").click();
   await expect(drawer(page)).toHaveCount(0);
-  await expect(box).toHaveValue("my long unsent message");
+  await expect(box).toHaveText("my long unsent message");
   // The timeline keeps the record (v1 system notice).
   await expect(page.locator("[data-timeline]")).toContainText("Asked: Which branch? · Answered: release");
 });
@@ -1053,7 +1053,7 @@ test("a thread id that already shows the new-thread draft keeps it through a car
   await expect(page.getByText("Updating", { exact: true }).first()).toBeVisible();
   await expect(page.locator("[data-thread-opening]")).toHaveCount(0);
   await expect(hero).toHaveCount(1);
-  await expect(page.getByLabel("Message", { exact: true })).toHaveValue("keep this draft");
+  await expect(page.getByLabel("Message", { exact: true })).toHaveText("keep this draft");
 });
 
 test("a started thread whose card came after its start_thread result is blank, not a draft, after a cards_reset (G10 review)", async ({ page }) => {
@@ -1445,7 +1445,7 @@ test("a fenced thread (the host stopped writing it) shows stopped: no Stop, no W
   // The host takes nothing for it: a message stays in the composer with the notice, and nothing is sent.
   await page.getByLabel("Message", { exact: true }).fill("are you there?");
   await page.getByLabel("Message", { exact: true }).press("Enter");
-  await expect(page.getByLabel("Message", { exact: true })).toHaveValue("are you there?");
+  await expect(page.getByLabel("Message", { exact: true })).toHaveText("are you there?");
   await expect(page.getByRole("alert").filter({ hasText: "This thread stopped writing" })).not.toHaveCount(0);
   // Resend does nothing while fenced: the row stays "Not sent" with its Delete.
   await page.locator('[data-outbox="failed"]').getByRole("button", { name: "Resend" }).click();

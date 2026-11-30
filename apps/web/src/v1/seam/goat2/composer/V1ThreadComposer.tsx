@@ -25,6 +25,9 @@ export function V1ThreadComposer(props: {
   readonly send: ReactNode;
   readonly banner?: ReactNode;
   readonly drawer?: ReactNode;
+  readonly stashBadge?: ReactNode;
+  readonly stashMenu?: ReactNode;
+  readonly footerExtra?: ReactNode;
   readonly runtimeMode: string;
   readonly onRuntimeModeChange: ((mode: RuntimeMode) => void) | null;
   readonly attachments: { readonly title: string };
@@ -37,11 +40,15 @@ export function V1ThreadComposer(props: {
   return (
     <V1Boundary data-goat2-composer="" style={{ boxSizing: "border-box", paddingInline: 48, paddingTop: 8, paddingBottom: 20 }}>
       <div data-chat-composer-stack="true" className="group/composer-stack pointer-events-auto relative z-10 mx-auto w-full max-w-(--chat-content-max-width)">
+        {props.stashBadge ? (
+          <div className="mb-1 flex items-center justify-end">{props.stashBadge}</div>
+        ) : null}
         <ComposerSurface.Shell>
           <ComposerSurface.Host>
             <div className="relative z-10">
               <div className="mx-auto w-full min-w-0 max-w-(--chat-content-max-width)" data-chat-composer-form="true">
                 {props.banner}
+                {props.stashMenu}
                 <div className="relative">
                   <ComposerSurface.Main>
                     <div data-chat-composer-surface="true" className="rounded-2xl transition-[background-color] duration-200">
@@ -64,6 +71,7 @@ export function V1ThreadComposer(props: {
                           </div>
                         </div>
                         <div data-chat-composer-actions="right" className="ms-1 flex shrink-0 flex-nowrap items-center justify-end gap-2">
+                          {props.footerExtra}
                           {props.send}
                         </div>
                       </div>
