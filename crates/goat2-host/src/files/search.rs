@@ -118,6 +118,7 @@ fn walk(
     cache: &IgnoreCache,
     cwd: &str,
     root: &Path,
+    held: Option<&list::HeldRoot>,
     deadline: Instant,
 ) -> Result<(Vec<Walked>, bool), SearchFailure> {
     let mut out = Vec::new();
@@ -127,7 +128,7 @@ fn walk(
         if Instant::now() > deadline {
             return Err(SearchFailure::ScanTimedOut);
         }
-        let Ok(listing) = list::list(cache, cwd, &folder) else {
+        let Ok(listing) = list::list_held(cache, cwd, &folder, held) else {
             incomplete = true;
             continue;
         };
@@ -269,6 +270,7 @@ pub fn search_entries(
         cache,
         input.cwd.as_str(),
         &root,
+        None,
         Instant::now() + SCAN_TIMEOUT,
     )?;
     let candidates: Vec<&Walked> = walked
@@ -392,7 +394,18 @@ pub fn search_contents(
     };
     #[cfg(not(unix))]
     let (root, held) = (root_of(input.cwd.as_str())?, ());
-    let (walked, walk_truncated) = walk(cache, input.cwd.as_str(), &root, started + SCAN_TIMEOUT)?;
+    // The walk lists every folder through the same held root the reads use (P5-M review follow-up).
+    #[cfg(unix)]
+    let held: list::HeldRoot = (root.clone(), held);
+    let (walked, walk_truncated) = walk(
+        cache,
+        input.cwd.as_str(),
+        &root,
+        Some(&held),
+        started + SCAN_TIMEOUT,
+    )?;
+    #[cfg(unix)]
+    let held = held.1;
     #[cfg(unix)]
     if !super::anchored::open_root(&root)
         .and_then(|now| super::anchored::same_folder(&now, &held))

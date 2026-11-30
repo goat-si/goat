@@ -2070,4 +2070,131 @@ mod file_io_tests {
             FileFailure::DeletedOnDisk
         );
     }
+
+    /// Review on f90cd1e04: the data folder stays unreadable except the managed worktrees GOAT keeps
+    /// in it (worktree/wiring.rs default), which are user workspaces.
+    #[test]
+    fn a_managed_worktree_in_the_data_folder_is_readable_and_the_rest_is_not() {
+        let (_d, cwd) = ws();
+        let data = Path::new(&cwd).join("data");
+        put(&cwd, "data/host.json", b"{}");
+        put(&cwd, "data/worktrees/w1/src/a.rs", b"fn a() {}");
+        let tree = data.join("worktrees/w1");
+        let tree_cwd = tree.to_str().unwrap();
+        let read_in = |cwd: &str, rel: &str| file_io::read(cwd, rel, false, None, Some(&data), B);
+        assert_eq!(read_in(tree_cwd, "src/a.rs").unwrap().contents, "fn a() {}");
+        assert_eq!(
+            file_io::read_anchored(&tree, "src/a.rs", None, Some(&data), B)
+                .unwrap()
+                .contents,
+            "fn a() {}"
+        );
+        assert_eq!(
+            read_in(&cwd, "data/host.json").unwrap_err(),
+            FileFailure::WorkspacePathOutsideRoot
+        );
+        for (root, rel) in [
+            (Path::new(&cwd), "data/host.json"),
+            (data.as_path(), "host.json"),
+        ] {
+            assert_eq!(
+                file_io::read_anchored(root, rel, None, Some(&data), B).unwrap_err(),
+                FileFailure::WorkspacePathOutsideRoot,
+                "{rel}"
+            );
+        }
+        // Reached from a root above the data folder, a worktree file still passes through the data
+        // folder on the way down and is refused (it is read from its own worktree root instead).
+        assert_eq!(
+            file_io::read_anchored(
+                Path::new(&cwd),
+                "data/worktrees/w1/src/a.rs",
+                None,
+                Some(&data),
+                B
+            )
+            .unwrap_err(),
+            FileFailure::WorkspacePathOutsideRoot
+        );
+    }
+
+    /// P5-M write review: the last version check opens the destination in the held folder without
+    /// following a link, so a link swapped in to an outside file with the same bytes (which a check
+    /// by name would accept) is refused and the link stays as it is.
+    #[cfg(unix)]
+    #[test]
+    fn a_save_never_checks_its_version_through_a_swapped_in_link() {
+        let (_d, cwd) = ws();
+        put(&cwd, "sub/x.txt", b"old");
+        let outside = tempfile::tempdir().unwrap();
+        let theirs = outside.path().join("theirs.txt");
+        std::fs::write(&theirs, "old").unwrap();
+        let destination = Path::new(&cwd).join("sub/x.txt");
+        let (at, to) = (destination.clone(), theirs.clone());
+        file_io::publish_hook::set(
+            destination.clone(),
+            file_io::publish_hook::Stage::Version,
+            move || {
+                std::fs::remove_file(&at).unwrap();
+                std::os::unix::fs::symlink(&to, &at).unwrap();
+            },
+        );
+        let version = file_io::version_of(b"old");
+        assert_eq!(
+            file_io::write(&cwd, "sub/x.txt", "new", Some(&version), None).unwrap_err(),
+            FileFailure::ChangedOnDisk
+        );
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "old");
+        assert!(
+            std::fs::symlink_metadata(&destination)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+}
+
+/// P5-M workspace.list: folders are read through a descriptor from the held root.
+#[cfg(unix)]
+mod anchored_list_tests {
+    use super::super::ignore_rules::IgnoreCache;
+    use super::super::{anchored, list};
+    use std::path::Path;
+
+    #[test]
+    fn entries_come_from_the_held_folder_and_a_swapped_root_is_refused() {
+        let base = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(base.path()).unwrap();
+        let root = base.join("ws");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("a.txt"), "").unwrap();
+        std::os::unix::fs::symlink(root.join("a.txt"), root.join("l.txt")).unwrap();
+        let held = anchored::open_root(&root).unwrap();
+        let mut kinds = anchored::read_dir_in(&held).unwrap();
+        kinds.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            kinds,
+            vec![
+                ("a.txt".into(), anchored::EntryKind::File),
+                ("l.txt".into(), anchored::EntryKind::Symlink),
+                ("src".into(), anchored::EntryKind::Directory),
+            ]
+        );
+        let cwd = root.to_str().unwrap();
+        let cache = IgnoreCache::default();
+        let held = anchored::hold_root(&root).unwrap();
+        let listed = list::list_held(&cache, cwd, "", Some(&held)).unwrap();
+        let names: Vec<_> = listed.entries.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(names, vec!["a.txt", "l.txt", "src"]);
+        // Another real folder takes the root's path after it was held: refused, never listed.
+        std::fs::rename(&root, base.join("ws.old")).unwrap();
+        std::fs::create_dir_all(root.join("secret")).unwrap();
+        assert!(list::list_held(&cache, cwd, "", Some(&held)).is_err());
+        assert_eq!(
+            list::list(&cache, cwd, "").unwrap().entries[0].path,
+            "secret",
+            "a fresh listing names what is there now"
+        );
+        let _ = Path::new(cwd);
+    }
 }

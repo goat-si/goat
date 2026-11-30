@@ -267,3 +267,102 @@ pub(crate) fn hold_root_with(
     }
     Ok((canonical, held))
 }
+/// What an entry of a folder is, without following a link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryKind {
+    Directory,
+    File,
+    Symlink,
+    Other,
+}
+
+fn clear_errno() {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    // SAFETY: the thread's errno location is always valid.
+    unsafe {
+        *libc::__errno_location() = 0;
+    }
+    #[cfg(target_vendor = "apple")]
+    // SAFETY: the thread's errno location is always valid.
+    unsafe {
+        *libc::__error() = 0;
+    }
+}
+
+/// The entries of the held folder `dir` (names and kinds, `.` and `..` left out), read from the
+/// descriptor itself (`fdopendir` on a duplicate), so the names come from that folder whatever
+/// has taken its path since it was opened (P5-M workspace.list, search walk).
+pub fn read_dir_in(dir: &OwnedFd) -> io::Result<Vec<(std::ffi::OsString, EntryKind)>> {
+    let own = dir.try_clone()?;
+    // SAFETY: `own` is a valid directory descriptor; on success the stream owns it.
+    let stream = unsafe { libc::fdopendir(own.as_raw_fd()) };
+    if stream.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    std::mem::forget(own);
+    // SAFETY: `stream` is a valid stream; it is closed exactly once below.
+    let rewound = unsafe {
+        libc::rewinddir(stream);
+        stream
+    };
+    let mut out = Vec::new();
+    let result = loop {
+        clear_errno();
+        // SAFETY: valid open stream.
+        let entry = unsafe { libc::readdir(rewound) };
+        if entry.is_null() {
+            let error = io::Error::last_os_error();
+            break match error.raw_os_error() {
+                Some(0) | None => Ok(()),
+                _ => Err(error),
+            };
+        }
+        // SAFETY: readdir returned a valid entry whose name is NUL-terminated.
+        let (name, d_type) = unsafe {
+            (
+                std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()),
+                (*entry).d_type,
+            )
+        };
+        let bytes = name.to_bytes();
+        if bytes == b"." || bytes == b".." {
+            continue;
+        }
+        let name = OsStr::from_bytes(bytes).to_owned();
+        let kind = match d_type {
+            libc::DT_DIR => EntryKind::Directory,
+            libc::DT_REG => EntryKind::File,
+            libc::DT_LNK => EntryKind::Symlink,
+            libc::DT_UNKNOWN => match kind_at(dir, &name) {
+                Ok(kind) => kind,
+                Err(_) => continue,
+            },
+            _ => EntryKind::Other,
+        };
+        out.push((name, kind));
+    };
+    // SAFETY: closes the stream (and its descriptor) once.
+    unsafe { libc::closedir(rewound) };
+    result.map(|()| out)
+}
+
+/// The kind of `segment` inside `dir`, not following a link.
+fn kind_at(dir: &OwnedFd, segment: &OsStr) -> io::Result<EntryKind> {
+    let segment = name(segment)?;
+    // SAFETY: zeroed `stat` is a valid out-parameter; descriptor and name are valid.
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    check(unsafe {
+        libc::fstatat(
+            dir.as_raw_fd(),
+            segment.as_ptr(),
+            &mut stat,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    })?;
+    Ok(match stat.st_mode & libc::S_IFMT {
+        libc::S_IFDIR => EntryKind::Directory,
+        libc::S_IFREG => EntryKind::File,
+        libc::S_IFLNK => EntryKind::Symlink,
+        _ => EntryKind::Other,
+    })
+}

@@ -110,6 +110,17 @@ fn not_found(e: &io::Error) -> bool {
 }
 
 /// `root` is `path` or contains it (both canonical).
+/// The host data folder's subfolder that holds GOAT's managed worktrees by default
+/// (worktree/wiring.rs): user workspaces, readable like any other (review on f90cd1e04).
+pub const MANAGED_WORKTREES: &str = "worktrees";
+
+/// `path` is the host's own data (inside `internal`, the canonical data folder), outside the managed
+/// worktrees kept there. Host state (host.json, secrets, provider homes, keys, threads, logs) is never
+/// readable; a worktree's files are.
+fn internal_hit(internal: &Path, path: &Path) -> bool {
+    inside(internal, path) && !inside(&internal.join(MANAGED_WORKTREES), path)
+}
+
 fn inside(root: &Path, path: &Path) -> bool {
     path.starts_with(root)
 }
@@ -279,7 +290,7 @@ pub(crate) fn resolve_asset_file(
     let (_, target) = resolve_read_target(cwd, requested, false)?;
     let target = target.ok_or(FileFailure::DeletedOnDisk)?;
     if let Some(internal) = internal.and_then(|d| fs::canonicalize(d).ok())
-        && inside(&internal, &target)
+        && internal_hit(&internal, &target)
     {
         return Err(FileFailure::WorkspacePathOutsideRoot);
     }
@@ -291,7 +302,8 @@ pub(crate) fn resolve_asset_file(
 
 /// Reads a workspace file (v1 `readFile`), or one page of it when `range` is given (v1
 /// `readFilePage` rules: the page starts on a character boundary and ends on one).
-/// `internal` is the host's own data folder, never readable (v1 `isServerInternalPath`).
+/// `internal` is the host's own data folder, never readable (v1 `isServerInternalPath`) except
+/// the managed worktrees it holds ([MANAGED_WORKTREES]).
 pub fn read(
     cwd: &str,
     requested: &str,
@@ -305,7 +317,7 @@ pub fn read(
         return Ok(absent(relative));
     };
     if let Some(internal) = internal.and_then(|d| fs::canonicalize(d).ok())
-        && inside(&internal, &target)
+        && internal_hit(&internal, &target)
     {
         return Err(FileFailure::WorkspacePathOutsideRoot);
     }
@@ -371,16 +383,23 @@ pub fn read_anchored(
                 FileFailure::OperationFailed
             }
         })?;
+        // A root inside a managed worktree never passes through the data folder itself on a walk
+        // down (no "..", no links), so only a root in the rest of the data folder is refused here.
         let avoid = match &internal {
-            Some(internal) if inside(internal, &real_root) => {
+            Some(internal) if internal_hit(internal, &real_root) => {
                 return Err(FileFailure::WorkspacePathOutsideRoot);
             }
             Some(internal) => {
                 use std::os::unix::fs::MetadataExt;
-                fs::metadata(internal).ok().map(|m| (m.dev(), m.ino()))
+                // Refuse rather than skip the check when the data folder cannot be identified.
+                let meta = fs::metadata(internal).or_else(failed)?;
+                Some((meta.dev(), meta.ino()))
             }
             None => None,
         };
+        if avoid.is_some() && identity_of(&held).ok() == avoid {
+            return Err(FileFailure::WorkspacePathOutsideRoot);
+        }
         let mut dir = held;
         for segment in &parts[..parts.len() - 1] {
             dir = open_dir_at(&dir, std::ffi::OsStr::new(segment)).map_err(refuse)?;
@@ -413,7 +432,7 @@ pub fn read_anchored(
         // Windows canonical paths carry the names' real case, so this compares like for like.
         if internal
             .as_ref()
-            .is_some_and(|internal| inside(internal, &real))
+            .is_some_and(|internal| internal_hit(internal, &real))
         {
             return Err(FileFailure::WorkspacePathOutsideRoot);
         }
@@ -752,6 +771,14 @@ fn in_git_folder(path: &Path) -> bool {
 fn libc_enotdir() -> i32 {
     libc::ENOTDIR
 }
+#[cfg(unix)]
+fn libc_eloop() -> i32 {
+    libc::ELOOP
+}
+#[cfg(not(unix))]
+fn libc_eloop() -> i32 {
+    -1
+}
 #[cfg(not(unix))]
 fn libc_enotdir() -> i32 {
     -1
@@ -943,10 +970,20 @@ fn save(
 }
 
 /// v1 `assertVersion` (atomicWorkspaceWrite.ts:60-96).
-fn assert_version(target: &Path, expected: &str) -> Outcome<()> {
-    let mut file = match open_read(target) {
+/// `open` opens the destination: on Unix through held descriptors without following links, so the
+/// version is read from the file the save will replace (P5-M write review), elsewhere by its path.
+/// It is called again afterwards to check the file there is still the one read.
+fn assert_version(open: &dyn Fn() -> io::Result<File>, expected: &str) -> Outcome<()> {
+    // A link (or a non-folder) on the way: the file there is not the one that was read.
+    let swapped = |e: &io::Error| {
+        cfg!(unix)
+            && e.raw_os_error()
+                .is_some_and(|c| c == libc_eloop() || c == libc_enotdir())
+    };
+    let mut file = match open() {
         Ok(file) => file,
         Err(e) if not_found(&e) => return Err(FileFailure::DeletedOnDisk),
+        Err(e) if swapped(&e) => return Err(FileFailure::ChangedOnDisk),
         Err(e) => return failed(e),
     };
     let before = file.metadata().or_else(failed)?;
@@ -956,9 +993,10 @@ fn assert_version(target: &Path, expected: &str) -> Outcome<()> {
     let mut bytes = vec![0u8; before.len() as usize + 1];
     let got = read_up_to(&mut file, &mut bytes).or_else(failed)?;
     let after = file.metadata().or_else(failed)?;
-    let current = match fs::metadata(target) {
+    let current = match open().and_then(|f| f.metadata()) {
         Ok(m) => m,
         Err(e) if not_found(&e) => return Err(FileFailure::DeletedOnDisk),
+        Err(e) if swapped(&e) => return Err(FileFailure::ChangedOnDisk),
         Err(e) => return failed(e),
     };
     if before.len() != got as u64
@@ -998,6 +1036,9 @@ fn atomic_write(
             Err(FileFailure::ResolvedPathOutsideRoot)
         }
     };
+    // The root held once for the whole save, walked from `/` without links (review on 0b8e879b3).
+    #[cfg(unix)]
+    let held_root = super::anchored::open_root(real_root).or_else(failed)?;
     // Deletion is detected before any missing parent folder is made.
     if let Some(expected) = expected_version {
         let named = target
@@ -1012,14 +1053,23 @@ fn atomic_write(
         if !inside(real_root, &guarded) {
             return Err(FileFailure::ResolvedPathOutsideRoot);
         }
-        assert_version(&guarded, expected)?;
+        #[cfg(unix)]
+        {
+            let relative = guarded
+                .strip_prefix(real_root)
+                .map_err(|_| FileFailure::ResolvedPathOutsideRoot)?;
+            assert_version(
+                &|| super::anchored::open_file_in(&held_root, relative),
+                expected,
+            )?;
+        }
+        #[cfg(not(unix))]
+        assert_version(&|| open_read(&guarded), expected)?;
     }
     // The folder at `dir` (canonical, inside the root) opened from the root's descriptor without
     // following links (Unix): every create, link and rename below happens relative to it, so a
     // folder swapped for a link after a check cannot send them outside (review on 2a5a534cc). The
     // root is held once, walked from `/` without links (review on 0b8e879b3).
-    #[cfg(unix)]
-    let held_root = super::anchored::open_root(real_root).or_else(failed)?;
     #[cfg(unix)]
     let anchor = |dir: &Path| -> Outcome<std::os::fd::OwnedFd> {
         let relative = dir
@@ -1177,8 +1227,16 @@ fn atomic_write(
         // Closed before the rename: Windows cannot rename an open file.
         drop(staged);
         validate()?;
+        #[cfg(test)]
+        publish_hook::run(&destination, publish_hook::Stage::Version);
         if let Some(expected) = expected_version {
-            assert_version(&destination, expected)?;
+            #[cfg(unix)]
+            assert_version(
+                &|| super::anchored::open_file_at(&parent_dir, &destination_name),
+                expected,
+            )?;
+            #[cfg(not(unix))]
+            assert_version(&|| open_read(&destination), expected)?;
         }
         #[cfg(test)]
         publish_hook::run(&destination, publish_hook::Stage::Before);
@@ -1308,6 +1366,8 @@ pub(crate) mod publish_hook {
 
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub enum Stage {
+        /// Just before the version is checked a last time.
+        Version,
         Before,
         After,
     }
