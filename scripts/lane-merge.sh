@@ -107,6 +107,9 @@ gates() {
   elif [ -n "$scope" ]; then
     for c in $scope; do pkgs+=(-p "$c"); done
     echo "gate scope: $scope"
+    # goat2-host's screen supervisor tests spawn target/debug/goat2-screen-cell (another crate's binary), which a
+    # scoped `cargo test -p goat2-host` does not build; build it first (owner 2026-11-30, P2-B gate failure).
+    case " $scope " in *" goat2-host "*) cargo build -q -p goat2-screen-cell || return 1 ;; esac
     cargo fmt --check && cargo clippy "${pkgs[@]}" --all-targets -- -D warnings &&
       cargo test "${pkgs[@]}" ${SKIPARGS[@]+"${SKIPARGS[@]}"} || return 1
   else
@@ -183,8 +186,8 @@ done
 [ -n "${PUSHED:-}" ] || { echo "gave up after 4 rounds; rerun"; exit 1; }
 # Owner rule 2026-11-30: host changes get a post-merge run on the other OS.
 if grep -q '^crates/goat2-host/' <<<"$(git diff --name-only "$BASE" HEAD 2>/dev/null)"; then
-  if [ "$(uname)" = Linux ]; then echo "REMINDER: this merge touched goat2-host from Linux: run 'cargo test -p goat2-host' on mac-studio at $(git rev-parse --short HEAD) within the hour (PART1 Fast merge item 5)."
-  else echo "REMINDER: this merge touched goat2-host from macOS: run 'cargo test -p goat2-host' on a Linux lane machine at $(git rev-parse --short HEAD) within the hour (PART1 Fast merge item 5)."; fi
+  if [ "$(uname)" = Linux ]; then echo "REMINDER: this merge touched goat2-host from Linux: run 'cargo build -p goat2-screen-cell && cargo test -p goat2-host' on macbookpro2 at $(git rev-parse --short HEAD) within the hour (PART1 Fast merge item 5)."
+  else echo "REMINDER: this merge touched goat2-host from macOS: run 'cargo build -p goat2-screen-cell && cargo test -p goat2-host' on pen-linux at $(git rev-parse --short HEAD) within the hour (PART1 Fast merge item 5)."; fi
 fi
 echo "MERGED $BR -> goat2 ${PUSHED:0:11}${FAST:+ (fast path: origin moved without overlap, not re-gated)}${DRY:+ [DRY RUN]}"
 
