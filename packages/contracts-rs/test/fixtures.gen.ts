@@ -1452,6 +1452,32 @@ export const client_frame__update_settings = {
   "type": "update_settings"
 } satisfies ClientFrame;
 
+export const client_frame__update_settings_snooze = {
+  "autoResumeLimitedThreads": false,
+  "clientRequestId": "c",
+  "goatBotAlerts": "needs_you_and_results",
+  "newWorktreesStartFromOrigin": false,
+  "reqId": "r",
+  "snoozeLimitedThreads": true,
+  "snoozePresets": [
+    {
+      "kind": "after",
+      "minutes": 30
+    },
+    {
+      "day": "saturday",
+      "kind": "at",
+      "time": "09:00"
+    }
+  ],
+  "textGenerationModelSelection": {
+    "instanceId": "codex",
+    "model": "gpt-6-luna"
+  },
+  "threadTitleInstructions": "Be brief",
+  "type": "update_settings"
+} satisfies ClientFrame;
+
 export const client_frame__upsert_mcp_server = {
   "clientRequestId": "c",
   "name": "linear",
@@ -3403,12 +3429,39 @@ export const host_frame__settings = {
   "externalMcpInjectionEnabled": false,
   "settings": {
     "agentToolListing": "core",
+    "autoResumeLimitedThreads": false,
     "disabledBuiltInSkills": [],
     "disabledGlobalSkills": [],
     "enableAgentThemeWrites": false,
     "goatBotAlerts": "needs_you",
     "mcpServers": {},
     "newWorktreesStartFromOrigin": true,
+    "snoozeLimitedThreads": false,
+    "snoozePresets": [
+      {
+        "kind": "after",
+        "minutes": 60
+      },
+      {
+        "kind": "after",
+        "minutes": 180
+      },
+      {
+        "day": "today",
+        "kind": "at",
+        "time": "18:00"
+      },
+      {
+        "day": "tomorrow",
+        "kind": "at",
+        "time": "09:00"
+      },
+      {
+        "day": "monday",
+        "kind": "at",
+        "time": "09:00"
+      }
+    ],
     "textGenerationModelSelection": {
       "instanceId": "codex",
       "model": "gpt-6-luna",
@@ -3751,12 +3804,39 @@ export const host_sample__example = {
 export const host_settings_file__example = {
   "settings": {
     "agentToolListing": "core",
+    "autoResumeLimitedThreads": false,
     "disabledBuiltInSkills": [],
     "disabledGlobalSkills": [],
     "enableAgentThemeWrites": false,
     "goatBotAlerts": "off",
     "mcpServers": {},
     "newWorktreesStartFromOrigin": false,
+    "snoozeLimitedThreads": false,
+    "snoozePresets": [
+      {
+        "kind": "after",
+        "minutes": 60
+      },
+      {
+        "kind": "after",
+        "minutes": 180
+      },
+      {
+        "day": "today",
+        "kind": "at",
+        "time": "18:00"
+      },
+      {
+        "day": "tomorrow",
+        "kind": "at",
+        "time": "09:00"
+      },
+      {
+        "day": "monday",
+        "kind": "at",
+        "time": "09:00"
+      }
+    ],
     "textGenerationModelSelection": {
       "instanceId": "claude",
       "model": "example"
@@ -3769,6 +3849,7 @@ export const host_settings_file__example = {
 export const host_settings_file__future_values = {
   "settings": {
     "agentToolListing": "full",
+    "autoResumeLimitedThreads": false,
     "disabledBuiltInSkills": [
       "goat-docs"
     ],
@@ -3791,6 +3872,32 @@ export const host_settings_file__future_values = {
       }
     },
     "newWorktreesStartFromOrigin": false,
+    "snoozeLimitedThreads": false,
+    "snoozePresets": [
+      {
+        "kind": "after",
+        "minutes": 60
+      },
+      {
+        "kind": "after",
+        "minutes": 180
+      },
+      {
+        "day": "today",
+        "kind": "at",
+        "time": "18:00"
+      },
+      {
+        "day": "tomorrow",
+        "kind": "at",
+        "time": "09:00"
+      },
+      {
+        "day": "monday",
+        "kind": "at",
+        "time": "09:00"
+      }
+    ],
     "textGenerationModelSelection": {
       "instanceId": "claude",
       "model": "example"

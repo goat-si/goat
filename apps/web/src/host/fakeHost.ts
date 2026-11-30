@@ -153,6 +153,16 @@ export class FakeHost implements Transport {
     enableAgentThemeWrites: false,
     disabledBuiltInSkills: [],
     mcpServers: {},
+    // v1 DEFAULT_SNOOZE_PRESETS and the usage-limit snooze switches (C5-32).
+    snoozePresets: [
+      { kind: "after", minutes: 60 },
+      { kind: "after", minutes: 180 },
+      { kind: "at", day: "today", time: "18:00" },
+      { kind: "at", day: "tomorrow", time: "09:00" },
+      { kind: "at", day: "monday", time: "09:00" },
+    ],
+    snoozeLimitedThreads: false,
+    autoResumeLimitedThreads: false,
   };
   /** In-memory secret store for FakeHost external MCP servers (never emitted on settings frames). */
   private mcpSecrets = new Map<string, string>();
@@ -988,6 +998,9 @@ export class FakeHost implements Transport {
         if (frame.agentToolListing !== undefined) this.settings = { ...this.settings, agentToolListing: frame.agentToolListing };
         if (frame.enableAgentThemeWrites !== undefined) this.settings = { ...this.settings, enableAgentThemeWrites: frame.enableAgentThemeWrites };
         if (frame.disabledBuiltInSkills !== undefined) this.settings = { ...this.settings, disabledBuiltInSkills: [...frame.disabledBuiltInSkills] };
+        if (frame.snoozePresets !== undefined) this.settings = { ...this.settings, snoozePresets: [...frame.snoozePresets] };
+        if (frame.snoozeLimitedThreads !== undefined) this.settings = { ...this.settings, snoozeLimitedThreads: frame.snoozeLimitedThreads };
+        if (frame.autoResumeLimitedThreads !== undefined) this.settings = { ...this.settings, autoResumeLimitedThreads: frame.autoResumeLimitedThreads };
         for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings, externalMcpInjectionEnabled: false });
         return this.ok({});
       }

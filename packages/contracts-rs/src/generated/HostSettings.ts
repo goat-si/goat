@@ -3,6 +3,7 @@ import type { AgentToolListing } from "./AgentToolListing.ts";
 import type { GoatBotAlerts } from "./GoatBotAlerts.ts";
 import type { McpServerConfig } from "./McpServerConfig.ts";
 import type { ModelSelection } from "./ModelSelection.ts";
+import type { SnoozePreset } from "./SnoozePreset.ts";
 
 /**
  * Settings the host applies. Each field has a default, so a file written by an older build reads.
@@ -63,4 +64,22 @@ disabledBuiltInSkills: Array<string>,
  * Configured external MCP servers (W4-3). Carries metadata and redacted secret slots only;
  * raw secret values live exclusively in `<dataDir>/secrets` via `FileSecretStore`.
  */
-mcpServers: { [key in string]: McpServerConfig }, };
+mcpServers: { [key in string]: McpServerConfig },
+/**
+ * The snooze menu (C5-32; v1 `snoozePresets`, snoozePresets.ts:44-48 @916b5ccc1b2): at most
+ * [crate::limits::MAX_SNOOZE_PRESETS] presets in menu order. Default v1's five
+ * ([crate::default_snooze_presets]), so a settings.json written before this field reads as the
+ * default; an older build that rewrites the file drops it, and it reads back as the default.
+ */
+snoozePresets: Array<SnoozePreset>,
+/**
+ * Snooze a thread that hit a provider usage limit until the limit resets (C5-32; v1
+ * `snoozeLimitedThreads`, snoozePresets.ts:44, used by UsageLimitRecoveryWorker.ts:102). Default
+ * false.
+ */
+snoozeLimitedThreads: boolean,
+/**
+ * Resume a thread that hit a provider usage limit once the limit resets (C5-32; v1
+ * `autoResumeLimitedThreads`, settings.ts:1266). Default false.
+ */
+autoResumeLimitedThreads: boolean, };

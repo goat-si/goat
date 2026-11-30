@@ -1,0 +1,11 @@
+{
+  "type": "update_settings",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "snoozePresets": [
+    {
+      "kind": "after",
+      "minutes": 43201
+    }
+  ]
+}

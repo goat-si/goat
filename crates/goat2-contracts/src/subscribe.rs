@@ -661,6 +661,35 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         goat_bot_alerts: Option<crate::attention::GoatBotAlertsKnown>,
+        /// Replaces [crate::HostSettings::snooze_presets] (C5-32; at most
+        /// [crate::limits::MAX_SNOOZE_PRESETS], known days only; `[]` empties the menu as in v1).
+        /// Absent leaves it; null is invalid.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::snooze::list::deserialize_input"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "Vec<crate::SnoozePresetInput>", length(max = 8))]
+        snooze_presets: Option<Vec<crate::SnoozePresetInput>>,
+        /// Sets [crate::HostSettings::snooze_limited_threads]. Absent leaves it; null is invalid.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        snooze_limited_threads: Option<bool>,
+        /// Sets [crate::HostSettings::auto_resume_limited_threads]. Absent leaves it; null is invalid.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        auto_resume_limited_threads: Option<bool>,
         /// Sets [crate::HostSettings::new_worktrees_start_from_origin]. Absent leaves it as it is;
         /// null is invalid.
         #[serde(

@@ -1133,6 +1133,67 @@
         }
       ]
     },
+    "SnoozePresetDayKnown": {
+      "enum": [
+        "today",
+        "tomorrow",
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
+        "sunday"
+      ],
+      "type": "string"
+    },
+    "SnoozePresetInput": {
+      "description": "A preset as `update_settings` takes it: like [SnoozePreset] with a known day only.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "after",
+              "type": "string"
+            },
+            "minutes": {
+              "format": "uint32",
+              "maximum": 43200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "minutes"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "day": {
+              "$ref": "#/$defs/SnoozePresetDayKnown"
+            },
+            "kind": {
+              "const": "at",
+              "type": "string"
+            },
+            "time": {
+              "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "day",
+            "time"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "StartMode": {
       "description": "`start_thread.mode`: whether the starter waits for the thread's result.",
       "enum": [
@@ -1880,6 +1941,10 @@
           "$ref": "#/$defs/AgentToolListing",
           "description": "Sets [crate::HostSettings::agent_tool_listing]. Absent leaves it as it is; null is invalid."
         },
+        "autoResumeLimitedThreads": {
+          "description": "Sets [crate::HostSettings::auto_resume_limited_threads]. Absent leaves it; null is invalid.",
+          "type": "boolean"
+        },
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
@@ -1921,6 +1986,18 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "snoozeLimitedThreads": {
+          "description": "Sets [crate::HostSettings::snooze_limited_threads]. Absent leaves it; null is invalid.",
+          "type": "boolean"
+        },
+        "snoozePresets": {
+          "description": "Replaces [crate::HostSettings::snooze_presets] (C5-32; at most\n[crate::limits::MAX_SNOOZE_PRESETS], known days only; `[]` empties the menu as in v1).\nAbsent leaves it; null is invalid.",
+          "items": {
+            "$ref": "#/$defs/SnoozePresetInput"
+          },
+          "maxItems": 8,
+          "type": "array"
         },
         "textGenerationModelSelection": {
           "$ref": "#/$defs/ModelSelection",

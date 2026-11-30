@@ -31,6 +31,7 @@ import type { RequestOutcomeKnown } from "./RequestOutcomeKnown.ts";
 import type { RunId } from "./RunId.ts";
 import type { RuntimeModeKnown } from "./RuntimeModeKnown.ts";
 import type { SecretRequestAnswer } from "./SecretRequestAnswer.ts";
+import type { SnoozePresetInput } from "./SnoozePresetInput.ts";
 import type { StartMode } from "./StartMode.ts";
 import type { StopAgentTarget } from "./StopAgentTarget.ts";
 import type { TerminalCursor } from "./TerminalCursor.ts";
@@ -87,6 +88,20 @@ pinned?: boolean,
  * Archived projects leave pickers; threads and files are kept.
  */
 archived?: boolean, } | { "type": "delete_project", reqId: string, clientRequestId: string, projectId: ProjectId, force?: boolean, } | { "type": "open_project_folder", reqId: string, clientRequestId: string, workspaceRoot: string, } | { "type": "subscribe_host_status", subId: string, } | { "type": "update_settings", reqId: string, clientRequestId: string, goatBotAlerts?: GoatBotAlertsKnown,
+/**
+ * Replaces [crate::HostSettings::snooze_presets] (C5-32; at most
+ * [crate::limits::MAX_SNOOZE_PRESETS], known days only; `[]` empties the menu as in v1).
+ * Absent leaves it; null is invalid.
+ */
+snoozePresets?: Array<SnoozePresetInput>,
+/**
+ * Sets [crate::HostSettings::snooze_limited_threads]. Absent leaves it; null is invalid.
+ */
+snoozeLimitedThreads?: boolean,
+/**
+ * Sets [crate::HostSettings::auto_resume_limited_threads]. Absent leaves it; null is invalid.
+ */
+autoResumeLimitedThreads?: boolean,
 /**
  * Sets [crate::HostSettings::new_worktrees_start_from_origin]. Absent leaves it as it is;
  * null is invalid.
