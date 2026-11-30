@@ -18,6 +18,7 @@ import type { HostDiskPressure } from "./HostDiskPressure.ts";
 import type { HostPressure } from "./HostPressure.ts";
 import type { HostSettings } from "./HostSettings.ts";
 import type { InboxPart } from "./InboxPart.ts";
+import type { InboxUnreadable } from "./InboxUnreadable.ts";
 import type { ItemId } from "./ItemId.ts";
 import type { LogLine } from "./LogLine.ts";
 import type { MachineRef } from "./MachineRef.ts";
@@ -59,7 +60,17 @@ phones?: PhoneCapacity, } | { "type": "phones", subId: string, phones: Array<Pho
  * instances report `supportsProviderSwitchingViaHandoff`, never on the engine flag
  * alone. Present only as `true`; absent on hosts before E2's handoff delivery (H2).
  */
-providerHandoff?: true, } | { "type": "inbox", subId: string, items: Array<DecisionItem>, part?: InboxPart, } | { "type": "attention", subId: string, events: Array<ChannelAttentionEvent>, gap?: AttentionGap, } | { "type": "settings", subId: string, settings: HostSettings,
+providerHandoff?: true, } | { "type": "inbox", subId: string, items: Array<DecisionItem>, part?: InboxPart,
+/**
+ * Threads whose items this list leaves out because they could not be read (C5-31). Carried
+ * by a whole list or by the `last` part of a split snapshot; on a whole list or a completed
+ * snapshot, absence means the host reported no unreadable thread. A non-last part carrying it
+ * is a host error (C5-20's procedure: drop the snapshot, subscribe again with a new `subId`).
+ * The client shows that `total` threads couldn't be read. Until lane E's host slice fills it,
+ * goat2-host never sends it and its inbox may still leave out a damaged thread silently, so
+ * absence proves a complete list only from that slice on. Absent-only; null is invalid.
+ */
+unreadable?: InboxUnreadable, } | { "type": "attention", subId: string, events: Array<ChannelAttentionEvent>, gap?: AttentionGap, } | { "type": "settings", subId: string, settings: HostSettings,
 /**
  * True when the host injects external MCP servers and `agentToolListing` into engine
  * sessions (W4-3 Slice 2). Absent or `false` in Slice 1 so the UI shows an honest notice.

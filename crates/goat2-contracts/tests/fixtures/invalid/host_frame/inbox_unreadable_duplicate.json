@@ -1,0 +1,48 @@
+{
+  "type": "inbox",
+  "subId": "s",
+  "items": [
+    {
+      "id": "pending:thr-worker-1:req-7",
+      "source": "pending_request",
+      "from": {
+        "threadId": "thr-worker-1"
+      },
+      "title": "Run cargo test?",
+      "context": "",
+      "options": [],
+      "recommended": null,
+      "expiresAt": null,
+      "status": "open",
+      "answer": null,
+      "answeredBy": null,
+      "createdAt": "2026-11-28T13:00:00Z",
+      "updatedAt": "2026-11-28T13:00:00Z",
+      "humanRequired": true,
+      "routedTo": "person",
+      "pending": {
+        "threadId": "thr-worker-1",
+        "requestId": "req-7",
+        "questions": [],
+        "approval": {
+          "kind": "command",
+          "prompt": "cargo test --workspace"
+        }
+      },
+      "counted": true,
+      "kind": "approval",
+      "botId": "bot-1",
+      "dock": {
+        "threadId": "thr-worker-1",
+        "requestId": "req-7"
+      }
+    }
+  ],
+  "unreadable": {
+    "threadIds": [
+      "a",
+      "a"
+    ],
+    "total": 2
+  }
+}

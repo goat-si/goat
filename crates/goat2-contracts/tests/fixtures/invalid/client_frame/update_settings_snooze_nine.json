@@ -1,0 +1,43 @@
+{
+  "type": "update_settings",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "snoozePresets": [
+    {
+      "kind": "after",
+      "minutes": 1
+    },
+    {
+      "kind": "after",
+      "minutes": 2
+    },
+    {
+      "kind": "after",
+      "minutes": 3
+    },
+    {
+      "kind": "after",
+      "minutes": 4
+    },
+    {
+      "kind": "after",
+      "minutes": 5
+    },
+    {
+      "kind": "after",
+      "minutes": 6
+    },
+    {
+      "kind": "after",
+      "minutes": 7
+    },
+    {
+      "kind": "after",
+      "minutes": 8
+    },
+    {
+      "kind": "after",
+      "minutes": 9
+    }
+  ]
+}

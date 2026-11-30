@@ -661,6 +661,35 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         goat_bot_alerts: Option<crate::attention::GoatBotAlertsKnown>,
+        /// Replaces [crate::HostSettings::snooze_presets] (C5-32; at most
+        /// [crate::limits::MAX_SNOOZE_PRESETS], known days only; `[]` empties the menu as in v1).
+        /// Absent leaves it; null is invalid.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::snooze::list::deserialize_input"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "Vec<crate::SnoozePresetInput>", length(max = 8))]
+        snooze_presets: Option<Vec<crate::SnoozePresetInput>>,
+        /// Sets [crate::HostSettings::snooze_limited_threads]. Absent leaves it; null is invalid.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        snooze_limited_threads: Option<bool>,
+        /// Sets [crate::HostSettings::auto_resume_limited_threads]. Absent leaves it; null is invalid.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        auto_resume_limited_threads: Option<bool>,
         /// Sets [crate::HostSettings::new_worktrees_start_from_origin]. Absent leaves it as it is;
         /// null is invalid.
         #[serde(
@@ -3053,6 +3082,21 @@ pub enum HostFrame {
         #[ts(optional)]
         #[schemars(with = "InboxPart")]
         part: Option<InboxPart>,
+        /// Threads whose items this list leaves out because they could not be read (C5-31). Carried
+        /// by a whole list or by the `last` part of a split snapshot; on a whole list or a completed
+        /// snapshot, absence means the host reported no unreadable thread. A non-last part carrying it
+        /// is a host error (C5-20's procedure: drop the snapshot, subscribe again with a new `subId`).
+        /// The client shows that `total` threads couldn't be read. Until lane E's host slice fills it,
+        /// goat2-host never sends it and its inbox may still leave out a damaged thread silently, so
+        /// absence proves a complete list only from that slice on. Absent-only; null is invalid.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "InboxUnreadable")]
+        unreadable: Option<InboxUnreadable>,
     },
     /// New bot attention events in `sequence` order (answer for `subscribe_attention`). With
     /// `gap` (C5-22, lane E): no event numbered `gap.from` to `gap.to` (inclusive) will arrive.
@@ -4235,3 +4279,65 @@ known_field!(known_thread_kind, ThreadKind, ThreadKindKnown);
 known_field!(known_request_outcome, RequestOutcome, RequestOutcomeKnown);
 known_optional_field!(known_runtime_mode, RuntimeMode, RuntimeModeKnown);
 known_optional_field!(known_followup_mode, FollowUpMode, FollowUpModeKnown);
+/// Threads whose items an `inbox` list leaves out because they could not be read (C5-31, lane E):
+/// a damaged thread (corrupt or replaced log, a line from a newer build, poisoned), which the store
+/// keeps damaged until a restart. `threadIds` names up to [crate::limits::INBOX_UNREADABLE_IDS_MAX]
+/// of them, sorted and unique; `total` counts all of them (at least `threadIds.len`, more when the
+/// list is capped). Checked on read and on write. Only I/O or index failures fail the whole read
+/// (`store_error`, C5-30).
+#[derive(Debug, Clone, PartialEq, Eq, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InboxUnreadable {
+    #[schemars(length(min = 1, max = 64), extend("uniqueItems" = true))]
+    pub thread_ids: Vec<ThreadId>,
+    #[schemars(range(min = 1))]
+    pub total: u32,
+}
+
+impl InboxUnreadable {
+    fn valid(&self) -> bool {
+        let n = self.thread_ids.len();
+        (1..=crate::limits::INBOX_UNREADABLE_IDS_MAX).contains(&n)
+            && self.thread_ids.windows(2).all(|w| w[0] < w[1])
+            && self.total as usize >= n
+    }
+}
+
+impl Serialize for InboxUnreadable {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Out<'a> {
+            thread_ids: &'a [ThreadId],
+            total: u32,
+        }
+        if !self.valid() {
+            return Err(serde::ser::Error::custom("invalid inbox unreadable list"));
+        }
+        Out {
+            thread_ids: &self.thread_ids,
+            total: self.total,
+        }
+        .serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for InboxUnreadable {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Raw {
+            thread_ids: Vec<ThreadId>,
+            total: u32,
+        }
+        let r = Raw::deserialize(d)?;
+        let out = Self {
+            thread_ids: r.thread_ids,
+            total: r.total,
+        };
+        if !out.valid() {
+            return Err(serde::de::Error::custom("invalid inbox unreadable list"));
+        }
+        Ok(out)
+    }
+}

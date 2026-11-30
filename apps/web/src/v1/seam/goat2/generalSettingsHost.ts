@@ -31,6 +31,16 @@ export const DEFAULT_HOST_SETTINGS: HostSettings = {
   enableAgentThemeWrites: false,
   disabledBuiltInSkills: [],
   mcpServers: {},
+  // v1 DEFAULT_SNOOZE_PRESETS and the usage-limit snooze switches (C5-32); P5-U wires the UI.
+  snoozePresets: [
+    { kind: "after", minutes: 60 },
+    { kind: "after", minutes: 180 },
+    { kind: "at", day: "today", time: "18:00" },
+    { kind: "at", day: "tomorrow", time: "09:00" },
+    { kind: "at", day: "monday", time: "09:00" },
+  ],
+  snoozeLimitedThreads: false,
+  autoResumeLimitedThreads: false,
 };
 
 export type HostGeneralSettingsField =

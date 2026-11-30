@@ -1,0 +1,25 @@
+{
+  "type": "update_settings",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "goatBotAlerts": "needs_you_and_results",
+  "newWorktreesStartFromOrigin": false,
+  "textGenerationModelSelection": {
+    "instanceId": "codex",
+    "model": "gpt-6-luna"
+  },
+  "threadTitleInstructions": "Be brief",
+  "snoozePresets": [
+    {
+      "kind": "after",
+      "minutes": 30
+    },
+    {
+      "kind": "at",
+      "day": "saturday",
+      "time": "09:00"
+    }
+  ],
+  "snoozeLimitedThreads": true,
+  "autoResumeLimitedThreads": false
+}

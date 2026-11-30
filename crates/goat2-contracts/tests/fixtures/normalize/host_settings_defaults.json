@@ -24,7 +24,34 @@
       "agentToolListing": "core",
       "enableAgentThemeWrites": false,
       "disabledBuiltInSkills": [],
-      "mcpServers": {}
+      "mcpServers": {},
+      "snoozePresets": [
+        {
+          "kind": "after",
+          "minutes": 60
+        },
+        {
+          "kind": "after",
+          "minutes": 180
+        },
+        {
+          "kind": "at",
+          "day": "today",
+          "time": "18:00"
+        },
+        {
+          "kind": "at",
+          "day": "tomorrow",
+          "time": "09:00"
+        },
+        {
+          "kind": "at",
+          "day": "monday",
+          "time": "09:00"
+        }
+      ],
+      "snoozeLimitedThreads": false,
+      "autoResumeLimitedThreads": false
     }
   }
 }

@@ -71,6 +71,26 @@ pub struct HostSettings {
     /// raw secret values live exclusively in `<dataDir>/secrets` via `FileSecretStore`.
     #[serde(default)]
     pub mcp_servers: BTreeMap<String, McpServerConfig>,
+    /// The snooze menu (C5-32; v1 `snoozePresets`, snoozePresets.ts:44-48 @916b5ccc1b2): at most
+    /// [crate::limits::MAX_SNOOZE_PRESETS] presets in menu order. Default v1's five
+    /// ([crate::default_snooze_presets]), so a settings.json written before this field reads as the
+    /// default; an older build that rewrites the file drops it, and it reads back as the default.
+    #[serde(
+        default = "crate::snooze::default_snooze_presets",
+        with = "crate::snooze::list"
+    )]
+    #[ts(as = "Vec<crate::SnoozePreset>")]
+    #[schemars(with = "Vec<crate::SnoozePreset>", length(max = 8))]
+    pub snooze_presets: Vec<crate::SnoozePreset>,
+    /// Snooze a thread that hit a provider usage limit until the limit resets (C5-32; v1
+    /// `snoozeLimitedThreads`, snoozePresets.ts:44, used by UsageLimitRecoveryWorker.ts:102). Default
+    /// false.
+    #[serde(default)]
+    pub snooze_limited_threads: bool,
+    /// Resume a thread that hit a provider usage limit once the limit resets (C5-32; v1
+    /// `autoResumeLimitedThreads`, settings.ts:1266). Default false.
+    #[serde(default)]
+    pub auto_resume_limited_threads: bool,
 }
 
 fn default_goat_bot_alerts() -> GoatBotAlerts {
@@ -130,6 +150,9 @@ impl Default for HostSettings {
             enable_agent_theme_writes: false,
             disabled_built_in_skills: Vec::new(),
             mcp_servers: BTreeMap::new(),
+            snooze_presets: crate::snooze::default_snooze_presets(),
+            snooze_limited_threads: false,
+            auto_resume_limited_threads: false,
         }
     }
 }

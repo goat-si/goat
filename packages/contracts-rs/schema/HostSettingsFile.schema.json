@@ -32,6 +32,11 @@
           "default": "core",
           "description": "What `tools/list` exposes to agents: `core` (default), `full`, or `core_eval` (v1\n`agentToolListing`, `packages/contracts/src/agentSurface/listing.ts:7-14` @916b5ccc1b2)."
         },
+        "autoResumeLimitedThreads": {
+          "default": false,
+          "description": "Resume a thread that hit a provider usage limit once the limit resets (C5-32; v1\n`autoResumeLimitedThreads`, settings.ts:1266). Default false.",
+          "type": "boolean"
+        },
         "disabledBuiltInSkills": {
           "default": [],
           "description": "Built-in skills switched off on this host (v1 `disabledBuiltInSkills`,\n`packages/contracts/src/computerUseSettings.ts:13-19` @916b5ccc1b2). Stored as open strings\nso a future built-in skill written by a newer build decodes cleanly without freezing settings.",
@@ -70,6 +75,44 @@
           "default": true,
           "description": "Default for new worktrees whose strategy leaves `startFromOrigin` out (v1\n`newWorktreesStartFromOrigin`, packages/contracts/src/settings.ts:1307-1309 @916b5ccc1b2):\ntrue creates them from the remote-tracking base ref. Default true, so a settings.json\nwritten before this field reads as true. An older build that rewrites the file drops it,\nand it then reads back as true. A per-project override is not in this contract yet.",
           "type": "boolean"
+        },
+        "snoozeLimitedThreads": {
+          "default": false,
+          "description": "Snooze a thread that hit a provider usage limit until the limit resets (C5-32; v1\n`snoozeLimitedThreads`, snoozePresets.ts:44, used by UsageLimitRecoveryWorker.ts:102). Default\nfalse.",
+          "type": "boolean"
+        },
+        "snoozePresets": {
+          "default": [
+            {
+              "kind": "after",
+              "minutes": 60
+            },
+            {
+              "kind": "after",
+              "minutes": 180
+            },
+            {
+              "day": "today",
+              "kind": "at",
+              "time": "18:00"
+            },
+            {
+              "day": "tomorrow",
+              "kind": "at",
+              "time": "09:00"
+            },
+            {
+              "day": "monday",
+              "kind": "at",
+              "time": "09:00"
+            }
+          ],
+          "description": "The snooze menu (C5-32; v1 `snoozePresets`, snoozePresets.ts:44-48 @916b5ccc1b2): at most\n[crate::limits::MAX_SNOOZE_PRESETS] presets in menu order. Default v1's five\n([crate::default_snooze_presets]), so a settings.json written before this field reads as the\ndefault; an older build that rewrites the file drops it, and it reads back as the default.",
+          "items": {
+            "$ref": "#/$defs/SnoozePreset"
+          },
+          "maxItems": 8,
+          "type": "array"
         },
         "textGenerationModelSelection": {
           "$ref": "#/$defs/ModelSelection",
@@ -253,6 +296,72 @@
         }
       ],
       "description": "v1 `ProviderOptionSelectionValue`: a trimmed string or a boolean."
+    },
+    "SnoozePreset": {
+      "description": "One snooze menu entry (v1 `SnoozePresetSetting`, snoozePresets.ts:19-30): `after` wakes a fixed\ntime from now (1..=[MAX_SNOOZE_PRESET_MINUTES] minutes); `at` wakes at a local `HH:MM` time on a\nday. Checked on read and on write.",
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "after",
+              "type": "string"
+            },
+            "minutes": {
+              "format": "uint32",
+              "maximum": 43200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "minutes"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "day": {
+              "$ref": "#/$defs/SnoozePresetDay"
+            },
+            "kind": {
+              "const": "at",
+              "type": "string"
+            },
+            "time": {
+              "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "day",
+            "time"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SnoozePresetDay": {
+      "anyOf": [
+        {
+          "enum": [
+            "today",
+            "tomorrow",
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday",
+            "saturday",
+            "sunday"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

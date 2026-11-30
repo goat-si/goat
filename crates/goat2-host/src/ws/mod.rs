@@ -824,6 +824,7 @@ fn inbox_frame(
         sub_id: sub_id.to_owned(),
         items: Vec::new(),
         part,
+        unreadable: None,
     })
     .ok()?;
     let at = empty.find(EMPTY_ITEMS)?;
@@ -7454,6 +7455,7 @@ mod tests {
                     sub_id: sub_id.into(),
                     items: items.clone(),
                     part: part.clone(),
+                    unreadable: None,
                 })
                 .unwrap();
                 let frame = inbox_frame(sub_id, part, &shared).expect("an inbox frame");
