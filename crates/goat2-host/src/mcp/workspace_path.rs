@@ -64,7 +64,8 @@ pub(crate) fn agent_workspace_path(
             }
             Err(error) if allow_missing && error.kind() == std::io::ErrorKind::NotFound => {
                 match std::fs::symlink_metadata(&candidate) {
-                    Ok(_) => return Err(AgentPathError::Io(error)),
+                    // A dangling link is refused, never treated as an absent file.
+                    Ok(_) => return Err(AgentPathError::Invalid),
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                     Err(e) => return Err(AgentPathError::Io(e)),
                 }
@@ -77,6 +78,13 @@ pub(crate) fn agent_workspace_path(
                     return Err(AgentPathError::Invalid);
                 }
                 exists = false;
+            }
+            // A dangling link is refused, never reported as an absent path.
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && std::fs::symlink_metadata(&candidate).is_ok() =>
+            {
+                return Err(AgentPathError::Invalid);
             }
             Err(e) => return Err(AgentPathError::Io(e)),
         }
@@ -117,8 +125,17 @@ mod tests {
         symlink(root.join(".git"), root.join("gitlink")).unwrap();
         symlink(root.join("missing"), root.join("dangling")).unwrap();
         for p in ["outside", "gitlink", "dangling"] {
-            assert!(agent_workspace_path(&root, p, true).is_err());
+            for allow_missing in [true, false] {
+                assert!(matches!(
+                    agent_workspace_path(&root, p, allow_missing),
+                    Err(AgentPathError::Invalid)
+                ));
+            }
         }
+        assert!(matches!(
+            agent_workspace_path(&root, "absent", false),
+            Err(AgentPathError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound
+        ));
         let missing = agent_workspace_path(&root, "new/file", true).unwrap();
         assert!(!missing.exists);
         assert_eq!(missing.root, std::fs::canonicalize(&root).unwrap());
