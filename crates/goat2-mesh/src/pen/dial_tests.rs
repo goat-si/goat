@@ -252,12 +252,15 @@ async fn wait_pid(
     let path = f.dir.join("pid");
     let until = std::time::Instant::now() + Duration::from_secs(10);
     loop {
+        // finished is read before the file: a stand-in that published its pid and then exited (so the dial ended) is
+        // still seen by the read below (review of bb288c8e7d3, P3)
+        let finished = dial.is_finished();
         if let Ok(s) = std::fs::read_to_string(&path)
             && s.ends_with('\n')
         {
             return pid_in(&s);
         }
-        if dial.is_finished() {
+        if finished {
             let answer = match dial.await.unwrap() {
                 Ok(_) => "a stream".to_owned(),
                 Err(e) => format!("{e:?}"),
