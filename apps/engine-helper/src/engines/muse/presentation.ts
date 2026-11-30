@@ -1,5 +1,5 @@
 // Adapted from provider-muse/src/server/itemPresentation.ts:42-145 and adapter.ts:650-724.
-import { assistantMessage, item, outputHead, outputTail, reasoning } from "../../items.ts";
+import { assistantMessage, item, reasoning, toolOutputFields } from "../../items.ts";
 import type { HelperItem } from "../../protocol.ts";
 
 type NativeItem = Record<string, any>;
@@ -26,7 +26,7 @@ export function projectMuseItem(native: NativeItem, turnId: string, id: string, 
   const str = (...keys: string[]) => keys.map((key) => args[key]).find((value) => typeof value === "string") as string | undefined;
   const tool = String(native.tool ?? native.kind);
   const output = toolOutput(native, status);
-  if (native.kind === "userShell" || /shell|bash|exec_command/i.test(tool)) return item(base, "command_execution", { input: native.commandText ?? str("command", "cmd") ?? native.args ?? "", ...(output === undefined ? {} : { output: outputTail(output) }), ...(typeof native.exitCode === "number" ? { exitCode: native.exitCode } : {}) });
+  if (native.kind === "userShell" || /shell|bash|exec_command/i.test(tool)) return item(base, "command_execution", { input: native.commandText ?? str("command", "cmd") ?? native.args ?? "", ...toolOutputFields(output), ...(typeof native.exitCode === "number" ? { exitCode: native.exitCode } : {}) });
   const path = str("file_path", "path", "filePath")?.trim();
   if (native.kind === "toolCall" && /write|edit|patch/i.test(tool) && path) return item(base, "file_change", { fileName: path, patchOmitted: true });
   if (native.kind === "toolCall" && /web|browse|fetch/i.test(tool)) {
@@ -35,5 +35,5 @@ export function projectMuseItem(native: NativeItem, turnId: string, id: string, 
     try { const parsed = JSON.parse(native.visibleOutput ?? "{}"); if (Array.isArray(parsed.results)) results = parsed.results.map((v: any) => ({ ...(typeof v.url === "string" ? { url: v.url } : {}), ...(typeof v.title === "string" ? { title: v.title } : {}), ...(typeof v.snippet === "string" ? { snippet: v.snippet } : {}) })); } catch { /* optional result detail */ }
     return item(base, "web_search", { ...(query ? { patterns: [query] } : {}), ...(results.length ? { results } : {}) });
   }
-  return item(base, "dynamic_tool", { toolName: tool, input: args, ...(output === undefined ? {} : { output: outputHead(output) }), toolSummary: native.result?.summary ?? native.finalSummary ?? native.fallbackText ?? "" });
+  return item(base, "dynamic_tool", { toolName: tool, input: args, ...toolOutputFields(output), toolSummary: native.result?.summary ?? native.finalSummary ?? native.fallbackText ?? "" });
 }

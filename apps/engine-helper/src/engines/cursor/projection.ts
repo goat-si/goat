@@ -1,6 +1,6 @@
 import type { InteractionUpdate, ToolCall } from "@cursor/sdk";
 import type { EngineHost } from "../../engine.ts";
-import { assistantMessage, item, outputTail, reasoning } from "../../items.ts";
+import { assistantMessage, item, reasoning, TOOL_OUTPUT_READ_MAX_BYTES, toolOutputFields, toolValueFields } from "../../items.ts";
 import type { HelperItem } from "../../protocol.ts";
 import { CursorTransportFailure } from "./transportFailure.ts";
 
@@ -89,8 +89,10 @@ export class CursorProjection {
         const value = update.event.value;
         if (id && this.#pending.get(id)?.type === "shell" && (update.event.case === "stdout" || update.event.case === "stderr") && typeof value === "object" && value !== null && "data" in value && typeof value.data === "string") {
           this.host.emit({ type: "content_delta", turnId: this.turnId, itemId: `${this.sessionId}:${this.turnId}:tool:${id}`, streamKind: "command_output", text: value.data });
+          // Collected whole for the finished item (the store makes the one cut); past the read
+          // bound only the length matters, since that output is omitted.
           const output = (this.#shellOutput.get(id) ?? "") + value.data;
-          this.#shellOutput.set(id, output.length > 512 * 1024 ? outputTail(output) : output);
+          this.#shellOutput.set(id, output.length > TOOL_OUTPUT_READ_MAX_BYTES ? output.slice(0, TOOL_OUTPUT_READ_MAX_BYTES + 1) : output);
         }
         break;
       }
@@ -120,9 +122,9 @@ export class CursorProjection {
     switch (call.type) {
       case "shell": {
         const value = call.result?.status === "success" ? call.result.value : undefined;
-        const output = outputTail((value ? [value.stdout, value.stderr].filter(part => typeof part === "string" && part.length > 0).join("\n") : "") || (this.#shellOutput.get(callId) ?? ""));
+        const output = (value ? [value.stdout, value.stderr].filter(part => typeof part === "string" && part.length > 0).join("\n") : "") || (this.#shellOutput.get(callId) ?? "");
         this.#shellOutput.delete(callId);
-        result = item(base, "command_execution", { input: call.args.command, ...(output ? { output } : {}), ...(typeof value?.exitCode === "number" ? { exitCode: value.exitCode } : {}) }); break;
+        result = item(base, "command_execution", { input: call.args.command, ...toolOutputFields(output), ...(typeof value?.exitCode === "number" ? { exitCode: value.exitCode } : {}) }); break;
       }
       case "edit": case "write": case "delete": case "generateImage":
         result = item(base, "file_change", { fileName: call.type === "generateImage" ? call.args.filePath ?? "generated-image" : call.args.path,
@@ -148,7 +150,7 @@ export class CursorProjection {
           ? { ...call.result.value, content: call.result.value.content?.map(part => part.image?.mimeType ? { type: "image", mimeType: part.image.mimeType, data: part.image.data } : part) }
           : call.result?.status === "success" ? call.result.value : undefined;
         result = item(base, "dynamic_tool", { toolName: name, input: (call.type === "mcp" ? call.args.args ?? {} : call.args) as never,
-          ...(output === undefined ? {} : { output: output as never }) });
+          ...toolValueFields(output as never) });
       }
     }
     this.emit(result, callId);

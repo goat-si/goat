@@ -13,8 +13,10 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::{mpsc, oneshot};
 
-/// v1 caps a Pi record at two image budgets plus 8 MiB; 64 MiB covers it.
-pub const MAX_RECORD_BYTES: usize = 64 * 1024 * 1024;
+/// v1 caps a Pi record at two image budgets plus 8 MiB. A helper item may carry a tool's whole
+/// output up to the store's read bound (64 MiB as JSON, goat2_contracts::limits::TOOL_OUTPUT_READ_MAX_BYTES;
+/// engine-helper items.ts), so a record gets 16 MiB more for the rest of that item line.
+pub const MAX_RECORD_BYTES: usize = 80 * 1024 * 1024;
 
 /// How a record is recognised as the answer to a request.
 pub trait Dialect: Send + Sync + 'static {
