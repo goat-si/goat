@@ -1144,6 +1144,13 @@ impl McpHost for Host {
         if let Err(error) = authorize_project_updater(caller) {
             return (*error).into();
         }
+        let _fenced = match self.fence(caller).await {
+            Ok(guard) => guard,
+            Err(e) => return *e,
+        };
+        if let Err(error) = authorize_project_updater(caller) {
+            return (*error).into();
+        }
         let projects = match &self.inner.projects {
             Ok(projects) => projects.clone(),
             Err(reason) => {
@@ -1187,7 +1194,12 @@ impl McpHost for Host {
             }
         };
         let threads = StoreThreads(self.inner.store.clone());
-        match tokio::task::spawn_blocking(move || decoded.run(&projects, &threads)).await {
+        match tokio::task::spawn_blocking(move || {
+            let _fenced = _fenced;
+            decoded.run(&projects, &threads)
+        })
+        .await
+        {
             Ok(Ok(FrameAnswer::Project(result))) => SurfaceResult::ok(result),
             Ok(Err(error)) => SurfaceError {
                 code: error.code,
@@ -1967,6 +1979,15 @@ impl McpHost for Host {
         if let Err(error) = self.authorize_thread_fork(caller, &args).await {
             return error.into();
         }
+        let _fenced = match self.fence(caller).await {
+            Ok(guard) => guard,
+            Err(e) => return *e,
+        };
+        if let Err(e) = self.mcp_fork_target(caller, args.thread_id.as_ref()) {
+            return (*e).into();
+        }
+        // The coordinator asks the source actor only when that source is idle. If it is the
+        // caller, this fence keeps its active run published, so that actor is never awaited.
         let run_id = match args.source_point {
             crate::api::MergeBackSourcePoint::LatestStable => None,
             crate::api::MergeBackSourcePoint::Run { run_id } => Some(run_id),
@@ -2440,12 +2461,16 @@ impl McpHost for Host {
     }
 
     async fn queued_run_start(&self, caller: &Caller, args: QueuedRunStartArgs) -> SurfaceResult {
-        let card = match self.own_child(caller, &args.thread_id) {
-            Ok(c) => c,
+        match self.own_child(caller, &args.thread_id) {
+            Ok(_) => (),
             Err(e) => return *e,
-        };
+        }
         let _fenced = match self.fence(caller).await {
             Ok(guard) => guard,
+            Err(e) => return *e,
+        };
+        let card = match self.own_child(caller, &args.thread_id) {
+            Ok(c) => c,
             Err(e) => return *e,
         };
         match self.start_queued_input(&card.id, &args.queued_run_id).await {
