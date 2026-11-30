@@ -17,6 +17,7 @@ pub mod files;
 pub mod html_render;
 pub mod lifecycle;
 pub mod mcp;
+pub mod pen_links;
 pub mod pen_service;
 pub mod pressure;
 pub mod projects;

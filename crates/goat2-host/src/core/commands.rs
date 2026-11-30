@@ -1380,10 +1380,47 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                 Err(failure) => Err(failure.to_command_error().into()),
             }
         }
+        Command::ForgetMachine { node_id, .. } => {
+            let links = host.inner.pen_links.lock().expect("pen links").clone();
+            match links {
+                None => Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "remote machines are not available on this host now",
+                )),
+                Some(links) if links.forget(&node_id) => Ok(CommandValue::default()),
+                Some(_) => Err(command_error(
+                    Reason::MachineNotFound,
+                    "no remote machine is bound to that device id",
+                )
+                .into()),
+            }
+        }
+        Command::TrustMachine {
+            pen_node_id,
+            device_id,
+            ..
+        } => {
+            let links = host.inner.pen_links.lock().expect("pen links").clone();
+            match links.map(|links| links.trust(&pen_node_id, &device_id)) {
+                None => Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "remote machines are not available on this host now",
+                )),
+                Some(crate::pen_links::Trust::Done) => Ok(CommandValue::default()),
+                Some(crate::pen_links::Trust::NoAlert) => Err(command_error(
+                    Reason::MachineNotFound,
+                    "no identity alert for that Pen node",
+                )
+                .into()),
+                Some(crate::pen_links::Trust::Changed) => Err(command_error(
+                    Reason::IdentityChanged,
+                    "the machine's identity changed since it was shown",
+                )
+                .into()),
+            }
+        }
         Command::OpenMachine { .. }
         | Command::SetMachineInterest { .. }
-        | Command::ForgetMachine { .. }
-        | Command::TrustMachine { .. }
         | Command::StartThread {
             machine: Some(_), ..
         } => Err(Refused::passing(
@@ -3043,12 +3080,15 @@ impl WsHost for Host {
         let sample = reading.and_then(|reading| {
             goat2_fleet::host_sample(&reading, status.pressure, status.disk, status.admission)
         });
-        Some(Ok(goat2_fleet::this_device(
+        let mut snapshot = goat2_fleet::this_device(
             machine,
             &crate::server::version(),
             sample,
             self.fleet_work(),
-        )))
+        );
+        // alerts only the host knows: refused mesh hellos (R-D S16), sorted by key
+        snapshot.alerts = self.inner.identity_alerts.list();
+        Some(Ok(snapshot))
     }
 
     fn current_providers(&self) -> crate::providers::ProviderList {

@@ -379,6 +379,10 @@ pub(crate) struct Inner {
     pub remote_links: OnceLock<Arc<crate::remote_links::RemoteLinks>>,
     /// This host's Pen service goat2 (R-D S14): stopped on shutdown.
     pub pen_service: OnceLock<tokio::task::JoinHandle<()>>,
+    /// The current Pen service run's member links (R-D S16): set while a run is in a mesh.
+    pub pen_links: Arc<std::sync::Mutex<Option<Arc<crate::pen_links::PenLinks>>>>,
+    /// Identity alerts (refused mesh hellos), host memory only (R-D S16).
+    pub identity_alerts: Arc<crate::pen_links::IdentityAlerts>,
     pub stall: StallRecorder,
     pub mcp_url: OnceLock<String>,
     pub cards_tx: broadcast::Sender<CardUpdate>,
@@ -615,6 +619,8 @@ impl Host {
                 fleet_work: Mutex::new(None),
                 remote_links: OnceLock::new(),
                 pen_service: OnceLock::new(),
+                pen_links: Arc::default(),
+                identity_alerts: Arc::default(),
                 machine: OnceLock::new(),
                 opts,
                 store,

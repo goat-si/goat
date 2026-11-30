@@ -127,7 +127,9 @@ impl Drop for RemoteLinks {
     }
 }
 
-/// A remote goat2-host's card stream over a WebSocket.
+/// A remote goat2-host's card stream over a WebSocket. Test remotes only (GOAT2_MESH_REMOTES): it subscribes on the
+/// remote's UI socket, which sends no mesh_hello; a peer router stream (Pen, [crate::pen_links::PenCardSource]) must
+/// go through [read_hello] before [start_cards], or its first frame would read as a second hello (cc-03 on S15).
 pub struct WsCardSource {
     url: String,
     token: String,
@@ -156,7 +158,7 @@ impl WsCardSource {
     }
 }
 
-fn ws_config() -> tungstenite::protocol::WebSocketConfig {
+pub fn ws_config() -> tungstenite::protocol::WebSocketConfig {
     tungstenite::protocol::WebSocketConfig::default()
         .max_message_size(Some(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES))
         .max_frame_size(Some(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES))
@@ -170,6 +172,17 @@ pub struct WsConn<S = tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>> 
     /// Frame types this build cannot decode that were already logged (each once).
     unknown: std::collections::HashSet<String>,
 }
+
+/// The frame types a card link reads; any other type is skipped (a newer peer's additive frame).
+const PEER_FRAMES_READ: [&str; 7] = [
+    "card_changed",
+    "card_removed",
+    "cards_reset",
+    "cards_caught_up",
+    "ping",
+    "error",
+    "mesh_hello",
+];
 
 /// A peer's mesh_hello as the linking host checked it.
 #[derive(Debug, Clone, PartialEq)]
@@ -207,9 +220,11 @@ pub async fn read_hello<S>(
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
-    let wait = std::time::Duration::from_secs(goat2_contracts::limits::MESH_HELLO_WAIT_SECS);
+    // one deadline for the whole wait: a peer that only pings never holds it open (lane E P2 on 57cd487b04)
+    let until = tokio::time::Instant::now()
+        + std::time::Duration::from_secs(goat2_contracts::limits::MESH_HELLO_WAIT_SECS);
     let first = loop {
-        match tokio::time::timeout(wait, socket.next()).await {
+        match tokio::time::timeout_at(until, socket.next()).await {
             Ok(Some(Ok(Message::Text(text)))) => break text,
             Ok(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => continue,
             Ok(_) | Err(_) => return Err(HelloError::Missing),
@@ -326,6 +341,12 @@ where
                 .to_owned();
             let frame = match serde_json::from_value::<HostFrame>(value) {
                 Ok(frame) => frame,
+                // a frame this link reads that fails to decode is a protocol error: end the link, so the reconnect's
+                // catch-up restores the cards (lane E P2 on 57cd487b04); only types it does not read are skipped
+                Err(_) if PEER_FRAMES_READ.contains(&kind.as_str()) => {
+                    tracing::warn!(frame = %kind, "a peer frame failed to decode: closing the link");
+                    return None;
+                }
                 Err(_) => {
                     if self.unknown.len() < 64 && self.unknown.insert(kind.clone()) {
                         tracing::info!(frame = %kind.chars().take(64).collect::<String>(), "skipped a peer frame this build cannot read");
