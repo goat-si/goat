@@ -255,8 +255,17 @@ the phases above keep their gates, with one difference in what drives them and o
 - `epoch` (a local epoch change): goat2-host's own store epoch changes (its index is rebuilt), so the UI gets
   `cards_reset` with every card, as gated above.
 - `remote-epoch` (new in phase 2): `/epoch {nodeId}` changes one fake remote's epoch. The UI gets no
-  `cards_reset`; its frames touch only that machine's cards (`card_changed` and `card_removed`, none if nothing
-  differs) in the normal batches.
+  `cards_reset` of any kind, neither a full one nor one scoped to that machine (`CardsReset.machine`); its frames
+  touch only that machine's cards (`card_changed` and `card_removed`, none if nothing differs) in the normal
+  batches. goat2-host absorbs the change in that machine's projection (R-D, 2026-11-30).
+
+A machine-scoped `cards_reset` (`machine` set, only to a subscription with `includeRemote`;
+`goat2-contracts/src/subscribe.rs`, `HostFrame::CardsReset`) is allowed only when that machine's cursor entry
+cannot be served (goat2-host restarted, so its projection has a new generation, or the entry is older than the host
+keeps) or the machine left the mesh. Phase 2 therefore counts machine-scoped resets apart from full ones and fails
+any of them outside a phase that causes one: `/epoch {nodeId}`, `/drop` of remote links and the overflow catch-up
+cause none. A remote leaving the mesh (one reset for that machine, no cards after it, gone from the next fleet frame)
+becomes its own phase once goat2-host can drop a remote at run time.
 
 The control endpoint then belongs to the fake remotes: `/drop` cuts the UI socket or the
 remote links, and `/metrics` adds per-machine reconnect times so the 4-at-once limit and the jitter can be gated.
