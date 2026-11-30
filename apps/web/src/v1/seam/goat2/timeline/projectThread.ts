@@ -13,6 +13,7 @@
 // item inspector (Part 2, details by engine locator), and GOAT 2 has no item before item.completed to hang it on. The
 // host store keeps them out of ThreadView.streaming (HostState.toolOutput, batched 100ms, P3-R), so they never reach here.
 // unknown has no v1 rendering.
+import type { ChatAttachment } from "@goat2/contracts-rs";
 import { ItemIdOwners } from "./itemKeys.ts";
 import { ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE, OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
@@ -47,6 +48,11 @@ export interface ProjectedThread {
   readonly retryablePreparationRunIds: ReadonlySet<string>;
 }
 
+// v1 chatAttachment.ts:148-186 consumes metadata; blob is host-only.
+function attachmentMetadata(attachments: readonly ChatAttachment[]) {
+  return attachments.map(({ type, id, name, mimeType, sizeBytes }) => ({ type, id, name, mimeType, sizeBytes }));
+}
+
 type Encoded = Record<string, unknown> & { readonly id: string; readonly runId: string | null };
 
 // v1 wire JSON (ISO date strings) -> v1 types, the same codec v1 uses for JSON payloads.
@@ -62,6 +68,7 @@ function base(threadId: string, id: string, runId: string | null, at: string, st
 
 function fromTurnItem(item: TurnItem, lineRunId: string | null = null): Encoded {
   if (!isKnownTurnItem(item)) return { ...item, nodeId: null, type: "system_notice", message: item.title ?? `Item: ${item.type}` } as unknown as Encoded;
+  if (item.type === "user_message") return { ...item, attachments: attachmentMetadata(item.attachments), nodeId: null } as unknown as Encoded;
   // A workspace preparation failure (P5-W) is v1's failed error item with the preparation code (v1's server writes it
   // so; TimelineWorkEntryRow.tsx:270-345 draws its message, log and Retry): class unknown, retryable = canRetry.
   // The host files it under its own preparation run (no run.started / run.finished); an item without a runId takes the
@@ -112,7 +119,7 @@ export function projectGoat2Thread(input: Goat2ThreadInput): ProjectedThread {
 export function projectGoat2Lines(threadId: string, lines: ReadonlyArray<LogLine>): ProjectedLines {
   const input = { lines };
   const order: Encoded[] = [];
-  const accepted = new Map<string, { text: string; at: string; from: string }>();
+  const accepted = new Map<string, { text: string; at: string; from: string; attachments?: readonly ChatAttachment[] | undefined }>();
   const shown = new Set<string>();
   // Engine echoes of a person's message (user_message items), by messageId, in case the echo comes first.
   const echoed = new Set<string>();
@@ -176,7 +183,7 @@ export function projectGoat2Lines(threadId: string, lines: ReadonlyArray<LogLine
       messageId: inputId,
       inputIntent: intent,
       text: a.text,
-      attachments: [],
+      attachments: attachmentMetadata(a.attachments ?? []),
     });
   };
 
@@ -187,7 +194,7 @@ export function projectGoat2Lines(threadId: string, lines: ReadonlyArray<LogLine
         // inputs accepted before it are known only from its fold: queued ones may start a later run, steered ones
         // are already in the active run.
         for (const q of [...line.fold.queuedInputs, ...(line.fold.steeredInputs ?? [])]) {
-          if (!accepted.has(q.inputId)) accepted.set(q.inputId, { text: q.text, at: line.at, from: q.source.kind });
+          if (!accepted.has(q.inputId)) accepted.set(q.inputId, { text: q.text, at: line.at, from: q.source.kind, attachments: q.attachments });
         }
         for (const r of line.fold.openRequests) ask(r, line.at);
         if (line.fold.activeRunId !== null && !runs.has(line.fold.activeRunId)) {
@@ -198,7 +205,7 @@ export function projectGoat2Lines(threadId: string, lines: ReadonlyArray<LogLine
         }
         break;
       case "input.accepted":
-        accepted.set(line.inputId, { text: line.text, at: line.at, from: line.from.kind });
+        accepted.set(line.inputId, { text: line.text, at: line.at, from: line.from.kind, attachments: line.attachments });
         break;
       case "input.changed":
         if (line.text !== undefined) {

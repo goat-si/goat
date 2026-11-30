@@ -22,6 +22,17 @@ const project = (lines: LogLine[], streaming: Record<string, string> = {}) => pr
 const kinds = (p: ReturnType<typeof project>) => p.visibleTurnItems.map((r) => r.item.type + ":" + r.sourceItemId);
 
 describe("projectGoat2Thread", () => {
+  it("preserves attachment metadata for image, file, future type and missing blob", () => {
+    const attachments = [
+      { type: "image", id: "i", name: "a.png", mimeType: "image/png", sizeBytes: 10 },
+      { type: "file", id: "f", name: "a.txt", mimeType: "text/plain", sizeBytes: 5 },
+      { type: "future", id: "u", name: "future", mimeType: "application/octet-stream", sizeBytes: 0 },
+    ];
+    const p = project([line(1, at(1), { type: "input.accepted", inputId: "i1", from: { kind: "user" }, mode: "followup", text: "hello", clientRequestId: "c", attachments }), started(2, "r1", ["i1"])]);
+    expect(p.undecodable).toEqual([]);
+    expect(p.visibleTurnItems[0]?.item).toMatchObject({ type: "user_message", attachments });
+  });
+
   it("renders a future item as a generic notice", () => {
     const future = { ...item("t", "r1", "new", at(2), { type: "reasoning", text: "", streaming: false }), type: "future_item", title: "Future action" } as unknown as import("../../../../host/wire.ts").TurnItem;
     const p = project([started(1, "r1", []), line(2, at(2), { type: "item.completed", runId: "r1", engineLocator: null, item: future })]);

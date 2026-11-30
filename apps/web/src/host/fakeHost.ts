@@ -1167,7 +1167,7 @@ export class FakeHost implements Transport {
         if (!t) return this.fail("thread_not_found", "No such thread.");
         const asset = t.assets?.[frame.attachmentId];
         if (!asset) return this.unavailable("attachment_not_found", "not_found", "This attachment is no longer available.");
-        return this.ok({ assetUrl: { relativeUrl: `data:${asset.mime};charset=utf-8,${encodeURIComponent(asset.body)}`, expiresAt: Date.parse(this.opts.now()) + 3_600_000 } });
+        return this.ok({ assetUrl: { relativeUrl: asset.body.startsWith(`data:${asset.mime};base64,`) ? asset.body : `data:${asset.mime};charset=utf-8,${encodeURIComponent(asset.body)}`, expiresAt: Date.parse(this.opts.now()) + 3_600_000 } });
       }
       // P3-R serves this in the real host (McpApp rows); the demo host does not.
       case "mcp_app_request":
