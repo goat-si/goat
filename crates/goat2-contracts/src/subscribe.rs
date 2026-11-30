@@ -2078,7 +2078,9 @@ pub enum ClientFrame {
     /// to get a fresh invite (lane C P1). That refusal holds only while the host's dedupe entry for the key lives
     /// (the cache is bounded and in memory): once it is gone (evicted, or the host restarted) a same-key resend makes
     /// a fresh invite that replaces the earlier one, so the earlier QR stops pairing. The QR is never replayed. A
-    /// client uses a new clientRequestId for every "Pair a device".
+    /// client uses a new clientRequestId for every "Pair a device". `invite_already_created` means an invite was made,
+    /// or is being made, by the first request with that key: when that first request then fails, its own refusal
+    /// replaces the reservation and a resend runs again.
     #[serde(deserialize_with = "closed_create_phone_invite")]
     #[schemars(extend("additionalProperties" = false))]
     CreatePhoneInvite {
@@ -2110,6 +2112,25 @@ pub enum ClientFrame {
         pairing_id: String,
         accept: bool,
     },
+    /// Revoke this machine's live invite (R-D slice 4; R-E's Cancel, and leaving the pairing dialog): the QR stops
+    /// pairing at once (Pen service.invite.cancel) and every pairing still waiting on it ends with phone_pairing_ended,
+    /// outcome `expired`. An inviteId that is not the live invite (expired, replaced or cancelled already) changes
+    /// nothing and succeeds (cancelling is idempotent); a phone already listed stays listed (remove_phones removes it).
+    /// Local UI socket only. `not_available` (passing) on a host that serves no phones. Success: command_result with an
+    /// empty value; deduplicated by clientRequestId.
+    #[serde(deserialize_with = "closed_cancel_phone_invite")]
+    #[schemars(extend("additionalProperties" = false))]
+    CancelPhoneInvite {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[serde(serialize_with = "crate::phone::write_invite_id")]
+        #[schemars(regex(pattern = r"^[A-Za-z0-9_-]{16}$"))]
+        invite_id: String,
+    },
     /// Remove phones from this machine (R-D; R-E's row "Remove" and "Revoke all others" send one frame): each listed
     /// phone's key leaves the Pen client list in one change and its open streams close at once. A lost phone's revoke
     /// is this command, and it never fails toward keeping access: the phones are dropped and their streams closed even
@@ -2117,7 +2138,9 @@ pub enum ClientFrame {
     /// `phones_not_saved`). When the Pen node does not take the smaller list (unreachable or refused), the phones are
     /// still dropped here and refused by this host's phone router, the host keeps sending the list until the node takes
     /// it, and the command answers code `unavailable`, reason `phones_not_revoked_at_node`, retryable, passing (a
-    /// resend runs again and reports the node's state then). Ids not listed are ignored (removing is idempotent).
+    /// resend runs again and reports the node's state then). When the node does not take the list and the save fails
+    /// too, the answer is `phones_not_revoked_at_node` (access before the file; the next list change saves the whole
+    /// list). Ids not listed are ignored (removing is idempotent).
     /// Local UI socket only. Success: command_result with an empty value; deduplicated by clientRequestId.
     #[serde(deserialize_with = "closed_remove_phones")]
     #[schemars(extend("additionalProperties" = false))]
@@ -2517,6 +2540,9 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::AnswerPhonePairing {
+                client_request_id, ..
+            }
+            | Self::CancelPhoneInvite {
                 client_request_id, ..
             }
             | Self::RemovePhones {
@@ -3240,6 +3266,46 @@ pub enum HostFrame {
         hello: crate::MeshHello,
         machine: crate::MachineRef,
     },
+    /// The first frame of every PHONE stream (R-D slice 4; M-A, M-B): sent exactly once by the phone router (GET /ws over
+    /// the Pen 2 service stream goat2, dialled by a phone this machine lists) before any other frame. Never sent on the
+    /// UI socket or a peer stream; a UI client that ever sees one ignores it. `hello` is the host's range of the phone
+    /// wire (protocolVersion / minProtocolVersion, from 1) and its capabilities (an open set: an unknown flag is
+    /// ignored, a missing one means not supported); a phone whose range does not overlap closes and asks for an update.
+    /// `environmentId` and `label` are this machine's device id and name, the same values as the pairing answer's
+    /// (one host function makes both): the phone compares environmentId with the one it saved when it paired and
+    /// closes on a mismatch, and a phone whose pairing answer was lost (its stream ended after the person accepted)
+    /// learns them here on its first connection as a listed client. `phoneId` is the phone's own listed id (the
+    /// pairing answer's deviceId). A second phone_hello, or any frame before it, is a protocol error: the phone closes
+    /// and dials again. Unknown fields are ignored on read (phone and host version apart).
+    PhoneHello {
+        hello: crate::MeshHello,
+        #[serde(
+            deserialize_with = "crate::machine::read_id",
+            serialize_with = "crate::machine::write_id"
+        )]
+        #[schemars(
+            length(min = 1, max = 256),
+            regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+        )]
+        environment_id: String,
+        #[serde(
+            deserialize_with = "crate::machine::read_text",
+            serialize_with = "crate::machine::write_text"
+        )]
+        #[schemars(
+            length(min = 1, max = 256),
+            regex(
+                pattern = r"^[^\x00-\x1f\x7f-\x9f\u2028\u2029]*[^\s\x00-\x1f\x7f-\x9f\u2028\u2029][^\x00-\x1f\x7f-\x9f\u2028\u2029]*$"
+            )
+        )]
+        label: String,
+        #[serde(
+            deserialize_with = "crate::phone::read_phone_id",
+            serialize_with = "crate::phone::write_phone_id"
+        )]
+        #[schemars(regex(pattern = r"^[a-z2-7]{26}$"))]
+        phone_id: String,
+    },
     /// Drop everything held for this thread; replay from the latest checkpoint follows.
     ThreadReset {
         /// Forwarded origin; absent for this host.
@@ -3748,6 +3814,10 @@ closed_frame!(closed_answer_phone_pairing, (String, String, String, bool), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     #[serde(deserialize_with = "crate::phone::read_phone_id")] pairing_id: String, accept: bool
 }, |r: Raw| (r.req_id, r.client_request_id, r.pairing_id, r.accept));
+closed_frame!(closed_cancel_phone_invite, (String, String, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    #[serde(deserialize_with = "crate::phone::read_invite_id")] invite_id: String
+}, |r: Raw| (r.req_id, r.client_request_id, r.invite_id));
 closed_frame!(closed_remove_phones, (String, String, Vec<String>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     #[serde(deserialize_with = "crate::phone::read_phone_ids")] phone_ids: Vec<String>

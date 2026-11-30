@@ -142,3 +142,18 @@ fn absent_only_capacity_and_write_side_ids() {
     };
     assert!(serde_json::to_string(&remove).is_err());
 }
+
+/// R-D slice 4: phone_hello round-trips byte for byte; cancel_phone_invite is closed with the invite id rule.
+#[test]
+fn phone_hello_round_trips_and_cancel_phone_invite_is_closed() {
+    let text = r#"{"type":"phone_hello","hello":{"protocolVersion":1,"minProtocolVersion":1,"capabilities":[],"hostVersion":"1"},"environmentId":"machine-a","label":"Machine A","phoneId":"cccccccccccccccccccccccccc"}"#;
+    let frame: HostFrame = serde_json::from_str(text).unwrap();
+    assert_eq!(serde_json::to_string(&frame).unwrap(), text);
+    let cancel = json!({"type":"cancel_phone_invite","reqId":"r","clientRequestId":"c","inviteId":"0Fh_z1uKAGoODu_-"});
+    let parsed: ClientFrame = serde_json::from_value(cancel.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), cancel);
+    let err = serde_json::from_value::<ClientFrame>(json!({"type":"cancel_phone_invite","reqId":"r","clientRequestId":"c","inviteId":"bad id with secret"}))
+        .unwrap_err()
+        .to_string();
+    assert!(!err.contains("secret"), "never echoed: {err}");
+}

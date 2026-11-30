@@ -88,7 +88,7 @@ cardSeq: number, } | { "type": "cards_caught_up", subId: string, cursor: CardCur
  * Remote machines whose cards the client gets only in part (R-D; the host caps each machine's
  * projection): sorted by `nodeId`, no repeats, at most 256, absent when empty (null is invalid).
  */
-remotesTruncated?: Array<RemoteCardsTruncated>, } | { "type": "mesh_hello", hello: MeshHello, machine: MachineRef, } | { "type": "thread_reset",
+remotesTruncated?: Array<RemoteCardsTruncated>, } | { "type": "mesh_hello", hello: MeshHello, machine: MachineRef, } | { "type": "phone_hello", hello: MeshHello, environmentId: string, label: string, phoneId: string, } | { "type": "thread_reset",
 /**
  * Forwarded origin; absent for this host.
  */

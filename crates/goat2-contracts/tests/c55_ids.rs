@@ -59,6 +59,10 @@ fn client_ids_are_nonempty_and_bounded_in_utf16() {
             vec!["reqId", "clientRequestId"],
         ),
         (
+            json!({"type":"cancel_phone_invite","reqId":"r","clientRequestId":"c","inviteId":"0Fh_z1uKAGoODu_-"}),
+            vec!["reqId", "clientRequestId"],
+        ),
+        (
             json!({"type":"remove_phones","reqId":"r","clientRequestId":"c","phoneIds":["aaaaaaaaaaaaaaaaaaaaaaaaaa"]}),
             vec!["reqId", "clientRequestId"],
         ),

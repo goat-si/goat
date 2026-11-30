@@ -228,7 +228,7 @@ export class FakeHost implements Transport {
     for (const subId of this.phoneSubs) this.emit({ type: "phone_pairing", subId, pairingId, ...pairing });
   }
   private emitPhones() { for (const subId of this.phoneSubs) this.emit({ type: "phones", subId, phones: [...this.phoneList].sort((a, b) => a.id.localeCompare(b.id)) }); }
-  private endPairing(pairingId: string, outcome: "accepted" | "declined") {
+  private endPairing(pairingId: string, outcome: "accepted" | "declined" | "expired") {
     this.phonePairings.delete(pairingId);
     for (const subId of this.phoneSubs) this.emit({ type: "phone_pairing_ended", subId, pairingId, outcome });
   }
@@ -633,6 +633,13 @@ export class FakeHost implements Transport {
           if (frame.accept) this.emitPhones();
           return this.ok();
         }
+      case "cancel_phone_invite":
+        if (!this.phonesServed) return this.fail("not_available", "Phones are not available in this demo.");
+        if (this.phoneInvite?.inviteId === frame.inviteId) {
+          this.phoneInvite = null;
+          for (const [pairingId, pairing] of this.phonePairings) if (pairing.inviteId === frame.inviteId) this.endPairing(pairingId, "expired");
+        }
+        return this.ok();
       case "remove_phones":
         if (!this.phonesServed) return this.fail("not_available", "Phones are not available in this demo.");
         this.phoneList = this.phoneList.filter((p) => !frame.phoneIds.includes(p.id));

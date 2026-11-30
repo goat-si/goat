@@ -268,13 +268,13 @@ fn clean(value: &str) -> Option<&str> {
         Some(v)
     }
 }
-fn read_text<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+pub(crate) fn read_text<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     let s = String::deserialize(d).map_err(|_| serde::de::Error::custom("invalid text"))?;
     clean(&s)
         .map(str::to_owned)
         .ok_or_else(|| serde::de::Error::custom("invalid text"))
 }
-fn write_text<S: Serializer>(s: &str, ser: S) -> Result<S::Ok, S::Error> {
+pub(crate) fn write_text<S: Serializer>(s: &str, ser: S) -> Result<S::Ok, S::Error> {
     let s = clean(s).ok_or_else(|| serde::ser::Error::custom("invalid text"))?;
     ser.serialize_str(s)
 }

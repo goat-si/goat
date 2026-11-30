@@ -1,0 +1,7 @@
+{
+  "environmentId": "machine-a",
+  "hello": null,
+  "label": "Machine A",
+  "phoneId": "cccccccccccccccccccccccccc",
+  "type": "phone_hello"
+}

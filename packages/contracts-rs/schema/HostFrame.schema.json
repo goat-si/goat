@@ -11669,6 +11669,42 @@
       "type": "object"
     },
     {
+      "description": "The first frame of every PHONE stream (R-D slice 4; M-A, M-B): sent exactly once by the phone router (GET /ws over\nthe Pen 2 service stream goat2, dialled by a phone this machine lists) before any other frame. Never sent on the\nUI socket or a peer stream; a UI client that ever sees one ignores it. `hello` is the host's range of the phone\nwire (protocolVersion / minProtocolVersion, from 1) and its capabilities (an open set: an unknown flag is\nignored, a missing one means not supported); a phone whose range does not overlap closes and asks for an update.\n`environmentId` and `label` are this machine's device id and name, the same values as the pairing answer's\n(one host function makes both): the phone compares environmentId with the one it saved when it paired and\ncloses on a mismatch, and a phone whose pairing answer was lost (its stream ended after the person accepted)\nlearns them here on its first connection as a listed client. `phoneId` is the phone's own listed id (the\npairing answer's deviceId). A second phone_hello, or any frame before it, is a protocol error: the phone closes\nand dials again. Unknown fields are ignored on read (phone and host version apart).",
+      "properties": {
+        "environmentId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        },
+        "hello": {
+          "$ref": "#/$defs/MeshHello"
+        },
+        "label": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029][^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*$",
+          "type": "string"
+        },
+        "phoneId": {
+          "pattern": "^[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "type": {
+          "const": "phone_hello",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "hello",
+        "environmentId",
+        "label",
+        "phoneId"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Drop everything held for this thread; replay from the latest checkpoint follows.",
       "properties": {
         "epoch": {

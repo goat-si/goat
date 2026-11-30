@@ -539,6 +539,13 @@ export const client_frame__browse_directory = {
   "type": "browse_directory"
 } satisfies ClientFrame;
 
+export const client_frame__cancel_phone_invite = {
+  "clientRequestId": "example",
+  "inviteId": "0Fh_z1uKAGoODu_-",
+  "reqId": "example",
+  "type": "cancel_phone_invite"
+} satisfies ClientFrame;
+
 export const client_frame__cancel_queued = {
   "clientRequestId": "example",
   "inputId": "example",
@@ -3138,6 +3145,19 @@ export const host_frame__page = {
   "reqId": "example",
   "threadId": "example",
   "type": "page"
+} satisfies HostFrame;
+
+export const host_frame__phone_hello = {
+  "environmentId": "machine-a",
+  "hello": {
+    "capabilities": [],
+    "hostVersion": "0.0.0+b17d84ee58d5",
+    "minProtocolVersion": 1,
+    "protocolVersion": 1
+  },
+  "label": "Machine A",
+  "phoneId": "cccccccccccccccccccccccccc",
+  "type": "phone_hello"
 } satisfies HostFrame;
 
 export const host_frame__phone_pairing = {

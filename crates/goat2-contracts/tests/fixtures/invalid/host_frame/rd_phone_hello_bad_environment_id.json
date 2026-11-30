@@ -1,0 +1,12 @@
+{
+  "environmentId": "-machine a",
+  "hello": {
+    "capabilities": [],
+    "hostVersion": "0.0.0+b17d84ee58d5",
+    "minProtocolVersion": 1,
+    "protocolVersion": 1
+  },
+  "label": "Machine A",
+  "phoneId": "cccccccccccccccccccccccccc",
+  "type": "phone_hello"
+}

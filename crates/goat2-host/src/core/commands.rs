@@ -1616,10 +1616,13 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             "remote machines are not available yet",
         )),
         // R-D phones: reached only on a host that serves no phones (with phones the command path above makes it)
-        Command::CreatePhoneInvite { .. } => Err(Refused::passing(
-            Reason::NotAvailable,
-            "phones are not available on this host",
-        )),
+        // slice 4's host part serves cancel_phone_invite; until then it passes, so a resend runs again then
+        Command::CreatePhoneInvite { .. } | Command::CancelPhoneInvite { .. } => {
+            Err(Refused::passing(
+                Reason::NotAvailable,
+                "phones are not available on this host",
+            ))
+        }
         Command::AnswerPhonePairing {
             pairing_id, accept, ..
         } => match host.inner.phones.get() {

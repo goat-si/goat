@@ -450,6 +450,14 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
             "invite-same",
             json!({"type":"create_phone_invite","reqId":"invite-same","clientRequestId":"rd-invite"}),
         ),
+        (
+            "cancel",
+            json!({"type":"cancel_phone_invite","reqId":"cancel","clientRequestId":"rd-cancel","inviteId":"0Fh_z1uKAGoODu_-"}),
+        ),
+        (
+            "cancel-same",
+            json!({"type":"cancel_phone_invite","reqId":"cancel-same","clientRequestId":"rd-cancel","inviteId":"0Fh_z1uKAGoODu_-"}),
+        ),
     ] {
         ws.send(Message::text(frame.to_string())).await.unwrap();
         let res = until(&mut ws, &mut all, |f| {
