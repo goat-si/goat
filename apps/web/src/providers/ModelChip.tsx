@@ -304,7 +304,9 @@ function SpeedRow({ selection, model, onPick }: { selection: Selection; model: S
 function OptionRows({ selection, model, onPick }: { selection: Selection; model: ServerProviderModel | undefined; onPick: (s: Selection) => void }) {
   const reasoning = reasoningOf(model);
   const speed = speedOf(model);
-  const rest = descriptorsOf(model).filter((d) => d !== reasoning && d.id !== speed?.id && !(d.type === "select" && selectableProviderOptionChoices(d).length < 2));
+  // A Speed row already covers speed: a fastMode switch next to a service tier would be a second speed control (review P3).
+  const rest = descriptorsOf(model).filter((d) => d !== reasoning && d.id !== speed?.id && !(speed && d.id === "fastMode")
+    && !(d.type === "select" && selectableProviderOptionChoices(d).length < 2));
   if (rest.length === 0) return null;
   const sel = persisted(selection, model);
   const ordered = [...rest.filter((d) => d.type === "select"), ...rest.filter((d) => d.type === "boolean")];

@@ -246,6 +246,8 @@ test("composer picker v2: one chip opens one panel; effort and speed follow the 
   const speed = picker.getByRole("group", { name: "Speed" });
   await expect(speed.getByRole("button")).toHaveText(["Standard", "Fast", "Ultrafast"]);
   await expect(picker.locator("[data-effort-column]")).toContainText("High");
+  // Effort and speed have their own places, so they never come back as option rows.
+  await expect(picker.locator("[data-option-row]")).toHaveCount(0);
   await picker.getByRole("button", { name: "GPT-6.1 Terra", exact: true }).click();
   await expect(page.getByRole("button", { name: "Reviewer model: gpt-6.1-terra" })).toBeVisible();
   expect(await sent(page, "change_thread")).toEqual([expect.objectContaining({ threadId: "t-reviewer", modelSelection: { instanceId: "codex", model: "gpt-6.1-terra" } })]);
