@@ -118,6 +118,10 @@ impl Command {
                 data_dir: HostConfig::from_env_and_args(args)?.data_dir,
             }),
             Some("serve") => {
+                let mut service_args = vec!["serve".to_owned()];
+                service_args.extend(args);
+                crate::service::env::take_service_unit(&mut service_args)?;
+                args = service_args.into_iter().skip(1).collect();
                 let wait = take_flag(&mut args, "--wait");
                 let mut cfg = HostConfig::from_env_and_args(args)?;
                 // A service has no parent holding its stdin (launchd and systemd give /dev/null).

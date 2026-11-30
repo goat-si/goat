@@ -801,42 +801,7 @@ pub fn dispatch(command: ServiceCommand, dir: &Path, os: &str) -> Result<Value, 
     )
     .map_err(|e| (1, e))
 }
-// Advisory lock serializes GOAT commands. An unrelated editor that ignores it is outside this guarantee.
-#[cfg(unix)]
-pub(super) fn lock_unit(path: &Path, deadline: Instant) -> Result<std::fs::File, String> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let f = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
-        .map_err(|e| format!("service lock: {e}"))?;
-    if !f.metadata().map_err(|e| e.to_string())?.is_file() {
-        return Err("service lock is not a regular file".into());
-    }
-    use std::os::fd::AsRawFd;
-    loop {
-        // SAFETY: f is an open descriptor owned by this scope.
-        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-            return Ok(f);
-        }
-        let e = std::io::Error::last_os_error();
-        if e.kind() != std::io::ErrorKind::WouldBlock {
-            return Err(format!("service lock: {e}"));
-        }
-        if Instant::now() >= deadline {
-            return Err("service lock timed out".into());
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    }
-}
-#[cfg(not(unix))]
-pub(super) fn lock_unit(_: &Path, _: Instant) -> Result<std::fs::File, String> {
-    Err("service management is not supported on this OS".into())
-}
+use super::lock_unit;
 #[cfg(target_os = "linux")]
 fn atomic_rename(from: &Path, to: &Path, flags: u32) -> Result<(), String> {
     use std::os::unix::ffi::OsStrExt;

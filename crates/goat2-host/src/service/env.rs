@@ -21,6 +21,65 @@ fn protected(key: &str) -> bool {
     )
 }
 
+/// Remove the service marker before normal argument parsing, rejecting ambiguous invocations.
+pub fn take_service_unit(args: &mut Vec<String>) -> Result<Option<String>, String> {
+    if args.first().map(String::as_str) != Some("serve") {
+        return Ok(None);
+    }
+    let mut marker = None;
+    let mut i = 1;
+    while i < args.len() {
+        if args[i] == "--service-unit" {
+            if marker.is_some()
+                || i + 1 >= args.len()
+                || args[i + 1].is_empty()
+                || args[i + 1].starts_with("--")
+            {
+                return Err("--service-unit requires one nonempty value".into());
+            }
+            marker = Some(args.remove(i + 1));
+            args.remove(i);
+        } else if matches!(args[i].as_str(), "--data-dir" | "--port") {
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    Ok(marker)
+}
+
+#[cfg(test)]
+mod service_unit_tests {
+    use super::take_service_unit;
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn consumes_only_a_single_serve_marker() {
+        let mut input = args(&["serve", "--data-dir", "/tmp/data", "--service-unit", "job"]);
+        assert_eq!(
+            take_service_unit(&mut input).unwrap().as_deref(),
+            Some("job")
+        );
+        assert_eq!(input, args(&["serve", "--data-dir", "/tmp/data"]));
+        assert!(take_service_unit(&mut args(&["serve", "--service-unit"])).is_err());
+        assert!(
+            take_service_unit(&mut args(&[
+                "serve",
+                "--service-unit",
+                "a",
+                "--service-unit",
+                "b"
+            ]))
+            .is_err()
+        );
+        let mut input = args(&["status", "--service-unit", "job"]);
+        assert_eq!(take_service_unit(&mut input).unwrap(), None);
+    }
+}
+
 /// Resolve the unit's data directory before reading service.env and building HostConfig.
 pub fn startup_data_dir(
     args: &[String],

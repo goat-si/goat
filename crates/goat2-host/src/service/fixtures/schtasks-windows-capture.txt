@@ -1,0 +1,84 @@
+# Real Windows output captured read-only on desktop-c795oh4 (Windows NT 10.0.26200, PowerShell 5.1.26100,
+# culture ko-KR, console code page 65001), 2026-12-01, via lane G (task mcp:786e798c-65bf-4a34-b6e4-3a9957cf790f).
+# The capturing process ran in Session 0 as DESKTOP-C795OH4\user (elevated); schtasks and COM still saw the per-user
+# task and its Session 1 process.
+
+## schtasks /Query /TN "\pen-user-2ccbd9f2" /XML
+## stdout: 1381 bytes, 8-bit text (first bytes 3C 3F 78 6D = "<?xm"), no BOM, no zero bytes, no trailing newline,
+## although the header says encoding="UTF-16". stderr empty. exit 0.
+<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>pen mesh node (pen up registers it, pen leave removes it)</Description>
+    <URI>\pen-user-2ccbd9f2</URI>
+  </RegistrationInfo>
+  <Principals>
+    <Principal id="Author">
+      <UserId>S-1-5-21-2665434633-2192878185-3937362850-1001</UserId>
+      <LogonType>InteractiveToken</LogonType>
+    </Principal>
+  </Principals>
+  <Settings>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <Priority>5</Priority>
+    <RestartOnFailure>
+      <Count>999</Count>
+      <Interval>PT1M</Interval>
+    </RestartOnFailure>
+    <IdleSettings>
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+  </Settings>
+  <Triggers>
+    <LogonTrigger>
+      <UserId>DESKTOP-C795OH4\user</UserId>
+    </LogonTrigger>
+  </Triggers>
+  <Actions Context="Author">
+    <Exec>
+      <Command>C:\Users\user\AppData\Local\Programs\pen\pen.exe</Command>
+      <Arguments>up --supervise</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+## (end of XML; no newline followed </Task>)
+
+## schtasks /Query /TN "\pen-user-2ccbd9f2" /FO CSV /V   (exit 0; dates localized ko-KR; 267009 = 0x00041301 = task running)
+"HostName","TaskName","Next Run Time","Status","Logon Mode","Last Run Time","Last Result","Author","Task To Run","Start In","Comment","Scheduled Task State","Idle Time","Power Management","Run As User","Delete Task If Not Rescheduled","Stop Task If Runs X Hours and X Mins","Schedule","Schedule Type","Start Time","Start Date","End Date","Days","Months","Repeat: Every","Repeat: Until: Time","Repeat: Until: Duration","Repeat: Stop If Still Running"
+"DESKTOP-C795OH4","\pen-user-2ccbd9f2","N/A","Running","Interactive only","2026-11-12 오전 9:24:01","267009","N/A","C:\Users\user\AppData\Local\Programs\pen\pen.exe up --supervise","N/A","pen mesh node (pen up registers it, pen leave removes it)","Enabled","Disabled","","user","Disabled","Disabled","Scheduling data is not available in this format.","At logon time","N/A","N/A","N/A","N/A","N/A","N/A","N/A","N/A","N/A"
+
+## schtasks /Query /FO CSV /NH | Select-String 'pen|goat'   (a task with several triggers appears once per trigger)
+"\opencodex-proxy","N/A","Running"
+"\opencodex-proxy","N/A","Running"
+"\opencodex-proxy","N/A","Running"
+"\opencodex-proxy","N/A","Running"
+"\pen-user-2ccbd9f2","N/A","Running"
+"\Microsoft\Windows\input\PenSyncDataAvailable","N/A","Ready"
+
+## schtasks /Query /TN "\GOAT 2\goat2-host.doesnotexist" /XML
+## exit 1, stdout 0 bytes, stderr 52 bytes, English despite ko-KR, ends with 0D 0D 0A:
+ERROR: The system cannot find the file specified.
+
+## COM: $s=New-Object -ComObject Schedule.Service; $s.Connect(); $s.GetRunningTasks(0)  (State 4 = TASK_STATE_RUNNING)
+Path=\Microsoft\Windows\Multimedia\SystemSoundsService EnginePID=7604 State=4
+Path=\pen-user-2ccbd9f2 EnginePID=6684 State=4
+Path=\opencodex-proxy EnginePID=12036 State=4
+Path=\Microsoft\Windows\Wininet\CacheTask EnginePID=7604 State=4
+
+## EnginePID 6684 is the task action's own process (Session 1), parent = the Task Scheduler service host:
+## tasklist /FI "PID eq 6684" /FO CSV /V
+"Image Name","PID","Session Name","Session#","Mem Usage","Status","User Name","CPU Time","Window Title"
+"pen.exe","6684","Console","1","2,528 K","Unknown","DESKTOP-C795OH4\user","0:00:02","N/A"
+## Win32_Process 6684: ParentProcessId 2728, ExecutablePath C:\Users\user\AppData\Local\Programs\pen\pen.exe,
+##   CommandLine "C:\Users\user\AppData\Local\Programs\pen\pen.exe" up --supervise
+## Win32_Process 2728: svchost.exe, CommandLine C:\WINDOWS\system32\svchost.exe -k netsvcs -p -s Schedule, Session 0, SYSTEM
+## child of 6684: 3972 pen.exe up --foreground --service (Session 1)
+
+## Get-ScheduledTask -TaskName "pen-user-2ccbd9f2" | Get-ScheduledTaskInfo  -> TaskPath \, LastTaskResult 267009
+## Get-ScheduledTask -TaskName "\pen-user-2ccbd9f2" (leading backslash) FAILS: CmdletizationQuery_NotFound_TaskName
+##   (message localized in Korean); use -TaskName without the backslash plus -TaskPath "\".
+

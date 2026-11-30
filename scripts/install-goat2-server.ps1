@@ -121,10 +121,48 @@ try {
     if ($code -eq 2) { Write-Host 'Service is not supported on this OS yet or is not enabled in this build.' }
     elseif ($code -ne 0) { Fail "service install failed (exit $code); binary is installed" }
     else {
-      $status = & $hostExe service status 2>$null
-      if ($LASTEXITCODE -eq 0) {
-        try { $statusObject = ($status | Out-String) | ConvertFrom-Json } catch { $statusObject = $null }
-        if ($statusObject -and $statusObject.running -eq $true) { Write-Host 'Service status reports running; use goat2-host service restart to use the new version.' }
+      # A registration alone must not stop a host. Check its JSON and exit code
+      # before asking the service manager to start anything.
+      $hostStatusFile = Join-Path $work 'host-status-error.txt'
+      $oldErrorPreference = $ErrorActionPreference
+      try {
+        $ErrorActionPreference = 'Continue'
+        $hostStatus = & $hostExe status --data-dir $DataDir 2> $hostStatusFile
+        $hostCode = $LASTEXITCODE
+      } finally { $ErrorActionPreference = $oldErrorPreference }
+      try { $hostState = ($hostStatus | Out-String) | ConvertFrom-Json } catch { Fail 'cannot parse host status; service registered but not started' }
+      if (($hostState.running -isnot [bool]) -or
+          -not (($hostCode -eq 0 -and $hostState.running) -or ($hostCode -eq 1 -and -not $hostState.running))) {
+        Fail 'inconsistent host status; service registered but not started'
+      }
+      if ($hostState.running) {
+        Write-Host 'Service registered but not started because a host is already running for this data directory.'
+      } else {
+        $previousPreview = $env:GOAT2_SERVICE_MUTATE
+        try {
+          if ($EnableServicePreview) { $env:GOAT2_SERVICE_MUTATE = '1' }
+          & $hostExe service install --data-dir $DataDir
+          $startCode = $LASTEXITCODE
+        } finally { $env:GOAT2_SERVICE_MUTATE = $previousPreview }
+        if ($startCode -ne 0) { Fail 'service start failed; binary is installed' }
+        $confirmed = $false
+        $deadline = [DateTime]::UtcNow.AddSeconds(20)
+        while ([DateTime]::UtcNow -lt $deadline) {
+          $serviceStatusFile = Join-Path $work 'service-status-error.txt'
+          $oldErrorPreference = $ErrorActionPreference
+          try {
+            $ErrorActionPreference = 'Continue'
+            $status = & $hostExe service status --data-dir $DataDir 2> $serviceStatusFile
+            $statusCode = $LASTEXITCODE
+          } finally { $ErrorActionPreference = $oldErrorPreference }
+          if ($statusCode -eq 0) {
+            try { $statusObject = ($status | Out-String) | ConvertFrom-Json } catch { $statusObject = $null }
+            if ($statusObject -and $statusObject.running -eq $true -and $statusObject.server.owner -eq 'service') { $confirmed = $true; break }
+          }
+          Start-Sleep -Seconds 1
+        }
+        if (-not $confirmed) { Fail 'service did not report a running service-owned host within 20 seconds' }
+        Write-Host 'Service status confirms a running service-owned host.'
       }
     }
   } else { Write-Host 'Service installation skipped.' }

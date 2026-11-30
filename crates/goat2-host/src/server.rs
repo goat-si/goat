@@ -1424,6 +1424,24 @@ impl Drop for ProcessHandle {
 /// itself (pid + instance) before its token is sent, on the same connection, to stop it. A record
 /// whose server does not answer as itself is an error (exit 1) unless its process is gone.
 pub fn request_stop(data_dir: &Path) -> Result<serde_json::Value, String> {
+    request_stop_inner(data_dir, None, std::time::Duration::from_secs(15))
+}
+
+/// Stop only the service identified by the scheduler, using the authenticated stop path.
+pub(crate) fn request_stop_expecting(
+    data_dir: &Path,
+    expected_pid: u32,
+    timeout: std::time::Duration,
+) -> Result<serde_json::Value, String> {
+    request_stop_inner(data_dir, Some(expected_pid), timeout)
+}
+
+fn request_stop_inner(
+    data_dir: &Path,
+    expected_pid: Option<u32>,
+    timeout: std::time::Duration,
+) -> Result<serde_json::Value, String> {
+    let deadline = std::time::Instant::now() + timeout;
     let path = data_dir.join("host.json");
     let Some(record) = read_host_json(&path) else {
         // Only a missing file is "nothing to stop"; one that exists but cannot be read or parsed
@@ -1438,6 +1456,15 @@ pub fn request_stop(data_dir: &Path) -> Result<serde_json::Value, String> {
             )),
         };
     };
+    if let Some(pid) = expected_pid
+        && (record.pid != pid
+            || record.owner != HostOwner::Service
+            || record.data_dir != data_dir.to_string_lossy())
+    {
+        return Err(
+            "host record does not match the scheduled service; not stopping anything".into(),
+        );
+    }
     let not_answering = || {
         if process_gone(record.pid) == Some(true) {
             Ok(
@@ -1450,13 +1477,24 @@ pub fn request_stop(data_dir: &Path) -> Result<serde_json::Value, String> {
             ))
         }
     };
-    let Some(mut conn) = LocalConn::open(record.port, std::time::Duration::from_secs(4)) else {
+    let io_budget = if expected_pid.is_some() {
+        deadline
+            .saturating_duration_since(std::time::Instant::now())
+            .min(std::time::Duration::from_secs(4))
+    } else {
+        std::time::Duration::from_secs(4)
+    };
+    if io_budget.is_zero() {
+        return Err("service stop timed out".into());
+    }
+    let Some(mut conn) = LocalConn::open(record.port, io_budget) else {
         return not_answering();
     };
     let verified = matches!(
         conn.request("GET", "/health", None),
         Some((200, ref h)) if h["instance"].as_str() == Some(record.instance.as_str())
             && h["pid"].as_u64() == Some(u64::from(record.pid))
+            && (expected_pid.is_none() || (h["owner"].as_str() == Some("service") && h["dataDir"].as_str() == data_dir.to_str()))
     );
     if !verified {
         return not_answering();
@@ -1475,7 +1513,11 @@ pub fn request_stop(data_dir: &Path) -> Result<serde_json::Value, String> {
         None => return Err("the connection closed before the server accepted the stop".into()),
     }
     drop(conn);
-    let budget = std::time::Duration::from_secs(15);
+    let budget = if expected_pid.is_some() {
+        deadline.saturating_duration_since(std::time::Instant::now())
+    } else {
+        timeout
+    };
     #[cfg(windows)]
     let exited = handle.wait(budget);
     #[cfg(not(windows))]
@@ -1495,8 +1537,9 @@ pub fn request_stop(data_dir: &Path) -> Result<serde_json::Value, String> {
         Ok(json!({ "stopped": true, "pid": record.pid, "instance": record.instance }))
     } else {
         Err(format!(
-            "pid {} accepted the stop but has not exited after 15 s",
-            record.pid
+            "pid {} accepted the stop but has not exited after {} s",
+            record.pid,
+            timeout.as_secs()
         ))
     }
 }
@@ -2473,6 +2516,33 @@ mod tests {
 
     // Final review cdfd3e8de3 finding 3: a host.json that cannot be read is an error, not "nothing to
     // stop".
+    #[test]
+    fn service_stop_refuses_wrong_pid_owner_or_data_dir() {
+        let dir = super::test_support::private_tempdir();
+        let path = dir.path().join("host.json");
+        let mut record = HostJson {
+            pid: 42,
+            owner: HostOwner::Service,
+            data_dir: dir.path().to_string_lossy().into_owned(),
+            ..HostJson::default()
+        };
+        for (pid, owner, data) in [
+            (43, HostOwner::Service, record.data_dir.clone()),
+            (42, HostOwner::App, record.data_dir.clone()),
+            (42, HostOwner::Service, "foreign".to_owned()),
+        ] {
+            record.pid = pid;
+            record.owner = owner;
+            record.data_dir = data;
+            std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+            assert!(
+                request_stop_expecting(dir.path(), 42, std::time::Duration::from_secs(1))
+                    .unwrap_err()
+                    .contains("does not match")
+            );
+        }
+    }
+
     #[test]
     fn stop_reports_an_unreadable_host_json() {
         let dir = super::test_support::private_tempdir();

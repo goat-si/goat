@@ -647,7 +647,7 @@ mod manager {
             deadline: Instant::now() + Duration::from_secs(180),
         };
         std::fs::create_dir_all(agent_dir).map_err(|e| e.to_string())?;
-        let _lock = systemd::lock_unit(
+        let _lock = service::lock_unit(
             &agent_dir.join(format!(".{}.goat2.lock", ctx.label)),
             ctx.deadline,
         )?;

@@ -33,7 +33,18 @@ fn main() {
         }
     }
     shell_environment::restore_home();
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    match goat2_host::service::env::take_service_unit(&mut args) {
+        Ok(Some(unit)) => {
+            // SAFETY: startup runs before the runtime or any other threads are created.
+            unsafe { std::env::set_var("GOAT2_SERVICE_UNIT", unit) };
+        }
+        Ok(None) => {}
+        Err(err) => {
+            eprintln!("goat2-host: {err}");
+            std::process::exit(2);
+        }
+    }
     if std::env::var_os("GOAT2_SERVICE_UNIT").is_some()
         && args.first().is_some_and(|arg| arg == "serve")
     {

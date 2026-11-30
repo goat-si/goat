@@ -25,13 +25,17 @@ Design sources: PRD Part 1 (`goat-si/goat2-design` `prd-src/part1/{runtime,stora
 - `goat2-host` (the app starts it; owner `app`, exits when stdin closes), `goat2-host serve`
   (headless or service; owner `service`, stdin ignored), `goat2-host status` (exit 0 only when
   the `host.json` server answers as itself), `goat2-host version`.
-- Linux and macOS: `goat2-host service install [--no-start] [--data-dir D] [--allow-dev-binary]`,
-  `goat2-host service status|restart|uninstall [--data-dir D]` manages a systemd user unit or a launchd user agent.
-  Linux requires a user manager and lingering; the data directory survives uninstall.
+- `goat2-host service install [--no-start] [--data-dir D] [--allow-dev-binary]` and
+  `goat2-host service status|restart|uninstall [--data-dir D]` manage a systemd user unit on
+  Linux, a launchd user agent on macOS, or an interactive Task Scheduler task on Windows.
+  Linux requires a user manager and lingering; uninstall leaves the data directory intact on every OS.
   On macOS, the plist lives in `~/Library/LaunchAgents`; `--no-start` writes it without
   loading it, and `restart` can load it later.
   A development binary in a temporary or Cargo target directory requires `--allow-dev-binary`.
-  The `goat2` alias accepts the same arguments. Windows service management is not yet supported.
+  The `goat2` alias accepts the same arguments. Windows tasks use a per-data-directory name
+  under `\GOAT 2\`, start at user logon, and run with the user's interactive token. `--no-start`
+  registers the task without starting it; status verifies its EnginePID against the answering host.
+  Service changes refuse a task whose definition does not match the expected ownership markers.
   Linux service status includes `enabled`, `linger`, and `problems` for a stopped or disabled unit,
   an unavailable user manager, and disabled or unavailable lingering.
   The service reads `<data-dir>/service.env` at every start: `KEY=VALUE` entries accept quotes
@@ -39,7 +43,9 @@ Design sources: PRD Part 1 (`goat-si/goat2-design` `prd-src/part1/{runtime,stora
   `GOAT_BOOT_SERVICE_UNIT`, `GOAT_SERVICE_LAUNCHER_CONTEXT`, `GOAT2_HOST_OWNER`,
   `GOAT2_SERVICE_UNIT`, `GOAT2_APP_OWNER_ID`, `GOAT2_SHELL_ENV`, and `GOAT2_DATA_DIR` are
   protected (case-insensitive); settings such as `GOAT2_HOST_PORT` and `GOAT2_CODEX_BIN` may be set. Missing files are ignored; other read errors stop startup.
-  Service commands serialize on a unit lock and use atomic rename operations to detect a
+  A service invocation can pass `serve --service-unit <name>` to identify its unit before
+  `service.env` is read; the Windows task uses this flag.
+  Service commands serialize on a unit lock; Linux and macOS use atomic rename operations to detect a
   unit replaced at the final file-operation boundary. Exact S4b-format units remain usable and
   migrate to the current format on reinstall. Loaded output modes are verified through systemd;
   configured log paths are checked in the exact locked unit file. Systemd 255 does not expose

@@ -1,0 +1,618 @@
+//! Windows Task Scheduler lifecycle. Ownership is checked before every mutation.
+use super::{
+    Spec,
+    systemd::ServiceCommand,
+    task::{self, Runner},
+};
+use base64::Engine as _;
+use serde_json::{Value, json};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+trait Manager: Runner {
+    fn host_status(&self, dir: &Path, timeout: Duration) -> Value {
+        crate::server::service_host(dir, timeout)
+    }
+    fn stop_host(&self, dir: &Path, pid: u32, timeout: Duration) -> Result<Value, String> {
+        crate::server::request_stop_expecting(dir, pid, timeout)
+    }
+    fn stop_timeout(&self) -> Duration {
+        Duration::from_secs(120)
+    }
+}
+impl Manager for task::ProcessRunner {}
+
+struct Context<'a> {
+    runner: &'a dyn Manager,
+    dir: &'a Path,
+    spec: Spec,
+    name: String,
+    account: String,
+    sid: String,
+    deadline: Instant,
+}
+
+impl Context<'_> {
+    fn remaining(&self) -> Result<Duration, String> {
+        self.deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| "service command timed out".into())
+    }
+    fn raw(&self, program: &str, args: &[&str]) -> Result<task::CommandOutput, String> {
+        self.runner.run(
+            program,
+            args,
+            self.remaining()?.min(Duration::from_secs(10)),
+        )
+    }
+    fn run(&self, program: &str, args: &[&str]) -> Result<String, String> {
+        let out = self.raw(program, args)?;
+        if out.code != Some(0) {
+            return Err(format!("{program} failed with exit {:?}", out.code));
+        }
+        task::decode_output(&out.stdout)
+    }
+    fn verify_owned(&self) -> Result<bool, String> {
+        let out = self.raw("schtasks.exe", &["/Query", "/TN", &self.name, "/XML"])?;
+        let Some(xml) = task::query_xml_result(&out)? else {
+            return Ok(false);
+        };
+        task::verify_xml_owned(&xml, &self.spec, &self.account, &self.sid)?;
+        Ok(true)
+    }
+    fn pid(&self) -> Result<Option<u32>, String> {
+        self.pid_before(self.deadline)
+    }
+    fn pid_before(&self, deadline: Instant) -> Result<Option<u32>, String> {
+        let script = format!(
+            "$ErrorActionPreference='Stop'; $s=New-Object -ComObject Schedule.Service; $s.Connect(); $s.GetRunningTasks(0) | Where-Object {{ $_.Path -ieq '{}' }} | ForEach-Object {{ $_.EnginePID }}",
+            self.name.replace('\'', "''")
+        );
+        let encoded = encode_script(&script);
+        let timeout = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or("service stop timed out; refusing /End")?
+            .min(self.remaining()?)
+            .min(Duration::from_secs(10));
+        let out = self.runner.run(
+            "powershell.exe",
+            &["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded],
+            timeout,
+        )?;
+        if out.code != Some(0) {
+            return Err("cannot query task EnginePID".into());
+        }
+        let out = task::decode_output(&out.stdout)?;
+        task::parse_engine_pid(&out)
+    }
+    fn report(&self) -> Result<Value, String> {
+        let installed = self.verify_owned()?;
+        let (manager_running, enabled, pid) = if installed {
+            let csv = self.run(
+                "schtasks.exe",
+                &["/Query", "/TN", &self.name, "/FO", "CSV", "/V"],
+            )?;
+            let (running, enabled) = task::parse_state(&csv, &self.name)?;
+            (running, enabled, self.pid()?.unwrap_or(0))
+        } else {
+            (false, false, 0)
+        };
+        let host = self
+            .runner
+            .host_status(self.dir, self.remaining()?.min(Duration::from_secs(2)));
+        let running = manager_running
+            && pid != 0
+            && host["running"] == true
+            && host["owner"] == "service"
+            && host["pid"].as_u64() == Some(pid.into())
+            && host["dataDir"].as_str() == self.dir.to_str();
+        let mut problems = Vec::new();
+        if installed && !enabled {
+            problems.push("service-disabled");
+        }
+        if installed && !running {
+            problems.push("service-stopped");
+        }
+        Ok(
+            json!({"installed":installed,"running":running,"state":if running {"running"} else if !installed {"not installed"} else if host["running"] == true {"held by another host"} else {"inactive"},"manager":"task","name":self.name,"mainPid":pid,"enabled":enabled,"problems":problems,"server":host}),
+        )
+    }
+    fn verify_running(&self, previous: Option<u32>) -> Result<Value, String> {
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            let report = self.report()?;
+            if report["running"] == true && report["mainPid"].as_u64() != previous.map(u64::from) {
+                return Ok(report);
+            }
+            if Instant::now() >= until {
+                return Err(format!("service did not verify as running: {report}"));
+            }
+            std::thread::sleep(Duration::from_millis(200).min(self.remaining()?));
+        }
+    }
+    fn mutate(&self, verb: &str) -> Result<(), String> {
+        if !self.verify_owned()? {
+            return Err("service is not installed".into());
+        }
+        self.run("schtasks.exe", &[verb, "/TN", &self.name])?;
+        Ok(())
+    }
+    fn stop(&self) -> Result<Option<u32>, String> {
+        if !self.verify_owned()? {
+            return Err("service is not installed".into());
+        }
+        let old = self.pid()?;
+        if old.is_none() {
+            let csv = self.run(
+                "schtasks.exe",
+                &["/Query", "/TN", &self.name, "/FO", "CSV", "/V"],
+            )?;
+            if task::parse_state(&csv, &self.name)?.0 {
+                return Err("task is running without a verifiable EnginePID".into());
+            }
+        }
+        if let Some(old) = old {
+            let timeout = self.runner.stop_timeout().min(self.remaining()?);
+            let until = Instant::now() + timeout;
+            let host = self
+                .runner
+                .host_status(self.dir, timeout.min(Duration::from_secs(2)));
+            if host["running"] != true
+                || host["owner"] != "service"
+                || host["pid"].as_u64() != Some(old.into())
+                || host["dataDir"].as_str() != self.dir.to_str()
+            {
+                return Err("running task does not match the service host; refusing stop".into());
+            }
+            let remaining = until
+                .saturating_duration_since(Instant::now())
+                .min(self.remaining()?);
+            let stopped = self.runner.stop_host(self.dir, old, remaining)?;
+            if stopped["stopped"] != true || stopped["pid"].as_u64() != Some(old.into()) {
+                return Err("service stop did not confirm the expected pid exited".into());
+            }
+            loop {
+                match self.pid_before(until)? {
+                    None => break,
+                    Some(pid) if pid != old => {
+                        return Err("task process changed during stop".into());
+                    }
+                    _ => {}
+                }
+                if Instant::now() >= until {
+                    return Err(
+                        "task still reports the old pid after the stop deadline; refusing /End"
+                            .into(),
+                    );
+                }
+                std::thread::sleep(
+                    Duration::from_millis(200)
+                        .min(self.remaining()?)
+                        .min(until.saturating_duration_since(Instant::now())),
+                );
+            }
+            self.mutate("/End")?;
+        }
+        Ok(old)
+    }
+    fn execute(&self, command: ServiceCommand) -> Result<Value, String> {
+        std::fs::create_dir_all(self.dir).map_err(|e| format!("service data directory: {e}"))?;
+        let _lock = super::lock_unit(&self.dir.join(".goat2-service.lock"), self.deadline)?;
+        match command {
+            ServiceCommand::Status => self.report(),
+            ServiceCommand::Install {
+                no_start,
+                allow_dev_binary,
+            } => {
+                if !allow_dev_binary && super::systemd::bad_binary(&self.spec.exe) {
+                    return Err("refusing binary under a temporary or cargo target directory; use --allow-dev-binary".into());
+                }
+                if self.spec.exe.file_name().and_then(|s| s.to_str()) != Some("goat2-host.exe") {
+                    return Err("executable must be named goat2-host.exe".into());
+                }
+                let exists = self.verify_owned()?;
+                if exists && !no_start {
+                    self.stop()?;
+                }
+                let xml = super::render_task(&self.spec, &self.account)?;
+                let temp = TempXml::create(self.dir, &super::task_xml_utf16(&xml))?;
+                if exists != self.verify_owned()? {
+                    return Err("task changed before creation".into());
+                }
+                self.run(
+                    "schtasks.exe",
+                    &[
+                        "/Create",
+                        "/TN",
+                        &self.name,
+                        "/XML",
+                        temp.path.to_str().ok_or("non-UTF-8 XML path")?,
+                        "/F",
+                    ],
+                )?;
+                drop(temp);
+                if !self.verify_owned()? {
+                    return Err("created task disappeared".into());
+                }
+                if no_start {
+                    return self.report();
+                }
+                self.mutate("/Run")?;
+                self.verify_running(None)
+            }
+            ServiceCommand::Restart => {
+                let old = self.stop()?;
+                self.mutate("/Run")?;
+                self.verify_running(old)
+            }
+            ServiceCommand::Uninstall => {
+                if !self.verify_owned()? {
+                    return Ok(json!({"installed":false,"running":false}));
+                }
+                self.stop()?;
+                if !self.verify_owned()? {
+                    return Err("task disappeared before deletion".into());
+                }
+                self.run("schtasks.exe", &["/Delete", "/TN", &self.name, "/F"])?;
+                Ok(json!({"installed":false,"running":false}))
+            }
+        }
+    }
+}
+
+struct TempXml {
+    path: PathBuf,
+}
+impl TempXml {
+    fn create(dir: &Path, bytes: &[u8]) -> Result<Self, String> {
+        let path = dir.join(format!(".goat2-task-{}.xml", uuid::Uuid::new_v4().simple()));
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|e| format!("create task XML: {e}"))?;
+        let tmp = Self { path };
+        file.write_all(bytes)
+            .map_err(|e| format!("write task XML: {e}"))?;
+        Ok(tmp)
+    }
+}
+impl Drop for TempXml {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+fn encode_script(script: &str) -> String {
+    let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+/// Dispatch a Windows user task request.
+pub fn dispatch(command: ServiceCommand, dir: &Path) -> Result<Value, (i32, String)> {
+    let exe = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .map_err(|e| (1, e.to_string()))?;
+    let runner = task::ProcessRunner;
+    let deadline = Instant::now() + Duration::from_secs(160);
+    let script = encode_script(
+        "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false); $i=[System.Security.Principal.WindowsIdentity]::GetCurrent(); $i.Name; $i.User.Value",
+    );
+    let output = runner
+        .run(
+            "powershell.exe",
+            &["-NoProfile", "-NonInteractive", "-EncodedCommand", &script],
+            Duration::from_secs(10),
+        )
+        .map_err(|e| (1, e))?;
+    if output.code != Some(0) {
+        return Err((1, "cannot determine Windows identity".into()));
+    }
+    let identity = task::decode_output(&output.stdout).map_err(|e| (1, e))?;
+    let mut lines = identity.lines().map(str::trim).filter(|s| !s.is_empty());
+    let account = lines
+        .next()
+        .ok_or((1, "missing Windows account".into()))?
+        .to_owned();
+    let sid = lines
+        .next()
+        .ok_or((1, "missing Windows SID".into()))?
+        .to_owned();
+    if lines.next().is_some() {
+        return Err((1, "ambiguous Windows identity".into()));
+    }
+    let ctx = Context {
+        runner: &runner,
+        dir,
+        name: super::windows_task_name(dir),
+        spec: Spec {
+            exe,
+            data_dir: dir.into(),
+            port: 0,
+            path_env: std::env::var("PATH").unwrap_or_default(),
+        },
+        account,
+        sid,
+        deadline,
+    };
+    ctx.execute(command).map_err(|e| (1, e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::RefCell, collections::VecDeque};
+
+    #[derive(Default)]
+    struct State {
+        xml: Option<String>,
+        pid: Option<u32>,
+        pid_responses: VecDeque<Option<u32>>,
+        calls: Vec<String>,
+        host_pid: u32,
+        refuse_stop: bool,
+        keep_pid: bool,
+    }
+    #[derive(Default)]
+    struct Fake(RefCell<State>);
+    impl Runner for Fake {
+        fn run(
+            &self,
+            program: &str,
+            args: &[&str],
+            _: Duration,
+        ) -> Result<task::CommandOutput, String> {
+            let mut state = self.0.borrow_mut();
+            let verb = if program == "powershell.exe" {
+                "pid"
+            } else {
+                args[0]
+            };
+            state.calls.push(verb.to_owned());
+            let text = match verb {
+                "/Query" if args.contains(&"/XML") => match &state.xml {
+                    Some(xml) => xml.clone(),
+                    None => {
+                        return Ok(task::CommandOutput {
+                            code: Some(1),
+                            stdout: Vec::new(),
+                            stderr: b"ERROR: The system cannot find the file specified.\r\r\n"
+                                .to_vec(),
+                        });
+                    }
+                },
+                "/Query" => format!(
+                    "\"TaskName\",\"Status\",\"Scheduled Task State\"\r\n\"{}\",\"{}\",\"Enabled\"\r\n",
+                    args[2],
+                    if state.pid.is_some() {
+                        "Running"
+                    } else {
+                        "Ready"
+                    }
+                ),
+                "pid" => {
+                    let pid = state.pid_responses.pop_front().unwrap_or(state.pid);
+                    pid.map(|p| p.to_string()).unwrap_or_default()
+                }
+                "/Create" => {
+                    let index = args.iter().position(|a| *a == "/XML").unwrap();
+                    let bytes = std::fs::read(args[index + 1]).unwrap();
+                    state.xml = Some(task::decode_output(&bytes).unwrap());
+                    String::new()
+                }
+                "/Run" => {
+                    let pid = if state.host_pid == 0 {
+                        42
+                    } else {
+                        state.host_pid + 1
+                    };
+                    state.pid = Some(pid);
+                    state.host_pid = pid;
+                    String::new()
+                }
+                "/End" => {
+                    state.pid = None;
+                    String::new()
+                }
+                "/Delete" => {
+                    state.xml = None;
+                    String::new()
+                }
+                _ => return Err(format!("unexpected {program} {args:?}")),
+            };
+            Ok(task::CommandOutput {
+                code: Some(0),
+                stdout: text.into_bytes(),
+                stderr: Vec::new(),
+            })
+        }
+    }
+    impl Manager for Fake {
+        fn host_status(&self, dir: &Path, _: Duration) -> Value {
+            let state = self.0.borrow();
+            json!({"running":state.host_pid != 0,"owner":"service","pid":state.host_pid,"dataDir":dir})
+        }
+        fn stop_host(&self, _: &Path, pid: u32, _: Duration) -> Result<Value, String> {
+            let mut state = self.0.borrow_mut();
+            state.calls.push("graceful-stop".into());
+            if state.refuse_stop {
+                return Err("pid accepted the stop but has not exited before timeout".into());
+            }
+            if !state.keep_pid {
+                state.pid = None;
+            }
+            Ok(json!({"stopped": true, "pid": pid}))
+        }
+        fn stop_timeout(&self) -> Duration {
+            if self.0.borrow().keep_pid {
+                Duration::from_millis(20)
+            } else {
+                Duration::from_secs(5)
+            }
+        }
+    }
+    fn context<'a>(fake: &'a Fake, dir: &'a Path) -> Context<'a> {
+        Context {
+            runner: fake,
+            dir,
+            spec: Spec {
+                exe: dir.join("goat2-host.exe"),
+                data_dir: dir.into(),
+                port: 0,
+                path_env: "test".into(),
+            },
+            name: super::super::windows_task_name(dir),
+            account: "S-1-5-21-123".into(),
+            sid: "S-1-5-21-123".into(),
+            deadline: Instant::now() + Duration::from_secs(20),
+        }
+    }
+    fn temp() -> tempfile::TempDir {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/service-test-fixtures");
+        std::fs::create_dir_all(&root).unwrap();
+        tempfile::tempdir_in(root).unwrap()
+    }
+    fn install() -> ServiceCommand {
+        ServiceCommand::Install {
+            no_start: false,
+            allow_dev_binary: true,
+        }
+    }
+    fn mutations(fake: &Fake) -> Vec<String> {
+        fake.0
+            .borrow()
+            .calls
+            .iter()
+            .filter(|v| matches!(v.as_str(), "/Create" | "/Run" | "/End" | "/Delete"))
+            .cloned()
+            .collect()
+    }
+    #[test]
+    fn foreign_tasks_never_mutate() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let ctx = context(&fake, tmp.path());
+        let xml = super::super::render_task(&ctx.spec, &ctx.account).unwrap();
+        for bad in [
+            xml.replace("goat2-host.exe", "foreign.exe"),
+            xml.replace("--wait", "--bad"),
+        ] {
+            fake.0.borrow_mut().xml = Some(bad);
+            for command in [
+                install(),
+                ServiceCommand::Restart,
+                ServiceCommand::Uninstall,
+            ] {
+                assert!(ctx.execute(command).is_err());
+            }
+            assert!(mutations(&fake).is_empty());
+        }
+    }
+    #[test]
+    fn missing_and_install_fresh_and_existing() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let ctx = context(&fake, tmp.path());
+        assert_eq!(
+            ctx.execute(ServiceCommand::Status).unwrap()["installed"],
+            false
+        );
+        assert_eq!(ctx.execute(install()).unwrap()["running"], true);
+        assert_eq!(ctx.execute(install()).unwrap()["running"], true);
+        assert_eq!(
+            mutations(&fake),
+            ["/Create", "/Run", "/End", "/Create", "/Run"]
+        );
+    }
+    #[test]
+    fn install_no_start_does_not_run_task() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let ctx = context(&fake, tmp.path());
+        let report = ctx
+            .execute(ServiceCommand::Install {
+                no_start: true,
+                allow_dev_binary: true,
+            })
+            .unwrap();
+        assert_eq!(report["installed"], true);
+        assert_eq!(report["running"], false);
+        assert_eq!(mutations(&fake), ["/Create"]);
+    }
+    #[test]
+    fn mismatched_pid_is_not_running() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let ctx = context(&fake, tmp.path());
+        fake.0.borrow_mut().xml = Some(super::super::render_task(&ctx.spec, &ctx.account).unwrap());
+        {
+            let mut state = fake.0.borrow_mut();
+            state.pid = Some(42);
+            state.host_pid = 99;
+        }
+        assert_eq!(
+            ctx.execute(ServiceCommand::Status).unwrap()["running"],
+            false
+        );
+    }
+    #[test]
+    fn restart_waits_for_old_pid_and_uninstall_keeps_data() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let ctx = context(&fake, tmp.path());
+        ctx.execute(install()).unwrap();
+        std::fs::write(tmp.path().join("keep"), "data").unwrap();
+        fake.0
+            .borrow_mut()
+            .pid_responses
+            .extend([Some(42), Some(42), None]);
+        {
+            let mut state = fake.0.borrow_mut();
+            state.pid = Some(42);
+        }
+        assert_eq!(
+            ctx.execute(ServiceCommand::Restart).unwrap()["running"],
+            true
+        );
+        let calls = fake.0.borrow().calls.clone();
+        let end = calls.iter().position(|v| v == "/End").unwrap();
+        let run = calls.iter().rposition(|v| v == "/Run").unwrap();
+        let stop = calls.iter().position(|v| v == "graceful-stop").unwrap();
+        assert!(stop < end && end < run);
+        assert!(calls[stop + 1..end].iter().filter(|v| *v == "pid").count() >= 2);
+        ctx.execute(ServiceCommand::Uninstall).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("keep")).unwrap(),
+            "data"
+        );
+    }
+    #[test]
+    fn timeout_or_foreign_host_never_ends_task() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let ctx = context(&fake, tmp.path());
+        ctx.execute(install()).unwrap();
+        fake.0.borrow_mut().refuse_stop = true;
+        assert!(ctx.execute(ServiceCommand::Restart).is_err());
+        assert!(!mutations(&fake).contains(&"/End".to_owned()));
+        fake.0.borrow_mut().host_pid = 99;
+        assert!(ctx.execute(ServiceCommand::Uninstall).is_err());
+        assert!(!mutations(&fake).contains(&"/End".to_owned()));
+        assert!(!mutations(&fake).contains(&"/Delete".to_owned()));
+    }
+    #[test]
+    fn lingering_scheduler_pid_refuses_end() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let ctx = context(&fake, tmp.path());
+        ctx.execute(install()).unwrap();
+        fake.0.borrow_mut().keep_pid = true;
+        assert!(ctx.execute(ServiceCommand::Uninstall).is_err());
+        assert!(!mutations(&fake).contains(&"/End".to_owned()));
+        assert!(!mutations(&fake).contains(&"/Delete".to_owned()));
+    }
+}

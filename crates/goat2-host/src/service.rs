@@ -8,6 +8,83 @@ use sha2::{Digest, Sha256};
 pub mod env;
 pub mod launchd;
 pub mod systemd;
+pub mod task;
+pub mod windows;
+
+// Advisory lock serializes GOAT commands. An unrelated editor that ignores it is outside this guarantee.
+#[cfg(unix)]
+pub(crate) fn lock_unit(
+    path: &Path,
+    deadline: std::time::Instant,
+) -> Result<std::fs::File, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|e| format!("service lock: {e}"))?;
+    if !f.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err("service lock is not a regular file".into());
+    }
+    use std::os::fd::AsRawFd;
+    loop {
+        // SAFETY: f is an open descriptor owned by this scope.
+        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(f);
+        }
+        let e = std::io::Error::last_os_error();
+        if e.kind() != std::io::ErrorKind::WouldBlock {
+            return Err(format!("service lock: {e}"));
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err("service lock timed out".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+}
+#[cfg(windows)]
+pub(crate) fn lock_unit(
+    path: &Path,
+    deadline: std::time::Instant,
+) -> Result<std::fs::File, String> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    loop {
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+        {
+            Ok(file) => {
+                let meta = file.metadata().map_err(|e| format!("service lock: {e}"))?;
+                if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                    return Err("service lock is not a regular file".into());
+                }
+                return Ok(file);
+            }
+            Err(e) if e.raw_os_error() == Some(32) => {
+                if std::time::Instant::now() >= deadline {
+                    return Err("service lock timed out".into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(e) => return Err(format!("service lock: {e}")),
+        }
+    }
+}
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn lock_unit(_: &Path, _: std::time::Instant) -> Result<std::fs::File, String> {
+    Err("service management is not supported on this OS".into())
+}
 
 /// Dispatch to the service manager supported by this operating system.
 pub fn dispatch(
@@ -18,7 +95,11 @@ pub fn dispatch(
     {
         launchd::dispatch(command, dir)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        windows::dispatch(command, dir)
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         systemd::dispatch(command, dir, std::env::consts::OS)
     }
@@ -258,17 +339,26 @@ pub(crate) fn render_unit_s4b(spec: &Spec) -> Result<String, String> {
 /// so a path with % is refused (as Pen does).
 pub fn render_task(spec: &Spec, account: &str) -> Result<String, String> {
     check(spec, &['%', '"'], "task")?;
-    let arguments: Vec<String> = args(spec).iter().map(|a| win_quote(a)).collect();
-    let (exe, user, arguments) = (
+    if account.is_empty() || bad_text(account) {
+        return Err("task requires an account without control characters".into());
+    }
+    let name = windows_task_name(&spec.data_dir);
+    let mut task_args = args(spec);
+    task_args.extend(["--service-unit".to_owned(), name.clone()]);
+    let arguments: Vec<String> = task_args.iter().map(|a| win_quote(a)).collect();
+    let (exe, user, arguments, uri, description) = (
         xml_text(&spec.exe.to_string_lossy()),
         xml_text(account),
         xml_text(&arguments.join(" ")),
+        xml_text(&name),
+        xml_text(&format!("{MARKER}: data-dir={}", spec.data_dir.display())),
     );
     Ok(format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Description>{MARKER}</Description>
+    <URI>{uri}</URI>
+    <Description>{description}</Description>
   </RegistrationInfo>
   <Triggers>
     <LogonTrigger>
@@ -287,7 +377,7 @@ pub fn render_task(spec: &Spec, account: &str) -> Result<String, String> {
     <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
     <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-    <AllowHardTerminate>true</AllowHardTerminate>
+    <AllowHardTerminate>false</AllowHardTerminate>
     <StartWhenAvailable>false</StartWhenAvailable>
     <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
     <IdleSettings>
@@ -315,6 +405,19 @@ pub fn render_task(spec: &Spec, account: &str) -> Result<String, String> {
 </Task>
 "#
     ))
+}
+
+/// Task Scheduler path for this data directory.
+pub fn windows_task_name(data_dir: &Path) -> String {
+    format!("\\GOAT 2\\{}", unit_base(data_dir))
+}
+
+/// Encode a Task Scheduler XML document as UTF-16LE with the required byte-order mark.
+/// Pen uses the same encoding in `pen/internal/cli/service_task.go:82-94`.
+pub fn task_xml_utf16(xml: &str) -> Vec<u8> {
+    let mut bytes = vec![0xff, 0xfe];
+    bytes.extend(xml.encode_utf16().flat_map(u16::to_le_bytes));
+    bytes
 }
 
 /// One Windows command-line argument (CommandLineToArgvW rules): quoted, backslashes doubled only
@@ -368,6 +471,31 @@ pub fn task_name(data_dir: &Path, account: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn task_xml_escapes_values_and_encodes_utf16le() {
+        let spec = Spec {
+            exe: "/opt/a&b/goat2-host.exe".into(),
+            data_dir: "/home/한<글/data".into(),
+            port: 0,
+            path_env: "/bin".into(),
+        };
+        let xml = render_task(&spec, "DOMAIN\\a&b").unwrap();
+        assert!(xml.contains("/opt/a&amp;b/goat2-host.exe"));
+        assert!(xml.contains("/home/한&lt;글/data"));
+        assert!(xml.contains("DOMAIN\\a&amp;b"));
+        assert!(xml.contains(&format!("<URI>{}</URI>", windows_task_name(&spec.data_dir))));
+        assert!(xml.contains("data-dir=/home/한&lt;글/data"));
+        assert!(xml.contains("&quot;--service-unit&quot;"));
+        let bytes = task_xml_utf16(&xml);
+        assert_eq!(&bytes[..2], &[0xff, 0xfe]);
+        let units: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+            .collect();
+        assert_eq!(String::from_utf16(&units).unwrap(), xml);
+        assert!(render_task(&spec, "bad\naccount").is_err());
+        assert!(render_task(&spec, "").is_err());
+    }
     #[test]
     fn names_are_stable_and_distinct_from_v1_and_pen() {
         let d = home().unwrap().join(".goat2");

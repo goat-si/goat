@@ -1,0 +1,666 @@
+//! Task Scheduler output parsing, based on the Windows capture in `fixtures/`.
+
+use std::time::Duration;
+
+/// A completed manager command. Keep both streams and the numeric exit code for
+/// fail-closed handling of the captured schtasks not-found response.
+#[derive(Debug)]
+pub struct CommandOutput {
+    pub code: Option<i32>,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+/// The scheduler command seam; real commands and scripted tests share it.
+pub trait Runner {
+    fn run(&self, program: &str, args: &[&str], timeout: Duration)
+    -> Result<CommandOutput, String>;
+}
+
+/// Run a scheduler command with bounded execution and byte-preserving output.
+pub struct ProcessRunner;
+
+impl Runner for ProcessRunner {
+    fn run(
+        &self,
+        program: &str,
+        args: &[&str],
+        timeout: Duration,
+    ) -> Result<CommandOutput, String> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| format!("scheduler runtime: {e}"))?;
+        rt.block_on(async {
+            let mut command = tokio::process::Command::new(program);
+            command
+                .args(args)
+                .kill_on_drop(true)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            let child = command.spawn().map_err(|e| format!("{program}: {e}"))?;
+            let output = tokio::time::timeout(timeout, child.wait_with_output())
+                .await
+                .map_err(|_| format!("{program} timed out"))?
+                .map_err(|e| format!("{program}: {e}"))?;
+            Ok(CommandOutput {
+                code: output.status.code(),
+                stdout: output.stdout,
+                stderr: output.stderr,
+            })
+        })
+    }
+}
+
+/// Interpret only the exact Windows not-found result captured in the fixture.
+/// Successful calls return their decoded stdout; all other results are errors.
+pub fn query_xml_result(output: &CommandOutput) -> Result<Option<String>, String> {
+    if output.code == Some(0) {
+        return decode_output(&output.stdout).map(Some);
+    }
+    if output.code == Some(1)
+        && output.stdout.is_empty()
+        && output.stderr == b"ERROR: The system cannot find the file specified.\r\r\n"
+    {
+        return Ok(None);
+    }
+    Err("cannot inspect scheduled task; refusing change".into())
+}
+
+/// Decode schtasks output: XML queries may use UTF-8 despite declaring UTF-16,
+/// or contain UTF-16LE with or without a byte-order mark.
+pub fn decode_output(bytes: &[u8]) -> Result<String, String> {
+    let utf16 =
+        bytes.starts_with(&[0xff, 0xfe]) || (bytes.len() >= 4 && bytes[1] == 0 && bytes[3] == 0);
+    if utf16 {
+        let bytes = bytes.strip_prefix(&[0xff, 0xfe]).unwrap_or(bytes);
+        if !bytes.len().is_multiple_of(2) {
+            return Err("odd-length UTF-16 output".into());
+        }
+        let units: Vec<_> = bytes
+            .chunks_exact(2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+            .collect();
+        String::from_utf16(&units).map_err(|_| "invalid UTF-16 output".into())
+    } else {
+        std::str::from_utf8(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes))
+            .map(str::to_owned)
+            .map_err(|_| "invalid UTF-8 output".into())
+    }
+}
+
+/// Parse a single CSV line, preserving commas and escaped quotes in quoted fields.
+fn csv_line(line: &str) -> Result<Vec<String>, String> {
+    let mut fields = Vec::new();
+    let mut chars = line.chars().peekable();
+    loop {
+        let mut field = String::new();
+        if chars.next() != Some('"') {
+            return Err("expected quoted CSV field".into());
+        }
+        loop {
+            match chars.next() {
+                Some('"') if chars.peek() == Some(&'"') => {
+                    chars.next();
+                    field.push('"');
+                }
+                Some('"') => break,
+                Some(c) => field.push(c),
+                None => return Err("unterminated CSV field".into()),
+            }
+        }
+        fields.push(field);
+        match chars.next() {
+            Some(',') => continue,
+            None => return Ok(fields),
+            _ => return Err("invalid CSV separator".into()),
+        }
+    }
+}
+
+/// State and enabled flag from `schtasks /Query /FO CSV /V`; reject ambiguity.
+pub fn parse_state(csv: &str, task_name: &str) -> Result<(bool, bool), String> {
+    let mut lines = csv.lines().filter(|line| !line.trim().is_empty());
+    let header = csv_line(
+        lines
+            .next()
+            .ok_or("missing CSV header")?
+            .trim_end_matches('\r'),
+    )?;
+    let row = csv_line(
+        lines
+            .next()
+            .ok_or("missing CSV row")?
+            .trim_end_matches('\r'),
+    )?;
+    if lines.next().is_some() || header.len() != row.len() {
+        return Err("ambiguous task CSV".into());
+    }
+    let column = |name: &str| -> Result<&str, String> {
+        let mut matches = header
+            .iter()
+            .enumerate()
+            .filter(|(_, h)| h.as_str() == name);
+        let index = matches
+            .next()
+            .ok_or_else(|| format!("missing {name} column"))?
+            .0;
+        if matches.next().is_some() {
+            return Err(format!("duplicate {name} column"));
+        }
+        Ok(&row[index])
+    };
+    if !column("TaskName")?.eq_ignore_ascii_case(task_name) {
+        return Err("task CSV names a different task".into());
+    }
+    let running = match column("Status")? {
+        "Running" => true,
+        "Ready" | "Disabled" => false,
+        _ => return Err("unknown task state".into()),
+    };
+    let enabled = match column("Scheduled Task State")? {
+        "Enabled" => true,
+        "Disabled" => false,
+        _ => return Err("unknown task enabled state".into()),
+    };
+    Ok((running, enabled))
+}
+
+/// Parse the COM query's sole EnginePID. An empty result means no running instance.
+pub fn parse_engine_pid(output: &str) -> Result<Option<u32>, String> {
+    let mut lines = output.lines().map(str::trim).filter(|s| !s.is_empty());
+    let Some(first) = lines.next() else {
+        return Ok(None);
+    };
+    let pid = first.parse::<u32>().map_err(|_| "invalid task EnginePID")?;
+    if pid == 0 || lines.next().is_some() {
+        return Err("ambiguous task EnginePID".into());
+    }
+    Ok(Some(pid))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const CAPTURE: &str = include_str!("fixtures/schtasks-windows-capture.txt");
+
+    #[test]
+    fn captured_csv_and_ambiguity() {
+        let part = CAPTURE
+            .split_once("## schtasks /Query /TN \"\\pen-user-2ccbd9f2\" /FO CSV /V")
+            .unwrap()
+            .1;
+        let csv = part
+            .split_once('\n')
+            .unwrap()
+            .1
+            .split_once("\n\n")
+            .unwrap()
+            .0;
+        assert_eq!(
+            parse_state(csv, "\\pen-user-2ccbd9f2").unwrap(),
+            (true, true)
+        );
+        assert!(parse_state(csv, "\\foreign").is_err());
+        assert!(
+            parse_state(
+                &format!("{csv}\n{}", csv.lines().nth(1).unwrap()),
+                "\\pen-user-2ccbd9f2"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn utf8_and_utf16_xml_query_decoding() {
+        let xml = CAPTURE
+            .split_once("<?xml")
+            .unwrap()
+            .1
+            .split_once("## (end of XML")
+            .unwrap()
+            .0
+            .trim_end();
+        let xml = format!("<?xml{xml}");
+        assert_eq!(decode_output(xml.as_bytes()).unwrap(), xml);
+        let bytes = super::super::task_xml_utf16(&xml);
+        assert_eq!(decode_output(&bytes).unwrap(), xml);
+        assert_eq!(decode_output(&bytes[2..]).unwrap(), xml);
+        assert!(decode_output(&[0xff, 0xfe, 1]).is_err());
+    }
+
+    #[test]
+    fn com_pid_must_be_single_nonzero_integer() {
+        assert_eq!(parse_engine_pid("6684\r\n").unwrap(), Some(6684));
+        assert_eq!(parse_engine_pid("").unwrap(), None);
+        assert!(parse_engine_pid("6684\n1234").is_err());
+        assert!(parse_engine_pid("0").is_err());
+    }
+
+    #[test]
+    fn only_captured_not_found_is_absent() {
+        let mut output = CommandOutput {
+            code: Some(1),
+            stdout: Vec::new(),
+            stderr: b"ERROR: The system cannot find the file specified.\r\r\n".to_vec(),
+        };
+        assert_eq!(query_xml_result(&output).unwrap(), None);
+        output.stdout = b"unexpected".to_vec();
+        assert!(query_xml_result(&output).is_err());
+        output.stdout.clear();
+        output.code = Some(2);
+        assert!(query_xml_result(&output).is_err());
+        output.code = Some(1);
+        output.stderr = b"ERROR: Access is denied.\r\r\n".to_vec();
+        assert!(query_xml_result(&output).is_err());
+        output.code = Some(0);
+        output.stdout = super::super::task_xml_utf16("<Task/>");
+        assert_eq!(
+            query_xml_result(&output).unwrap().as_deref(),
+            Some("<Task/>")
+        );
+    }
+}
+
+/// Strict XML subset used for inspecting scheduler definitions; unsupported XML fails closed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct XmlElement {
+    pub name: String,
+    pub attrs: std::collections::BTreeMap<String, String>,
+    pub children: Vec<XmlElement>,
+    pub text: String,
+}
+
+struct XmlParser<'a> {
+    rest: &'a str,
+}
+
+impl<'a> XmlParser<'a> {
+    fn space(&mut self) {
+        self.rest = self.rest.trim_start_matches([' ', '\t', '\r', '\n']);
+    }
+    fn take(&mut self, prefix: &str) -> bool {
+        if let Some(rest) = self.rest.strip_prefix(prefix) {
+            self.rest = rest;
+            true
+        } else {
+            false
+        }
+    }
+    fn name(&mut self) -> Result<String, String> {
+        let len = self
+            .rest
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'-' | b'.'))
+            .count();
+        if len == 0
+            || !self.rest.as_bytes()[0].is_ascii_alphabetic()
+                && !matches!(self.rest.as_bytes()[0], b'_' | b':')
+        {
+            return Err("invalid XML name".into());
+        }
+        let (name, rest) = self.rest.split_at(len);
+        self.rest = rest;
+        Ok(name.to_owned())
+    }
+    fn quoted(&mut self) -> Result<String, String> {
+        let quote = self
+            .rest
+            .chars()
+            .next()
+            .filter(|c| matches!(c, '\'' | '"'))
+            .ok_or("missing XML attribute quote")?;
+        self.rest = &self.rest[1..];
+        let end = self.rest.find(quote).ok_or("unterminated XML attribute")?;
+        let value = &self.rest[..end];
+        if value.contains('<') {
+            return Err("invalid XML attribute".into());
+        }
+        self.rest = &self.rest[end + 1..];
+        xml_decode(value)
+    }
+    fn attributes(
+        &mut self,
+        end: &str,
+    ) -> Result<std::collections::BTreeMap<String, String>, String> {
+        let mut attrs = std::collections::BTreeMap::new();
+        loop {
+            let before = self.rest.len();
+            self.space();
+            if self.rest.starts_with(end) || end == ">" && self.rest.starts_with("/>") {
+                break;
+            }
+            if before == self.rest.len() {
+                return Err("missing XML attribute separator".into());
+            }
+            let name = self.name()?;
+            self.space();
+            if !self.take("=") {
+                return Err("missing XML attribute equals".into());
+            }
+            self.space();
+            let value = self.quoted()?;
+            if attrs.insert(name, value).is_some() {
+                return Err("duplicate XML attribute".into());
+            }
+        }
+        Ok(attrs)
+    }
+    fn element(&mut self, depth: usize) -> Result<XmlElement, String> {
+        if depth > 64 || !self.take("<") {
+            return Err("invalid XML element".into());
+        }
+        let name = self.name()?;
+        let attrs = self.attributes(">")?;
+        let mut element = XmlElement {
+            name,
+            attrs,
+            children: Vec::new(),
+            text: String::new(),
+        };
+        if self.take("/>") {
+            return Ok(element);
+        }
+        if !self.take(">") {
+            return Err("unterminated XML start tag".into());
+        }
+        loop {
+            if self.take("</") {
+                let closing = self.name()?;
+                self.space();
+                if closing != element.name || !self.take(">") {
+                    return Err("mismatched XML close tag".into());
+                }
+                return Ok(element);
+            }
+            if self.rest.is_empty() {
+                return Err("unclosed XML element".into());
+            }
+            if self.rest.starts_with('<') {
+                element.children.push(self.element(depth + 1)?);
+            } else {
+                let end = self.rest.find('<').unwrap_or(self.rest.len());
+                element.text.push_str(&xml_decode(&self.rest[..end])?);
+                self.rest = &self.rest[end..];
+            }
+        }
+    }
+}
+
+fn xml_decode(value: &str) -> Result<String, String> {
+    let mut out = String::new();
+    let mut rest = value;
+    while let Some(index) = rest.find('&') {
+        out.push_str(&rest[..index]);
+        rest = &rest[index + 1..];
+        let end = rest.find(';').ok_or("unterminated XML entity")?;
+        let entity = &rest[..end];
+        let c = match entity {
+            "amp" => '&',
+            "lt" => '<',
+            "gt" => '>',
+            "quot" => '"',
+            "apos" => '\'',
+            _ => {
+                let number = if let Some(hex) = entity.strip_prefix("#x") {
+                    if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        return Err("invalid XML character reference".into());
+                    }
+                    u32::from_str_radix(hex, 16)
+                } else if let Some(dec) = entity.strip_prefix('#') {
+                    if dec.is_empty() || !dec.bytes().all(|b| b.is_ascii_digit()) {
+                        return Err("invalid XML character reference".into());
+                    }
+                    dec.parse()
+                } else {
+                    return Err("unknown XML entity".into());
+                };
+                char::from_u32(number.map_err(|_| "invalid XML character reference")?)
+                    .ok_or("invalid XML character reference")?
+            }
+        };
+        out.push(c);
+        rest = &rest[end + 1..];
+    }
+    out.push_str(rest);
+    if out.chars().any(|c| {
+        !matches!(c, '\t' | '\n' | '\r') && (c < ' ' || c == '\u{fffe}' || c == '\u{ffff}')
+    }) || out.contains("]]>")
+    {
+        return Err("invalid XML character".into());
+    }
+    Ok(out)
+}
+
+/// Compare a scheduler task with the rendered definition, allowing element order to differ.
+/// Task Scheduler resolves the principal account to its SID, while the logon trigger retains
+/// the account name. All attributes and children are checked to avoid overlooking extra actions.
+pub fn verify_xml_owned(
+    xml: &str,
+    spec: &super::Spec,
+    account: &str,
+    sid: &str,
+) -> Result<(), String> {
+    if sid.is_empty() {
+        return Err("missing account SID".into());
+    }
+    let actual = parse_xml(xml)?;
+    let mut expected = parse_xml(&super::render_task(spec, account)?)?;
+    let principal = expected
+        .children
+        .iter_mut()
+        .find(|e| e.name == "Principals")
+        .and_then(|e| e.children.iter_mut().find(|e| e.name == "Principal"))
+        .and_then(|e| e.children.iter_mut().find(|e| e.name == "UserId"))
+        .ok_or("missing rendered principal")?;
+    principal.text = sid.to_owned();
+    if !xml_equal(&actual, &expected, "") {
+        return Err("foreign or changed scheduled task; refusing change".into());
+    }
+    Ok(())
+}
+
+fn xml_equal(a: &XmlElement, b: &XmlElement, parent: &str) -> bool {
+    if a.name != b.name || a.attrs != b.attrs {
+        return false;
+    }
+    if b.children.is_empty() {
+        if !a.children.is_empty() {
+            return false;
+        }
+        return a.text == b.text;
+    }
+    if !a.text.trim().is_empty() || !b.text.trim().is_empty() {
+        return false;
+    }
+    let mut used = vec![false; b.children.len()];
+    let path = format!("{parent}/{}", b.name);
+    for child in &a.children {
+        let Some(index) = b
+            .children
+            .iter()
+            .enumerate()
+            .position(|(i, candidate)| !used[i] && xml_equal(child, candidate, &path))
+        else {
+            return false;
+        };
+        used[index] = true;
+    }
+    b.children
+        .iter()
+        .enumerate()
+        .all(|(i, child)| used[i] || optional_default(&path, &child.name))
+}
+
+// Only values that Task Scheduler may omit because they equal its default. In particular,
+// AllowHardTerminate=false is required: its default is true, so absence must not authorize a stop.
+fn optional_default(parent: &str, name: &str) -> bool {
+    matches!(
+        (parent, name),
+        ("/Task/Triggers/LogonTrigger", "Enabled")
+            | ("/Task/Principals/Principal", "RunLevel")
+            | (
+                "/Task/Settings",
+                "MultipleInstancesPolicy"
+                    | "StartWhenAvailable"
+                    | "RunOnlyIfNetworkAvailable"
+                    | "AllowStartOnDemand"
+                    | "Enabled"
+                    | "Hidden"
+                    | "RunOnlyIfIdle"
+                    | "WakeToRun"
+            )
+            | ("/Task/Settings/IdleSettings", "RestartOnIdle")
+    )
+}
+
+/// Parse one scheduler XML document with no DTD, comments or processing instructions.
+pub fn parse_xml(input: &str) -> Result<XmlElement, String> {
+    if input.len() > 1024 * 1024 {
+        return Err("XML document too large".into());
+    }
+    let mut p = XmlParser {
+        rest: input.strip_prefix('\u{feff}').unwrap_or(input),
+    };
+    p.space();
+    if p.take("<?xml") {
+        let attrs = p.attributes("?>")?;
+        if !p.take("?>")
+            || attrs.get("version").map(String::as_str) != Some("1.0")
+            || attrs
+                .keys()
+                .any(|k| !matches!(k.as_str(), "version" | "encoding" | "standalone"))
+        {
+            return Err("invalid XML declaration".into());
+        }
+        p.space();
+    }
+    let root = p.element(0)?;
+    p.space();
+    if !p.rest.is_empty() {
+        return Err("trailing XML content".into());
+    }
+    Ok(root)
+}
+
+#[cfg(test)]
+mod xml_tests {
+    use super::*;
+    const CAPTURE: &str = include_str!("fixtures/schtasks-windows-capture.txt");
+
+    fn spec() -> super::super::Spec {
+        super::super::Spec {
+            exe: "/opt/a&b/goat2-host.exe".into(),
+            data_dir: "/home/test/data".into(),
+            port: 0,
+            path_env: "/bin".into(),
+        }
+    }
+
+    #[test]
+    fn captured_pen_and_rendered_task() {
+        let xml = format!(
+            "<?xml{}",
+            CAPTURE
+                .split_once("<?xml")
+                .unwrap()
+                .1
+                .split_once("## (end of XML")
+                .unwrap()
+                .0
+                .trim_end()
+        );
+        assert_eq!(parse_xml(&xml).unwrap().name, "Task");
+        assert!(verify_xml_owned(&xml, &spec(), "DOMAIN\\user", "S-1-5-21-123").is_err());
+        let rendered = super::super::render_task(&spec(), "DOMAIN\\user").unwrap();
+        assert!(verify_xml_owned(&rendered, &spec(), "DOMAIN\\user", "DOMAIN\\user").is_ok());
+        let sid_xml = rendered.replacen(
+            "<Principal id=\"Author\">\n      <UserId>DOMAIN\\user</UserId>",
+            "<Principal id=\"Author\">\n      <UserId>S-1-5-21-123</UserId>",
+            1,
+        );
+        assert!(verify_xml_owned(&sid_xml, &spec(), "DOMAIN\\user", "S-1-5-21-123").is_ok());
+        assert!(
+            verify_xml_owned(
+                &rendered.replace("goat2-host.exe", "foreign.exe"),
+                &spec(),
+                "DOMAIN\\user",
+                "DOMAIN\\user"
+            )
+            .is_err()
+        );
+        assert!(
+            verify_xml_owned(
+                &rendered.replace("--wait", "--evil"),
+                &spec(),
+                "DOMAIN\\user",
+                "DOMAIN\\user"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn windows_defaults_may_be_omitted_but_changes_and_extra_actions_refuse() {
+        let xml = super::super::render_task(&spec(), "SID").unwrap();
+        let normalized = [
+            "<Enabled>true</Enabled>",
+            "<RunLevel>LeastPrivilege</RunLevel>",
+            "<StartWhenAvailable>false</StartWhenAvailable>",
+            "<RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>",
+            "<AllowStartOnDemand>true</AllowStartOnDemand>",
+            "<Hidden>false</Hidden>",
+            "<RunOnlyIfIdle>false</RunOnlyIfIdle>",
+            "<WakeToRun>false</WakeToRun>",
+        ]
+        .iter()
+        .fold(xml.clone(), |s, item| s.replace(item, ""));
+        assert!(verify_xml_owned(&normalized, &spec(), "SID", "SID").is_ok());
+        for bad in [
+            normalized.replace(
+                "</Actions>",
+                "<Exec><Command>foreign</Command></Exec></Actions>",
+            ),
+            normalized.replace("</Triggers>", "<BootTrigger/></Triggers>"),
+            normalized.replace(
+                "<StopIfGoingOnBatteries>false",
+                "<StopIfGoingOnBatteries>true",
+            ),
+            normalized.replace("<AllowHardTerminate>false</AllowHardTerminate>", ""),
+            normalized.replace("<AllowHardTerminate>false", "<AllowHardTerminate>true"),
+        ] {
+            assert!(verify_xml_owned(&bad, &spec(), "SID", "SID").is_err());
+        }
+    }
+
+    #[test]
+    fn xml_subset_rejects_unsafe_or_ambiguous_input() {
+        for xml in [
+            "<!DOCTYPE Task><Task/>",
+            "<Task>&other;</Task>",
+            "<Task><![CDATA[x]]></Task>",
+            "<Task><?pi?></Task>",
+            "<Task><!--comment--></Task>",
+            "<Task><a></Task>",
+            "<Task><a>",
+            "<Task a='1' a=\"2\"/>",
+            "prefix<Task/>",
+            "<Task/>trailing",
+            "<Task/><Task/>",
+            "<Task>&#0;</Task>",
+            "<Task>&#xD800;</Task>",
+            "<Task>&#x+20;</Task>",
+            "<Task a='one'b='two'/>",
+            "<Task>]]></Task>",
+        ] {
+            assert!(parse_xml(xml).is_err(), "accepted {xml:?}");
+        }
+        let tree = parse_xml(
+            "<?xml version='1.0'?><Task a='&apos;'>&quot;hi&quot; &amp; &#65; &#x41;</Task>",
+        )
+        .unwrap();
+        assert_eq!(tree.attrs["a"], "'");
+        assert_eq!(tree.text, "\"hi\" & A A");
+    }
+}
