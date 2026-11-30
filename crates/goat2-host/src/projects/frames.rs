@@ -235,7 +235,20 @@ impl ProjectFrame {
                 Ok(FrameAnswer::Project(
                     projects
                         .delete(&input.project_id, force, Some(&key), threads)
-                        .map_err(|e| Box::new(project_error(e)))?,
+                        .map_err(|e| match e {
+                            // A thread that appeared after the check above reaches the locked cascade,
+                            // whose delete_thread cannot delete in this build: still the missing
+                            // capability, refused before the project changed.
+                            ProjectsError::Operation {
+                                operation: "delete-thread",
+                                ..
+                            } => Box::new(refusal(
+                                AgentSurfaceErrorCode::Unavailable,
+                                "not_available",
+                                "Deleting a project together with its threads is not available in this host build yet; delete or move its threads first.",
+                            )),
+                            other => Box::new(project_error(other)),
+                        })?,
                 ))
             }
             Self::Open {

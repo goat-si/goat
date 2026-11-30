@@ -1468,3 +1468,35 @@ fn a_forced_delete_reusing_a_used_key_is_a_conflict_not_unavailable() {
         .unwrap_err();
     assert_eq!(err.reason, "idempotency_conflict");
 }
+
+/// Review r2 (lane-cc-01) P2: a thread that appears between the frame's check and the locked cascade
+/// still answers not_available.
+#[test]
+fn a_thread_appearing_during_a_forced_delete_still_answers_not_available() {
+    use super::frames::ProjectFrame;
+    struct Appears(std::sync::atomic::AtomicUsize);
+    impl ProjectThreads for Appears {
+        fn thread_ids(&self, _: &ProjectId) -> Result<Vec<ThreadId>, String> {
+            // empty at the frame's check, then a thread
+            if self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                Ok(vec![])
+            } else {
+                Ok(vec![ThreadId::new("late")])
+            }
+        }
+        fn delete_thread(&self, _: &ThreadId) -> Result<(), String> {
+            Err("Deleting threads is not available in this host build yet.".into())
+        }
+    }
+    let env = env();
+    let projects = env.open();
+    projects.create(create("p1", &env.repo("a"))).unwrap();
+    let frame = json!({"type":"delete_project","reqId":"r","clientRequestId":"kl","projectId":"p1","force":true});
+    let err = ProjectFrame::decode(&frame)
+        .unwrap()
+        .unwrap()
+        .run(&projects, &Appears(Default::default()))
+        .unwrap_err();
+    assert_eq!(err.reason, "not_available");
+    assert!(projects.get(&pid("p1"), false).is_some());
+}
