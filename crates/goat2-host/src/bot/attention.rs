@@ -31,6 +31,9 @@ pub struct Attention {
     /// Seq of the newest line not from the person, per thread (filled lazily, kept current by
     /// [noted]).
     news: HashMap<ThreadId, u64>,
+    /// Threads whose news seq is being scanned outside the lock (an append meanwhile records
+    /// its seq in [Attention::news] directly).
+    scanning: std::collections::HashSet<ThreadId>,
     dirty: bool,
 }
 
@@ -101,6 +104,9 @@ pub(crate) fn noted(host: &Host, thread: &ThreadId, lines: &[LogLine]) {
     let mut a = host.inner.bot.attention.lock().expect("attention");
     if let Some(known) = a.news.get_mut(thread) {
         *known = (*known).max(seq);
+    } else if a.scanning.contains(thread) {
+        // A scan is running without the lock: this newer line wins over what it finds.
+        a.news.insert(thread.clone(), seq);
     }
 }
 
@@ -116,9 +122,16 @@ pub(crate) fn serve(host: &Host, mut card: ThreadCard) -> ThreadCard {
     let news = match a.news.get(&card.id) {
         Some(seq) => *seq,
         None => {
-            let seq = scan_news(host, &card.id);
-            a.news.insert(card.id.clone(), seq);
-            seq
+            // The log scan reads disk: never under the attention lock, which every append
+            // (Host::publish -> noted) takes.
+            a.scanning.insert(card.id.clone());
+            drop(a);
+            let scanned = scan_news(host, &card.id);
+            let mut a = host.inner.bot.attention.lock().expect("attention");
+            a.scanning.remove(&card.id);
+            let entry = a.news.entry(card.id.clone()).or_insert(0);
+            *entry = (*entry).max(scanned);
+            *entry
         }
     };
     card.unread = news > read;

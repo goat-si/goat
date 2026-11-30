@@ -2342,3 +2342,39 @@ async fn unread_follows_the_bots_messages_and_mark_read_survives_a_restart() {
     let t = reopen(t).await;
     assert!(!t.host.serve_card(t.host.store().card(&id).unwrap()).unread);
 }
+
+#[tokio::test]
+async fn attention_events_survive_a_restart_and_sequences_continue() {
+    use goat2_host::bot::alerts;
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "ar-1", "ask me").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    assert!(matches!(
+        t.host.request_ask(&me, decision_args("First?")).await,
+        SurfaceResult::NeedsHuman { .. }
+    ));
+    eventually("one event", || alerts::events_after(&t.host, 0).len() == 1).await;
+    let first = alerts::events_after(&t.host, 0)[0].clone();
+    t.fake.finish_turn(&id, "Asked.");
+    eventually("idle", || !running(&t, &id)).await;
+    // Shutdown writes what the writer thread still holds.
+    let t = reopen(t).await;
+    let kept = alerts::events_after(&t.host, 0);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0].event_id, first.event_id);
+    say(&t, &id, "ar-2", "again").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    assert!(matches!(
+        t.host.request_ask(&me, decision_args("Second?")).await,
+        SurfaceResult::NeedsHuman { .. }
+    ));
+    eventually("two events", || alerts::events_after(&t.host, 0).len() == 2).await;
+    let events = alerts::events_after(&t.host, 0);
+    assert!(
+        events[1].sequence > first.sequence,
+        "the sequence never repeats"
+    );
+}
