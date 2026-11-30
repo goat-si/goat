@@ -145,7 +145,9 @@ export function createOpencodeClient() {
         calls.push({ method: "session.prompt", args }); promptReached?.resolve(); await awaitPromptGate(options?.signal);
         if (options?.signal?.aborted && !ignorePromptAbort) throw new Error("fake prompt aborted");
         const text = args.parts[0]?.text ?? "";
-        if (text.includes("text-auth-error")) return data({ info: { error: { name: "ProviderAuthError", data: { statusCode: 401, message: "bad key" } } }, parts: [] });
+        if (text.includes("text-auth-error")) return data({ info: { error: { name: "ProviderAuthError", data: { statusCode: 401, message: "bad key SECRET_OC1_AUTH" } } }, parts: [] });
+        if (text.includes("text-rate-limit")) return data({ info: { error: { name: "APIError", data: { statusCode: 429, message: "rate limited SECRET_OC1_429" } } }, parts: [] });
+        if (text.includes("text-billing-error")) return data({ info: { error: { name: "APIError", data: { statusCode: 402, message: "insufficient credits SECRET_OC1_402" } } }, parts: [] });
         if (text.includes("text-tool")) return data({ info: {}, parts: [{ type: "tool", tool: "bash" }, { type: "text", text: '{"title":"Bad"}' }] });
         if (text.includes("text-garbage")) return data({ info: {}, parts: [{ type: "text", text: "not json" }] });
         return data({ info: {}, parts: [{ type: "text", text: '{"title":"OpenCode 1 Title","needsRefinement":false}' }] });

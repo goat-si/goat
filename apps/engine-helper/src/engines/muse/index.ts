@@ -3,7 +3,9 @@ import { promisify } from "node:util";
 import type { EngineHost, EngineModule, EngineSession } from "../../engine.ts";
 import { errorItem, item } from "../../items.ts";
 import { failureCategory, safeFailure } from "../../failures.ts";
-import { HelperError, type EngineInput, type InitializeParams, type RequestAnswer, type TurnSettings, type TurnStartResult, type SteerResult, type ProbeParams, type ProbeResult } from "../../protocol.ts";
+import { HelperError, type EngineEvent, type EngineInput, type InitializeParams, type RequestAnswer, type TurnSettings, type TurnStartResult, type SteerResult, type ProbeParams, type ProbeResult } from "../../protocol.ts";
+import { createSafeHost } from "../../redact.ts";
+import { clampPercent, isRecord } from "../../usageLimitsCommon.ts";
 import type { ProviderUsageSnapshot, ThreadTokenUsageSnapshot } from "@goat2/contracts-rs";
 import { createMuseHost, museEnvironment } from "./sdk.ts";
 import { buildMuseInputParts, buildMuseTextParts } from "./attachments.ts";
@@ -30,8 +32,6 @@ const count = (value: unknown) => typeof value === "number" && Number.isSafeInte
 const LATEST_DATE_MS = 8.64e15;
 const isDateMillis = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value) && value > 0 && value <= LATEST_DATE_MS;
-const clampPercent = (value: number): number =>
-  Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 0;
 
 /**
  * Parse account-wide Muse `usage/changed` payload into a `ProviderUsageSnapshot`.
@@ -42,14 +42,12 @@ export function parseMuseSubscriptionUsage(
   payload: unknown,
   providerInstanceId: string,
 ): ProviderUsageSnapshot | undefined {
-  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return undefined;
-  const record = payload as Record<string, unknown>;
-  const { observedAtMs, tier, window, weekly } = record;
+  if (!isRecord(payload)) return undefined;
+  const { observedAtMs, tier, window, weekly } = payload;
   if (!isDateMillis(observedAtMs) || typeof tier !== "string") return undefined;
-  if (typeof window !== "object" || window === null || Array.isArray(window)) return undefined;
-  if (typeof weekly !== "object" || weekly === null || Array.isArray(weekly)) return undefined;
-  const win = window as Record<string, unknown>;
-  const wk = weekly as Record<string, unknown>;
+  if (!isRecord(window) || !isRecord(weekly)) return undefined;
+  const win = window;
+  const wk = weekly;
   const windowDurationMins =
     typeof win.windowDurationMins === "number" && Number.isFinite(win.windowDurationMins)
       ? Math.round(win.windowDurationMins)
@@ -96,6 +94,77 @@ export function parseMuseSubscriptionUsage(
   };
 }
 
+// Values GOAT generates (request handles, request item IDs, question IDs, option values) carry
+// no engine text and are matched when an answer comes back: they are kept as generated.
+// Redaction covers every string of an event, whatever its field name, including everything
+// inside Muse's payloads (tool input, args, text, nested objects). Afterwards only the helper's
+// own envelope fields are put back, at their exact paths and only with values from their fixed
+// vocabulary, plus the values GOAT generates (turn IDs, handles), which carry no engine text.
+const vocab = (...values: string[]) => new Set(values);
+const MUSE_STATUSES = vocab("pending", "waiting", "running", "inProgress", "completed", "failed", "cancelled", "interrupted", "declined");
+const MUSE_ITEM_TYPES = vocab("assistant_message", "reasoning", "subagent", "compaction", "command_execution", "file_change", "web_search", "dynamic_tool", "approval_request", "user_input_request", "error", "todo_list", "user_message");
+const MUSE_STREAM_KINDS = vocab("assistant_text", "reasoning_text", "reasoning_summary_text", "plan_text", "command_output", "file_change_output", "unknown");
+const MUSE_REQUEST_KINDS = vocab("approval", "question", "signin");
+const MUSE_STEER_STATUSES = vocab("completed", "cancelled");
+const MUSE_OUTCOMES = vocab("done", "failed", "interrupted");
+const MUSE_DRIVERS = vocab("muse");
+const MUSE_REF_STRENGTHS = vocab("strong", "weak", "none");
+const MUSE_ITEM_REQUEST_KINDS = vocab("command", "file-read", "file-change", "mcp-elicitation", "permission");
+const MUSE_ORIGINS = vocab("provider_native");
+const MUSE_FAILURE_CLASSES = vocab("usage_limit", "provider_error", "transport_error", "permission_error", "validation_error", "unknown");
+const MUSE_STEP_STATUSES = vocab("pending", "running", "completed");
+
+function restoreField(from: any, to: any, field: string, allowed?: Set<string>) {
+  if (!from || !to || typeof from[field] !== "string") return;
+  if (allowed === undefined || allowed.has(from[field])) to[field] = from[field];
+}
+
+function preserveMuseEnvelope(original: EngineEvent, redacted: EngineEvent): EngineEvent {
+  const event = original as any;
+  const cleaned = redacted as any;
+  cleaned.type = event.type;
+  restoreField(event, cleaned, "turnId");
+  restoreField(event, cleaned, "streamKind", MUSE_STREAM_KINDS);
+  restoreField(event, cleaned, "kind", MUSE_REQUEST_KINDS);
+  if (typeof event.status === "string") restoreField(event, cleaned, "status", MUSE_STATUSES);
+  else restoreField(event.status, cleaned.status, "type", MUSE_STEER_STATUSES);
+  restoreField(event.outcome, cleaned.outcome, "type", MUSE_OUTCOMES);
+  restoreField(event.locator, cleaned.locator, "turnId");
+  const item = event.item, out = cleaned.item;
+  if (item && out) {
+    restoreField(item, out, "type", MUSE_ITEM_TYPES);
+    restoreField(item, out, "status", MUSE_STATUSES);
+    restoreField(item, out, "providerTurnId");
+    restoreField(item.nativeItemRef, out.nativeItemRef, "driver", MUSE_DRIVERS);
+    restoreField(item.nativeItemRef, out.nativeItemRef, "strength", MUSE_REF_STRENGTHS);
+    restoreField(item, out, "requestKind", MUSE_ITEM_REQUEST_KINDS);
+    restoreField(item, out, "origin", MUSE_ORIGINS);
+    restoreField(item, out, "driver", MUSE_DRIVERS);
+    restoreField(item.failure, out.failure, "class", MUSE_FAILURE_CLASSES);
+    (item.steps ?? []).forEach((step: any, index: number) => restoreField(step, out.steps?.[index], "status", MUSE_STEP_STATUSES));
+  }
+  if (event.type === "provider_usage") {
+    // Every field in provider_usage is fixed vocabulary, ISO timestamp, finite number, or GOAT's own instanceId.
+    cleaned.usage = event.usage;
+    return cleaned as EngineEvent;
+  }
+  if (event.type === "request_closed" || event.type === "continuation_requested" || event.type === "continuation_withdrawn") cleaned.key = event.key;
+  // The continuation offer's text is GOAT's fixed sentence.
+  if (event.type === "continuation_requested") cleaned.text = event.text;
+  if (event.type !== "request_opened" && event.type !== "session_request_opened") return cleaned as EngineEvent;
+  cleaned.key = event.key; cleaned.itemId = event.itemId;
+  // A question's summary is GOAT's fixed text, never Muse's.
+  if (event.kind === "question") cleaned.summary = event.summary;
+  if (event.item && cleaned.item) {
+    cleaned.item.id = event.item.id; cleaned.item.requestId = event.item.requestId;
+    (event.item.questions ?? []).forEach((question: any, index: number) => {
+      const target = cleaned.item.questions[index]; target.id = question.id;
+      (question.options ?? []).forEach((option: any, at: number) => { target.options[at].value = option.value; });
+    });
+  }
+  return cleaned as EngineEvent;
+}
+
 // Adapted from adapter.ts:250-299, 1255-1460 and museInbox.ts:11-48 at 916b5ccc1b2.
 class MuseSession implements EngineSession {
   readonly engineRef: string;
@@ -123,8 +192,6 @@ class MuseSession implements EngineSession {
   private usage: ThreadTokenUsageSnapshot | undefined;
   private first: boolean;
   private model: string;
-  private readonly secrets: string[];
-  private readonly deltaTails = new Map<string, string>();
   private readonly deltaKinds = new Map<string, "assistant_text" | "reasoning_text" | "command_output">();
   private readonly native: Host;
   private readonly params: InitializeParams;
@@ -132,72 +199,7 @@ class MuseSession implements EngineSession {
   constructor(native: Host, params: InitializeParams, host: EngineHost, id: string) {
     this.native = native;
     this.params = params;
-    this.secrets = [...new Set([params.mcp?.bearerToken, ...Object.entries(environment(params)).filter(([key]) => /(?:token|secret|password|api.?key|credential|authorization)/i.test(key)).map(([, value]) => value)].filter((value): value is string => typeof value === "string" && value.length >= 4))];
-    const clean = (value: any, key = ""): any => {
-      if (typeof value === "string") return this.redact(value);
-      if (Array.isArray(value)) return value.map((entry) => clean(entry));
-      if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([name, entry]) => [name, /^(?:api.?key|password|secret|access.?token|bearer.?token|authorization)$/i.test(name) ? "[redacted]" : clean(entry, name)]));
-      return value;
-    };
-    // Values GOAT generates (request handles, request item IDs, question IDs, option values) carry
-    // no engine text and are matched when an answer comes back: they are kept as generated.
-    // Redaction covers every string of an event, whatever its field name, including everything
-    // inside Muse's payloads (tool input, args, text, nested objects). Afterwards only the helper's
-    // own envelope fields are put back, at their exact paths and only with values from their fixed
-    // vocabulary, plus the values GOAT generates (turn IDs, handles), which carry no engine text.
-    const vocab = (...values: string[]) => new Set(values);
-    const statuses = vocab("pending", "waiting", "running", "inProgress", "completed", "failed", "cancelled", "interrupted", "declined");
-    const itemTypes = vocab("assistant_message", "reasoning", "subagent", "compaction", "command_execution", "file_change", "web_search", "dynamic_tool", "approval_request", "user_input_request", "error", "todo_list", "user_message");
-    const restore = (from: any, to: any, field: string, allowed?: Set<string>) => {
-      if (!from || !to || typeof from[field] !== "string") return;
-      if (allowed === undefined || allowed.has(from[field])) to[field] = from[field];
-    };
-    const envelope = (event: any, cleaned: any) => {
-      cleaned.type = event.type;
-      restore(event, cleaned, "turnId");
-      restore(event, cleaned, "streamKind", vocab("assistant_text", "reasoning_text", "reasoning_summary_text", "plan_text", "command_output", "file_change_output", "unknown"));
-      restore(event, cleaned, "kind", vocab("approval", "question", "signin"));
-      if (typeof event.status === "string") restore(event, cleaned, "status", statuses);
-      else restore(event.status, cleaned.status, "type", vocab("completed", "cancelled"));
-      restore(event.outcome, cleaned.outcome, "type", vocab("done", "failed", "interrupted"));
-      restore(event.locator, cleaned.locator, "turnId");
-      const item = event.item, out = cleaned.item;
-      if (!item || !out) return;
-      restore(item, out, "type", itemTypes);
-      restore(item, out, "status", statuses);
-      restore(item, out, "providerTurnId");
-      restore(item.nativeItemRef, out.nativeItemRef, "driver", vocab("muse"));
-      restore(item.nativeItemRef, out.nativeItemRef, "strength", vocab("strong", "weak", "none"));
-      restore(item, out, "requestKind", vocab("command", "file-read", "file-change", "mcp-elicitation", "permission"));
-      restore(item, out, "origin", vocab("provider_native"));
-      restore(item, out, "driver", vocab("muse"));
-      restore(item.failure, out.failure, "class", vocab("usage_limit", "provider_error", "transport_error", "permission_error", "validation_error", "unknown"));
-      (item.steps ?? []).forEach((step: any, index: number) => restore(step, out.steps?.[index], "status", vocab("pending", "running", "completed")));
-    };
-    const keep = (event: any, cleaned: any): any => {
-      envelope(event, cleaned);
-      if (event.type === "provider_usage") {
-        // Every field in provider_usage is fixed vocabulary, ISO timestamp, finite number, or GOAT's own instanceId.
-        cleaned.usage = event.usage;
-        return cleaned;
-      }
-      if (event.type === "request_closed" || event.type === "continuation_requested" || event.type === "continuation_withdrawn") cleaned.key = event.key;
-      // The continuation offer's text is GOAT's fixed sentence.
-      if (event.type === "continuation_requested") cleaned.text = event.text;
-      if (event.type !== "request_opened" && event.type !== "session_request_opened") return cleaned;
-      cleaned.key = event.key; cleaned.itemId = event.itemId;
-      // A question's summary is GOAT's fixed text, never Muse's.
-      if (event.kind === "question") cleaned.summary = event.summary;
-      if (event.item && cleaned.item) {
-        cleaned.item.id = event.item.id; cleaned.item.requestId = event.item.requestId;
-        (event.item.questions ?? []).forEach((question: any, index: number) => {
-          const target = cleaned.item.questions[index]; target.id = question.id;
-          (question.options ?? []).forEach((option: any, at: number) => { target.options[at].value = option.value; });
-        });
-      }
-      return cleaned;
-    };
-    this.host = { ...host, emit: (event) => host.emit(keep(event, clean(event))) };
+    this.host = createSafeHost(host, { params, preserveEnvelope: preserveMuseEnvelope });
     this.engineRef = id;
     this.first = params.resume === null;
     this.model = params.modelSelection.model;
@@ -211,29 +213,17 @@ class MuseSession implements EngineSession {
     void connection.closed.then(() => this.fail("Muse connection closed"), () => this.fail("Muse connection closed"));
     void native.host.exited.then(() => this.fail("Muse process exited"), () => this.fail("Muse process exited"));
   }
-  private redact(value: string): string {
-    for (const secret of this.secrets) value = value.split(secret).join("[redacted]");
-    return value;
-  }
-  // Hold a suffix that could be the beginning of a credential split across deltas.
   private delta(turn: Active, id: string, text: string, final = false, kind: "assistant_text" | "reasoning_text" | "command_output" = "assistant_text") {
     const key = `${turn.id}:${id}`;
-    if (!final && this.deltaKinds.has(key) && this.deltaKinds.get(key) !== kind) return;
-    if (!final) this.deltaKinds.set(key, kind);
-    kind = this.deltaKinds.get(key) ?? kind;
-    let value = this.redact((this.deltaTails.get(key) ?? "") + text);
-    let hold = 0;
-    if (!final) for (const secret of this.secrets) {
-      for (let n = Math.min(secret.length - 1, value.length); n > hold; n--) {
-        if (value.endsWith(secret.slice(0, n))) { hold = n; break; }
-      }
+    if (final) {
+      this.deltaKinds.delete(key);
+      return;
     }
-    if (final) { this.deltaTails.delete(key); this.deltaKinds.delete(key); }
-    else this.deltaTails.set(key, hold ? value.slice(-hold) : "");
-    value = hold ? value.slice(0, -hold) : value;
-    if (value) {
-      if (kind === "assistant_text") this.host.emit({ type: "text_delta", turnId: turn.id, itemId: key, text: value });
-      else this.host.emit({ type: "content_delta", turnId: turn.id, itemId: key, streamKind: kind, text: value });
+    if (this.deltaKinds.has(key) && this.deltaKinds.get(key) !== kind) return;
+    this.deltaKinds.set(key, kind);
+    if (text) {
+      if (kind === "assistant_text") this.host.emit({ type: "text_delta", turnId: turn.id, itemId: key, text });
+      else this.host.emit({ type: "content_delta", turnId: turn.id, itemId: key, streamKind: kind, text });
     }
   }
   private fail(reason: string) {

@@ -1,7 +1,7 @@
 // Adapted from provider-opencode/src/server/v2/capabilities.ts at 916b5ccc1b.
 import type { ProviderCapabilities } from "@goat2/contracts-rs";
 
-const openCode2Capabilities: ProviderCapabilities = {
+export const openCode2Capabilities: ProviderCapabilities = {
   "sessions": {
     "sourceRestriction": "published-ref",
     "executionLocation": "local",

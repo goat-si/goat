@@ -5,7 +5,8 @@ import { HelperError, type EngineInput, type InitializeParams, type LaunchSpec, 
 import { containRejections } from "../../rejections.ts";
 import { fakeSdkPath, loadSdk } from "../../sdkLoader.ts";
 import { classifyCursorRejection } from "./rejections.ts";
-import { cursorMcpServers, cursorSdkModelSelection, makeCursorAgentOptions, redactableExternalMcpSecrets } from "./options.ts";
+import { cursorMcpServers, cursorSdkModelSelection, makeCursorAgentOptions } from "./options.ts";
+import { createSafeHost } from "../../redact.ts";
 import { CursorProjection } from "./projection.ts";
 import { cursorFailure } from "./errors.ts";
 import { CursorCatalogError, fetchCursorCatalog } from "./catalog.ts";
@@ -30,53 +31,6 @@ function cursorSandboxUnsupported(cause: unknown): boolean {
     current = Reflect.get(current, "cause");
   }
   return false;
-}
-
-// Redact credentials from every event and diagnostic emitted by this adapter.
-function safeHost(host: EngineHost, secrets: ReadonlyArray<string>): EngineHost {
-  const orderedSecrets = [...new Set(secrets.filter((secret) => secret.length > 0))].sort(
-    (a, b) => b.length - a.length,
-  );
-  const redact = (value: unknown): unknown => {
-    if (typeof value === "string") {
-      let result = value;
-      for (const secret of orderedSecrets) result = result.split(secret).join("[redacted]");
-      return result.replace(/Bearer\s+[^\s"\x27]+/gi, "Bearer [redacted]");
-    }
-    if (Array.isArray(value)) return value.map(redact);
-    if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, /^(authorization|password|secret|api[_-]?key|access[_-]?token|bearer[_-]?token)$/i.test(k) ? "[redacted]" : redact(v)]));
-    return value;
-  };
-  const tails = new Map<string, { text: string; event: Extract<Parameters<EngineHost["emit"]>[0], { type: "text_delta" | "content_delta" }> }>();
-  const keep = Math.max(0, ...orderedSecrets.map(secret => secret.length - 1));
-  const emitTail = (turnId: string, itemId: string) => {
-    const tail = tails.get(itemId);
-    if (tail?.text) host.emit(redact({ ...tail.event, turnId, itemId, text: tail.text }) as typeof tail.event);
-    tails.delete(itemId);
-  };
-  return {
-    now: host.now,
-    emit: event => {
-      if (event.type === "text_delta" || event.type === "content_delta") {
-        const text = (tails.get(event.itemId)?.text ?? "") + event.text;
-        let cutoff = Math.max(0, text.length - keep);
-        for (const secret of orderedSecrets) {
-          const start = text.indexOf(secret, Math.max(0, cutoff - secret.length + 1));
-          if (start >= 0 && start < cutoff && start + secret.length > cutoff) cutoff = start;
-        }
-        tails.set(event.itemId, { text: text.slice(cutoff), event });
-        if (cutoff) host.emit(redact({ ...event, text: text.slice(0, cutoff) }) as typeof event);
-        return;
-      }
-      if (event.type === "item_completed") emitTail(event.turnId, event.item.id);
-      if (event.type === "turn_finished") {
-        for (const itemId of tails.keys()) emitTail(event.turnId, itemId);
-      }
-      host.emit(redact(event) as typeof event);
-    },
-    log: (level, message) => host.log(level, redact(message) as string),
-    fail: reason => host.fail(redact(reason) as string),
-  };
 }
 
 type Sdk = typeof import("@cursor/sdk") & {
@@ -497,10 +451,9 @@ export const cursorEngine: EngineModule = {
       const shared = await library.createAgentPlatform({ workspaceRef: params.cwd });
       const platform = new library.CursorAgentPlatform(shared.store, shared.checkpointStore, shared.eventStore, shared.eventNotifier, params.cwd);
       const agent = params.resume === null ? await platform.createAgent(options) : await platform.resumeAgent(params.resume, options);
-      const secrets = [key ?? "", params.mcp?.bearerToken ?? "", ...Object.entries(process.env).filter(([name]) => /CURSOR.*(token|secret|password|api.?key)/i.test(name)).map(([, value]) => value ?? ""), ...Object.entries(params.launch?.env ?? {}).filter(([name]) => /token|secret|password|api.?key/i.test(name)).map(([, value]) => value), ...redactableExternalMcpSecrets(params.externalMcpServers)];
       sessionOpen = true;
       const loadCatalog = async () => key === undefined ? [] : fetchCursorCatalog(key).then((result) => result.models, () => { host.log("debug", "Cursor model catalog unavailable"); return []; });
-      return new CursorSession(agent, platform, shared.checkpointStore, params, safeHost(host, secrets), loadCatalog);
+      return new CursorSession(agent, platform, shared.checkpointStore, params, createSafeHost(host, { params, extraSecrets: [key] }), loadCatalog);
     } catch (error) {
       if (error instanceof HelperError) throw error;
       throw new HelperError("start_failed", "Cursor SDK could not open the agent.");
@@ -626,15 +579,7 @@ export const cursorEngine: EngineModule = {
     if (typeof login !== "function") {
       throw new HelperError("unavailable", "Cursor SDK does not support browser sign-in.");
     }
-    const secrets = [
-      ...Object.entries(process.env)
-        .filter(([name]) => /CURSOR.*(token|secret|password|api.?key)/i.test(name))
-        .map(([, value]) => value ?? ""),
-      ...Object.entries(params.launch?.env ?? {})
-        .filter(([name]) => /token|secret|password|api.?key/i.test(name))
-        .map(([, value]) => value),
-    ];
-    return authController.start(params, safeHost(host, secrets), {
+    return authController.start(params, createSafeHost(host, { params }), {
       login: (options) => login(options),
       makePendingStore: () => defaultPendingStore(library.InMemoryCredentialStore),
       currentBackendUrl: () => process.env.CURSOR_BACKEND_URL,

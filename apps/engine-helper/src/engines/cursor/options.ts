@@ -1,7 +1,8 @@
 import type { AgentOptions, McpServerConfig, ModelSelection as SdkModelSelection } from "@cursor/sdk";
 import type { ProviderOptionDescriptor, ServerProviderModel } from "@goat2/contracts-rs";
-import type { ExternalMcpServer, InitializeParams } from "../../protocol.ts";
+import type { InitializeParams } from "../../protocol.ts";
 import { knownRuntimeMode } from "../../runtimeMode.ts";
+export { redactableExternalMcpSecrets } from "../../redact.ts";
 
 // v1 packages/shared/src/model.ts:292-320 getProviderOptionCurrentValue, for dispatch (no reported selection).
 function currentValue(descriptor: ProviderOptionDescriptor): string | boolean | undefined {
@@ -25,28 +26,6 @@ export function cursorSdkModelSelection(selection: InitializeParams["modelSelect
     value: String(option.value),
   }));
   return { id: selection.model === "auto" ? "default" : selection.model, ...(params.length ? { params } : {}) };
-}
-
-const SECRET_ENV_NAME = /token|secret|passw|session|cookie|credential|authoriz|^auth$|api[-_]?key|csrf|xsrf|otp|cvc|cvv/i;
-const MIN_REDACTABLE_SECRET_LEN = 8;
-
-/** Non-poisoning external MCP secret values for Cursor's output redactor (mirrors goat2-engine-api). */
-export function redactableExternalMcpSecrets(servers: ReadonlyArray<ExternalMcpServer> | undefined): string[] {
-  const out: string[] = [];
-  for (const server of servers ?? []) {
-    if (server.transport === "http") {
-      for (const value of Object.values(server.headers)) {
-        if (value.trim().length >= MIN_REDACTABLE_SECRET_LEN) out.push(value);
-      }
-    } else {
-      for (const [key, value] of Object.entries(server.env)) {
-        if (value.trim().length >= MIN_REDACTABLE_SECRET_LEN && SECRET_ENV_NAME.test(key)) {
-          out.push(value);
-        }
-      }
-    }
-  }
-  return out;
 }
 
 // v1 agentOptions.ts:15-44, 46-65, 67-96, 105-141 & provider-core/src/server/goatMcpServers.ts:5-17.

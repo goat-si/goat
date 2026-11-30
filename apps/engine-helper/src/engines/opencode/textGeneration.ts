@@ -1,6 +1,7 @@
 // OpenCode 1.x one-shot structured text generation, ported from GOAT v1
 // packages/provider-opencode/src/server/textGeneration.ts at 916b5ccc1b2.
 import type { EngineHost } from "../../engine.ts";
+import { failureCategory, safeFailure } from "../../failures.ts";
 import { HelperError, type GenerateTextParams, type GenerateTextResult } from "../../protocol.ts";
 import { createDeadlineSignal, parseJsonReply, withTempDir } from "../../textGeneration.ts";
 import { client, sdk, startServer, verifyServerVersion } from "./runtime.ts";
@@ -14,33 +15,47 @@ function parseModelSlug(slug: string): { providerID: string; modelID: string } |
 
 interface PromptFailure {
   readonly name?: string;
+  readonly type?: string;
+  readonly code?: unknown;
   readonly statusCode?: number;
+  readonly message?: string;
 }
 
 function getPromptFailure(error: unknown): PromptFailure | null {
   if (!error || typeof error !== "object") return null;
   const record = error as Record<string, unknown>;
   const name = typeof record.name === "string" && record.name.trim().length > 0 ? record.name.trim() : undefined;
+  const type = typeof record.type === "string" && record.type.trim().length > 0 ? record.type.trim() : undefined;
   const data = record.data && typeof record.data === "object" ? (record.data as Record<string, unknown>) : {};
   const statusCode =
     typeof data.statusCode === "number" && Number.isInteger(data.statusCode) ? data.statusCode : undefined;
-  const hasMessage = typeof data.message === "string" && data.message.trim().length > 0;
-  if (!name && statusCode === undefined && !hasMessage) return null;
+  const code = data.code ?? record.code;
+  const message =
+    typeof data.message === "string" && data.message.trim().length > 0 ? data.message.trim() : undefined;
+  if (!name && !type && statusCode === undefined && message === undefined) return null;
   return {
     ...(name !== undefined ? { name } : {}),
+    ...(type !== undefined ? { type } : {}),
+    ...(code !== undefined ? { code } : {}),
     ...(statusCode !== undefined ? { statusCode } : {}),
+    ...(message !== undefined ? { message } : {}),
   };
 }
 
 function classifyPromptFailure(failure: PromptFailure): HelperError {
-  if (failure.name === "ProviderAuthError" || failure.statusCode === 401 || failure.statusCode === 403) {
+  const category = failureCategory({
+    status: failure.statusCode,
+    type: failure.type,
+    name: failure.name,
+    code: failure.code,
+    text: failure.message,
+  });
+  if (category !== undefined) {
+    const classified = safeFailure("OpenCode", category);
     return new HelperError(
-      "refused",
-      "The model provider rejected the credentials. Check the provider's sign-in or API key in OpenCode.",
+      classified.auth || classified.kind === "usage_limit" ? "refused" : "transport",
+      classified.message,
     );
-  }
-  if (failure.statusCode === 429) {
-    return new HelperError("refused", "The model provider's usage or rate limit was reached. Try again later.");
   }
   if (failure.name === "ContextOverflowError") {
     return new HelperError("transport", "The prompt is too long for the selected model's context window.");

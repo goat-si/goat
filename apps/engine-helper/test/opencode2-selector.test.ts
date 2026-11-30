@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { classifyOpenCodeCliVersion, classifyOpenCodeProbeResponse, selectOpenCodeRuntime } from "../src/engines/opencode2/select.ts";
-import { capabilitiesForOpenCode2 } from "../src/engines/opencode2/capabilities.ts";
+import { capabilitiesForOpenCode2, openCode2Capabilities } from "../src/engines/opencode2/capabilities.ts";
 import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -48,9 +48,10 @@ test("version selection honors the launch arguments, cwd, and environment", asyn
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
-test("2.x capabilities match v1 and native goals start at 2.2.5 stable", async () => {
+test("2.x capabilities match opencode2.json identically and native goals start at 2.2.5 stable", async () => {
   const native = JSON.parse(await readFile(new URL("../../../crates/goat2-engine-sdk/src/capabilities/opencode2.json", import.meta.url), "utf8"));
-  assert.deepEqual(capabilitiesForOpenCode2("2.0.28"), { ...native, sessions: { sourceRestriction: "published-ref", executionLocation: "local", followUp: { supported: true }, ...native.sessions }, turns: { ...native.turns, supportsNativeGoals: false } });
+  assert.deepEqual(openCode2Capabilities, native);
+  assert.deepEqual(capabilitiesForOpenCode2("2.0.28"), { ...native, turns: { ...native.turns, supportsNativeGoals: false } });
   assert.equal(capabilitiesForOpenCode2("2.2.5-rc.1").turns.supportsNativeGoals, false);
   assert.equal(capabilitiesForOpenCode2("2.2.5").turns.supportsNativeGoals, true);
   assert.equal(capabilitiesForOpenCode2("2.2.6-rc.1").turns.supportsNativeGoals, true);

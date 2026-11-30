@@ -178,7 +178,7 @@ test("OpenCode 1.x generateText disables tools, cleans up session, classifies au
       (err: { code?: string }) => err.code === "bad_request",
     );
 
-    // Auth failure -> refused
+    // Auth failure -> refused without leaking raw error text
     fakeOpenCode.reset();
     await assert.rejects(
       () =>
@@ -187,7 +187,43 @@ test("OpenCode 1.x generateText disables tools, cleans up session, classifies au
           silentHost,
           new AbortController().signal,
         ),
-      (err: { code?: string }) => err.code === "refused",
+      (err: { code?: string; message?: string }) =>
+        err.code === "refused" &&
+        typeof err.message === "string" &&
+        /sign-in required/i.test(err.message) &&
+        !err.message.includes("SECRET_OC1_AUTH"),
+    );
+
+    // 429 rate limit -> refused via shared failures.ts without leaking raw text
+    fakeOpenCode.reset();
+    await assert.rejects(
+      () =>
+        opencodeEngine.generateText!(
+          makeParams("opencode", { model: "test/model", prompt: "text-rate-limit" }),
+          silentHost,
+          new AbortController().signal,
+        ),
+      (err: { code?: string; message?: string }) =>
+        err.code === "refused" &&
+        typeof err.message === "string" &&
+        /usage limit/i.test(err.message) &&
+        !err.message.includes("SECRET_OC1_429"),
+    );
+
+    // 402 billing -> transport via shared failures.ts without leaking raw text
+    fakeOpenCode.reset();
+    await assert.rejects(
+      () =>
+        opencodeEngine.generateText!(
+          makeParams("opencode", { model: "test/model", prompt: "text-billing-error" }),
+          silentHost,
+          new AbortController().signal,
+        ),
+      (err: { code?: string; message?: string }) =>
+        err.code === "transport" &&
+        typeof err.message === "string" &&
+        /billing or credits/i.test(err.message) &&
+        !err.message.includes("SECRET_OC1_402"),
     );
 
     // Tool part rejected

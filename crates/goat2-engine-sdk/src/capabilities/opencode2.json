@@ -1,5 +1,8 @@
 {
   "sessions": {
+    "sourceRestriction": "published-ref",
+    "executionLocation": "local",
+    "followUp": { "supported": true },
     "ownsProcess": false,
     "supportsMultipleProviderThreadsPerSession": true,
     "supportsModelSwitchInSession": true,

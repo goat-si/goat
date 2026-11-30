@@ -6,10 +6,15 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { ProviderUsageSnapshot, ProviderUsageWindow } from "@goat2/contracts-rs";
+import {
+  clampPercent,
+  isRecord,
+  readBoundedJson,
+  unavailableUsageSnapshot,
+} from "../../usageLimitsCommon.ts";
 
 export const OPENCODE_GO_USAGE_URL = "https://opencode.ai/zen/go/v1/usage";
 export const OPENCODE_USAGE_TIMEOUT_MS = 5_000;
-const MAX_USAGE_BODY_BYTES = 1 * 1024 * 1024;
 const CONSOLE_SERVER_URL = "https://opencode.ai/console";
 
 export type OpenCodeUsageOutcome =
@@ -29,30 +34,10 @@ export interface ReadOpenCodeGoUsageOptions {
   readonly timeoutMs?: number;
 }
 
-function clampPercent(value: number): number {
-  return Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 0;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function parseIsoTime(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   const ms = Date.parse(value);
   return Number.isFinite(ms) ? new Date(ms).toISOString() : undefined;
-}
-
-function unavailableSnapshot(providerInstanceId: string, checkedAt: string): OpenCodeUsageOutcome {
-  return {
-    kind: "snapshot",
-    usage: {
-      providerInstanceId,
-      checkedAt,
-      windows: [],
-      status: "unavailable",
-    },
-  };
 }
 
 /**
@@ -199,27 +184,19 @@ export async function readOpenCodeGoUsageLimits(
     }
     if (response.status < 200 || response.status >= 300) {
       await response.body?.cancel().catch(() => {});
-      return unavailableSnapshot(options.providerInstanceId, options.checkedAt);
+      return unavailableUsageSnapshot(options.providerInstanceId, options.checkedAt);
     }
 
-    const length = Number(response.headers.get("content-length") ?? 0);
-    if (Number.isFinite(length) && length > MAX_USAGE_BODY_BYTES) {
-      return unavailableSnapshot(options.providerInstanceId, options.checkedAt);
-    }
-    const rawBody = await response.text();
-    if (Buffer.byteLength(rawBody) > MAX_USAGE_BODY_BYTES) {
-      return unavailableSnapshot(options.providerInstanceId, options.checkedAt);
-    }
-    const body: unknown = JSON.parse(rawBody);
+    const body = await readBoundedJson(response);
     if (!isRecord(body) || !isRecord(body.usage)) {
-      return unavailableSnapshot(options.providerInstanceId, options.checkedAt);
+      return unavailableUsageSnapshot(options.providerInstanceId, options.checkedAt);
     }
 
     const rolling = parseUsageWindow(body.usage.rolling);
     const weekly = parseUsageWindow(body.usage.weekly);
     const monthly = parseUsageWindow(body.usage.monthly);
     if (!rolling || !weekly || !monthly) {
-      return unavailableSnapshot(options.providerInstanceId, options.checkedAt);
+      return unavailableUsageSnapshot(options.providerInstanceId, options.checkedAt);
     }
 
     const windows: ProviderUsageWindow[] = [
@@ -257,6 +234,6 @@ export async function readOpenCodeGoUsageLimits(
       },
     };
   } catch {
-    return unavailableSnapshot(options.providerInstanceId, options.checkedAt);
+    return unavailableUsageSnapshot(options.providerInstanceId, options.checkedAt);
   }
 }

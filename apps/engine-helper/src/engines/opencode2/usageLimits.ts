@@ -3,9 +3,14 @@
 
 import type { ProviderUsageWindow, UsageWindowKind } from "@goat2/contracts-rs";
 import type { OpenCodeUsageOutcome } from "../opencode/usageLimits.ts";
+import {
+  clampPercent,
+  isRecord,
+  readBoundedJson,
+  unavailableUsageSnapshot,
+} from "../../usageLimitsCommon.ts";
 
 export const OPENCODE2_USAGE_TIMEOUT_MS = 5_000;
-const MAX_USAGE_BODY_BYTES = 1 * 1024 * 1024;
 const MAX_DATE_MS = 8_640_000_000_000_000;
 
 const WINDOW_KIND_ORDER: Record<string, number> = {
@@ -53,16 +58,8 @@ interface Budget {
   readonly resetsAt: number;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function isInstant(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= MAX_DATE_MS;
-}
-
-function clampPercent(value: number): number {
-  return Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 0;
 }
 
 function budgetPercent(spent: number, limit: number): number {
@@ -150,18 +147,6 @@ function sortWindows(windows: ProviderUsageWindow[]): ProviderUsageWindow[] {
   );
 }
 
-function unavailableSnapshot(providerInstanceId: string, checkedAt: string): OpenCodeUsageOutcome {
-  return {
-    kind: "snapshot",
-    usage: {
-      providerInstanceId,
-      checkedAt,
-      windows: [],
-      status: "unavailable",
-    },
-  };
-}
-
 /**
  * Query OpenCode 2's `/api/experimental/usage/limits`.
  * Returns `undefined` ONLY on 404 / 405 / `text/html` (which alone permits the legacy Go credential fallback).
@@ -172,7 +157,7 @@ export async function readOpenCode2ServerUsageLimits(
 ): Promise<OpenCodeUsageOutcome | undefined> {
   const timeoutMs = Math.min(options.timeoutMs ?? OPENCODE2_USAGE_TIMEOUT_MS, OPENCODE2_USAGE_TIMEOUT_MS);
   if (timeoutMs <= 0) {
-    return unavailableSnapshot(options.providerInstanceId, options.checkedAt);
+    return unavailableUsageSnapshot(options.providerInstanceId, options.checkedAt);
   }
   const query =
     options.directory === undefined
@@ -197,20 +182,12 @@ export async function readOpenCode2ServerUsageLimits(
 
     if (response.status < 200 || response.status >= 300) {
       await response.body?.cancel().catch(() => {});
-      return unavailableSnapshot(options.providerInstanceId, options.checkedAt);
+      return unavailableUsageSnapshot(options.providerInstanceId, options.checkedAt);
     }
 
-    const length = Number(response.headers.get("content-length") ?? 0);
-    if (Number.isFinite(length) && length > MAX_USAGE_BODY_BYTES) {
-      return unavailableSnapshot(options.providerInstanceId, options.checkedAt);
-    }
-    const rawText = await response.text();
-    if (Buffer.byteLength(rawText) > MAX_USAGE_BODY_BYTES) {
-      return unavailableSnapshot(options.providerInstanceId, options.checkedAt);
-    }
-    const body: unknown = JSON.parse(rawText);
+    const body = await readBoundedJson(response);
     if (!isRecord(body) || !isRecord(body.location) || typeof body.location.directory !== "string") {
-      return unavailableSnapshot(options.providerInstanceId, options.checkedAt);
+      return unavailableUsageSnapshot(options.providerInstanceId, options.checkedAt);
     }
 
     // Authoritative null: OpenCode has no Console workspace; do not fall back to legacy Go credentials.
@@ -218,22 +195,22 @@ export async function readOpenCode2ServerUsageLimits(
       return { kind: "clear" };
     }
     if (!isRecord(body.data) || !isRecord(body.data.workspace) || typeof body.data.workspace.id !== "string") {
-      return unavailableSnapshot(options.providerInstanceId, options.checkedAt);
+      return unavailableUsageSnapshot(options.providerInstanceId, options.checkedAt);
     }
     if (!Array.isArray(body.data.budgets)) {
-      return unavailableSnapshot(options.providerInstanceId, options.checkedAt);
+      return unavailableUsageSnapshot(options.providerInstanceId, options.checkedAt);
     }
 
     let go: { rolling: Meter; weekly: Meter; monthly: Meter } | undefined;
     if (body.data.go !== undefined) {
       if (!isRecord(body.data.go)) {
-        return unavailableSnapshot(options.providerInstanceId, options.checkedAt);
+        return unavailableUsageSnapshot(options.providerInstanceId, options.checkedAt);
       }
       const rolling = parseMeter(body.data.go.rolling);
       const weekly = parseMeter(body.data.go.weekly);
       const monthly = parseMeter(body.data.go.monthly);
       if (!rolling || !weekly || !monthly) {
-        return unavailableSnapshot(options.providerInstanceId, options.checkedAt);
+        return unavailableUsageSnapshot(options.providerInstanceId, options.checkedAt);
       }
       go = { rolling, weekly, monthly };
     }
@@ -241,7 +218,7 @@ export async function readOpenCode2ServerUsageLimits(
     const budgets: Budget[] = [];
     for (const rawBudget of body.data.budgets) {
       const parsed = parseBudget(rawBudget);
-      if (!parsed) return unavailableSnapshot(options.providerInstanceId, options.checkedAt);
+      if (!parsed) return unavailableUsageSnapshot(options.providerInstanceId, options.checkedAt);
       budgets.push(parsed);
     }
 
@@ -319,6 +296,6 @@ export async function readOpenCode2ServerUsageLimits(
       },
     };
   } catch {
-    return unavailableSnapshot(options.providerInstanceId, options.checkedAt);
+    return unavailableUsageSnapshot(options.providerInstanceId, options.checkedAt);
   }
 }

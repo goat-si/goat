@@ -14,9 +14,16 @@ import {
   sameCursorBackend,
   validateCursorBackendUrl,
 } from "./backend.ts";
+import {
+  clampPercent,
+  isRecord,
+  readBoundedJson,
+  unavailableUsageSnapshot,
+} from "../../usageLimitsCommon.ts";
+
+export { clampPercent } from "../../usageLimitsCommon.ts";
 
 export const CURSOR_USAGE_TIMEOUT_MS = 6_000;
-const MAX_USAGE_BODY_BYTES = 1 * 1024 * 1024;
 
 export const CURSOR_USAGE_WINDOWS = [
   { id: "totalPercentUsed", label: "Overall" },
@@ -44,14 +51,6 @@ export interface ReadCursorUsageOptions {
   readonly fetchFn?: typeof globalThis.fetch;
   readonly readFileFn?: (filePath: string) => Promise<string>;
   readonly timeoutMs?: number;
-}
-
-export function clampPercent(value: number): number {
-  return Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 0;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function parseEpochMillis(value: unknown): number | undefined {
@@ -112,30 +111,6 @@ export function cursorUsageResponseToSnapshot(
         },
       }
     : { kind: "clear" };
-}
-
-function unavailableSnapshot(providerInstanceId: string, checkedAt: string): CursorUsageOutcome {
-  return {
-    kind: "snapshot",
-    usage: {
-      providerInstanceId,
-      checkedAt,
-      windows: [],
-      status: "unavailable",
-    },
-  };
-}
-
-async function readBoundedJson(response: Response): Promise<unknown> {
-  const length = Number(response.headers.get("content-length") ?? 0);
-  if (Number.isFinite(length) && length > MAX_USAGE_BODY_BYTES) {
-    throw new Error("Cursor usage response exceeded size limit.");
-  }
-  const body = await response.text();
-  if (Buffer.byteLength(body) > MAX_USAGE_BODY_BYTES) {
-    throw new Error("Cursor usage response exceeded size limit.");
-  }
-  return JSON.parse(body) as unknown;
 }
 
 /**
@@ -289,12 +264,12 @@ export async function readCursorUsageLimits(
     );
 
     if (response.status < 200 || response.status >= 300) {
-      return unavailableSnapshot(options.providerInstanceId, options.checkedAt);
+      return unavailableUsageSnapshot(options.providerInstanceId, options.checkedAt);
     }
 
     const body = await readBoundedJson(response);
     return cursorUsageResponseToSnapshot(body, options.providerInstanceId, options.checkedAt);
   } catch {
-    return unavailableSnapshot(options.providerInstanceId, options.checkedAt);
+    return unavailableUsageSnapshot(options.providerInstanceId, options.checkedAt);
   }
 }
