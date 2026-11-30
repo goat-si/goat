@@ -68,7 +68,12 @@ holds a `CatalogClaim`; a sign-in's check takes the claim over (`recheck`) and k
 refresh, so the older check's end neither marks it done nor takes that refresh. The per-profile
 bound evicts only a profile whose check is not running. A queued refresh's run gets a fresh claim
 in the same lock that ends (or gives up) the check before it, and its task starts no session once a
-sign-in has taken that claim over (`CatalogHold::is_current`).
+sign-in has taken that claim over (`CatalogHold::start_run`); a refresh whose run had not started
+then stays queued behind the sign-in's check, so a cancelled sign-in still runs it once. As in v1
+(`Effect.scoped` then `Effect.timeoutOrElse("90 seconds")`, AntigravityDriver.ts:842-853) the
+bound covers the whole check, session delete and shutdown included; on expiry the agent's process
+group is killed (`tests/antigravity_refresh.rs`
+`a_hung_session_delete_ends_at_the_bound_and_kills_the_agent`).
 
 fx: replay
 fixtures (`record-fx-acp-replay-fixture.ts`) belong to P2-D; probes (`status.ts`) belong to the probe slice.

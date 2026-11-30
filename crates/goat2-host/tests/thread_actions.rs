@@ -38,6 +38,10 @@ struct T {
     fail_run_lookup: Arc<std::sync::atomic::AtomicBool>,
     /// The next this-many conditional appends fail (a store error).
     fail_append_if: Arc<std::sync::atomic::AtomicUsize>,
+    /// Runs once, just before the next store delete (a command racing the delete).
+    before_delete: Hook,
+    /// Makes store deletes fail before anything changed (the thread stays).
+    fail_delete: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Log reads through the store seam, per thread, since the host opened.
@@ -61,6 +65,8 @@ struct CountingStore {
     fail_run_lookup: Arc<std::sync::atomic::AtomicBool>,
     /// The next this-many conditional appends fail (a store error).
     fail_append_if: Arc<std::sync::atomic::AtomicUsize>,
+    before_delete: Hook,
+    fail_delete: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl CountingStore {
@@ -189,6 +195,21 @@ impl ThreadStore for CountingStore {
         self.read(id);
         self.inner.latest_checkpoint_seq(id)
     }
+    fn delete_seq(&self, id: &ThreadId) -> (Option<u64>, StoreResult<()>) {
+        let hook = self.before_delete.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook(&self.inner, id);
+        }
+        if self.fail_delete.load(std::sync::atomic::Ordering::SeqCst) {
+            return (
+                None,
+                Err(goat2_host::store::StoreError::ThreadMissing(format!(
+                    "{id} (injected delete failure)"
+                ))),
+            );
+        }
+        self.inner.delete_seq(id)
+    }
     fn latest_run_started(&self, id: &ThreadId) -> StoreResult<Option<goat2_contracts::RunId>> {
         self.read(id);
         if self
@@ -243,6 +264,8 @@ async fn open(path: &std::path::Path, generation: u64, auto_settle_after: Option
     let batches: Batches = Arc::default();
     let fail_run_lookup: Arc<std::sync::atomic::AtomicBool> = Arc::default();
     let fail_append_if: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
+    let before_delete: Hook = Arc::default();
+    let fail_delete: Arc<std::sync::atomic::AtomicBool> = Arc::default();
     let host = Host::open(
         opts(path, generation, auto_settle_after),
         Arc::new(CountingStore {
@@ -254,6 +277,8 @@ async fn open(path: &std::path::Path, generation: u64, auto_settle_after: Option
             batches: batches.clone(),
             fail_run_lookup: fail_run_lookup.clone(),
             fail_append_if: fail_append_if.clone(),
+            before_delete: before_delete.clone(),
+            fail_delete: fail_delete.clone(),
         }),
         Arc::new(fake.clone()),
         StallRecorder::open(path).unwrap(),
@@ -271,6 +296,8 @@ async fn open(path: &std::path::Path, generation: u64, auto_settle_after: Option
         batches,
         fail_run_lookup,
         fail_append_if,
+        before_delete,
+        fail_delete,
     }
 }
 
@@ -2103,4 +2130,222 @@ async fn a_wake_whose_write_fails_is_tried_again() {
     );
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(wake_writes(&t, &id, &until), 1);
+}
+
+#[tokio::test]
+async fn deleting_a_running_thread_stops_it_and_removes_its_card_everywhere() {
+    // v1 thread.delete (ThreadDeletion.ts:57-88): a person's delete is not refused for running
+    // work; the run ends, the engine stops, the thread and its card go.
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    let id = start_thread(&t, "doomed", Some("go")).await;
+    let keep = start_thread(&t, "kept", None).await;
+    eventually("running", || running(&t, &id)).await;
+    let mut rx = t.host.watch_cards();
+    t.host.delete_thread(&id).await.unwrap();
+    let removed = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(goat2_host::api::CardUpdate::Removed {
+                thread_id,
+                card_seq,
+            }) = rx.recv().await
+                && thread_id == id
+            {
+                return card_seq;
+            }
+        }
+    })
+    .await
+    .expect("the removal reached the card subscriber");
+    assert!(removed > card(&t, &keep).card_seq, "a fresh cardSeq");
+    assert!(t.host.store().card(&id).is_none());
+    assert!(!dir.path().join("threads").join(id.to_string()).exists());
+    assert!(shut_down(&t, &id), "the engine stopped");
+    // Nothing reaches a deleted thread any more.
+    let refused = t
+        .host
+        .command(ClientFrame::SendInput {
+            req_id: "r-after".into(),
+            client_request_id: "after-delete".into(),
+            thread_id: id.clone(),
+            text: "hello?".into(),
+            mode: goat2_contracts::InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(refused.reason, "thread_not_found");
+    let again = t.host.delete_thread(&id).await.unwrap_err();
+    assert_eq!(again.code.as_str(), "thread_not_found");
+    // The other thread is untouched.
+    assert_eq!(card(&t, &keep).title, "kept");
+}
+
+#[tokio::test]
+async fn deleting_a_thread_whose_engine_is_still_starting_stops_that_start() {
+    // P5-T review: a delete during the engine start left the start open (no engine shutdown,
+    // the host's start record kept, host shutdown waited its full budget).
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    t.fake.set_script(FakeScript {
+        auto_finish: false,
+        start_ms: 400,
+        ..FakeScript::default()
+    });
+    let id = start_thread(&t, "starting", Some("go")).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!running(&t, &id), "still starting");
+    t.host.delete_thread(&id).await.unwrap();
+    assert!(t.host.store().card(&id).is_none());
+    // The start answers after the delete: its engine is shut down, never left running.
+    eventually("the late start was shut down", || shut_down(&t, &id)).await;
+    let started = Instant::now();
+    t.host.shutdown().await;
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "no start left open: host shutdown took {:?}",
+        started.elapsed()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_command_racing_a_delete_is_refused_and_starts_nothing() {
+    // P5-T review: the deleted actor ended before the store delete, so a command in between found
+    // a closed mailbox and a card that still existed and spawned a replacement actor.
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    let id = start_thread(&t, "racing", None).await;
+    let outcome: Arc<std::sync::Mutex<Option<String>>> = Arc::default();
+    let (host, target, seen) = (t.host.clone(), id.clone(), outcome.clone());
+    *t.before_delete.lock().unwrap() =
+        Some(Box::new(move |_inner: &LaneAStore, _id: &ThreadId| {
+            // A person's message arrives while the store delete is in progress. Waited on for
+            // at most 3 s, so a regression fails the test instead of hanging it.
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                let result = rt.block_on(host.command(ClientFrame::SendInput {
+                    req_id: "r-race".into(),
+                    client_request_id: "race-input".into(),
+                    thread_id: target,
+                    text: "hello".into(),
+                    mode: goat2_contracts::InputMode::Followup,
+                    attachments: None,
+                    workspace_strategy: None,
+                }));
+                let _ = tx.send(result);
+            });
+            let result = rx.recv_timeout(Duration::from_secs(3));
+            *seen.lock().unwrap() = Some(match result {
+                Err(_) => "hung".into(),
+                Ok(Ok(_)) => "accepted".into(),
+                Ok(Err(e)) => e.reason,
+            });
+        }));
+    t.host.delete_thread(&id).await.unwrap();
+    assert!(t.before_delete.lock().unwrap().is_none(), "the hook ran");
+    assert_eq!(outcome.lock().unwrap().as_deref(), Some("thread_not_found"));
+    assert!(t.host.store().card(&id).is_none());
+    assert!(
+        !t.fake.calls().iter().any(|c| matches!(
+            c,
+            goat2_host::engine::fake::FakeCall::Start { thread_id, .. } if *thread_id == id
+        )),
+        "no engine started for the deleted thread"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_delete_hands_the_thread_to_a_fresh_actor() {
+    // P5-T delete review r3 (P1): after a store delete that changed nothing, the deleted actor
+    // ended while its map entry still named it, so a racing command spawned a replacement that
+    // the host's cleanup then dropped from the map (and forgot the thread's other state). Now the
+    // entry goes and the actor ends in one step, and a still-existing thread keeps its state.
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    let id = start_thread(&t, "failing-delete", None).await;
+    t.fail_delete
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    // Commands keep arriving while the delete runs and right after it.
+    let racer = {
+        let (host, target) = (t.host.clone(), id.clone());
+        tokio::spawn(async move {
+            let mut accepted = 0;
+            for i in 0..40 {
+                let result = host
+                    .command(ClientFrame::SendInput {
+                        req_id: format!("r-race-{i}"),
+                        client_request_id: format!("race-{i}"),
+                        thread_id: target.clone(),
+                        text: "hello".into(),
+                        mode: goat2_contracts::InputMode::Collect,
+                        attachments: None,
+                        workspace_strategy: None,
+                    })
+                    .await;
+                match result {
+                    Ok(_) => accepted += 1,
+                    Err(e) => assert_eq!(
+                        e.reason, "thread_not_found",
+                        "only the deleted actor refuses"
+                    ),
+                }
+                tokio::task::yield_now().await;
+            }
+            accepted
+        })
+    };
+    let failed = t.host.delete_thread(&id).await.unwrap_err();
+    assert_eq!(failed.code.as_str(), "internal");
+    assert!(
+        failed.message.contains("could not be deleted"),
+        "{}",
+        failed.message
+    );
+    racer.await.unwrap();
+    assert!(
+        t.host.store().card(&id).is_some(),
+        "the thread is still there"
+    );
+    // The thread works through one fresh actor: a message is taken and its run starts.
+    t.host
+        .command(ClientFrame::SendInput {
+            req_id: "r-after".into(),
+            client_request_id: "after-failed-delete".into(),
+            thread_id: id.clone(),
+            text: "still here?".into(),
+            mode: goat2_contracts::InputMode::Collect,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+    // A later delete reaches that actor and succeeds.
+    t.fail_delete
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    t.host.delete_thread(&id).await.unwrap();
+    assert!(t.host.store().card(&id).is_none());
+}
+
+#[tokio::test]
+async fn the_delete_thread_frame_deletes_the_thread() {
+    // Lane C C5-4 delete_thread, answered by command_result.
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    let id = start_thread(&t, "framed", None).await;
+    t.host
+        .command(frame("delete_thread", "del-1", &id, serde_json::json!({})))
+        .await
+        .unwrap();
+    assert!(t.host.store().card(&id).is_none());
+    let again = t
+        .host
+        .command(frame("delete_thread", "del-2", &id, serde_json::json!({})))
+        .await
+        .unwrap_err();
+    assert_eq!(again.reason, "thread_not_found");
 }

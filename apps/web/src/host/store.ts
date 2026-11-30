@@ -2,10 +2,10 @@
 // No I/O here: HostClient feeds frames in and sends whatever `apply` asks for (resync_item).
 import type {
   BotProfile, CardCursor, ClientFrame, Fold, HostFrame, LogLine, QueuedInput, RequestOpened, ThreadCard,
-  ThreadCursor, TurnItem, ContentStreamKind, ThreadTokenUsageSnapshot,
+  ThreadCursor, TurnItem, ContentStreamKind, ThreadTokenUsageSnapshot, NativeAgentSummary,
 } from "./wire.ts";
 import { askAnswer } from "./askAnswer.ts";
-import { isKnownTurnItem } from "@goat2/contracts-rs";
+import { COMMAND_OUTPUT_TAIL_UTF16, isKnownTurnItem } from "@goat2/contracts-rs";
 
 export interface ThreadView {
   threadId: string;
@@ -52,6 +52,9 @@ export interface ThreadView {
   usage: { usage: ThreadTokenUsageSnapshot; updatedAt: string } | null;
   /** Fold restored from the latest checkpoint line, if the replay started there. */
   checkpointFold: Fold | null;
+  nativeAgents?: NativeAgentSummary[] | undefined;
+  nativeAgentsTruncated?: number | undefined;
+  nativeAgentsFrom?: number | undefined;
 }
 
 export interface HostState {
@@ -60,6 +63,9 @@ export interface HostState {
   /** Counts accepted cards_reset frames: a reset and its replay can reach a listener in one animation frame on the same
    * subscription, so readers that must know a reset happened (P5-N notifications) compare this. */
   cardsResets?: number;
+  /** Machines whose cards a machine-scoped cards_reset dropped and the host is sending again (R-D): their cards are
+   * missing only until the next cards_caught_up, which ends the replay (contracts subscribe.rs CardsReset). */
+  machinesReplaying?: readonly string[];
   cardCursor: CardCursor | null;
   cards: Record<string, ThreadCard>;
   bots: Record<string, BotProfile>;
@@ -73,7 +79,48 @@ export interface HostState {
   toolOutput: Record<string, Record<string, ToolOutput>>;
 }
 
-export interface ToolOutput { kind: ToolOutputKind; text: string }
+/** base: UTF-16 units of the stream before text that are not kept (a command's output keeps its last
+ * COMMAND_OUTPUT_TAIL_UTF16 units, as the host does); omitted when text is the whole stream. rev: how many times the
+ * host replaced this output (text_append replace, or an older host's offset-0 snapshot); a reader that holds a view of
+ * the text builds it again when rev changes, since a replacement may change text it already showed. Omitted when 0. */
+export interface ToolOutput { kind: ToolOutputKind; text: string; base?: number; rev?: number }
+
+/** The units of a command's live output kept: the host's tail (contracts limits.ts, E2 48c281a2850; v1
+ * TERMINAL_OUTPUT_TAIL_CHARS, packages/shared/src/terminalOutput.ts:42 @916b5ccc1b2). */
+export { COMMAND_OUTPUT_TAIL_UTF16 };
+
+/**
+ * One text_append into a stream held as {base, text} (text is the stream from unit base on). replace: the host's copy
+ * from offset on (a snapshot, a resync, or the tail of a command the subscriber fell behind on); offset 0 without it is
+ * an older host's snapshot. Otherwise an append at the end extends it, one that overlaps what is held (with the same
+ * text there) adds only what is new, and a gap past the end or a different overlap means: resync. "same" when nothing
+ * new arrived.
+ */
+export function appendStream(held: { base: number; text: string } | null, frame: { offset: number; text: string; replace?: boolean | undefined }): { base: number; text: string } | "same" | "resync" {
+  if (frame.replace === true || frame.offset === 0) return { base: frame.offset, text: frame.text };
+  const base = held?.base ?? 0;
+  const text = held?.text ?? "";
+  const end = base + text.length;
+  if (frame.offset > end) return "resync";
+  // Wholly before the kept start: text already seen and let go.
+  if (frame.offset + frame.text.length <= base) return "same";
+  // The part this append shares with what is held must be the same text (the host only ever appends); anything else
+  // means the copies diverged: resync. Only the held part is compared (the host may resend from before our base).
+  const from = Math.max(frame.offset, base);
+  const shared = Math.min(end, frame.offset + frame.text.length);
+  if (frame.text.slice(from - frame.offset, shared - frame.offset) !== text.slice(from - base, shared - base)) return "resync";
+  if (frame.offset + frame.text.length <= end) return "same";
+  return { base, text: text + frame.text.slice(end - frame.offset) };
+}
+
+/** A stream cut to its last max units, never between the two halves of a surrogate pair. */
+export function keepTail(stream: { base: number; text: string }, max: number): { base: number; text: string } {
+  if (stream.text.length <= max) return stream;
+  let cut = stream.text.length - max;
+  const unit = stream.text.charCodeAt(cut);
+  if (unit >= 0xdc00 && unit <= 0xdfff) cut += 1;
+  return { base: stream.base + cut, text: stream.text.slice(cut) };
+}
 export type ToolOutputKind = Extract<ContentStreamKind, "command_output" | "file_change_output">;
 
 /** Stream kinds that carry tool output (v1 RuntimeContentStreamKind, providerRuntime.ts:88-89). */
@@ -126,6 +173,12 @@ export function isToolOutputFrame(state: HostState, frame: HostFrame): boolean {
     (isToolOutputKind(frame.streamKind) || state.toolOutput[frame.threadId]?.[frame.itemId] !== undefined);
 }
 
+/** Every card the host has is here: caught up, and no machine's cards are being sent again after its reset. A card that
+ * is missing now is really gone (or not made yet), not on its way back. */
+export function cardsSettled(state: Pick<HostState, "cardsCaughtUp" | "machinesReplaying">): boolean {
+  return state.cardsCaughtUp && (state.machinesReplaying?.length ?? 0) === 0;
+}
+
 /** True when these lines finish the item (item.completed under its id). Called once per new streamed item. */
 function completedIn(lines: ReadonlyArray<LogLine>, itemId: string): boolean {
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -152,9 +205,21 @@ export function streamOwnerOf(lines: ReadonlyArray<LogLine>): string | null | un
 export function apply(state: HostState, frame: HostFrame): ApplyResult {
   const none = (s: HostState): ApplyResult => ({ state: s, outgoing: [] });
   switch (frame.type) {
-    case "cards_reset":
+    case "cards_reset": {
       if (frame.subId !== state.cardsSubId) return none(state);
-      return none({ ...state, cards: {}, bots: {}, cardsCaughtUp: false, cardCursor: null, cardsResets: (state.cardsResets ?? 0) + 1 });
+      const cardsResets = (state.cardsResets ?? 0) + 1;
+      // A machine-scoped reset (R-D remote cards, subscribe_cards includeRemote): only that machine's cards and its
+      // cursor entry start over; local cards, bots and the caught-up state stay (contracts subscribe.rs CardsReset).
+      if (frame.machine) {
+        const nodeId = frame.machine.nodeId;
+        const cards = Object.fromEntries(Object.entries(state.cards).filter(([, card]) => card.machine?.nodeId !== nodeId));
+        const remotes = state.cardCursor?.remotes?.filter((r) => r.nodeId !== nodeId);
+        const cardCursor = state.cardCursor === null ? null : { epoch: state.cardCursor.epoch, cardSeq: state.cardCursor.cardSeq, ...(remotes && remotes.length > 0 ? { remotes } : {}) };
+        const machinesReplaying = [...(state.machinesReplaying ?? []).filter((id) => id !== nodeId), nodeId];
+        return none({ ...state, cards, cardCursor, cardsResets, machinesReplaying });
+      }
+      return none({ ...state, cards: {}, bots: {}, cardsCaughtUp: false, cardCursor: null, cardsResets, machinesReplaying: [] });
+    }
     case "card_changed": {
       if (frame.subId !== state.cardsSubId) return none(state);
       const prev = state.cards[frame.card.id];
@@ -177,7 +242,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     }
     case "cards_caught_up":
       if (frame.subId !== state.cardsSubId) return none(state);
-      return none({ ...state, cardsCaughtUp: true, cardCursor: frame.cursor });
+      return none({ ...state, cardsCaughtUp: true, cardCursor: frame.cursor, machinesReplaying: [] });
     case "bot_changed":
       if (frame.subId !== state.cardsSubId) return none(state);
       return none({ ...state, bots: { ...state.bots, [frame.bot.botId]: frame.bot } });
@@ -202,6 +267,9 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
           // Replay after a reset starts here; earlier lines are only reachable by read_page.
           if (v.lines.length === 0) next.hasOlder = line.seq > 1;
           next.checkpointFold = line.fold;
+          next.nativeAgents = line.fold.nativeAgents;
+          next.nativeAgentsTruncated = line.fold.nativeAgentsTruncated;
+          next.nativeAgentsFrom = line.fold.nativeAgentsFrom;
         }
         if (line.type === "item.completed" && next.running[line.item.id] !== undefined) {
           const { [line.item.id]: _started, ...rest } = next.running;
@@ -237,7 +305,11 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     case "thread_caught_up": {
       const t = state.threads[frame.threadId];
       if (!t || t.subId !== frame.subId) return none(state);
-      return none(withThread(state, frame.threadId, (v) => ({ ...v, caughtUp: true, cursor: frame.cursor })));
+      return none(withThread(state, frame.threadId, (v) => ({ ...v, caughtUp: true, cursor: frame.cursor,
+        nativeAgents: frame.nativeAgents ?? v.checkpointFold?.nativeAgents,
+        nativeAgentsTruncated: frame.nativeAgentsTruncated ?? v.checkpointFold?.nativeAgentsTruncated,
+        nativeAgentsFrom: frame.nativeAgentsFrom ?? v.checkpointFold?.nativeAgentsFrom,
+      })));
     }
     case "page": {
       const t = state.threads[frame.threadId];
@@ -258,25 +330,29 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       if (!t || t.subId !== frame.subId) return none(state);
       const output = state.toolOutput[frame.threadId]?.[frame.itemId];
       if (output !== undefined || isToolOutputKind(frame.streamKind)) {
-        // Tool output: same offset rules as streamed text, kept beside the thread view (see HostState.toolOutput).
-        const have = output?.text ?? "";
-        if (frame.offset !== 0 && frame.offset !== have.length) {
-          return { state, outgoing: [{ type: "resync_item", subId: frame.subId, itemId: frame.itemId }] };
-        }
+        // Tool output: kept beside the thread view (see HostState.toolOutput) as the host keeps it, a bounded tail for
+        // command output (base: what is not kept, shown as v1's "Earlier output not shown").
+        const next = appendStream(output ? { base: output.base ?? 0, text: output.text } : null, frame);
+        if (next === "resync") return { state, outgoing: [{ type: "resync_item", subId: frame.subId, itemId: frame.itemId }] };
+        if (next === "same") return none(state);
         const kind = output?.kind ?? (frame.streamKind as ToolOutputKind);
-        const text = frame.offset === 0 ? frame.text : have + frame.text;
-        return none({ ...state, toolOutput: { ...state.toolOutput, [frame.threadId]: { ...state.toolOutput[frame.threadId], [frame.itemId]: { kind, text } } } });
+        const kept = kind === "command_output" ? keepTail(next, COMMAND_OUTPUT_TAIL_UTF16) : next;
+        const replaced = output !== undefined && (frame.replace === true || frame.offset === 0);
+        const rev = (output?.rev ?? 0) + (replaced ? 1 : 0);
+        const value: ToolOutput = { kind, text: kept.text, ...(kept.base > 0 ? { base: kept.base } : {}), ...(rev > 0 ? { rev } : {}) };
+        return none({ ...state, toolOutput: { ...state.toolOutput, [frame.threadId]: { ...state.toolOutput[frame.threadId], [frame.itemId]: value } } });
       }
       // G12: text for a stream whose run ended is dropped (no resync, no live row).
       if (t.endedStreams?.[frame.itemId]) return none(state);
       const have = t.streaming[frame.itemId] ?? "";
       // The item's first delta fixes its kind; a resync snapshot (offset 0) keeps the kind already known.
       const kinds = (v: ThreadView) => ({ ...v.streamKinds, [frame.itemId]: v.streamKinds[frame.itemId] ?? frame.streamKind ?? "assistant_text" });
-      if (frame.offset === 0) {
-        // The item's first delta (or a resync snapshot of it) ties it to the run open now. A snapshot that arrives after
-        // its run already ended (a reconnect sends snapshots after the replayed lines) is dropped, and so is its later text.
-        // An item the log already finished is never live again: the host files a cut stream as item.completed before its
-        // run.finished (lane E), and a reconnect's snapshot taken before the replay can name it after a newer run started.
+      if (frame.replace === true || frame.offset === 0) {
+        // A snapshot (the item's first delta, a resync answer or a replace: the whole stream, since only command output is
+        // ever cut by the host) ties the item to the run open now. A snapshot that arrives after its run already ended (a
+        // reconnect sends snapshots after the replayed lines) is dropped, and so is its later text. An item the log already
+        // finished is never live again: the host files a cut stream as item.completed before its run.finished (lane E),
+        // and a reconnect's snapshot taken before the replay can name it after a newer run started.
         const known = t.streamRuns?.[frame.itemId];
         const owner = known !== undefined ? known : streamOwnerOf(t.lines);
         if (known === undefined && (owner === null || completedIn(t.lines, frame.itemId))) {
@@ -287,10 +363,10 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
           streamRuns: { ...v.streamRuns, [frame.itemId]: known ?? owner ?? null },
         })));
       }
-      if (frame.offset !== have.length) {
-        return { state, outgoing: [{ type: "resync_item", subId: frame.subId, itemId: frame.itemId }] };
-      }
-      return none(withThread(state, frame.threadId, (v) => ({ ...v, streaming: { ...v.streaming, [frame.itemId]: have + frame.text }, streamKinds: kinds(v) })));
+      const next = appendStream({ base: 0, text: have }, { text: frame.text, offset: frame.offset });
+      if (next === "resync") return { state, outgoing: [{ type: "resync_item", subId: frame.subId, itemId: frame.itemId }] };
+      if (next === "same") return none(state);
+      return none(withThread(state, frame.threadId, (v) => ({ ...v, streaming: { ...v.streaming, [frame.itemId]: next.text }, streamKinds: kinds(v) })));
     }
     case "thread_usage": {
       const t = state.threads[frame.threadId];

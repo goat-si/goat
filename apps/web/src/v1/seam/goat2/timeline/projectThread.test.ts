@@ -250,3 +250,21 @@ describe("running tool items in v1's timeline (P3-R)", () => {
     expect(done.visibleTurnItems.filter((r) => r.item.id === "cmd1").map((r) => r.item.status)).toEqual(["completed"]);
   });
 });
+
+describe("outputMeta (a GOAT MCP call logged as the Codex driver logs it)", () => {
+  it("v1's readers get the compact metadata as the output, and the item stays omitted for the inspector", () => {
+    const lines: LogLine[] = [
+      line(1, "2026-11-28T01:00:01Z", { type: "run.started", runId: "r1", inputIds: [], generation: 1, engineRef: null }),
+      line(2, "2026-11-28T01:00:02Z", { type: "item.completed", runId: "r1", engineLocator: null, item: item("t", "r1", "h1", "2026-11-28T01:00:02Z", {
+        type: "dynamic_tool", toolName: "goat.goat_call", input: { path: "html.render" }, outputOmitted: true,
+        outputMeta: { htmlRender: { attachmentId: "page-1", title: "Report", height: 240 } },
+      } as never) }),
+    ];
+    const p = projectGoat2Thread({ threadId: "t", lines, streaming: {} });
+    const tool = p.visibleTurnItems.find((r) => r.item.type === "dynamic_tool")!.item as unknown as { output: unknown; outputOmitted?: boolean };
+    expect(tool.output).toEqual({ htmlRender: { attachmentId: "page-1", title: "Report", height: 240 } });
+    expect(tool.outputOmitted).toBe(true);
+    const entries = deriveTimelineEntriesFromVisibleTurnItems({ visibleTurnItems: p.visibleTurnItems, optimisticMessages: [] });
+    expect(entries.some((e) => (e as { kind: string }).kind === "html-render")).toBe(true);
+  });
+});

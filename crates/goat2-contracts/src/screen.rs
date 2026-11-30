@@ -207,3 +207,104 @@ pub struct ScreenRunResult {
     #[ts(optional)]
     pub contract_version: Option<String>,
 }
+
+crate::open_enum! {
+    /// What a recorded `screen_run` cell did, from a fixed vocabulary (no free-form title, so no
+    /// typed value, URL or window title reaches the log). `mixed`: more than one of the others.
+    pub enum ScreenCellActionKind {
+    Open => "open",
+    Observe => "observe",
+    Input => "input",
+    Launch => "launch",
+    Mixed => "mixed",
+    }
+}
+
+crate::open_enum! {
+    /// Image type of a stored screen-cell thumbnail.
+    pub enum ScreenCellImageMime {
+    Png => "image/png",
+    Jpeg => "image/jpeg",
+    }
+}
+
+/// Most thumbnails one screen-cell item keeps in the log.
+pub const SCREEN_CELL_MAX_IMAGES: usize = 4;
+/// Longest stored image attachment id.
+pub const SCREEN_CELL_ATTACHMENT_ID_MAX: usize = 128;
+
+/// A thumbnail of a screen cell, kept in the thread's attachment store (redacted before storage,
+/// never captured while secure input is focused); `attachmentId` is the id
+/// `create_asset_url {threadId, attachmentId}` takes. No bytes in the log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenCellImageRef {
+    /// 1 to 128 characters of `[A-Za-z0-9._-]`.
+    #[serde(
+        deserialize_with = "attachment_id",
+        serialize_with = "write_attachment_id"
+    )]
+    #[schemars(length(min = 1, max = 128), regex(pattern = r"^[A-Za-z0-9._-]+$"))]
+    pub attachment_id: String,
+    pub mime_type: ScreenCellImageMime,
+    #[ts(as = "u32")]
+    pub width: std::num::NonZeroU32,
+    #[ts(as = "u32")]
+    pub height: std::num::NonZeroU32,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub byte_len: u64,
+}
+
+/// The attachment-id rule, checked on read and on write.
+pub fn is_valid_screen_cell_attachment_id(value: &str) -> bool {
+    (1..=SCREEN_CELL_ATTACHMENT_ID_MAX).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+const ATTACHMENT_ID_RULE: &str = "attachmentId must be 1 to 128 characters of [A-Za-z0-9._-]";
+
+fn attachment_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let value = String::deserialize(d)?;
+    if is_valid_screen_cell_attachment_id(&value) {
+        Ok(value)
+    } else {
+        Err(serde::de::Error::custom(ATTACHMENT_ID_RULE))
+    }
+}
+
+fn write_attachment_id<S: serde::Serializer>(value: &str, s: S) -> Result<S::Ok, S::Error> {
+    if !is_valid_screen_cell_attachment_id(value) {
+        return Err(serde::ser::Error::custom(ATTACHMENT_ID_RULE));
+    }
+    s.serialize_str(value)
+}
+
+/// At most [SCREEN_CELL_MAX_IMAGES] images, checked on write.
+pub(crate) fn write_screen_cell_images<S: serde::Serializer>(
+    images: &[ScreenCellImageRef],
+    s: S,
+) -> Result<S::Ok, S::Error> {
+    if images.len() > SCREEN_CELL_MAX_IMAGES {
+        return Err(serde::ser::Error::custom(
+            "a screen cell keeps at most 4 images",
+        ));
+    }
+    serde::Serialize::serialize(images, s)
+}
+
+/// At most [SCREEN_CELL_MAX_IMAGES] images.
+pub(crate) fn screen_cell_images<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<ScreenCellImageRef>, D::Error> {
+    let images = Vec::<ScreenCellImageRef>::deserialize(d)?;
+    if images.len() > SCREEN_CELL_MAX_IMAGES {
+        return Err(serde::de::Error::custom(
+            "a screen cell keeps at most 4 images",
+        ));
+    }
+    Ok(images)
+}

@@ -63,6 +63,19 @@ pub const CHILD_WAKE_COALESCE_MS: u64 = 500;
 pub const REPLAY_MAX_EVENTS: usize = 128;
 /// Subscribers further behind than this many bytes get a checkpoint snapshot.
 pub const REPLAY_MAX_BYTES: usize = 1024 * 1024;
+/// The live tail the host keeps of one streaming `command_output` item, in UTF-16 units (v1
+/// `TERMINAL_OUTPUT_TAIL_CHARS`, packages/shared/src/terminalOutput.ts:42 at 916b5ccc1b2). A host
+/// limit, not a wire rule: earlier output is dropped from memory and a snapshot sends at most this
+/// many units, starting at the tail's base (`text_append` `replace`). The UI may keep the same
+/// bound.
+pub const COMMAND_OUTPUT_TAIL_UTF16: usize = 64 * 1024;
+/// Streaming `command_output` items the host keeps a tail for at once (v1 `MAX_LIVE_COMMANDS`);
+/// past it the least recently written loses its tail (its length is kept, so offsets stay right).
+pub const COMMAND_OUTPUT_LIVE_MAX: usize = 64;
+/// A subscriber whose unsent `command_output` text for one item grows past this many UTF-16 units
+/// gets the item's tail again (a `replace` append) instead of the appends (v1
+/// `COMMAND_OUTPUT_MAX_APPEND_CHARS`).
+pub const COMMAND_OUTPUT_BEHIND_UTF16: usize = 16 * 1024;
 /// Maximum UTF-16 units in a client frame request or subscription id.
 pub const CLIENT_FRAME_ID_MAX_UTF16: usize = 256;
 /// Largest client WebSocket message (and frame) the host accepts. Client frames carry text only;

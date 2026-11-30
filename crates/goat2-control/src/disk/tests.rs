@@ -215,9 +215,10 @@ fn cluster_info_round_trips() {
     let info = ClusterInfo {
         v: 1,
         cluster_id: "c1".into(),
-        lineage: 1,
+        lineage: crate::state::LineageId::first(),
         node_id: 2,
         machine: "studio".into(),
+        superseded_by: None,
     };
     dir.save_cluster(&info).expect("save");
     assert_eq!(
@@ -228,6 +229,21 @@ fn cluster_info_round_trips() {
         Some(info)
     );
     assert!(tmp.path().join("control/cluster.json").exists());
+}
+
+/// A slice-3 `cluster.json` (lineage as a number, no `supersededBy`) still opens.
+#[test]
+fn an_older_cluster_file_still_reads() {
+    let tmp = TempDir::new().expect("tmp");
+    let dir = ControlDir::open(tmp.path()).expect("dir");
+    fs::write(
+        tmp.path().join("control/cluster.json"),
+        r#"{"v":1,"clusterId":"c1","lineage":1,"nodeId":2,"machine":"studio"}"#,
+    )
+    .expect("write");
+    let info = dir.cluster().expect("read").expect("some");
+    assert_eq!(info.lineage, crate::state::LineageId::first());
+    assert_eq!(info.superseded_by, None);
 }
 
 #[test]
@@ -344,4 +360,16 @@ fn an_interrupted_purge_is_finished_on_disk() {
     DiskLogStore::open(&dir).expect("reopen");
     let (on_disk, _) = read_log(&dir.raft("log").join("log.jsonl")).expect("read");
     assert_eq!(on_disk.keys().copied().collect::<Vec<_>>(), vec![3, 4]);
+}
+
+#[test]
+fn a_committed_none_reads_back() {
+    let tmp = TempDir::new().expect("tmp");
+    let dir = ControlDir::open(tmp.path()).expect("dir");
+    rt().block_on(async {
+        let mut log = DiskLogStore::open(&dir).expect("open");
+        log.save_committed(None).await.expect("commit none");
+    });
+    let mut log = DiskLogStore::open(&dir).expect("reopen");
+    assert_eq!(rt().block_on(log.read_committed()).expect("read"), None);
 }

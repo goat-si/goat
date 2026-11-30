@@ -2,5 +2,11 @@
   "type": "update_settings",
   "reqId": "r",
   "clientRequestId": "c",
-  "goatBotAlerts": "needs_you_and_results"
+  "goatBotAlerts": "needs_you_and_results",
+  "newWorktreesStartFromOrigin": false,
+  "textGenerationModelSelection": {
+    "instanceId": "codex",
+    "model": "gpt-6-luna"
+  },
+  "threadTitleInstructions": "Be brief"
 }

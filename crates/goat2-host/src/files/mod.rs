@@ -3,10 +3,13 @@
 //! Ported from GOAT v1 `apps/server/src/workspace/{WorkspaceEntries,WorkspacePaths}.ts` @ 916b5ccc1b2;
 //! see `docs/PROVENANCE.md`.
 
+#[cfg(unix)]
+pub(crate) mod anchored;
 pub mod file_io;
 pub mod ignore_rules;
 pub mod list;
 pub mod paths;
+pub mod search;
 pub mod watch;
 pub(crate) mod ws;
 
@@ -52,6 +55,26 @@ impl FilesService {
         directory_path: &str,
     ) -> Result<goat2_contracts::WorkspaceListing, FilesError> {
         list::list(&self.ignore, cwd, directory_path)
+    }
+
+    /// File and folder names matching a query (lane P3-F slice 4, MCP `workspace.search` kind
+    /// name): see [search::search_entries]. Blocking: run on a blocking thread.
+    pub fn search_entries(
+        &self,
+        input: &goat2_contracts::project_search::ProjectSearchEntriesInput,
+    ) -> Result<goat2_contracts::project_search::ProjectSearchEntriesResult, search::SearchFailure>
+    {
+        search::search_entries(&self.ignore, input)
+    }
+
+    /// Lines of text matching a query (MCP `workspace.search` kind content): see
+    /// [search::search_contents]. Blocking: run on a blocking thread.
+    pub fn search_contents(
+        &self,
+        input: &goat2_contracts::project_search::ProjectSearchContentsInput,
+    ) -> Result<goat2_contracts::project_search::ProjectSearchContentsResult, search::SearchFailure>
+    {
+        search::search_contents(&self.ignore, input)
     }
 
     /// The canonical folders to watch for `directories` under `cwd`, checked as a listing checks

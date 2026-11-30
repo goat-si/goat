@@ -103,6 +103,21 @@
       ],
       "type": "object"
     },
+    "BrowserEngine": {
+      "anyOf": [
+        {
+          "enum": [
+            "aside",
+            "ego",
+            "builtin"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "ChatAttachment": {
       "description": "v1 `ChatImageAttachment` / `ChatFileAttachment`, plus where the bytes live.",
       "properties": {
@@ -285,6 +300,97 @@
             "type"
           ],
           "type": "object"
+        }
+      ]
+    },
+    "CompactThreadEntry": {
+      "additionalProperties": true,
+      "description": "v1 `CompactToolOutput.threads` entry: a thread id, a rollback flag, or both.",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/CompactToolStatus"
+        },
+        "threadId": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "CompactThreadRef": {
+      "additionalProperties": true,
+      "description": "v1 `CompactToolOutput.thread`.",
+      "properties": {
+        "threadId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "CompactToolOutput": {
+      "additionalProperties": true,
+      "description": "v1 `CompactToolOutput`. Built by the engines from a raw tool result (lane B's port of\n`compactDynamicToolOutput`); at most [COMPACT_TOOL_OUTPUT_MAX_BYTES] as compact JSON.",
+      "properties": {
+        "goatMcpApp": {
+          "$ref": "#/$defs/McpAppReference",
+          "description": "v1 `MCP_APP_OUTPUT_KEY` (`goatMcpApp`, legacyT3Names.ts:182)."
+        },
+        "htmlRender": {
+          "$ref": "#/$defs/HtmlRenderReference"
+        },
+        "isError": {
+          "type": "boolean"
+        },
+        "linkedCount": {
+          "format": "double",
+          "type": "number"
+        },
+        "messageId": {
+          "type": "string"
+        },
+        "scheduledTaskId": {
+          "type": "string"
+        },
+        "settle": {
+          "$ref": "#/$defs/ToolOutputSettle"
+        },
+        "status": {
+          "$ref": "#/$defs/CompactToolStatus"
+        },
+        "taskId": {
+          "type": "string"
+        },
+        "thread": {
+          "$ref": "#/$defs/CompactThreadRef"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "threads": {
+          "items": {
+            "$ref": "#/$defs/CompactThreadEntry"
+          },
+          "type": "array"
+        },
+        "unlinkedCount": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
+    "CompactToolStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "rolled_back"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
         }
       ]
     },
@@ -573,6 +679,48 @@
       ],
       "type": "object"
     },
+    "HtmlRenderReference": {
+      "additionalProperties": true,
+      "description": "v1 `HtmlRenderReference`: an html-render frame stored as a thread attachment.",
+      "properties": {
+        "attachmentId": {
+          "description": "The id `create_asset_url` takes.",
+          "type": "string"
+        },
+        "height": {
+          "format": "double",
+          "type": "number"
+        },
+        "heights": {
+          "description": "Measured heights as `[width, height]` pairs.",
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "format": "double",
+                "type": "number"
+              },
+              {
+                "format": "double",
+                "type": "number"
+              }
+            ],
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "attachmentId",
+        "title",
+        "height"
+      ],
+      "type": "object"
+    },
     "InputId": {
       "description": "An input accepted into a thread's mailbox.",
       "type": "string"
@@ -643,6 +791,95 @@
       "description": "A finished item inside a run (TurnItem id).",
       "type": "string"
     },
+    "McpAppCsp": {
+      "additionalProperties": true,
+      "description": "v1 `McpAppCsp`: origins the app frame may reach.",
+      "properties": {
+        "baseUriDomains": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "connectDomains": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "frameDomains": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "resourceDomains": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "McpAppPermissions": {
+      "additionalProperties": true,
+      "description": "v1 `McpAppPermissions`: v1 writes each granted permission as an empty object; any object is\nread, and TS and the schema say the same (`Record<string, unknown>`), so the surfaces agree.",
+      "properties": {
+        "camera": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "clipboardWrite": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "geolocation": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "microphone": {
+          "additionalProperties": true,
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "McpAppReference": {
+      "additionalProperties": true,
+      "description": "v1 `McpAppReference`: an MCP App's resource, stored as a thread attachment.",
+      "properties": {
+        "attachmentId": {
+          "description": "The id `create_asset_url` takes.",
+          "type": "string"
+        },
+        "csp": {
+          "$ref": "#/$defs/McpAppCsp"
+        },
+        "permissions": {
+          "$ref": "#/$defs/McpAppPermissions"
+        },
+        "prefersBorder": {
+          "type": "boolean"
+        },
+        "resourceUri": {
+          "type": "string"
+        },
+        "server": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "attachmentId",
+        "server",
+        "tool",
+        "resourceUri"
+      ],
+      "type": "object"
+    },
     "MessageId": {
       "description": "A chat message id carried by user and assistant TurnItems.",
       "type": "string"
@@ -660,9 +897,28 @@
           "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
           "type": "string"
         },
+        "firstItemId": {
+          "description": "TurnItem id of the item that created this entry; fixed like `firstSeq`. Absent in\nentries folded before this field; null is invalid; bounded like `itemId`.",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
         "firstSeq": {
           "format": "uint64",
           "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "itemId": {
+          "description": "TurnItem id of the latest subagent item that updated this entry: the id a live\n`item_started` or a later `item.completed` for the same item carries. A subagent can\nspan several items (spawn, input, wait); the ones between first and latest are not kept,\nso a client maps an older item through the loaded items. Absent in entries folded before\nthis field; null is invalid; 1..=256 UTF-16 units like `subagentId`. The thread-store\nfold sets it on every update and leaves out an item id outside that bound.",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "itemOrdinal": {
+          "description": "`TurnItem.ordinal` of the same latest item that sets `itemId`, `runId` and `lastSeq`, so\na client can order a live item of the same run (which has an ordinal but no log seq)\nagainst this snapshot. The thread-store fold sets it on insert and on every update, also\nwhen that item's id is left out for being out of bound. Absent in entries folded before\nthis field: the order against a live item is then unknown. Null is invalid.",
+          "format": "uint32",
+          "maximum": 4294967295,
           "minimum": 0,
           "type": "integer"
         },
@@ -1254,6 +1510,95 @@
         }
       ]
     },
+    "ScreenCellActionKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "open",
+            "observe",
+            "input",
+            "launch",
+            "mixed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ScreenCellImageMime": {
+      "anyOf": [
+        {
+          "enum": [
+            "image/png",
+            "image/jpeg"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ScreenCellImageRef": {
+      "description": "A thumbnail of a screen cell, kept in the thread's attachment store (redacted before storage,\nnever captured while secure input is focused); `attachmentId` is the id\n`create_asset_url {threadId, attachmentId}` takes. No bytes in the log.",
+      "properties": {
+        "attachmentId": {
+          "description": "1 to 128 characters of `[A-Za-z0-9._-]`.",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9._-]+$",
+          "type": "string"
+        },
+        "byteLen": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "height": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "mimeType": {
+          "$ref": "#/$defs/ScreenCellImageMime"
+        },
+        "width": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "attachmentId",
+        "mimeType",
+        "width",
+        "height",
+        "byteLen"
+      ],
+      "type": "object"
+    },
+    "ScreenRunStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "completed",
+            "failed",
+            "stopped",
+            "deadline",
+            "resource_exhausted"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "SecretDelivery": {
       "anyOf": [
         {
@@ -1300,6 +1645,23 @@
     "ThreadId": {
       "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
       "type": "string"
+    },
+    "ToolOutputSettle": {
+      "additionalProperties": true,
+      "description": "v1 `ToolOutputSettle`.",
+      "properties": {
+        "outcome": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "outcome",
+        "reason"
+      ],
+      "type": "object"
     },
     "TurnItem": {
       "anyOf": [
@@ -1793,6 +2155,10 @@
             "output": {
               "description": "Absent when there is no output; an explicit `null` output is kept as `null`."
             },
+            "outputMeta": {
+              "$ref": "#/$defs/CompactToolOutput",
+              "description": "Compact metadata from the output (v1 `CompactToolOutput`): kept when the output itself is\nomitted, so html-render and McpApp rows survive. Never the output, arguments or secrets.\nAbsent or an object of at most 8192 bytes as compact JSON (serde, on read and write; JSON\nSchema cannot count bytes, so the schema does not carry that bound)."
+            },
             "outputOmitted": {
               "type": [
                 "boolean",
@@ -1973,6 +2339,53 @@
           "type": "object"
         },
         {
+          "description": "One finished `screen_run` cell (Part 3, P3-S): outcome, a fixed action kind, the browser\nengine it used and up to 4 thumbnails by attachment id. No source, typed values, evidence,\nwindow title, URL or free-form summary.",
+          "properties": {
+            "action": {
+              "$ref": "#/$defs/ScreenCellActionKind"
+            },
+            "cellStatus": {
+              "$ref": "#/$defs/ScreenRunStatus",
+              "description": "The cell's outcome. Named apart from the item's own `status`, which shares the object."
+            },
+            "durationMs": {
+              "format": "uint64",
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "engine": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BrowserEngine"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "images": {
+              "items": {
+                "$ref": "#/$defs/ScreenCellImageRef"
+              },
+              "maxItems": 4,
+              "type": "array"
+            },
+            "type": {
+              "const": "screen_cell",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "cellStatus",
+            "action",
+            "durationMs",
+            "images"
+          ],
+          "type": "object"
+        },
+        {
           "description": "A redacted rendered preparation log, bounded in UTF-16 units like v1.",
           "properties": {
             "canRetry": {
@@ -2131,7 +2544,8 @@
               "system_notice",
               "error",
               "subagent",
-              "workspace_preparation"
+              "workspace_preparation",
+              "screen_cell"
             ]
           },
           "type": "string"
@@ -2329,7 +2743,7 @@
       "description": "Outcome of the last finished run, for the `failed` status after later events."
     },
     "nativeAgents": {
-      "description": "Store contract (implemented by the thread-store fold; until then these fields stay absent):\nnative history, keyed by (driver, subagentId). Each item.completed, including late\nitems after run.finished, updates runId, status, title, task, model, childThreadId and last seq/at;\nfirst seq/at stay fixed. On run.finished the run's non-terminal entries become interrupted.\nKeep the newest 256 by lastSeq; count evictions saturating in nativeAgentsTruncated.\nThis fold is carried in card.json and checkpoints, not the startup card index; the store\nrestores it on first touch. Old data reads empty with nativeAgentsFrom absent. Tracking\nstarts at the applied seq when first folded by the implementing store, or 1 for new threads. UI history\nis partial if nativeAgentsFrom is absent or > 1, or nativeAgentsTruncated > 0.",
+      "description": "Store contract (implemented by the thread-store fold, goat2 2e8997e5efd):\nnative history, keyed by (driver, subagentId). Each item.completed, including late\nitems after run.finished, updates itemId, itemOrdinal, runId, status, title, task, model,\nchildThreadId and last seq/at; firstItemId and first seq/at stay fixed. On run.finished the run's\nnon-terminal entries become interrupted.\nKeep the newest 256 by lastSeq; count evictions saturating in nativeAgentsTruncated.\nThe history lives in the in-memory fold and card.json, not the startup card index; the store\nrestores it on first touch. A checkpoint line may carry it (stores up to lane A's\ncheckpoint change) or leave it out; readers take the history from the fold, card.json or\nthread_caught_up, never from a checkpoint line, and a store that resumes from a checkpoint\nwithout it (nativeAgents, nativeAgentsTruncated and nativeAgentsFrom all absent) tracks\nfrom the next folded line (nativeAgentsFrom = that seq). Old data reads empty with\nnativeAgentsFrom absent. Tracking starts at the applied seq when first folded by the\nimplementing store, or 1 for new threads. UI history is partial if nativeAgentsFrom is\nabsent or > 1, or nativeAgentsTruncated > 0.",
       "items": {
         "$ref": "#/$defs/NativeAgentSummary"
       },
@@ -2370,7 +2784,7 @@
       "type": "array"
     },
     "runningChildIds": {
-      "description": "Children started and not yet reported; `card.children.running` is its length.",
+      "description": "Children started and not yet reported: the host's record of unreported children (restart\nreporting). Since goat2 9f5e8d8 `card.children` is derived from the child cards, not from this.",
       "items": {
         "$ref": "#/$defs/ThreadId"
       },

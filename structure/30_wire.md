@@ -5,7 +5,7 @@ WebSocket on 127.0.0.1 with a token. JSON frames, `type` tag, camelCase fields.
 
 | Client → host | |
 |---|---|
-| `subscribe_cards {subId, after?: CardCursor}` | card list, rail counts, inbox |
+| `subscribe_cards {subId, after?: CardCursor, includeRemote?}` | card list, rail counts, inbox; `includeRemote: true` also sends remote machines' cards (R-D), absent = local only |
 | `subscribe_thread {subId, threadId, after?: ThreadCursor}` | replay → `thread_caught_up` → live |
 | `read_page {reqId, threadId, before, limit}` | scroll up |
 | `resync_item {subId, itemId}` | offset mismatch on streamed text |
@@ -22,7 +22,7 @@ WebSocket on 127.0.0.1 with a token. JSON frames, `type` tag, camelCase fields.
 
 | Host → client | |
 |---|---|
-| `cards_reset {reason, epoch}`, `card_changed`, `card_removed`, `cards_caught_up` | |
+| `cards_reset {reason, epoch, machine?}`, `card_changed`, `card_removed`, `cards_caught_up {cursor, remotesTruncated?}` | `machine`: drop only that machine's cards (its new epoch); `remotesTruncated`: machines whose cards the host sends only in part |
 | `thread_reset {reason, epoch}`, `thread_event {line}`, `thread_caught_up`, `page` | |
 | `text_append {itemId, offset (UTF-16), text}` | live text only, never stored |
 | `command_result {reqId, ok, value?, error?}` | the one reply to every command; `error` is v1 `AgentSurfaceError` shape (code `not_found|conflict|permission_denied|failed_precondition|resource_exhausted|internal`, `reason` = domain code like `thread_not_found`, `idempotency_conflict`, `child_budget`) |
@@ -47,6 +47,8 @@ active run at call time. 11 paths: `surface.describe`, `surface.call`, `thread.s
 Steer/turn result from a driver: `Accepted | Declined | RefusedUnowned | Unknown` → `input.delivered` outcome `accepted | declined | refused | unknown` (`refused` fails closed: the input leaves the queue).
 
 Cards stream after a deletion: a reconnecting `subscribe_cards` whose cursor predates any card deletion gets `cards_reset` with reason `thread_missing` (store `store.rs`, no tombstones in Part 1).
+
+Remote cards (R-D, owner option B 2026-11-30): `CardCursor` = local `{epoch, cardSeq}` + `remotes?: [{nodeId, epoch, cardSeq}]` (sorted by nodeId, unique, <= 256; the client sends back what it got). Remote cards carry `machine` and the host's seq for that machine (a `remotes` entry is an opaque host position: it keeps rising across that machine's own epoch changes, and its epoch changes only when the host's projection of the machine starts over, e.g. a host restart); they never move the local cursor. The host catches each machine up by a seq range from its per-machine projection. A machine-scoped `cards_reset` (the client drops that machine's cards and its `remotes` entry) goes only to an `includeRemote` subscription (only `includeRemote` clients get it, and they apply it to that machine only; a client that treats every `cards_reset` as a full reset must not set `includeRemote`), never before the first `cards_caught_up` of a cursorless subscription (a subscription that sent a cursor gets, per unservable machine, the reset first, then that machine's cards, then the first `cards_caught_up`), only when that machine's entry is unservable (e.g. after a host restart), and once with no cards after it when the machine leaves the mesh. A machine's own store changing epoch is never a reset: the host sends the differences as `card_changed`/`card_removed`. Later `cards_caught_up` frames carry the whole cursor, never behind an earlier one; for a cursorless `includeRemote` subscription the first one waits for the local store and every reachable machine. A subscription without `includeRemote` (old UIs) gets local cards only, frames unchanged byte for byte.
 
 ## UI outbox (send-first)
 Renderer keeps an outbox keyed by `clientRequestId` (persisted): shows at once, sent once when the socket is up.

@@ -21,6 +21,7 @@ import type { LogLine } from "./LogLine.ts";
 import type { MachineRef } from "./MachineRef.ts";
 import type { NativeAgentSummary } from "./NativeAgentSummary.ts";
 import type { Project } from "./Project.ts";
+import type { RemoteCardsTruncated } from "./RemoteCardsTruncated.ts";
 import type { ResetReason } from "./ResetReason.ts";
 import type { ServerProviderEntry } from "./ServerProviderEntry.ts";
 import type { TerminalCursor } from "./TerminalCursor.ts";
@@ -34,11 +35,20 @@ import type { TurnItem } from "./TurnItem.ts";
 /**
  * Frames the host sends.
  */
-export type HostFrame = { "type": "fleet", subId: string, snapshot: FleetSnapshot, } | { "type": "host_status", subId: string, pressure: HostPressure, disk: HostDiskPressure, admission: HostAdmission, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "providers", subId: string, providers: Array<ServerProviderEntry>, } | { "type": "inbox", subId: string, items: Array<DecisionItem>, } | { "type": "attention", subId: string, events: Array<ChannelAttentionEvent>, } | { "type": "settings", subId: string, settings: HostSettings, } | { "type": "cards_reset", subId: string, reason: ResetReason, epoch: Epoch, } | { "type": "card_changed", subId: string, card: ThreadCard, } | { "type": "card_removed",
+export type HostFrame = { "type": "fleet", subId: string, snapshot: FleetSnapshot, } | { "type": "host_status", subId: string, pressure: HostPressure, disk: HostDiskPressure, admission: HostAdmission, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "providers", subId: string, providers: Array<ServerProviderEntry>, } | { "type": "inbox", subId: string, items: Array<DecisionItem>, } | { "type": "attention", subId: string, events: Array<ChannelAttentionEvent>, } | { "type": "settings", subId: string, settings: HostSettings, } | { "type": "cards_reset", subId: string, reason: ResetReason, epoch: Epoch, machine?: MachineRef, } | { "type": "card_changed", subId: string, card: ThreadCard, } | { "type": "card_removed",
 /**
  * Forwarded origin; absent for this host.
  */
-machine?: MachineRef, subId: string, threadId: ThreadId, cardSeq: number, } | { "type": "cards_caught_up", subId: string, cursor: CardCursor, } | { "type": "thread_reset",
+machine?: MachineRef, subId: string, threadId: ThreadId,
+/**
+ * As `CardChanged`: with `machine` set, the host's seq in that machine's projection (R-D).
+ */
+cardSeq: number, } | { "type": "cards_caught_up", subId: string, cursor: CardCursor,
+/**
+ * Remote machines whose cards the client gets only in part (R-D; the host caps each machine's
+ * projection): sorted by `nodeId`, no repeats, at most 256, absent when empty (null is invalid).
+ */
+remotesTruncated?: Array<RemoteCardsTruncated>, } | { "type": "thread_reset",
 /**
  * Forwarded origin; absent for this host.
  */
@@ -56,7 +66,9 @@ machine?: MachineRef, subId: string, threadId: ThreadId, usage: ThreadTokenUsage
  */
 machine?: MachineRef, subId: string, threadId: ThreadId, cursor: ThreadCursor,
 /**
- * Snapshot/resync replaces native history in full; live updates use existing item and run frames.
+ * Snapshot/resync replaces native history in full, exactly as of `cursor` (never newer, so
+ * a resumed and a fresh subscription see the same list for the same cursor); live updates
+ * use the existing item and run frames.
  */
 nativeAgents?: Array<NativeAgentSummary>, nativeAgentsTruncated?: number, nativeAgentsFrom?: number, } | { "type": "agent_cursor",
 /**
@@ -74,7 +86,11 @@ machine?: MachineRef, subId: string, threadId: ThreadId, itemId: ItemId, offset:
 /**
  * Omitted for assistant_text, which is the default.
  */
-streamKind?: ContentStreamKind, text: string, } | { "type": "page",
+streamKind?: ContentStreamKind, text: string,
+/**
+ * See above: present only as `true`.
+ */
+replace?: true, } | { "type": "page",
 /**
  * Forwarded origin; absent for this host.
  */

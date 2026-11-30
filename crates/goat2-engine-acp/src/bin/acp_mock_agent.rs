@@ -20,6 +20,9 @@
 //! - `GOAT_ACP_LOAD_SESSION=0` (GOAT 2): do not advertise `loadSession`; `GOAT_ACP_RESUME_SESSION=1`
 //!   advertises `sessionCapabilities.resume`.
 //! - `GOAT_ACP_SESSION_DELETE=1` (GOAT 2): advertise `sessionCapabilities.delete` and answer `session/delete`.
+//!   With `GOAT_ACP_SESSION_DELETE_HANG=<file>` (GOAT 2) it never answers it: it writes `delete` to
+//!   the file (a FIFO), keeps the file open and stays alive after stdin closes, until it is killed.
+//!   `GOAT_ACP_SESSION_DELETE_CLOSE_STDOUT=1` (GOAT 2) closes its stdout first (stderr stays open).
 //! - `GOAT_ACP_EMIT_COMMANDS=1` (GOAT 2): send `available_commands_update` (`/review`) right after `session/new`.
 //! - `GOAT_ACP_REQUEST_LOG_PATH=<file>` (GOAT 2): append every inbound message as a JSON line.
 //! - `GOAT_ACP_PROMPT_RESPONSE_TEXT`: the reply text (default `hello from mock`).
@@ -471,6 +474,19 @@ fn handle_request(agent: Arc<Agent>, id: Value, method: String, params: Value) {
             }
             if flag("GOAT_ACP_EMIT_COMMANDS") {
                 agent.update("mock-session-1", json!({"sessionUpdate": "available_commands_update", "availableCommands": [{"name": "review", "description": "Review the diff"}]}));
+            }
+        }
+        "session/delete" if env("GOAT_ACP_SESSION_DELETE_HANG").is_some() => {
+            let path = env("GOAT_ACP_SESSION_DELETE_HANG").unwrap_or_default();
+            #[cfg(unix)]
+            if flag("GOAT_ACP_SESSION_DELETE_CLOSE_STDOUT") {
+                // SAFETY: closes this process's own stdout; nothing writes to it after this.
+                unsafe { libc::close(1) };
+            }
+            let mut seen = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+            let _ = writeln!(seen, "delete");
+            loop {
+                std::thread::park();
             }
         }
         "session/delete" if flag("GOAT_ACP_SESSION_DELETE") => agent.respond(&id, json!({})),
@@ -1226,6 +1242,11 @@ fn main() {
                 }
             }
             _ => {}
+        }
+    }
+    if env("GOAT_ACP_SESSION_DELETE_HANG").is_some() {
+        loop {
+            std::thread::park();
         }
     }
 }

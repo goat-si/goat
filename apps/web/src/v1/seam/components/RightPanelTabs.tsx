@@ -1,7 +1,8 @@
 // Seam (P3-W): v1 apps/web/src/components/RightPanelTabs.tsx @916b5ccc1b2, adapted for the side chat tabs of PRD
 // part3/side-chat.md (owner 2026-11-29): a side chat tab's title is its surface's "Side N" (P3-T's store), its tooltip
-// "Side N · <parent title>", its tab menu adds "Open as a full thread", and the "+" menu adds "New side chat". Everything
-// else verbatim; relative imports point at the lifted modules. docs/PROVENANCE.md bridge table.
+// "Side N · <parent title>", its tab menu adds "Open as a full thread", the "+" menu adds "New side chat", and the tabs in
+// unreadSurfaceIds get the unread dot. Everything else verbatim; relative imports point at the lifted modules.
+// docs/PROVENANCE.md bridge table.
 import { useGT } from "gt-react";
 import {
   LAUNCHER_SHORTCUT_BLOCKING_LAYERS,
@@ -104,6 +105,7 @@ export interface RightPanelTabsProps {
   /** Maps server-local session ids to desktop runtime ids; session ids cannot address desktop operations. */
   previewRuntimeTabId?: ((tabId: string) => string) | undefined;
   terminalLabelsById: ReadonlyMap<string, string>;
+  agentsCount?: number;
   onActivate: (surface: RightPanelSurface) => void;
   onRenameDevice?: (surfaceId: string, title: string) => void;
   onCloseSurface: (surface: RightPanelSurface) => void;
@@ -140,6 +142,8 @@ export interface RightPanelTabsProps {
   onOpenSideChatThread?: ((threadId: string) => void) | undefined;
   /** GOAT 2: the parent thread's title and status ("<title> · <status>"), for a side chat tab's tooltip "Side N · <parent>". */
   sideChatParentTitle?: string | null | undefined;
+  /** GOAT 2: tabs with an answer not seen yet (a hidden Side tab, PRD part3/side-chat.md section 3): a blue dot on the icon. */
+  unreadSurfaceIds?: ReadonlySet<string> | undefined;
 }
 
 function shouldOpenDefaultBrowserProfileFromMenuClick(pointerType: string | undefined): boolean {
@@ -458,8 +462,11 @@ function surfaceTitle(
   surface: RightPanelSurface,
   sessions: Readonly<Record<string, PreviewSessionSnapshot>>,
   terminalLabelsById: ReadonlyMap<string, string>,
+  agentsCount: number,
 ): string {
   switch (surface.kind) {
+    case "agents":
+      return `Agents ${agentsCount}`;
     case "diff":
       return "Diff";
     case "files":
@@ -828,7 +835,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
               >
                 {props.surfaces.map((surface) => {
                   const previewTabId = previewTabIdOf(surface, props.previewSessions);
-                  const title = surfaceTitle(surface, props.previewSessions, props.terminalLabelsById);
+                  const title = surfaceTitle(surface, props.previewSessions, props.terminalLabelsById, props.agentsCount ?? 0);
                   const favicon = previewFaviconOf(
                     surface,
                     props.previewSessions,
@@ -842,6 +849,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
                       dragDisabled={!props.onMoveSurface || renamingDevice === surface.id}
                       active={surface.id === props.activeSurfaceId}
                       pending={props.pendingSurfaceIds.has(surface.id)}
+                      unread={props.unreadSurfaceIds?.has(surface.id) === true}
                       title={title}
                       tooltip={
                         surface.kind === "side-chat" && props.sideChatParentTitle

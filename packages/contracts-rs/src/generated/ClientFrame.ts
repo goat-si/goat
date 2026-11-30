@@ -4,6 +4,7 @@ import type { BotFace } from "./BotFace.ts";
 import type { BotId } from "./BotId.ts";
 import type { CardCursor } from "./CardCursor.ts";
 import type { ChatAttachmentInput } from "./ChatAttachmentInput.ts";
+import type { ClosedModelSelection } from "./ClosedModelSelection.ts";
 import type { DiffScope } from "./DiffScope.ts";
 import type { FollowUpModeKnown } from "./FollowUpModeKnown.ts";
 import type { GitRefName } from "./GitRefName.ts";
@@ -11,10 +12,13 @@ import type { GoatBotAlertsKnown } from "./GoatBotAlertsKnown.ts";
 import type { InputId } from "./InputId.ts";
 import type { InputModeKnown } from "./InputModeKnown.ts";
 import type { ItemId } from "./ItemId.ts";
+import type { KnownProjectIcon } from "./KnownProjectIcon.ts";
 import type { MachineInterest } from "./MachineInterest.ts";
 import type { MachineRef } from "./MachineRef.ts";
 import type { McpAppRequestBody } from "./McpAppRequestBody.ts";
 import type { ModelSelection } from "./ModelSelection.ts";
+import type { ProjectId } from "./ProjectId.ts";
+import type { ProjectScript } from "./ProjectScript.ts";
 import type { ProviderAuthResponse } from "./ProviderAuthResponse.ts";
 import type { ProviderConfigPatch } from "./ProviderConfigPatch.ts";
 import type { ProviderEnvironmentPatch } from "./ProviderEnvironmentPatch.ts";
@@ -25,8 +29,10 @@ import type { RunId } from "./RunId.ts";
 import type { RuntimeModeKnown } from "./RuntimeModeKnown.ts";
 import type { SecretRequestAnswer } from "./SecretRequestAnswer.ts";
 import type { StartMode } from "./StartMode.ts";
+import type { StopAgentTarget } from "./StopAgentTarget.ts";
 import type { TerminalCursor } from "./TerminalCursor.ts";
 import type { ThreadCursor } from "./ThreadCursor.ts";
+import type { ThreadEnvModeKnown } from "./ThreadEnvModeKnown.ts";
 import type { ThreadId } from "./ThreadId.ts";
 import type { ThreadKindKnown } from "./ThreadKindKnown.ts";
 import type { VcsRefKind } from "./VcsRefKind.ts";
@@ -38,11 +44,49 @@ import type { JsonValue } from "./serde_json/JsonValue.ts";
 /**
  * Frames a client sends: subscriptions, then commands. Every command carries `reqId` (matched by
  * `command_result`) and `clientRequestId` (idempotency: the host applies one id once and replays
- * its result). Client-sent `reqId`, `clientRequestId` and `subId` are non-empty and at most
- * 256 UTF-16 units. Command responses echo `reqId`, so this keeps reply envelopes small.
- * JSON Schema counts code points rather than UTF-16 units; serde is authoritative.
+ * its result, refusals included). One exception: a refusal that the host marks as a passing
+ * condition where it raises it, and that applied nothing (`not_available` / `unavailable` before
+ * any effect, the terminal UI hold and wait refusals, `child_budget`), is not replayed, so a
+ * retry with the same id runs again. A retry with the same id and different arguments is still
+ * `idempotency_conflict`. `start_thread` with `text` replays a refusal of its own first message,
+ * because the thread already exists by then. `handoff_take_over` and reads such as `list_refs`
+ * run again as their frames say. Client-sent `reqId`, `clientRequestId` and `subId` are
+ * non-empty and at most 256 UTF-16 units. Command responses echo `reqId`, so this keeps reply
+ * envelopes small. JSON Schema counts code points rather than UTF-16 units; serde is
+ * authoritative.
  */
-export type ClientFrame = { "type": "open_machine", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "set_machine_interest", reqId: string, clientRequestId: string, machine: MachineRef, level: MachineInterest, } | { "type": "subscribe_fleet", subId: string, } | { "type": "subscribe_providers", subId: string, } | { "type": "subscribe_inbox", subId: string, } | { "type": "subscribe_attention", subId: string, afterSequence?: number, } | { "type": "subscribe_settings", subId: string, } | { "type": "subscribe_projects", subId: string, } | { "type": "subscribe_host_status", subId: string, } | { "type": "update_settings", reqId: string, clientRequestId: string, goatBotAlerts?: GoatBotAlertsKnown, } | { "type": "answer_secret_request", reqId: string, clientRequestId: string, threadId: ThreadId, requestId: RequestId, answer: SecretRequestAnswer, } | { "type": "update_bot", reqId: string, clientRequestId: string, botId: BotId, name?: string, purpose?: string, face?: BotFace, defaultModelSelection?: ModelSelection,
+export type ClientFrame = { "type": "open_machine", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "set_machine_interest", reqId: string, clientRequestId: string, machine: MachineRef, level: MachineInterest, } | { "type": "subscribe_fleet", subId: string, } | { "type": "subscribe_providers", subId: string, } | { "type": "subscribe_inbox", subId: string, } | { "type": "subscribe_attention", subId: string, afterSequence?: number, } | { "type": "subscribe_settings", subId: string, } | { "type": "subscribe_projects", subId: string, } | { "type": "create_project", reqId: string, clientRequestId: string, title: string, workspaceRoot?: string, createWorkspaceRootIfMissing?: boolean,
+/**
+ * Absent or null: no default model.
+ */
+defaultModelSelection?: ClosedModelSelection | null, scripts?: Array<ProjectScript>, } | { "type": "update_project", reqId: string, clientRequestId: string, projectId: ProjectId, title?: string, workspaceRoot?: string, defaultModelSelection?: ClosedModelSelection | null, autoPull?: boolean,
+/**
+ * Only the known icon kinds (v1 `ProjectIconOverride`).
+ */
+projectIcon?: KnownProjectIcon | null, faviconPath?: string | null, defaultThreadEnvMode?: ThreadEnvModeKnown | null, scripts?: Array<ProjectScript>,
+/**
+ * Pinned projects lead project pickers.
+ */
+pinned?: boolean,
+/**
+ * Archived projects leave pickers; threads and files are kept.
+ */
+archived?: boolean, } | { "type": "delete_project", reqId: string, clientRequestId: string, projectId: ProjectId, force?: boolean, } | { "type": "open_project_folder", reqId: string, clientRequestId: string, workspaceRoot: string, } | { "type": "subscribe_host_status", subId: string, } | { "type": "update_settings", reqId: string, clientRequestId: string, goatBotAlerts?: GoatBotAlertsKnown,
+/**
+ * Sets [crate::HostSettings::new_worktrees_start_from_origin]. Absent leaves it as it is;
+ * null is invalid.
+ */
+newWorktreesStartFromOrigin?: boolean,
+/**
+ * Sets [crate::HostSettings::text_generation_model_selection]. Absent leaves it; null is
+ * invalid.
+ */
+textGenerationModelSelection?: ModelSelection,
+/**
+ * Sets [crate::HostSettings::thread_title_instructions] (trimmed, bounded the same way; ""
+ * clears it). Absent leaves it; null is invalid.
+ */
+threadTitleInstructions?: string, } | { "type": "answer_secret_request", reqId: string, clientRequestId: string, threadId: ThreadId, requestId: RequestId, answer: SecretRequestAnswer, } | { "type": "update_bot", reqId: string, clientRequestId: string, botId: BotId, name?: string, purpose?: string, face?: BotFace, defaultModelSelection?: ModelSelection,
 /**
  * v1 `BotInstructions`: at most 16384 characters (as `BotProfile.instructions`).
  */
@@ -55,7 +99,13 @@ config?: ProviderConfigPatch,
  * v1 `EnvironmentPatch`: variables set or removed by name. Values are secrets: never
  * log or persist this frame (goat.jsonl, tracing), never echo the values.
  */
-environment?: Array<ProviderEnvironmentPatch>, } | { "type": "subscribe_cards", subId: string, after: CardCursor | null, } | { "type": "subscribe_thread", subId: string, threadId: ThreadId, after: ThreadCursor | null, } | { "type": "unsubscribe", subId: string, } | { "type": "read_page", reqId: string, threadId: ThreadId, before: number, limit: number, } | { "type": "resync_item", subId: string, itemId: ItemId, } | { "type": "vcs_diff", reqId: string, threadId: ThreadId, scope: DiffScope, runId?: RunId, ignoreWhitespace?: boolean,
+environment?: Array<ProviderEnvironmentPatch>, } | { "type": "subscribe_cards", subId: string, after: CardCursor | null,
+/**
+ * `true`: also send remote machines' cards (R-D; absent-only, null is invalid). Absent or `false`: local
+ * cards only, as before; such a subscription never sees a remote card or a machine-scoped reset, and
+ * `after.remotes` is ignored.
+ */
+includeRemote?: boolean, } | { "type": "subscribe_thread", subId: string, threadId: ThreadId, after: ThreadCursor | null, } | { "type": "unsubscribe", subId: string, } | { "type": "read_page", reqId: string, threadId: ThreadId, before: number, limit: number, } | { "type": "resync_item", subId: string, itemId: ItemId, } | { "type": "vcs_diff", reqId: string, threadId: ThreadId, scope: DiffScope, runId?: RunId, ignoreWhitespace?: boolean,
 /**
  * `branch` scope: the base to compare with (a branch name such as `main` or
  * `origin/main`, or a full `refs/heads/` / `refs/remotes/` ref; v1 `baseRef`). Absent:
@@ -90,7 +140,7 @@ machine?: MachineRef,
 /**
  * Required for ordinary threads. A side chat can inherit its parent's selection.
  */
-modelSelection?: ModelSelection, runtimeMode?: RuntimeModeKnown, cwd?: string, text?: string, mode?: StartMode, workspaceStrategy?: WorkspaceStrategy, } | { "type": "stop_thread", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "resume_queue", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "resolve_request", reqId: string, clientRequestId: string, threadId: ThreadId, requestId: RequestId, outcome: RequestOutcomeKnown, text?: string, answers?: { [key in string]: JsonValue },
+modelSelection?: ModelSelection, runtimeMode?: RuntimeModeKnown, cwd?: string, text?: string, mode?: StartMode, workspaceStrategy?: WorkspaceStrategy, } | { "type": "stop_thread", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "stop_agents", reqId: string, clientRequestId: string, threadId: ThreadId, targets: Array<StopAgentTarget>, } | { "type": "resume_queue", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "resolve_request", reqId: string, clientRequestId: string, threadId: ThreadId, requestId: RequestId, outcome: RequestOutcomeKnown, text?: string, answers?: { [key in string]: JsonValue },
 /**
  * Kind `decision`: the chosen option id (with outcome `decided`).
  */

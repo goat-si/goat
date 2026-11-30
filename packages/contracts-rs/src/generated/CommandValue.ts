@@ -9,10 +9,14 @@ import type { InputId } from "./InputId.ts";
 import type { McpAppCallToolResult } from "./McpAppCallToolResult.ts";
 import type { McpAppReadResourceResult } from "./McpAppReadResourceResult.ts";
 import type { McpAppToolInfo } from "./McpAppToolInfo.ts";
+import type { Project } from "./Project.ts";
+import type { ProjectCreateResult } from "./ProjectCreateResult.ts";
+import type { ProjectOpened } from "./ProjectOpened.ts";
 import type { ProviderAuthState } from "./ProviderAuthState.ts";
 import type { ProviderInstallState } from "./ProviderInstallState.ts";
 import type { RequestId } from "./RequestId.ts";
 import type { RunId } from "./RunId.ts";
+import type { StopAgentResult } from "./StopAgentResult.ts";
 import type { TerminalSummary } from "./TerminalSummary.ts";
 import type { ThreadId } from "./ThreadId.ts";
 import type { TurnItem } from "./TurnItem.ts";
@@ -31,7 +35,8 @@ export type CommandValue = {
  */
 worktreeHandoff?: WorktreeMcpHandoffResult, installState?: ProviderInstallState, authState?: ProviderAuthState, accepted?: boolean, registrySearch?: AcpRegistrySearchResult, registryPrepare?: AcpRegistryPrepareResult, notes?: ChannelListBotNotesResult, turnItem?: TurnItem, bot?: BotProfile, threadId?: ThreadId, botId?: BotId, inputId?: InputId, runId?: RunId, requestId?: RequestId,
 /**
- * True when this `clientRequestId` was already applied and the earlier result is returned.
+ * True when this `clientRequestId` was already applied and the earlier result is returned. A
+ * refusal of a passing condition is not kept this way: its retry runs again ([ClientFrame]).
  */
 deduped?: boolean,
 /**
@@ -73,4 +78,22 @@ workspaceFile?: WorkspaceFile,
 /**
  * `workspace_write_file`: the file was saved.
  */
-workspaceFileWritten?: WorkspaceFileWritten, };
+workspaceFileWritten?: WorkspaceFileWritten,
+/**
+ * `create_project`: the new project (`commitError` when the first commit of a title-only
+ * creation failed; the project exists either way).
+ */
+projectCreated?: ProjectCreateResult,
+/**
+ * `update_project`: the updated project; `delete_project`: the deleted one.
+ */
+project?: Project,
+/**
+ * `open_project_folder`: the folder's project and whether this command created it.
+ */
+projectOpened?: ProjectOpened,
+/**
+ * `stop_agents`: one result per target, in request order. Absent for every other command;
+ * never null.
+ */
+stopAgents?: Array<StopAgentResult>, };

@@ -1,26 +1,32 @@
 // The host's provider list and the provider port for the GOAT 2 provider screens. One port per host client
 // (hostProviderPort.ts); App creates it, installs it for the v1 seam and provides it here.
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
-import type { HostProviderPort } from "./hostProviderPort.ts";
+import type { HostProviderPort, PortProviderState } from "./hostProviderPort.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 import type { ProviderPortMethod } from "@v1/surfaces";
 
-interface ProvidersValue { port: HostProviderPort | null; entries: ServerProviderEntry[] | null; refused: string | null }
-const Ctx = createContext<ProvidersValue>({ port: null, entries: null, refused: null });
+interface ProvidersValue { port: HostProviderPort | null; entries: ServerProviderEntry[] | null; refused: string | null; feed: PortProviderState | null }
+const Ctx = createContext<ProvidersValue>({ port: null, entries: null, refused: null, feed: null });
 
 export function ProvidersProvider({ port, children }: { port: HostProviderPort | null; children: ReactNode }) {
-  const [entries, setEntries] = useState<ServerProviderEntry[] | null>(null);
-  const [refused, setRefused] = useState<string | null>(null);
+  // Values are kept with the port they came from, so a replaced port never shows the previous port's list or usage,
+  // not even for the render before the effect below resubscribes.
+  type Held = { port: HostProviderPort; entries: ServerProviderEntry[] | null; refused: string | null; feed: PortProviderState | null };
+  const [held, setHeld] = useState<Held | null>(null);
   useEffect(() => {
-    setEntries(null);
-    setRefused(null);
     if (!port) return;
-    const stopList = port.subscribe((list) => { setRefused(null); setEntries(list as ServerProviderEntry[]); });
-    const stopRefused = port.onRefused(setRefused);
-    return () => { stopList(); stopRefused(); };
+    const update = (patch: Partial<Omit<Held, "port">>) => setHeld((h) => ({ ...(h?.port === port ? h : { port, entries: null, refused: null, feed: null }), ...patch }));
+    const stopList = port.subscribe((list) => update({ refused: null, entries: list as ServerProviderEntry[] }));
+    const stopRefused = port.onRefused((refused) => update({ refused }));
+    const stopFeed = port.watchState((feed) => update({ feed }));
+    return () => { stopList(); stopRefused(); stopFeed(); };
   }, [port]);
-  return <Ctx.Provider value={{ port, entries, refused }}>{children}</Ctx.Provider>;
+  const current = held && held.port === port ? held : null;
+  return <Ctx.Provider value={{ port, entries: current?.entries ?? null, refused: current?.refused ?? null, feed: current?.feed ?? null }}>{children}</Ctx.Provider>;
 }
+
+/** The providers feed state (null before the port attaches): whether the current subscription has sent a list. */
+export const useProviderFeed = () => useContext(Ctx).feed;
 
 /** Why the host refused the providers subscription (no providers module), or null. */
 export const useProvidersRefused = () => useContext(Ctx).refused;

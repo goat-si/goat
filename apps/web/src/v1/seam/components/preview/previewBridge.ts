@@ -86,7 +86,16 @@ export type Goat2PreviewBridge = Pick<
     tabId: string,
   ) => Promise<ScreenshotArtifact | PreviewCaptureFailureEncoded | Goat2CaptureFailureEncoded>;
   readonly recording: Goat2PreviewRecordingBridge;
+  /**
+   * GOAT 2 automation port (desktop main -> renderer): open or close a thread's agent Browser tab. threadKey is the
+   * scoped thread key; tabId the registry tab id. Optional: older desktop builds lack it.
+   */
+  readonly onAgentTab?: (listener: (request: Goat2AgentTabRequest) => void) => () => void;
 };
+
+export type Goat2AgentTabRequest =
+  | { readonly action: "open"; readonly threadKey: string; readonly tabId: string; readonly url: string }
+  | { readonly action: "close"; readonly threadKey: string; readonly tabId: string };
 
 /** The bridge the lifted v1 files call: the preload's subset plus v1 members answered here (see each). */
 export type PreviewBridge = Omit<Goat2PreviewBridge, "captureScreenshot" | "recording"> &

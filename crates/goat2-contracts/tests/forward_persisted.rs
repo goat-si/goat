@@ -73,6 +73,8 @@ fn persisted_string_enums_preserve_future_values() {
         PullRequestMergeability,
         PullRequestDetailTab,
         RequestSecretStatus,
-        McpAppRequestErrorReason
+        McpAppRequestErrorReason,
+        ScreenCellActionKind,
+        ScreenCellImageMime
     );
 }

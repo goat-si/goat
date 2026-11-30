@@ -1,0 +1,66 @@
+export type AgentOrigin = 'app_owned' | 'provider_native'
+export type AgentLifecycle = 'queued' | 'running' | 'done' | 'failed' | 'interrupted' | 'unknown'
+
+export interface AgentEntry {
+  key: string
+  origin: AgentOrigin
+  parentThreadId: string
+  childThreadId: string | null
+  itemId: string | null
+  runId: string | null
+  driver: string | null
+  subagentId: string | null
+  title: string | null
+  task: string | null
+  providerInstanceId: string | null
+  model: string | null
+  effort: string | null
+  lifecycle: AgentLifecycle
+  needsYou: boolean
+  createdAt: number | null
+  updatedAt: number | null
+  summary: string | null
+  canOpen: boolean
+  canStop: boolean
+  canOpenDetail: boolean
+}
+
+export interface NativeAgentRecord {
+  epoch: string
+  nativeKey: string
+  itemId: string
+  firstItemId?: string | undefined
+  runId?: string | null
+  ordinal?: number | null
+  driver: string
+  subagentId: string
+  childThreadId: string | null
+  status: string
+  title: string | null
+  task: string | null
+  provider: string | null
+  model: string | null
+  summary?: string | null
+  firstSeq: number
+  lastSeq: number
+  firstAt: number
+  lastAt: number
+}
+
+export interface RecoveredNativeSnapshot {
+  epoch: string
+  entries: ReadonlyMap<string, NativeAgentRecord>
+  complete: boolean
+  truncatedCount: number
+}
+
+export interface AgentProjection {
+  entries: readonly AgentEntry[]
+  counts: { total: number; running: number; needsYou: number; failed: number; done: number }
+  loading: boolean
+  stale: boolean
+  complete: boolean
+  nativeAgentsTruncated: boolean
+  nativeAgentsDropped: number
+  sourceRevision: number
+}

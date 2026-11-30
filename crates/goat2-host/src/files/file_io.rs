@@ -269,6 +269,26 @@ fn text_format(contents: &str, encoding: WorkspaceTextEncoding, bom: bool) -> Wo
 
 const BOM: &[u8] = &[0xef, 0xbb, 0xbf];
 
+/// A workspace file an asset URL may serve (P3-R asset service): the Files viewer's read rules
+/// (`resolve_read_target`, the host's data folder never), an existing regular file.
+pub(crate) fn resolve_asset_file(
+    cwd: &str,
+    requested: &str,
+    internal: Option<&Path>,
+) -> Outcome<PathBuf> {
+    let (_, target) = resolve_read_target(cwd, requested, false)?;
+    let target = target.ok_or(FileFailure::DeletedOnDisk)?;
+    if let Some(internal) = internal.and_then(|d| fs::canonicalize(d).ok())
+        && inside(&internal, &target)
+    {
+        return Err(FileFailure::WorkspacePathOutsideRoot);
+    }
+    if !fs::metadata(&target).is_ok_and(|m| m.is_file()) {
+        return Err(FileFailure::PathNotFile);
+    }
+    Ok(target)
+}
+
 /// Reads a workspace file (v1 `readFile`), or one page of it when `range` is given (v1
 /// `readFilePage` rules: the page starts on a character boundary and ends on one).
 /// `internal` is the host's own data folder, never readable (v1 `isServerInternalPath`).
@@ -774,6 +794,30 @@ pub fn write(
     expected_version: Option<&str>,
     format: Option<&WorkspaceTextFormat>,
 ) -> Outcome<WorkspaceFileWritten> {
+    save(cwd, requested, contents, expected_version, format, false)
+}
+
+/// Creates a workspace file that must not exist yet (v1 createOnly, atomicWorkspaceWrite.ts:233,
+/// :297-304; MCP workspace.write with no expected version): an existing file, or one another
+/// writer creates first, is changed_on_disk and keeps its bytes. Published with a hard link, which
+/// fails atomically when the name is taken, instead of a rename, which would replace it.
+pub fn create(
+    cwd: &str,
+    requested: &str,
+    contents: &str,
+    format: Option<&WorkspaceTextFormat>,
+) -> Outcome<WorkspaceFileWritten> {
+    save(cwd, requested, contents, None, format, true)
+}
+
+fn save(
+    cwd: &str,
+    requested: &str,
+    contents: &str,
+    expected_version: Option<&str>,
+    format: Option<&WorkspaceTextFormat>,
+    create_only: bool,
+) -> Outcome<WorkspaceFileWritten> {
     let target = resolve_write_target(cwd, requested)?;
     let lock = write_lock(&target.real_target);
     let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -785,7 +829,7 @@ pub fn write(
     if bytes.len() > limits::WORKSPACE_FILE_CONTENTS_MAX_BYTES {
         return Err(FileFailure::UnsupportedTextFormat);
     }
-    atomic_write(&target, &bytes, expected_version)?;
+    atomic_write(&target, &bytes, expected_version, create_only)?;
     Ok(WorkspaceFileWritten {
         relative_path: target.relative,
         version: Some(version_of(&bytes)),
@@ -833,7 +877,12 @@ fn same_identity(_: &fs::Metadata, _: &fs::Metadata) -> bool {
 }
 
 /// v1 `prepareAtomicWorkspaceWrite` + publish (atomicWorkspaceWrite.ts:124-308).
-fn atomic_write(target: &WriteTarget, bytes: &[u8], expected_version: Option<&str>) -> Outcome<()> {
+fn atomic_write(
+    target: &WriteTarget,
+    bytes: &[u8],
+    expected_version: Option<&str>,
+    create_only: bool,
+) -> Outcome<()> {
     let real_root = &target.real_root;
     let canonical = |p: &Path| -> Outcome<PathBuf> {
         let real = fs::canonicalize(p).or_else(failed)?;
@@ -859,6 +908,19 @@ fn atomic_write(target: &WriteTarget, bytes: &[u8], expected_version: Option<&st
         }
         assert_version(&guarded, expected)?;
     }
+    // The folder at `dir` (canonical, inside the root) opened from the root's descriptor without
+    // following links (Unix): every create, link and rename below happens relative to it, so a
+    // folder swapped for a link after a check cannot send them outside (review on 2a5a534cc). The
+    // root is held once, walked from `/` without links (review on 0b8e879b3).
+    #[cfg(unix)]
+    let held_root = super::anchored::open_root(real_root).or_else(failed)?;
+    #[cfg(unix)]
+    let anchor = |dir: &Path| -> Outcome<std::os::fd::OwnedFd> {
+        let relative = dir
+            .strip_prefix(real_root)
+            .map_err(|_| FileFailure::ResolvedPathOutsideRoot)?;
+        super::anchored::open_dir_in(&held_root, relative).or_else(failed)
+    };
     // One folder at a time: a recursive create on an unchecked suffix could leave the root through
     // a link.
     let (basename, folders) = target
@@ -868,7 +930,11 @@ fn atomic_write(target: &WriteTarget, bytes: &[u8], expected_version: Option<&st
     let mut parent = real_root.clone();
     for folder in folders {
         let candidate = parent.join(folder);
-        match fs::create_dir(&candidate) {
+        #[cfg(unix)]
+        let made = super::anchored::mkdir_at(&anchor(&parent)?, folder);
+        #[cfg(not(unix))]
+        let made = fs::create_dir(&candidate);
+        match made {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => return failed(e),
@@ -893,6 +959,10 @@ fn atomic_write(target: &WriteTarget, bytes: &[u8], expected_version: Option<&st
         Some(_) => Some(fs::metadata(&destination).or_else(failed)?),
         None => None,
     };
+    // v1 :233: a create finds the name taken before staging anything.
+    if create_only && existing_link.is_some() {
+        return Err(FileFailure::ChangedOnDisk);
+    }
     if existing.as_ref().is_some_and(|m| !m.is_file()) {
         return Err(FileFailure::PathNotFile);
     }
@@ -903,26 +973,79 @@ fn atomic_write(target: &WriteTarget, bytes: &[u8], expected_version: Option<&st
         return Err(FileFailure::OperationFailed);
     }
     // Staging names stay short even when the destination is near NAME_MAX.
-    let temporary = parent.join(format!(".goat.{}.tmp", uuid::Uuid::new_v4()));
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
+    let temporary_name = std::ffi::OsString::from(format!(".goat.{}.tmp", uuid::Uuid::new_v4()));
+    let temporary = parent.join(&temporary_name);
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        options.custom_flags(libc::O_NOFOLLOW);
-        options.mode(
+    let destination_name = destination
+        .file_name()
+        .ok_or(FileFailure::OperationFailed)?
+        .to_owned();
+    #[cfg(unix)]
+    let parent_dir = anchor(&parent)?;
+    #[cfg(unix)]
+    let staged = {
+        use std::os::unix::fs::PermissionsExt;
+        super::anchored::create_new_at(
+            &parent_dir,
+            &temporary_name,
             existing
                 .as_ref()
                 .map_or(0o666, |m| m.permissions().mode() & 0o7777),
-        );
-    }
-    let staged = options.open(&temporary).or_else(failed)?;
-    let cleanup = |temporary: &Path| {
-        let _ = fs::remove_file(temporary);
+        )
+        .or_else(failed)?
+    };
+    #[cfg(not(unix))]
+    let staged = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .or_else(failed)?;
+    // The name in the held folder is still the staged file (same inode, never a link).
+    #[cfg(unix)]
+    let ours = {
+        use std::os::unix::fs::MetadataExt;
+        let staged_id = staged.metadata().or_else(failed)?;
+        let (dev, ino) = (staged_id.dev(), staged_id.ino());
+        let parent_dir = &parent_dir;
+        move |name: &std::ffi::OsStr| {
+            super::anchored::identity_at(parent_dir, name)
+                .is_ok_and(|(d, i, regular)| regular && d == dev && i == ino)
+        }
+    };
+    // The held folder is still the one at its checked path, walked afresh from `/`: a folder moved
+    // out of the workspace (a link or another folder left in its place) fails this.
+    #[cfg(unix)]
+    let still_inside = || -> Outcome<()> {
+        let relative = parent
+            .strip_prefix(real_root)
+            .map_err(|_| FileFailure::ResolvedPathOutsideRoot)?;
+        match super::anchored::open_dir_under(real_root, relative) {
+            Ok(now) if super::anchored::same_folder(&now, &parent_dir).unwrap_or(false) => Ok(()),
+            _ => Err(FileFailure::ResolvedPathOutsideRoot),
+        }
+    };
+    // Only ever removes the staged file: a name taken over by someone else is left alone.
+    let cleanup = || {
+        #[cfg(unix)]
+        if ours(&temporary_name) {
+            let _ = super::anchored::unlink_at(&parent_dir, &temporary_name);
+        }
+        #[cfg(not(unix))]
+        let _ = fs::remove_file(&temporary);
     };
     let result = (|mut staged: File| -> Outcome<()> {
         let identity = staged.metadata().or_else(failed)?;
         let validate = || -> Outcome<()> {
+            // The staged name in the held folder is still the file written (never a link).
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                let (dev, ino, regular) =
+                    super::anchored::identity_at(&parent_dir, &temporary_name).or_else(failed)?;
+                if !regular || dev != identity.dev() || ino != identity.ino() {
+                    return Err(FileFailure::OperationFailed);
+                }
+            }
             let real_parent = canonical(&parent)?;
             let real_temporary = canonical(&temporary)?;
             let current = fs::symlink_metadata(&temporary).or_else(failed)?;
@@ -951,11 +1074,158 @@ fn atomic_write(target: &WriteTarget, bytes: &[u8], expected_version: Option<&st
         if let Some(expected) = expected_version {
             assert_version(&destination, expected)?;
         }
-        // A failed rename keeps the old bytes: the destination is never removed first.
+        #[cfg(test)]
+        publish_hook::run(&destination, publish_hook::Stage::Before);
+        #[cfg(unix)]
+        return publish_held(PublishHeld {
+            parent_dir: &parent_dir,
+            temporary_name: &temporary_name,
+            destination_name: &destination_name,
+            create_only,
+            replaces: existing.is_some(),
+            still_inside: &still_inside,
+            ours: &ours,
+            #[cfg(test)]
+            destination: &destination,
+        });
+        #[cfg(not(unix))]
+        if create_only {
+            // v1 :298-303: a link, never a rename, so a file created meanwhile is not replaced.
+            return match fs::hard_link(&temporary, &destination) {
+                Ok(()) => {
+                    cleanup();
+                    Ok(())
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    Err(FileFailure::ChangedOnDisk)
+                }
+                Err(e) => failed(e),
+            };
+        }
+        #[cfg(not(unix))]
         fs::rename(&temporary, &destination).or_else(failed)
     })(staged);
     if result.is_err() {
-        cleanup(&temporary);
+        cleanup();
     }
     result
+}
+
+/// What [publish_held] needs from [atomic_write].
+#[cfg(unix)]
+struct PublishHeld<'a> {
+    parent_dir: &'a std::os::fd::OwnedFd,
+    temporary_name: &'a std::ffi::OsStr,
+    destination_name: &'a std::ffi::OsStr,
+    create_only: bool,
+    replaces: bool,
+    still_inside: &'a dyn Fn() -> Outcome<()>,
+    ours: &'a dyn Fn(&std::ffi::OsStr) -> bool,
+    #[cfg(test)]
+    destination: &'a Path,
+}
+
+/// Publishes the staged file inside the held parent folder (Unix; reviews on 2a5a534cc and
+/// 0b8e879b3). The folder is checked to still be at its path just before and just after: a folder
+/// moved out of the workspace in between gets nothing. A create links (never replaces) and, if the
+/// folder moved, removes its link only while the name is still its file. A save over an existing
+/// file exchanges the two in one step, so if the folder moved the exchange is undone and the old
+/// bytes are back; where the filesystem cannot exchange, it renames (the old bytes are then gone,
+/// and the new ones stay). A save to a new name renames and, if the folder moved, removes its file.
+/// A move after the last check is the same as one after the save finished.
+#[cfg(unix)]
+fn publish_held(p: PublishHeld<'_>) -> Outcome<()> {
+    use super::anchored::{exchange_at, link_at, rename_at, unlink_at};
+    let after = || {
+        #[cfg(test)]
+        publish_hook::run(p.destination, publish_hook::Stage::After);
+    };
+    (p.still_inside)()?;
+    let undo_new = |failure: FileFailure| -> Outcome<()> {
+        if (p.ours)(p.destination_name) {
+            let _ = unlink_at(p.parent_dir, p.destination_name);
+        }
+        Err(failure)
+    };
+    if p.create_only {
+        // v1 :298-303: a link, never a rename, so a file created meanwhile is not replaced.
+        return match link_at(p.parent_dir, p.temporary_name, p.destination_name) {
+            Ok(()) => {
+                let _ = unlink_at(p.parent_dir, p.temporary_name);
+                after();
+                (p.still_inside)().or_else(undo_new)
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(FileFailure::ChangedOnDisk),
+            Err(e) => failed(e),
+        };
+    }
+    if p.replaces {
+        match exchange_at(p.parent_dir, p.temporary_name, p.destination_name) {
+            Ok(()) => {
+                after();
+                if let Err(failure) = (p.still_inside)() {
+                    // Put the old file back; the new bytes return to the staging name for cleanup.
+                    if (p.ours)(p.destination_name) {
+                        let _ = exchange_at(p.parent_dir, p.temporary_name, p.destination_name);
+                    }
+                    return Err(failure);
+                }
+                // The staging name now holds the old file.
+                let _ = unlink_at(p.parent_dir, p.temporary_name);
+                return Ok(());
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::Unsupported | io::ErrorKind::NotFound
+                ) => {}
+            Err(e) => return failed(e),
+        }
+    }
+    // A failed rename keeps the old bytes: the destination is never removed first.
+    rename_at(p.parent_dir, p.temporary_name, p.destination_name).or_else(failed)?;
+    after();
+    match (p.still_inside)() {
+        Ok(()) => Ok(()),
+        Err(failure) if p.replaces => Err(failure),
+        Err(failure) => undo_new(failure),
+    }
+}
+
+/// Test seam: runs a step just before or just after one destination is published, so a test can
+/// swap folders and names at exactly that point. Keyed by destination so parallel tests do not see
+/// it.
+#[cfg(test)]
+pub(crate) mod publish_hook {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum Stage {
+        Before,
+        After,
+    }
+
+    type Hook = (PathBuf, Stage, Box<dyn FnOnce() + Send>);
+    static HOOKS: Mutex<Vec<Hook>> = Mutex::new(Vec::new());
+
+    pub fn set(destination: PathBuf, stage: Stage, step: impl FnOnce() + Send + 'static) {
+        HOOKS
+            .lock()
+            .unwrap()
+            .push((destination, stage, Box::new(step)));
+    }
+
+    pub(super) fn run(destination: &Path, stage: Stage) {
+        let step = {
+            let mut hooks = HOOKS.lock().unwrap();
+            let at = hooks
+                .iter()
+                .position(|(d, s, _)| d == destination && *s == stage);
+            at.map(|at| hooks.remove(at).2)
+        };
+        if let Some(step) = step {
+            step();
+        }
+    }
 }

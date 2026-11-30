@@ -10,7 +10,7 @@
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { ProjectId, type ThreadId } from "@goat/contracts";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
 import { setGoat2RefsClient } from "../state/vcs";
 import { NEW_THREAD_DETAILS_HANDLE, newThreadDetailsAnchor, setNewThreadDetailsPresentation } from "./newThreadDetails";
@@ -22,7 +22,7 @@ import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat/shared/keybindings";
 import type { DraftId } from "../composerDraftStore";
 import { V1Boundary } from "../V1Boundary";
 import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "./environment";
-import { GOAT2_NEW_THREAD_DRAFT_ID, GOAT2_SCRATCH_PROJECT_ID, chooseNewThreadEnvMode, newThreadProject, setNewThreadWorkspace, useNewThreadDraft } from "./newThreadDraft";
+import { GOAT2_NEW_THREAD_DRAFT_ID, GOAT2_SCRATCH_PROJECT_ID, chooseNewThreadEnvMode, newThreadProject, setNewThreadWorkspace, setNewWorktreesStartFromOrigin, useNewThreadDraft } from "./newThreadDraft";
 
 /** Why scripts cannot run or change yet (the host has no project scripts command). */
 export const GOAT2_SCRIPTS_UNAVAILABLE = "Project scripts are not available yet: the projects module is not on this host yet";
@@ -33,7 +33,18 @@ const NO_EDITORS: readonly never[] = [];
 export function NewThreadCanvas({ children }: { readonly children: ReactNode }) {
   // The toolbar's ref reads (list_refs) go through this window's host client. Set during render on purpose: the
   // picker's first read is a child effect, which runs before any effect of this component; the assignment is idempotent.
-  setGoat2RefsClient(useOptionalHostClient());
+  const hostClient = useOptionalHostClient();
+  setGoat2RefsClient(hostClient);
+  // The host's newWorktreesStartFromOrigin (lane C b48ce06) for New worktree. No host, no answer yet or a refused feed
+  // (null) means v1's default, on; so does leaving: a value from an earlier mount never carries over to the next one.
+  useEffect(() => {
+    setNewWorktreesStartFromOrigin(undefined);
+    const stop = hostClient?.watchSettings((settings) => setNewWorktreesStartFromOrigin(settings?.newWorktreesStartFromOrigin));
+    return () => {
+      stop?.();
+      setNewWorktreesStartFromOrigin(undefined);
+    };
+  }, [hostClient]);
   const draft = useNewThreadDraft();
   const project = newThreadProject(draft);
   const isProject = project.id !== GOAT2_SCRATCH_PROJECT_ID;

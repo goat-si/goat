@@ -1,0 +1,2 @@
+# P3-A provider subagent row, verbatim at the v1 pin.
+apps/web/src/components/chat/ProviderSubagentBar.tsx

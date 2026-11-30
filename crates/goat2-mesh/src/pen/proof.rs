@@ -74,15 +74,27 @@ pub(crate) async fn prove_with_nonce<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    tokio::time::timeout_at(accepted + DELIVERY_DEADLINE, prove(stream, pin, ng))
+    let deadline = accepted + DELIVERY_DEADLINE;
+    tokio::time::timeout_at(deadline, prove(stream, pin, ng, deadline))
         .await
         .map_err(|_| ProofError::Deadline)?
+}
+
+/// Timeout polls the proof before its timer, so input that is already buffered could finish a proof after
+/// the deadline; the proof checks the clock itself before line 2 and before it accepts line 3 (review of
+/// ccb58c68718, P2).
+fn before(deadline: tokio::time::Instant) -> Result<(), ProofError> {
+    if tokio::time::Instant::now() >= deadline {
+        return Err(ProofError::Deadline);
+    }
+    Ok(())
 }
 
 async fn prove<S>(
     stream: &mut S,
     pin: &DeliveryPin,
     ng: [u8; 32],
+    deadline: tokio::time::Instant,
 ) -> Result<ProvenDelivery, ProofError>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -90,6 +102,7 @@ where
     let mut buf = Vec::with_capacity(SERVICE_LINE3_CAP);
     let line1 = read_line(stream, &mut buf, SERVICE_LINE1_CAP).await?;
     let nd = parse_service_hello(&line1)?;
+    before(deadline)?;
     stream
         .write_all(&service_answer(pin.channel, &pin.key, &pin.name, &nd, &ng))
         .await?;
@@ -106,6 +119,8 @@ where
             self_id: &pin.self_id,
         },
     )?;
+    // after verifying, so no step can carry the proof past the deadline (review of 045623595e5, P2 2)
+    before(deadline)?;
     Ok(ProvenDelivery {
         identity,
         rest: buf,

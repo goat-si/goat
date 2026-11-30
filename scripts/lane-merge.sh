@@ -73,6 +73,9 @@ while grew:
     grew = False
     for n, d in deps.items():
         if n not in hit and d & hit: hit.add(n); grew = True
+# goat2-parity drives the built goat2-host binary over the wire (no cargo dependency), so anything goat2-host
+# depends on can break it: add it whenever goat2-host is in scope (owner 2026-11-30, b99b3a1 turned goat2 red).
+if "goat2-host" in hit and "goat2-parity" in pk: hit.add("goat2-parity")
 print(" ".join(sorted(hit)))
 '
 }

@@ -1,0 +1,574 @@
+//! Host asset service (P3-R, owner decision 901a1174; API agreed with P3-F and P3-S): files a thread
+//! keeps for its frames (html-render pages, McpApp HTML, screen thumbnails) and workspace files the
+//! Files viewer shows, served to the app's iframes and <img> tags through short-lived URLs.
+//!
+//! v1: apps/server/src/assets/AssetAccess.ts @916b5ccc1b2 (createUrl :774-834, 1 h tokens :77, route
+//! prefix :74) and apps/server/src/http.ts (GET /api/assets/* :549-640, response headers :118-145:
+//! private max-age=3600, nosniff, html served under a sandboxing CSP, xml/svg under a locked CSP).
+//!
+//! GOAT 2 differences: a URL's token is 32 random bytes naming a claim the host keeps in memory
+//! (bounded, expired claims dropped), where v1 sealed and signed the claim into the URL. So the URL
+//! carries no thread id or path, and a host restart ends every URL (the app mints again, as v1's
+//! long-lived URL family re-mints before expiry). Every serve checks the claim again: the blob
+//! must still be the thread's, a workspace file must still resolve inside its workspace and never
+//! inside the host's data folder (files::file_io, the Files viewer's own read rules).
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use goat2_contracts::mcp_app::AssetUrl;
+use goat2_contracts::{BlobRef, ThreadId};
+use serde::{Deserialize, Serialize};
+
+use crate::store::ThreadStore;
+
+/// v1 AssetAccess.ts:77.
+pub const TOKEN_TTL: Duration = Duration::from_secs(60 * 60);
+/// v1 http.ts route prefix (AssetAccess.ts:74).
+pub const ROUTE_PREFIX: &str = "/api/assets";
+/// Largest thread blob kept for a frame (P3-F/P3-S agreement).
+pub const MAX_THREAD_BLOB: usize = 2 * 1024 * 1024;
+/// Largest text/html thread blob: an html.render page with its images inlined as data: URLs, up
+/// to v1's MAX_PAGE_BYTES (apps/server/src/htmlRender/HtmlRender.ts:49 @916b5ccc1b2). Images and
+/// every other kept type stay at [MAX_THREAD_BLOB].
+pub const MAX_THREAD_HTML: usize = crate::html_render::MAX_PAGE_BYTES;
+/// Largest workspace file served (read whole; ranges are a later Files slice).
+pub const MAX_WORKSPACE_FILE: u64 = 64 * 1024 * 1024;
+/// Files served from memory at once (workspace files up to [MAX_WORKSPACE_FILE], kept pages up to 25 MiB); more wait for a retry.
+const MAX_WORKSPACE_READS: usize = 4;
+
+/// One of the [MAX_WORKSPACE_READS] slots, given back when dropped.
+struct WorkspaceRead<'a>(&'a std::sync::atomic::AtomicUsize);
+impl<'a> WorkspaceRead<'a> {
+    fn take(count: &'a std::sync::atomic::AtomicUsize) -> Option<Self> {
+        use std::sync::atomic::Ordering;
+        count
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < MAX_WORKSPACE_READS).then_some(n + 1)
+            })
+            .ok()
+            .map(|_| Self(count))
+    }
+}
+impl Drop for WorkspaceRead<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+/// Claims kept at once; the oldest go first when full.
+const MAX_CLAIMS: usize = 4096;
+/// v1 http.ts:80-81: scripts run, but the document gets an opaque origin and no modals.
+pub const HTML_CSP: &str = "sandbox allow-scripts allow-forms allow-popups allow-downloads";
+/// v1 http.ts:75.
+pub const XML_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+const INDEX_FILE: &str = "assets.json";
+
+/// Image types a thread blob may hold (v1 PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES, the
+/// preview list), and text/html for pages.
+const THREAD_BLOB_TYPES: [&str; 5] = [
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "text/html",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AssetError {
+    #[error("not found")]
+    NotFound,
+    #[error("this attachment id already holds other bytes")]
+    Conflict,
+    #[error("too large")]
+    TooLarge,
+    #[error("this type cannot be kept")]
+    UnsupportedType,
+    #[error("invalid id")]
+    InvalidId,
+    #[error("outside the workspace")]
+    Outside,
+    #[error("storage failed")]
+    Storage,
+    #[error("busy")]
+    Busy,
+}
+
+/// What a URL serves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AssetSource {
+    ThreadBlob {
+        thread_id: ThreadId,
+        attachment_id: String,
+    },
+    WorkspaceFile {
+        cwd: String,
+        relative_path: String,
+    },
+}
+
+/// One served file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServedAsset {
+    pub bytes: Vec<u8>,
+    pub content_type: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct IndexEntry {
+    blob: BlobRef,
+    mime: String,
+    sha256: String,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Index {
+    v: u32,
+    attachments: HashMap<String, IndexEntry>,
+}
+
+struct Claim {
+    source: AssetSource,
+    expires_at_ms: u64,
+}
+
+pub struct AssetService {
+    threads_dir: PathBuf,
+    store: Arc<dyn ThreadStore>,
+    internal_dir: Option<PathBuf>,
+    claims: Mutex<HashMap<String, Claim>>,
+    /// Serializes index read-modify-write (one host, few writers).
+    index_lock: Mutex<()>,
+    workspace_reads: std::sync::atomic::AtomicUsize,
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// v1 ChatAttachmentId: 1-128 characters; GOAT 2 keeps them to one plain name.
+fn valid_attachment_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && !id.starts_with('.')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// The thread folder name, only when it is one plain name (the store's own rule).
+fn thread_folder(threads_dir: &Path, thread_id: &ThreadId) -> Option<PathBuf> {
+    let id = thread_id.as_str();
+    let plain = !id.is_empty()
+        && id.len() <= 128
+        && !id.starts_with('.')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    plain.then(|| threads_dir.join(id))
+}
+
+fn extension_for(mime: &str) -> &'static str {
+    match mime {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "text/html" => "html",
+        _ => "bin",
+    }
+}
+
+/// v1 hostPreviewMimeTypeFromExtension + INLINE_PREVIEW_MIME_TYPES (AssetAccess.ts:84-95) for the
+/// file types the Files viewer previews; anything else is a download-safe octet stream.
+pub fn content_type_for_path(path: &Path) -> &'static str {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "svg" => "image/svg+xml",
+        "heic" => "image/heic",
+        "heif" => "image/heif",
+        "pdf" => "application/pdf",
+        "html" | "htm" => "text/html",
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" => "audio/ogg",
+        "m4a" => "audio/mp4",
+        _ => "application/octet-stream",
+    }
+}
+
+impl AssetService {
+    pub fn new(
+        threads_dir: PathBuf,
+        store: Arc<dyn ThreadStore>,
+        internal_dir: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            threads_dir,
+            store,
+            internal_dir,
+            claims: Mutex::new(HashMap::new()),
+            index_lock: Mutex::new(()),
+            workspace_reads: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    fn index_path(&self, thread_id: &ThreadId) -> Result<PathBuf, AssetError> {
+        let dir = thread_folder(&self.threads_dir, thread_id).ok_or(AssetError::InvalidId)?;
+        if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+            return Err(AssetError::NotFound);
+        }
+        Ok(dir.join(INDEX_FILE))
+    }
+
+    fn read_index(path: &Path) -> Result<Index, AssetError> {
+        match std::fs::symlink_metadata(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Index {
+                    v: 1,
+                    ..Index::default()
+                });
+            }
+            Err(_) => return Err(AssetError::Storage),
+            Ok(m) if !m.is_file() => return Err(AssetError::Storage),
+            Ok(_) => {}
+        }
+        let bytes = std::fs::read(path).map_err(|_| AssetError::Storage)?;
+        serde_json::from_slice(&bytes).map_err(|_| AssetError::Storage)
+    }
+
+    fn write_index(path: &Path, index: &Index) -> Result<(), AssetError> {
+        let tmp = path.with_extension(format!("json.tmp-{}", rand::random::<u32>()));
+        let bytes = serde_json::to_vec(index).map_err(|_| AssetError::Storage)?;
+        let written = (|| {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)?;
+            f.write_all(&bytes)?;
+            f.sync_all()?;
+            std::fs::rename(&tmp, path)
+        })();
+        if written.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(AssetError::Storage);
+        }
+        Ok(())
+    }
+
+    /// Keep a file with the thread under its attachment id. The same bytes again answer the same
+    /// ref; other bytes under that id are a conflict.
+    pub fn put_thread_blob(
+        &self,
+        thread_id: &ThreadId,
+        attachment_id: &str,
+        mime: &str,
+        bytes: &[u8],
+    ) -> Result<BlobRef, AssetError> {
+        if !valid_attachment_id(attachment_id) {
+            return Err(AssetError::InvalidId);
+        }
+        let mime = mime
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if !THREAD_BLOB_TYPES.contains(&mime.as_str()) {
+            return Err(AssetError::UnsupportedType);
+        }
+        let cap = if mime == "text/html" {
+            MAX_THREAD_HTML
+        } else {
+            MAX_THREAD_BLOB
+        };
+        if bytes.len() > cap {
+            return Err(AssetError::TooLarge);
+        }
+        let path = self.index_path(thread_id)?;
+        let _guard = self.index_lock.lock().expect("asset index");
+        let mut index = Self::read_index(&path)?;
+        let digest = sha256_hex(bytes);
+        if let Some(entry) = index.attachments.get(attachment_id) {
+            return if entry.sha256 == digest && entry.mime == mime {
+                Ok(entry.blob.clone())
+            } else {
+                Err(AssetError::Conflict)
+            };
+        }
+        let hint = format!("asset-{}", extension_for(&mime));
+        let blob = self
+            .store
+            .put_blob(thread_id, &hint, bytes)
+            .map_err(|e| match e {
+                crate::store::StoreError::ThreadMissing(_) => AssetError::NotFound,
+                _ => AssetError::Storage,
+            })?;
+        index.v = 1;
+        index.attachments.insert(
+            attachment_id.to_string(),
+            IndexEntry {
+                blob: blob.clone(),
+                mime,
+                sha256: digest,
+            },
+        );
+        Self::write_index(&path, &index)?;
+        Ok(blob)
+    }
+
+    /// The kept file's type from the index alone (minting reads no bytes; serving checks the file).
+    fn thread_blob_mime(
+        &self,
+        thread_id: &ThreadId,
+        attachment_id: &str,
+    ) -> Result<String, AssetError> {
+        if !valid_attachment_id(attachment_id) {
+            return Err(AssetError::InvalidId);
+        }
+        let path = self.index_path(thread_id)?;
+        let _guard = self.index_lock.lock().expect("asset index");
+        Self::read_index(&path)?
+            .attachments
+            .get(attachment_id)
+            .map(|e| e.mime.clone())
+            .ok_or(AssetError::NotFound)
+    }
+
+    /// The kept file and its type.
+    pub fn read_thread_blob(
+        &self,
+        thread_id: &ThreadId,
+        attachment_id: &str,
+    ) -> Result<(Vec<u8>, String), AssetError> {
+        if !valid_attachment_id(attachment_id) {
+            return Err(AssetError::InvalidId);
+        }
+        let path = self.index_path(thread_id)?;
+        let entry = {
+            let _guard = self.index_lock.lock().expect("asset index");
+            Self::read_index(&path)?
+                .attachments
+                .get(attachment_id)
+                .cloned()
+                .ok_or(AssetError::NotFound)?
+        };
+        let bytes = self
+            .store
+            .read_blob(thread_id, &entry.blob)
+            .map_err(|_| AssetError::NotFound)?;
+        // Only a type this service keeps is served as such (an edited index serves bytes).
+        let mime = if THREAD_BLOB_TYPES.contains(&entry.mime.as_str()) {
+            entry.mime
+        } else {
+            "application/octet-stream".to_string()
+        };
+        Ok((bytes, mime))
+    }
+
+    fn workspace_file(&self, cwd: &str, relative_path: &str) -> Result<PathBuf, AssetError> {
+        crate::files::file_io::resolve_asset_file(cwd, relative_path, self.internal_dir.as_deref())
+            .map_err(|_| AssetError::Outside)
+    }
+
+    /// A URL for this source, valid for [TOKEN_TTL]. The source must exist now; it is checked
+    /// again when served.
+    pub fn mint(&self, source: AssetSource) -> Result<AssetUrl, AssetError> {
+        let name = match &source {
+            AssetSource::ThreadBlob {
+                thread_id,
+                attachment_id,
+            } => {
+                let mime = self.thread_blob_mime(thread_id, attachment_id)?;
+                format!("{attachment_id}.{}", extension_for(&mime))
+            }
+            AssetSource::WorkspaceFile { cwd, relative_path } => {
+                let path = self.workspace_file(cwd, relative_path)?;
+                path.file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("file")
+                    .to_string()
+            }
+        };
+        let token: String = rand::random::<[u8; 32]>()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let now = now_ms();
+        let expires_at_ms = now + TOKEN_TTL.as_millis() as u64;
+        {
+            let mut claims = self.claims.lock().expect("asset claims");
+            claims.retain(|_, c| c.expires_at_ms > now);
+            if claims.len() >= MAX_CLAIMS
+                && let Some(oldest) = claims
+                    .iter()
+                    .min_by_key(|(_, c)| c.expires_at_ms)
+                    .map(|(k, _)| k.clone())
+            {
+                claims.remove(&oldest);
+            }
+            claims.insert(
+                token.clone(),
+                Claim {
+                    source,
+                    expires_at_ms,
+                },
+            );
+        }
+        Ok(AssetUrl {
+            relative_url: format!(
+                "{ROUTE_PREFIX}/{token}/{}",
+                url::form_urlencoded::byte_serialize(name.as_bytes())
+                    .collect::<String>()
+                    .replace('+', "%20")
+            ),
+            expires_at: expires_at_ms,
+        })
+    }
+
+    /// Serve a minted URL: an unknown or expired token, or a source no longer valid, is not found.
+    pub fn serve(&self, token: &str) -> Result<ServedAsset, AssetError> {
+        let source = {
+            let claims = self.claims.lock().expect("asset claims");
+            let claim = claims.get(token).ok_or(AssetError::NotFound)?;
+            if claim.expires_at_ms <= now_ms() {
+                return Err(AssetError::NotFound);
+            }
+            claim.source.clone()
+        };
+        match source {
+            AssetSource::ThreadBlob {
+                thread_id,
+                attachment_id,
+            } => {
+                // Kept pages are up to 25 MiB: the same in-memory read slots as workspace files
+                // (lane E review of 8c583c014a).
+                let _slot = WorkspaceRead::take(&self.workspace_reads).ok_or(AssetError::Busy)?;
+                let (bytes, mime) = self.read_thread_blob(&thread_id, &attachment_id)?;
+                Ok(ServedAsset {
+                    bytes,
+                    content_type: mime,
+                })
+            }
+            AssetSource::WorkspaceFile { cwd, relative_path } => {
+                let path = self.workspace_file(&cwd, &relative_path)?;
+                // At most MAX_WORKSPACE_READS files in memory at once (lane E review P2 on 6081a8a).
+                let _slot = WorkspaceRead::take(&self.workspace_reads).ok_or(AssetError::Busy)?;
+                use std::io::Read;
+                let file = std::fs::File::open(&path).map_err(|_| AssetError::NotFound)?;
+                let mut bytes = Vec::new();
+                file.take(MAX_WORKSPACE_FILE + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|_| AssetError::NotFound)?;
+                if bytes.len() as u64 > MAX_WORKSPACE_FILE {
+                    return Err(AssetError::TooLarge);
+                }
+                Ok(ServedAsset {
+                    bytes,
+                    content_type: content_type_for_path(&path).to_string(),
+                })
+            }
+        }
+    }
+}
+
+/// v1 http.ts:118-145 response headers for an inline asset.
+pub fn response_headers(content_type: &str) -> Vec<(&'static str, String)> {
+    let mut headers = vec![
+        ("cache-control", "private, max-age=3600".to_string()),
+        ("x-content-type-options", "nosniff".to_string()),
+    ];
+    let base = content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if base == "text/html" {
+        headers.push(("content-type", "text/html; charset=utf-8".to_string()));
+        headers.push(("content-security-policy", HTML_CSP.to_string()));
+    } else {
+        headers.push(("content-type", base.clone()));
+        if base.ends_with("/xml") || base.ends_with("+xml") || base.contains("/xml-") {
+            headers.push(("content-security-policy", XML_CSP.to_string()));
+        }
+    }
+    headers
+}
+
+/// GET /api/assets/{token}/{name}: no auth header (iframes and <img> cannot send one); the
+/// unguessable token is the capability, as in v1.
+pub fn router(assets: Arc<AssetService>) -> axum::Router {
+    use axum::extract::{Path as UrlPath, State};
+    use axum::http::{HeaderName, HeaderValue, StatusCode};
+    use axum::response::{IntoResponse, Response};
+    fn refusal(status: StatusCode) -> Response {
+        (
+            status,
+            [
+                ("cache-control", "no-store"),
+                ("x-content-type-options", "nosniff"),
+            ],
+        )
+            .into_response()
+    }
+    async fn get(
+        State(assets): State<Arc<AssetService>>,
+        UrlPath((token, _name)): UrlPath<(String, String)>,
+    ) -> Response {
+        let served = tokio::task::spawn_blocking(move || assets.serve(&token)).await;
+        match served {
+            Ok(Ok(asset)) => {
+                let mut response = asset.bytes.into_response();
+                for (name, value) in response_headers(&asset.content_type) {
+                    if let Ok(value) = HeaderValue::from_str(&value) {
+                        response
+                            .headers_mut()
+                            .insert(HeaderName::from_static(name), value);
+                    }
+                }
+                response
+            }
+            Ok(Err(AssetError::TooLarge)) => refusal(StatusCode::PAYLOAD_TOO_LARGE),
+            Ok(Err(AssetError::Busy)) => {
+                let mut r = refusal(StatusCode::SERVICE_UNAVAILABLE);
+                r.headers_mut()
+                    .insert("retry-after", HeaderValue::from_static("1"));
+                r
+            }
+            _ => refusal(StatusCode::NOT_FOUND),
+        }
+    }
+    axum::Router::new()
+        .route("/api/assets/{token}/{name}", axum::routing::get(get))
+        .with_state(assets)
+}

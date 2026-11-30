@@ -44,6 +44,8 @@ pub enum Notification {
         usage: Value,
     },
     McpStartupStatus(Value),
+    /// The account's rate limits changed (pinned AccountRateLimitsUpdatedNotification).
+    RateLimitsUpdated(crate::usage::RateLimitSnapshot),
     /// Codex finished a login it started (pinned AccountLoginCompletedNotification).
     AccountLoginCompleted {
         login_id: Option<String>,
@@ -222,6 +224,14 @@ pub fn parse_notification(method: &str, params: Value) -> Notification {
             })
         }
         methods::MCP_STARTUP_STATUS => Ok(Notification::McpStartupStatus(params)),
+        methods::ACCOUNT_RATE_LIMITS_UPDATED => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Updated {
+                rate_limits: crate::usage::RateLimitSnapshot,
+            }
+            decode::<Updated>(params).map(|u| Notification::RateLimitsUpdated(u.rate_limits))
+        }
         methods::ACCOUNT_LOGIN_COMPLETED => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
@@ -307,6 +317,9 @@ pub enum ThreadItem {
         status: Option<String>,
         #[serde(default)]
         error: Option<McpToolCallError>,
+        /// The MCP result (`content`, `structuredContent`); only its compact metadata is kept.
+        #[serde(default)]
+        result: Option<Value>,
     },
     DynamicToolCall {
         id: String,
@@ -319,6 +332,9 @@ pub enum ThreadItem {
         status: Option<String>,
         #[serde(default)]
         success: Option<bool>,
+        /// What the tool returned; only its compact metadata is kept.
+        #[serde(default, rename = "contentItems")]
+        content_items: Option<Value>,
     },
     #[serde(rename_all = "camelCase")]
     CollabAgentToolCall {

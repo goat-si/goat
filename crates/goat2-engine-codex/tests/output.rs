@@ -140,3 +140,122 @@ fn a_complete_short_secret_held_at_completion_is_still_replaced() {
     assert_eq!(out.push(&r, "q abc").as_deref(), Some("q "));
     assert_eq!(out.finish(&r).as_deref(), Some("<instance home>"));
 }
+
+/// A tool output re-read whole (get_turn_item) obeys the same rule in every string and key.
+#[test]
+fn a_reread_value_hides_the_token_and_home_everywhere() {
+    let mut value = serde_json::json!({
+        "output": format!("token={TOKEN} at {HOME}/x"),
+        "nested": [format!("{HOME}"), 3, null],
+        format!("{HOME}/key"): TOKEN,
+    });
+    redaction().value_in_place(&mut value);
+    let text = value.to_string();
+    assert!(!text.contains(TOKEN), "{text}");
+    assert!(!text.contains(HOME), "{text}");
+    assert!(text.contains(REDACTED_CREDENTIAL), "{text}");
+    assert_eq!(value["nested"][1], 3);
+}
+
+/// A credential-named key's whole value is replaced, an object or a list included, also below
+/// other keys (pen-cc-03 review of 11fdd7c: {"password": {"value": ...}} kept the password).
+#[test]
+fn a_credential_named_value_is_replaced_whole_at_any_depth() {
+    let marker = goat2_secret_redaction::replacement();
+    let mut value = serde_json::json!({
+        "password": {"value": "hunter2-hunter2"},
+        "nested": [{"token": ["abc", "def"]}, {"title": "kept"}],
+        "apiKey": null
+    });
+    goat2_engine_codex::output::redact_credentials(&mut value);
+    assert_eq!(
+        value,
+        serde_json::json!({
+            "password": marker,
+            "nested": [{"token": marker}, {"title": "kept"}],
+            "apiKey": null
+        })
+    );
+}
+/// Scrubbed metadata stays within the contract's bound: a credential-named value shorter than
+/// the replacement marker grows, and a result pushed over 8,192 bytes is no metadata
+/// (pen-cc-03 round 2).
+#[test]
+fn scrubbed_metadata_over_the_bound_is_dropped() {
+    use goat2_contracts::{
+        COMPACT_TOOL_OUTPUT_MAX_BYTES, CompactToolOutput, compact_tool_output_bytes,
+    };
+    use goat2_engine_codex::output::{OutputRedaction, scrub_output_meta};
+    let redaction = OutputRedaction::new("session-token-0123456789", &[]);
+    let growth = goat2_secret_redaction::replacement().len() - 1;
+    let meta = |pad: usize| -> Option<Box<CompactToolOutput>> {
+        let value = serde_json::json!({"threadId": "thr-1", "token": "x", "pad": "a".repeat(pad)});
+        Some(Box::new(serde_json::from_value(value).unwrap()))
+    };
+    let base = compact_tool_output_bytes(&meta(0).unwrap());
+    // Exactly at the bound after the marker replaces "x": kept, with the marker.
+    let mut at = meta(COMPACT_TOOL_OUTPUT_MAX_BYTES - base - growth);
+    scrub_output_meta(&mut at, &redaction);
+    let at = at.expect("kept at the bound");
+    assert_eq!(
+        compact_tool_output_bytes(&at),
+        COMPACT_TOOL_OUTPUT_MAX_BYTES
+    );
+    assert_eq!(at.extra["token"], goat2_secret_redaction::replacement());
+    // One byte more: over the bound once scrubbed, so dropped.
+    let mut over = meta(COMPACT_TOOL_OUTPUT_MAX_BYTES - base - growth + 1);
+    scrub_output_meta(&mut over, &redaction);
+    assert!(over.is_none());
+    // Nothing to scrub: unchanged.
+    let mut clean: Option<Box<CompactToolOutput>> = Some(Box::new(
+        serde_json::from_value(serde_json::json!({"threadId": "thr-1"})).unwrap(),
+    ));
+    scrub_output_meta(&mut clean, &redaction);
+    assert_eq!(clean.unwrap().thread_id.as_deref(), Some("thr-1"));
+}
+/// Credential-shaped keys pass the text rules as values do; two keys redacted alike stay apart
+/// (pen-cc-02 final review of b657833).
+#[test]
+fn a_credential_shaped_key_is_redacted_and_keys_never_merge() {
+    let marker = goat2_secret_redaction::replacement();
+    let a = "ghp_0123456789abcdefABCDEF0123456789abcd";
+    let b = "ghp_ABCDEFabcdef0123456789ABCDEFabcdef01";
+    let mut value = serde_json::json!({"outer": {a: 1, b: 2, "plain": 3}});
+    goat2_engine_codex::output::redact_credentials(&mut value);
+    let outer = value["outer"].as_object().unwrap();
+    assert_eq!(outer.len(), 3, "{value}");
+    assert_eq!(outer["plain"], 3);
+    assert!(!value.to_string().contains("ghp_"), "{value}");
+    let mut numbers: Vec<i64> = outer
+        .iter()
+        .filter(|(k, _)| k.starts_with(marker))
+        .map(|(_, v)| v.as_i64().unwrap())
+        .collect();
+    numbers.sort();
+    assert_eq!(numbers, [1, 2]);
+}
+/// The live rule replaces secrets in keys too, and two keys it makes alike stay apart: the
+/// session token as one key and its marker as another keep both values (pen-cc-01 and the
+/// final review of 13b).
+#[test]
+fn keys_the_live_rule_makes_alike_keep_both_values() {
+    use goat2_engine_codex::output::OutputRedaction;
+    let token = "session-token-0123456789";
+    let redaction = OutputRedaction::new(token, &["/Users/someone/private".to_string()]);
+    let mut value = serde_json::json!({"outer": {
+        token: 1,
+        "[redacted]": 2,
+        "/Users/someone/private": 3,
+        "plain": 4
+    }});
+    redaction.value_in_place(&mut value);
+    let outer = value["outer"].as_object().unwrap();
+    assert_eq!(outer.len(), 4, "{value}");
+    assert!(
+        !value.to_string().contains(token) && !value.to_string().contains("someone"),
+        "{value}"
+    );
+    let mut values: Vec<i64> = outer.values().map(|v| v.as_i64().unwrap()).collect();
+    values.sort();
+    assert_eq!(values, [1, 2, 3, 4]);
+}

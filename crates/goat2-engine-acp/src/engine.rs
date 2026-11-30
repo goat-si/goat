@@ -333,6 +333,8 @@ struct Shared {
     /// The agent's process group, set once it is spawned (the stderr hook must already point
     /// at this state).
     pgid: OnceLock<i32>,
+    /// Kills the agent's group without the `child` lock (a task holding it may be waiting).
+    killer: OnceLock<crate::process::GroupKiller>,
     /// Why the flavor ended the connection ([StdoutLine::Fail]); reported with handshake errors.
     transport_failure: Mutex<Option<String>>,
     exited: AtomicBool,
@@ -2116,6 +2118,15 @@ pub struct AcpSession {
 }
 
 impl AcpSession {
+    /// Kill the agent's whole process group now, without the graceful stop (a bounded check ran
+    /// out of time while it cleaned up). Needs no `child` lock: the connection's exit path can
+    /// hold it while it waits for the agent's stderr to close.
+    pub(crate) fn kill_now(&self) {
+        if let Some(killer) = self.shared.killer.get() {
+            killer.kill();
+        }
+    }
+
     /// What `initialize` reported.
     pub fn initialize_info(&self) -> InitializeInfo {
         self.shared.init.get().cloned().unwrap_or_default()
@@ -3033,6 +3044,7 @@ impl AcpEngineFactory {
             conn: OnceLock::new(),
             child: tokio::sync::Mutex::new(None),
             pgid: OnceLock::new(),
+            killer: OnceLock::new(),
             transport_failure: Mutex::new(None),
             exited: AtomicBool::new(false),
             timeouts: self.timeouts.clone(),
@@ -3086,6 +3098,7 @@ impl AcpEngineFactory {
         if let Ok(pgid) = i32::try_from(child.pid()) {
             let _ = shared.pgid.set(pgid);
         }
+        let _ = shared.killer.set(child.killer());
         let stdin = child
             .take_stdin()
             .ok_or_else(|| EngineError::StartFailed("no stdin".into()))?;

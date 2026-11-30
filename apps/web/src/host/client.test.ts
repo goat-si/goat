@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { CLIENT_FRAME_ID_MAX_UTF16 } from "@goat2/contracts-rs";
 import { FakeHost } from "./fakeHost.ts";
 import { CLOSED_THREADS_KEPT, HostClient, TOOL_OUTPUT_BATCH_MS, type CacheStorage } from "./client.ts";
@@ -283,6 +283,100 @@ describe("cold start from the cache against the real host", () => {
     close() { this.state = "closed"; for (const cb of this.stateCbs) cb("closed"); }
   }
 
+  it("keeps detached history replies, errors and late cancellations out of the transcript", async () => {
+    const transport = new ScriptedTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    transport.open();
+    const stop = client.watchThread("t");
+    const before = client.getSnapshot().state.threads.t;
+    let notifications = 0;
+    const unsubscribe = client.subscribe(() => { notifications++; });
+    const request = client.readAgentHistoryPage("t", 500);
+    const frame = transport.sent.at(-1)!;
+    if (frame.type !== "read_page") throw new Error("expected read_page");
+    transport.emit({ type: "page", reqId: frame.reqId, threadId: "t", lines: [], hasMore: true });
+    expect((await request.promise).hasMore).toBe(true);
+    expect(client.getSnapshot().state.threads.t).toBe(before);
+    expect(notifications).toBe(0);
+    const cancelled = client.readAgentHistoryPage("t", 200);
+    const late = transport.sent.at(-1)!;
+    if (late.type !== "read_page") throw new Error("expected read_page");
+    cancelled.cancel();
+    await expect(cancelled.promise).rejects.toThrow("cancelled");
+    transport.emit({ type: "page", reqId: late.reqId, threadId: "t", lines: [], hasMore: false });
+    const failed = client.readAgentHistoryPage("t", 100);
+    const errorRequest = transport.sent.at(-1)!;
+    if (errorRequest.type !== "read_page") throw new Error("expected read_page");
+    transport.emit({ type: "error", reqId: errorRequest.reqId, code: "not_available", message: "unavailable" });
+    await expect(failed.promise).rejects.toThrow("unavailable");
+    expect(client.getSnapshot().state.threads.t).toBe(before);
+    expect(notifications).toBe(0);
+    const disconnected = client.readAgentHistoryPage("t", 100);
+    transport.close();
+    await expect(disconnected.promise).rejects.toThrow("Lost the connection");
+    unsubscribe(); stop();
+  });
+
+  it("expires cancelled detached requests and ignores late pages", async () => {
+    vi.useFakeTimers();
+    try {
+      const transport = new ScriptedTransport();
+      const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+      client.commandTimeoutMs = 100;
+      transport.open();
+      const stop = client.watchThread("t");
+      const before = client.getSnapshot().state.threads.t;
+      let notifications = 0;
+      const off = client.subscribe(() => { notifications++; });
+      const registry = (client as unknown as { agentPages: Map<string, unknown> }).agentPages;
+      const ids: string[] = [];
+      for (let i = 0; i < 5; i++) {
+        const request = client.readAgentHistoryPage("t", 100);
+        const frame = transport.sent.at(-1)!;
+        if (frame.type !== "read_page") throw new Error("expected read_page");
+        ids.push(frame.reqId);
+        request.cancel();
+        await expect(request.promise).rejects.toThrow("cancelled");
+      }
+      expect(new Set(ids).size).toBe(5);
+      expect(registry.size).toBe(5);
+      transport.emit({ type: "page", reqId: ids[0]!, threadId: "t", lines: [], hasMore: false });
+      expect(registry.size).toBe(4);
+      vi.advanceTimersByTime(100);
+      expect(registry.size).toBe(0);
+      transport.emit({ type: "page", reqId: ids[1]!, threadId: "t", lines: [], hasMore: false });
+      expect(client.getSnapshot().state.threads.t).toBe(before);
+      expect(notifications).toBe(0);
+      off(); stop();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("merges and notifies ordinary scrollback while a detached request is pending", async () => {
+    const transport = new ScriptedTransport();
+    const card = demoWorld().threads["t-main"]!.card;
+    const line = (seq: number) => ({ v: 1, seq, at: "2026-11-30T00:00:00Z", type: "run.finished" as const, runId: `r${seq}`, outcome: "completed" as const });
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: { load: () => ({ cards: { "t-main": card }, bots: {}, lines: { "t-main": [line(10)] } }), save: () => {} }, demo: null });
+    transport.open();
+    const stop = client.watchThread("t-main");
+    let notifications = 0;
+    const off = client.subscribe(() => { notifications++; });
+    const detached = client.readAgentHistoryPage("t-main", 10);
+    const detachedFrame = transport.sent.at(-1)!;
+    if (detachedFrame.type !== "read_page") throw new Error("expected read_page");
+    client.readOlder("t-main");
+    const ordinary = transport.sent.at(-1)!;
+    if (ordinary.type !== "read_page") throw new Error("expected read_page");
+    const beforeReply = notifications;
+    transport.emit({ type: "page", reqId: detachedFrame.reqId, threadId: "t-main", lines: [line(2)], hasMore: false });
+    await detached.promise;
+    expect(notifications).toBe(beforeReply);
+    expect(client.getSnapshot().state.threads["t-main"]!.lines.map(l => l.seq)).toEqual([10]);
+    transport.emit({ type: "page", reqId: ordinary.reqId, threadId: "t-main", lines: [line(5)], hasMore: true });
+    expect(client.getSnapshot().state.threads["t-main"]!.lines.map(l => l.seq)).toEqual([5, 10]);
+    expect(notifications).toBeGreaterThan(beforeReply);
+    off(); stop();
+  });
+
   it("keeps thread subscription ids within the contract for long thread ids on watch and reconnect", () => {
     const transport = new ScriptedTransport();
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
@@ -535,5 +629,120 @@ describe("fleet feed (subscribe_fleet, lane R-E)", () => {
     expect((seen.at(-1) as { snapshot: unknown }).snapshot).not.toBeNull();
     stopLate(); stopOther(); stop();
     expect(fake.received.at(-1)).toEqual({ type: "unsubscribe", subId: renewed });
+  });
+});
+describe("providers feed state (P3-A usage ring)", () => {
+  class Scripted implements Transport {
+    state: ConnectionState = "connecting";
+    sent: ClientFrame[] = [];
+    private frameCbs = new Set<(f: HostFrame) => void>();
+    private stateCbs = new Set<(s: ConnectionState) => void>();
+    send(frame: ClientFrame) { this.sent.push(frame); }
+    onFrame(cb: (f: HostFrame) => void) { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }
+    onState(cb: (s: ConnectionState) => void) { this.stateCbs.add(cb); return () => { this.stateCbs.delete(cb); }; }
+    open() { this.state = "open"; for (const cb of this.stateCbs) cb("open"); }
+    close() { this.state = "closed"; for (const cb of this.stateCbs) cb("closed"); }
+    emit(frame: HostFrame) { for (const cb of this.frameCbs) cb(frame); }
+    providersSub() { const f = this.sent.filter((x) => x.type === "subscribe_providers").at(-1); if (!f || f.type !== "subscribe_providers") throw new Error("no subscription"); return f.subId; }
+  }
+  const list = (n: string) => [{ instanceId: n }] as unknown as Extract<HostFrame, { type: "providers" }>["providers"];
+  const make = () => { const t = new Scripted(); const client = new HostClient(t, { outbox: memoryStorage(), cache: null, demo: null }); return { t, client }; };
+
+  it("moves through connecting, live, refused, recovery and disconnect with one snapshot per transition", () => {
+    const { t, client } = make();
+    t.open();
+    const seen: string[] = [];
+    const stop = client.watchProviderState((s) => seen.push(`${s.status}:${s.providers?.[0]?.instanceId ?? "-"}:${s.refusal ?? "-"}`));
+    const first = t.providersSub();
+    t.emit({ type: "providers", subId: first, providers: list("a") });
+    t.emit({ type: "error", subId: first, code: "not_available", message: "no module" });
+    t.emit({ type: "providers", subId: first, providers: list("b") });
+    t.close();
+    expect(seen).toEqual(["connecting:-:-", "live:a:-", "refused:a:no module", "live:b:-", "disconnected:b:-"]);
+    stop();
+  });
+
+  it("ignores an old subscription's frames after reconnect and keeps the list as history until the new one answers", () => {
+    const { t, client } = make();
+    t.open();
+    const states: { status: string; generation: number; providers: unknown }[] = [];
+    const stop = client.watchProviderState((s) => states.push(s));
+    const old = t.providersSub();
+    t.emit({ type: "providers", subId: old, providers: list("a") });
+    t.close();
+    t.open();
+    const renewed = t.providersSub();
+    expect(renewed).not.toBe(old);
+    t.emit({ type: "providers", subId: old, providers: list("stale") });
+    t.emit({ type: "error", subId: old, code: "not_available", message: "stale refusal" });
+    expect(states.at(-1)).toMatchObject({ status: "connecting", providers: list("a"), refusal: null });
+    t.emit({ type: "providers", subId: renewed, providers: list("c") });
+    expect(states.at(-1)).toMatchObject({ status: "live", providers: list("c") });
+    const generations = states.map((s) => s.generation);
+    expect(new Set(generations).size).toBeGreaterThan(2);
+    stop();
+  });
+
+  it("shares one wire subscription with watchProviders, gives a late watcher the current state, and releases once", () => {
+    const { t, client } = make();
+    t.open();
+    const lists: unknown[] = [];
+    const stopList = client.watchProviders((l) => lists.push(l));
+    const stopFeed = client.watchProviderState(() => {});
+    expect(t.sent.filter((f) => f.type === "subscribe_providers")).toHaveLength(1);
+    const sub = t.providersSub();
+    t.emit({ type: "error", subId: sub, code: "not_available", message: "no module" });
+    let late: unknown = null;
+    const stopLate = client.watchProviderState((s) => { late = s; });
+    expect(late).toMatchObject({ status: "refused", refusal: "no module" });
+    t.emit({ type: "providers", subId: sub, providers: list("a") });
+    expect(late).toMatchObject({ status: "live", refusal: null });
+    expect(lists).toEqual([list("a")]);
+    stopFeed(); stopLate();
+    expect(t.sent.filter((f) => f.type === "unsubscribe")).toHaveLength(0);
+    stopList();
+    expect(t.sent.filter((f) => f.type === "unsubscribe")).toEqual([{ type: "unsubscribe", subId: sub }]);
+    stopList();
+    expect(t.sent.filter((f) => f.type === "unsubscribe")).toHaveLength(1);
+  });
+
+  it("reports disconnected to a watcher that starts while offline, then subscribes on open", () => {
+    const { t, client } = make();
+    const seen: string[] = [];
+    const stop = client.watchProviderState((s) => seen.push(s.status));
+    expect(seen).toEqual(["disconnected"]);
+    t.open();
+    expect(seen.at(-1)).toBe("connecting");
+    expect(t.sent.some((f) => f.type === "subscribe_providers")).toBe(true);
+    stop();
+  });
+});
+describe("providers feed state: reentrancy and ports (review on 766a0529)", () => {
+  class Scripted implements Transport {
+    state: ConnectionState = "connecting";
+    sent: ClientFrame[] = [];
+    private frameCbs = new Set<(f: HostFrame) => void>();
+    private stateCbs = new Set<(s: ConnectionState) => void>();
+    send(frame: ClientFrame) { this.sent.push(frame); }
+    onFrame(cb: (f: HostFrame) => void) { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }
+    onState(cb: (s: ConnectionState) => void) { this.stateCbs.add(cb); return () => { this.stateCbs.delete(cb); }; }
+    open() { this.state = "open"; for (const cb of this.stateCbs) cb("open"); }
+    close() { this.state = "closed"; for (const cb of this.stateCbs) cb("closed"); }
+    emit(frame: HostFrame) { for (const cb of this.frameCbs) cb(frame); }
+  }
+  it("a transition caused by one watcher reaches every watcher after the one in progress, in order", () => {
+    const t = new Scripted();
+    const client = new HostClient(t, { outbox: memoryStorage(), cache: null, demo: null });
+    t.open();
+    const first: string[] = [];
+    const second: string[] = [];
+    const stopA = client.watchProviderState((s) => { first.push(s.status); if (s.status === "live") t.close(); });
+    const stopB = client.watchProviderState((s) => second.push(s.status));
+    const sub = t.sent.find((f) => f.type === "subscribe_providers");
+    if (!sub || sub.type !== "subscribe_providers") throw new Error("no subscription");
+    t.emit({ type: "providers", subId: sub.subId, providers: [] });
+    expect(first).toEqual(["connecting", "live", "disconnected"]);
+    expect(second).toEqual(["connecting", "live", "disconnected"]);
+    stopA(); stopB();
   });
 });

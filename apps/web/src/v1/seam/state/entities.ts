@@ -46,11 +46,11 @@ export function useThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
 }
 
 /** P3-W (lifted RightPanelTab.tsx reads an environment's pull request capabilities). GOAT 2's one config (below) reports
- * no capabilities, so no environment reports pull requests and a pull request tab asks for no detail (until P3-G). */
+ * no pull request capabilities (only commandOutputStreaming, P3-R), so no environment reports pull requests and a pull request tab asks for no detail (until P3-G). */
 export function useServerConfigs(): ReadonlyMap<
   EnvironmentId,
   {
-    readonly environment: { readonly capabilities: { readonly pullRequests?: boolean; readonly threadPullRequests?: boolean } };
+    readonly environment: { readonly capabilities: { readonly pullRequests?: boolean; readonly threadPullRequests?: boolean; readonly commandOutputStreaming?: boolean } };
     // Lane F (details card, ThreadDetailsPanel.tsx:96-100, :257): v1 ServerConfig fields it reads; with no config the
     // card offers no git rows and no usage limits.
     readonly scratchWorkspaceRoot?: string;
@@ -61,7 +61,8 @@ export function useServerConfigs(): ReadonlyMap<
 }
 // Lane F (details card): this machine's config with only what GOAT 2 knows: no pull request capabilities (P3-W reads
 // them), and the no-project folder as v1's scratch root, so a No project draft gets no git rows (ThreadDetailsPanel.tsx:96-100).
-const GOAT2_SERVER_CONFIGS = new Map([[GOAT2_ENVIRONMENT_ID, { environment: { capabilities: {} }, scratchWorkspaceRoot: GOAT2_SCRATCH_ROOT }]]);
+// P3-R: command rows stream their output (seam state/orchestration.ts over the host's live command output and get_turn_item).
+const GOAT2_SERVER_CONFIGS = new Map([[GOAT2_ENVIRONMENT_ID, { environment: { capabilities: { commandOutputStreaming: true } }, scratchWorkspaceRoot: GOAT2_SCRATCH_ROOT }]]);
 
 // Lane F, gap G6: a thread's shell from its GOAT 2 card (seam goat2/sidebar/cardShell.ts), so the inbox and the timeline's
 // thread links show the thread's title. Inside the thread sidebar rows read none (seam goat2/sidebar/inThreadSidebar.ts).

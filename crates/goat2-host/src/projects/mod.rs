@@ -14,7 +14,9 @@
 //! - [goat_file]: `apps/server/src/project/GoatProjectFileLoader.ts` and v1's lenient JSON reader
 //!   (`packages/shared/src/schemaJson.ts:159-178`).
 
+pub mod clone;
 pub mod commands;
+pub mod frames;
 pub mod goat_file;
 pub mod paths;
 pub mod service;
@@ -25,7 +27,10 @@ pub use paths::WorkspaceRootError;
 pub use service::{
     DELETED_PROJECT_RETENTION_DAYS, PROJECT_RECEIPT_RETENTION_HOURS, PROJECT_RECEIPTS_MAX,
     PROJECTS_FILE_NAME, ProjectThreads, Projects, ProjectsError, ProjectsOptions,
+    infer_project_title_from_path,
 };
 
+#[cfg(test)]
+mod clone_tests;
 #[cfg(test)]
 mod tests;

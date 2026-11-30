@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Project } from "@goat2/contracts-rs";
-import { environmentProjectsOf, scopedProjectKeysOf, sidebarProjectGroupsOf } from "./sidebarProjects.ts";
+import { environmentProjectsOf, rowProjectOf, scopedProjectKeysOf, sidebarProjectGroupsOf, sidebarProjectLookupOf } from "./sidebarProjects.ts";
 
 const at = "2026-11-29T00:00:00Z";
 const project = (id: string, patch: Record<string, unknown> = {}) =>
@@ -29,5 +29,26 @@ describe("sidebar projects (host projects -> v1 project snapshots)", () => {
     const web = groups.find((g) => g.displayName === "web")!;
     expect(scopedProjectKeysOf(groups, [])).toBeNull();
     expect([...scopedProjectKeysOf(groups, [web.projectKey])!]).toEqual([`${web.memberProjectRefs[0]!.environmentId}:web`]);
+  });
+
+  it("names a row by its project group as v1 does; an unknown project is not named here", () => {
+    const projects = environmentProjectsOf([project("api", { title: "API server" }), project("web")]);
+    const lookup = sidebarProjectLookupOf(projects, sidebarProjectGroupsOf(projects));
+    const env = projects[0]!.environmentId;
+    expect(lookup.displayNameByKey.get(`${env}:api`)).toBe("API server");
+    expect(lookup.projectByKey.get(`${env}:api`)?.title).toBe("API server");
+    expect(lookup.displayNameByKey.get(`${env}:nope`)).toBeUndefined();
+  });
+  it("matches a row to a host project only by the card's own projectId", () => {
+    const projects = environmentProjectsOf([project("app", { title: "The App" })]);
+    const lookup = sidebarProjectLookupOf(projects, sidebarProjectGroupsOf(projects));
+    const env = projects[0]!.environmentId;
+    const fallback = { project: "folder-stand-in", projectDisplayName: "app" };
+    // A card without a projectId whose folder is named like a host project stays on the folder name.
+    expect(rowProjectOf(lookup, env, null, fallback)).toBe(fallback);
+    const named = rowProjectOf(lookup, env, "app", fallback);
+    expect(named.projectDisplayName).toBe("The App");
+    expect(named.project).toBe(lookup.projectByKey.get(`${env}:app`));
+    expect(rowProjectOf(lookup, env, "unknown", fallback)).toEqual(fallback);
   });
 });

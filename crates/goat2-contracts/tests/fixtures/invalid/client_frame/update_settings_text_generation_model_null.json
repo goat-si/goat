@@ -1,0 +1,6 @@
+{
+  "type": "update_settings",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "textGenerationModelSelection": null
+}

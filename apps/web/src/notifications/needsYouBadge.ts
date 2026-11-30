@@ -6,9 +6,10 @@
 import type { CardChanges } from "../host/client.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import { cardNeedsYouCount } from "../requests/needsYouCount.ts";
+import { cardsSettled } from "../host/store.ts";
 
 export interface BadgeSource {
-  getSnapshot(): { readonly connection: string; readonly state: { readonly cards: Readonly<Record<string, ThreadCard>>; readonly cardsCaughtUp: boolean } };
+  getSnapshot(): { readonly connection: string; readonly state: { readonly cards: Readonly<Record<string, ThreadCard>>; readonly cardsCaughtUp: boolean; readonly machinesReplaying?: readonly string[] } };
   watchCards(listener: (changes: CardChanges) => void): () => void;
 }
 
@@ -18,7 +19,8 @@ export function watchNeedsYouCount(source: BadgeSource, publish: (count: number)
   let whole = true; // the next count is a full one (start, after a reset or a stretch not caught up)
   const update = (changes: CardChanges) => {
     const { connection, state } = source.getSnapshot();
-    if (connection !== "open" || !state.cardsCaughtUp) {
+    // Settled (R-D): a machine's cards being sent again after its reset would show as a dip, then a rise.
+    if (connection !== "open" || !cardsSettled(state)) {
       whole = true;
       return;
     }

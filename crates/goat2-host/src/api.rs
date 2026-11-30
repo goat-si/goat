@@ -72,6 +72,9 @@ pub enum ThreadLive {
 pub struct StreamingItem {
     pub item_id: ItemId,
     pub stream_kind: goat2_contracts::ContentStreamKind,
+    /// UTF-16 units of the stream dropped before `text` (a `command_output` item keeps only its
+    /// tail, [goat2_contracts::limits::COMMAND_OUTPUT_TAIL_UTF16]); 0 for every other kind.
+    pub base: u64,
     pub text: String,
 }
 
@@ -161,6 +164,11 @@ pub trait WsHost: Send + Sync + 'static {
     /// Turn checkpoints and Changes tab diffs (lane P3-D); `None` = this host serves no `vcs_*`
     /// frames.
     fn checkpoints(&self) -> Option<Arc<crate::checkpoint::CheckpointService>> {
+        None
+    }
+    /// Thread files for frames and the URLs that serve them (P3-R asset service); none in hosts
+    /// built without it (test doubles).
+    fn assets(&self) -> Option<Arc<crate::assets::AssetService>> {
         None
     }
 
@@ -274,6 +282,52 @@ pub struct ThreadWaitArgs {
     pub timeout_ms: Option<u64>,
 }
 
+/// [crate::core::Host::interrupt_thread]: interrupt one run of a thread (stop_agents; P5-M's
+/// v1 `thread.interrupt`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InterruptArgs {
+    pub thread_id: ThreadId,
+    /// Only this run; another active run, or none, answers already_finished and does nothing.
+    /// Absent: the active run, or nothing_to_interrupt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<RunId>,
+    /// Recorded on the run's run.finished when it ends interrupted; nothing when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Who stopped it, recorded as run.finished stoppedBy when the run ends interrupted
+    /// (stop_agents: the person; P5-M's agent-initiated thread.interrupt: none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_by: Option<goat2_contracts::StoppedBy>,
+    /// The full Stop (hold plus stopping wait-mode children): not built yet, refused.
+    #[serde(default)]
+    pub stop_cascade: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_request_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InterruptStatus {
+    Interrupted,
+    AlreadyFinished,
+    NothingToInterrupt,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InterruptOutcome {
+    pub status: InterruptStatus,
+    /// interrupted: the run interrupted. already_finished: the thread's active run now (a
+    /// replacement), if any; it was left alone. nothing_to_interrupt: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<RunId>,
+    pub stop_cascade: bool,
+    /// Wait-mode children stopped with it: none (an interrupt never cascades; their waits end
+    /// with the run and they keep running).
+    pub children_stopped: Vec<ThreadId>,
+}
+
 /// `thread.stop`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -318,8 +372,66 @@ pub struct RequestAskArgs {
     /// Required for `decision`: the choices a person picks from.
     #[serde(default)]
     pub options: Vec<DecisionOption>,
+    /// `decision`: the option id the agent recommends. Silence never approves it.
+    #[serde(default)]
+    pub recommended: Option<String>,
+    /// `question` with choices: 1 to 4 questions shown on one card in turn, each with 2 to 4
+    /// options (v1 `OrchestrationV2UserInputQuestion`; limits of Claude's AskUserQuestion,
+    /// which v1 maps to the same item).
+    #[serde(default)]
+    pub questions: Vec<goat2_contracts::UserInputQuestion>,
+    /// RFC 3339 time when the request closes unanswered (v1 decision.request expiresAt). Expiry
+    /// never approves: the asker is told it expired, which v1 reads as no.
+    #[serde(default)]
+    pub expires_at: Option<String>,
     #[serde(default)]
     pub client_request_id: Option<String>,
+}
+
+/// `html.render` / `html_render` (v1 apps/server/src/mcp/toolkits/html/tools.ts:66-99 @916b5ccc1b2):
+/// exactly one of `html` and `path` (checked by the host, as v1's handler does).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HtmlRenderArgs {
+    /// An absolute .html file, at most 4096 UTF-16 units; only a full-access thread may pass one.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Inline HTML, 1 to 512000 UTF-16 units.
+    #[serde(default)]
+    pub html: Option<String>,
+    /// 1 to 200 UTF-16 units; trimmed when kept ("HTML" when only spaces).
+    pub title: String,
+    /// An integer; clamped to 80-2000 when kept.
+    pub height: f64,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+impl HtmlRenderArgs {
+    /// v1's Schema checks (tools.ts:18-20, 72-82): lengths in UTF-16 units, height an integer.
+    pub fn check(&self) -> Result<(), String> {
+        let units = |s: &str| s.encode_utf16().count();
+        if let Some(html) = &self.html
+            && !(1..=crate::html_render::MAX_HTML_LENGTH).contains(&units(html))
+        {
+            return Err("html must be 1 to 512000 characters".into());
+        }
+        if let Some(path) = &self.path
+            && units(path) > crate::html_render::MAX_PATH_LENGTH
+        {
+            return Err("path must be at most 4096 characters".into());
+        }
+        if !(1..=crate::html_render::MAX_TITLE_LENGTH).contains(&units(&self.title)) {
+            return Err("title must be 1 to 200 characters".into());
+        }
+        if !self.height.is_finite()
+            || self.height.fract() != 0.0
+            || self.height.abs() > 9_007_199_254_740_991.0
+        {
+            return Err("height must be an integer".into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -331,6 +443,28 @@ pub enum AskKind {
 }
 
 pub use goat2_contracts::DecisionOption;
+
+/// \`bot.notes_read\` / \`goat_bot_notes_read\`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BotNotesReadArgs {
+    /// Words to match older notes against (the newest notes always show).
+    #[serde(default)]
+    pub query: Option<String>,
+}
+
+/// \`bot.notes_change\` / \`goat_bot_notes_change\`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BotNotesChangeArgs {
+    /// The note, one line, at most 500 characters (longer is cut).
+    pub note: String,
+    /// The text of the earlier note this one replaces.
+    #[serde(default)]
+    pub replaces: Option<String>,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
 
 /// What the MCP module needs from the host. The MCP module owns the registry, `goat_describe`,
 /// argument decoding, `clientRequestId` reservation and the HTTP/auth layer; the host owns the
@@ -344,6 +478,23 @@ pub trait McpHost: Send + Sync + 'static {
     fn data_dir(&self) -> Option<std::path::PathBuf> {
         None
     }
+    /// The host's own keyed-record store, shared with its commands; None opens one from
+    /// [McpHost::data_dir] for the MCP router alone (tests).
+    fn keys(&self) -> Option<crate::mcp::keys::KeysHandle> {
+        None
+    }
+    /// True for a path whose handler settles its own keyed-call reservation in its domain's
+    /// transaction (state_in, then admit_in with its accepted answer, later complete_in /
+    /// unknown_in / release_in): the MCP router reserves the key, never settles it and keeps no
+    /// answer in memory, so retries read the store. No effect may start before the admission
+    /// commits, and the admission (or a settlement) must commit before the handler returns: a
+    /// row still running then is settled by the router as an early refusal. A waiter may hear
+    /// outcome_unknown (the router could not confirm the row) and a later retry the admitted
+    /// answer: unknown is never a claim that nothing ran.
+    fn settles_own_key(&self, path: &str) -> bool {
+        let _ = path;
+        false
+    }
     /// The caller for a grant: the thread's active run now. Refuses (no effect) when no run is
     /// active, or when the process or host generation is old.
     async fn caller(&self, grant: &McpGrant) -> Result<Caller, SurfaceError>;
@@ -356,6 +507,8 @@ pub trait McpHost: Send + Sync + 'static {
     async fn report_result(&self, caller: &Caller, args: ReportResultArgs) -> SurfaceResult;
     async fn user_send(&self, caller: &Caller, args: UserSendArgs) -> SurfaceResult;
     async fn request_ask(&self, caller: &Caller, args: RequestAskArgs) -> SurfaceResult;
+    /// `html.render` (P3-R): publish a page into the caller's own thread.
+    async fn html_render(&self, caller: &Caller, args: HtmlRenderArgs) -> SurfaceResult;
     /// `thread.organize` (lane C `ThreadOrganizeInput`; P5-T). Its registry entry and dispatch
     /// arm come with P5-M.
     async fn thread_organize(
@@ -363,4 +516,80 @@ pub trait McpHost: Send + Sync + 'static {
         caller: &Caller,
         args: goat2_contracts::ThreadOrganizeInput,
     ) -> SurfaceResult;
+    /// Open decisions and questions of the caller and its workers (`decision.list`).
+    async fn decision_list(
+        &self,
+        caller: &Caller,
+        args: crate::bot::decisions::DecisionListArgs,
+    ) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "no decisions here",
+            false,
+        )
+    }
+    /// One open decision (`decision.read`).
+    async fn decision_read(
+        &self,
+        caller: &Caller,
+        args: crate::bot::decisions::DecisionReadArgs,
+    ) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "no decisions here",
+            false,
+        )
+    }
+    /// Answer a worker's decision or question (`decision.answer`).
+    async fn decision_answer(
+        &self,
+        caller: &Caller,
+        args: goat2_contracts::DecisionAnswerInput,
+    ) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "no decisions here",
+            false,
+        )
+    }
+    /// Hand a worker's open item to the person (`decision.escalate`).
+    async fn decision_escalate(
+        &self,
+        caller: &Caller,
+        args: goat2_contracts::DecisionEscalateInput,
+    ) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "no decisions here",
+            false,
+        )
+    }
+    /// A bot reads its notes.
+    async fn bot_notes_read(&self, caller: &Caller, args: BotNotesReadArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "no bot notes here",
+            false,
+        )
+    }
+    /// A bot saves or corrects a note.
+    async fn bot_notes_change(&self, caller: &Caller, args: BotNotesChangeArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "no bot notes here",
+            false,
+        )
+    }
 }

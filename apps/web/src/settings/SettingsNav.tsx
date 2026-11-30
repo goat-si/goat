@@ -8,7 +8,7 @@ import {
   ServerIcon, Settings2Icon, SnapShotIcon,
 } from "../v1/components/solar/index.tsx";
 import { FAINT, INK, text } from "../providers/ui.tsx";
-import { SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_PROVIDERS_PATH } from "./SettingsMode.tsx";
+import { SETTINGS_ARCHIVED_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_PROVIDERS_PATH } from "./SettingsMode.tsx";
 
 export interface SettingsSection { path: string; label: string; icon: ComponentType<{ size?: number }>; live: boolean }
 export const SETTINGS_GROUPS: ReadonlyArray<{ label: string; sections: ReadonlyArray<SettingsSection> }> = [
@@ -26,7 +26,7 @@ export const SETTINGS_GROUPS: ReadonlyArray<{ label: string; sections: ReadonlyA
   { label: "Machines", sections: [{ path: "/settings/machines", label: "Machines", icon: ServerIcon, live: true }] },
   { label: "Data", sections: [
     { path: "/settings/memory", label: "Memory", icon: BrainIcon, live: false },
-    { path: "/settings/archived", label: "Archived threads", icon: ArchiveIcon, live: false },
+    { path: SETTINGS_ARCHIVED_PATH, label: "Archived threads", icon: ArchiveIcon, live: true },
     { path: "/settings/snap-shot", label: "Snapshots", icon: SnapShotIcon, live: false },
   ] },
   { label: "Advanced", sections: [

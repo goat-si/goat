@@ -34,6 +34,9 @@ use crate::wire::{ModelState, SessionSetup};
 /// profile past it evicts one whose check is not running; with every check running it is not
 /// kept (its claims refuse, its observations are dropped).
 const MAX_PROFILES: usize = 64;
+/// [Profile::owner] of a running check no claim holds: a cancelled sign-in left a refresh owed
+/// by a superseded run that may still end it; the replacement waits for that run's hold.
+const NO_HOLDER: u64 = 0;
 /// A failed model catalog check is tried again on a probe this long after it ended (v1 retries
 /// on the next provider refresh; GOAT 2's first probe runs it unasked, so it is spaced out).
 pub const CATALOG_RETRY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
@@ -79,6 +82,8 @@ pub struct CatalogHold {
     instance: String,
     claim: Option<CatalogClaim>,
     rerun: CatalogRerun,
+    /// The profile's run, held from [Self::start_run] until the hold ends or is dropped.
+    run: Option<tokio::sync::OwnedMutexGuard<()>>,
 }
 
 impl CatalogHold {
@@ -92,25 +97,49 @@ impl CatalogHold {
         }
     }
 
-    /// Whether the held claim still holds the running check. A run handed its claim outside the
-    /// profiles lock (a spawned task) checks this before it starts a session: a sign-in may have
-    /// taken the check over meanwhile, and the sign-in's check then runs instead.
-    pub fn is_current(&self) -> bool {
-        let current = self
-            .claim
-            .is_some_and(|claim| self.accounts.holds(&self.profile, claim));
+    /// Wait until no other run of the profile is live, then whether the held claim still holds
+    /// the running check; if so its run starts and holds the profile until this hold ends, so no
+    /// two runs (and agy sessions) of a profile overlap. Every run calls this before it starts a
+    /// session: a sign-in may have taken the check over meanwhile, and the sign-in's check then
+    /// runs instead, with the refresh still queued behind it. A sign-in's run waits here until a
+    /// run it took over has stopped ([Self::superseded]).
+    pub async fn start_run(&mut self) -> bool {
+        let Some(claim) = self.claim else {
+            return false;
+        };
+        let run = self.accounts.run_lock(&self.profile).lock_owned().await;
+        let current = self.accounts.start_run(&self.profile, claim);
+        if current {
+            self.run = Some(run);
+        }
         #[cfg(test)]
-        if let (Some(claim), Some(seen)) = (
-            self.claim,
-            &*self
-                .accounts
-                .check_starts
-                .lock()
-                .expect("antigravity accounts"),
-        ) {
-            let _ = seen.send((claim, current));
+        {
+            let seams = self.accounts.check_starts.lock().expect("accounts").clone();
+            if let Some((seen, gate)) = seams {
+                let _ = seen.send((claim, current));
+                if current && let Some(gate) = gate {
+                    let _ = gate.acquire().await;
+                }
+            }
         }
         current
+    }
+
+    /// Returns once a sign-in has taken the held check over (at once if it already has); the run
+    /// then stops, and dropping it stops its agent.
+    pub async fn superseded(&self) {
+        let Some(claim) = self.claim else {
+            return;
+        };
+        loop {
+            let taken = self.accounts.takeovers.notified();
+            tokio::pin!(taken);
+            taken.as_mut().enable();
+            if !self.accounts.holds(&self.profile, claim) {
+                return;
+            }
+            taken.await;
+        }
     }
 }
 
@@ -139,10 +168,36 @@ struct Profile {
     default_model: Option<String>,
     thinking: ThinkingLevels,
     catalog: CatalogCheck,
-    /// The holder of a running check (meaningless otherwise).
+    /// The holder of a running check (meaningless otherwise); [NO_HOLDER] while the replacement
+    /// for a cancelled sign-in waits for the superseded run of `requeued_by`.
     owner: u64,
     /// A refresh asked for a new catalog check while one ran: one more runs when it ends.
     rerun: bool,
+    /// The running check is the run of a queued refresh that has not ended: a sign-in taking it
+    /// over queues that refresh again (the superseded run stops before it records anything).
+    rerun_live: bool,
+    /// The claim whose live refresh run a sign-in queued again (0: none), owed apart from
+    /// `rerun`: if that run still ends (it finished before it saw the takeover), its refresh ran
+    /// and only this copy is dropped; a refresh asked for since stays in `rerun`.
+    requeued_by: u64,
+    /// The hold of `requeued_by` was dropped without ending: that refresh is owed for sure.
+    requeued_gone: bool,
+}
+
+impl Profile {
+    /// Take the queued run: a refresh asked for meanwhile or one a takeover queued again.
+    fn take_queued(&mut self) -> bool {
+        let queued = self.rerun || self.requeued_by != 0;
+        self.rerun = false;
+        self.requeued_by = 0;
+        self.requeued_gone = false;
+        queued
+    }
+
+    /// Whether the check waits, with no holder, for the superseded run of `requeued_by`.
+    fn awaits_superseded(&self) -> bool {
+        self.catalog == CatalogCheck::Running && self.owner == NO_HOLDER
+    }
 }
 
 /// Called with the instance id whose row changed outside a probe (a catalog check ended).
@@ -160,14 +215,22 @@ pub struct AntigravityAccounts {
     /// Hands out [CatalogClaim]s, unique across profiles for the factory's life (an evicted and
     /// recreated profile never reissues an old claim).
     claims: Arc<std::sync::atomic::AtomicU64>,
-    /// Test seam: each [CatalogHold::is_current] answer, with the claim asked about.
+    /// One async lock per profile, held by the run that may start a session on it.
+    runs: Arc<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>>,
+    /// Woken whenever a sign-in takes a profile's check over ([Self::recheck]).
+    takeovers: Arc<tokio::sync::Notify>,
+    /// Test seam: each [CatalogHold::start_run] answer, with the claim asked about; a run that
+    /// starts then waits for the gate (a closed gate lets every run through).
     #[cfg(test)]
     check_starts: Arc<Mutex<Option<CheckStarts>>>,
 }
 
-/// Test seam: where [CatalogHold::is_current] reports its claim and answer.
+/// Test seam: where [CatalogHold::start_run] reports its claim and answer.
 #[cfg(test)]
-type CheckStarts = tokio::sync::mpsc::UnboundedSender<(CatalogClaim, bool)>;
+type CheckStarts = (
+    tokio::sync::mpsc::UnboundedSender<(CatalogClaim, bool)>,
+    Option<Arc<tokio::sync::Semaphore>>,
+);
 
 impl std::fmt::Debug for AntigravityAccounts {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -201,7 +264,23 @@ impl AntigravityAccounts {
             instance,
             claim: Some(claim),
             rerun,
+            run: None,
         }
+    }
+
+    /// The profile's run lock; locks nobody holds are dropped on the way.
+    fn run_lock(&self, profile: &Path) -> Arc<tokio::sync::Mutex<()>> {
+        let mut runs = self.runs.lock().expect("antigravity accounts");
+        runs.retain(|path, lock| path == profile || Arc::strong_count(lock) > 1);
+        Arc::clone(runs.entry(profile.to_path_buf()).or_default())
+    }
+
+    /// Whether `claim` holds the profile's running check.
+    fn holds(&self, profile: &Path, claim: CatalogClaim) -> bool {
+        let profiles = self.profiles.lock().expect("antigravity accounts");
+        profiles
+            .get(profile)
+            .is_some_and(|p| p.catalog == CatalogCheck::Running && p.owner == claim.0)
     }
 
     /// `f` on the profile, or None when it is new and every kept profile runs a check.
@@ -217,7 +296,7 @@ impl AntigravityAccounts {
         Some(f(profiles.entry(profile.to_path_buf()).or_default()))
     }
 
-    /// Mark the profile's check running, held by a new claim.
+    /// Mark the profile's check running, held by a new claim that starts its run at once.
     fn claim(&self, p: &mut Profile) -> CatalogClaim {
         let claim = self
             .claims
@@ -225,16 +304,24 @@ impl AntigravityAccounts {
             + 1;
         p.catalog = CatalogCheck::Running;
         p.owner = claim;
+        p.rerun_live = false;
         CatalogClaim(claim)
     }
 
-    /// Whether `claim` holds the profile's running check.
-    fn holds(&self, profile: &Path, claim: CatalogClaim) -> bool {
-        self.profiles
-            .lock()
-            .expect("antigravity accounts")
-            .get(profile)
-            .is_some_and(|p| p.catalog == CatalogCheck::Running && p.owner == claim.0)
+    /// A queued refresh's run, held by a new claim that starts when [Self::start_run] says so;
+    /// the refresh stays owed until that run ends.
+    fn claim_rerun(&self, p: &mut Profile) -> CatalogClaim {
+        forget_signed_out(p);
+        let claim = self.claim(p);
+        p.rerun_live = true;
+        p.requeued_by = 0;
+        p.requeued_gone = false;
+        claim
+    }
+
+    /// Whether `claim` holds the profile's running check (its run then starts).
+    fn start_run(&self, profile: &Path, claim: CatalogClaim) -> bool {
+        self.holds(profile, claim)
     }
 
     /// Who hears that a row changed outside a probe (the host refreshes that instance).
@@ -295,11 +382,24 @@ impl AntigravityAccounts {
     ) -> Option<CatalogClaim> {
         self.with(profile, |p| {
             if p.catalog != CatalogCheck::Running || p.owner != claim.0 {
+                // A superseded refresh run that still ended: its refresh ran, so the copy the
+                // takeover queued is dropped (exactly one run per refresh); newer ones stay.
+                if p.requeued_by == claim.0 {
+                    p.requeued_by = 0;
+                    p.requeued_gone = false;
+                    // A cancelled sign-in's replacement waited for this run: only a refresh
+                    // asked for since is left to run.
+                    if p.awaits_superseded() {
+                        if p.take_queued() {
+                            return Some(self.claim_rerun(p));
+                        }
+                        p.catalog = CatalogCheck::Idle;
+                    }
+                }
                 return None;
             }
-            if std::mem::take(&mut p.rerun) {
-                forget_signed_out(p);
-                return Some(self.claim(p));
+            if p.take_queued() {
+                return Some(self.claim_rerun(p));
             }
             p.catalog = match outcome {
                 Ok(()) => CatalogCheck::Done,
@@ -317,7 +417,9 @@ impl AntigravityAccounts {
     /// Some(Some): a refresh queued meanwhile and `can_rerun`; the check stays running, handed to
     /// the returned fresh claim as in [Self::end_catalog], and the caller starts that run.
     /// Some(None): the check is idle again (never ran to an end). None: the claim was no longer
-    /// held, nothing changed.
+    /// held, nothing changed; or a superseded run that may still end its refresh holds the
+    /// profile, and the replacement waits for that run's hold to end or drop (lane-cc-01 review
+    /// of 002fa79609, P2: handing it off at once ran the refresh twice).
     fn abandon_catalog(
         &self,
         profile: &Path,
@@ -326,38 +428,63 @@ impl AntigravityAccounts {
     ) -> Option<Option<CatalogClaim>> {
         self.with(profile, |p| {
             if p.catalog != CatalogCheck::Running || p.owner != claim.0 {
+                if p.requeued_by == claim.0 {
+                    // The superseded run is gone without ending: its refresh is still owed.
+                    if p.awaits_superseded() {
+                        return Some(self.hand_off(p, can_rerun));
+                    }
+                    p.requeued_gone = true;
+                }
                 return None;
             }
-            if std::mem::take(&mut p.rerun) && can_rerun {
-                forget_signed_out(p);
-                return Some(Some(self.claim(p)));
+            if p.requeued_by != 0 && !p.requeued_gone && can_rerun {
+                p.owner = NO_HOLDER;
+                return None;
             }
-            p.catalog = CatalogCheck::Idle;
-            Some(None)
+            Some(self.hand_off(p, can_rerun))
         })
         .flatten()
     }
 
-    /// Test seam: hear each [CatalogHold::is_current] answer.
+    /// A queued refresh's run (when `can_rerun`), else the check is idle again.
+    fn hand_off(&self, p: &mut Profile, can_rerun: bool) -> Option<CatalogClaim> {
+        if p.take_queued() && can_rerun {
+            return Some(self.claim_rerun(p));
+        }
+        p.catalog = CatalogCheck::Idle;
+        None
+    }
+
+    /// Test seam: hear each [CatalogHold::start_run] answer.
     #[cfg(test)]
-    pub(crate) fn watch_check_starts(&self, seen: CheckStarts) {
-        *self.check_starts.lock().expect("antigravity accounts") = Some(seen);
+    pub(crate) fn watch_check_starts(
+        &self,
+        seen: tokio::sync::mpsc::UnboundedSender<(CatalogClaim, bool)>,
+        gate: Option<Arc<tokio::sync::Semaphore>>,
+    ) {
+        *self.check_starts.lock().expect("antigravity accounts") = Some((seen, gate));
     }
 
     /// Forget the profile's account (a sign-in changed it) and claim its catalog check for the
     /// caller, who runs it and ends it with [Self::end_catalog]: a probe in between shows
     /// "Checking" and starts no second session on the profile. A check already running loses
-    /// its claim (its end changes nothing); a refresh queued behind it stays queued and runs
-    /// when the caller's check ends. None: the profile could not be kept ([MAX_PROFILES]).
+    /// its claim (its end changes nothing) and its run is told to stop ([CatalogHold::superseded]);
+    /// the caller's run waits for it ([CatalogHold::start_run]). A refresh queued behind it, or
+    /// whose run it was, stays queued and runs when the caller's check ends or is given up.
+    /// None: the profile could not be kept ([MAX_PROFILES]).
     pub fn recheck(&self, profile: &Path) -> Option<CatalogClaim> {
-        self.with(profile, |p| {
-            let rerun = p.rerun;
+        let claim = self.with(profile, |p| {
+            let live = p.catalog == CatalogCheck::Running && p.rerun_live;
             *p = Profile {
-                rerun,
+                rerun: p.rerun,
+                requeued_by: if live { p.owner } else { p.requeued_by },
+                requeued_gone: !live && p.requeued_gone,
                 ..Profile::default()
             };
             self.claim(p)
-        })
+        });
+        self.takeovers.notify_waiters();
+        claim
     }
 
     pub fn catalog(&self, profile: &Path) -> CatalogCheck {
@@ -432,6 +559,8 @@ impl AntigravityAccounts {
                 catalog: std::mem::take(&mut p.catalog),
                 owner: p.owner,
                 rerun: p.rerun,
+                requeued_by: p.requeued_by,
+                requeued_gone: p.requeued_gone,
                 ..Profile::default()
             };
         });
@@ -841,8 +970,8 @@ mod tests {
             assert_eq!(accounts.end_catalog(p, stale, Ok(())), None);
         }
         assert_eq!(accounts.catalog(p), CatalogCheck::Running);
-        let (rerun, _) = hold_on(&accounts, p, next);
-        assert!(rerun.is_current());
+        let (mut rerun, _) = hold_on(&accounts, p, next);
+        assert!(rerun.start_run().await);
         rerun.end(Err("failed".into()));
         assert!(matches!(accounts.catalog(p), CatalogCheck::Failed { .. }));
         assert!(accounts.request_catalog(p).is_some());
@@ -868,6 +997,119 @@ mod tests {
         assert_ne!(rerun, sign_in);
         assert_eq!(accounts.end_catalog(p, rerun, Ok(())), None);
         assert_eq!(accounts.catalog(p), CatalogCheck::Done);
+    }
+
+    /// Pool review of 5bb8359c74 (P2): a refresh queued behind a check is handed to a rerun when
+    /// the check ends; a sign-in takes the check over before that rerun starts and is then
+    /// cancelled. The refresh was never run, so it still starts after the cancel: exactly one
+    /// run, held by a fresh claim, and the superseded rerun starts nothing.
+    #[tokio::test]
+    async fn a_takeover_before_the_rerun_starts_keeps_the_refresh() {
+        let accounts = AntigravityAccounts::default();
+        let p = Path::new("/p");
+        let background = accounts.request_catalog(p).expect("starts");
+        assert_eq!(accounts.request_catalog(p), None); // a refresh queued behind it
+        let (hold, handed) = hold_on(&accounts, p, background);
+        hold.end(Ok(()));
+        let [rerun] = handed.lock().unwrap()[..] else {
+            panic!("the queued refresh is handed to a rerun")
+        };
+        let sign_in = accounts.recheck(p).expect("kept"); // before the rerun's first step
+        let (mut superseded, _) = hold_on(&accounts, p, rerun);
+        assert!(
+            !superseded.start_run().await,
+            "the superseded rerun must not start"
+        );
+        drop(superseded);
+        let (hold, reruns) = hold_on(&accounts, p, sign_in);
+        abort_holder(hold).await; // the sign-in is cancelled
+        let started = reruns.lock().unwrap().clone();
+        let [next] = started[..] else {
+            panic!(
+                "the refresh was lost: {started:?}, check {:?}",
+                accounts.catalog(p)
+            )
+        };
+        assert!(next != rerun && next != sign_in);
+        let (mut run, again) = hold_on(&accounts, p, next);
+        assert!(run.start_run().await);
+        run.end(Ok(()));
+        assert!(again.lock().unwrap().is_empty(), "exactly one run");
+        assert_eq!(accounts.catalog(p), CatalogCheck::Done);
+    }
+
+    /// Pool review of 1500c128bc (P2, finding 1): a sign-in takes over a queued refresh's live
+    /// run, so that refresh is queued again; a new refresh arrives; then the superseded run
+    /// ends. Its end drops only its own requeued copy: the new refresh still runs once.
+    #[test]
+    fn a_refresh_after_a_takeover_survives_the_stale_run_end() {
+        let accounts = AntigravityAccounts::default();
+        let p = Path::new("/p");
+        let background = accounts.request_catalog(p).expect("starts");
+        assert_eq!(accounts.request_catalog(p), None); // a refresh queued behind it
+        let live = accounts
+            .end_catalog(p, background, Ok(()))
+            .expect("its run");
+        let sign_in = accounts.recheck(p).expect("kept"); // takes the live run over
+        assert_eq!(accounts.request_catalog(p), None); // a newer refresh
+        assert_eq!(accounts.end_catalog(p, live, Ok(())), None); // the stale run still ends
+        let next = accounts
+            .end_catalog(p, sign_in, Ok(()))
+            .expect("the newer refresh was lost");
+        assert_eq!(
+            accounts.end_catalog(p, next, Ok(())),
+            None,
+            "exactly one run"
+        );
+        assert_eq!(accounts.catalog(p), CatalogCheck::Done);
+    }
+
+    /// Lane-cc-01 review of 002fa79609 (P2): a queued refresh's live run holds the profile and has
+    /// finished its session but not ended; a sign-in takes it over and is cancelled before its
+    /// run could start. The replacement waits for the superseded hold: if that run ends, its
+    /// refresh ran and nothing more starts; if it is dropped without ending, the refresh is still
+    /// owed and exactly one replacement starts, once the profile is free.
+    #[tokio::test]
+    async fn a_cancelled_takeover_of_a_live_rerun_runs_the_refresh_once() {
+        for live_ends in [true, false] {
+            let accounts = AntigravityAccounts::default();
+            let p = Path::new("/p");
+            let background = accounts.request_catalog(p).expect("starts");
+            assert_eq!(accounts.request_catalog(p), None); // a refresh queued behind it
+            let (hold, handed) = hold_on(&accounts, p, background);
+            hold.end(Ok(()));
+            let [live] = handed.lock().unwrap()[..] else {
+                panic!("the queued refresh is handed to a rerun")
+            };
+            let (mut live_hold, live_reruns) = hold_on(&accounts, p, live);
+            assert!(live_hold.start_run().await); // holds the profile; its session finishes
+            let sign_in = accounts.recheck(p).expect("kept"); // takes the live run over
+            let (hold, sign_in_reruns) = hold_on(&accounts, p, sign_in);
+            abort_holder(hold).await; // the sign-in is cancelled before its run starts
+            if live_ends {
+                live_hold.end(Ok(()));
+            } else {
+                abort_holder(live_hold).await;
+            }
+            let mut started = sign_in_reruns.lock().unwrap().clone();
+            started.extend(live_reruns.lock().unwrap().iter().copied());
+            if live_ends {
+                assert!(
+                    started.is_empty(),
+                    "the refresh ran twice: catalog runs started after it ended: {started:?}"
+                );
+                assert_eq!(accounts.catalog(p), CatalogCheck::Idle);
+                continue;
+            }
+            let [next] = started[..] else {
+                panic!("the owed refresh was lost: {started:?}")
+            };
+            let (mut run, again) = hold_on(&accounts, p, next);
+            assert!(run.start_run().await);
+            run.end(Ok(()));
+            assert!(again.lock().unwrap().is_empty(), "exactly one run");
+            assert_eq!(accounts.catalog(p), CatalogCheck::Done);
+        }
     }
 
     /// Review of b4bc3af362 (LOW 3): a new profile past the bound evicts an idle profile, never a

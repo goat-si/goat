@@ -1,0 +1,465 @@
+use super::*;
+
+const CARD: &str = include_str!("../../goat2-contracts/tests/fixtures/thread_card/example.json");
+
+fn card(id: &str, remote_seq: u64, title: &str, at: &str) -> ThreadCard {
+    let mut c: ThreadCard = serde_json::from_str(CARD).unwrap();
+    c.id = ThreadId::new(id);
+    c.card_seq = remote_seq;
+    c.title = title.into();
+    c.updated_at = at.into();
+    c.last_activity_at = None;
+    c
+}
+
+fn machine() -> MachineRef {
+    serde_json::from_value(serde_json::json!({"nodeId":"m1","name":"Mac"})).unwrap()
+}
+
+fn ids(changes: &[CardChange]) -> Vec<String> {
+    changes
+        .iter()
+        .map(|c| match c {
+            CardChange::Changed(card) => format!("+{}@{}", card.id, card.card_seq),
+            CardChange::Removed {
+                thread_id,
+                card_seq,
+            } => format!("-{thread_id}@{card_seq}"),
+        })
+        .collect()
+}
+
+const T: &str = "2026-11-30T00:00:00Z";
+
+fn live(p: &mut MachineCards, cards: &[(&str, u64)]) {
+    for (id, seq) in cards {
+        p.changed(card(id, *seq, "t", T));
+    }
+    p.caught_up(
+        Epoch::new("remote-1"),
+        cards.iter().map(|c| c.1).max().unwrap_or(0),
+    );
+}
+
+#[test]
+fn cards_are_renumbered_tagged_with_their_machine_and_caught_up_by_range() {
+    let mut p = MachineCards::new(machine(), cap(100));
+    live(&mut p, &[("a", 10), ("b", 11), ("c", 12)]);
+    assert_eq!(p.seq(), 3);
+    assert!(p.cards().iter().all(|c| c.machine == Some(machine())));
+    let g = p.generation().clone();
+    // a stale or repeated card of the machine changes nothing
+    assert!(p.changed(card("a", 10, "old", T)).is_empty());
+    assert_eq!(ids(&p.changed(card("b", 20, "b2", T))), ["+b@4"]);
+    assert_eq!(ids(&p.removed(ThreadId::new("a"), 21)), ["-a@5"]);
+    assert_eq!(ids(&p.catch_up(&g, 3).unwrap()), ["+b@4", "-a@5"]);
+    assert_eq!(ids(&p.catch_up(&g, 0).unwrap()), ["+c@3", "+b@4", "-a@5"]);
+    assert!(p.catch_up(&g, 5).unwrap().is_empty());
+    assert_eq!(
+        p.resume_from(),
+        Some((Epoch::new("remote-1"), 12)),
+        "the last caught_up cursor, never the newest live seq"
+    );
+}
+
+#[test]
+fn a_machine_that_changed_epoch_replays_and_only_the_differences_go_out() {
+    let mut p = MachineCards::new(machine(), cap(100));
+    live(&mut p, &[("a", 10), ("b", 11), ("c", 12)]);
+    let g = p.generation().clone();
+    // the machine's store restarted its seqs under a new epoch
+    p.reset(Epoch::new("remote-2"));
+    assert!(p.changed(card("a", 1, "t", T)).is_empty());
+    assert!(p.changed(card("b", 2, "b changed", T)).is_empty());
+    assert!(p.changed(card("d", 3, "t", T)).is_empty());
+    let out = p.caught_up(Epoch::new("remote-2"), 3);
+    assert_eq!(ids(&out), ["-c@4", "+b@5", "+d@6"]);
+    // still one generation: a client at seq 3 catches up by range, no reset
+    assert_eq!(ids(&p.catch_up(&g, 3).unwrap()), ["-c@4", "+b@5", "+d@6"]);
+    assert_eq!(p.resume_from(), Some((Epoch::new("remote-2"), 3)));
+    // the new epoch's order holds from now on
+    assert!(p.changed(card("a", 1, "t", T)).is_empty());
+    assert_eq!(ids(&p.changed(card("a", 4, "a2", T))), ["+a@7"]);
+}
+
+#[test]
+fn another_generation_a_cursor_ahead_or_one_older_than_the_kept_removals_is_unservable() {
+    let mut p = MachineCards::new(machine(), cap(100_000));
+    live(&mut p, &[("a", 1)]);
+    let g = p.generation().clone();
+    assert_eq!(p.catch_up(&Epoch::new("other"), 0), Err(Unservable));
+    assert_eq!(p.catch_up(&g, 99), Err(Unservable));
+    for i in 0..=MAX_REMOVALS as u64 {
+        let id = format!("t{i}");
+        p.changed(card(&id, 10 + 2 * i, "t", T));
+        p.removed(ThreadId::new(id), 11 + 2 * i);
+    }
+    assert_eq!(
+        p.catch_up(&g, 0),
+        Err(Unservable),
+        "the oldest removals were dropped"
+    );
+    let recent = p.seq() - 10;
+    assert!(p.catch_up(&g, recent).is_ok());
+}
+
+#[test]
+fn over_the_cap_the_least_recently_active_card_gives_way_and_is_counted() {
+    let mut p = MachineCards::new(machine(), cap(2));
+    p.changed(card("old", 1, "t", "2026-11-01T00:00:00Z"));
+    p.changed(card("mid", 2, "t", "2026-11-15T00:00:00Z"));
+    assert_eq!(
+        ids(&p.changed(card("new", 3, "t", "2026-11-30T00:00:00Z"))),
+        ["-old@3", "+new@4"]
+    );
+    assert_eq!((p.len(), p.omitted()), (2, 1));
+    // a card older than everything held stays out
+    assert!(
+        p.changed(card("ancient", 4, "t", "2026-01-01T00:00:00Z"))
+            .is_empty()
+    );
+    assert_eq!(p.omitted(), 2);
+    // the machine removing an omitted thread uncounts it
+    p.removed(ThreadId::new("ancient"), 5);
+    assert_eq!(p.omitted(), 1);
+}
+
+#[test]
+fn ten_thousand_cards_with_five_percent_churn_catch_up_exactly_the_changed_ones() {
+    let mut p = MachineCards::new(machine(), cap(20_000));
+    for i in 0..10_000u64 {
+        p.changed(card(&format!("t{i:05}"), i + 1, "t", T));
+    }
+    let (g, cursor) = (p.generation().clone(), p.seq());
+    for i in (0..10_000u64).step_by(20) {
+        p.changed(card(&format!("t{i:05}"), 20_000 + i, "changed", T));
+    }
+    let out = p.catch_up(&g, cursor).unwrap();
+    assert_eq!(out.len(), 500);
+    assert!(
+        out.iter()
+            .all(|c| matches!(c, CardChange::Changed(card) if card.title == "changed"))
+    );
+}
+
+#[test]
+fn a_replay_cut_short_is_dropped_and_the_next_link_replays_in_full() {
+    let mut p = MachineCards::new(machine(), cap(100));
+    live(&mut p, &[("a", 10), ("b", 11), ("c", 12)]);
+    let g = p.generation().clone();
+    // the machine starts a replay, sends one card, and the link drops
+    p.reset(Epoch::new("remote-2"));
+    p.changed(card("a", 1, "t", T));
+    p.disconnected();
+    assert_eq!(
+        p.resume_from(),
+        None,
+        "no cursor to resume from: replay in full"
+    );
+    assert_eq!(p.len(), 3, "nothing committed from the partial replay");
+    // the next link replays everything; only real differences go out
+    p.begin_replay();
+    for (id, seq) in [("a", 1), ("b", 2), ("c", 3)] {
+        p.changed(card(id, seq, "t", T));
+    }
+    assert!(p.caught_up(Epoch::new("remote-2"), 3).is_empty());
+    assert_eq!(p.len(), 3);
+    assert!(p.catch_up(&g, 3).unwrap().is_empty());
+}
+
+#[test]
+fn a_freed_place_with_cards_left_out_asks_for_a_replay_that_refills_it() {
+    let mut p = MachineCards::new(machine(), cap(2));
+    p.changed(card("a", 1, "t", "2026-11-20T00:00:00Z"));
+    p.changed(card("b", 2, "t", "2026-11-21T00:00:00Z"));
+    p.changed(card("c", 3, "t", "2026-11-01T00:00:00Z")); // older than both: left out
+    p.caught_up(Epoch::new("r"), 3);
+    assert_eq!(p.omitted(), 1);
+    p.removed(ThreadId::new("a"), 4);
+    assert_eq!(p.resume_from(), None, "a refill is wanted");
+    p.begin_replay();
+    p.changed(card("b", 2, "t", "2026-11-21T00:00:00Z"));
+    p.changed(card("c", 3, "t", "2026-11-01T00:00:00Z"));
+    let out = p.caught_up(Epoch::new("r"), 4);
+    assert_eq!(ids(&out).len(), 1);
+    assert!(ids(&out)[0].starts_with("+c@"));
+    assert_eq!((p.len(), p.omitted()), (2, 0));
+    assert_eq!(p.resume_from(), Some((Epoch::new("r"), 4)));
+}
+
+#[test]
+fn activity_is_compared_as_instants_not_text() {
+    let mut p = MachineCards::new(machine(), cap(1));
+    // 10:00+09:00 is 01:00Z: older than 02:00Z although it sorts after it as text
+    p.changed(card("tokyo", 1, "t", "2026-11-30T10:00:00+09:00"));
+    let out = p.changed(card("utc", 2, "t", "2026-11-30T02:00:00Z"));
+    assert_eq!(ids(&out), ["-tokyo@2", "+utc@3"]);
+}
+
+fn cap(n: usize) -> NonZeroUsize {
+    NonZeroUsize::new(n).unwrap()
+}
+
+#[test]
+fn an_older_or_repeated_event_changes_nothing_for_a_removed_or_left_out_thread() {
+    let mut p = MachineCards::new(machine(), cap(1));
+    live(&mut p, &[("a", 10)]);
+    assert_eq!(ids(&p.removed(ThreadId::new("a"), 11)).len(), 1);
+    // a repeated card from before the removal does not bring the thread back
+    assert!(p.changed(card("a", 10, "t", T)).is_empty());
+    assert_eq!(p.len(), 0);
+    // left out: an older removal neither removes nor uncounts it
+    p.changed(card("held", 20, "t", "2026-11-30T00:00:00Z"));
+    p.changed(card("old", 21, "t", "2026-01-01T00:00:00Z"));
+    assert_eq!(p.omitted(), 1);
+    assert!(p.removed(ThreadId::new("old"), 19).is_empty());
+    assert_eq!(p.omitted(), 1);
+}
+
+#[test]
+fn a_replay_ending_under_another_epoch_is_dropped_and_replayed_in_full() {
+    let mut p = MachineCards::new(machine(), cap(100));
+    live(&mut p, &[("a", 10), ("b", 11)]);
+    p.reset(Epoch::new("remote-2"));
+    p.changed(card("a", 1, "t", T));
+    assert!(p.caught_up(Epoch::new("remote-3"), 1).is_empty());
+    assert_eq!(p.len(), 2, "nothing committed");
+    assert_eq!(p.resume_from(), None, "replay again in full");
+}
+
+#[test]
+fn after_an_epoch_mismatch_every_frame_is_ignored_until_a_new_replay() {
+    let mut p = MachineCards::new(machine(), cap(100));
+    live(&mut p, &[("a", 10)]);
+    p.reset(Epoch::new("remote-2"));
+    p.changed(card("b", 1, "t", T));
+    assert!(p.caught_up(Epoch::new("remote-3"), 1).is_empty());
+    assert!(p.needs_replay());
+    // the rest of that stream changes nothing and sets no cursor
+    assert!(
+        p.changed(card("c", 20, "t", T)).is_empty(),
+        "past the high-water mark, still ignored"
+    );
+    assert!(p.caught_up(Epoch::new("remote-3"), 20).is_empty());
+    assert_eq!(p.resume_from(), None);
+    assert_eq!(p.len(), 1);
+    // a new replay starts over
+    p.begin_replay();
+    p.changed(card("a", 1, "t", T));
+    p.caught_up(Epoch::new("remote-3"), 1);
+    assert!(!p.needs_replay());
+    assert_eq!(p.resume_from(), Some((Epoch::new("remote-3"), 1)));
+}
+
+#[test]
+fn a_thread_removed_inside_a_replay_stays_removed() {
+    let mut p = MachineCards::new(machine(), cap(100));
+    p.begin_replay();
+    p.changed(card("a", 1, "t", T));
+    p.removed(ThreadId::new("a"), 2);
+    p.caught_up(Epoch::new("r"), 2);
+    assert_eq!(p.len(), 0);
+    assert!(
+        p.changed(card("a", 1, "t", T)).is_empty(),
+        "a repeated card from before the removal"
+    );
+    assert_eq!(p.len(), 0);
+}
+
+#[test]
+fn a_replay_keeps_the_most_recently_active_cards_whatever_their_order() {
+    let mut p = MachineCards::new(machine(), cap(1));
+    p.changed(card("a", 1, "t", "2026-11-10T00:00:00Z"));
+    p.changed(card("b", 2, "t", "2026-11-05T00:00:00Z")); // left out
+    p.caught_up(Epoch::new("r"), 2);
+    // the replay sends b (still day 5) before a, which went back to day 1
+    p.reset(Epoch::new("r2"));
+    p.changed(card("b", 1, "t", "2026-11-05T00:00:00Z"));
+    p.changed(card("a", 2, "t", "2026-11-01T00:00:00Z"));
+    let out = p.caught_up(Epoch::new("r2"), 2);
+    let names = ids(&out);
+    assert!(
+        names[0].starts_with("-a@") && names[1].starts_with("+b@"),
+        "{names:?}"
+    );
+    assert_eq!((p.len(), p.omitted()), (1, 1));
+    assert!(!p.needs_replay());
+}
+
+#[test]
+fn removals_far_in_the_past_still_refuse_a_stale_card_and_memory_stays_bounded() {
+    let mut p = MachineCards::new(machine(), cap(1));
+    p.changed(card("x", 1, "t", "2026-11-30T00:00:00Z"));
+    p.removed(ThreadId::new("x"), 2);
+    let mut seq = 2;
+    for i in 0..(2 * MAX_REMOVALS as u64) {
+        // churn of cards that are left out and removed
+        seq += 1;
+        p.changed(card(&format!("o{i}"), seq, "t", "2026-01-01T00:00:00Z"));
+        seq += 1;
+        p.removed(ThreadId::new(format!("o{i}")), seq);
+    }
+    assert_eq!(p.omitted(), 0);
+    assert!(
+        p.changed(card("x", 1, "t", "2026-11-30T00:00:00Z"))
+            .is_empty()
+    );
+    assert_eq!(p.len(), 0);
+}
+
+#[test]
+fn a_held_card_that_goes_back_in_time_with_cards_left_out_asks_for_a_replay() {
+    let mut p = MachineCards::new(machine(), cap(1));
+    p.changed(card("a", 1, "t", "2026-11-10T00:00:00Z"));
+    p.changed(card("b", 2, "t", "2026-11-09T00:00:00Z")); // older: left out
+    p.caught_up(Epoch::new("r"), 2);
+    assert!(!p.needs_replay());
+    p.changed(card("a", 3, "t", "2026-11-01T00:00:00Z")); // a is now older than b
+    assert!(p.needs_replay());
+    assert_eq!(p.resume_from(), None);
+    p.begin_replay();
+    p.changed(card("a", 3, "t", "2026-11-01T00:00:00Z"));
+    p.changed(card("b", 4, "t", "2026-11-09T00:00:00Z"));
+    let out = p.caught_up(Epoch::new("r"), 4);
+    assert!(
+        ids(&out).iter().any(|c| c.starts_with("+b@")),
+        "{:?}",
+        ids(&out)
+    );
+    assert!(!p.needs_replay());
+}
+
+#[test]
+fn a_replay_keeps_the_most_recent_card_when_it_comes_last_too() {
+    let mut p = MachineCards::new(machine(), cap(1));
+    p.changed(card("a", 1, "t", "2026-11-10T00:00:00Z"));
+    p.caught_up(Epoch::new("r"), 1);
+    p.reset(Epoch::new("r2"));
+    p.changed(card("a", 1, "t", "2026-11-01T00:00:00Z"));
+    p.changed(card("b", 2, "t", "2026-11-05T00:00:00Z"));
+    let names = ids(&p.caught_up(Epoch::new("r2"), 2));
+    assert!(
+        names[0].starts_with("-a@") && names[1].starts_with("+b@"),
+        "{names:?}"
+    );
+    assert_eq!((p.len(), p.omitted()), (1, 1));
+}
+
+#[test]
+fn a_card_overtaken_by_another_threads_newer_card_still_applies_and_resume_does_not_skip_it() {
+    let mut p = MachineCards::new(machine(), cap(100));
+    live(&mut p, &[("a", 5), ("b", 6)]); // caught up at 6
+    // the machine published b's 10 before a's 9 (cards are published outside any lock)
+    assert_eq!(ids(&p.changed(card("b", 10, "b2", T))), ["+b@3"]);
+    assert_eq!(ids(&p.changed(card("a", 9, "a2", T))), ["+a@4"]);
+    // resubscribing starts from the last caught_up cursor, so nothing between it and the newest seq is skipped
+    assert_eq!(p.resume_from(), Some((Epoch::new("remote-1"), 6)));
+    // what the resubscribe sends again changes nothing
+    assert!(p.changed(card("a", 9, "a2", T)).is_empty());
+    assert!(p.changed(card("b", 10, "b2", T)).is_empty());
+}
+
+#[test]
+fn equal_activity_keeps_the_same_card_live_and_in_a_replay_whatever_the_order() {
+    for order in [["a", "b"], ["b", "a"]] {
+        let mut p = MachineCards::new(machine(), cap(1));
+        for (i, id) in order.iter().enumerate() {
+            p.changed(card(id, i as u64 + 1, "t", T));
+        }
+        p.caught_up(Epoch::new("r"), 2);
+        let live_kept = p.cards()[0].id.clone();
+        p.begin_replay();
+        for (i, id) in order.iter().enumerate() {
+            p.changed(card(id, i as u64 + 1, "t", T));
+        }
+        assert!(
+            p.caught_up(Epoch::new("r"), 2).is_empty(),
+            "{order:?}: the replay keeps the same card"
+        );
+        assert_eq!(p.cards()[0].id, live_kept);
+        assert_eq!(live_kept, ThreadId::new("a"), "the smaller id wins a tie");
+    }
+}
+
+#[test]
+fn a_replay_that_already_picked_the_best_cards_asks_for_no_second_one() {
+    let mut p = MachineCards::new(machine(), cap(1));
+    p.changed(card("a", 1, "t", "2026-11-10T00:00:00Z"));
+    p.changed(card("b", 2, "t", "2026-11-01T00:00:00Z")); // left out
+    p.caught_up(Epoch::new("r"), 2);
+    p.reset(Epoch::new("r2"));
+    // a went back to day 5: still newer than b, and applied as a change during the commit
+    p.changed(card("a", 1, "t", "2026-11-05T00:00:00Z"));
+    p.changed(card("b", 2, "t", "2026-11-01T00:00:00Z"));
+    p.caught_up(Epoch::new("r2"), 2);
+    assert!(!p.needs_replay());
+    assert_eq!(p.cards()[0].id, ThreadId::new("a"));
+}
+
+#[test]
+fn a_link_owner_checking_after_every_frame_starts_exactly_one_replay() {
+    let mut p = MachineCards::new(machine(), cap(1));
+    p.changed(card("a", 1, "t", "2026-11-10T00:00:00Z"));
+    p.changed(card("b", 2, "t", "2026-11-01T00:00:00Z")); // left out
+    p.caught_up(Epoch::new("r"), 2);
+    p.removed(ThreadId::new("a"), 3);
+    let mut replays = 0;
+    let frames = [card("b", 2, "t", "2026-11-01T00:00:00Z")];
+    if p.needs_replay() {
+        replays += 1;
+        p.begin_replay();
+    }
+    for f in frames {
+        p.changed(f);
+        if p.needs_replay() {
+            replays += 1;
+            p.begin_replay();
+        }
+    }
+    p.caught_up(Epoch::new("r"), 3);
+    assert!(!p.needs_replay());
+    assert_eq!(replays, 1);
+    assert_eq!(p.cards()[0].id, ThreadId::new("b"));
+}
+
+#[test]
+fn a_late_card_of_a_thread_the_replay_no_longer_has_stays_out() {
+    // through begin_replay
+    let mut p = MachineCards::new(machine(), cap(100));
+    live(&mut p, &[("x", 9), ("y", 10)]);
+    p.begin_replay();
+    p.changed(card("y", 10, "t", T));
+    assert_eq!(ids(&p.caught_up(Epoch::new("remote-1"), 11)), ["-x@3"]);
+    assert!(
+        p.changed(card("x", 8, "t", T)).is_empty(),
+        "x was gone at the replay's cursor"
+    );
+    assert_eq!(p.len(), 1);
+    // through reset, on a fresh projection
+    let mut q = MachineCards::new(machine(), cap(100));
+    q.reset(Epoch::new("e"));
+    q.changed(card("y", 10, "t", T));
+    q.caught_up(Epoch::new("e"), 11);
+    assert!(q.changed(card("x", 5, "t", T)).is_empty());
+    assert_eq!(q.len(), 1);
+    // a card past the cursor is new and applies
+    assert_eq!(ids(&q.changed(card("x", 12, "t", T))).len(), 1);
+}
+
+#[test]
+fn committed_replays_are_counted_and_cut_ones_are_not() {
+    let mut p = MachineCards::new(machine(), cap(10));
+    live(&mut p, &[("a", 1)]); // a first catch-up without staging is no replay
+    assert_eq!(p.replays(), 0);
+    p.begin_replay();
+    p.changed(card("a", 1, "t", T));
+    p.disconnected(); // cut short: not counted
+    assert_eq!(p.replays(), 0);
+    p.begin_replay();
+    p.changed(card("a", 1, "t", T));
+    p.caught_up(Epoch::new("remote-1"), 1);
+    p.reset(Epoch::new("remote-2"));
+    p.changed(card("a", 1, "t", T));
+    p.caught_up(Epoch::new("remote-2"), 1);
+    assert_eq!(p.replays(), 2);
+}

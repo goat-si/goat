@@ -291,10 +291,11 @@ fn spec_matches_host(g: &mut Gates, spec: Option<&Value>, metrics: Option<&Metri
     );
 }
 
-/// A finite, non-negative number of milliseconds, or why not.
+/// A finite, non-negative number of milliseconds, or why not. An absent field is `None`; an
+/// explicit `null` is reported, so it is malformed like any other non-number.
 fn millis(v: Option<&Value>) -> Result<Option<f64>, &'static str> {
     match v {
-        None | Some(Value::Null) => Ok(None),
+        None => Ok(None),
         Some(v) => match v.as_f64() {
             Some(ms) if ms.is_finite() && ms >= 0.0 => Ok(Some(ms)),
             _ => Err("not a non-negative number"),
@@ -337,6 +338,39 @@ fn spec_gates(g: &mut Gates, spec: Option<&Value>, world_cards: Option<u64>) {
         );
         return;
     };
+    // Entries of phases the gate does not otherwise judge (boot, or any other name): a delay they
+    // report must still be a valid number within its budget.
+    let mut stray = Vec::new();
+    if let Some(all) = spec.get("phases").and_then(Value::as_array) {
+        for (i, p) in all.iter().enumerate() {
+            let name = p.get("name").and_then(Value::as_str).unwrap_or("(no name)");
+            if GATED_PHASES.contains(&name) {
+                continue;
+            }
+            for (field, max) in [
+                ("firstInteractionMs", FIRST_INTERACTION_MAX_MS),
+                ("firstTaskMs", FIRST_INTERACTION_MAX_MS),
+                ("notificationReevalMs", NOTIFICATION_REEVAL_MAX_MS),
+            ] {
+                match millis(p.get(field)) {
+                    Ok(Some(ms)) if ms > max => stray.push(format!(
+                        "phases[{i}] ({name}) {field} {ms:.1} ms over budget"
+                    )),
+                    Ok(_) => {}
+                    Err(why) => stray.push(format!("phases[{i}] ({name}) {field} {why}")),
+                }
+            }
+        }
+    }
+    g.add(
+        "delays reported outside the gated phases",
+        stray.is_empty(),
+        if stray.is_empty() {
+            "none malformed or over budget".to_owned()
+        } else {
+            stray.join(", ")
+        },
+    );
     for name in GATED_PHASES {
         let phases = spec_phases(spec, name);
         if phases.is_empty() {
@@ -374,6 +408,11 @@ fn spec_gates(g: &mut Gates, spec: Option<&Value>, world_cards: Option<u64>) {
             for (field, required_in, max) in [
                 (
                     "firstInteractionMs",
+                    &INTERACTION_PHASES[..],
+                    FIRST_INTERACTION_MAX_MS,
+                ),
+                (
+                    "firstTaskMs",
                     &INTERACTION_PHASES[..],
                     FIRST_INTERACTION_MAX_MS,
                 ),
@@ -441,6 +480,16 @@ fn spec_gates(g: &mut Gates, spec: Option<&Value>, world_cards: Option<u64>) {
                 name,
                 "firstInteractionMs",
                 "first interaction",
+                FIRST_INTERACTION_MAX_MS,
+            );
+            // The page's first task once the window shows or the burst starts: return work a key press
+            // can miss (lane F, goat2 2b469419404) still has to finish within the same 16 ms.
+            delay_gate(
+                g,
+                &phases,
+                name,
+                "firstTaskMs",
+                "first task",
                 FIRST_INTERACTION_MAX_MS,
             );
         }

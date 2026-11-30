@@ -275,6 +275,38 @@
     {
       "input": "commit 0123456789abcdef0123456789abcdef01234567 merged",
       "output": "commit 0123456789abcdef0123456789abcdef01234567 merged"
+    },
+    {
+      "input": "turn 4111111111111111-1234 failed",
+      "output": "turn 4111111111111111-1234 failed"
+    },
+    {
+      "input": "item-4111111111111111 failed",
+      "output": "item-[REDACTED] failed"
+    },
+    {
+      "input": "card 4111-1111-1111-1111, exp 12/31",
+      "output": "card [REDACTED], exp 12/31"
+    },
+    {
+      "input": "card-4111111111111111",
+      "output": "card-[REDACTED]"
+    },
+    {
+      "input": "4111111111111111-exp 12/31",
+      "output": "[REDACTED]-exp 12/31"
+    },
+    {
+      "input": "id 1234-4111111111111111 x",
+      "output": "id 1234-4111111111111111 x"
+    },
+    {
+      "input": "-4111111111111111",
+      "output": "-[REDACTED]"
+    },
+    {
+      "input": "--4111111111111111 x",
+      "output": "--[REDACTED] x"
     }
   ],
   "diagnosticTexts": [
@@ -389,6 +421,10 @@
     {
       "input": "item msg_03b01dcdecd340f0016b0ae85078ac87d09049416bcfdd7f84 failed",
       "output": "item msg_03b01dcdecd340f0016b0ae85078ac87d09049416bcfdd7f84 failed"
+    },
+    {
+      "input": "turn 4111111111111111-1234 failed",
+      "output": "turn 4111111111111111-1234 failed"
     }
   ]
 }

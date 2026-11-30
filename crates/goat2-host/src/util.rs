@@ -90,3 +90,55 @@ pub fn make_log_room(
     }
     Ok(true)
 }
+
+/// Keep at most `max` UTF-16 units at the end of `text`, cutting between characters (a
+/// surrogate pair is never split: if the cut falls inside one, the whole pair goes). `units` is
+/// `text`'s length in UTF-16 units. Returns the units dropped from the front.
+pub(crate) fn keep_utf16_tail(text: &mut String, units: u64, max: u64) -> u64 {
+    let (cut, dropped) = utf16_tail(text, units, max);
+    text.drain(..cut);
+    dropped
+}
+
+/// Where the last `max` UTF-16 units of `text` (`units` long) begin: the byte index and the units
+/// before it, cut between characters as [keep_utf16_tail] does.
+pub(crate) fn utf16_tail(text: &str, units: u64, max: u64) -> (usize, u64) {
+    if units <= max {
+        return (0, 0);
+    }
+    let drop = units - max;
+    let mut dropped = 0u64;
+    for (at, c) in text.char_indices() {
+        if dropped >= drop {
+            return (at, dropped);
+        }
+        dropped += c.len_utf16() as u64;
+    }
+    (text.len(), units)
+}
+
+/// A `command_output` tail may grow this far past its limit before it is cut back, so a stream
+/// past the limit is not cut (and moved) on every small append; what is sent is always sliced to
+/// the limit.
+pub(crate) fn command_tail_slack() -> u64 {
+    goat2_contracts::limits::COMMAND_OUTPUT_TAIL_UTF16 as u64 / 4
+}
+
+#[cfg(test)]
+mod tail_tests {
+    use super::keep_utf16_tail;
+
+    #[test]
+    fn a_tail_keeps_the_last_units_and_never_splits_a_pair() {
+        let mut text = "ab😀cd".to_owned(); // 6 units: a b (😀 = 2) c d
+        assert_eq!(keep_utf16_tail(&mut text, 6, 6), 0);
+        assert_eq!(text, "ab😀cd");
+        assert_eq!(keep_utf16_tail(&mut text, 6, 4), 2);
+        assert_eq!(text, "😀cd");
+        // A cut inside the pair drops the whole pair.
+        assert_eq!(keep_utf16_tail(&mut text, 4, 3), 2);
+        assert_eq!(text, "cd");
+        assert_eq!(keep_utf16_tail(&mut text, 2, 0), 2);
+        assert_eq!(text, "");
+    }
+}

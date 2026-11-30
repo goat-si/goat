@@ -22,6 +22,8 @@ export const PREVIEW_OPEN_DEVTOOLS_CHANNEL = "desktop:preview-open-devtools";
 export const PREVIEW_GET_CONFIG_CHANNEL = "desktop:preview-get-config";
 export const PREVIEW_STATE_CHANGE_CHANNEL = "desktop:preview-state-change";
 export const PREVIEW_OPEN_LINK_CHANNEL = "desktop:preview-open-link";
+/** GOAT 2 (automation port, P3-B): main asks the renderer to open or close a thread's agent Browser tab. */
+export const PREVIEW_AGENT_TAB_CHANNEL = "desktop:preview-agent-tab";
 export const PREVIEW_CAPTURE_SCREENSHOT_CHANNEL = "desktop:preview-capture-screenshot";
 export const PREVIEW_REVEAL_ARTIFACT_CHANNEL = "desktop:preview-reveal-artifact";
 export const PREVIEW_COPY_ARTIFACT_CHANNEL = "desktop:preview-copy-artifact";

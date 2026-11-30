@@ -45,6 +45,7 @@ pkg:@goat/client-runtime/state/thread-execution
 pkg:@goat/client-runtime/handoff
 apps/web/src/components/chat/ElapsedDuration.tsx
 apps/web/src/components/ui/middle-truncate.tsx
+apps/web/src/components/WorkspaceBreadcrumb.tsx
 apps/web/src/lib/assistantTextSelection.ts
 packages/client-runtime/src/modelTraits.ts
 packages/client-runtime/src/state/subagentDisplay.ts

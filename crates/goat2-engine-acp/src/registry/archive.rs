@@ -355,6 +355,11 @@ fn extract_into(
                 if io::copy(&mut (&mut entry).take(size + 1), &mut out)? > size {
                     return Err(too_large());
                 }
+                // Closed before anything else touches it: the entry may be the agent executable,
+                // published later by renaming the extraction directory (process::retry_text_busy).
+                // Tar entries are closed inside `unpack_in` (tar 0.4.46 entry.rs:439 drops the
+                // returned file).
+                drop(out);
                 #[cfg(unix)]
                 if let Some(mode) = mode {
                     use std::os::unix::fs::PermissionsExt;

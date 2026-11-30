@@ -1,7 +1,7 @@
 # P3-W right panel tab frame (docs/lanes/PART3.md P3-W, PRD part3/sidebar.md section 8). v1 @ 916b5ccc1b2, verbatim except the adapted: entries.
 # P3-T side chat tabs (PRD part3/side-chat.md section 7): one side-chat:<threadId> surface per side chat, openSideChat,
 # reconcileSideChatSurfaces, side chat tabs kept out of the reopen-closed stack. The "Side N" tab label is P3-W's (its tab files).
-adapted:apps/web/src/rightPanelStore.ts 0cb87f7b61cc981057d37826ae5357b2f9f17ebd20c75d89cc074a2bed7a6f42
+adapted:apps/web/src/rightPanelStore.ts 6b787c49c82aa2a8e7c6df715b78e954ac3bb1dc196bbe58570210804f1b99ed
 apps/web/src/closedViewStore.ts
 apps/web/src/rightPanelPullRequestReveal.ts
 apps/web/src/rightPanelPullRequestSurface.ts

@@ -8,6 +8,7 @@ import type { Project } from "@goat2/contracts-rs";
 import type { FakeProviders } from "./fakeProviders.ts";
 import { FakeTerminals } from "./fakeTerminals.ts";
 import { listFakeRefs, type FakeRepo } from "./fakeRefs.ts";
+import { createProject, deleteProject, openProjectFolder, updateProject, type ProjectOutcome } from "./fakeProjects.ts";
 import { demoFolderExists, demoListing } from "./fakeWorkspace.ts";
 import type { ServerProviderEntry } from "../providers/wire.ts";
 import type {
@@ -15,17 +16,32 @@ import type {
 } from "./wire.ts";
 
 type Ev = LogLine extends infer L ? (L extends LogLine ? Omit<L, "v" | "seq" | "at"> : never) : never;
+type StopAgentTarget = Extract<ClientFrame, { type: "stop_agents" }>["targets"][number];
+type StopAgentResult = NonNullable<CommandValue["stopAgents"]>[number];
 
-export interface FakeThread { card: ThreadCard; lines: LogLine[] }
+export interface FakeThread {
+  card: ThreadCard;
+  lines: LogLine[];
+  /** What the engine would read back for an item whose log line omits its output (get_turn_item, P3-R 2b). */
+  details?: Record<string, TurnItem>;
+  /** Running tool items sent after the replay, as goat2-host resends them (item_started), each with its live output so
+   * far and a later chunk (text_append command_output, P3-R live output scene). */
+  running?: { item: TurnItem; output: string; later?: string }[];
+  /** Files the thread keeps for its frames (the host's asset service), served by create_asset_url as data: URLs. */
+  assets?: Record<string, { mime: string; body: string }>;
+}
 export interface FakeWorld {
   epoch: string;
   bots: BotProfile[];
   threads: Record<string, FakeThread>;
   /** Provider scenes (fakeProviders.ts); without it the host serves an empty provider list and refuses provider commands. */
   providers?: FakeProviders;
-  /** subscribe_projects (P3-T project scripts, demoWorld.ts withProjectScripts): the projects served; none when absent. */
+  /** subscribe_projects (P3-T project scripts, demoWorld.ts withProjectScripts): the projects served, deleted ones kept
+   * with deletedAt as goat2-host keeps their rows (the feed lists the others); none when absent. The project commands
+   * (C5-15, fakeProjects.ts) change it. */
   projects?: Project[];
-  /** subscribe_projects refused like goat2-host before lane P5-P's projects module (ws/mod.rs not_available). */
+  /** subscribe_projects and the project commands refused like goat2-host before lane P5-P's projects module
+   * (ws/mod.rs and core/commands.rs not_available). */
   projectsRefused?: string;
   /** list_refs: repository folder (absolute) -> its refs. Any other folder answers isRepo: false, as the real host does
    * for a folder outside a repository. */
@@ -45,6 +61,8 @@ export interface FakeOptions {
 }
 
 let cardSeqCounter = 1000;
+/** Ids of projects the demo host creates (C5-15). */
+let projectCounter = 0;
 /** goat2-host's refusal while the session's TUI is open (core/actor.rs check_tui_free). */
 const TUI_HOLDS = "This session is open in the terminal. Close it or send from there.";
 /** Where the demo machine's CLIs live: goat2-host lists a TUI terminal's program by the absolute path it resolved
@@ -107,7 +125,13 @@ export class FakeHost implements Transport {
   private projectSubs = new Set<string>();
   private hostStatusSubs = new Set<string>();
   private fleetSubs = new Set<string>();
-  private settings: HostSettings = { goatBotAlerts: "needs_you" };
+  private settings: HostSettings = {
+    goatBotAlerts: "needs_you",
+    newWorktreesStartFromOrigin: true,
+    // v1's default background model (HostSettings.textGenerationModelSelection).
+    textGenerationModelSelection: { instanceId: "codex", model: "gpt-6-luna", options: [{ id: "reasoningEffort", value: "low" }] },
+    threadTitleInstructions: "",
+  };
   readonly terminals = new FakeTerminals({
     schedule: (run) => this.schedule(run),
     deliver: (frame) => this.deliver(frame),
@@ -191,6 +215,13 @@ export class FakeHost implements Transport {
         for (const l of t.lines) if (l.seq > after) this.emit({ type: "thread_event", subId: frame.subId, threadId: frame.threadId, line: l });
         const last = t.lines.at(-1)?.seq ?? 0;
         this.emit({ type: "thread_caught_up", subId: frame.subId, threadId: frame.threadId, cursor: { epoch: this.world.epoch, seq: last } });
+        for (const r of t.running ?? []) {
+          const subId = frame.subId;
+          this.emit({ type: "item_started", subId, threadId: frame.threadId, item: r.item });
+          if (r.output) this.emit({ type: "text_append", subId, threadId: frame.threadId, itemId: r.item.id, offset: 0, text: r.output, streamKind: "command_output" });
+          const later = r.later;
+          if (later) setTimeout(() => this.emit({ type: "text_append", subId, threadId: frame.threadId, itemId: r.item.id, offset: r.output.length, text: later, streamKind: "command_output" }), 1500);
+        }
         return;
       }
       case "unsubscribe":
@@ -243,7 +274,7 @@ export class FakeHost implements Transport {
           return;
         }
         this.projectSubs.add(frame.subId);
-        this.emit({ type: "projects", subId: frame.subId, projects: this.world.projects ?? [] });
+        this.emit({ type: "projects", subId: frame.subId, projects: this.liveProjects() });
         return;
       case "read_page": {
         const t = this.world.threads[frame.threadId];
@@ -337,15 +368,20 @@ export class FakeHost implements Transport {
       return;
     }
     // A take over is state-free and repeatable, like the real host: its key is reserved with its
-    // arguments (another command reusing it conflicts) but every call is answered afresh.
-    if (frame.type === "handoff_take_over") {
+    // arguments (another command reusing it conflicts) but every call is answered afresh. stop_agents
+    // likewise (ClientFrame StopAgents): a retry runs again and reports the current state.
+    if (frame.type === "handoff_take_over" || frame.type === "stop_agents") {
       const result = this.run(frame);
       if (!seen) this.results.set(clientRequestId, { args: key, result, rerun: true });
       this.emit({ ...result, reqId } as CommandResult);
       return;
     }
     const result = this.run(frame);
-    this.results.set(clientRequestId, { args: key, result });
+    // Like goat2-host (core/commands.rs dedupe, e2a1add82a9): a refusal for a passing condition that applied
+    // nothing (the session's terminal UI holding the thread) keeps the request id reserved for these arguments
+    // but reruns on a retry with the same id, so Resend works once the terminal UI closes.
+    const passing = !result.ok && result.error?.message === TUI_HOLDS;
+    this.results.set(clientRequestId, { args: key, result, ...(passing ? { rerun: true } : {}) });
     this.emit({ ...result, reqId } as CommandResult);
   }
 
@@ -379,6 +415,40 @@ export class FakeHost implements Transport {
   }
 
   private ok(value: CommandValue = {}): Omit<CommandResult, "reqId"> { return { type: "command_result", ok: true, value }; }
+
+  /** delete_thread's removal: pending starts and timers of the thread go with it, card subscribers get card_removed. */
+  private removeThread(threadId: string) {
+    const pending = this.starts.get(threadId);
+    if (pending) { clearTimeout(pending.timer); this.starts.delete(threadId); }
+    delete this.world.threads[threadId];
+    const cardSeq = ++cardSeqCounter;
+    for (const subId of this.cardSubs) this.emit({ type: "card_removed", subId, threadId, cardSeq });
+  }
+
+  private liveProjects(): Project[] { return (this.world.projects ?? []).filter((p) => p.deletedAt === null); }
+
+  /** C5-15 project commands; a change sends the projects feed again, as goat2-host's projects module does. */
+  private projectCommand(frame: Extract<ClientFrame, { type: "create_project" | "update_project" | "delete_project" | "open_project_folder" }>, now: string): Omit<CommandResult, "reqId"> {
+    if (this.world.projectsRefused !== undefined) return this.fail("not_available", "Projects are not available yet.");
+    const projects = (this.world.projects ??= []);
+    const newId = () => { let id: string; do id = `prj-demo-${++projectCounter}`; while (projects.some((p) => p.id === id)); return id; };
+    let outcome: ProjectOutcome;
+    switch (frame.type) {
+      case "create_project": outcome = createProject(projects, frame, now, newId); break;
+      case "update_project": outcome = updateProject(projects, frame, now); break;
+      case "open_project_folder": outcome = openProjectFolder(projects, frame, now, newId); break;
+      case "delete_project": {
+        const threadIds = Object.values(this.world.threads).filter((t) => t.card.projectId === frame.projectId).map((t) => t.card.id);
+        outcome = deleteProject(projects, frame, threadIds, now);
+        // A forced delete deletes the project's threads first (ProjectDeleteInput).
+        if ("value" in outcome) for (const id of threadIds) this.removeThread(id);
+        break;
+      }
+    }
+    if ("error" in outcome) return { type: "command_result", ok: false, error: outcome.error };
+    if (outcome.changed) for (const subId of this.projectSubs) this.emit({ type: "projects", subId, projects: this.liveProjects() });
+    return this.ok(outcome.value);
+  }
 
   /** Like goat2-host (core/actor.rs check_tui_free): the thread's session is held while its TUI terminal runs. */
   private tuiHolds(threadId: string): boolean {
@@ -477,18 +547,15 @@ export class FakeHost implements Transport {
       case "stop_thread": {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
-        const run = this.activeRun(t);
-        if (run) this.append(t, { type: "run.finished", runId: run, outcome: "interrupted", reason: "Stopped" });
-        // A Stop inside the start window: the start does not happen, the inputs wait (host: input.changed startsRun false).
-        const pending = this.starts.get(t.card.id);
-        if (pending) {
-          clearTimeout(pending.timer);
-          this.starts.delete(t.card.id);
-          for (const id of pending.inputIds) this.append(t, { type: "input.changed", inputId: id, startsRun: false });
-        }
-        // Every run.finished stamps latestRunCompletedAt, as the host's card fold does (goat2-thread-store fold.rs).
-        this.touch(t, { status: "idle", ...(run ? { latestRunCompletedAt: this.opts.now(), latestRunOutcome: "interrupted" } : {}) });
+        this.stopRun(t);
         return this.ok({ threadId: t.card.id });
+      }
+      case "stop_agents": {
+        // Like the contract's decoder: each agent once (a child by threadId, a native subagent by driver + subagentId).
+        const keys = frame.targets.map((t) => (t.kind === "thread" ? `t:${t.threadId}` : `n:${t.driver}:${t.subagentId}`));
+        if (new Set(keys).size !== keys.length) return this.fail("invalid_request", "invalid client frame");
+        if (!this.world.threads[frame.threadId]) return this.fail("thread_not_found", "No such thread.");
+        return this.ok({ stopAgents: frame.targets.map((target) => this.stopAgent(frame.threadId, target)) });
       }
       case "resume_queue": {
         const t = this.world.threads[frame.threadId];
@@ -538,13 +605,14 @@ export class FakeHost implements Transport {
       case "delete_thread": {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
-        const pending = this.starts.get(frame.threadId);
-        if (pending) { clearTimeout(pending.timer); this.starts.delete(frame.threadId); }
-        delete this.world.threads[frame.threadId];
-        const cardSeq = ++cardSeqCounter;
-        for (const subId of this.cardSubs) this.emit({ type: "card_removed", subId, threadId: frame.threadId, cardSeq });
+        this.removeThread(frame.threadId);
         return this.ok({ threadId: frame.threadId });
       }
+      case "create_project":
+      case "update_project":
+      case "delete_project":
+      case "open_project_folder":
+        return this.projectCommand(frame, now);
       case "regenerate_thread_title": {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
@@ -605,13 +673,17 @@ export class FakeHost implements Transport {
           const last = [...t.lines].reverse().find((line) => line.type === "run.started");
           if (!last || last.runId !== frame.expectedLatestRunId) return this.fail("stale_run", "The thread received another run before settlement.");
         }
-        const patch = frame.type === "settle_thread" ? { settledAt: now }
-          : frame.type === "unsettle_thread" ? { settledAt: null }
+        // As the host (thread_actions/mod.rs settle / Unsettle): settle marks settledOverride "settled" with its time,
+        // unsettle marks it "active" and records when.
+        const patch = frame.type === "settle_thread" ? { settledOverride: "settled" as const, settledAt: now, unsettledAt: null }
+          : frame.type === "unsettle_thread" ? { settledOverride: "active" as const, settledAt: null, unsettledAt: now }
           : frame.type === "snooze_thread" ? { snoozedUntil: frame.snoozedUntil }
           : frame.type === "unsnooze_thread" ? { snoozedUntil: null, ...(t.card.snoozedUntil ? { lastSnoozeWakeAt: now } : {}) }
           : { autoSettleDisabledAt: frame.enabled ? null : now };
         this.append(t, { type: "thread.changed", ...patch });
         const next = { ...t.card };
+        if ("settledOverride" in patch) next.settledOverride = patch.settledOverride;
+        if ("unsettledAt" in patch) { if (patch.unsettledAt) next.unsettledAt = patch.unsettledAt; else delete next.unsettledAt; }
         if ("settledAt" in patch) { if (patch.settledAt) next.settledAt = patch.settledAt; else delete next.settledAt; }
         if ("snoozedUntil" in patch) { if (patch.snoozedUntil) next.snoozedUntil = patch.snoozedUntil; else delete next.snoozedUntil; }
         if ("autoSettleDisabledAt" in patch) { if (patch.autoSettleDisabledAt) next.autoSettleDisabledAt = patch.autoSettleDisabledAt; else delete next.autoSettleDisabledAt; }
@@ -707,7 +779,7 @@ export class FakeHost implements Transport {
         if (!t) return this.fail("thread_not_found", "No such thread.");
         const item = t.lines.flatMap((l) => (l.type === "item.completed" && l.item.id === frame.itemId ? [l.item] : []))[0];
         if (!item) return this.unavailable("item_not_found", "not_found", "No such item.");
-        return this.ok({ threadId: t.card.id, turnItem: item });
+        return this.ok({ threadId: t.card.id, turnItem: t.details?.[item.id] ?? item });
       }
       // The demo host keeps no read state (the real host stores lastReadSeq in ui-state.json),
       // so mark_read is refused like the other commands it does not serve.
@@ -728,7 +800,15 @@ export class FakeHost implements Transport {
         return outcome.ok ? this.ok(outcome.value) : { type: "command_result", ok: false, error: outcome.error };
       }
       case "update_settings": {
+        // Instructions are trimmed and at most 4096 UTF-16 units after trimming (JS length counts UTF-16 units);
+        // when they are not, nothing in this frame applies, as on the real host. The reply differs: the real host's
+        // decode refuses the frame with a bad_frame error (no reqId), the demo answers a command_result error.
+        const instructions = frame.threadTitleInstructions?.trim();
+        if (instructions !== undefined && instructions.length > 4096) return this.fail("invalid_request", "invalid client frame");
         if (frame.goatBotAlerts) this.settings = { ...this.settings, goatBotAlerts: frame.goatBotAlerts };
+        if (frame.newWorktreesStartFromOrigin !== undefined) this.settings = { ...this.settings, newWorktreesStartFromOrigin: frame.newWorktreesStartFromOrigin };
+        if (frame.textGenerationModelSelection !== undefined) this.settings = { ...this.settings, textGenerationModelSelection: frame.textGenerationModelSelection };
+        if (instructions !== undefined) this.settings = { ...this.settings, threadTitleInstructions: instructions };
         for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings });
         return this.ok({});
       }
@@ -740,8 +820,15 @@ export class FakeHost implements Transport {
       case "change_thread_workspace":
       case "handoff_worktree":
         return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
-      // P3-R serves these in the real host (html-render and McpApp rows); the demo host does not.
-      case "create_asset_url":
+      // Like the real host's asset service (crates/goat2-host/src/assets), with data: URLs for the demo.
+      case "create_asset_url": {
+        const t = this.world.threads[frame.threadId];
+        if (!t) return this.fail("thread_not_found", "No such thread.");
+        const asset = t.assets?.[frame.attachmentId];
+        if (!asset) return this.unavailable("attachment_not_found", "not_found", "This attachment is no longer available.");
+        return this.ok({ assetUrl: { relativeUrl: `data:${asset.mime};charset=utf-8,${encodeURIComponent(asset.body)}`, expiresAt: Date.parse(this.opts.now()) + 3_600_000 } });
+      }
+      // P3-R serves this in the real host (McpApp rows); the demo host does not.
       case "mcp_app_request":
         return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
       case "handoff_take_over":
@@ -787,6 +874,32 @@ export class FakeHost implements Transport {
       if (l.type === "run.finished" && l.runId === run) run = null;
     }
     return run;
+  }
+  /** Stop: end the active run as interrupted and hold the queue (nothing waiting starts until resume_queue or a send).
+   * The thread's own children are left alone. */
+  private stopRun(t: FakeThread) {
+    const run = this.activeRun(t);
+    if (run) this.append(t, { type: "run.finished", runId: run, outcome: "interrupted", reason: "Stopped" });
+    // A Stop inside the start window: the start does not happen, the inputs wait (host: input.changed startsRun false).
+    const pending = this.starts.get(t.card.id);
+    if (pending) {
+      clearTimeout(pending.timer);
+      this.starts.delete(t.card.id);
+      for (const id of pending.inputIds) this.append(t, { type: "input.changed", inputId: id, startsRun: false });
+    }
+    // Every run.finished stamps latestRunCompletedAt, as the host's card fold does (goat2-thread-store fold.rs).
+    this.touch(t, { status: "idle", ...(run ? { latestRunCompletedAt: this.opts.now(), latestRunOutcome: "interrupted" } : {}) });
+  }
+  /** One stop_agents target (ClientFrame StopAgents rules). The demo has no native subagent stop; a thread target stops
+   * only the run the client saw, then holds that child's queue like stop_thread. The demo's runs end at once, so it never
+   * answers stopping. */
+  private stopAgent(parentId: string, target: StopAgentTarget): StopAgentResult {
+    if (target.kind === "native") return { target, status: "unsupported" };
+    const child = this.world.threads[target.threadId];
+    if (!child || child.card.parent?.threadId !== parentId) return { target, status: "failed" };
+    if (this.activeRun(child) !== target.expectedRunId) return { target, status: "not_running" };
+    this.stopRun(child);
+    return { target, status: "stopped", runId: target.expectedRunId };
   }
   private openRequestIds(t: FakeThread): Set<string> {
     const open = new Set<string>();

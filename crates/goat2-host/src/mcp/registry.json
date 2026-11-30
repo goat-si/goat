@@ -454,7 +454,7 @@
     "path": "request.ask",
     "name": "goat_ask",
     "summary": "Request a durable decision",
-    "description": "Create a question, approval, or decision request. Retry with the same clientRequestId to reuse the result. Silence never approves.",
+    "description": "Create a question, approval, or decision request. A question can carry 1 to 4 questions with 2 to 4 options each, shown on one card. Retry with the same clientRequestId to reuse the result. Silence never approves.",
     "effect": "write",
     "requires": "thread",
     "inputSchema": {
@@ -497,6 +497,65 @@
         },
         "clientRequestId": {
           "type": "string"
+        },
+        "recommended": {
+          "type": "string"
+        },
+        "questions": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "header": {
+                "type": "string"
+              },
+              "question": {
+                "type": "string"
+              },
+              "options": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 4,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "label": {
+                      "type": "string"
+                    },
+                    "description": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "label",
+                    "description"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "multiSelect": {
+                "type": "boolean"
+              },
+              "allowCustomAnswer": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "header",
+              "question",
+              "options"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "expiresAt": {
+          "type": "string"
         }
       },
       "required": [
@@ -526,11 +585,51 @@
           ],
           "clientRequestId": "merge-decision-1"
         }
+      },
+      {
+        "title": "Ask the person to choose, two questions on one card",
+        "args": {
+          "kind": "question",
+          "summary": "How should I fix the failing tests?",
+          "questions": [
+            {
+              "id": "scope",
+              "header": "Scope",
+              "question": "Which tests should I fix first?",
+              "options": [
+                {
+                  "label": "Unit tests (Recommended)",
+                  "description": "Fast, isolated failures"
+                },
+                {
+                  "label": "E2E tests",
+                  "description": "Slower, need the dev server"
+                }
+              ]
+            },
+            {
+              "id": "pr",
+              "header": "Delivery",
+              "question": "How should I deliver the fix?",
+              "options": [
+                {
+                  "label": "One PR (Recommended)",
+                  "description": "Single review"
+                },
+                {
+                  "label": "Separate PRs",
+                  "description": "One per area"
+                }
+              ]
+            }
+          ],
+          "clientRequestId": "fix-tests-plan-1"
+        }
       }
     ],
     "idempotency": "key",
     "reconcile": "thread.read",
-    "guide": "A decision requires at least two options. The host returns a needs_human handoff.",
+    "guide": "A decision requires at least two options; recommended names one of their ids. For choices, ask kind question with questions[{id, header, question, options[{label, description}]}]; put the option you recommend first and end its label with \" (Recommended)\". End your turn after asking: the person's answer arrives as a new message. The host returns a needs_human handoff.",
     "annotations": {
       "idempotentHint": false,
       "openWorldHint": false
@@ -538,7 +637,341 @@
     "parameters": {
       "summary": "The decision, as one short question.",
       "detail": "What the person needs to know to decide.",
-      "options": "Choices as {id, label, consequence}; a decision needs at least two."
+      "options": "Choices as {id, label, consequence}; a decision needs at least two.",
+      "questions": "1 to 4 questions shown in turn on one card, each {id, header (12 characters or fewer), question, options: 2 to 4 {label, description}}.",
+      "recommended": "decision: the option id you recommend.",
+      "expiresAt": "RFC 3339 time when the request closes unanswered. Expiry never approves: you are told it expired, which means no."
     }
+  },
+  {
+    "path": "html.render",
+    "name": "html_render",
+    "summary": "Render HTML",
+    "description": "Show a finished HTML page (chart, table, diagram, mockup) inline in this thread, above your final reply; call it before writing that reply, and do not announce or restate the page there. Viewport-based heights are refused; let content set the height. Retry with the same clientRequestId to avoid publishing another page.",
+    "effect": "write",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "html": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512000
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "height": {
+          "type": "integer"
+        },
+        "clientRequestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "height"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Show a small chart above the reply",
+        "args": {
+          "html": "<!doctype html><html><head><style>.bar{height:12px;background:var(--chart-1);border-radius:var(--radius)}</style></head><body><div class='bar' style='width:60%'></div></body></html>",
+          "title": "Build times",
+          "height": 120,
+          "clientRequestId": "build-times-1"
+        }
+      }
+    ],
+    "idempotency": "key",
+    "guide": "The reader already sees the page, so the reply adds only what the page doesn't say. GOAT fits the frame to the page's height at each reader's width. On mobile, a height below the page's contentHeight caps the frame there, and the rest scrolls inside it; web and desktop fit the whole page, up to 20000px. Write one self-contained document with inline <style> and <script>. Local images written as absolute file paths (src=\"/abs/shot.png\", CSS url(/abs/bg.webp), or a JS string) are inlined automatically; remote http(s) URLs, such as a CDN chart library, load as-is. A page already on disk can be passed as `path` to an absolute .html file instead of being retyped; only a full-access thread may pass a path. Frame width is reply width (728px desktop, about 360px phones), on the thread background. Leave html, body, and the outer element with no background color, no outer card, border, banner title, or side padding. This wins over any rule that sets a page background. A box that needs its own background gets 16px padding and var(--radius) corners. Give charts fixed pixel heights. Let content set the height. Do not use vh units or height:100% on html or body. Both are rejected or loop. Use theme CSS variables on :root, not fixed colors: --background, --foreground, --muted, --card, --popover, --secondary, --border, --ring, --primary, --accent, --destructive, --warning, --success, --info, --code-background (most have a matching -foreground; accent, destructive, and warning also have -surface), --chart-1 to --chart-6, --radius, --font-sans, --font-mono. The base sheet sets background, text, and font.",
+    "annotations": {
+      "title": "Render HTML",
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "parameters": {
+      "path": "Absolute .html file path.",
+      "html": "Inline HTML.",
+      "title": "Short name for the page.",
+      "height": "The frame height in CSS pixels, 80-2000: the height the page needs at 728px wide. A lower height makes long content scroll inside the frame on mobile only."
+    }
+  },
+  {
+    "path": "bot.notes_read",
+    "name": "goat_bot_notes_read",
+    "summary": "Read your bot notes",
+    "description": "From a bot session, read the bot's standing notes: the newest ones, plus older notes that match query.",
+    "effect": "read",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Find an older note",
+        "args": {
+          "query": "deploy key"
+        }
+      }
+    ],
+    "guide": "Your session already started with your newest notes; read again to find older notes about something specific.",
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "parameters": {
+      "query": "Words to match older notes against."
+    }
+  },
+  {
+    "path": "bot.notes_change",
+    "name": "goat_bot_notes_change",
+    "summary": "Change your bot notes",
+    "description": "From a bot session, save a note a person's message asked for, or correct an earlier one with replaces. Retry with the same clientRequestId to save it once.",
+    "effect": "write",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "note": {
+          "type": "string"
+        },
+        "replaces": {
+          "type": "string"
+        },
+        "clientRequestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "note"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Remember a rule",
+        "args": {
+          "note": "Open PRs as drafts",
+          "clientRequestId": "note-1"
+        }
+      },
+      {
+        "title": "Correct a rule",
+        "args": {
+          "note": "Open PRs ready for review",
+          "replaces": "Open PRs as drafts",
+          "clientRequestId": "note-2"
+        }
+      }
+    ],
+    "guide": "Save a note only when the person asked you to remember or change something; quote their rule in your own words in one line. To correct a note, pass its old text as replaces: the new line replaces it. A saved note reaches your session from its next start.",
+    "annotations": {
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "parameters": {
+      "note": "The note, one line, at most 500 characters.",
+      "replaces": "The text of the earlier note this one replaces.",
+      "clientRequestId": "Saves the note once across retries."
+    },
+    "idempotency": "key",
+    "idempotencyReason": "A note saved with a clientRequestId is saved once."
+  },
+  {
+    "path": "decision.list",
+    "name": "goat_decision_list",
+    "summary": "List open decisions and questions of this thread and its workers.",
+    "description": "List the decisions and questions asked in this thread and in the worker threads it started, as inbox items with their asking thread (from.threadId) and parent (from.parentThreadId): open ones by default, or history with status answered, expired or withdrawn. Example: goat_decision_list {status: \"open\"}.",
+    "effect": "read",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "open",
+            "answered",
+            "expired",
+            "withdrawn"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Open items",
+        "args": {
+          "status": "open"
+        }
+      }
+    ],
+    "guide": "Listing does not answer an item. A worker's question is also in the person's inbox; answer it here only when the person's earlier instructions already settle it.",
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "parameters": {
+      "status": "Only open items are listed."
+    }
+  },
+  {
+    "path": "decision.read",
+    "name": "goat_decision_get",
+    "summary": "Read one open decision or question by id.",
+    "description": "Read one open durable decision or projected pending question by id, with its asking thread and parent. Example: goat_decision_get {id: \"pending:thr_…:ask_…\"}.",
+    "effect": "read",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Read an item",
+        "args": {
+          "id": "pending:thr_1:ask_2"
+        }
+      }
+    ],
+    "guide": "Use the id from goat_decision_list: decision:<threadId>:<requestId> or pending:<threadId>:<requestId>.",
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "parameters": {
+      "id": "The item id."
+    }
+  },
+  {
+    "path": "decision.answer",
+    "name": "goat_decision_answer",
+    "summary": "Answer a worker's open decision with optionId, or its question with answers, plus reason.",
+    "description": "Answer an open decision or question asked by a worker thread you started. Example: goat_decision_answer {id: \"decision:thr_…:ask_…\", optionId: \"sqlite\", reason: \"The task says no new servers\"}.",
+    "effect": "destructive",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "optionId": {
+          "type": "string"
+        },
+        "answers": {
+          "type": "object"
+        },
+        "decision": {
+          "type": "string",
+          "enum": [
+            "accept",
+            "decline"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        }
+      },
+      "required": [
+        "id",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Pick an option",
+        "args": {
+          "id": "decision:thr_1:ask_2",
+          "optionId": "sqlite",
+          "reason": "The task says no new servers"
+        }
+      }
+    ],
+    "guide": "Use optionId for a durable decision; for a projected question send answers {questionId: label}. A reason is required. Approvals and sign-ins need the person and are refused here. Silence never approves. The answer goes to the asking thread as a new message.",
+    "annotations": {
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "parameters": {
+      "id": "The item id.",
+      "optionId": "A decision's chosen option id.",
+      "answers": "A question's answers by question id.",
+      "decision": "Not accepted from agents (approvals need the person).",
+      "reason": "Why, 1 to 2000 characters."
+    },
+    "idempotencyReason": "An answered item is no longer open; a repeat is refused with decision_not_found."
+  },
+  {
+    "path": "decision.escalate",
+    "name": "goat_decision_escalate",
+    "summary": "Hand an open decision or question from a thread you started to the person, with a reason.",
+    "description": "Hand an open decision or question from a worker thread you started to the person when you cannot or should not answer it. Records who escalated, when and why; it reaches the person's inbox right away and stays open until someone answers. Example: goat_decision_escalate {id: \"decision:thr_…:ask_…\", reason: \"Needs the user's approval to deploy\"}.",
+    "effect": "write",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        }
+      },
+      "required": [
+        "id",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Hand a decision to the person",
+        "args": {
+          "id": "decision:thr_1:ask_2",
+          "reason": "Needs the user's approval to deploy"
+        }
+      }
+    ],
+    "guide": "Only the parent the item was routed to may escalate, and only while the item is open. Use the id from the wake message or goat_decision_list. The first escalation is kept; repeating it returns the item unchanged. Escalating never answers or approves anything.",
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "parameters": {
+      "id": "The item id.",
+      "reason": "Why the person must decide, 1 to 2000 characters."
+    },
+    "idempotencyReason": "The first escalation of an item is stored with its route; later calls find it recorded and change nothing."
   }
 ]

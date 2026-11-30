@@ -142,3 +142,51 @@ async fn line_1_of_exactly_128_bytes_passes_the_cap_and_129_does_not() {
         );
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn input_already_waiting_past_the_deadline_is_refused_without_line_2() {
+    let v = vectors();
+    let (mut node, mut program) = tokio::io::duplex(4096);
+    let accepted = tokio::time::Instant::now();
+    node.write_all(v["line1"].as_str().unwrap().as_bytes())
+        .await
+        .unwrap();
+    tokio::time::advance(DELIVERY_DEADLINE).await; // line 1 waits in the buffer as the 3 s end
+    let e = prove_with_nonce(
+        &mut program,
+        &pin(PenChannel::Release),
+        k(&v, "ng"),
+        accepted,
+    )
+    .await;
+    assert!(matches!(e, Err(ProofError::Deadline)), "{e:?}");
+    drop(program);
+    let mut answered = Vec::new();
+    node.read_to_end(&mut answered).await.unwrap();
+    assert!(answered.is_empty(), "no line 2 after the deadline");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_line_3_that_arrives_ready_but_late_is_refused() {
+    let v = vectors();
+    let (mut node, mut program) = tokio::io::duplex(4096);
+    let accepted = tokio::time::Instant::now();
+    let release = pin(PenChannel::Release);
+    let node_side = async {
+        node.write_all(v["line1"].as_str().unwrap().as_bytes())
+            .await
+            .unwrap();
+        let mut line2 = vec![0u8; 88];
+        node.read_exact(&mut line2).await.unwrap();
+        tokio::time::advance(DELIVERY_DEADLINE).await;
+        node.write_all(v["line3"].as_str().unwrap().as_bytes())
+            .await
+            .unwrap();
+        node
+    };
+    let (e, _node) = tokio::join!(
+        prove_with_nonce(&mut program, &release, k(&v, "ng"), accepted),
+        node_side
+    );
+    assert!(matches!(e, Err(ProofError::Deadline)), "{e:?}");
+}

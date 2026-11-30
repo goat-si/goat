@@ -556,6 +556,7 @@ mod pty {
                 command.env(key, value);
             }
             command.env("TERM", "xterm-256color");
+            goat2_engine_api::node_inspector::remove_inspector_node_options(&mut command, true);
             command
                 .stdin(Stdio::from(slave.try_clone()?))
                 .stdout(Stdio::from(slave.try_clone()?))

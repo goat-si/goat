@@ -1,6 +1,12 @@
 {
   "version": 1,
   "settings": {
-    "goatBotAlerts": "off"
+    "goatBotAlerts": "off",
+    "newWorktreesStartFromOrigin": false,
+    "textGenerationModelSelection": {
+      "instanceId": "claude",
+      "model": "example"
+    },
+    "threadTitleInstructions": "Keep titles short"
   }
 }

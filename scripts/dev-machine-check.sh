@@ -75,6 +75,15 @@ else
   done
 fi
 
+# Linux: goat2-host links OpenSSL through openssl-sys, which needs its headers through pkg-config. Without
+# them a build fails half way, so a new machine fails here first (owner 2026-11-30).
+if [ "$(uname -s)" = "Linux" ]; then
+  if ! command -v pkg-config >/dev/null 2>&1 || ! pkg-config --exists openssl; then
+    add "pkg-config cannot find OpenSSL (openssl-sys needs libssl-dev, pkg-config and a C compiler)" \
+      "sudo apt-get install -y libssl-dev pkg-config build-essential"
+  fi
+fi
+
 if [ ${#missing[@]} -gt 0 ]; then
   echo "dev-machine-check: $host is not ready for GOAT 2 builds (AGENTS.md section 7):" >&2
   for m in "${missing[@]}"; do echo "  - $m" >&2; done

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { apply, deriveThread, emptyState, emptyThread, isToolOutputFrame, mergeLines, presentFenced, stoppedThread, type HostState } from "./store.ts";
+import { apply, COMMAND_OUTPUT_TAIL_UTF16, deriveThread, emptyState, emptyThread, isToolOutputFrame, keepTail, mergeLines, presentFenced, stoppedThread, type HostState } from "./store.ts";
 import { line, item } from "./fakeHost.ts";
 import type { HostFrame, LogLine, ThreadCard } from "./wire.ts";
 import { blankCard } from "./fakeHost.ts";
@@ -27,6 +27,19 @@ describe("cards", () => {
 });
 
 describe("thread fold", () => {
+  it("replaces native snapshots, falls back to checkpoints and clears on reset", () => {
+    const agent = { driver: "codex" as const, subagentId: "s", runId: "r", status: "running" as const, firstSeq: 1, lastSeq: 2, firstAt: "2026-11-30T00:00:00Z", lastAt: "2026-11-30T00:00:00Z" };
+    const fold = { activeRunId: null, activeRunInputIds: [], activeRunReachedEngine: false, heldInputs: [], runningChildIds: [], lastRunOutcome: null, counters: { inputs: 0, runs: 0, items: 0 }, queuedInputs: [], openRequests: [], nativeAgents: [agent], nativeAgentsFrom: 1, nativeAgentsTruncated: 0 };
+    const caught = { type: "thread_caught_up" as const, subId: "s1", threadId: "t", cursor: { epoch: "e", seq: 2 } };
+    let s = run(withSub(), ev(line(2, "t", { type: "checkpoint", card: card("t", 1), fold })), caught);
+    expect(s.threads.t!.nativeAgents).toEqual([agent]);
+    s = run(s, { ...caught, nativeAgents: [], nativeAgentsFrom: 2, nativeAgentsTruncated: 3 });
+    expect(s.threads.t).toMatchObject({ nativeAgents: [], nativeAgentsFrom: 2, nativeAgentsTruncated: 3 });
+    s = run(s, ev(line(3, "t", { type: "checkpoint", card: card("t", 1), fold })));
+    expect(s.threads.t!.nativeAgents).toEqual([agent]);
+    s = run(s, { type: "thread_reset", subId: "s1", threadId: "t", reason: "epoch_changed", epoch: "e2" });
+    expect(s.threads.t!.nativeAgents).toBeUndefined();
+  });
   it("renders a future item as a generic work step", () => {
     const future = { ...item("t", "r1", "a1", "t", { type: "reasoning", text: "", streaming: false }), type: "future_item", title: "Future action" } as unknown as import("./wire.ts").TurnItem;
     const s = run(withSub(),
@@ -193,9 +206,17 @@ describe("text_append", () => {
     expect(a.state.threads.t!.streaming.x).toBe("hi 👋");
     const b = apply(a.state, { type: "text_append", subId: "s1", threadId: "t", itemId: "x", offset: "hi 👋".length, text: "!" });
     expect(b.state.threads.t!.streaming.x).toBe("hi 👋!");
+    // Different text where it overlaps what is held (here the second half of the emoji): the copies diverged, resync.
     const c = apply(b.state, { type: "text_append", subId: "s1", threadId: "t", itemId: "x", offset: 4, text: "?" });
     expect(c.outgoing).toEqual([{ type: "resync_item", subId: "s1", itemId: "x" }]);
     expect(c.state.threads.t!.streaming.x).toBe("hi 👋!");
+    // The same text again (a resent piece): nothing new, no resync.
+    const same = apply(b.state, { type: "text_append", subId: "s1", threadId: "t", itemId: "x", offset: 1, text: "i 👋!" });
+    expect(same.outgoing).toEqual([]);
+    expect(same.state).toBe(b.state);
+    // A gap past the end asks for a resync.
+    const d = apply(b.state, { type: "text_append", subId: "s1", threadId: "t", itemId: "x", offset: 9, text: "?" });
+    expect(d.outgoing).toEqual([{ type: "resync_item", subId: "s1", itemId: "x" }]);
   });
   it("fixes the stream kind at the first delta, keeps it on resync, clears it when the item completes", () => {
     let s = run(withSub(), { type: "text_append", subId: "s1", threadId: "t", itemId: "r", offset: 0, text: "think", streamKind: "reasoning_text" });
@@ -237,7 +258,8 @@ describe("tool output (P3-R: batched 100ms, never in the thread view)", () => {
     const bad = apply(s, out("c", 7, "x", "file_change_output"));
     expect(bad.outgoing).toEqual([{ type: "resync_item", subId: "s1", itemId: "c" }]);
     expect(bad.state).toBe(s);
-    expect(run(s, out("c", 0, "whole", "file_change_output")).toolOutput.t!.c).toEqual({ kind: "file_change_output", text: "whole" });
+    // A replacement of output already held counts (rev), so readers build their view again.
+    expect(run(s, out("c", 0, "whole", "file_change_output")).toolOutput.t!.c).toEqual({ kind: "file_change_output", text: "whole", rev: 1 });
   });
   it("drops an item's output when it completes and a thread's output when it resets; ignores stale subscriptions", () => {
     let s = run(withSub(), out("c", 0, "one", "command_output"), out("d", 0, "two", "command_output"));
@@ -362,5 +384,56 @@ describe("fenced threads (lane C C5-3)", () => {
     expect(d.openRequests).toEqual([]);
     expect(d.entries.some((e) => e.kind === "bot" && e.streaming)).toBe(false);
     expect(d.entries.filter((e) => e.kind === "work").every((e) => e.kind === "work" && e.finishedAt !== null)).toBe(true);
+  });
+});
+
+describe("bounded command output tail (E2 goat2_host_fixes_cmdtail: text_append replace, base)", () => {
+  const out = (itemId: string, offset: number, text: string, extra: Record<string, unknown> = {}): HostFrame =>
+    ({ type: "text_append", subId: "s1", threadId: "t", itemId, offset, text, streamKind: "command_output", ...extra }) as HostFrame;
+  it("a replace at base > 0 keeps {base, text} and asks for no resync (it used to loop on resync_item)", () => {
+    const r = apply(withSub(), out("c", 70000, "tail of the output", { replace: true }));
+    expect(r.outgoing).toEqual([]);
+    expect(r.state.toolOutput.t!.c).toEqual({ kind: "command_output", text: "tail of the output", base: 70000 });
+    // The next append continues at base + length.
+    const next = apply(r.state, out("c", 70000 + "tail of the output".length, "!"));
+    expect(next.outgoing).toEqual([]);
+    expect(next.state.toolOutput.t!.c).toEqual({ kind: "command_output", text: "tail of the output!", base: 70000 });
+  });
+  it("appends at the end, adds only what is new on an overlap, ignores a repeat and resyncs on a gap", () => {
+    const s = run(withSub(), out("c", 10, "abcdef", { replace: true }));
+    expect(run(s, out("c", 14, "efgh")).toolOutput.t!.c).toEqual({ kind: "command_output", text: "abcdefgh", base: 10 });
+    expect(apply(s, out("c", 12, "cd")).state).toBe(s);
+    // An overlap with other text than held: resync.
+    expect(apply(s, out("c", 12, "XYZW")).outgoing).toEqual([{ type: "resync_item", subId: "s1", itemId: "c" }]);
+    // A piece wholly before the kept start (base 10) was seen and let go: nothing to do (tail review round 2 P2).
+    const before = apply(s, out("c", 2, "zzzz"));
+    expect(before.outgoing).toEqual([]);
+    expect(before.state).toBe(s);
+    const gap = apply(s, out("c", 20, "x"));
+    expect(gap.outgoing).toEqual([{ type: "resync_item", subId: "s1", itemId: "c" }]);
+    expect(gap.state).toBe(s);
+  });
+  it("keeps the last COMMAND_OUTPUT_TAIL_UTF16 units, advancing base, never splitting a surrogate pair", () => {
+    const big = "x".repeat(COMMAND_OUTPUT_TAIL_UTF16 - 1) + "😀" + "y".repeat(10);
+    const s = run(withSub(), out("c", 0, big));
+    const kept = s.toolOutput.t!.c!;
+    expect(kept.base! + kept.text.length).toBe(big.length);
+    expect(kept.text.length).toBeLessThanOrEqual(COMMAND_OUTPUT_TAIL_UTF16);
+    // The cut never starts with the low half of a pair.
+    const first = kept.text.charCodeAt(0);
+    expect(first >= 0xdc00 && first <= 0xdfff).toBe(false);
+    expect(keepTail({ base: 0, text: "a😀b" }, 2)).toEqual({ base: 3, text: "b" });
+    // File change output is held whole.
+    const files = run(withSub(), out("f", 0, "z".repeat(COMMAND_OUTPUT_TAIL_UTF16 + 5), { streamKind: "file_change_output" }));
+    expect(files.toolOutput.t!.f!.base).toBeUndefined();
+  });
+  it("streamed answer text: a replace sets it, an overlap adds only what is new", () => {
+    const answer = (offset: number, text: string, extra: Record<string, unknown> = {}): HostFrame =>
+      ({ type: "text_append", subId: "s1", threadId: "t", itemId: "m", offset, text, ...extra }) as HostFrame;
+    let s = run(withSub(), answer(0, "Hello"));
+    s = run(s, answer(3, "lo, world"));
+    expect(s.threads.t!.streaming.m).toBe("Hello, world");
+    s = run(s, answer(0, "Hello, there", { replace: true }));
+    expect(s.threads.t!.streaming.m).toBe("Hello, there");
   });
 });

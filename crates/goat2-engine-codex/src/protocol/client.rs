@@ -316,6 +316,10 @@ impl TurnError {
     }
 }
 
+/// The name Codex knows GOAT's MCP server by (its `mcp_servers` key and an mcpToolCall's
+/// `server`).
+pub const GOAT_MCP_SERVER: &str = "goat";
+
 /// Build the dotted config override that gives Codex the GOAT MCP server
 /// (GOAT v1 `goatCodexServers`: `mcp_servers.<name> = {url, http_headers}`).
 pub fn goat_mcp_config(url: &str, token: &str) -> Map<String, Value> {
@@ -323,7 +327,7 @@ pub fn goat_mcp_config(url: &str, token: &str) -> Map<String, Value> {
     headers.insert("Authorization".to_string(), format!("Bearer {token}"));
     let mut config = Map::new();
     config.insert(
-        "mcp_servers.goat".into(),
+        format!("mcp_servers.{GOAT_MCP_SERVER}"),
         serde_json::json!({ "url": url, "http_headers": headers }),
     );
     config

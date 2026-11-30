@@ -289,6 +289,51 @@ impl std::fmt::Display for ExitSummary {
 /// The shortest time a group gets between TERM and KILL on an ordinary stop.
 const TERM_MIN: Duration = Duration::from_millis(100);
 
+/// What is known about the group, shared with its [GroupKiller]s. On unix the leader is reaped
+/// only while this lock is held (a wait sees it exit without reaping it), so a holder of the lock
+/// that finds it unreaped may signal the group: an exited, unreaped leader keeps its pid, the
+/// group's id, reserved.
+#[derive(Default)]
+struct GroupState {
+    reaped: Option<ExitStatus>,
+    /// The group is empty with its leader reaped: never signal this pgid again (it could be reused).
+    gone: bool,
+    /// Not unix: a [GroupKiller] asked for a kill; the owner's next or current wait does it.
+    #[cfg(not(unix))]
+    kill_requested: bool,
+}
+
+/// Kills a child's process group without access to the [ChildProcess] (another task may hold it
+/// while it waits on the agent's stderr or stops it gracefully).
+#[derive(Clone)]
+pub struct GroupKiller {
+    pid: u32,
+    state: Arc<Mutex<GroupState>>,
+    #[cfg_attr(unix, allow(dead_code))]
+    wake: Arc<tokio::sync::Notify>,
+}
+
+impl GroupKiller {
+    /// KILL the whole group now. Nothing is sent once the leader was reaped (its id may belong to
+    /// a new group). Not unix: the owner's wait sends it.
+    pub fn kill(&self) {
+        let mut state = self.state.lock().expect("group state");
+        if state.gone || state.reaped.is_some() {
+            return;
+        }
+        #[cfg(unix)]
+        if !unix::signal_group(self.pid, Signal::Kill) {
+            state.gone = true;
+        }
+        #[cfg(not(unix))]
+        {
+            state.kill_requested = true;
+            drop(state);
+            self.wake.notify_one();
+        }
+    }
+}
+
 /// A running child that owns its process group.
 pub struct ChildProcess {
     pid: u32,
@@ -299,8 +344,11 @@ pub struct ChildProcess {
     /// Turns true when the agent's stderr reached end of file.
     stderr_closed: tokio::sync::watch::Receiver<bool>,
     kill_grace: Duration,
-    reaped: Option<ExitStatus>,
-    group_gone: bool,
+    group: Arc<Mutex<GroupState>>,
+    kill_wake: Arc<tokio::sync::Notify>,
+    /// Test seam: called by a wait once it has seen the leader exit, before it reaps it.
+    #[cfg(test)]
+    exit_observed: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl ChildProcess {
@@ -320,9 +368,17 @@ impl ChildProcess {
             launch.child_path().as_deref(),
             launch.cwd.as_deref(),
         )?;
+        // No Node inspector in a child (goat2_engine_api::node_inspector).
+        let (args, _) = goat2_engine_api::node_inspector::strip_inspector_args(
+            program.as_os_str(),
+            &launch.args,
+            &launch.env_set,
+            !launch.env_remove_prefixes.iter().any(String::is_empty),
+            launch.cwd.as_deref(),
+        );
         let mut command = Command::new(&program);
         command
-            .args(&launch.args)
+            .args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -352,9 +408,13 @@ impl ChildProcess {
         for (name, value) in &launch.env_set {
             command.env(name, value);
         }
+        goat2_engine_api::node_inspector::remove_inspector_node_options(
+            command.as_std_mut(),
+            !launch.env_remove_prefixes.iter().any(String::is_empty),
+        );
         #[cfg(unix)]
         command.process_group(0);
-        let mut child = command.spawn()?;
+        let mut child = spawn_retrying_text_busy(&mut command)?;
         let pid = child
             .id()
             .ok_or_else(|| io::Error::other("child exited before its pid was read"))?;
@@ -405,13 +465,108 @@ impl ChildProcess {
             stderr_tail,
             stderr_closed,
             kill_grace: launch.kill_grace,
-            reaped: None,
-            group_gone: false,
+            group: Arc::default(),
+            kill_wake: Arc::default(),
+            #[cfg(test)]
+            exit_observed: None,
         })
     }
 
     pub fn pid(&self) -> u32 {
         self.pid
+    }
+
+    /// A handle that kills the group without this value (see [GroupKiller]).
+    pub fn killer(&self) -> GroupKiller {
+        GroupKiller {
+            pid: self.pid,
+            state: Arc::clone(&self.group),
+            wake: Arc::clone(&self.kill_wake),
+        }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, GroupState> {
+        self.group.lock().expect("group state")
+    }
+
+    fn reaped(&self) -> Option<ExitStatus> {
+        self.state().reaped
+    }
+
+    /// Reap the leader if it exited, under the state lock.
+    fn try_reap(&mut self) {
+        let mut state = self.group.lock().expect("group state");
+        if state.reaped.is_none()
+            && let Ok(Some(status)) = self.child.try_wait()
+        {
+            state.reaped = Some(status);
+        }
+    }
+
+    /// Wait for the leader to exit (and reap it), at most until `until`. Cancellation-safe: on
+    /// unix nothing is reaped outside the state lock, so a dropped wait leaves nothing pending.
+    async fn wait_leader(
+        &mut self,
+        until: Option<tokio::time::Instant>,
+    ) -> io::Result<Option<ExitStatus>> {
+        let expired = async {
+            match until {
+                Some(until) => tokio::time::sleep_until(until).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::pin!(expired);
+        loop {
+            {
+                #[cfg_attr(unix, allow(unused_mut))]
+                let mut state = self.group.lock().expect("group state");
+                if let Some(status) = state.reaped {
+                    return Ok(Some(status));
+                }
+                #[cfg(not(unix))]
+                if std::mem::take(&mut state.kill_requested) {
+                    let _ = self.child.start_kill();
+                }
+            }
+            #[cfg(unix)]
+            {
+                tokio::select! {
+                    biased;
+                    exited = unix::exited(self.pid) => exited?,
+                    () = &mut expired => return Ok(None),
+                }
+                #[cfg(test)]
+                if let Some(observed) = &self.exit_observed {
+                    observed();
+                }
+                // Reaped under the lock: a GroupKiller either signalled the group before (the
+                // zombie leader still reserved its id) or sees it reaped and sends nothing.
+                let mut state = self.group.lock().expect("group state");
+                if let Some(status) = self.child.try_wait()? {
+                    state.reaped = Some(status);
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                // A handle keeps the process (and its id) until it is dropped, so a reap
+                // outside the lock cannot free the id a later kill would use.
+                let killed = self.kill_wake.notified();
+                tokio::select! {
+                    biased;
+                    status = self.child.wait() => {
+                        let status = status?;
+                        self.group.lock().expect("group state").reaped = Some(status);
+                    }
+                    () = killed => {}
+                    () = &mut expired => {
+                        if std::mem::take(&mut self.group.lock().expect("group state").kill_requested) {
+                            let _ = self.child.start_kill();
+                        }
+                        return Ok(None);
+                    }
+                }
+            }
+        }
     }
 
     /// Take the child's stdin (once).
@@ -427,12 +582,8 @@ impl ChildProcess {
     /// Wait for the child (the group leader) to exit; its group may still hold members, which
     /// [Self::shutdown] or Drop end.
     pub async fn wait(&mut self) -> io::Result<ExitStatus> {
-        if let Some(status) = self.reaped {
-            return Ok(status);
-        }
-        let status = self.child.wait().await?;
-        self.reaped = Some(status);
-        Ok(status)
+        let status = self.wait_leader(None).await?;
+        Ok(status.expect("waits without a deadline"))
     }
 
     /// Wait, at most `limit`, until the agent's stderr is closed (it exited), so an error built
@@ -458,11 +609,7 @@ impl ChildProcess {
     pub async fn shutdown(&mut self) -> ExitSummary {
         let deadline = tokio::time::Instant::now() + self.kill_grace;
         self.stdin.take();
-        if self.reaped.is_none()
-            && let Ok(Ok(status)) = tokio::time::timeout_at(deadline, self.child.wait()).await
-        {
-            self.reaped = Some(status);
-        }
+        let _ = self.wait_leader(Some(deadline)).await;
         let term_until = deadline.max(tokio::time::Instant::now() + TERM_MIN);
         self.end_group(term_until).await
     }
@@ -507,11 +654,11 @@ impl ChildProcess {
     pub fn group_alive(&self) -> bool {
         #[cfg(unix)]
         {
-            !self.group_gone && unix::group_alive(self.pid)
+            !self.state().gone && unix::group_alive(self.pid)
         }
         #[cfg(not(unix))]
         {
-            self.reaped.is_none()
+            self.reaped().is_none()
         }
     }
 
@@ -521,24 +668,17 @@ impl ChildProcess {
             signalled = true;
             self.signal_group(Signal::Term);
             while self.group_alive() && tokio::time::Instant::now() < deadline {
-                if self.reaped.is_none()
-                    && let Ok(Some(status)) = self.child.try_wait()
-                {
-                    self.reaped = Some(status);
-                }
+                self.try_reap();
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
             if self.group_alive() {
                 self.signal_group(Signal::Kill);
             }
         }
-        if self.reaped.is_none() {
+        if self.reaped().is_none() {
             let _ = self.child.start_kill();
-            if let Ok(Ok(status)) =
-                tokio::time::timeout(Duration::from_secs(1), self.child.wait()).await
-            {
-                self.reaped = Some(status);
-            }
+            let until = tokio::time::Instant::now() + Duration::from_secs(1);
+            let _ = self.wait_leader(Some(until)).await;
         }
         // KILLed members can linger for a moment before the system reaps them; callers (and the
         // host's leftover-group check) rely on the group being gone once this returns.
@@ -549,28 +689,30 @@ impl ChildProcess {
         // With the leader reaped, an empty group stays empty and its pgid is free for the system
         // to hand to a new group (another session's agent): never signal it again, Drop included.
         // While the leader is unreaped (a zombie) its pid cannot be reused, so no mark is needed.
-        if self.reaped.is_some() && !self.group_alive() {
-            self.group_gone = true;
+        if self.reaped().is_some() && !self.group_alive() {
+            self.state().gone = true;
         }
         ExitSummary {
-            status: self.reaped,
+            status: self.reaped(),
             signalled,
         }
     }
 
     fn signal_group(&mut self, signal: Signal) {
-        if self.group_gone {
+        let mut state = self.group.lock().expect("group state");
+        if state.gone {
             return;
         }
         #[cfg(unix)]
         {
             if !unix::signal_group(self.pid, signal) {
                 // ESRCH: the group is empty; never signal this pgid again (it could be reused).
-                self.group_gone = true;
+                state.gone = true;
             }
         }
         #[cfg(not(unix))]
         {
+            drop(state);
             let _ = signal;
             let _ = self.child.start_kill();
         }
@@ -580,6 +722,9 @@ impl ChildProcess {
 impl Drop for ChildProcess {
     fn drop(&mut self) {
         self.signal_group(Signal::Kill);
+        // Reaped from now on by tokio's orphan reaper, outside the state lock: a GroupKiller
+        // must not signal this id again.
+        self.state().gone = true;
     }
 }
 
@@ -642,6 +787,38 @@ mod unix {
         rc == 0 || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
     }
 
+    /// Returns once the child `pid` has exited, without reaping it: until it is reaped its pid,
+    /// and so its group's id, cannot be given to another process.
+    pub async fn exited(pid: u32) -> io::Result<()> {
+        use tokio::signal::unix::{SignalKind, signal};
+        // Listening before each check: an exit after the check still wakes the wait.
+        let mut child_signals = signal(SignalKind::child())?;
+        while !has_exited(pid)? {
+            if child_signals.recv().await.is_none() {
+                return Err(io::Error::other("the runtime stopped delivering SIGCHLD"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the child `pid` has exited, leaving it unreaped (WNOWAIT).
+    fn has_exited(pid: u32) -> io::Result<bool> {
+        loop {
+            // SAFETY: a zeroed siginfo is a valid output buffer for waitid.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let options = libc::WEXITED | libc::WNOWAIT | libc::WNOHANG;
+            let rc = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, options) };
+            if rc == 0 {
+                // SAFETY: waitid filled `info`; si_pid stays 0 while the child runs (WNOHANG).
+                return Ok(unsafe { info.si_pid() } != 0);
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+    }
+
     pub fn group_alive(pgid: u32) -> bool {
         // SAFETY: signal 0 only checks existence.
         let rc = unsafe { libc::kill(-(pgid as libc::pid_t), 0) };
@@ -670,10 +847,166 @@ mod unix {
     }
 }
 
+/// Pauses before each retry of a spawn that failed with ETXTBSY. [retry_text_busy] makes at most
+/// `TEXT_BUSY_PAUSES.len() + 1` attempts.
+const TEXT_BUSY_PAUSES: [Duration; 2] = [Duration::ZERO, Duration::from_millis(5)];
+
+/// Linux `ETXTBSY` ("Text file busy") on a fresh agent install: the registry installer writes
+/// the agent executable inside the host process (raw downloads, in-process tar/zip extraction,
+/// `registry/install.rs`, `registry/archive.rs`). Every handle is closed before the file is
+/// published by rename, and Rust opens files with `O_CLOEXEC`, but a child that another host
+/// thread forked while the file was still open for writing holds a copy of that fd until the
+/// child calls exec. If the host execs the published file inside that window, Linux refuses with
+/// ETXTBSY. GOAT forks often (agents, probes, terminals), so the window is real, if short.
+///
+/// The race cannot be closed from inside the host: closing every inherited fd needs a lock that
+/// every spawner in the process (tokio, std, other crates) would have to take, and v1
+/// (916b5ccc1b2) only avoided it for archives by extracting with `tar`/`unzip` child processes
+/// and had the same window for raw downloads. The window ends as soon as the forked child reaches
+/// exec (microseconds), so a spawn that fails with ETXTBSY is retried after a yield, then after
+/// [TEXT_BUSY_PAUSES]'s short pause, then the error is returned. Any other error is returned at
+/// once. Only Linux refuses exec of a file open for writing; elsewhere the first attempt's
+/// result is final, so [spawn_retrying_text_busy] applies it on every platform.
+pub(crate) fn retry_text_busy<T>(
+    mut attempt: impl FnMut() -> io::Result<T>,
+    mut pause: impl FnMut(Duration),
+) -> io::Result<T> {
+    for wait in TEXT_BUSY_PAUSES {
+        match attempt() {
+            Err(error) if is_text_busy(&error) => pause(wait),
+            done => return done,
+        }
+    }
+    attempt()
+}
+
+fn pause_for_text_busy(wait: Duration) {
+    if wait.is_zero() {
+        std::thread::yield_now();
+    } else {
+        std::thread::sleep(wait);
+    }
+}
+
+/// Spawn `command` with [retry_text_busy]. Every spawn of an installed agent binary goes
+/// through here: the agent itself ([ChildProcess]), its probes
+/// ([crate::probe::support::collect_command], which runs grok skill discovery and the version
+/// and model probes) and grok's initialize probe.
+pub(crate) fn spawn_retrying_text_busy(command: &mut Command) -> io::Result<Child> {
+    retry_text_busy(|| spawn_once(command), pause_for_text_busy)
+}
+
+/// One spawn attempt. Tests can make it fail with ETXTBSY ([text_busy_seam]) without a real
+/// fork race.
+fn spawn_once(command: &mut Command) -> io::Result<Child> {
+    #[cfg(all(test, unix))]
+    if text_busy_seam::take() {
+        return Err(io::Error::from_raw_os_error(libc::ETXTBSY));
+    }
+    command.spawn()
+}
+
+/// Test seam: the next `count` spawn attempts on this thread ([spawn_once]) fail with ETXTBSY.
+#[cfg(all(test, unix))]
+pub(crate) mod text_busy_seam {
+    use std::cell::Cell;
+
+    thread_local! {
+        static REMAINING: Cell<u32> = const { Cell::new(0) };
+        static ATTEMPTS: Cell<u32> = const { Cell::new(0) };
+    }
+
+    /// Fail the next `count` attempts (`u32::MAX`: every one) and reset the attempt count.
+    pub(crate) fn fail_next(count: u32) {
+        REMAINING.with(|r| r.set(count));
+        ATTEMPTS.with(|a| a.set(0));
+    }
+
+    /// Spawn attempts made on this thread since [fail_next].
+    pub(crate) fn attempts() -> u32 {
+        ATTEMPTS.with(Cell::get)
+    }
+
+    pub(super) fn take() -> bool {
+        ATTEMPTS.with(|a| a.set(a.get() + 1));
+        REMAINING.with(|r| {
+            let left = r.get();
+            if left == 0 {
+                return false;
+            }
+            if left != u32::MAX {
+                r.set(left - 1);
+            }
+            true
+        })
+    }
+}
+
+#[cfg(unix)]
+fn is_text_busy(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(libc::ETXTBSY)
+}
+
+#[cfg(not(unix))]
+fn is_text_busy(_: &io::Error) -> bool {
+    false
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use tokio::io::AsyncBufReadExt;
+
+    fn text_busy() -> io::Error {
+        io::Error::from_raw_os_error(libc::ETXTBSY)
+    }
+
+    /// The seam replaces both the spawn and the pause, so no real fork races here.
+    #[test]
+    fn a_spawn_refused_with_text_busy_is_retried_a_bounded_number_of_times() {
+        // Busy twice, then the exec goes through: the third attempt succeeds.
+        let mut attempts = 0;
+        let mut pauses = Vec::new();
+        let result = retry_text_busy(
+            || {
+                attempts += 1;
+                if attempts <= 2 {
+                    Err(text_busy())
+                } else {
+                    Ok(attempts)
+                }
+            },
+            |wait| pauses.push(wait),
+        );
+        assert_eq!(result.unwrap(), 3);
+        assert_eq!(pauses, TEXT_BUSY_PAUSES);
+
+        // Still busy after every retry: the ETXTBSY error comes back, no further attempt.
+        let mut attempts = 0;
+        let error = retry_text_busy(
+            || -> io::Result<()> {
+                attempts += 1;
+                Err(text_busy())
+            },
+            |_| {},
+        )
+        .unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::ETXTBSY));
+        assert_eq!(attempts, TEXT_BUSY_PAUSES.len() + 1);
+
+        // Any other error is final at once.
+        let mut attempts = 0;
+        let error = retry_text_busy(
+            || -> io::Result<()> {
+                attempts += 1;
+                Err(io::Error::from(io::ErrorKind::NotFound))
+            },
+            |_| panic!("no pause for a missing program"),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert_eq!(attempts, 1);
+    }
 
     /// Ported from lane B's goat2-engine-codex/tests/process.rs:152-155 (80fc24dbd9): the host's
     /// UI bearer token is GOAT2_, which the GOAT_ prefix rule does not catch (round 7 part 2.1).
@@ -735,7 +1068,7 @@ mod tests {
         let mut child = ChildProcess::spawn(&exited).unwrap();
         child.shutdown().await;
         assert!(
-            child.group_gone,
+            child.group.lock().unwrap().gone,
             "an exited, reaped group must be marked gone"
         );
 
@@ -744,9 +1077,87 @@ mod tests {
         let summary = child.terminate_group().await;
         assert!(summary.signalled);
         assert!(
-            child.group_gone,
+            child.group.lock().unwrap().gone,
             "a killed, reaped group must be marked gone"
         );
+    }
+
+    /// `sh` starting a background `sleep` that keeps the stdout pipe open, then `leader`;
+    /// returns once the descendant runs. Its stdout ends only when every member is dead.
+    async fn group_with_descendant(
+        leader: &str,
+    ) -> (ChildProcess, tokio::io::BufReader<ChildStdout>) {
+        let script = format!("sleep 1000 & echo ready; {leader}");
+        let mut child = ChildProcess::spawn(&Launch::new("/bin/sh").arg("-c").arg(script)).unwrap();
+        let mut stdout = tokio::io::BufReader::new(child.take_stdout().unwrap());
+        let mut line = String::new();
+        stdout.read_line(&mut line).await.unwrap();
+        assert_eq!(line, "ready\n");
+        (child, stdout)
+    }
+
+    /// Whether every member of the group closed its stdout (is dead) within a bound.
+    async fn group_dies(mut stdout: tokio::io::BufReader<ChildStdout>) -> bool {
+        let mut rest = Vec::new();
+        let ended = tokio::io::AsyncReadExt::read_to_end(&mut stdout, &mut rest);
+        tokio::time::timeout(Duration::from_secs(5), ended)
+            .await
+            .is_ok()
+    }
+
+    /// Pool review of 1500c128bc (P2, finding 2): a kill asked while a wait was in flight, with
+    /// the leader already exited, was dropped when that wait reaped the leader, and the
+    /// descendants survived. The `exit_observed` seam fixes the order (lane-cc-01 review of
+    /// 002fa79609, P2: the earlier version of this test did not): the leader has exited, the
+    /// wait has seen it, then the kill is asked, then the wait reaps. The descendant must die.
+    #[tokio::test]
+    async fn a_kill_while_the_leader_exits_still_kills_the_group() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (mut child, stdout) = group_with_descendant("read _; exit 0").await;
+        let pid = child.pid();
+        let killer = child.killer();
+        let (killed, unreaped) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (seen, zombie) = (Arc::clone(&killed), Arc::clone(&unreaped));
+        child.exit_observed = Some(Box::new(move || {
+            // SAFETY: a zeroed siginfo is a valid output buffer; WNOWAIT leaves the leader
+            // unreaped, WNOHANG only reads its state.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let options = libc::WEXITED | libc::WNOWAIT | libc::WNOHANG;
+            let rc = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, options) };
+            // SAFETY: waitid filled `info` when it returned 0.
+            zombie.store(
+                rc == 0 && unsafe { info.si_pid() } as u32 == pid,
+                Ordering::SeqCst,
+            );
+            killer.kill();
+            seen.store(true, Ordering::SeqCst);
+        }));
+        drop(child.take_stdin()); // the leader's read ends: it exits
+        assert!(child.wait().await.unwrap().success());
+        assert!(killed.load(Ordering::SeqCst), "the seam did not run");
+        assert!(group_dies(stdout).await, "the descendant survived the kill");
+        assert!(
+            unreaped.load(Ordering::SeqCst),
+            "the leader had exited and was not reaped yet when the kill came"
+        );
+    }
+
+    /// Pool review of 1500c128bc (P2, finding 3): a cancelled wait left the group marked as
+    /// being reaped, so a later kill only recorded itself for a wait that no longer existed.
+    #[tokio::test]
+    async fn a_kill_after_a_cancelled_wait_kills_the_group() {
+        let (mut child, stdout) = group_with_descendant("wait").await;
+        tokio::select! {
+            biased;
+            _ = child.wait() => panic!("the leader still runs"),
+            () = std::future::ready(()) => {} // the pending wait is dropped here
+        }
+        child.killer().kill();
+        assert!(group_dies(stdout).await, "the group survived the kill");
+        assert!(!child.wait().await.unwrap().success());
     }
 
     /// execvp's search: a file this process may not execute is skipped, a later runnable one

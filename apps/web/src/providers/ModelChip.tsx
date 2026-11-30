@@ -478,3 +478,44 @@ export function selectionToSend(selection: Selection, entries: ReadonlyArray<Ser
   const model = entries.find((e) => e.instanceId === selection.instanceId)?.probe.models.find((m) => m.slug === selection.model);
   return persisted(selection, model);
 }
+
+/**
+ * What a new thread or bot runs until the person picks: the Codex instance's catalog default (v1: the provider's
+ * default model, ProviderModelPicker / composer draft defaults), else its first model; without Codex the first enabled
+ * provider that reports models. While the provider list has not arrived (null) the built-in default stands in; once it
+ * has arrived and no enabled provider reports a model, there is nothing to run: null, and callers refuse to create
+ * (noModelReason). Before this, new threads always started on gpt-6.1-sol, which some accounts' Codex catalogs do not
+ * list, so their composer found no model and showed neither the short name nor the effort control.
+ */
+export function defaultSelection(entries: ReadonlyArray<ServerProviderEntry> | null | undefined): Selection | null {
+  if (entries == null) return DEFAULT_SELECTION;
+  const usable = entries.filter((e) => e.enabled && e.probe.models.length > 0);
+  const entry = usable.find((e) => e.instanceId === "codex") ?? usable.find((e) => e.driver === "codex") ?? usable[0];
+  if (!entry) return null;
+  const model = entry.probe.models.find((m) => m.isDefault) ?? entry.probe.models[0]!;
+  return { instanceId: entry.instanceId, model: model.slug };
+}
+
+/** Why a new thread or bot cannot start when defaultSelection found nothing to run. */
+export const noModelReason = "No provider has a model to run. Turn one on or add one in Settings > Providers.";
+
+/** Why a new thread or bot cannot start yet while the provider list has not arrived (connected host with a list). */
+export const modelsLoadingReason = "Models are still loading. Try again in a moment.";
+
+/**
+ * Whether a new thread or bot may start on this selection, checked when it is sent (round-2 review of gap G14). A pick
+ * or a project's default model must still be listed by an enabled provider (a provider may have been turned off or its
+ * catalog changed since the pick); with no selection there is nothing to run (noModelReason). While the provider list
+ * has not arrived the built-in default is only a placeholder, so nothing starts (modelsLoadingReason); a host that
+ * refused the provider list (no providers module) has no list to check against, and the host decides.
+ */
+export function startableSelection(selection: Selection | null, entries: ReadonlyArray<ServerProviderEntry> | null,
+  providersRefused: string | null): { ok: true; selection: Selection } | { ok: false; reason: string } {
+  if (entries === null) return providersRefused !== null && selection ? { ok: true, selection } : { ok: false, reason: modelsLoadingReason };
+  if (!selection) return { ok: false, reason: noModelReason };
+  const entry = entries.find((e) => e.instanceId === selection.instanceId);
+  if (!entry || !entry.enabled || !entry.probe.models.some((m) => m.slug === selection.model)) {
+    return { ok: false, reason: `${selection.model} is not available${entry ? ` from ${title(entry)}` : ""} any more. Pick another model.` };
+  }
+  return { ok: true, selection };
+}

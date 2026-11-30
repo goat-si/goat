@@ -153,3 +153,9 @@ Newest at the bottom.
   soft breaks as spaces except in "★ Insight" blocks (`packages/shared/src/markdownPipeline.ts:770`); GOAT 2 passes
   `lineBreaks` for every assistant answer, so "one item per line" output shows one item per line. Code blocks, tables and
   lists are unchanged.
+- **UI without a Paper board is built now** (owner, 2026-11-30): screens that have a Paper board follow it; screens without one
+  (Settings sub-pages projects / storage / source-control / integrations (Skills & MCP) / relay, ConfirmDialogHost,
+  ToastProvider, CustomSnoozeDialog, AddProjectToMachineDialog, ThreadFindBar, BotSettings / BotMemory editing, banners and
+  dialogs) are implemented now from Paper tokens / colours / window frame + `docs/DESIGN.md` + GOAT 1's real UI code (cite
+  file:line in PROVENANCE). Do not park a control whose backend exists as `Planned`; the 2026-11-28 Planned-shell rule stays only
+  for screens whose backend does not exist yet. No lying controls: a visible control either works or says why it cannot.

@@ -17,9 +17,9 @@ use super::actor::{InputAck, Msg, NewInput};
 use super::commands::{NewThread, ask, create_thread};
 use super::{ChildOutcome, Host};
 use crate::api::{
-    AskKind, Caller, ErrorCode, Handoff, McpGrant, McpHost, ReportResultArgs, RequestAskArgs,
-    SurfaceError, SurfaceResult, ThreadListArgs, ThreadReadArgs, ThreadSendArgs, ThreadStartArgs,
-    ThreadStopArgs, ThreadWaitArgs, UserSendArgs,
+    AskKind, Caller, ErrorCode, Handoff, HtmlRenderArgs, McpGrant, McpHost, ReportResultArgs,
+    RequestAskArgs, SurfaceError, SurfaceResult, ThreadListArgs, ThreadReadArgs, ThreadSendArgs,
+    ThreadStartArgs, ThreadStopArgs, ThreadWaitArgs, UserSendArgs,
 };
 use crate::util::new_id;
 
@@ -194,6 +194,10 @@ impl Host {
 impl McpHost for Host {
     fn data_dir(&self) -> Option<std::path::PathBuf> {
         Some(self.inner.opts.data_dir.clone())
+    }
+
+    fn keys(&self) -> Option<crate::mcp::keys::KeysHandle> {
+        Some(Host::keys(self))
     }
 
     fn grant(&self, token: &str) -> Option<McpGrant> {
@@ -673,9 +677,19 @@ impl McpHost for Host {
             Err(e) => return *e,
         };
         let mut first = false;
-        self.runtime_update(&caller.thread_id, |rt| {
-            first = rt.notified.insert(args.kind.clone())
-        });
+        if caller.kind == ThreadKind::Bot {
+            // A bot run can carry several messages: one ack and one result per message.
+            first = crate::bot::guards::may_send(self, &caller.run_id, args.kind.clone());
+            if first {
+                self.runtime_update(&caller.thread_id, |rt| {
+                    rt.notified.insert(args.kind.clone());
+                });
+            }
+        } else {
+            self.runtime_update(&caller.thread_id, |rt| {
+                first = rt.notified.insert(args.kind.clone())
+            });
+        }
         if !first {
             return err(
                 ErrorCode::Conflict,
@@ -687,13 +701,18 @@ impl McpHost for Host {
             &caller.thread_id,
             vec![LogEvent::UserNotified(UserNotified {
                 run_id: Some(caller.run_id.clone()),
-                kind: args.kind,
-                text: args.text,
+                kind: args.kind.clone(),
+                text: args.text.clone(),
                 // Written by the agent's own session (v1 ChannelLedger source "session").
                 source: Some(goat2_contracts::NotificationSource::Session),
             })],
         ) {
-            Ok(_) => SurfaceResult::ok(json!({ "sent": true })),
+            Ok(_) => {
+                if caller.kind == ThreadKind::Bot {
+                    crate::bot::guards::sent(self, &caller.run_id, args.kind, &args.text);
+                }
+                SurfaceResult::ok(json!({ "sent": true }))
+            }
             Err(e) => internal(e),
         }
     }
@@ -828,6 +847,109 @@ impl McpHost for Host {
         }
     }
 
+    /// v1 apps/server/src/mcp/toolkits/html/handlers.ts:26-50, 80-95 @916b5ccc1b2: the caller's
+    /// own thread only; exactly one of html and path; a path only from a full-access thread
+    /// (the host reads the file for the caller, so a supervised thread passes the HTML its
+    /// provider already let it read).
+    async fn html_render(&self, caller: &Caller, args: HtmlRenderArgs) -> SurfaceResult {
+        let source = match (args.html, args.path) {
+            (Some(html), None) => crate::html_render::Source::Html(html),
+            (None, Some(path)) => {
+                let full_access = self
+                    .inner
+                    .store
+                    .card(&caller.thread_id)
+                    .is_some_and(|card| {
+                        card.engine.runtime_mode == goat2_contracts::RuntimeMode::FullAccess
+                    });
+                if !full_access {
+                    return err(
+                        ErrorCode::PermissionDenied,
+                        "capability_denied",
+                        "Pass html instead of path: only full-access threads may pass a path.",
+                    );
+                }
+                crate::html_render::Source::Path(path)
+            }
+            _ => {
+                return err(
+                    ErrorCode::InvalidRequest,
+                    "invalid_request",
+                    "Pass exactly one of html or path.",
+                );
+            }
+        };
+        // A run that already ended reads nothing (the fence below stays the real check; lane E).
+        let active = self
+            .runtime_of(&caller.thread_id)
+            .and_then(|rt| rt.active_run);
+        if active.as_ref() != Some(&caller.run_id) {
+            return err(
+                ErrorCode::FailedPrecondition,
+                "no_active_run",
+                "the calling run has ended, so nothing was written",
+            );
+        }
+        // Read and prepare outside the run lock: a slow or hung read must never hold up the
+        // run's end (finish_run, Stop). Only the commit below holds it. At most
+        // RENDERS_AT_ONCE pages are prepared at once (each can hold ~80 MiB while inlining),
+        // and a call gives up after RENDER_DEADLINE (a read on a hung mount); the permit stays
+        // with the blocking work until it really ends, so hung reads cannot pile up.
+        let data_dir = self.inner.opts.data_dir.clone();
+        let prepared = tokio::time::timeout(crate::html_render::RENDER_DEADLINE, async move {
+            let permit = render_permits()
+                .clone()
+                .acquire_owned()
+                .await
+                .expect("render permits are never closed");
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                crate::html_render::render(source, Some(&data_dir))
+            })
+            .await
+        })
+        .await;
+        let page = match prepared {
+            Ok(Ok(Ok(page))) => page,
+            Ok(Ok(Err(e))) => return e.into_result(),
+            Ok(Err(e)) => return internal(e),
+            Err(_) => {
+                tracing::warn!(
+                    "html.render gave up after {:?}: pages being prepared are slow or stuck",
+                    crate::html_render::RENDER_DEADLINE
+                );
+                return SurfaceResult::err(
+                    ErrorCode::Timeout,
+                    "render_timeout",
+                    "The page could not be prepared in time: GOAT is busy preparing other pages, or a file it reads is on a slow disk. Nothing was published; retry with the same clientRequestId.",
+                    true,
+                );
+            }
+        };
+        // Commit only while the calling run is still active; the guard moves into the blocking
+        // write, so a call dropped mid-write still holds the lock until the write ends and a call
+        // dropped before it never writes.
+        let fenced = match self.fence(caller).await {
+            Ok(guard) => guard,
+            Err(e) => return *e,
+        };
+        let assets = self.inner.assets.clone();
+        let thread = caller.thread_id.clone();
+        let published = tokio::task::spawn_blocking(move || {
+            let _fenced = fenced;
+            crate::html_render::keep(&assets, &thread, &page, &args.title, args.height)
+        })
+        .await;
+        match published {
+            Ok(Ok(reference)) => SurfaceResult::ok(json!({
+                "htmlRender": reference,
+                "message": crate::html_render::MESSAGE,
+            })),
+            Ok(Err(e)) => e.into_result(),
+            Err(e) => internal(e),
+        }
+    }
+
     async fn request_ask(&self, caller: &Caller, args: RequestAskArgs) -> SurfaceResult {
         let _fenced = match self.fence(caller).await {
             Ok(guard) => guard,
@@ -857,6 +979,13 @@ impl McpHost for Host {
             },
             next: None,
         };
+        let expires_at = match args.expires_at.as_deref().map(crate::bot::asks::expiry) {
+            Some(Err(message)) => {
+                return err(ErrorCode::InvalidRequest, "invalid_params", message);
+            }
+            Some(Ok(at)) => Some(at),
+            None => None,
+        };
         // A key names the request: a retry, also after a restart, returns the same handoff.
         let request_id = match &args.client_request_id {
             Some(key) => RequestId::new(format!(
@@ -884,6 +1013,27 @@ impl McpHost for Host {
                 return handoff(&request_id, "resolved");
             }
         }
+        // Questions with choices: the waiting item goes into the timeline first, so the card
+        // renders them (as for an engine's user_input_request), and the request points at it.
+        let mut events = Vec::new();
+        let item_id = (!args.questions.is_empty()).then(|| {
+            let item = crate::bot::asks::question_item(
+                &caller.thread_id,
+                &caller.run_id,
+                &request_id,
+                args.questions.clone(),
+            );
+            let id = item.id.clone();
+            events.push(LogEvent::ItemCompleted(Box::new(
+                goat2_contracts::ItemCompleted {
+                    run_id: caller.run_id.clone(),
+                    item,
+                    engine_locator: None,
+                    blob: None,
+                },
+            )));
+            id
+        });
         let opened = RequestOpened {
             opened_at: None,
             request_id: request_id.clone(),
@@ -892,7 +1042,7 @@ impl McpHost for Host {
             // engine (the call may come from an older turn the driver is still waiting out, or
             // land while start_turn has not answered).
             run_id: None,
-            item_id: None,
+            item_id,
             kind: kind.clone(),
             summary: summary.clone(),
             // `detail` is what the person needs to know to decide (v1 DecisionItem.context).
@@ -903,16 +1053,93 @@ impl McpHost for Host {
                 .filter(|d| !d.is_empty())
                 .map(|d| clamp_chars(d, goat2_contracts::limits::REQUEST_CONTEXT_MAX_CHARS)),
             options: (kind == RequestKind::Decision).then(|| args.options.clone()),
-            recommended: None,
+            recommended: if kind == RequestKind::Decision {
+                args.recommended.clone()
+            } else {
+                None
+            },
             item: None,
-            origin: None,
-            expires_at: None,
+            // Typed (contracts step 3h-2, I-8): the agent's own ask, answered as an input.
+            origin: Some(goat2_contracts::RequestOrigin::Agent),
+            expires_at,
             secret: None,
             handoff: None,
         };
-        if let Err(e) = self.append(&caller.thread_id, vec![LogEvent::RequestOpened(opened)]) {
+        events.push(LogEvent::RequestOpened(opened.clone()));
+        if let Err(e) = self.append(&caller.thread_id, events) {
             return internal(e);
+        }
+        // A worker's ask goes to the thread that started it first (O-1, v1 DecisionRouting).
+        if caller.kind == ThreadKind::Worker {
+            tokio::spawn(crate::bot::routing::opened(
+                self.clone(),
+                caller.thread_id.clone(),
+                opened,
+            ));
         }
         handoff(&request_id, "open")
     }
+
+    async fn bot_notes_read(
+        &self,
+        caller: &Caller,
+        args: crate::api::BotNotesReadArgs,
+    ) -> SurfaceResult {
+        crate::bot::mcp::notes_read(self, caller, args).await
+    }
+
+    async fn bot_notes_change(
+        &self,
+        caller: &Caller,
+        args: crate::api::BotNotesChangeArgs,
+    ) -> SurfaceResult {
+        let _fenced = match self.fence(caller).await {
+            Ok(guard) => guard,
+            Err(e) => return *e,
+        };
+        crate::bot::mcp::notes_change(self, caller, args).await
+    }
+
+    async fn decision_list(
+        &self,
+        caller: &Caller,
+        args: crate::bot::decisions::DecisionListArgs,
+    ) -> SurfaceResult {
+        crate::bot::decisions::list(self, caller, args).await
+    }
+
+    async fn decision_read(
+        &self,
+        caller: &Caller,
+        args: crate::bot::decisions::DecisionReadArgs,
+    ) -> SurfaceResult {
+        crate::bot::decisions::read(self, caller, args).await
+    }
+
+    async fn decision_answer(
+        &self,
+        caller: &Caller,
+        args: goat2_contracts::DecisionAnswerInput,
+    ) -> SurfaceResult {
+        crate::bot::decisions::answer(self, caller, args).await
+    }
+
+    async fn decision_escalate(
+        &self,
+        caller: &Caller,
+        args: goat2_contracts::DecisionEscalateInput,
+    ) -> SurfaceResult {
+        crate::bot::decisions::escalate(self, caller, args).await
+    }
+}
+
+/// Pages prepared at once across the host (html.render; lane E review of 8c583c014a).
+fn render_permits() -> &'static std::sync::Arc<tokio::sync::Semaphore> {
+    static PERMITS: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
+        std::sync::OnceLock::new();
+    PERMITS.get_or_init(|| {
+        std::sync::Arc::new(tokio::sync::Semaphore::new(
+            crate::html_render::RENDERS_AT_ONCE,
+        ))
+    })
 }

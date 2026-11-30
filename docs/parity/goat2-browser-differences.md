@@ -96,3 +96,58 @@ console release, busy-page probe, DevTools hand-off) and the guest context menu.
   `setForwardedShortcuts`, and nothing in GOAT 2 calls it yet, so today every shortcut stays with the page. Wiring
   needs both halves: the web app registering its commands with `setForwardedShortcuts` and a preload listener for
   v1's channel `desktop:menu-action` (v1's `desktopBridge.onMenuAction`) that runs the forwarded command.
+
+## Agent page reads (automation port, observe() / logs())
+
+v1's agent read the page through a Playwright aria snapshot (a YAML text tree with masked values,
+`S/ServerBrowserPage.ts:535-620` @916b5ccc1b2), `read` (markdown render, `S/pageRead.ts`), `logs`, `status` and
+`evaluate`. GOAT 2's agent gets page content only through `observe()` and `logs()` (apps/desktop/src/preview/automation/Observation.ts);
+the CDP lease carries input, navigation and geometry only (owner decision 2026-11-30). Kept: title, URL, ordered visible
+text, links with hrefs, buttons and other roles with names, form fields with kind / filled / required / checked /
+selected option labels, heading level, the states v1's tree showed (active, checked, mixed, disabled, expanded, pressed,
+selected) plus focused / pointer / occluded / offscreen, boxes, frames, an open dialog's type and message, console /
+exception / failed-request logs, and stable element ids (backendNodeId per frame; P3-S builds `[N]` refs on them).
+Caps follow v1's screen observe (4096 elements, name 1024, text 4096, URL 8192) with `truncated` and per-reason
+`omitted` counts. Dropped or changed:
+
+1. **No typed values.** v1 showed a text field's value after `:` in the tree (masked when private). GOAT 2 shows
+   only whether a field is `filled`; select fields keep their chosen labels, checkboxes their state.
+2. **Cross-origin iframes are omitted** (marked `cross_origin` with their ids). v1's aria tree included them through
+   Playwright's per-frame sessions. Closed shadow roots are marked `closed_shadow`.
+3. **No raw tree, `@layers` header, `diff`, `actionTimeline`, scope by CSS selector or `getBy…()` locator strings.**
+   P3-S builds refs, diffs and compaction on the element list.
+4. **No `evaluate`** until a guarded evaluate port (later slice); no cookie or storage reads (v1 had them only through
+   `evaluate`).
+5. **logs have no request ids, durations or successful requests**; network entries keep method, status and the URL
+   without credentials, query values or fragment.
+6. **No `read` paging (`revision` / `offset`)**: `observe()` is one capped snapshot.
+7. **Masking runs once over all text in output order** (v1 masked each tree and text separately), so a secret split
+   across neighbouring text runs or log entries is masked in each part. A page that re-encodes a secret itself (hex,
+   base64, reversed) is not recognised, as in v1.
+
+v1 performance hazards not carried over: the full aria walk plus full `body.innerText` on every call, the secret scan
+run twice per snapshot, and masking unbounded page text (GOAT 2 trims each text slot to its cap plus 4096 characters
+before masking and stops reading past the total budget).
+
+### Delivery session and accepted residuals (owner decision 2026-11-30, option A)
+
+Every `observe()` / `logs()` result passes P3-B's delivery session (DeliverySession.ts) before it leaves the port. The
+session is keyed by thread, shared by the thread's tabs and kept in desktop memory only. It masks with the union of the
+thread's tab secrets, checks each delivery joined to the last 4096 characters already sent, and refuses a delivery
+whose whole tokens of 3 or more characters would, together with earlier ones, cover a protected value (or one of its
+encoded or numeric forms). Hitting a cap answers `redaction_history_lost` for that thread. Accepted risk, recorded
+by the owner:
+
+- **Desktop restart.** The session starts empty (no secrets at rest); the first read carries `historyReset`. A
+  fragment sent before the restart plus one sent after could rebuild an old value. Tabs restored at start are
+  observed strict until they navigate or reload: fields and editable elements carry only their kind and filled state.
+- **Fragments under 3 characters** and **values a page re-encodes itself** are not recognised.
+- **Geometry numbers** are page-controlled.
+
+### Agent tabs (automation port, slice I1)
+
+An agent opens its tabs as Browser tabs of its thread's right panel, added in the background: the person's current tab,
+their new-tab placeholder and the panel's open or closed state stay as they are, and the guest starts at once (the
+"no guest until shown" rule does not apply to agent tabs; at most 6 per thread and 24 per app). v1 ran agent tabs as
+server Playwright sessions. After an app restart an agent tab comes back as an ordinary Browser tab of the thread (no
+guest until shown); the port no longer drives it, and the agent opens a new one.

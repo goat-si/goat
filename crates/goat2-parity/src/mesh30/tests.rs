@@ -82,6 +82,7 @@ fn subscribe_without_cursor_is_full_with_no_reset() {
     assert_eq!(
         a.cursor,
         CardCursor {
+            remotes: Vec::new(),
             epoch: w.epoch().clone(),
             card_seq: 10_000
         }
@@ -133,6 +134,7 @@ fn only_an_epoch_change_or_a_bad_cursor_resets() {
     let mut w = world();
     let old = w.subscribe(None).cursor;
     let past_end = CardCursor {
+        remotes: Vec::new(),
         epoch: w.epoch().clone(),
         card_seq: w.card_seq() + 1,
     };
@@ -243,6 +245,7 @@ fn world_report() -> WorldReport {
 fn metrics_count_each_phase_window_and_each_connection() {
     let mut m = Metrics::default();
     let cursor = CardCursor {
+        remotes: Vec::new(),
         epoch: Epoch::new("e"),
         card_seq: 7,
     };
@@ -558,6 +561,7 @@ fn passing_inputs() -> (
     );
     m.record(1.0, Some(conn), EventKind::Connect);
     let mut delivered = CardCursor {
+        remotes: Vec::new(),
         epoch: epoch.clone(),
         card_seq: seq,
     };
@@ -568,6 +572,7 @@ fn passing_inputs() -> (
         t += 3000.0;
         m.mark_phase(name.into(), t, t);
         let now_cursor = |epoch: &Epoch, seq: u64| CardCursor {
+            remotes: Vec::new(),
             epoch: epoch.clone(),
             card_seq: seq,
         };
@@ -803,6 +808,9 @@ fn passing_inputs() -> (
         let mut p = json!({"name": name, "at": at, "longtasks": [{"start": 1.0, "duration": 12.0}], "notificationBanners": 0});
         if let Some(ms) = first {
             p["firstInteractionMs"] = json!(ms);
+        }
+        if matches!(name, "return" | "focus") {
+            p["firstTaskMs"] = json!(6.0);
         }
         if name == "hidden" {
             p["visibilityState"] = json!("hidden");
@@ -1125,6 +1133,7 @@ fn an_overflow_counts_as_answered_only_by_a_delivered_catch_up() {
         sub_id: sub.into(),
         after: None,
         cursor: CardCursor {
+            remotes: Vec::new(),
             epoch: Epoch::new("e"),
             card_seq: 3,
         },
@@ -1748,6 +1757,60 @@ fn the_cpu_gate_divides_by_the_window_timestamps() {
     // The clean window passes.
     let (m, s, c) = passing_inputs();
     assert!(gate::evaluate(Some(&m), Some(&s), Some(&c), Some(0)).pass);
+}
+
+/// Lane F's spec (goat2 2b469419404) also times the page's first task after the window shows or
+/// the focus burst starts: a 37-46 ms return freeze the key press missed. Required on return and
+/// focus, at most 16 ms; optional elsewhere but gated where reported.
+#[test]
+fn the_first_task_after_return_and_focus_is_gated() {
+    let run = |s: &serde_json::Value| {
+        let (m, _, c) = passing_inputs();
+        failing(&gate::evaluate(Some(&m), Some(s), Some(&c), Some(0)))
+    };
+    // A slow first task on return fails even with a fast key press.
+    let (_, mut s, _) = passing_inputs();
+    s["phases"][2]["firstTaskMs"] = json!(37.0);
+    assert_eq!(run(&s), ["first task <= 16 ms in return"]);
+    // Missing on focus, negative on return.
+    let (_, mut s, _) = passing_inputs();
+    s["phases"][3]
+        .as_object_mut()
+        .unwrap()
+        .remove("firstTaskMs");
+    s["phases"][2]["firstTaskMs"] = json!(-1.0);
+    assert_eq!(
+        run(&s),
+        [
+            "first task <= 16 ms in return",
+            "first task <= 16 ms in focus"
+        ]
+    );
+    // Reported in another phase over budget.
+    let (_, mut s, _) = passing_inputs();
+    s["phases"][4]["firstTaskMs"] = json!(20.0);
+    assert_eq!(run(&s), ["spec phase drop"]);
+    // Exactly 16 ms passes.
+    let (_, mut s, _) = passing_inputs();
+    s["phases"][2]["firstTaskMs"] = json!(16.0);
+    assert!(run(&s).is_empty());
+    // Review of e4669b0: an explicit null where the field is optional is malformed, not absent.
+    let (_, mut s, _) = passing_inputs();
+    s["phases"][4]["firstTaskMs"] = json!(null);
+    assert_eq!(run(&s), ["spec phase drop"]);
+    // ...and a delay reported in boot (a phase the gate otherwise leaves alone) is checked too.
+    for bad in [json!(20.0), json!("3"), json!(null), json!(-1.0)] {
+        let (_, mut s, _) = passing_inputs();
+        s["phases"][0]["firstTaskMs"] = bad.clone();
+        assert_eq!(
+            run(&s),
+            ["delays reported outside the gated phases"],
+            "boot firstTaskMs {bad}"
+        );
+    }
+    let (_, mut s, _) = passing_inputs();
+    s["phases"][0]["notificationReevalMs"] = json!(4.0);
+    assert!(run(&s).is_empty(), "a valid delay in boot passes");
 }
 
 /// Lane F's first real run: the fake host's own CPU (about 2%) pushed the total over 5%. Phase 1

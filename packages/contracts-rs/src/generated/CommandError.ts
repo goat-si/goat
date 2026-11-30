@@ -5,20 +5,42 @@ import type { JsonValue } from "./serde_json/JsonValue.ts";
 /**
  * `command_result.error`, the v1 `AgentSurfaceError` shape.
  *
- * Reasons the host uses (code / reason): `not_found` / `thread_not_found`, `request_not_found`,
- * `bot_not_found`; `permission_denied` / `not_allowed`; `conflict` / `steer_refused` (a steer
- * refused at admission, nothing sent), `idempotency_conflict` (same `clientRequestId`, different
- * arguments), `notes_changed` (stale notes revision); `failed_precondition` / `not_queued` (the input left the queue, or
- * `reorder_queued` did not list exactly the queued inputs); `resource_exhausted` / `child_budget`,
- * `payload_too_large`; `conflict` / `stale_run` (the thread received another run before
- * settlement, v1 Orchestrator.ts:2801-2806); `unavailable` / `not_available` (the command's host module has not
- * landed yet); `invalid_request` / `invalid_request`; `internal` / `internal`.
+ * Reasons the host uses (code / reason), as `goat2-host` `api/commands.rs` `Reason::code` maps them:
+ * - `not_found` / `thread_not_found`, `request_not_found`, `bot_not_found`, `attachment_not_found`
+ *   (`create_asset_url`), `provider_not_found`;
+ * - `permission_denied` / `not_allowed`;
+ * - `failed_precondition` / `steer_refused` (a steer refused at admission, nothing sent),
+ *   `restart_required`, `driver_unavailable`;
+ * - `conflict` / `idempotency_conflict` (same `clientRequestId`, different arguments), `not_queued` (the
+ *   input left the queue, or `reorder_queued` did not list exactly the queued inputs), `stale_run` (the
+ *   thread received another run before settlement, v1 Orchestrator.ts:2801-2806), and `notes_changed`
+ *   (stale notes revision; planned, not sent yet);
+ * - `resource_exhausted` / `child_budget`;
+ * - `invalid_request` / `invalid_request`, `payload_too_large`;
+ * - `unavailable` / `not_available` (the command's host module has not landed yet);
+ * - `internal` / `internal`.
  *
- * `workspace_read_file`, `workspace_write_file` and `workspace_asset_url` refuse with a v1
+ * `workspace_read_file` and `workspace_write_file` refuse with a v1
  * `ProjectFileFailure` tag as `reason` (project.ts:482-491 @ 916b5ccc1b2; an open domain, so a
- * newer host may add tags): `workspace_path_outside_root`, `resolved_path_outside_root`,
- * `path_not_file`, `binary_file`, `changed_on_disk`, `deleted_on_disk`,
- * `unsupported_text_format`, `operation_failed`. Messages never include the path or contents.
+ * newer host may add tags), as `goat2-host` `files/file_io.rs` `FileFailure` maps them:
+ * `permission_denied` / `workspace_path_outside_root`, `resolved_path_outside_root`;
+ * `failed_precondition` / `path_not_file`, `binary_file`, `unsupported_text_format`;
+ * `conflict` / `changed_on_disk`; `not_found` / `deleted_on_disk`; `internal` / `operation_failed`.
+ * Messages never include the path or contents.
+ * `workspace_asset_url` is not served yet: once its `clientRequestId` is reserved it is answered
+ * `unavailable` / `not_available`; a reservation that fails (for example `conflict` /
+ * `idempotency_conflict`) is answered with that reservation error instead.
+ *
+ * `workspace_list_entries` refuses with the listing's own reasons (`files/paths.rs` `FilesError`):
+ * `invalid_request` / `invalid_request` (root not absolute); `not_found` / `workspace_root_not_found`;
+ * `failed_precondition` / `workspace_root_not_directory`; `internal` / `workspace_root_stat_failed`;
+ * `not_found` / `directory_list_failed` (the folder is gone) or `failed_precondition` /
+ * `directory_list_failed` (a path outside the workspace or inside `.git`, not a folder, or a folder
+ * that could not be read).
+ *
+ * The project frames (`create_project`, `update_project`, `delete_project`,
+ * `open_project_folder`) refuse with the reasons listed on `create_project`: `project_not_found`,
+ * `project_conflict`, `project_not_empty`, `project_invalid` and `project_operation`.
  */
 export type CommandError = { code: AgentSurfaceErrorCode,
 /**

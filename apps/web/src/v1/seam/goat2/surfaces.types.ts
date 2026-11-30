@@ -4,6 +4,20 @@
 // valid under both compiler setups.
 import type { ComponentType, HTMLAttributes, ReactNode, SVGProps } from "react";
 
+export interface V1ProviderSubagentRowProps {
+  readonly provider: import("@goat2/contracts-rs").ServerProviderEntry | null;
+  readonly showInstanceBadge: boolean;
+  readonly modelLabel: string;
+  readonly effortLabel: string | null;
+  readonly status: { readonly status: "idle" | "pending" | "running" | "waiting" | "completed" | "interrupted" | "failed" | "cancelled" | "rolled_back"; readonly startedAt: string | null; readonly completedAt: string | null } | null;
+  readonly onOpenParent: (() => void) | null;
+  readonly actions?: ReactNode;
+}
+export declare const V1ProviderSubagentRow: ComponentType<V1ProviderSubagentRowProps>;
+export declare const V1AgentInlineRow: ComponentType<V1ProviderSubagentRowProps & { readonly avatar?: ReactNode; readonly onOpenAgent?: (() => void) | null }>;
+export declare const V1AgentProviderIcon: ComponentType<{ readonly provider: V1ProviderSubagentRowProps['provider']; readonly driver?: string | null }>;
+export declare const V1AgentTimeLabel: ComponentType<{ readonly startedAt: number | null; readonly endedAt?: number | null; readonly live: boolean }>;
+
 /** The [data-v1] boundary a lifted v1 surface renders inside (v1 CSS is scoped to it). */
 export declare const V1Boundary: ComponentType<HTMLAttributes<HTMLDivElement>>;
 /** ?v1fixture: CSS scoping and portal-root check (e2e/v1fixture.spec.ts). */
@@ -12,6 +26,13 @@ export declare const V1Fixture: ComponentType;
 export declare const GoatWordmark: ComponentType<SVGProps<SVGSVGElement>>;
 /** v1's project icon without a favicon (ProjectFavicon fallback: ProjectMonogram from the project name). */
 export declare const ProjectAvatar: ComponentType<{ name: string; className?: string }>;
+/** Prepares the thread list's v1 shells for these cards ahead of its next draw (a hidden window does not render). */
+export declare function prepareThreadShells(cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>, all?: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>): void;
+/** The rail's account avatar (where the settings gear was) with its menu: Settings sections and the build line. */
+export declare const RailAccountMenu: ComponentType<{ sections: ReadonlyArray<{ readonly path: string; readonly label: string }>; active: boolean; build: string | null; onOpen: (path: string) => void }>;
+/** Gap G11: the open thread's header breadcrumb (v1 ChatHeader.tsx:330-372, :421): the project middle-truncates within
+ * half the row, the title takes the rest and ellipsizes before the window controls. */
+export declare const ThreadHeaderBreadcrumb: ComponentType<{ project: string; title: string }>;
 /** Thread-mode title bar controls from v1 (sidebar toggle, back, forward, GOAT logo; seam goat2/ThreadSidebarTopBar.tsx). */
 export declare const ThreadTitlebarControls: ComponentType<{
   readonly sidebarOpen: boolean;
@@ -31,6 +52,20 @@ export declare const ThreadSidebarList: ComponentType<{
   readonly onPin: (threadId: string, orderKey: string | null) => void;
   readonly onUnpin: (threadId: string) => void;
   readonly onRename: (threadId: string, title: string) => void;
+  /** The row menu's thread actions (host settle_thread, unsettle_thread, snooze_thread, unsnooze_thread,
+   * set_auto_settle, archive_thread). */
+  readonly onSettle: (threadId: string) => void;
+  readonly onUnsettle: (threadId: string) => void;
+  readonly onSnooze: (threadId: string, snoozedUntil: string) => void;
+  readonly onUnsnooze: (threadId: string) => void;
+  readonly onSetAutoSettle: (threadId: string, enabled: boolean) => void;
+  readonly onArchive: (threadId: string) => void;
+  /** The row menu's Regenerate title (host regenerate_thread_title). */
+  readonly onRegenerateTitle: (threadId: string) => void;
+  /** The row menu's Delete (asks first, then host delete_thread). */
+  readonly onDelete: (threadId: string) => void;
+  /** A menu action that failed on this screen (copy without a clipboard). */
+  readonly onError: (message: string) => void;
   /** Marks one thread read; false when it could not be marked (the row returns to Priority). */
   readonly onMarkRead: (threadId: string) => Promise<boolean>;
   readonly providers: ReadonlyArray<import("@goat2/contracts-rs").ServerProviderEntry> | null;
@@ -45,6 +80,7 @@ export declare const NewThreadToolbar: ComponentType;
 export declare const NewThreadCanvas: ComponentType<{ readonly children: ReactNode }>;
 /** The header's thread panel control for the new thread's details card (v1 PanelLayoutControls, thread panel only). */
 export declare const NewThreadDetailsToggle: ComponentType;
+export declare const V1ThreadDetailsPopover: ComponentType<{ threadId: string; card: import("@goat2/contracts-rs").ThreadCard; cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>; agents?: ReactNode }>;
 /** After a started thread: the next new thread starts on the project checkout (v1 drops the draft after a send). */
 export declare function resetNewThreadWorkspace(): void;
 /** Thread mode publishes the host's projects for v1's project lists (the hero's picker). */
@@ -260,6 +296,9 @@ export declare const V1ThreadRightPanel: ComponentType<{
   } | null | undefined;
   /** P3-B: Ask in a Browser tab hands its page here (the thread's composer). Absent: no composer, Ask is hidden. */
   readonly onAsk?: ((page: { readonly url: string; readonly title: string }) => void) | undefined;
+  readonly onOpenThread?: ((threadId: string) => void) | undefined;
+  readonly agentsCount?: number | undefined;
+  readonly agentsSurface?: ((selectedAgentKey: string | undefined, selectionRevision: number | undefined) => ReactNode) | undefined;
 }>;
 /** P3-B: the app-root host of built-in browser tabs (v1 ElectronBrowserHost's role; seam goat2/browser/
  * Goat2BrowserHost.tsx). Mount once inside a V1Boundary; renders nothing outside the desktop app. A tab's <webview>
@@ -274,7 +313,14 @@ export declare function useThreadRightPanel(threadId: string | null): {
   readonly toggle: () => void;
   readonly toggleMaximized: () => void;
   readonly close: () => void;
+  readonly openAgents: (selectedAgentKey?: string) => void;
 };
+export declare const V1AgentsDetailsSection: ComponentType<{
+  readonly threadId: string;
+  readonly card: import("@goat2/contracts-rs").ThreadCard;
+  readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
+  readonly onOpenThread: (threadId: string) => void;
+}>;
 export declare const V1ThreadTimeline: ComponentType<{
   threadId: string;
   lines: ReadonlyArray<import("@goat2/contracts-rs").LogLine>;

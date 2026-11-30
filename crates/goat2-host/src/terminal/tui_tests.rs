@@ -14,7 +14,7 @@ use tokio::sync::broadcast;
 use super::fake_core::FakeCore;
 use super::{TerminalConfig, TerminalService, tui::LAUNCH_SOCKET};
 use crate::api::{CommandReply, ThreadLive, WsHost};
-use crate::core::actor::Msg;
+use crate::core::actor::{Msg, TUI_HOLDS};
 use crate::core::{ChildOutcome, Host, HostOptions};
 use crate::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use crate::engine::{
@@ -83,6 +83,17 @@ async fn host(
     driver: &EngineDriver,
     generation: u64,
 ) -> (Host, FakeEngine) {
+    host_with_terminal_dir(root, socket, driver, generation, root).await
+}
+
+/// [host] whose terminal service keeps its TUI markers under `terminal_dir`.
+async fn host_with_terminal_dir(
+    root: &Path,
+    socket: &Path,
+    driver: &EngineDriver,
+    generation: u64,
+    terminal_dir: &Path,
+) -> (Host, FakeEngine) {
     let fake = FakeEngine::new(FakeScript {
         auto_finish: false,
         ..Default::default()
@@ -131,7 +142,7 @@ async fn host(
     .unwrap();
     Arc::get_mut(&mut host.inner).unwrap().terminals =
         Arc::new(TerminalService::new(TerminalConfig {
-            data_dir: root.to_owned(),
+            data_dir: terminal_dir.to_owned(),
             socket: socket.to_owned(),
             hc_program: None,
             history_lines: 5_000,
@@ -643,6 +654,118 @@ fn quit_tui(core: &FakeCore, terminal: &str) {
         terminal,
         json!({"reason":"exited", "exit_code":0}),
     );
+}
+
+/// P3-T: a send refused because the terminal UI holds the session applied nothing, so the UI's
+/// Resend (same clientRequestId and arguments) after the terminal exits is accepted, once. The id
+/// stays bound to its arguments, and the accepted reply is cached as before.
+#[tokio::test]
+async fn a_send_refused_by_the_tui_hold_is_accepted_when_resent_after_the_terminal_exits() {
+    let data = tempfile::tempdir().unwrap();
+    let root = data.path();
+    let core = FakeCore::start(vec![]).await;
+    let driver = EngineDriver::Codex;
+    let (host, fake) = host(root, &core.socket, &driver, 1).await;
+    let id = create(
+        &host,
+        &driver,
+        json!({"binaryPath":"/opt/test/codex", "homePath":root.join("home")}),
+    )
+    .await;
+    first_run(&host, &fake, &id).await;
+    let tui = open_tui(&host, &id, "open", 90)
+        .await
+        .unwrap()
+        .terminal
+        .unwrap();
+
+    let refused = send(&host, &id, "followup", "resend").await.unwrap_err();
+    assert_eq!(
+        (refused.reason.as_str(), refused.message.as_str()),
+        ("not_allowed", TUI_HOLDS)
+    );
+    assert_eq!(
+        send(&host, &id, "steer", "resend")
+            .await
+            .unwrap_err()
+            .reason,
+        "idempotency_conflict"
+    );
+
+    quit_tui(&core, &tui.terminal_id);
+    let (mut events, _) = host.watch_thread(&id);
+    let accepted = send(&host, &id, "followup", "resend").await.unwrap();
+    assert_eq!(accepted.deduped, None);
+    assert!(accepted.input_id.is_some());
+    line(&mut events, |event| {
+        matches!(event, LogEvent::RunAccepted(_))
+    })
+    .await;
+    let again = send(&host, &id, "followup", "resend").await.unwrap();
+    assert_eq!(again.deduped, Some(true));
+    assert_eq!(again.input_id, accepted.input_id);
+    let recorded = host
+        .store()
+        .read_after(&id, 0)
+        .unwrap()
+        .into_iter()
+        .filter(|line| {
+            matches!(&line.event, LogEvent::InputAccepted(input) if input.client_request_id == "resend")
+        })
+        .count();
+    assert_eq!(recorded, 1);
+    host.shutdown().await;
+}
+
+/// P3-T review P2: start_thread creates the thread, and a worker's `child.started` in its
+/// parent's log, before it sends the first message. The new thread checks the terminal UI hold
+/// first; when the terminal core cannot tell (here the stat of the TUI marker fails: its
+/// `threads` folder is a file), that passing refusal comes back after the thread exists. It is
+/// replayed for the clientRequestId: a repeat starts no second thread, writes no second
+/// `child.started` and takes no second child slot.
+#[tokio::test]
+async fn a_start_whose_first_send_is_refused_is_replayed_without_a_second_thread() {
+    let data = tempfile::tempdir().unwrap();
+    let root = data.path();
+    let core = FakeCore::start(vec![]).await;
+    let driver = EngineDriver::Codex;
+    let terminal_dir = root.join("terminal-data");
+    std::fs::create_dir_all(&terminal_dir).unwrap();
+    std::fs::write(terminal_dir.join("threads"), b"not a folder").unwrap();
+    let (host, _fake) = host_with_terminal_dir(root, &core.socket, &driver, 1, &terminal_dir).await;
+    let parent = create(
+        &host,
+        &driver,
+        json!({"binaryPath":"/opt/test/codex", "homePath":root.join("home")}),
+    )
+    .await;
+    let start = json!({"type":"start_thread", "kind":"worker", "title":"child", "parent":parent,
+        "modelSelection":{"instanceId":INSTANCE, "model":"test-model"}, "text":"task"});
+
+    let refused = command(&host, start.clone(), "child").await.unwrap_err();
+    assert_eq!(refused.reason, "not_available");
+    assert!(
+        refused.message.starts_with("Could not verify"),
+        "{refused:?}"
+    );
+    assert_eq!(command(&host, start, "child").await.unwrap_err(), refused);
+
+    let children = host
+        .store()
+        .cards()
+        .iter()
+        .filter(|card| card.parent.as_ref().is_some_and(|p| p.thread_id == parent))
+        .count();
+    assert_eq!(children, 1);
+    let started = host
+        .store()
+        .read_after(&parent, 0)
+        .unwrap()
+        .into_iter()
+        .filter(|line| matches!(line.event, LogEvent::ChildStarted(_)))
+        .count();
+    assert_eq!(started, 1);
+    host.shutdown().await;
 }
 
 /// Lane E P2: a child's report queued while the terminal UI holds the parent starts the parent's

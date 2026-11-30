@@ -44,6 +44,29 @@ pub struct HomeSeen {
     pub ready: bool,
 }
 
+/// Where handing the lead back to Home stands, as the leader sees it (Settings > Home).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(
+    tag = "state",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum HandBack {
+    /// Home does not answer this leader.
+    WaitingForHome,
+    /// Home answers and is catching up on the log.
+    CatchingUp,
+    /// Home is caught up and steady; it leads again after `remaining_ms` more (at 0 it still waits
+    /// until it has every entry and answered within two heartbeats).
+    Steady { steady_ms: u64, remaining_ms: u64 },
+    /// Home dropped out recently: the hand-back waits at least `remaining_ms`, the later of the
+    /// flap hold's end and the 5 steady minutes counted from now.
+    FlapHold { remaining_ms: u64 },
+    /// The lead was handed to Home; quick retries may follow for up to 2 minutes
+    /// ([`RETRY_WINDOW`]) while it takes over.
+    Handing,
+}
+
 /// Leader-side memory of how Home has been doing in this term.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct HomeReclaim {
@@ -82,12 +105,16 @@ impl HomeReclaim {
         if let Some((_, last, until)) = self.retry {
             if now >= until {
                 self.retry = None;
-            } else if !seen.answering {
+            } else if !seen.answering && self.answering {
                 // Home dropped out after the attempt: no more quick retries, the flap hold applies.
                 self.retry = None;
                 self.drops.push_back(now);
                 self.steady_since = None;
                 self.answering = false;
+                return false;
+            } else if !seen.answering {
+                // Not acked yet in this term (a new leader's ack table starts empty, openraft
+                // proposer/leader.rs:151): wait for the next look, keep the retry.
                 return false;
             } else if seen.ready && self.drops.is_empty() && now.saturating_sub(last) >= RETRY_GAP {
                 return true;
@@ -119,8 +146,45 @@ impl HomeReclaim {
             Some((h, _, until)) if Some(h) == home => until,
             _ => now + RETRY_WINDOW,
         };
-        *self = Self::default();
+        // Keep what was last seen in this term: a drop on the next look still counts as one.
+        let (about, answering) = (self.about, self.answering);
+        *self = Self {
+            about,
+            answering,
+            ..Self::default()
+        };
         self.retry = home.map(|home| (home, now, until));
+    }
+
+    /// Where the hand-back stands after the last look at `now`.
+    pub fn progress(&self, now: Duration) -> HandBack {
+        let ms = |d: Duration| d.as_millis() as u64;
+        if self.retry.is_some() {
+            return HandBack::Handing;
+        }
+        if !self.answering {
+            return HandBack::WaitingForHome;
+        }
+        if let Some(&last) = self.drops.back() {
+            let flap_left = FLAP_WINDOW.saturating_sub(now.saturating_sub(last));
+            let stable_left = match self.steady_since {
+                Some(since) => RECLAIM_STABLE.saturating_sub(now.saturating_sub(since)),
+                None => RECLAIM_STABLE,
+            };
+            return HandBack::FlapHold {
+                remaining_ms: ms(flap_left.max(stable_left)),
+            };
+        }
+        match self.steady_since {
+            None => HandBack::CatchingUp,
+            Some(since) => {
+                let steady = now.saturating_sub(since);
+                HandBack::Steady {
+                    steady_ms: ms(steady),
+                    remaining_ms: ms(RECLAIM_STABLE.saturating_sub(steady)),
+                }
+            }
+        }
     }
 
     /// Not leading, or no Home to hand to, at this look: the steady count stops; a pending retry
@@ -148,6 +212,7 @@ pub(crate) async fn run_home_reclaim(
     state: StateMachineStore,
     ack_within: Duration,
     heartbeat: Duration,
+    progress: tokio::sync::watch::Sender<Option<HandBack>>,
 ) {
     let start = tokio::time::Instant::now();
     let mut policy = HomeReclaim::default();
@@ -156,10 +221,15 @@ pub(crate) async fn run_home_reclaim(
         tick.tick().await;
         let Some(seen) = look(id, &raft, &state, ack_within, heartbeat).await else {
             policy.reset();
+            progress.send_if_modified(|p| p.take().is_some());
             continue;
         };
-        if policy.observe(start.elapsed(), seen) {
+        let hand_over = policy.observe(start.elapsed(), seen);
+        if hand_over {
             policy.transferred(start.elapsed());
+        }
+        progress.send_replace(Some(policy.progress(start.elapsed())));
+        if hand_over {
             let _ = raft.trigger().transfer_leader(seen.home).await;
         }
     }
@@ -227,6 +297,38 @@ mod tests {
 
     fn run(p: &mut HomeReclaim, from: u64, to: u64, s: HomeSeen) -> Option<u64> {
         (from..to).find(|&t| p.observe(S * t as u32, s))
+    }
+
+    #[test]
+    fn progress_reports_each_stage_of_the_hand_back() {
+        let mut p = HomeReclaim::default();
+        p.observe(Duration::ZERO, seen(1, 1, false));
+        assert_eq!(p.progress(Duration::ZERO), HandBack::WaitingForHome);
+        let lagging = HomeSeen {
+            ready: false,
+            ..seen(1, 1, true)
+        };
+        p.observe(S, lagging);
+        assert_eq!(p.progress(S), HandBack::CatchingUp);
+        p.observe(S * 2, seen(1, 1, true));
+        assert_eq!(
+            p.progress(S * 62),
+            HandBack::Steady {
+                steady_ms: 60_000,
+                remaining_ms: 240_000
+            }
+        );
+        p.observe(S * 63, seen(1, 1, false));
+        assert_eq!(p.progress(S * 63), HandBack::WaitingForHome);
+        p.observe(S * 64, seen(1, 1, true));
+        assert_eq!(
+            p.progress(S * 64),
+            HandBack::FlapHold {
+                remaining_ms: 599_000
+            }
+        );
+        p.transferred(S * 65);
+        assert_eq!(p.progress(S * 65), HandBack::Handing);
     }
 
     #[test]
@@ -385,5 +487,15 @@ mod tests {
         );
         // Ready from 100: 5 minutes would be 400, the drop holds until 680.
         assert_eq!(run(&mut p, 100, 2000, seen(1, 2, true)), Some(680));
+    }
+
+    #[test]
+    fn a_new_term_without_an_ack_yet_keeps_the_quick_retry() {
+        let mut p = HomeReclaim::default();
+        assert_eq!(run(&mut p, 0, 400, seen(1, 2, true)), Some(300));
+        p.transferred(S * 300);
+        // New term after the failed transfer: the first look has no ack from Home yet.
+        assert_eq!(run(&mut p, 301, 302, seen(1, 3, false)), None);
+        assert_eq!(run(&mut p, 302, 400, seen(1, 3, true)), Some(320));
     }
 }

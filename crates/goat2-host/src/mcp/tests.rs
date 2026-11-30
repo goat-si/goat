@@ -8,11 +8,21 @@ struct Fake {
     calls: AtomicUsize,
     /// Some: keyed outcomes are kept under this dir (as the host's data dir).
     dir: Option<std::path::PathBuf>,
+    /// Some: the host's own keyed store, asked on every keyed call (as Host::keys).
+    keys: std::sync::Mutex<Option<keys::KeysHandle>>,
+    /// thread.start settles its own key (as a P5-M operation producer would).
+    settles_own: bool,
 }
 #[async_trait]
 impl McpHost for Fake {
     fn data_dir(&self) -> Option<std::path::PathBuf> {
         self.dir.clone()
+    }
+    fn keys(&self) -> Option<keys::KeysHandle> {
+        self.keys.lock().unwrap().clone()
+    }
+    fn settles_own_key(&self, path: &str) -> bool {
+        self.settles_own && path == "thread.start"
     }
     fn grant(&self, token: &str) -> Option<McpGrant> {
         match token {
@@ -40,6 +50,12 @@ impl McpHost for Fake {
         })
     }
     async fn thread_start(&self, c: &api::Caller, a: api::ThreadStartArgs) -> SurfaceResult {
+        if self.settles_own {
+            if a.task == "parallel" {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            return self.domain_thread_start(c, a);
+        }
         let count = self.calls.fetch_add(1, Ordering::SeqCst);
         if a.task == "parallel" {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -90,6 +106,12 @@ impl McpHost for Fake {
     async fn request_ask(&self, _: &api::Caller, _: api::RequestAskArgs) -> SurfaceResult {
         SurfaceResult::ok(json!({}))
     }
+    async fn html_render(&self, _: &api::Caller, a: api::HtmlRenderArgs) -> SurfaceResult {
+        let n = self.calls.fetch_add(1, Ordering::SeqCst);
+        SurfaceResult::ok(
+            json!({"htmlRender":{"attachmentId":format!("html-{n}"),"title":a.title}}),
+        )
+    }
     async fn thread_organize(
         &self,
         _: &api::Caller,
@@ -98,6 +120,49 @@ impl McpHost for Fake {
         SurfaceResult::ok(json!({}))
     }
 }
+impl Fake {
+    /// thread.start as a domain that settles its own key: the first call is refused and
+    /// released; later ones admit their accepted answer in the store (as P5-M's producers).
+    fn domain_thread_start(&self, c: &api::Caller, a: api::ThreadStartArgs) -> SurfaceResult {
+        let count = self.calls.fetch_add(1, Ordering::SeqCst);
+        if a.task == "early" {
+            // Refused before the domain touched the key (as a check that fails first).
+            return SurfaceResult::err(
+                ErrorCode::FailedPrecondition,
+                "not_empty",
+                "Refused before admission",
+                false,
+            );
+        }
+        let store = self.keys().unwrap().durable().unwrap().clone();
+        let key = keys::key_for(
+            c.thread_id.as_str(),
+            "thread.start",
+            a.client_request_id.as_deref().unwrap(),
+        );
+        if count == 0 {
+            store.with_db(|db| store.release_in(db, &key)).unwrap();
+            return SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "provider_unavailable",
+                "No effect ran",
+                true,
+            );
+        }
+        let accepted = SurfaceResult::ok(json!({"accepted": a.task}));
+        store
+            .with_db(|db| {
+                let tx = db.transaction()?;
+                let state = store.state_in(&tx, &key)?.expect("reserved by the router");
+                assert_eq!((state.state.as_str(), state.this_boot), ("running", true));
+                store.admit_in(&tx, &key, &accepted)?;
+                tx.commit()
+            })
+            .unwrap();
+        accepted
+    }
+}
+
 async fn serve() -> (String, Arc<Fake>) {
     serve_with(None).await
 }
@@ -244,6 +309,8 @@ fn registry_rules_and_examples() {
                 }
                 "user.send" => serde_json::from_value::<api::UserSendArgs>(a).map(|_| ()),
                 "request.ask" => serde_json::from_value::<api::RequestAskArgs>(a).map(|_| ()),
+                "html.render" => serde_json::from_value::<api::HtmlRenderArgs>(a)
+                    .map(|a| assert_eq!(a.check(), Ok(()))),
                 _ => Ok(()),
             };
             assert!(decoded.is_ok(), "{}: {decoded:?}", e["path"]);
@@ -277,6 +344,7 @@ fn registry_schema_fields_match_structs() {
             "thread.report_result" => fields::<api::ReportResultArgs>(e),
             "user.send" => fields::<api::UserSendArgs>(e),
             "request.ask" => fields::<api::RequestAskArgs>(e),
+            "html.render" => fields::<api::HtmlRenderArgs>(e),
             _ => (),
         }
     }
@@ -410,6 +478,138 @@ async fn an_unavailable_keyed_store_refuses_keyed_calls() {
     assert_eq!(host.calls.load(Ordering::SeqCst), 0, "nothing ran");
 }
 
+/// A path whose handler settles its own key: the router reserves it but writes no settlement
+/// (the row stays as the domain left it); retries read the store (the admitted answer, then the
+/// domain's final settlement), and a refusal before the domain took the key is settled by the
+/// router.
+#[cfg(not(windows))] // keyed outcomes are memory-only on Windows (lane E)
+#[tokio::test]
+async fn a_path_that_settles_its_own_key_is_not_settled_by_the_router() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Arc::new(Fake {
+        settles_own: true,
+        ..Fake::default()
+    });
+    *host.keys.lock().unwrap() = Some(keys::open_handle(Some(dir.path().to_path_buf())));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    tokio::spawn(axum::serve(listener, router(host.clone())).into_future());
+    let keyed = |task: &str, id: &str| json!({"path":"thread.start","args":{"task":task,"clientRequestId":id}});
+    let store = host.keys().unwrap().durable().unwrap().clone();
+    // Refused and released by the domain: the key runs again.
+    let failed = call(&url, "good", "goat_call", keyed("op", "r")).await;
+    assert_eq!(
+        failed["error"]["reason"], "provider_unavailable",
+        "{failed}"
+    );
+    let retried = call(&url, "good", "goat_call", keyed("op", "r")).await;
+    assert_eq!(retried["status"], "ok", "ran again: {retried}");
+    // Admitted: the router settled nothing, and a retry replays the accepted answer from the store.
+    let k = keys::key_for("good", "thread.start", "r");
+    let row = store.with_db(|db| store.state_in(db, &k)).unwrap().unwrap();
+    assert_eq!(
+        row.state, "admitted",
+        "the domain's admission, not a router settlement"
+    );
+    let again = call(&url, "good", "goat_call", keyed("op", "r")).await;
+    assert_eq!(again, retried, "replayed from the store");
+    assert_eq!(host.calls.load(Ordering::SeqCst), 2);
+    // The domain completes later: retries now read the final answer, never the accepted one.
+    store
+        .with_db(|db| {
+            store.complete_in(
+                db,
+                &k,
+                &SurfaceResult::ok(json!({"final": true})),
+                keys::now_ms(),
+            )
+        })
+        .unwrap();
+    let done = call(&url, "good", "goat_call", keyed("op", "r")).await;
+    assert_eq!(done["value"]["final"], true, "{done}");
+    // Or settles it unknown: retries read outcome_unknown.
+    let u = call(&url, "good", "goat_call", keyed("op", "u")).await;
+    assert_eq!(u["status"], "ok");
+    store
+        .with_db(|db| store.unknown_in(db, &keys::key_for("good", "thread.start", "u")))
+        .unwrap();
+    let unknown = call(&url, "good", "goat_call", keyed("op", "u")).await;
+    assert_eq!(unknown["error"]["reason"], "outcome_unknown", "{unknown}");
+    // Refused before the domain took the key: the router settles the row it reserved (a
+    // non-retryable refusal is kept), so nothing is left running (review P2).
+    let refused = call(&url, "good", "goat_call", keyed("early", "early")).await;
+    assert_eq!(refused["error"]["reason"], "not_empty", "{refused}");
+    let row = store
+        .with_db(|db| store.state_in(db, &keys::key_for("good", "thread.start", "early")))
+        .unwrap()
+        .expect("kept");
+    assert_eq!(row.state, "completed");
+    let replayed = call(&url, "good", "goat_call", keyed("early", "early")).await;
+    assert_eq!(replayed, refused, "the refusal replays");
+}
+
+/// P5-M review: when the router cannot confirm the key's state after a self-settling handler
+/// (the store fails), every waiter gets outcome_unknown, never the handler's accepted answer,
+/// and the key is not run again.
+#[cfg(not(windows))] // keyed outcomes are memory-only on Windows (lane E)
+#[tokio::test]
+async fn an_unconfirmed_self_settled_key_answers_unknown_to_every_waiter() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Arc::new(Fake {
+        settles_own: true,
+        ..Fake::default()
+    });
+    *host.keys.lock().unwrap() = Some(keys::open_handle(Some(dir.path().to_path_buf())));
+    // The fake fails its first call: spend it on another key first.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    tokio::spawn(axum::serve(listener, router(host.clone())).into_future());
+    let keyed = |task: &str, id: &str| json!({"path":"thread.start","args":{"task":task,"clientRequestId":id}});
+    let _ = call(&url, "good", "goat_call", keyed("warm", "warm")).await;
+    let store = host.keys().unwrap().durable().unwrap().clone();
+    // The handler's admission (1st with_db) commits; the router's confirmation (2nd) fails.
+    store
+        .fail_with_db
+        .store(2, std::sync::atomic::Ordering::SeqCst);
+    let (a, b) = tokio::join!(
+        call(&url, "good", "goat_call", keyed("parallel", "p")),
+        call(&url, "good", "goat_call", keyed("parallel", "p")),
+    );
+    assert_eq!(a["error"]["reason"], "outcome_unknown", "{a}");
+    assert_eq!(b["error"]["reason"], "outcome_unknown", "{b}");
+    let calls = host.calls.load(Ordering::SeqCst);
+    // A retry never runs it again (the admitted row replays its answer in this start).
+    let retry = call(&url, "good", "goat_call", keyed("parallel", "p")).await;
+    assert_eq!(
+        host.calls.load(Ordering::SeqCst),
+        calls,
+        "not run again: {retry}"
+    );
+}
+
+/// Keys-domains review P2: the router asks the host for its store on every keyed call, so a
+/// store that opens after the router was built is used (the host reopens an unavailable one).
+#[cfg(not(windows))] // keyed outcomes are memory-only on Windows (lane E)
+#[tokio::test]
+async fn the_router_uses_the_hosts_store_once_it_opens() {
+    let (url, host) = serve().await;
+    *host.keys.lock().unwrap() = Some(keys::KeysHandle(keys::Keys::Unavailable));
+    let keyed =
+        |id: &str| json!({"path":"thread.start","args":{"task":"one","clientRequestId":id}});
+    let r = call(&url, "good", "goat_call", keyed("k")).await;
+    assert_eq!(r["error"]["reason"], "storage_failed", "{r}");
+    assert_eq!(host.calls.load(Ordering::SeqCst), 0, "nothing ran");
+    let dir = tempfile::tempdir().unwrap();
+    *host.keys.lock().unwrap() = Some(keys::open_handle(Some(dir.path().to_path_buf())));
+    let r = call(&url, "good", "goat_call", keyed("k")).await;
+    assert_eq!(r["status"], "ok", "{r}");
+    assert_eq!(host.calls.load(Ordering::SeqCst), 1);
+    assert!(
+        dir.path().join("mcp-keys").join("mcp-keys.sqlite").exists(),
+        "kept durably"
+    );
+}
+
 /// Review r2 P1 (v1 settlementOf): an internal failure that may have had effects keeps its key
 /// as unknown, never as a replayable or expiring outcome.
 #[cfg(not(windows))] // keyed outcomes are memory-only on Windows (lane E)
@@ -457,6 +657,11 @@ fn settlement_follows_v1_failure_classes() {
             Settle::Unknown,
         ),
         // GOAT 2 rows
+        // html.render gave up before anything was kept: a keyed retry runs again.
+        (
+            err(ErrorCode::Timeout, "render_timeout", true),
+            Settle::Release,
+        ),
         (
             err(ErrorCode::ResourceExhausted, "child_budget", true),
             Settle::Release,

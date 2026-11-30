@@ -10,4 +10,26 @@ import type { TurnItemStatus } from "./TurnItemStatus.ts";
  * fold clamps title and task to 200 characters and model to 64 before serialization; readers
  * reject overlong values.
  */
-export type NativeAgentSummary = { driver: EngineDriver, subagentId: string, runId: RunId, status: TurnItemStatus, title?: string, task?: string, model?: string, childThreadId?: ThreadId, firstSeq: number, lastSeq: number, firstAt: string, lastAt: string, };
+export type NativeAgentSummary = { driver: EngineDriver, subagentId: string,
+/**
+ * TurnItem id of the latest subagent item that updated this entry: the id a live
+ * `item_started` or a later `item.completed` for the same item carries. A subagent can
+ * span several items (spawn, input, wait); the ones between first and latest are not kept,
+ * so a client maps an older item through the loaded items. Absent in entries folded before
+ * this field; null is invalid; 1..=256 UTF-16 units like `subagentId`. The thread-store
+ * fold sets it on every update and leaves out an item id outside that bound.
+ */
+itemId?: string,
+/**
+ * TurnItem id of the item that created this entry; fixed like `firstSeq`. Absent in
+ * entries folded before this field; null is invalid; bounded like `itemId`.
+ */
+firstItemId?: string,
+/**
+ * `TurnItem.ordinal` of the same latest item that sets `itemId`, `runId` and `lastSeq`, so
+ * a client can order a live item of the same run (which has an ordinal but no log seq)
+ * against this snapshot. The thread-store fold sets it on insert and on every update, also
+ * when that item's id is left out for being out of bound. Absent in entries folded before
+ * this field: the order against a live item is then unknown. Null is invalid.
+ */
+itemOrdinal?: number, runId: RunId, status: TurnItemStatus, title?: string, task?: string, model?: string, childThreadId?: ThreadId, firstSeq: number, lastSeq: number, firstAt: string, lastAt: string, };

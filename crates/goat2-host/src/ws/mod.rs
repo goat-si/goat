@@ -1,6 +1,6 @@
 //! Authenticated WebSocket subscriptions for the UI.
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -25,8 +25,8 @@ use axum::{
 };
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
-    CardCursor, ClientFrame, Epoch, HostFrame, ItemId, LogLine, ResetReason, ThreadCursor,
-    ThreadId, TurnItem, limits,
+    AgentCursorPhase, AgentCursorSnapshot, BotId, CardCursor, ClientFrame, Epoch, HostFrame,
+    ItemId, LogLine, ResetReason, ThreadCursor, ThreadId, TurnItem, limits,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -63,7 +63,8 @@ pub(crate) fn test_listener() -> tokio::net::TcpListener {
 pub struct WsOptions {
     pub ping_interval: Duration,
     /// Bytes a connection may have queued for the client; past it, subscription frames are
-    /// dropped and the subscription resets once the client has caught up (PRD perf.md).
+    /// dropped and the subscription answers its client's cursor again once the client has caught
+    /// up (PRD perf.md #14 invariant 6: a resume, a reset only when the store answers one).
     pub queue_cap_bytes: usize,
     /// Text deltas are coalesced per item for this long, or up to `coalesce_bytes`.
     pub coalesce: Duration,
@@ -123,7 +124,7 @@ async fn upgrade(
 /// A connection's outgoing queue, counted in bytes. The connection's own sender (command
 /// results, errors, pings) never drops a frame; a subscription's sender ([Tx::for_subscription])
 /// drops its frames once the queue is over the cap and remembers it, so the subscription can
-/// start over when the client has caught up.
+/// resume from its client's cursor when the client has caught up.
 /// Not a frame: put on a connection's queue after the first cards frames, it tells the socket
 /// writer to call [WsHost::cards_caught_up] once every frame before it was written (a failed
 /// write ends the connection first, so it never fires for frames that did not go out). Frames
@@ -163,11 +164,11 @@ impl Tx {
             ..self.clone()
         }
     }
-    /// The same queue without the drop: a reset's replay and snapshot, a full card list and a
+    /// The same queue without the drop: a replay and snapshot, a cards answer and a
     /// providers list always go out whole (a replay larger than the cap would otherwise drop its
-    /// own frames and reset forever). Memory: every reset first waits until the whole queue is
+    /// own frames and recover forever). Memory: every recovery first waits until the whole queue is
     /// under half the cap ([Tx::wait_drained]) and a large flush goes out whole only then, so the
-    /// queue holds at most half the cap, the bursts in flight (one per resetting subscription)
+    /// queue holds at most half the cap, the bursts in flight (one per recovering subscription)
     /// and a cap of live frames; after a burst call [Tx::burst_done].
     fn unbounded(&self) -> Self {
         Self {
@@ -189,11 +190,12 @@ impl Tx {
             .saturating_sub(self.sent.load(Ordering::SeqCst));
         usize::try_from(unread).unwrap_or(usize::MAX)
     }
-    /// The queue has room for a whole burst: under half the cap, as a reset waits for.
+    /// The queue has room for a whole burst: under half the cap, as a recovery waits for.
     fn has_burst_room(&self) -> bool {
         self.queued.load(Ordering::SeqCst) <= self.cap / 2
     }
-    /// Treat this subscription as behind: it resets once the client has caught up.
+    /// Treat this subscription as behind: it answers its client's cursor again once the client
+    /// has caught up.
     fn mark_behind(&self) {
         if let Some(dropped) = &self.dropped {
             dropped.store(true, Ordering::SeqCst);
@@ -364,7 +366,7 @@ async fn connection(socket: WebSocket, app: App) {
                             continue;
                         }
                         match frame {
-                            ClientFrame::SubscribeCards { sub_id, after } => {
+                            ClientFrame::SubscribeCards { include_remote: _, sub_id, after } => {
                                 if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
                                 let host=app.host.clone(); let tx=tx.for_subscription(); let id=sub_id.clone();
                                 let handle=tokio::spawn(async move { cards(host,tx,id,after).await }); subs.insert(sub_id,(handle,None));
@@ -578,13 +580,12 @@ async fn providers(
 /// Each card is judged against its own thread's last one, never against the newest card of any
 /// thread: a global high-water mark dropped X's card 9 and X kept an old card until its next
 /// change (lane D, Part 1 demo criterion 2: a thread waiting for a run slot read idle). The
-/// cursor handed to the client stays the highest cardSeq the subscription has covered.
+/// cursor handed to the client is the store's ([cards_answer]).
 #[derive(Debug, Default)]
 struct CardsSeen {
     /// Cards at or below this were in the client's cache when it subscribed (its resume cursor).
     floor: u64,
     by_thread: HashMap<ThreadId, u64>,
-    cursor: u64,
 }
 
 impl CardsSeen {
@@ -592,7 +593,6 @@ impl CardsSeen {
         Self {
             floor,
             by_thread: HashMap::new(),
-            cursor: floor,
         }
     }
 
@@ -603,7 +603,6 @@ impl CardsSeen {
             return false;
         }
         self.by_thread.insert(thread.clone(), card_seq);
-        self.cursor = self.cursor.max(card_seq);
         true
     }
 }
@@ -699,163 +698,171 @@ async fn fleet(
 async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<CardCursor>) {
     let full = tx.unbounded();
     let mut rx = host.watch_cards();
-    let store = host.store();
-    // The store's cursor contract: other epoch, past the end, or before a deletion (no
-    // tombstones in Part 1) answers every card plus a reset.
-    let read = store.cards_after(after.as_ref());
-    let epoch = read.cursor.epoch.clone();
-    let mut seen = CardsSeen::from_cursor(match (&read.reset, &after) {
+    let mut client = CardsClient {
+        cursor: after,
+        bots: HashSet::new(),
+    };
+    let mut seen = cards_answer(&host, &full, &sub_id, &mut client);
+    // The writer calls cards_caught_up once these frames are on the socket (P5-S backfill).
+    let _ = full.inner.send(AFTER_CARDS_SENT.to_owned());
+    tx.burst_done();
+    loop {
+        // Dropped over the cap, or the card feed overflowed this receiver: once the client has
+        // read the queue down, it gets the answer for its own cursor, as a new subscription with
+        // that cursor would (PRD perf.md #14 invariant 6). cards_reset only when the store
+        // answers one for that cursor, never because of the overflow itself.
+        let mut lagged = tx.behind();
+        if !lagged {
+            match rx.recv().await {
+                Ok(CardUpdate::Changed(card)) if seen.fresh(&card.id, card.card_seq) => {
+                    send(
+                        &tx,
+                        HostFrame::CardChanged {
+                            sub_id: sub_id.clone(),
+                            card: Box::new((*card).clone()),
+                        },
+                    );
+                }
+                Ok(CardUpdate::Removed {
+                    thread_id,
+                    card_seq,
+                }) if seen.fresh(&thread_id, card_seq) => {
+                    send(
+                        &tx,
+                        HostFrame::CardRemoved {
+                            machine: None,
+                            sub_id: sub_id.clone(),
+                            thread_id,
+                            card_seq,
+                        },
+                    );
+                }
+                Ok(CardUpdate::BotChanged(bot)) => {
+                    client.bots.insert(bot.bot_id.clone());
+                    send(
+                        &tx,
+                        HostFrame::BotChanged {
+                            sub_id: sub_id.clone(),
+                            bot: Box::new((*bot).clone()),
+                        },
+                    );
+                }
+                Ok(CardUpdate::BotRemoved { bot_id }) => {
+                    send(
+                        &tx,
+                        HostFrame::BotRemoved {
+                            sub_id: sub_id.clone(),
+                            bot_id: bot_id.clone(),
+                        },
+                    );
+                    // Queued unless this subscription is dropping (the first drop makes every
+                    // later frame drop too); a dropped removal is sent again by the answer.
+                    if !tx.behind() {
+                        client.bots.remove(&bot_id);
+                    }
+                }
+                Ok(_) => {}
+                Err(broadcast::error::RecvError::Lagged(_)) => lagged = true,
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+        if lagged {
+            tx.wait_drained().await;
+            // A fresh receiver: the old one may have overflowed again while the queue drained,
+            // which would send a second answer right after this one.
+            rx = host.watch_cards();
+            seen = cards_answer(&host, &full, &sub_id, &mut client);
+            tx.burst_done();
+        }
+    }
+}
+
+/// What a cards subscription has told its client, as far as a later answer needs it.
+struct CardsClient {
+    /// The cursor of the last `cards_caught_up` sent: the client's resume cursor (live frames do
+    /// not move it). `None` until the first answer of a subscription without a cursor.
+    cursor: Option<CardCursor>,
+    /// Bots the client may still show: every bot sent, less the removals that were queued.
+    bots: HashSet<BotId>,
+}
+
+/// The answer for the client's cursor: what a new subscription gets, and what a subscription gets
+/// once its client has read the queue down after an overflow (PRD perf.md #14 invariant 6). One
+/// function, so a reconnect and an overflow recovery always answer the same cursor the same way.
+///
+/// The store's cursor contract decides: the cards changed after the cursor, or (another epoch, a
+/// cursor past the end, or one from before a deletion: no tombstones in Part 1) every card plus
+/// `cards_reset`. Then `bot_removed` for bots the client may still show that are gone (bots have no
+/// cursor), every bot, and `cards_caught_up` with the store's cursor, which becomes the client's.
+/// `tx` is the whole-burst sender: like the first snapshot, the answer may exceed the cap once.
+fn cards_answer(
+    host: &Arc<dyn WsHost>,
+    tx: &Tx,
+    sub_id: &str,
+    client: &mut CardsClient,
+) -> CardsSeen {
+    let read = host.store().cards_after(client.cursor.as_ref());
+    let mut seen = CardsSeen::from_cursor(match (&read.reset, &client.cursor) {
         (None, Some(cursor)) => cursor.card_seq,
         _ => 0,
     });
-    if let (Some(reason), Some(_)) = (read.reset, &after) {
+    if let (Some(reason), Some(_)) = (read.reset, &client.cursor) {
         send(
-            &full,
+            tx,
             HostFrame::CardsReset {
-                sub_id: sub_id.clone(),
+                machine: None,
+                sub_id: sub_id.to_owned(),
                 reason,
-                epoch: epoch.clone(),
+                epoch: read.cursor.epoch.clone(),
             },
         );
     }
     for card in read.cards {
         if seen.fresh(&card.id, card.card_seq) {
             send(
-                &full,
+                tx,
                 HostFrame::CardChanged {
-                    sub_id: sub_id.clone(),
+                    sub_id: sub_id.to_owned(),
                     card: Box::new(card),
                 },
             );
         }
     }
-    for bot in host.bots() {
+    let bots = host.bots();
+    let current: HashSet<BotId> = bots.iter().map(|bot| bot.bot_id.clone()).collect();
+    let mut gone: Vec<BotId> = client.bots.difference(&current).cloned().collect();
+    gone.sort();
+    for bot_id in gone {
         send(
-            &full,
+            tx,
+            HostFrame::BotRemoved {
+                sub_id: sub_id.to_owned(),
+                bot_id,
+            },
+        );
+    }
+    for bot in bots {
+        send(
+            tx,
             HostFrame::BotChanged {
-                sub_id: sub_id.clone(),
+                sub_id: sub_id.to_owned(),
                 bot: Box::new(bot),
             },
         );
     }
+    // The store's cursor, read under its lock: the answer covers every change up to it, a
+    // deletion included. The newest card's seq would sit below a later deletion, and every
+    // answer for that cursor would be a reset.
     send(
-        &full,
+        tx,
         HostFrame::CardsCaughtUp {
-            sub_id: sub_id.clone(),
-            cursor: CardCursor {
-                epoch,
-                card_seq: seen.cursor,
-            },
+            remotes_truncated: Vec::new(),
+            sub_id: sub_id.to_owned(),
+            cursor: read.cursor.clone(),
         },
     );
-    // The writer calls cards_caught_up once these frames are on the socket (P5-S backfill).
-    let _ = full.inner.send(AFTER_CARDS_SENT.to_owned());
-    tx.burst_done();
-    loop {
-        if tx.behind() {
-            // Dropped over the cap: every card again once the client caught up.
-            tx.wait_drained().await;
-            // A fresh receiver: the old one may have overflowed again while the queue drained,
-            // which would send a second full list right after this one.
-            rx = host.watch_cards();
-            seen = cards_reset(&host, &tx.unbounded(), &sub_id);
-            tx.burst_done();
-            continue;
-        }
-        match rx.recv().await {
-            Ok(CardUpdate::Changed(card)) if seen.fresh(&card.id, card.card_seq) => {
-                send(
-                    &tx,
-                    HostFrame::CardChanged {
-                        sub_id: sub_id.clone(),
-                        card: Box::new((*card).clone()),
-                    },
-                );
-            }
-            Ok(CardUpdate::Removed {
-                thread_id,
-                card_seq,
-            }) if seen.fresh(&thread_id, card_seq) => {
-                send(
-                    &tx,
-                    HostFrame::CardRemoved {
-                        machine: None,
-                        sub_id: sub_id.clone(),
-                        thread_id,
-                        card_seq,
-                    },
-                );
-            }
-            Ok(CardUpdate::BotChanged(bot)) => send(
-                &tx,
-                HostFrame::BotChanged {
-                    sub_id: sub_id.clone(),
-                    bot: Box::new((*bot).clone()),
-                },
-            ),
-            Ok(CardUpdate::BotRemoved { bot_id }) => send(
-                &tx,
-                HostFrame::BotRemoved {
-                    sub_id: sub_id.clone(),
-                    bot_id,
-                },
-            ),
-            Ok(_) => {}
-            Err(broadcast::error::RecvError::Lagged(_)) => {
-                tx.wait_drained().await;
-                rx = host.watch_cards();
-                seen = cards_reset(&host, &tx.unbounded(), &sub_id);
-                tx.burst_done();
-            }
-            Err(broadcast::error::RecvError::Closed) => break,
-        }
-    }
-}
-
-/// Every card again after a reset (the client fell behind); returns the newest card seq.
-fn cards_reset(host: &Arc<dyn WsHost>, tx: &Tx, sub_id: &str) -> CardsSeen {
-    let sub_id = sub_id.to_owned();
-    let tx = tx.clone();
-    let store = host.store();
-    let epoch = store.index_epoch();
-    send(
-        &tx,
-        HostFrame::CardsReset {
-            sub_id: sub_id.clone(),
-            reason: ResetReason::TooFarBehind,
-            epoch: epoch.clone(),
-        },
-    );
-    let mut seen = CardsSeen::from_cursor(0);
-    for card in store.cards() {
-        seen.fresh(&card.id, card.card_seq);
-        send(
-            &tx,
-            HostFrame::CardChanged {
-                sub_id: sub_id.clone(),
-                card: Box::new(card),
-            },
-        );
-    }
-    for bot in host.bots() {
-        send(
-            &tx,
-            HostFrame::BotChanged {
-                sub_id: sub_id.clone(),
-                bot: Box::new(bot),
-            },
-        );
-    }
-    send(
-        &tx,
-        HostFrame::CardsCaughtUp {
-            sub_id: sub_id.clone(),
-            cursor: CardCursor {
-                epoch,
-                card_seq: seen.cursor,
-            },
-        },
-    );
+    client.cursor = Some(read.cursor);
+    client.bots = current;
     seen
 }
 
@@ -864,6 +871,50 @@ struct Replay {
     lines: Vec<LogLine>,
     last: u64,
     reset: Option<ResetReason>,
+    native: NativeAgents,
+}
+
+/// A thread's native agent history (lane A's fold, lane C C5-8) as of a replay's last line:
+/// what `thread_caught_up` carries.
+#[derive(Default)]
+struct NativeAgents {
+    agents: Vec<goat2_contracts::NativeAgentSummary>,
+    truncated: u32,
+    from: Option<u64>,
+}
+
+/// The native agents of the fold the snapshot stands for: the fold of the thread's latest
+/// checkpoint (or of its first line) with every later line up to `upto` applied, so the
+/// history matches the replay's cursor, never a newer state. `from_checkpoint` starts at that
+/// checkpoint line (or at seq 1). A tail that starts with neither gives no history (from is
+/// absent: the UI reads it as partial); only a log cut outside the store can start that way.
+fn native_agents_at(
+    id: &ThreadId,
+    epoch: &Epoch,
+    from_checkpoint: &[LogLine],
+    upto: u64,
+) -> NativeAgents {
+    let mut lines = from_checkpoint.iter().filter(|line| line.seq <= upto);
+    let Some(first) = lines.next() else {
+        return NativeAgents::default();
+    };
+    let (mut card, mut fold) = match &first.event {
+        goat2_contracts::LogEvent::Checkpoint(checkpoint) => {
+            (checkpoint.card.clone(), checkpoint.fold.clone())
+        }
+        goat2_contracts::LogEvent::ThreadCreated(created) => {
+            goat2_thread_store::fold::initial(id, created, epoch, first.seq, &first.at)
+        }
+        _ => return NativeAgents::default(),
+    };
+    for line in lines {
+        goat2_thread_store::fold::apply(&mut card, &mut fold, line);
+    }
+    NativeAgents {
+        agents: fold.native_agents,
+        truncated: fold.native_agents_truncated,
+        from: fold.native_agents_from,
+    }
 }
 fn replay(
     store: &dyn ThreadStore,
@@ -871,6 +922,27 @@ fn replay(
     after: Option<ThreadCursor>,
     forced: Option<ResetReason>,
 ) -> Result<Replay, StoreError> {
+    // A thread deleted and recreated under the same id between the reads below would mix the
+    // old thread's checkpoint with the new one's lines: read again when the epoch moved (once;
+    // a second move answers what the second read saw, and the next resume resets on the epoch).
+    let first = replay_once(store, id, after.clone(), forced)?;
+    if store.thread_epoch(id).as_ref() == Some(&first.epoch) {
+        return Ok(first);
+    }
+    replay_once(store, id, after, forced)
+}
+
+fn replay_once(
+    store: &dyn ThreadStore,
+    id: &ThreadId,
+    after: Option<ThreadCursor>,
+    forced: Option<ResetReason>,
+) -> Result<Replay, StoreError> {
+    // Read first: every seq read after it (last, the replayed lines) is at or past this
+    // checkpoint, so the native history below always folds from a checkpoint inside the replay's
+    // range (a run finishing between two later reads would otherwise put the latest checkpoint
+    // past the replay's end; review P2).
+    let checkpoint = store.latest_checkpoint_seq(id)?;
     let epoch = store
         .thread_epoch(id)
         .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
@@ -902,31 +974,41 @@ fn replay(
             .collect::<Result<Vec<_>, _>>()?
             .into_iter()
             .sum();
+        // The store's cursor contract (subscribe.rs ResetReason::TooFarBehind): more than the replay
+        // bound behind answers the latest checkpoint and a reset instead. That holds for a client
+        // the queue cap cut off too: one away longer than the bound resumes from the checkpoint,
+        // since a longer replay would cost the client more than the checkpoint does.
         if lines.len() > limits::REPLAY_MAX_EVENTS || bytes > limits::REPLAY_MAX_BYTES {
             reset = Some(ResetReason::TooFarBehind);
             start = None;
         } else {
+            // The client keeps its own copy of everything up to its cursor; the history is
+            // folded from the latest checkpoint to the replay's end.
+            let upto = lines.last().map_or(last, |line| line.seq.max(last));
+            let from = checkpoint.unwrap_or(1).saturating_sub(1);
+            let native = native_agents_at(id, &epoch, &store.read_after(id, from)?, upto);
             return Ok(Replay {
                 epoch,
                 lines,
                 last,
                 reset,
+                native,
             });
         }
     }
     let from = match start {
         Some(v) => v,
-        None => store
-            .latest_checkpoint_seq(id)?
-            .unwrap_or(1)
-            .saturating_sub(1),
+        None => checkpoint.unwrap_or(1).saturating_sub(1),
     };
     let lines = store.read_after(id, from)?;
+    let upto = lines.last().map_or(last, |line| line.seq.max(last));
+    let native = native_agents_at(id, &epoch, &lines, upto);
     Ok(Replay {
         epoch,
         lines,
         last,
         reset,
+        native,
     })
 }
 async fn do_replay(
@@ -936,7 +1018,7 @@ async fn do_replay(
     id: &ThreadId,
     after: Option<ThreadCursor>,
     forced: Option<ResetReason>,
-) -> Option<u64> {
+) -> Option<ThreadCursor> {
     let store = host.store();
     let read_id = id.clone();
     let result =
@@ -990,22 +1072,34 @@ async fn do_replay(
             },
         );
     }
+    let cursor = ThreadCursor {
+        epoch: replay.epoch,
+        seq: last,
+    };
     send(
         tx,
         HostFrame::ThreadCaughtUp {
             machine: None,
             sub_id: sub.into(),
             thread_id: id.clone(),
-            cursor: ThreadCursor {
-                epoch: replay.epoch,
-                seq: last,
-            },
-            native_agents: Vec::new(),
-            native_agents_truncated: 0,
-            native_agents_from: None,
+            cursor: cursor.clone(),
+            native_agents: replay.native.agents,
+            native_agents_truncated: replay.native.truncated,
+            native_agents_from: replay.native.from,
         },
     );
-    Some(last)
+    Some(cursor)
+}
+
+/// Why a thread subscription answers again.
+enum Again {
+    /// The client keeps what it has: lines after the last one queued for it, then the streaming
+    /// snapshot and the agent cursors. Overflow recovery (frames dropped over the cap, the live
+    /// feed lagged, a resync the queue had no room for) and a stream buffer that missed a delta:
+    /// none of them changes the log, so none needs a thread_reset (PRD perf.md #14 invariant 6).
+    Resume,
+    /// The live feed said the thread itself reset (its epoch changed): a replay with that reason.
+    Reset(ResetReason),
 }
 
 // Same wire shape as HostFrame::ItemStarted, borrowed to avoid cloning an item's body per
@@ -1046,40 +1140,45 @@ async fn thread(
 ) {
     let full = tx.unbounded();
     let (mut rx, snapshot) = host.watch_thread(&id);
-    let Some(mut last) = do_replay(&host, &full, &sub, &id, after, None).await else {
+    let Some(mut sent) = do_replay(&host, &full, &sub, &id, after, None).await else {
         return;
     };
+    // `sent` is the client's position: the last line queued for it. `last` is the last line this
+    // subscription has seen (sent or dropped), which skips live lines the replay already carried.
+    let mut last = sent.seq;
     let mut streams = Streams::default();
     streams.load(&full, &sub, &id, snapshot);
     send_running(&full, &sub, &id, host.running_items(&id));
     // The agent cursor (P3-K): after the snapshot and in the same burst, the latest snapshot of each
     // live target; then the host's coalesced snapshots. Ephemeral: never part of the replayed log.
     let (cursors, mut cursor_rx) = host.watch_cursor(&id);
-    send_cursors(&full, &sub, &id, cursors);
+    let mut drawn = Drawn::default();
+    drawn.replay(&full, &sub, &id, cursors);
     let mut cursor_open = true;
     tx.burst_done();
     let mut tick = tokio::time::interval(coalesce.every);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         // Over the connection's queue cap a frame of this subscription was dropped: once the
-        // client has read most of what is queued, start over from a fresh replay.
-        let mut reset = None;
+        // client has read most of what is queued, resume from the last line it was sent.
+        let mut again = None;
         if tx.behind() {
             streams.pending.clear();
-            tx.wait_drained().await;
-            reset = Some(ResetReason::TooFarBehind);
+            again = Some(Again::Resume);
         }
-        if reset.is_none() {
+        if again.is_none() {
             tokio::select! {
                 _ = tick.tick(), if !streams.pending.is_empty() => streams.flush(&tx, &full, &sub, &id),
                 cursor = cursor_rx.recv(), if cursor_open => match cursor {
                     Some(snapshot) => {
                         streams.flush(&tx, &full, &sub, &id);
+                        let noted = snapshot.clone();
                         send(&tx, HostFrame::AgentCursor { machine: None,
                             sub_id: sub.clone(),
                             thread_id: id.clone(),
                             snapshot,
                         });
+                        drawn.note_sent(&noted, tx.behind());
                     }
                     None => cursor_open = false,
                 },
@@ -1089,16 +1188,19 @@ async fn thread(
                         && let Some(stream) = streams.texts.get(&item_id)
                     {
                         // The whole item, asked for by the client: a burst like a snapshot while
-                        // the queue has room; otherwise the subscription resets (a client that
-                        // repeats resync_item without reading cannot grow the queue).
+                        // the queue has room; otherwise the subscription resumes once the client
+                        // has read the queue down, and that answer carries the item's snapshot (a
+                        // client that repeats resync_item without reading cannot grow the queue).
                         if tx.has_burst_room() && !tx.behind() {
+                            let (base, text) = stream.sendable();
                             send(&full, HostFrame::TextAppend { machine: None,
                                 sub_id: sub.clone(),
                                 thread_id: id.clone(),
                                 item_id,
-                                offset: 0,
+                                offset: base,
                                 stream_kind: wire_kind(stream.kind),
-                                text: stream.text.clone(),
+                                text: text.to_owned(),
+                                replace: true,
                             });
                             tx.burst_done();
                         } else {
@@ -1115,11 +1217,17 @@ async fn thread(
                             thread_id: id.clone(),
                             line: Box::new((*line).clone()),
                         });
+                        // Queued unless this subscription is dropping: the first drop makes every
+                        // later frame drop too, so the client has every line up to this one.
+                        if !tx.behind() {
+                            sent.seq = line.seq;
+                        }
                     }
                     Ok(ThreadLive::Text { item_id, offset, stream_kind, text }) => {
                         if !streams.append(item_id, offset, stream_kind, text) {
-                            // Refresh rather than retain an incomplete or divergent buffer.
-                            reset = Some(ResetReason::TooFarBehind);
+                            // Refresh rather than retain an incomplete or divergent buffer: the
+                            // resume's snapshot (offset 0) replaces the client's text of the item.
+                            again = Some(Again::Resume);
                         } else if streams.pending_bytes >= coalesce.bytes {
                             streams.flush(&tx, &full, &sub, &id);
                         }
@@ -1144,55 +1252,124 @@ async fn thread(
                         streams.flush(&tx, &full, &sub, &id);
                         streams.texts.remove(&item_id);
                     }
-                    Ok(ThreadLive::Reset { reason, .. }) => reset = Some(reason),
+                    Ok(ThreadLive::Reset { reason, .. }) => again = Some(Again::Reset(reason)),
                     Ok(_) => {}
                     Err(broadcast::error::RecvError::Lagged(_)) => {
-                        reset = Some(ResetReason::TooFarBehind);
+                        again = Some(Again::Resume);
                     }
                     Err(broadcast::error::RecvError::Closed) => return,
                 },
             }
         }
-        if let Some(reason) = reset {
+        if let Some(again) = again {
             // Never start a burst on top of an unread one (a lag during a replay would otherwise
             // queue replay after replay): wait until the client has read the queue down first.
             tx.wait_drained().await;
             let (new_rx, items) = host.watch_thread(&id);
             rx = new_rx;
             streams = Streams::default();
-            let Some(seq) = do_replay(&host, &full, &sub, &id, None, Some(reason)).await else {
+            let (after, forced) = match again {
+                Again::Resume => (Some(sent.clone()), None),
+                Again::Reset(reason) => (None, Some(reason)),
+            };
+            // The same answer a subscribe_thread with this cursor gets: the store may still answer
+            // a reset for it (another epoch, or more than the replay bound behind).
+            let Some(cursor) = do_replay(&host, &full, &sub, &id, after, forced).await else {
                 return;
             };
-            last = seq;
+            last = cursor.seq;
+            sent = cursor;
             streams.load(&full, &sub, &id, items);
+            // The items still running, checked now: an item that completed while the client was
+            // away is not started again (P3-R running tool rows, after a resume or a reset).
             send_running(&full, &sub, &id, host.running_items(&id));
-            // The client drops what it showed on thread_reset: resend the live cursors in the burst.
+            // The live cursors in the burst: the client drops what it showed on thread_reset, and
+            // after a resume a hiding snapshot may have been dropped with the overflow.
             let (cursors, new_cursor_rx) = host.watch_cursor(&id);
             cursor_rx = new_cursor_rx;
             cursor_open = true;
-            send_cursors(&full, &sub, &id, cursors);
+            drawn.replay(&full, &sub, &id, cursors);
             tx.burst_done();
         }
     }
 }
 
-/// The latest agent-cursor snapshot of each live target, as part of a replay burst.
-fn send_cursors(
-    tx: &Tx,
-    sub: &str,
-    id: &ThreadId,
-    cursors: Vec<goat2_contracts::AgentCursorSnapshot>,
-) {
-    for snapshot in cursors {
-        send(
-            tx,
-            HostFrame::AgentCursor {
-                machine: None,
-                sub_id: sub.into(),
-                thread_id: id.clone(),
-                snapshot,
-            },
-        );
+/// Agent cursors a thread subscription may have drawn on its client: per target, the last
+/// snapshot sent that did not hide it (hidden and yielded hide it, as in the cursor relay).
+#[derive(Default)]
+struct Drawn(HashMap<String, AgentCursorSnapshot>);
+
+/// Hidden and yielded take a target's cursor off the client's screen.
+fn hides(snapshot: &AgentCursorSnapshot) -> bool {
+    matches!(
+        snapshot.phase,
+        AgentCursorPhase::Hidden | AgentCursorPhase::Yielded
+    )
+}
+
+impl Drawn {
+    /// A replay burst's snapshot (never dropped): the target is drawn unless it hides.
+    fn note(&mut self, snapshot: &AgentCursorSnapshot) {
+        let target = &snapshot.identity.target_id;
+        if hides(snapshot) {
+            self.0.remove(target);
+        } else {
+            self.0.insert(target.clone(), snapshot.clone());
+        }
+    }
+
+    /// A live snapshot after its send, `behind` when the subscription is dropping (this frame
+    /// may have been the one dropped). A drawing snapshot is kept either way (if it was dropped,
+    /// the resume only sends a redundant hide). A hide forgets the target only if it was queued:
+    /// a dropped hide keeps it, so the resume's replay hides it when it is no longer live (final
+    /// review of 2930037 P2: forgetting it first left the client a stale cursor).
+    fn note_sent(&mut self, snapshot: &AgentCursorSnapshot, behind: bool) {
+        if !(behind && hides(snapshot)) {
+            self.note(snapshot);
+        }
+    }
+
+    /// Part of a replay burst: a hiding snapshot for each target drawn but no longer live (its
+    /// own hiding snapshot may have been dropped over the cap, and the relay forgets a target
+    /// once it has hidden), then the latest snapshot of each live target. The hide repeats the
+    /// last drawn snapshot one sequence later, hidden and without a point.
+    fn replay(&mut self, tx: &Tx, sub: &str, id: &ThreadId, live: Vec<AgentCursorSnapshot>) {
+        let mut gone: Vec<AgentCursorSnapshot> = std::mem::take(&mut self.0)
+            .into_values()
+            .filter(|drawn| {
+                !live
+                    .iter()
+                    .any(|s| s.identity.target_id == drawn.identity.target_id)
+            })
+            .collect();
+        gone.sort_by(|a, b| a.identity.target_id.cmp(&b.identity.target_id));
+        for mut snapshot in gone {
+            snapshot.phase = AgentCursorPhase::Hidden;
+            snapshot.point = None;
+            snapshot.needs_you = None;
+            snapshot.identity.sequence = snapshot.identity.sequence.saturating_add(1);
+            send(
+                tx,
+                HostFrame::AgentCursor {
+                    machine: None,
+                    sub_id: sub.into(),
+                    thread_id: id.clone(),
+                    snapshot,
+                },
+            );
+        }
+        for snapshot in live {
+            self.note(&snapshot);
+            send(
+                tx,
+                HostFrame::AgentCursor {
+                    machine: None,
+                    sub_id: sub.into(),
+                    thread_id: id.clone(),
+                    snapshot,
+                },
+            );
+        }
     }
 }
 
@@ -1205,7 +1382,10 @@ struct Coalesce {
 
 /// Text a thread subscription has sent per streaming item, and appends not yet sent: deltas are
 /// coalesced per item (flushed on a short timer, at a size, and before any other frame, so the
-/// client sees them in order), and each item keeps its UTF-16 length as it grows.
+/// client sees them in order), and each item keeps its UTF-16 length as it grows. A
+/// `command_output` item keeps only its tail, as the host does; a subscriber that falls more than
+/// [goat2_contracts::limits::COMMAND_OUTPUT_BEHIND_UTF16] units behind on one gets the tail again
+/// (a `replace` append) instead of the appends (v1 CommandOutputHub.ts).
 #[derive(Default)]
 struct Streams {
     texts: HashMap<ItemId, Stream>,
@@ -1215,11 +1395,38 @@ struct Streams {
 }
 struct Stream {
     kind: goat2_contracts::ContentStreamKind,
+    /// The stream from `base` on (a `command_output` item: its tail).
     text: String,
-    /// UTF-16 code units in `text` (wire offsets count those).
+    /// UTF-16 code units of the whole stream (wire offsets count those).
     units: u64,
+    /// UTF-16 units dropped before `text`.
+    base: u64,
     /// Offset and text of the deltas not sent yet.
     unsent: Option<(u64, String)>,
+    /// Send the tail as a replace append at the next flush instead of `unsent`.
+    replace: bool,
+}
+impl Stream {
+    /// Cut a `command_output` tail back to the limit once it passed the limit plus the slack.
+    fn keep_tail(&mut self) {
+        if self.kind == goat2_contracts::ContentStreamKind::CommandOutput {
+            let max = goat2_contracts::limits::COMMAND_OUTPUT_TAIL_UTF16 as u64;
+            if self.units - self.base > max + crate::util::command_tail_slack() {
+                self.base +=
+                    crate::util::keep_utf16_tail(&mut self.text, self.units - self.base, max);
+            }
+        }
+    }
+
+    /// What a replace sends: at most the limit's tail, with its base.
+    fn sendable(&self) -> (u64, &str) {
+        if self.kind != goat2_contracts::ContentStreamKind::CommandOutput {
+            return (self.base, &self.text);
+        }
+        let max = goat2_contracts::limits::COMMAND_OUTPUT_TAIL_UTF16 as u64;
+        let (cut, dropped) = crate::util::utf16_tail(&self.text, self.units - self.base, max);
+        (self.base + dropped, &self.text[cut..])
+    }
 }
 impl Streams {
     fn load(&mut self, tx: &Tx, sub: &str, id: &ThreadId, items: Vec<StreamingItem>) {
@@ -1231,19 +1438,22 @@ impl Streams {
                     sub_id: sub.into(),
                     thread_id: id.clone(),
                     item_id: item.item_id.clone(),
-                    offset: 0,
+                    offset: item.base,
                     stream_kind: wire_kind(item.stream_kind),
                     text: item.text.clone(),
+                    replace: true,
                 },
             );
-            let units = utf16_len(&item.text);
+            let units = item.base + utf16_len(&item.text);
             self.texts.insert(
                 item.item_id,
                 Stream {
                     kind: item.stream_kind,
                     text: item.text,
                     units,
+                    base: item.base,
                     unsent: None,
+                    replace: false,
                 },
             );
         }
@@ -1261,23 +1471,58 @@ impl Streams {
             kind,
             text: String::new(),
             units: 0,
+            base: 0,
             unsent: None,
+            replace: false,
         });
         if offset == stream.units {
+            let units = utf16_len(&text);
             stream.text.push_str(&text);
-            stream.units += utf16_len(&text);
-            self.pending_bytes += text.len();
-            match &mut stream.unsent {
-                Some((_, unsent)) => unsent.push_str(&text),
-                None => {
-                    stream.unsent = Some((offset, text));
-                    self.pending.push(item_id);
+            stream.units += units;
+            stream.keep_tail();
+            if !stream.replace && stream.unsent.is_none() {
+                self.pending.push(item_id);
+            }
+            if stream.replace {
+                // The tail goes out whole at the next flush.
+            } else {
+                self.pending_bytes += text.len();
+                match &mut stream.unsent {
+                    Some((_, unsent)) => unsent.push_str(&text),
+                    None => stream.unsent = Some((offset, text)),
+                }
+                let behind = stream
+                    .unsent
+                    .as_ref()
+                    .map_or(0, |(at, _)| stream.units - at);
+                if stream.kind == goat2_contracts::ContentStreamKind::CommandOutput
+                    && behind > goat2_contracts::limits::COMMAND_OUTPUT_BEHIND_UTF16 as u64
+                {
+                    if let Some((_, dropped)) = stream.unsent.take() {
+                        self.pending_bytes = self.pending_bytes.saturating_sub(dropped.len());
+                    }
+                    stream.replace = true;
                 }
             }
             true
+        } else if offset < stream.base {
+            // Older than the kept tail: already sent or dropped, if it ends within the stream;
+            // the part that overlaps the kept tail must match it.
+            let end = offset + utf16_len(&text);
+            if end > stream.units {
+                return false;
+            }
+            if end <= stream.base {
+                return true;
+            }
+            let skip = stream.base - offset;
+            let Some(overlap) = utf16_suffix(&text, skip) else {
+                return false;
+            };
+            text_matches_at(&stream.text, 0, overlap)
         } else {
             // Already included in the snapshot.
-            offset < stream.units && text_matches_at(&stream.text, offset, &text)
+            offset < stream.units && text_matches_at(&stream.text, offset - stream.base, &text)
         }
     }
 
@@ -1286,32 +1531,56 @@ impl Streams {
     /// the queue is under half the cap, so a single large delta never resets a client that keeps
     /// up. Over half the cap it goes through the capped sender like any frame, and a client that
     /// stopped reading gets the normal reset (review round 4 P1: large deltas grew the queue
-    /// without bound).
+    /// without bound). A replace sends the item's tail, its first piece marked `replace`.
     fn flush(&mut self, tx: &Tx, full: &Tx, sub: &str, id: &ThreadId) {
         let mut burst = false;
         for item_id in std::mem::take(&mut self.pending) {
-            if let Some(stream) = self.texts.get_mut(&item_id)
-                && let Some((mut offset, text)) = stream.unsent.take()
-            {
-                // In pieces of at most FLUSH_PIECE_BYTES, so no frame is huge.
-                let large = text.len() > FLUSH_PIECE_BYTES && !tx.behind() && tx.has_burst_room();
-                burst |= large;
-                let out = if large { full } else { tx };
-                for piece in pieces(&text, FLUSH_PIECE_BYTES) {
-                    send(
-                        out,
-                        HostFrame::TextAppend {
-                            machine: None,
-                            sub_id: sub.into(),
-                            thread_id: id.clone(),
-                            item_id: item_id.clone(),
-                            offset,
-                            stream_kind: wire_kind(stream.kind),
-                            text: piece.to_owned(),
-                        },
-                    );
-                    offset += utf16_len(piece);
-                }
+            let Some(stream) = self.texts.get_mut(&item_id) else {
+                continue;
+            };
+            let (mut offset, text, mut replace) = if std::mem::take(&mut stream.replace) {
+                let (base, text) = stream.sendable();
+                (base, text.to_owned(), true)
+            } else if let Some((offset, text)) = stream.unsent.take() {
+                (offset, text, false)
+            } else {
+                continue;
+            };
+            // In pieces of at most FLUSH_PIECE_BYTES, so no frame is huge.
+            let large = text.len() > FLUSH_PIECE_BYTES && !tx.behind() && tx.has_burst_room();
+            burst |= large;
+            let out = if large { full } else { tx };
+            for piece in pieces(&text, FLUSH_PIECE_BYTES) {
+                send(
+                    out,
+                    HostFrame::TextAppend {
+                        machine: None,
+                        sub_id: sub.into(),
+                        thread_id: id.clone(),
+                        item_id: item_id.clone(),
+                        offset,
+                        stream_kind: wire_kind(stream.kind),
+                        text: piece.to_owned(),
+                        replace: std::mem::take(&mut replace),
+                    },
+                );
+                offset += utf16_len(piece);
+            }
+            if replace {
+                // An empty tail (the host dropped it): still tell the client where it starts.
+                send(
+                    out,
+                    HostFrame::TextAppend {
+                        machine: None,
+                        sub_id: sub.into(),
+                        thread_id: id.clone(),
+                        item_id: item_id.clone(),
+                        offset,
+                        stream_kind: wire_kind(stream.kind),
+                        text: String::new(),
+                        replace: true,
+                    },
+                );
             }
         }
         self.pending_bytes = 0;
@@ -1344,6 +1613,21 @@ fn pieces(text: &str, max: usize) -> Vec<&str> {
         out.push(rest);
     }
     out
+}
+
+/// `text` without its first `skip` UTF-16 units, if that falls between characters.
+fn utf16_suffix(text: &str, skip: u64) -> Option<&str> {
+    let mut units = 0u64;
+    for (at, c) in text.char_indices() {
+        if units == skip {
+            return Some(&text[at..]);
+        }
+        if units > skip {
+            return None;
+        }
+        units += c.len_utf16() as u64;
+    }
+    (units == skip).then_some("")
 }
 
 fn utf16_len(text: &str) -> u64 {
@@ -1407,6 +1691,8 @@ mod tests {
         caught_up_signal: tokio::sync::Notify,
         /// The providers list; refresh_providers publishes on it and answers at once.
         providers: tokio::sync::watch::Sender<crate::providers::ProviderList>,
+        /// What [WsHost::running_items] answers, in order; [WsHost::item_is_running] checks it.
+        running: std::sync::Mutex<Vec<Arc<TurnItem>>>,
     }
     #[async_trait]
     impl WsHost for Fake {
@@ -1458,15 +1744,16 @@ mod tests {
                 vec![StreamingItem {
                     item_id: ItemId::from("item"),
                     stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
+                    base: 0,
                     text: "hello".into(),
                 }],
             )
         }
         fn running_items(&self, _: &ThreadId) -> Vec<Arc<TurnItem>> {
-            vec![]
+            self.running.lock().unwrap().clone()
         }
-        fn item_is_running(&self, _: &ThreadId, _: &Arc<TurnItem>) -> bool {
-            false
+        fn item_is_running(&self, _: &ThreadId, item: &Arc<TurnItem>) -> bool {
+            self.running.lock().unwrap().iter().any(|r| r.id == item.id)
         }
         fn stalled_ms_since(&self, _: Instant) -> u64 {
             self.stalled_ms.load(std::sync::atomic::Ordering::SeqCst)
@@ -1539,6 +1826,7 @@ mod tests {
             caught_up: std::sync::atomic::AtomicUsize::new(0),
             caught_up_signal: tokio::sync::Notify::new(),
             providers: tokio::sync::watch::channel(None).0,
+            running: Default::default(),
         });
         tokio::spawn(host.cursor.clone().run());
         let listener = super::test_listener();
@@ -1553,6 +1841,26 @@ mod tests {
             .unwrap()
             .0
     }
+    /// [connect] with a 4 KB receive buffer: the socket buffers then hold little of what the host
+    /// sends a client that stops reading, so a few hundred KB of frames fill the host's queue (a
+    /// card frame is under 1 KB; autotuned loopback buffers take several MB).
+    async fn connect_slow_reader(url: &str) -> Socket {
+        let addr: std::net::SocketAddr = url
+            .trim_start_matches("ws://")
+            .trim_end_matches("/ws")
+            .parse()
+            .unwrap();
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.set_recv_buffer_size(4096).unwrap();
+        let stream = socket.connect(addr).await.unwrap();
+        tokio_tungstenite::client_async(
+            format!("{url}?token=secret"),
+            MaybeTlsStream::Plain(stream),
+        )
+        .await
+        .unwrap()
+        .0
+    }
     async fn write(ws: &mut Socket, value: Value) {
         ws.send(ClientMessage::Text(value.to_string().into()))
             .await
@@ -1564,6 +1872,20 @@ mod tests {
             .unwrap()
             .unwrap()
             .unwrap();
+        serde_json::from_str(msg.to_text().unwrap()).unwrap()
+    }
+    /// The next frame before `deadline`, else a panic with `stalled()`'s account: one deadline for
+    /// a whole phase whose time grows with its frames, where read's 2 s per frame would fire while
+    /// a loaded machine has the host serialize thousands of frames before the first goes out.
+    async fn read_by(
+        ws: &mut Socket,
+        deadline: tokio::time::Instant,
+        stalled: impl FnOnce() -> String,
+    ) -> Value {
+        let Ok(msg) = tokio::time::timeout_at(deadline, ws.next()).await else {
+            panic!("{}", stalled());
+        };
+        let msg = msg.unwrap().unwrap();
         serde_json::from_str(msg.to_text().unwrap()).unwrap()
     }
     #[tokio::test]
@@ -1896,7 +2218,6 @@ mod tests {
         );
         assert!(!seen.fresh(&x, 50));
         assert!(!seen.fresh(&x, 45));
-        assert_eq!(seen.cursor, 60);
     }
 
     #[tokio::test]
@@ -2068,6 +2389,315 @@ mod tests {
         write(&mut ws,json!({"type":"subscribe_thread","subId":"s","threadId":"t","after":{"epoch":epoch,"seq":1}})).await;
         assert_eq!(read(&mut ws).await["reason"], "too_far_behind");
     }
+    /// A store whose first read after `trigger` appends `then` right after reading: a run finishing (and its
+    /// checkpoint landing) in the middle of a resume replay.
+    struct Racing {
+        inner: Arc<LaneAStore>,
+        trigger: u64,
+        then: std::sync::Mutex<Option<Vec<LogEvent>>>,
+        /// Epochs to answer first, in order (a recreate seen between reads), then the real one.
+        epochs: std::sync::Mutex<Vec<Epoch>>,
+    }
+
+    impl crate::store::ThreadStore for Racing {
+        fn index_epoch(&self) -> Epoch {
+            self.inner.index_epoch()
+        }
+        fn create(
+            &self,
+            id: &ThreadId,
+            c: ThreadCreated,
+        ) -> crate::store::StoreResult<crate::store::Appended> {
+            self.inner.create(id, c)
+        }
+        fn append(
+            &self,
+            id: &ThreadId,
+            e: Vec<LogEvent>,
+        ) -> crate::store::StoreResult<crate::store::Appended> {
+            self.inner.append(id, e)
+        }
+        fn card(&self, id: &ThreadId) -> Option<goat2_contracts::ThreadCard> {
+            self.inner.card(id)
+        }
+        fn fold(&self, id: &ThreadId) -> Option<goat2_contracts::Fold> {
+            self.inner.fold(id)
+        }
+        fn cards(&self) -> Vec<goat2_contracts::ThreadCard> {
+            self.inner.cards()
+        }
+        fn cards_after(&self, a: Option<&goat2_contracts::CardCursor>) -> crate::store::CardsAfter {
+            self.inner.cards_after(a)
+        }
+        fn delete(&self, id: &ThreadId) -> crate::store::StoreResult<()> {
+            self.inner.delete(id)
+        }
+        fn thread_epoch(&self, id: &ThreadId) -> Option<Epoch> {
+            let mut queued = self.epochs.lock().unwrap();
+            if queued.is_empty() {
+                self.inner.thread_epoch(id)
+            } else {
+                Some(queued.remove(0))
+            }
+        }
+        fn last_seq(&self, id: &ThreadId) -> Option<u64> {
+            self.inner.last_seq(id)
+        }
+        fn read_after(&self, id: &ThreadId, after: u64) -> crate::store::StoreResult<Vec<LogLine>> {
+            let lines = self.inner.read_after(id, after)?;
+            if after == self.trigger
+                && let Some(events) = self.then.lock().unwrap().take()
+            {
+                self.inner.append(id, events)?;
+            }
+            Ok(lines)
+        }
+        fn read_page(
+            &self,
+            id: &ThreadId,
+            before: u64,
+            limit: usize,
+        ) -> crate::store::StoreResult<(Vec<LogLine>, bool)> {
+            self.inner.read_page(id, before, limit)
+        }
+        fn read_blob(
+            &self,
+            id: &ThreadId,
+            b: &goat2_contracts::BlobRef,
+        ) -> crate::store::StoreResult<Vec<u8>> {
+            self.inner.read_blob(id, b)
+        }
+        fn latest_checkpoint_seq(&self, id: &ThreadId) -> crate::store::StoreResult<Option<u64>> {
+            self.inner.latest_checkpoint_seq(id)
+        }
+        fn latest_run_started(
+            &self,
+            id: &ThreadId,
+        ) -> crate::store::StoreResult<Option<goat2_contracts::RunId>> {
+            self.inner.latest_run_started(id)
+        }
+        fn flush(&self) -> crate::store::StoreResult<()> {
+            self.inner.flush()
+        }
+    }
+
+    /// Review P2: a run that finishes during a resume replay writes a checkpoint past the
+    /// replay's end; the history still folds from a checkpoint inside the replay's range.
+    #[test]
+    fn a_run_finishing_during_a_resume_keeps_the_native_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
+        let id = ThreadId::from("t");
+        store.create(&id, created()).unwrap();
+        let ev = |v: serde_json::Value| serde_json::from_value::<LogEvent>(v).unwrap();
+        let agent = |run: &str, sub: &str| {
+            ev(json!({"type": "item.completed", "runId": run, "item": {
+                "id": format!("item-{sub}"), "threadId": "t", "runId": run, "providerThreadId": null,
+                "providerTurnId": "turn-1", "nativeItemRef": null, "parentItemId": null,
+                "ordinal": 1, "status": "completed", "title": null,
+                "startedAt": null, "completedAt": "2026-11-30T00:00:00Z",
+                "updatedAt": "2026-11-30T00:00:00Z",
+                "type": "subagent", "subagentId": sub, "origin": "provider_native",
+                "driver": "codex", "providerInstanceId": "codex", "childThreadId": null,
+                "prompt": "p", "result": null,
+            }, "engineLocator": {"turnId": "turn-1", "itemId": format!("item-{sub}")}}))
+        };
+        let run = |n: &str, input: &str| {
+            vec![
+                ev(
+                    json!({"type": "input.accepted", "inputId": input, "from": {"kind": "user"}, "mode": "followup",
+                    "text": "x", "attachments": [], "clientRequestId": format!("cr-{input}"), "startsRun": false}),
+                ),
+                ev(
+                    json!({"type": "run.started", "runId": n, "inputIds": [input], "generation": 1,
+                    "engineRef": {"driver": "codex", "id": "codex-thread-1"}}),
+                ),
+            ]
+        };
+        let mut events = run("r1", "i1");
+        events.push(agent("r1", "earlier"));
+        events.push(ev(
+            json!({"type": "run.finished", "runId": "r1", "outcome": "completed"}),
+        ));
+        events.extend(run("r2", "i2"));
+        events.push(agent("r2", "running"));
+        store.append(&id, events).unwrap();
+        let cursor = ThreadCursor {
+            epoch: store.thread_epoch(&id).unwrap(),
+            seq: store.last_seq(&id).unwrap(),
+        };
+        let racing = Racing {
+            inner: store.clone(),
+            trigger: cursor.seq,
+            then: std::sync::Mutex::new(Some(vec![ev(
+                json!({"type": "run.finished", "runId": "r2", "outcome": "completed"}),
+            )])),
+            epochs: std::sync::Mutex::new(Vec::new()),
+        };
+        let replay = super::replay(&racing, &id, Some(cursor), None).unwrap();
+        let mut subs: Vec<String> = replay
+            .native
+            .agents
+            .iter()
+            .map(|a| a.subagent_id.clone())
+            .collect();
+        subs.sort();
+        assert_eq!(subs, ["earlier", "running"]);
+        assert_eq!(replay.native.from, Some(1));
+    }
+
+    /// Review P3: an epoch that moved between the reads (a recreate under the same id) makes
+    /// the replay read again, so it answers one thread's state, never a mix.
+    #[test]
+    fn an_epoch_moving_during_the_replay_reads_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
+        let id = ThreadId::from("t");
+        store.create(&id, created()).unwrap();
+        let real = store.thread_epoch(&id).unwrap();
+        let racing = Racing {
+            inner: store.clone(),
+            trigger: u64::MAX,
+            then: std::sync::Mutex::new(None),
+            // The first read sees an old epoch; the check after it sees the real one.
+            epochs: std::sync::Mutex::new(vec![Epoch::new("old")]),
+        };
+        let replay = super::replay(&racing, &id, None, None).unwrap();
+        assert_eq!(
+            replay.epoch, real,
+            "read again with the thread's current epoch"
+        );
+    }
+
+    /// The native agent history rides on thread_caught_up from the fold the snapshot stands for:
+    /// an agent finished before the latest checkpoint (whose line the replay does not resend)
+    /// is still listed, on a fresh subscribe and on a resume from a cursor (lane C C5-8).
+    #[tokio::test]
+    async fn thread_caught_up_carries_native_agents_from_before_the_checkpoint() {
+        let (_dir, host, url) = setup().await;
+        let id = ThreadId::from("t");
+        let ev = |v: serde_json::Value| serde_json::from_value::<LogEvent>(v).unwrap();
+        let item = |run: &str, item_id: &str, sub: &str| {
+            ev(json!({"type": "item.completed", "runId": run, "item": {
+                "id": item_id, "threadId": "t", "runId": run, "providerThreadId": null,
+                "providerTurnId": "turn-1", "nativeItemRef": null, "parentItemId": null,
+                "ordinal": 1, "status": "completed", "title": format!("title {sub}"),
+                "startedAt": null, "completedAt": "2026-11-30T00:00:00Z",
+                "updatedAt": "2026-11-30T00:00:00Z",
+                "type": "subagent", "subagentId": sub, "origin": "provider_native",
+                "driver": "codex", "providerInstanceId": "codex", "childThreadId": null,
+                "prompt": format!("task {sub}"), "result": null,
+            }, "engineLocator": {"turnId": "turn-1", "itemId": item_id}}))
+        };
+        let run = |n: &str, input: &str| {
+            vec![
+                ev(
+                    json!({"type": "input.accepted", "inputId": input, "from": {"kind": "user"}, "mode": "followup",
+                    "text": "x", "attachments": [], "clientRequestId": format!("cr-{input}"), "startsRun": false}),
+                ),
+                ev(
+                    json!({"type": "run.started", "runId": n, "inputIds": [input], "generation": 1,
+                    "engineRef": {"driver": "codex", "id": "codex-thread-1"}}),
+                ),
+            ]
+        };
+        // No checkpoint yet (one run in progress): the fold starts at thread.created.
+        let mut only = run("r0", "i0");
+        only.push(item("r0", "a0", "first-run"));
+        host.store.append(&id, only).unwrap();
+        let mut early = connect(&url).await;
+        write(
+            &mut early,
+            json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
+        )
+        .await;
+        let none_yet = loop {
+            let v = read(&mut early).await;
+            if v["type"] == "thread_caught_up" {
+                break v;
+            }
+        };
+        assert_eq!(
+            (
+                none_yet["nativeAgents"][0]["subagentId"].clone(),
+                none_yet["nativeAgentsFrom"].clone()
+            ),
+            (json!("first-run"), json!(1))
+        );
+        host.store
+            .append(
+                &id,
+                vec![ev(
+                    json!({"type": "run.finished", "runId": "r0", "outcome": "completed"}),
+                )],
+            )
+            .unwrap();
+        let mut first = run("r1", "i1");
+        first.push(item("r1", "a1", "before-checkpoint"));
+        first.push(ev(
+            json!({"type": "run.finished", "runId": "r1", "outcome": "completed"}),
+        ));
+        host.store.append(&id, first).unwrap();
+        let mut second = run("r2", "i2");
+        second.push(item("r2", "a2", "after-checkpoint"));
+        host.store.append(&id, second).unwrap();
+        let caught_up = |v: &serde_json::Value| {
+            let mut subs: Vec<String> = v["nativeAgents"]
+                .as_array()
+                .unwrap_or(&Vec::new())
+                .iter()
+                .map(|a| a["subagentId"].as_str().unwrap().to_owned())
+                .collect();
+            subs.sort();
+            (subs, v["nativeAgentsFrom"].clone())
+        };
+        let expected = (
+            vec![
+                "after-checkpoint".to_owned(),
+                "before-checkpoint".to_owned(),
+                "first-run".to_owned(),
+            ],
+            json!(1),
+        );
+        // Fresh subscribe: the replay starts at the checkpoint (seq of r1's finish + 1).
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
+        )
+        .await;
+        let mut seqs = Vec::new();
+        let done = loop {
+            let v = read(&mut ws).await;
+            if v["type"] == "thread_caught_up" {
+                break v;
+            }
+            if let Some(seq) = v["line"]["seq"].as_u64() {
+                seqs.push(seq);
+            }
+        };
+        assert!(
+            seqs.first().is_some_and(|s| *s > 1),
+            "replayed from the checkpoint: {seqs:?}"
+        );
+        assert_eq!(caught_up(&done), expected);
+        // Resume from that cursor: nothing to replay, same history.
+        let cursor = done["cursor"].clone();
+        let mut again = connect(&url).await;
+        write(
+            &mut again,
+            json!({"type":"subscribe_thread","subId":"s","threadId":"t","after":cursor}),
+        )
+        .await;
+        let resumed = loop {
+            let v = read(&mut again).await;
+            if v["type"] == "thread_caught_up" {
+                break v;
+            }
+        };
+        assert_eq!(caught_up(&resumed), expected);
+    }
+
     #[tokio::test]
     async fn replay_deduplicates_buffered_live_lines_and_none_replays() {
         let (_dir, host, url) = setup().await;
@@ -2135,9 +2765,10 @@ mod tests {
     }
 
     /// Perf review r5 P3: each resync answer queued the whole item outside the cap, so a client
-    /// that kept asking without reading grew the queue without bound.
+    /// that kept asking without reading grew the queue without bound. Past the room for an
+    /// answer the subscription resumes (its burst carries the item's snapshot), never resets.
     #[tokio::test]
-    async fn repeated_resync_requests_without_reading_reset_instead_of_queueing() {
+    async fn repeated_resync_requests_without_reading_resume_instead_of_queueing() {
         let (_dir, host, url) = setup_with_options(WsOptions {
             queue_cap_bytes: 64 * 1024,
             ..WsOptions::default()
@@ -2170,7 +2801,7 @@ mod tests {
             .await;
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
-        let (mut bytes, mut reset) = (0usize, false);
+        let mut bytes = 0usize;
         loop {
             let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
                 .await
@@ -2180,16 +2811,20 @@ mod tests {
             let raw = msg.to_text().unwrap();
             bytes += raw.len();
             let v: Value = serde_json::from_str(raw).unwrap();
-            if v["type"] == "thread_reset" {
-                reset = true;
-            }
-            if reset && v["type"] == "thread_caught_up" {
+            assert_ne!(v["type"], "thread_reset", "{}", v["reason"]);
+            if v["type"] == "thread_caught_up" {
                 break;
             }
         }
         assert!(
             bytes < 2 * 1024 * 1024,
             "{bytes} bytes for 300 resync answers"
+        );
+        // The resume's burst carries the item's snapshot (offset 0), the answer to the request.
+        let snapshot = read(&mut ws).await;
+        assert_eq!(
+            (snapshot["type"].as_str(), snapshot["offset"].as_u64()),
+            (Some("text_append"), Some(0))
         );
     }
 
@@ -3144,6 +3779,15 @@ mod tests {
     async fn setup_with_options(options: WsOptions) -> (tempfile::TempDir, Arc<Fake>, String) {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
+        setup_on(dir, store, options).await
+    }
+
+    /// [setup_with_options] over a store the caller opened in `dir`.
+    async fn setup_on(
+        dir: tempfile::TempDir,
+        store: Arc<LaneAStore>,
+        options: WsOptions,
+    ) -> (tempfile::TempDir, Arc<Fake>, String) {
         store.create(&ThreadId::from("t"), created()).unwrap();
         let (cards, _) = broadcast::channel(256);
         let (lines, _) = broadcast::channel(256);
@@ -3158,6 +3802,7 @@ mod tests {
             caught_up: std::sync::atomic::AtomicUsize::new(0),
             caught_up_signal: tokio::sync::Notify::new(),
             providers: tokio::sync::watch::channel(None).0,
+            running: Default::default(),
         });
         tokio::spawn(host.cursor.clone().run());
         let listener = super::test_listener();
@@ -3213,8 +3858,125 @@ mod tests {
         assert!(frames <= 5, "{frames} frames for 100 deltas");
     }
 
+    /// Item B (v1 CommandOutputHub.ts): the subscription snapshot is a replace append, and a
+    /// subscriber more than COMMAND_OUTPUT_BEHIND_UTF16 behind on a command's output gets the
+    /// command's tail (a replace from its base) instead of every append.
     #[tokio::test]
-    async fn a_client_that_stops_reading_gets_a_reset_instead_of_an_unbounded_queue() {
+    async fn a_command_far_behind_gets_its_tail_as_a_replace() {
+        let (_dir, host, url) = setup().await;
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
+        )
+        .await;
+        loop {
+            let v = read(&mut ws).await;
+            if v["type"] == "text_append" {
+                assert_eq!(
+                    (v["offset"].as_u64(), v["replace"].as_bool()),
+                    (Some(0), Some(true))
+                );
+                break;
+            }
+        }
+        let kind = goat2_contracts::ContentStreamKind::CommandOutput;
+        host.lines
+            .send(ThreadLive::Text {
+                item_id: ItemId::from("cmd"),
+                stream_kind: kind,
+                offset: 0,
+                text: "start\n".into(),
+            })
+            .unwrap();
+        let v = read(&mut ws).await;
+        assert_eq!(
+            (v["itemId"].as_str(), v["offset"].as_u64()),
+            (Some("cmd"), Some(0))
+        );
+        assert_eq!(v.get("replace"), None, "an ordinary append");
+        // One delta far larger than the far-behind threshold.
+        host.lines
+            .send(ThreadLive::Text {
+                item_id: ItemId::from("cmd"),
+                stream_kind: kind,
+                offset: 6,
+                text: "y".repeat(100_000),
+            })
+            .unwrap();
+        let tail = goat2_contracts::limits::COMMAND_OUTPUT_TAIL_UTF16 as u64;
+        let base = 100_006 - tail;
+        let first = read(&mut ws).await;
+        assert_eq!(first["replace"], true);
+        assert_eq!(first["offset"].as_u64(), Some(base));
+        let mut text = first["text"].as_str().unwrap().to_owned();
+        let mut next = base + text.encode_utf16().count() as u64;
+        while (text.len() as u64) < tail {
+            let v = read(&mut ws).await;
+            assert_eq!(v["type"], "text_append");
+            assert_eq!(v.get("replace"), None);
+            assert_eq!(v["offset"].as_u64(), Some(next));
+            let chunk = v["text"].as_str().unwrap();
+            next += chunk.encode_utf16().count() as u64;
+            text.push_str(chunk);
+        }
+        assert_eq!(text, "y".repeat(tail as usize), "exactly the tail");
+        // Appends continue from the whole stream's length.
+        host.lines
+            .send(ThreadLive::Text {
+                item_id: ItemId::from("cmd"),
+                stream_kind: kind,
+                offset: 100_006,
+                text: "end".into(),
+            })
+            .unwrap();
+        let v = read(&mut ws).await;
+        assert_eq!(
+            (v["offset"].as_u64(), v["text"].as_str()),
+            (Some(100_006), Some("end"))
+        );
+        assert_eq!(v.get("replace"), None);
+        // resync_item answers with the tail from its base (base > 0), sliced to the limit.
+        write(
+            &mut ws,
+            json!({"type":"resync_item","subId":"s","itemId":"cmd"}),
+        )
+        .await;
+        let resync_base = 100_009 - tail;
+        let first = read(&mut ws).await;
+        assert_eq!(first["replace"], true);
+        assert_eq!(first["offset"].as_u64(), Some(resync_base));
+        let mut text = first["text"].as_str().unwrap().to_owned();
+        while (text.encode_utf16().count() as u64) < tail {
+            let v = read(&mut ws).await;
+            assert_eq!(v.get("replace"), None);
+            text.push_str(v["text"].as_str().unwrap());
+        }
+        assert!(text.ends_with("yend") && text.encode_utf16().count() as u64 == tail);
+        // A repeated old delta whose overlap with the kept tail differs is a divergence: the
+        // subscription resumes, which resends the host's snapshot as replace appends (this
+        // fake's snapshot holds only "item").
+        host.lines
+            .send(ThreadLive::Text {
+                item_id: ItemId::from("cmd"),
+                stream_kind: kind,
+                // Starts below the subscription's kept tail (cut at the large delta, base
+                // 100_006 - tail) and overlaps it by two units.
+                offset: 100_006 - tail - 2,
+                text: "zzzz".into(),
+            })
+            .unwrap();
+        let resumed = loop {
+            let v = read(&mut ws).await;
+            if v["type"] == "text_append" {
+                break v;
+            }
+        };
+        assert_eq!(resumed["replace"], true, "{resumed}");
+    }
+
+    #[tokio::test]
+    async fn a_client_that_stops_reading_resumes_instead_of_an_unbounded_queue() {
         let (_dir, host, url) = setup_with_options(WsOptions {
             queue_cap_bytes: 64 * 1024,
             ..WsOptions::default()
@@ -3237,8 +3999,9 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(1)).await;
             }
         }
-        // Reading again: the subscription starts over instead of delivering everything queued.
-        let (mut bytes, mut reset) = (0usize, false);
+        // Reading again: the subscription resumes from the client's last line instead of
+        // delivering everything queued, and without a thread_reset (PRD perf.md #14 invariant 6).
+        let mut bytes = 0usize;
         loop {
             let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
                 .await
@@ -3248,11 +4011,8 @@ mod tests {
             let raw = msg.to_text().unwrap();
             bytes += raw.len();
             let v: Value = serde_json::from_str(raw).unwrap();
-            if v["type"] == "thread_reset" {
-                assert_eq!(v["reason"], "too_far_behind");
-                reset = true;
-            }
-            if reset && v["type"] == "thread_caught_up" {
+            assert_ne!(v["type"], "thread_reset", "{}", v["reason"]);
+            if v["type"] == "thread_caught_up" {
                 break;
             }
         }
@@ -3414,7 +4174,7 @@ mod tests {
     /// Review round 4 P1: deltas larger than a flush piece went out as bursts without any
     /// bound, so a client that stopped reading queued everything (41 MB at a 64 KB cap).
     #[tokio::test]
-    async fn a_client_that_stops_reading_large_deltas_gets_a_reset_too() {
+    async fn a_client_that_stops_reading_large_deltas_resumes_too() {
         let (_dir, host, url) = setup_with_options(WsOptions {
             queue_cap_bytes: 64 * 1024,
             ..WsOptions::default()
@@ -3437,7 +4197,7 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(30)).await;
             }
         }
-        let (mut bytes, mut reset) = (0usize, false);
+        let mut bytes = 0usize;
         loop {
             let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
                 .await
@@ -3447,10 +4207,8 @@ mod tests {
             let raw = msg.to_text().unwrap();
             bytes += raw.len();
             let v: Value = serde_json::from_str(raw).unwrap();
-            if v["type"] == "thread_reset" {
-                reset = true;
-            }
-            if reset && v["type"] == "thread_caught_up" {
+            assert_ne!(v["type"], "thread_reset", "{}", v["reason"]);
+            if v["type"] == "thread_caught_up" {
                 break;
             }
         }
@@ -3458,6 +4216,671 @@ mod tests {
             bytes < 2 * 1024 * 1024,
             "{bytes} bytes delivered for 8 MB of large deltas"
         );
+    }
+
+    fn test_bot(bot_id: &str, instructions: Option<String>) -> BotProfile {
+        BotProfile {
+            bot_id: bot_id.into(),
+            name: "bot".into(),
+            purpose: "test".into(),
+            face: goat2_contracts::BotFace {
+                shape: "round".into(),
+                color: "blue".into(),
+                goat: false,
+            },
+            role: goat2_contracts::BotRole::Member,
+            session_thread_id: "t".into(),
+            default_model_selection: test_selection(),
+            instructions,
+        }
+    }
+
+    fn retitle(host: &Fake, id: &str, title: &str) -> goat2_contracts::ThreadCard {
+        retitle_in(&host.store, id, title)
+    }
+
+    /// [retitle] on the store alone, for fixture threads.
+    fn retitle_in(store: &LaneAStore, id: &str, title: &str) -> goat2_contracts::ThreadCard {
+        store
+            .append(
+                &ThreadId::from(id),
+                vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                    title: Some(title.into()),
+                    ..Default::default()
+                }))],
+            )
+            .unwrap()
+            .card
+    }
+
+    fn card_cursor(frame: &Value) -> CardCursor {
+        assert_eq!(frame["type"], "cards_caught_up");
+        serde_json::from_value(frame["cursor"].clone()).unwrap()
+    }
+
+    /// PRD perf.md #14 invariant 6: a cards client the queue cap cut off resumes from its cursor
+    /// (the last cards_caught_up it was sent): no cards_reset, only the cards changed since that
+    /// cursor, bot_removed for a bot it may still show, then a new cards_caught_up.
+    #[tokio::test]
+    async fn a_slow_cards_client_resumes_from_its_cursor_without_a_reset() {
+        let (_dir, host, url) = setup_with_options(WsOptions {
+            queue_cap_bytes: 64 * 1024,
+            ..WsOptions::default()
+        })
+        .await;
+        for i in 0..5 {
+            host.store
+                .create(&ThreadId::new(format!("a{i}")), created())
+                .unwrap();
+        }
+        let mut ws = connect(&url).await;
+        write(&mut ws, json!({"type":"subscribe_cards","subId":"c"})).await;
+        let cursor = card_cursor(&read_until(&mut ws, |v| v["type"] == "cards_caught_up").await);
+        // The client stops reading while about 8 MB of bot changes go by (the fake host lists no
+        // bots, so this bot is gone when the client is answered again).
+        let big = "b".repeat(4096);
+        for i in 0..2000u64 {
+            let bot = test_bot("flood", Some(big.clone()));
+            host.cards
+                .send(CardUpdate::BotChanged(Arc::new(bot)))
+                .unwrap();
+            if i % 16 == 0 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        }
+        // Two cards change while it is cut off.
+        for id in ["t", "a1"] {
+            let card = retitle(&host, id, "changed");
+            host.cards
+                .send(CardUpdate::Changed(Arc::new(card)))
+                .unwrap();
+        }
+        let end = host.store.cards_after(None).cursor;
+        let mut frames = Vec::new();
+        let resumed = loop {
+            let v = read(&mut ws).await;
+            if v["type"] == "cards_caught_up" && card_cursor(&v).card_seq == end.card_seq {
+                break card_cursor(&v);
+            }
+            frames.push(v);
+        };
+        assert_eq!(resumed.epoch, cursor.epoch);
+        assert!(
+            frames.iter().all(|v| v["type"] != "cards_reset"),
+            "no cards_reset for an overflow"
+        );
+        let mut changed: Vec<(String, u64)> = frames
+            .iter()
+            .filter(|v| v["type"] == "card_changed")
+            .map(|v| {
+                let card: goat2_contracts::ThreadCard =
+                    serde_json::from_value(v["card"].clone()).unwrap();
+                (card.id.to_string(), card.card_seq)
+            })
+            .collect();
+        changed.sort();
+        changed.dedup_by(|a, b| a.0 == b.0);
+        assert_eq!(
+            changed
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            ["a1", "t"],
+            "only the cards changed since the cursor; untouched cards stay out"
+        );
+        assert!(changed.iter().all(|(_, seq)| *seq > cursor.card_seq));
+        assert!(
+            frames
+                .iter()
+                .any(|v| v["type"] == "bot_removed" && v["botId"] == "flood"),
+            "a bot the client may still show and the host no longer has is removed"
+        );
+    }
+
+    /// Owner ruling (goat2-design c301485, PRD perf.md #6 "큐 초과 판정"): a cards client the
+    /// queue cap cut off catches up in place from its last cursor. 10,000 cards; the client reads
+    /// through cards_caught_up and stops reading; 5% of the cards (500, spread over the set, 100
+    /// of them changed 26 times) change, enough to overflow the cap; then it reads again. No
+    /// cards_reset; after the live frames that went out before the drop, one catch-up batch of
+    /// exactly the 500 changed cards, each once at its latest cardSeq and title; then
+    /// cards_caught_up at the store's cursor. (An epoch change still answers cards_reset:
+    /// cards_initial_live_and_epoch_reset, through the same cards_answer.)
+    #[tokio::test]
+    async fn an_overflowed_cards_client_catches_up_with_exactly_the_changed_cards() {
+        // Each store keeps up to 128 append handles open (StoreOptions::max_open_logs) besides its
+        // sqlite files: this store's parallel fixture writers next to the parallel ws:: suite's
+        // stores ran past a 256 soft limit (ssh and login shells on macOS) with EMFILE. The test
+        // raises it like a host start does.
+        crate::server::require_open_files(4096);
+        // The fixture store skips fsync (10,000 synced creates take minutes on macOS).
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(LaneAStore::open_unsynced(dir.path()).unwrap().0);
+        let (dir, host, url) = setup_on(
+            dir,
+            store,
+            WsOptions {
+                queue_cap_bytes: 64 * 1024,
+                ..WsOptions::default()
+            },
+        )
+        .await;
+        // setup created "t"; 9,999 more make 10,000 cards, created from FIXTURE_WORKERS threads
+        // (each create is a few file writes; one at a time took 30-110 s on a loaded Mac, 8
+        // threads 20 s on a Mac Studio at load 10).
+        const FIXTURE_WORKERS: usize = 16;
+        let ids: Vec<String> = std::iter::once("t".to_owned())
+            .chain((1..10_000).map(|i| format!("c{i:05}")))
+            .collect();
+        std::thread::scope(|scope| {
+            for part in ids[1..].chunks(ids.len().div_ceil(FIXTURE_WORKERS)) {
+                let store = &host.store;
+                scope.spawn(move || {
+                    for id in part {
+                        store.create(&ThreadId::new(id.clone()), created()).unwrap();
+                    }
+                });
+            }
+        });
+        let mut ws = connect_slow_reader(&url).await;
+        write(&mut ws, json!({"type":"subscribe_cards","subId":"c"})).await;
+        // Each read phase has one deadline for all its frames: the host builds the 10,000-card
+        // answer before its first frame goes out, and the catch-up waits for the client to read
+        // megabytes down. Alone each phase takes a few seconds; inside the parallel ws:: suite on a
+        // loaded Mac the whole test took over 60 s, so a fixed 2 s or 10 s per frame could fire.
+        const PHASE: Duration = Duration::from_secs(120);
+        let first_by = tokio::time::Instant::now() + PHASE;
+        let mut first = 0usize;
+        let cursor = loop {
+            let v = read_by(&mut ws, first_by, || {
+                format!("no cards_caught_up within {PHASE:?}: {first} of 10,000 cards read")
+            })
+            .await;
+            match v["type"].as_str() {
+                Some("card_changed") => first += 1,
+                Some("cards_caught_up") => break card_cursor(&v),
+                _ => {}
+            }
+        };
+        assert_eq!(first, 10_000);
+        // Every 20th card changes (500), every 100th 25 times more (100 cards, 26 changes each):
+        // 3,000 changes with a full-length title, about 2.2 MB of card frames while the client
+        // does not read. The cap is 64 KB; the socket buffers (the host's 256 KB send buffer, the
+        // client's 4 KB) took about 800 KB more on macOS before the first drop. The first change
+        // goes to a card changed once, so the catch-up batch starts with its cardSeq.
+        // A round changes each of its cards once, so its appends run on FIXTURE_WORKERS threads
+        // (3,000 appends one at a time took 9-14 s); its cards then go to the feed in cardSeq
+        // order, as the store published them, a millisecond's pause every 8 so the subscription
+        // keeps up with the feed. The client reads nothing until every round is done.
+        let changed: Vec<&String> = ids.iter().skip(1).step_by(20).collect();
+        assert_eq!(changed.len(), 500);
+        let pad = "x".repeat(180);
+        let mut sent: Vec<(String, u64)> = Vec::new();
+        let mut latest: HashMap<String, (u64, String)> = HashMap::new();
+        for round in 0..26 {
+            let in_round: Vec<&String> = changed
+                .iter()
+                .enumerate()
+                .filter(|(n, _)| round == 0 || n % 5 == 4)
+                .map(|(_, id)| *id)
+                .collect();
+            let change = |id: &str| {
+                let title = format!("{id} change {round} {pad}");
+                let card = retitle_in(&host.store, id, &title);
+                (title, card)
+            };
+            // The very first change goes alone, so it holds the lowest cardSeq and goes out first:
+            // changed[0] changes only in round 0.
+            let (alone, parallel) = in_round.split_at(usize::from(round == 0));
+            let mut cards: Vec<(String, goat2_contracts::ThreadCard)> =
+                alone.iter().map(|id| change(id)).collect();
+            std::thread::scope(|scope| {
+                let workers: Vec<_> = parallel
+                    .chunks(parallel.len().div_ceil(FIXTURE_WORKERS))
+                    .map(|part| {
+                        let change = &change;
+                        scope.spawn(move || part.iter().map(|id| change(id)).collect::<Vec<_>>())
+                    })
+                    .collect();
+                for worker in workers {
+                    cards.extend(worker.join().unwrap());
+                }
+            });
+            cards.sort_by_key(|(_, card)| card.card_seq);
+            if round == 0 {
+                assert_eq!(cards[0].1.id.as_str(), changed[0].as_str());
+            }
+            for (title, card) in cards {
+                sent.push((card.id.to_string(), card.card_seq));
+                latest.insert(card.id.to_string(), (card.card_seq, title));
+                host.cards
+                    .send(CardUpdate::Changed(Arc::new(card)))
+                    .unwrap();
+                if sent.len().is_multiple_of(8) {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            }
+        }
+        assert_eq!((sent.len(), latest.len()), (3_000, 500));
+        let end = host.store.cards_after(None).cursor;
+        let mut frames: Vec<(String, u64, String)> = Vec::new();
+        let resumed_by = tokio::time::Instant::now() + PHASE;
+        let resumed = loop {
+            let v = read_by(&mut ws, resumed_by, || {
+                format!(
+                    "no cards_caught_up within {PHASE:?} after {} card frames (last {:?})",
+                    frames.len(),
+                    frames.last().map(|(id, seq, _)| (id, seq))
+                )
+            })
+            .await;
+            assert_ne!(v["type"], "cards_reset", "{}", v["reason"]);
+            match v["type"].as_str() {
+                Some("card_changed") => {
+                    let card: goat2_contracts::ThreadCard =
+                        serde_json::from_value(v["card"].clone()).unwrap();
+                    frames.push((card.id.to_string(), card.card_seq, card.title));
+                }
+                Some("cards_caught_up") => break card_cursor(&v),
+                _ => {}
+            }
+        };
+        assert_eq!(resumed, end, "cards_caught_up at the store's cursor");
+        assert_eq!(resumed.epoch, cursor.epoch);
+        // The batch starts at the last frame of the first change's card: the live frames before
+        // the drop carried it first (if any went out), the batch carries it again.
+        let start = frames
+            .iter()
+            .rposition(|(_, seq, _)| *seq == sent[0].1)
+            .expect("the first changed card in the catch-up batch");
+        let (live, batch) = frames.split_at(start);
+        assert!(
+            live.len() < sent.len(),
+            "the cap overflowed: {} of {} changes went out live",
+            live.len(),
+            sent.len()
+        );
+        assert_eq!(
+            live.iter()
+                .map(|(id, seq, _)| (id.clone(), *seq))
+                .collect::<Vec<_>>(),
+            sent[..live.len()],
+            "live frames before the drop are the changes in order"
+        );
+        let mut batch_ids: Vec<&str> = batch.iter().map(|(id, _, _)| id.as_str()).collect();
+        batch_ids.sort_unstable();
+        batch_ids.dedup();
+        assert_eq!(
+            (batch.len(), batch_ids.len()),
+            (500, 500),
+            "the catch-up batch holds each changed card once"
+        );
+        for (id, seq, title) in batch {
+            let (want_seq, want_title) = latest
+                .get(id)
+                .unwrap_or_else(|| panic!("unchanged card {id} in the catch-up batch"));
+            assert_eq!(
+                (seq, title),
+                (want_seq, want_title),
+                "{id} at its latest state"
+            );
+        }
+        // The thread folders go from FIXTURE_WORKERS threads too (the temp dir's own removal, one at a time,
+        // took 12-30 s on a loaded Mac).
+        let threads = dir.path().join("threads");
+        std::thread::scope(|scope| {
+            for part in ids.chunks(ids.len().div_ceil(FIXTURE_WORKERS)) {
+                let threads = &threads;
+                scope.spawn(move || {
+                    for id in part {
+                        std::fs::remove_dir_all(threads.join(id)).unwrap();
+                    }
+                });
+            }
+        });
+        drop(dir);
+    }
+
+    /// A client cut off from the host reconnects with its cursor: only the cards changed since
+    /// then, no cards_reset. Its cursor came from a cold subscribe right after a deletion, so
+    /// the cursor must cover that deletion (the store keeps no tombstones and resets any cursor
+    /// from before one).
+    #[tokio::test]
+    async fn a_cards_client_that_reconnects_with_its_cursor_gets_only_the_changes_since() {
+        let (_dir, host, url) = setup().await;
+        for i in 0..3 {
+            host.store
+                .create(&ThreadId::new(format!("a{i}")), created())
+                .unwrap();
+        }
+        host.store
+            .create(&ThreadId::from("gone"), created())
+            .unwrap();
+        host.store.delete(&ThreadId::from("gone")).unwrap();
+        let mut ws = connect(&url).await;
+        write(&mut ws, json!({"type":"subscribe_cards","subId":"c"})).await;
+        let cursor = card_cursor(&read_until(&mut ws, |v| v["type"] == "cards_caught_up").await);
+        drop(ws);
+        let card = retitle(&host, "a1", "changed");
+        let mut again = connect(&url).await;
+        write(
+            &mut again,
+            json!({"type":"subscribe_cards","subId":"c2","after":cursor}),
+        )
+        .await;
+        let changed = read(&mut again).await;
+        assert_eq!(
+            (changed["type"].as_str(), changed["card"]["id"].as_str()),
+            (Some("card_changed"), Some("a1")),
+            "{}",
+            changed["type"]
+        );
+        let resumed = card_cursor(&read(&mut again).await);
+        assert_eq!(resumed, host.store.cards_after(None).cursor);
+        assert_eq!(resumed.card_seq, card.card_seq);
+    }
+
+    /// PRD perf.md #14 invariant 6 for a thread stream: a client the queue cap cut off resumes
+    /// from the last line it was sent. No thread_reset, every line exactly once and in order, then
+    /// the streaming snapshot again and a hide for an agent cursor whose own hiding snapshot was
+    /// dropped with the overflow (without a thread_reset the client keeps what it drew).
+    #[tokio::test]
+    async fn a_slow_thread_client_resumes_from_its_last_line_without_a_reset() {
+        use crate::cursor::{CursorHideReason, ScreenTargetKind, ScreenTargetRef};
+        let (_dir, host, url) = setup_with_options(WsOptions {
+            queue_cap_bytes: 64 * 1024,
+            ..WsOptions::default()
+        })
+        .await;
+        let phases = host.cursor.phases();
+        let target = ScreenTargetRef {
+            thread_id: ThreadId::from("t"),
+            id: "tab".into(),
+            kind: ScreenTargetKind::Tab,
+            environment_id: "env".into(),
+            run_id: "run".into(),
+            turn_id: "turn".into(),
+            generation: 1,
+        };
+        let _call = phases.track(&target, 1.into());
+        phases.pointed(
+            &target,
+            goat2_contracts::AgentCursorPoint { fx: 0.25, fy: 0.5 },
+            false,
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut ws = connect(&url).await;
+        subscribe_to_snapshot(&mut ws).await;
+        let drawn = read(&mut ws).await;
+        assert_eq!(
+            (drawn["type"].as_str(), drawn["snapshot"]["phase"].as_str()),
+            (Some("agent_cursor"), Some("moving"))
+        );
+        let id = ThreadId::from("t");
+        let start = host.store.last_seq(&id).unwrap();
+        let append_line = || {
+            let result = host
+                .store
+                .append(&id, vec![LogEvent::ThreadChanged(Box::default())])
+                .unwrap();
+            let _ = host
+                .lines
+                .send(ThreadLive::Line(Arc::new(result.lines[0].clone())));
+            result.lines[0].seq
+        };
+        // The client stops reading while about 8 MB of text and 48 lines go by. A new item each
+        // time (offset 0): the fake host's snapshot never holds it, so no delta diverges from it.
+        let chunk = "y".repeat(4096);
+        for i in 0..2000u64 {
+            let _ = host.lines.send(ThreadLive::Text {
+                item_id: ItemId::new(format!("live{i}")),
+                stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
+                offset: 0,
+                text: chunk.clone(),
+            });
+            if i % 41 == 40 {
+                append_line();
+            }
+            if i % 16 == 0 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        }
+        // The last line and the cursor's end come after the overflow and drop with it.
+        let last_seq = append_line();
+        phases.ended(&target, CursorHideReason::Ended);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let (mut seqs, mut bytes) = (Vec::new(), 0usize);
+        loop {
+            let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let raw = msg.to_text().unwrap();
+            bytes += raw.len();
+            let v: Value = serde_json::from_str(raw).unwrap();
+            assert_ne!(v["type"], "thread_reset", "{}", v["reason"]);
+            if v["type"] == "thread_event" {
+                seqs.push(v["line"]["seq"].as_u64().unwrap());
+            }
+            if v["type"] == "thread_caught_up" && v["cursor"]["seq"] == last_seq {
+                break;
+            }
+        }
+        assert_eq!(
+            seqs,
+            ((start + 1)..=last_seq).collect::<Vec<_>>(),
+            "every line once, in order: the replay starts after the last line sent"
+        );
+        assert!(bytes < 2 * 1024 * 1024, "{bytes} bytes delivered");
+        // The rest of the resume's burst: the streaming item's snapshot, then the hide.
+        let snapshot = read(&mut ws).await;
+        assert_eq!(
+            (snapshot["type"].as_str(), snapshot["offset"].as_u64()),
+            (Some("text_append"), Some(0))
+        );
+        let hide = read(&mut ws).await;
+        assert_eq!(hide["type"], "agent_cursor");
+        assert_eq!(hide["snapshot"]["phase"], "hidden");
+        assert_eq!(hide["snapshot"]["identity"]["targetId"], "tab");
+        assert!(hide["snapshot"]["point"].is_null());
+    }
+
+    /// Final review of 2930037 P2: the live cursor arm forgot a drawn target before sending its
+    /// hide, so a hide dropped over the cap (the subscription's first dropped frame) was never
+    /// sent again: the resume's replay had no drawn target to hide and the relay had forgotten
+    /// it, and the client kept a stale cursor. The queue is filled past the cap with frames that
+    /// are never dropped (the connection's own error replies), so the hide is the frame that drops.
+    #[tokio::test]
+    async fn a_cursor_hide_dropped_over_the_cap_is_sent_again_on_resume() {
+        use crate::cursor::{CursorHideReason, ScreenTargetKind, ScreenTargetRef};
+        let (_dir, host, url) = setup_with_options(WsOptions {
+            queue_cap_bytes: 16 * 1024,
+            ..WsOptions::default()
+        })
+        .await;
+        let phases = host.cursor.phases();
+        let target = ScreenTargetRef {
+            thread_id: ThreadId::from("t"),
+            id: "tab".into(),
+            kind: ScreenTargetKind::Tab,
+            environment_id: "env".into(),
+            run_id: "run".into(),
+            turn_id: "turn".into(),
+            generation: 1,
+        };
+        let _call = phases.track(&target, 1.into());
+        phases.pointed(
+            &target,
+            goat2_contracts::AgentCursorPoint { fx: 0.25, fy: 0.5 },
+            false,
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut ws = connect_slow_reader(&url).await;
+        subscribe_to_snapshot(&mut ws).await;
+        let drawn = read(&mut ws).await;
+        assert_eq!(
+            (drawn["type"].as_str(), drawn["snapshot"]["phase"].as_str()),
+            (Some("agent_cursor"), Some("moving"))
+        );
+        // The client stops reading while 20,000 bad frames queue about 2 MB of error replies,
+        // past the socket buffers and the 16 KB cap; the connection's own sender never drops.
+        for _ in 0..20_000 {
+            write(&mut ws, json!({"type":"no_such_frame"})).await;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        // The hide is the subscription's next frame: over the cap, it drops.
+        phases.ended(&target, CursorHideReason::Ended);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        // Reading again: the error replies, then the resume's burst (thread_caught_up, the
+        // streaming snapshot, the agent cursors), which must hide the tab.
+        let mut resumed = false;
+        loop {
+            let Ok(Some(Ok(msg))) = tokio::time::timeout(Duration::from_secs(10), ws.next()).await
+            else {
+                panic!("no hidden snapshot for the tab (resumed: {resumed})");
+            };
+            let v: Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+            assert_ne!(v["type"], "thread_reset", "{}", v["reason"]);
+            if v["type"] == "thread_caught_up" {
+                resumed = true;
+            }
+            if v["type"] == "agent_cursor" {
+                assert!(resumed, "the hide went out live: it was not dropped ({v})");
+                if v["snapshot"]["phase"] == "hidden" {
+                    assert_eq!(v["snapshot"]["identity"]["targetId"], "tab");
+                    break;
+                }
+            }
+        }
+    }
+
+    /// A running command item of thread "t" (the item_started fixture's shape).
+    fn running_item(id: &str) -> Arc<TurnItem> {
+        Arc::new(
+            serde_json::from_value(json!({
+                "completedAt": null, "id": id, "nativeItemRef": null, "ordinal": 1,
+                "parentItemId": null, "providerThreadId": null, "providerTurnId": null,
+                "runId": "run-1", "startedAt": "2026-11-29T10:00:00Z", "status": "running",
+                "threadId": "t", "title": null, "updatedAt": "2026-11-29T10:00:00Z",
+                "type": "command_execution", "input": format!("run {id}")
+            }))
+            .unwrap(),
+        )
+    }
+
+    /// P3-R running tool rows across an overflow (PRD perf.md #14 invariant 6): the resume's burst
+    /// sends item_started for each item still running when it is sent, where a fresh subscription
+    /// gets them (after thread_caught_up and the streaming snapshot). An item that completed while
+    /// the client was away is not started again; one that started meanwhile (its live
+    /// item_started was the frame dropped over the cap) is. Its thread_caught_up carries the native
+    /// agent history of the fold as of the resumed cursor (lane C C5-8): an agent finished before
+    /// the subscription and one logged while the client was away.
+    #[tokio::test]
+    async fn running_items_are_sent_again_on_resume_but_not_completed_ones() {
+        let (_dir, host, url) = setup_with_options(WsOptions {
+            queue_cap_bytes: 16 * 1024,
+            ..WsOptions::default()
+        })
+        .await;
+        let id = ThreadId::from("t");
+        let ev = |v: serde_json::Value| serde_json::from_value::<LogEvent>(v).unwrap();
+        let agent = |sub: &str| {
+            ev(json!({"type": "item.completed", "runId": "r1", "item": {
+                "id": format!("item-{sub}"), "threadId": "t", "runId": "r1",
+                "providerThreadId": null, "providerTurnId": "turn-1", "nativeItemRef": null,
+                "parentItemId": null, "ordinal": 1, "status": "completed", "title": null,
+                "startedAt": null, "completedAt": "2026-11-30T00:00:00Z",
+                "updatedAt": "2026-11-30T00:00:00Z", "type": "subagent", "subagentId": sub,
+                "origin": "provider_native", "driver": "codex", "providerInstanceId": "codex",
+                "childThreadId": null, "prompt": "p", "result": null,
+            }, "engineLocator": {"turnId": "turn-1", "itemId": format!("item-{sub}")}}))
+        };
+        host.store
+            .append(
+                &id,
+                vec![
+                    ev(
+                        json!({"type": "input.accepted", "inputId": "i1", "from": {"kind": "user"},
+                        "mode": "followup", "text": "x", "attachments": [],
+                        "clientRequestId": "cr-i1", "startsRun": false}),
+                    ),
+                    ev(
+                        json!({"type": "run.started", "runId": "r1", "inputIds": ["i1"],
+                        "generation": 1, "engineRef": {"driver": "codex", "id": "codex-thread-1"}}),
+                    ),
+                    agent("before"),
+                ],
+            )
+            .unwrap();
+        let (a, b, c) = (running_item("a"), running_item("b"), running_item("c"));
+        *host.running.lock().unwrap() = vec![a.clone(), b.clone()];
+        let mut ws = connect_slow_reader(&url).await;
+        subscribe_to_snapshot(&mut ws).await;
+        for want in ["a", "b"] {
+            let v = read(&mut ws).await;
+            assert_eq!(
+                (v["type"].as_str(), v["item"]["id"].as_str()),
+                (Some("item_started"), Some(want)),
+                "{v}"
+            );
+        }
+        // The client stops reading while 20,000 bad frames queue about 2 MB of error replies,
+        // past the socket buffers and the 16 KB cap; the connection's own sender never drops.
+        for _ in 0..20_000 {
+            write(&mut ws, json!({"type":"no_such_frame"})).await;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        // Meanwhile another native agent finishes (logged, its live line never sent), b completes
+        // and c starts; c's live item_started is the subscription's next frame: over the cap, it
+        // drops.
+        let away = host.store.append(&id, vec![agent("away")]).unwrap();
+        *host.running.lock().unwrap() = vec![a.clone(), c.clone()];
+        host.lines.send(ThreadLive::ItemStarted(c.clone())).unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let (mut caught_up, mut snapshot, mut started) = (None, false, Vec::new());
+        loop {
+            let wait = if started.len() < 2 { 10_000 } else { 500 };
+            let Ok(Some(Ok(msg))) =
+                tokio::time::timeout(Duration::from_millis(wait), ws.next()).await
+            else {
+                break;
+            };
+            let v: Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+            match v["type"].as_str() {
+                Some("thread_reset") => panic!("an overflow resets nothing: {v}"),
+                Some("thread_caught_up") => caught_up = Some(v),
+                Some("text_append") if caught_up.is_some() && v["offset"] == 0 => snapshot = true,
+                Some("item_started") => {
+                    assert!(
+                        caught_up.is_some() && snapshot,
+                        "item_started before the resume's caught_up and snapshot (the live \
+                         frame was not dropped?): {v}"
+                    );
+                    started.push(v["item"]["id"].as_str().unwrap().to_owned());
+                }
+                _ => {}
+            }
+        }
+        let caught_up = caught_up.expect("no resume");
+        assert_eq!(
+            started,
+            ["a", "c"],
+            "the items running at the resume, once each"
+        );
+        assert_eq!(
+            caught_up["cursor"]["seq"],
+            away.lines.last().unwrap().seq,
+            "{caught_up}"
+        );
+        let mut agents: Vec<&str> = caught_up["nativeAgents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["subagentId"].as_str().unwrap())
+            .collect();
+        agents.sort();
+        assert_eq!(agents, ["away", "before"], "{caught_up}");
+        assert_eq!(caught_up["nativeAgentsFrom"], 1, "{caught_up}");
     }
 
     /// Review round 4 P2: the burst allowance was per subscription but the queue is per

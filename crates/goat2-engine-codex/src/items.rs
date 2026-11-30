@@ -4,7 +4,7 @@ use crate::contract::{
     NativeRefStrength, PlanId, ThreadId, TurnItem, TurnItemBody, TurnItemStatus,
 };
 use crate::protocol::server::ThreadItem;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 pub struct ItemContext<'a> {
     pub thread_id: &'a ThreadId,
@@ -142,20 +142,137 @@ fn command_actions(actions: &[Value]) -> Vec<CommandAction> {
 // v1: apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts:318-348, except the input:
 // GOAT 2 keeps a tool call as name, summary and engine locator only (docs/lanes/PART1.md fixed
 // decisions; goat2-contracts ItemCompleted). Arguments and prompts stay in Codex's own record,
-// reachable through the locator, and are never stored.
+// reachable through the locator, and are never stored; the one exception is the target a
+// goat_call names ([goat_call_target]). Of the output only its compact metadata stays
+// (`output_meta`, v1 compactDynamicToolOutput), so html-render and McpApp rows survive.
 fn dynamic(name: String, summary: Option<String>, completed: bool) -> TurnItemBody {
+    tool_call(name, Value::Null, summary, None, completed)
+}
+
+fn tool_call(
+    name: String,
+    input: Value,
+    summary: Option<String>,
+    output_meta: Option<Box<goat2_contracts::CompactToolOutput>>,
+    completed: bool,
+) -> TurnItemBody {
     TurnItemBody::DynamicTool {
         tool_name: Some(name),
-        input: Value::Null,
+        input,
         output: None,
         output_omitted: completed.then_some(true),
         tool_summary: summary,
+        output_meta,
     }
+}
+
+/// The GOAT tool a goat_call to GOAT's own server ran, as `path`: v1's fold of the call's
+/// spellings (packages/contracts/src/agentSurface/callArguments.ts:11-13,58-99: `path`, `name`,
+/// `tool`, or `resource` with `verb`). Every spelling present must name the same string target and
+/// the argument spellings (`args`, `arguments`, `input`) must agree, else the server refused the call
+/// and nothing is kept; v1 also counts two spellings that resolve to the same surface entry as
+/// agreeing, which needs the surface registry, so here they must be equal as written. Kept only as
+/// a one-line string of at most [SUMMARY_MAX_CHARS] characters; the client resolves it as v1's
+/// goatCallTarget does to label the row and find an html-render page. The call's args are never
+/// kept (the expanded view reads them back from Codex through read_item).
+fn goat_call_target(server: &str, tool: &str, arguments: &Value) -> Value {
+    if server != crate::protocol::client::GOAT_MCP_SERVER || tool != "goat_call" {
+        return Value::Null;
+    }
+    let Some(arguments) = arguments.as_object() else {
+        return Value::Null;
+    };
+    let mut spellings: Vec<&Value> = ["path", "name", "tool"]
+        .into_iter()
+        .filter_map(|key| arguments.get(key))
+        .collect();
+    let joined = match (arguments.get("resource"), arguments.get("verb")) {
+        (Some(Value::String(resource)), Some(Value::String(verb))) => {
+            Some(Value::from(format!("{resource}.{verb}")))
+        }
+        _ => None,
+    };
+    spellings.extend(joined.as_ref());
+    let args: Vec<&Value> = ["args", "arguments", "input"]
+        .into_iter()
+        .filter_map(|key| arguments.get(key))
+        .collect();
+    let Some(Value::String(path)) = spellings.first().copied() else {
+        return Value::Null;
+    };
+    let agree = spellings.iter().all(|s| s.as_str() == Some(path.as_str()))
+        && args.windows(2).all(|pair| pair[0] == pair[1]);
+    if !agree || path.chars().count() > SUMMARY_MAX_CHARS || path.contains(['\n', '\r']) {
+        return Value::Null;
+    }
+    json!({ "path": path })
+}
+
+/// The compact metadata of the output v1 stored for a finished MCP or dynamic tool call
+/// (Adapters/CodexToolOutput.ts, [crate::detail::tool_output]).
+fn output_meta(stored: Value) -> Option<Box<goat2_contracts::CompactToolOutput>> {
+    let output = crate::detail::tool_output(&stored)?;
+    goat2_contracts::tool_output::compact_tool_output(Some(&output))
 }
 
 // v1: apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts:4301-4844
 pub fn completed_item(item: &ThreadItem, ctx: &ItemContext<'_>) -> Option<TurnItem> {
     project(item, ctx, true)
+}
+
+/// Project the engine's full record only for an explicit detail read. The regular event
+/// projection deliberately omits these fields so they do not enter the thread log.
+pub fn read_item(
+    item: &ThreadItem,
+    raw: &Value,
+    ctx: &ItemContext<'_>,
+    root: Option<&str>,
+) -> Option<TurnItem> {
+    let mut projected = completed_item(item, ctx)?;
+    match &mut projected.body {
+        TurnItemBody::CommandExecution {
+            input,
+            output,
+            output_omitted,
+            ..
+        } => {
+            if let ThreadItem::CommandExecution { command, .. } = item {
+                *input = command.clone();
+            }
+            *output = raw
+                .get("aggregatedOutput")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            *output_omitted = output.is_none().then_some(true);
+        }
+        TurnItemBody::FileChange {
+            patch,
+            patch_omitted,
+            ..
+        } => {
+            // v1 codexFileChangePatch: a git-style patch the client's diff parser reads.
+            *patch = raw
+                .get("changes")
+                .and_then(Value::as_array)
+                .and_then(|changes| crate::detail::file_change_patch(changes, root));
+            *patch_omitted = patch.is_none().then_some(true);
+        }
+        TurnItemBody::DynamicTool {
+            input,
+            output,
+            output_omitted,
+            ..
+        } => {
+            if let Some(arguments) = raw.get("arguments") {
+                *input = arguments.clone();
+            }
+            // v1 codexToolOutput: MCP result / error and dynamic content in v1's stored shape.
+            *output = crate::detail::tool_output(raw);
+            *output_omitted = output.is_none().then_some(true);
+        }
+        _ => {}
+    }
+    Some(projected)
 }
 
 // v1: apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts:4301-4467
@@ -289,20 +406,39 @@ fn project(item: &ThreadItem, ctx: &ItemContext<'_>, completed: bool) -> Option<
         ThreadItem::McpToolCall {
             server,
             tool,
-            arguments: _,
+            arguments,
             status: s,
+            error,
+            result,
             ..
         } => {
             if completed {
                 status = item_status(s.as_deref());
             }
-            dynamic(format!("{server}.{tool}"), None, completed)
+            let meta = if completed {
+                output_meta(json!({
+                    "type": "mcpToolCall",
+                    "result": result,
+                    "error": error.as_ref().map(|e| json!({"message": e.message})),
+                }))
+            } else {
+                None
+            };
+            tool_call(
+                format!("{server}.{tool}"),
+                goat_call_target(server, tool, arguments),
+                None,
+                meta,
+                completed,
+            )
         }
         ThreadItem::DynamicToolCall {
             tool,
             namespace,
             arguments: _,
             status: s,
+            success,
+            content_items,
             ..
         } => {
             if completed {
@@ -313,7 +449,16 @@ fn project(item: &ThreadItem, ctx: &ItemContext<'_>, completed: bool) -> Option<
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map_or_else(|| tool.clone(), |ns| format!("{ns}.{tool}"));
-            dynamic(name, None, completed)
+            let meta = if completed {
+                output_meta(json!({
+                    "type": "dynamicToolCall",
+                    "contentItems": content_items,
+                    "success": success,
+                }))
+            } else {
+                None
+            };
+            tool_call(name, Value::Null, None, meta, completed)
         }
         ThreadItem::ImageView { path, .. } if completed => {
             // The viewed path is the call's one-line summary.

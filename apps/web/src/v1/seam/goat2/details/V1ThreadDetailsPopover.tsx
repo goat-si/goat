@@ -1,0 +1,105 @@
+// Started-thread adaptation of v1 ThreadDetailsPanel.tsx:90-100, 165-278 and
+// ChatView.tsx:3295-3308. Values are read only after the popover opens.
+import { useMemo, useState, type ReactNode } from "react";
+import { ProjectId, ThreadId } from "@goat/contracts";
+import { scopeProjectRef } from "@goat/client-runtime/environment";
+import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat/shared/keybindings";
+import type { ThreadCard } from "@goat2/contracts-rs";
+import * as Cause from "effect/Cause";
+import { AsyncResult } from "effect/reactivity";
+import { BranchToolbar } from "../../../components/BranchToolbar";
+import GitActionsControl from "../../../components/GitActionsControl";
+import ProjectScriptsControl from "../../../components/ProjectScriptsControl";
+import type { ProjectScriptActionResult } from "../../../components/projectScriptEditor";
+import { PanelLayoutControls } from "../../../components/chat/PanelLayoutControls";
+import { ThreadDetailsSection } from "../../../components/chat/ThreadDetailsSection";
+import { OpenInPicker } from "../../../components/chat/OpenInPicker";
+import { ComputerUseHistorySection } from "../../../components/chat/ComputerUseHistorySection";
+import { ThreadAutomationsPanel } from "../../../components/chat/ThreadAutomationsPanel";
+import { Popover, PopoverCreateHandle, PopoverPopup } from "../../../components/ui/popover";
+import { useProject, useProjects } from "../../../state/entities";
+import type { EnvironmentProject } from "@goat/client-runtime/state/models";
+import { V1Boundary } from "../../V1Boundary";
+import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../environment";
+import { GOAT2_SCRATCH_PROJECT_ID } from "../newThreadDraft";
+import { GOAT2_SCRIPTS_UNAVAILABLE } from "../NewThreadCanvas";
+
+const noop = () => {};
+const NO_EDITORS: readonly never[] = [];
+const refused = async (): Promise<ProjectScriptActionResult> => AsyncResult.failure(Cause.fail(new Error(GOAT2_SCRIPTS_UNAVAILABLE)));
+
+/**
+ * The host project a started thread works in, by its folder. start_thread has no project field (a project is its folder,
+ * newThreadDraft.ts), so cards come without projectId: the thread's project is the host project whose folder is the
+ * thread's cwd or holds it (the deepest one). None means v1's "No project". v1 reads thread.projectId instead
+ * (ThreadDetailsPanel.tsx:90-100). Limit: a worktree outside its project's folder matches no project.
+ */
+export function projectOfFolder(cwd: string, projects: ReadonlyArray<EnvironmentProject>): EnvironmentProject | null {
+  if (cwd === "") return null;
+  let best: EnvironmentProject | null = null;
+  for (const project of projects) {
+    if (project.id === GOAT2_SCRATCH_PROJECT_ID) continue;
+    const root = project.workspaceRoot.replace(/\/+$/, "");
+    if (root === "" || (cwd !== root && !cwd.startsWith(root + "/"))) continue;
+    if (best === null || root.length > best.workspaceRoot.replace(/\/+$/, "").length) best = project;
+  }
+  return best;
+}
+
+function Details({ card, threadId, agents }: { card: ThreadCard; threadId: string; agents?: ReactNode }) {
+  const id = ThreadId.make(threadId);
+  const projects = useProjects();
+  const byFolder = card.projectId == null ? projectOfFolder(card.engine.cwd, projects) : null;
+  const projectId = ProjectId.make(card.projectId ?? byFolder?.id ?? GOAT2_SCRATCH_PROJECT_ID);
+  const project = useProject(scopeProjectRef(GOAT2_ENVIRONMENT_ID, projectId));
+  const offersGit = projectId !== GOAT2_SCRATCH_PROJECT_ID && !!card.engine.cwd;
+  const toolbar = {
+    environmentId: GOAT2_ENVIRONMENT_ID, threadId: id, projectId,
+    worktreePath: card.engine.cwd, isServerThread: true, showGitControls: offersGit,
+    envLocked: true, envMode: "local" as const, onEnvModeChange: noop,
+    startFromOrigin: false, onStartFromOriginChange: noop, onComposerFocusRequest: noop,
+    availableEnvironments: [{ environmentId: GOAT2_ENVIRONMENT_ID, projectId, label: GOAT2_ENVIRONMENT_LABEL, isPrimary: true, machine: "laptop" as const }],
+  };
+  return <div data-thread-details-card="" className="dropdown-glass isolate overflow-hidden rounded-2xl">
+    <ThreadDetailsSection headingId="thread-details-workspace-heading" title="Workspace" separated={false} showHeading={false}>
+      {project ? <BranchToolbar layout="panel" panelSection="workspace" {...toolbar} /> :
+        <div aria-label="Loading workspace" className="mx-2 my-2 h-5 w-32 animate-pulse rounded bg-muted" />}
+      <OpenInPicker keybindings={DEFAULT_RESOLVED_KEYBINDINGS} environmentId={GOAT2_ENVIRONMENT_ID}
+        availableEditors={NO_EDITORS} openInCwd={card.engine.cwd} enableShortcut={false} displayMode="panel" />
+      {project && offersGit && <ProjectScriptsControl environmentId={GOAT2_ENVIRONMENT_ID} displayMode="panel"
+        scripts={project.scripts} preferredScriptId={null} onRunScript={noop} onAddScript={refused}
+        onUpdateScript={refused} onDeleteScript={refused} />}
+    </ThreadDetailsSection>
+    {offersGit && <ThreadDetailsSection headingId="thread-details-version-control-heading" title="Version Control" showHeading={false}>
+      {project ? <BranchToolbar layout="panel" panelSection="branch" {...toolbar} /> :
+        <div aria-label="Loading version control" className="mx-2 my-2 h-5 w-32 animate-pulse rounded bg-muted" />}
+      <GitActionsControl displayMode="panel" compact={false} gitCwd={card.engine.cwd} workspaceMutationId={null}
+        activeThreadRef={{ environmentId: GOAT2_ENVIRONMENT_ID, threadId: id }} />
+    </ThreadDetailsSection>}
+    <ComputerUseHistorySection environmentId={GOAT2_ENVIRONMENT_ID} threadId={id} hideWithoutPermission />
+    {/* PRD part3/sidebar.md: Workspace -> Version Control -> input history -> Agents (Lineage, P3-A's slot) -> Automations
+        at the very bottom ("≡ 맨 아래 Automations"); v1 ThreadDetailsPanel.tsx:262-274 drew Automations before Lineage. */}
+    {agents}
+    <ThreadAutomationsPanel environmentId={GOAT2_ENVIRONMENT_ID} threadId={id} />
+  </div>;
+}
+
+export function V1ThreadDetailsPopover({ threadId, card, agents }: {
+  threadId: string; card: ThreadCard; cards: Readonly<Record<string, ThreadCard>>; agents?: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const handle = useMemo(() => PopoverCreateHandle(), []);
+  return <V1Boundary data-thread-details-toggle="" style={{ display: "flex", alignItems: "center" }}>
+    <Popover handle={handle} open={open} onOpenChange={setOpen}>
+      <PanelLayoutControls showThreadPanelControl showTerminalControl={false} showRightPanelControl={false}
+        terminalAvailable={false} terminalOpen={false} terminalShortcutLabel={null}
+        threadPanelOpen={open} threadPanelPresentation="popover" threadPanelPopoverHandle={handle}
+        threadPanelShortcutLabel={null} rightPanelAvailable={false} rightPanelOpen={false} rightPanelShortcutLabel={null}
+        onToggleTerminal={noop} onToggleThreadPanel={noop} onToggleRightPanel={noop} />
+      {/* The popup has a 1px border on each side; its card is 320px wide. */}
+      <PopoverPopup role="dialog" aria-label="Thread details" className="w-[322px] max-w-[calc(100vw-2rem)]" align="end" side="bottom" padding="none">
+        {open && <div data-thread-details-panel="popover"><Details card={card} threadId={threadId} agents={agents} /></div>}
+      </PopoverPopup>
+    </Popover>
+  </V1Boundary>;
+}

@@ -12,3 +12,8 @@ export interface ResolveLinkTargetInput {
 export function resolveLinkTarget(_input: ResolveLinkTargetInput): BrowserLinkTarget {
   return "system";
 }
+
+/** v1 browserLinkTarget.ts:34-36 (P3-R 2b, V2ItemInspector): links open in the app only where a preview browser exists; GOAT 2 has none yet (P3-B). */
+export function canOpenLinksInApp(_threadRef: { readonly environmentId: string } | null | undefined): boolean {
+  return false;
+}

@@ -79,6 +79,49 @@ fn item(item: &TurnItem) -> Option<&'static str> {
         } => require_known!(v, "item.severity"),
         TurnItemBody::Error { failure, .. } => require_known!(failure.class, "item.failure.class"),
         TurnItemBody::Subagent { origin, .. } => require_known!(origin, "item.origin"),
+        TurnItemBody::DynamicTool {
+            output_meta: Some(meta),
+            ..
+        } => {
+            // The check serde makes on write (bound, no repeated keys), named before serializing.
+            if !goat2_contracts::compact_tool_output_is_writable(meta) {
+                return Some("item.outputMeta");
+            }
+            if let Some(status) = &meta.status {
+                require_known!(status, "item.outputMeta.status");
+            }
+            for entry in meta.threads.iter().flatten() {
+                if let Some(status) = &entry.status {
+                    require_known!(status, "item.outputMeta.threads.status");
+                }
+            }
+        }
+        TurnItemBody::ScreenCell {
+            cell_status,
+            action,
+            engine,
+            images,
+            ..
+        } => {
+            // The cell row is privacy-narrow: no free-form text (a window title or URL), bounded images.
+            if item.title.is_some() {
+                return Some("item.title");
+            }
+            if images.len() > goat2_contracts::SCREEN_CELL_MAX_IMAGES {
+                return Some("item.images");
+            }
+            require_known!(cell_status, "item.cellStatus");
+            require_known!(action, "item.action");
+            if let Some(engine) = engine {
+                require_known!(engine, "item.engine");
+            }
+            for image in images {
+                if !goat2_contracts::is_valid_screen_cell_attachment_id(&image.attachment_id) {
+                    return Some("item.images.attachmentId");
+                }
+                require_known!(image.mime_type, "item.images.mimeType");
+            }
+        }
         _ => {}
     }
     None

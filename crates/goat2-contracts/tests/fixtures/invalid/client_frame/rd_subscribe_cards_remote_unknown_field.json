@@ -1,0 +1,17 @@
+{
+  "after": {
+    "cardSeq": 1,
+    "epoch": "example",
+    "remotes": [
+      {
+        "cardSeq": 4,
+        "epoch": "e",
+        "nodeId": "machine-a",
+        "extra": 1
+      }
+    ]
+  },
+  "includeRemote": true,
+  "subId": "example",
+  "type": "subscribe_cards"
+}

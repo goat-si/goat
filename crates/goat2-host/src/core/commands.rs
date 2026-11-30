@@ -5,9 +5,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use goat2_contracts::limits::BLOB_THRESHOLD_BYTES;
 use goat2_contracts::{
-    BotFace, BotId, BotProfile, BotRole, ChildStarted, EngineConfig, FollowUpMode, InputSource,
-    ItemId, LogEvent, ModelSelection, ParentRef, ProviderInstanceId, RuntimeMode, ThreadCard,
-    ThreadChanged, ThreadCreated, ThreadId, ThreadKind, ThreadStatus,
+    BotId, BotProfile, BotRole, ChildStarted, EngineConfig, FollowUpMode, InputSource, ItemId,
+    LogEvent, ModelSelection, ParentRef, ProviderInstanceId, RuntimeMode, ThreadCard,
+    ThreadChanged, ThreadCreated, ThreadId, ThreadKind, ThreadStatus, TurnItemBody,
 };
 use serde_json::Value;
 use tokio::sync::{broadcast, oneshot};
@@ -15,8 +15,8 @@ use tokio::sync::{broadcast, oneshot};
 use super::Host;
 use super::actor::{InputAck, Msg, NewInput, QueueEdit, Refusal, Resolution};
 use crate::api::{
-    CardUpdate, Command, CommandReply, CommandValue, Reason, StreamingItem, ThreadLive, WsHost,
-    command_error,
+    CardUpdate, Command, CommandError, CommandReply, CommandValue, Reason, StreamingItem,
+    ThreadLive, WsHost, command_error,
 };
 use crate::providers::ProviderInstance;
 use crate::store::{StoreError, ThreadStore};
@@ -29,9 +29,9 @@ use crate::util::new_id;
 pub struct DedupeEntry {
     pub args: Option<Value>,
     pub reply: CommandReply,
-    /// A state-free command (`handoff_take_over`): the key is reserved with its arguments, so
-    /// another command reusing it is a conflict, but an identical repeat runs again instead of
-    /// replaying `reply`.
+    /// A state-free command (`handoff_take_over`) or a refusal of a passing condition
+    /// ([passing_refusal]): the key is reserved with its arguments, so another command reusing it
+    /// is a conflict, but an identical repeat runs again instead of replaying `reply`.
     pub rerun: bool,
 }
 
@@ -43,8 +43,122 @@ pub(crate) struct InFlight {
 
 const DEDUPE_KEEP: usize = 4096;
 
-fn refusal(r: Refusal) -> crate::api::CommandError {
-    command_error(r.code, r.message)
+/// A command's refusal on its way to the dedupe: the wire error and whether it is a refusal of a
+/// passing condition ([passing_refusal]). `passing` never reaches the wire.
+#[derive(Debug, Clone)]
+pub(crate) struct Refused {
+    error: CommandError,
+    passing: bool,
+}
+
+impl Refused {
+    /// A refusal of a passing condition given before the command wrote or sent anything. Use it
+    /// only where both hold (see [passing_refusal] for the sites).
+    fn passing(reason: Reason, message: impl Into<String>) -> Self {
+        Self {
+            error: command_error(reason, message),
+            passing: true,
+        }
+    }
+
+    /// The same refusal, replayed by the dedupe.
+    fn cached(self) -> Self {
+        Self {
+            passing: false,
+            ..self
+        }
+    }
+}
+
+/// Any other refusal is replayed (the safe default).
+impl From<CommandError> for Refused {
+    fn from(error: CommandError) -> Self {
+        Self {
+            error,
+            passing: false,
+        }
+    }
+}
+
+/// An actor's refusal keeps its mark ([Refusal::passing]).
+impl From<Refusal> for Refused {
+    fn from(r: Refusal) -> Self {
+        Self {
+            error: command_error(r.code, r.message),
+            passing: r.passing,
+        }
+    }
+}
+
+/// What [execute] answers before the dedupe keeps it.
+type Executed = Result<CommandValue, Refused>;
+
+/// True when the reply is a refusal marked passing ([Refused::passing], [Refusal::passing]): a
+/// refusal of a condition that can pass, given before the command wrote or sent anything. The
+/// dedupe then only reserves the clientRequestId with its arguments, and a repeat (the UI's
+/// Resend) runs again instead of getting the refusal back (P3-T). It reads the mark only: an
+/// unmarked refusal is replayed, whatever its reason or message.
+///
+/// The marked sites:
+/// - the terminal UI hold, `not_allowed` while it holds the thread or `not_available` when the
+///   terminal core cannot tell (actor `check_tui_free`: send_input, resume_queue,
+///   terminal_open_tui);
+/// - terminal_open_tui: `not_allowed` while work runs and its `not_available` refusals before it
+///   stops the engine session (no terminal UI for the engine, no usable native id, working
+///   directory or provider instance unavailable, launch not prepared). Preparing the launch may
+///   lay out the instance's home first: repeating that is harmless;
+/// - `not_available` for a workspace strategy and for commands whose host module has not landed
+///   (the ACP registry included when this host has none);
+/// - start_thread's `child_budget`, before the child is created;
+/// - refresh_providers' "provider settings are being saved", before it probes;
+/// - a provider sign-in command (auth start, cancel, respond, logout) the driver does not support.
+///   auth_logout starts a provider re-probe before it returns that refusal: repeating it is
+///   harmless;
+/// - the ACP registry's `registry_unavailable` from its index refresh (search, prepare before it
+///   installs).
+///
+/// start_thread with text unmarks a refusal of its first send_input: the thread exists by then.
+fn passing_refusal(executed: &Executed) -> bool {
+    matches!(executed, Err(refused) if refused.passing)
+}
+
+/// Keep a command's reply under its clientRequestId and answer it. A refusal of a passing
+/// condition only reserves the key with its arguments ([passing_refusal]): a repeat with the same
+/// arguments runs again, one with other arguments is a conflict. Only a new key may evict, so a
+/// repeat never clears the cache.
+// The reply type is the contract's (see [change] for clippy's 128-byte limit).
+#[allow(clippy::result_large_err)]
+fn remember(
+    host: &Host,
+    key: String,
+    args: Value,
+    executed: Executed,
+    pathless_cache: bool,
+    read_only: bool,
+) -> CommandReply {
+    // A read-only command (get_turn_item) keeps no reply: the key and arguments only, rerun.
+    let rerun = read_only || passing_refusal(&executed);
+    let reply = executed.map_err(|refused| refused.error);
+    let cached = if read_only {
+        Ok(CommandValue::default())
+    } else if pathless_cache {
+        without_saved_path(&reply)
+    } else {
+        reply.clone()
+    };
+    let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
+    if dedupe.len() >= DEDUPE_KEEP && !dedupe.contains_key(&key) {
+        dedupe.clear();
+    }
+    dedupe.insert(
+        key,
+        DedupeEntry {
+            args: Some(args),
+            reply: cached,
+            rerun,
+        },
+    );
+    reply
 }
 
 fn store_error(e: StoreError) -> crate::api::CommandError {
@@ -131,7 +245,7 @@ pub(crate) fn start_runtime_mode(
 /// v1 `DEFAULT_MODEL` for Codex (`packages/contracts/src/model.ts:126,143`).
 pub(crate) const DEFAULT_CODEX_MODEL: &str = "gpt-6-astra";
 
-fn engine_config(
+pub(crate) fn engine_config(
     selection: &ModelSelection,
     runtime_mode: RuntimeMode,
     cwd: String,
@@ -253,6 +367,9 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
         .expect("in flight")
         .get(&key)
         .map(|f| (f.args.clone(), f.reply.clone()));
+    // stop_agents never shares a reply (C5-12): an identical repeat while the first still runs
+    // runs too and re-reads; the first keeps the key's reservation until its dedupe entry does.
+    let mut alongside = false;
     if let Some((running_args, mut reply)) = running {
         if running_args != args {
             return Err(command_error(
@@ -260,18 +377,22 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
                 "clientRequestId was already used with different arguments",
             ));
         }
-        drop(guard);
-        let reply = match reply.wait_for(Option::is_some).await {
-            Ok(reply) => reply.clone().expect("checked"),
-            Err(_) => Err(command_error(
-                Reason::Internal,
-                "the command did not answer",
-            )),
-        };
-        return reply.map(|mut v| {
-            v.deduped = Some(true);
-            v
-        });
+        if matches!(frame, Command::StopAgents { .. }) {
+            alongside = true;
+        } else {
+            drop(guard);
+            let reply = match reply.wait_for(Option::is_some).await {
+                Ok(reply) => reply.clone().expect("checked"),
+                Err(_) => Err(command_error(
+                    Reason::Internal,
+                    "the command did not answer",
+                )),
+            };
+            return reply.map(|mut v| {
+                v.deduped = Some(true);
+                v
+            });
+        }
     }
     // A take over is state-free and repeatable (lane P3-V stage 0): the key is reserved with its
     // arguments for conflict checks, but the reply is never replayed, so each call checks the
@@ -310,8 +431,16 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
             | Command::PrepareAcpRegistryAgent { .. }
             | Command::TerminalOpenTui { .. }
             | Command::WorkspaceWriteFile { .. }
+            | Command::GetTurnItem { .. }
+            | Command::CreateAssetUrl { .. }
+            // Waits up to stop_agents_wait for runs to end: never under the command lock.
+            | Command::StopAgents { .. }
     );
-    let (guard, answered) = if unlocked {
+    let (guard, answered) = if alongside {
+        // Not registered: the first call's entry stays the one repeats see.
+        drop(guard);
+        (None, None)
+    } else if unlocked {
         let (answered, reply) = tokio::sync::watch::channel(None);
         host.inner.in_flight.lock().expect("in flight").insert(
             key.clone(),
@@ -334,29 +463,21 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
     // A file save's cached reply keeps no path; a replay rebuilds it from the retry's own arguments
     // (lane C review on be147f7).
     let pathless_cache = matches!(frame, Command::WorkspaceWriteFile { .. });
-    let reply = execute(host, frame, arrived).await;
+    // A detail read (get_turn_item) keeps only its key and arguments: its reply can be 256 KiB or
+    // more and a later repeat must read again (a session may have started), as handoff_take_over
+    // (lane E review on 92d40ef).
+    // stop_agents is never replayed either (C5-12): a repeat re-reads the state, and its run
+    // fence means it never stops a later run.
+    let read_only = matches!(
+        frame,
+        Command::GetTurnItem { .. } | Command::CreateAssetUrl { .. } | Command::StopAgents { .. }
+    );
+    let executed = execute(host, frame, arrived).await;
     let _guard = match guard {
         Some(guard) => guard,
         None => host.inner.command_lock.lock().await,
     };
-    {
-        let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
-        if dedupe.len() >= DEDUPE_KEEP {
-            dedupe.clear();
-        }
-        dedupe.insert(
-            key.clone(),
-            DedupeEntry {
-                args: Some(args),
-                reply: if pathless_cache {
-                    without_saved_path(&reply)
-                } else {
-                    reply.clone()
-                },
-                rerun: false,
-            },
-        );
-    }
+    let reply = remember(host, key.clone(), args, executed, pathless_cache, read_only);
     finish.answer(reply.clone());
     reply
 }
@@ -471,21 +592,8 @@ async fn refresh_command(
         key: &key,
         answered: Some(answered),
     };
-    let reply = execute(host, frame, arrived).await;
-    {
-        let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
-        if dedupe.len() >= DEDUPE_KEEP {
-            dedupe.clear();
-        }
-        dedupe.insert(
-            key.clone(),
-            DedupeEntry {
-                args: Some(args),
-                reply: reply.clone(),
-                rerun: false,
-            },
-        );
-    }
+    let executed = execute(host, frame, arrived).await;
+    let reply = remember(host, key.clone(), args, executed, false, false);
     finish.answer(reply.clone());
     reply
 }
@@ -520,16 +628,11 @@ impl Drop for FinishInFlight<'_> {
     }
 }
 
-async fn send_input(host: &Host, thread_id: &ThreadId, input: NewInput) -> CommandReply {
+async fn send_input(host: &Host, thread_id: &ThreadId, input: NewInput) -> Executed {
     if input.text.len() > BLOB_THRESHOLD_BYTES {
-        return Err(command_error(
-            Reason::PayloadTooLarge,
-            "message is larger than 64 KB",
-        ));
+        return Err(command_error(Reason::PayloadTooLarge, "message is larger than 64 KB").into());
     }
-    let InputAck { input_id, run_id } = ask(host, thread_id, |tx| Msg::Input(input, tx))
-        .await
-        .map_err(refusal)?;
+    let InputAck { input_id, run_id } = ask(host, thread_id, |tx| Msg::Input(input, tx)).await?;
     Ok(CommandValue {
         thread_id: Some(thread_id.clone()),
         input_id: Some(input_id),
@@ -545,7 +648,7 @@ fn thread_value(id: &ThreadId) -> CommandValue {
     }
 }
 
-async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> CommandReply {
+async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> Executed {
     let store = host.inner.store.clone();
     match frame {
         // Lane P3-F: a Files tab save, on a blocking thread. Only into a workspace a thread here
@@ -598,14 +701,14 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                     workspace_file_written: Some(written),
                     ..Default::default()
                 }),
-                Err(failure) => Err(failure.to_command_error()),
+                Err(failure) => Err(failure.to_command_error().into()),
             }
         }
         Command::OpenMachine { .. }
         | Command::SetMachineInterest { .. }
         | Command::StartThread {
             machine: Some(_), ..
-        } => Err(command_error(
+        } => Err(Refused::passing(
             Reason::NotAvailable,
             "remote machines are not available yet",
         )),
@@ -616,11 +719,9 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             ..
         } => {
             if let Some(problem) = crate::terminal::ws::grid_problem(cols, rows) {
-                return Err(command_error(Reason::InvalidRequest, problem));
+                return Err(command_error(Reason::InvalidRequest, problem).into());
             }
-            let info = ask(host, &thread_id, |reply| Msg::OpenTui((cols, rows), reply))
-                .await
-                .map_err(refusal)?;
+            let info = ask(host, &thread_id, |reply| Msg::OpenTui((cols, rows), reply)).await?;
             Ok(CommandValue {
                 thread_id: Some(thread_id),
                 terminal: Some(crate::terminal::ws::summary(info)),
@@ -637,7 +738,7 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             ..
         } => {
             if workspace_strategy.is_some() {
-                return Err(command_error(
+                return Err(Refused::passing(
                     Reason::NotAvailable,
                     "workspace strategy is not available",
                 ));
@@ -670,7 +771,7 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             ..
         } => {
             if workspace_strategy.is_some() {
-                return Err(command_error(
+                return Err(Refused::passing(
                     Reason::NotAvailable,
                     "workspace strategy is not available",
                 ));
@@ -681,7 +782,8 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                         return Err(command_error(
                             Reason::NotAllowed,
                             "a side chat must be an independent user thread",
-                        ));
+                        )
+                        .into());
                     }
                     let card = store.card(id).ok_or_else(|| {
                         command_error(Reason::ThreadNotFound, "main thread not found")
@@ -690,13 +792,15 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                         return Err(command_error(
                             Reason::NotAllowed,
                             "a side chat cannot have a side chat (depth 1)",
-                        ));
+                        )
+                        .into());
                     }
                     if card.archived_at.is_some() {
                         return Err(command_error(
                             Reason::NotAllowed,
                             "unarchive the main thread before opening a new side chat",
-                        ));
+                        )
+                        .into());
                     }
                     Some(card)
                 }
@@ -722,7 +826,8 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                     return Err(command_error(
                         Reason::InvalidRequest,
                         "modelSelection is required",
-                    ));
+                    )
+                    .into());
                 }
             };
             let mut reservation = None;
@@ -736,12 +841,13 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                         return Err(command_error(
                             Reason::NotAllowed,
                             "a worker cannot have children (depth 1)",
-                        ));
+                        )
+                        .into());
                     }
                     parent_mode = Some(parent_card.engine.runtime_mode.clone());
                     reservation = host.reserve_child(&parent);
                     if reservation.is_none() {
-                        return Err(command_error(
+                        return Err(Refused::passing(
                             Reason::ChildBudget,
                             "the parent already runs 4 children",
                         ));
@@ -755,10 +861,11 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                     return Err(command_error(
                         Reason::InvalidRequest,
                         "a worker thread needs a parent",
-                    ));
+                    )
+                    .into());
                 }
                 (ThreadKind::Bot, _) if bot_id.as_ref().and_then(|b| host.bot(b)).is_none() => {
-                    return Err(command_error(Reason::BotNotFound, "bot not found"));
+                    return Err(command_error(Reason::BotNotFound, "bot not found").into());
                 }
                 _ => None,
             };
@@ -788,24 +895,28 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                 .map_err(store_error)?;
             }
             let reply = match text.filter(|t| !t.trim().is_empty()) {
-                Some(text) => {
-                    send_input(
-                        host,
-                        &card.id,
-                        NewInput {
-                            from: InputSource::User,
-                            text,
-                            attachments: Vec::new(),
-                            mode: None,
-                            client_request_id,
-                        },
-                    )
-                    .await
-                }
+                // The thread exists (and a child's start is in its parent's log) before this
+                // send, so any refusal of it is replayed: a repeat must not start another thread
+                // (P3-T review P2: a new actor checks the terminal UI hold first).
+                Some(text) => send_input(
+                    host,
+                    &card.id,
+                    NewInput {
+                        from: InputSource::User,
+                        text,
+                        attachments: Vec::new(),
+                        mode: None,
+                        client_request_id,
+                    },
+                )
+                .await
+                .map_err(Refused::cached),
                 None => Ok(thread_value(&card.id)),
             };
             // The child slot stays reserved until its first input made it busy.
             drop(reservation);
+            // P5-T: the first message's automatic title is requested in its own append by the
+            // actor (actor.rs accept_with), for this first message and for one sent later.
             reply
         }
         Command::StopThread { thread_id, .. } => {
@@ -813,17 +924,24 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                 hold: true,
                 reply: Some(tx),
             })
-            .await
-            .map_err(refusal)?;
+            .await?;
             Ok(CommandValue {
                 run_id,
                 ..thread_value(&thread_id)
             })
         }
+        // C5-12: each target fenced by its run; waits up to stop_agents_wait for the runs to end.
+        Command::StopAgents {
+            thread_id, targets, ..
+        } => {
+            let results = super::stop_agents::stop_agents(host, &thread_id, targets).await?;
+            Ok(CommandValue {
+                stop_agents: Some(results),
+                ..thread_value(&thread_id)
+            })
+        }
         Command::ResumeQueue { thread_id, .. } => {
-            ask(host, &thread_id, Msg::ResumeQueue)
-                .await
-                .map_err(refusal)?;
+            ask(host, &thread_id, Msg::ResumeQueue).await?;
             Ok(thread_value(&thread_id))
         }
         Command::ResolveRequest {
@@ -841,10 +959,9 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                 option_id,
                 text,
                 answers,
+                answered_by: None,
             };
-            ask(host, &thread_id, |tx| Msg::Resolve(resolution, tx))
-                .await
-                .map_err(refusal)?;
+            ask(host, &thread_id, |tx| Msg::Resolve(resolution, tx)).await?;
             Ok(CommandValue {
                 request_id: Some(request_id),
                 ..thread_value(&thread_id)
@@ -881,6 +998,11 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
         Command::SetAutoSettle {
             thread_id, enabled, ..
         } => organize(host, &thread_id, OrganizeOp::SetAutoSettle { enabled }).await,
+        // P5-T: lane C C5-4 delete_thread, a person's delete (v1 thread.delete, ThreadDeletion.ts).
+        Command::DeleteThread { thread_id, .. } => {
+            host.delete_thread(&thread_id).await?;
+            Ok(thread_value(&thread_id))
+        }
         Command::PinThread {
             thread_id,
             order_key,
@@ -899,6 +1021,7 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                     crate::thread_actions::now_ms(),
                 ))
             })
+            .map_err(Refused::from)
         }
         Command::UnpinThread { thread_id, .. } => {
             let card = host
@@ -920,6 +1043,7 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                         ..Default::default()
                     },
                 )
+                .map_err(Refused::from)
             }
         }
         Command::ReorderPinnedThread {
@@ -933,16 +1057,18 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                 pin_order_key: Some(Some(order_key)),
                 ..Default::default()
             },
-        ),
+        )
+        .map_err(Refused::from),
         Command::ArchiveThread {
             thread_id,
             archived,
             ..
-        } => archive_thread(host, &thread_id, archived),
-        Command::RegenerateThreadTitle { .. } => Err(command_error(
-            Reason::NotAvailable,
-            "Title regeneration is not available yet.",
-        )),
+        } => archive_thread(host, &thread_id, archived).map_err(Refused::from),
+        // P5-T: v1 thread.title.regenerate; the answer records the request (lane C C5-7).
+        Command::RegenerateThreadTitle { thread_id, .. } => {
+            host.regenerate_thread_title(&thread_id).await?;
+            Ok(thread_value(&thread_id))
+        }
         Command::RenameThread {
             thread_id, title, ..
         } => change(
@@ -953,9 +1079,12 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                     &title,
                     goat2_contracts::limits::CARD_TITLE_MAX_CHARS,
                 )),
+                // v1 titleRenamed: a person's title, which the automatic title never replaces.
+                title_source: Some(Some(goat2_contracts::TitleSource::Person)),
                 ..Default::default()
             },
-        ),
+        )
+        .map_err(Refused::from),
         Command::ChangeThread {
             thread_id,
             model_selection,
@@ -975,14 +1104,14 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                 host,
                 &thread_id,
                 ThreadChanged {
-                    model_selection,
+                    model_selection: model_selection.clone(),
                     provider_instance_id,
                     runtime_mode,
                     follow_up_mode,
                     ..Default::default()
                 },
             );
-            match (reply, moving) {
+            let reply = match (reply, moving) {
                 // The store refuses a move once the thread has an input or a run: one landed
                 // between the check above and this append. Answer as for a started thread.
                 (Err(err), Some(selection)) => {
@@ -992,7 +1121,19 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                     }
                 }
                 (reply, _) => reply,
+            }?;
+            // The bot settings model picker changes the bot's own thread (provider wire, lane
+            // P2-M): the profile's default model follows it.
+            if let (Some(selection), Some(bot)) = (
+                model_selection,
+                crate::bot::registry::bot_of_thread(host, &thread_id),
+            ) {
+                crate::bot::registry::update_bot(host, &bot.bot_id, |b| {
+                    b.default_model_selection = selection
+                })
+                .map_err(store_error)?;
             }
+            Ok(reply)
         }
         Command::EditQueued {
             thread_id,
@@ -1022,8 +1163,17 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             model_selection,
             ..
         } => {
-            let profile = create_bot(host, name, purpose, face, model_selection, BotRole::Member)
-                .map_err(store_error)?;
+            let profile = crate::bot::registry::create_bot(
+                host,
+                name,
+                purpose,
+                face,
+                model_selection,
+                BotRole::Member,
+            )
+            .map_err(store_error)?;
+            // A bot created after the catalog was published gets its model resolved too.
+            crate::bot::models::request(host);
             Ok(CommandValue {
                 bot_id: Some(profile.bot_id.clone()),
                 thread_id: Some(profile.session_thread_id.clone()),
@@ -1054,7 +1204,7 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                     arrived + host.inner.opts.refresh_busy_within,
                 )
                 .await
-                .map_err(provider_refusal)?;
+                .map_err(provider_refusal_passing)?;
             Ok(CommandValue::default())
         }
         Command::SetProviderInstance {
@@ -1093,8 +1243,39 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             }
             Ok(CommandValue::default())
         }
+        Command::UpdateBot {
+            bot_id,
+            name,
+            purpose,
+            face,
+            default_model_selection,
+            instructions,
+            ..
+        } => crate::bot::commands::update_bot(
+            host,
+            &bot_id,
+            crate::bot::commands::BotChange {
+                name,
+                purpose,
+                face,
+                default_model_selection,
+                instructions,
+            },
+        )
+        .map_err(Refused::from),
+        Command::ListBotNotes { bot_id, .. } => crate::bot::commands::list_bot_notes(host, &bot_id)
+            .await
+            .map_err(Refused::from),
+        Command::WriteBotNotes {
+            bot_id,
+            text,
+            expected_revision,
+            ..
+        } => crate::bot::commands::write_bot_notes(host, &bot_id, text, expected_revision)
+            .await
+            .map_err(Refused::from),
         // Part 2 commands whose host module has not landed yet (provider install, sign-in and
-        // ACP registry: lane E slice 2; bot notes, update_bot, get_turn_item, mark_read: P2-E).
+        // ACP registry: lane E slice 2).
         Command::ProviderAuthStart {
             instance_id,
             method_id,
@@ -1105,7 +1286,7 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                 .providers
                 .auth_start(host, instance_id.as_str(), method_id)
                 .await
-                .map_err(provider_refusal)?;
+                .map_err(provider_refusal_passing)?;
             Ok(CommandValue {
                 auth_state: Some(state),
                 ..Default::default()
@@ -1121,7 +1302,7 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                 .providers
                 .auth_cancel(host, instance_id.as_str(), &flow_id)
                 .await
-                .map_err(provider_refusal)?;
+                .map_err(provider_refusal_passing)?;
             Ok(CommandValue {
                 auth_state: Some(state),
                 ..Default::default()
@@ -1133,7 +1314,7 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                 .providers
                 .auth_logout(host, instance_id.as_str())
                 .await
-                .map_err(provider_refusal)?;
+                .map_err(provider_refusal_passing)?;
             Ok(CommandValue {
                 auth_state: Some(state),
                 ..Default::default()
@@ -1157,7 +1338,7 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                     response,
                 )
                 .await
-                .map_err(provider_refusal)?;
+                .map_err(provider_refusal_passing)?;
             Ok(CommandValue {
                 auth_state: Some(state),
                 ..Default::default()
@@ -1219,22 +1400,66 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             accepted: Some(accept_url_auth(host, &instance_id, &elicitation_id).await),
             ..Default::default()
         }),
-        Command::UpdateBot { .. }
-        | Command::ListBotNotes { .. }
-        | Command::WriteBotNotes { .. }
-        | Command::GetTurnItem { .. }
-        | Command::MarkRead { .. }
+        Command::GetTurnItem {
+            thread_id, item_id, ..
+        } => get_turn_item(host, &thread_id, &item_id)
+            .await
+            .map_err(Into::into),
+        // P3-R asset service: a URL for one of the thread's kept files (html-render, McpApp).
+        Command::CreateAssetUrl {
+            thread_id,
+            attachment_id,
+            ..
+        } => {
+            use crate::assets::{AssetError, AssetSource};
+            let assets = host.inner.assets.clone();
+            let thread_known = host.inner.store.card(&thread_id).is_some();
+            if !thread_known {
+                return Err(command_error(Reason::ThreadNotFound, "thread not found").into());
+            }
+            let minted = tokio::task::spawn_blocking(move || {
+                assets.mint(AssetSource::ThreadBlob {
+                    thread_id,
+                    attachment_id,
+                })
+            })
+            .await
+            .map_err(|_| command_error(Reason::Internal, "the asset could not be prepared"))?;
+            match minted {
+                Ok(url) => Ok(CommandValue {
+                    asset_url: Some(url),
+                    ..Default::default()
+                }),
+                Err(AssetError::NotFound | AssetError::InvalidId) => Err(command_error(
+                    Reason::AttachmentNotFound,
+                    "this attachment is no longer available",
+                )
+                .into()),
+                Err(_) => {
+                    Err(command_error(Reason::Internal, "the asset could not be prepared").into())
+                }
+            }
+        }
+        Command::MarkRead { .. }
         | Command::RetryThread { .. }
-        | Command::DeleteThread { .. }
         | Command::ChangeThreadWorkspace { .. }
-        | Command::HandoffWorktree { .. } => Err(command_error(
+        | Command::HandoffWorktree { .. } => Err(Refused::passing(
             Reason::NotAvailable,
             "this command is not available in this host build yet",
         )),
+        // C5-15 project commands for the UI (lane P5-P), over the projects module on a blocking thread.
+        Command::CreateProject { .. }
+        | Command::UpdateProject { .. }
+        | Command::DeleteProject { .. }
+        | Command::OpenProjectFolder { .. } => project_frame(host, &frame).await,
         // structure/71 I-2: absent fields stay; the change is saved before it is published to
         // subscribe_settings, which carries the new value (the answer has none).
         Command::UpdateSettings {
-            goat_bot_alerts, ..
+            goat_bot_alerts,
+            new_worktrees_start_from_origin,
+            text_generation_model_selection,
+            thread_title_instructions,
+            ..
         } => {
             host.inner
                 .settings
@@ -1242,12 +1467,267 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                     if let Some(mode) = goat_bot_alerts {
                         s.goat_bot_alerts = mode.into();
                     }
+                    if let Some(on) = new_worktrees_start_from_origin {
+                        s.new_worktrees_start_from_origin = on;
+                    }
+                    if let Some(selection) = text_generation_model_selection {
+                        s.text_generation_model_selection = selection;
+                    }
+                    if let Some(text) = thread_title_instructions {
+                        s.thread_title_instructions = text;
+                    }
                 })
                 .map_err(|why| command_error(Reason::NotAllowed, why))?;
             Ok(CommandValue::default())
         }
-        _ => Err(command_error(Reason::InvalidRequest, "not a command frame")),
+        _ => Err(command_error(Reason::InvalidRequest, "not a command frame").into()),
     }
+}
+
+/// C5-15 project frames: decoded into their tool inputs and run by [crate::projects::frames]. A host
+/// whose projects.json could not be opened answers `not_available` with the reason.
+async fn project_frame(host: &Host, frame: &Command) -> Executed {
+    use crate::projects::frames::{FrameAnswer, ProjectFrame, StoreThreads};
+    let projects = match &host.inner.projects {
+        Ok(projects) => projects.clone(),
+        Err(why) => return Err(command_error(Reason::NotAvailable, why.clone()).into()),
+    };
+    let decoded = match ProjectFrame::decode(&args_of(frame)) {
+        Some(decoded) => decoded.map_err(|e| Refused::from(*e))?,
+        None => return Err(command_error(Reason::InvalidRequest, "not a project frame").into()),
+    };
+    let threads = StoreThreads(host.inner.store.clone());
+    let answer = tokio::task::spawn_blocking(move || decoded.run(&projects, &threads))
+        .await
+        .map_err(|e| command_error(Reason::Internal, e.to_string()))?
+        .map_err(|e| Refused::from(*e))?;
+    let mut value = CommandValue::default();
+    match answer {
+        FrameAnswer::Created(created) => value.project_created = Some(created),
+        FrameAnswer::Project(project) => value.project = Some(project),
+        FrameAnswer::Opened(opened) => value.project_opened = Some(opened),
+    }
+    Ok(value)
+}
+
+// v1 WireProjection.ts:38-60,315-346: detail output is limited to 256 KiB.
+const DETAIL_MAX: usize = 256 * 1024;
+const DETAIL_MARKER: &str = "\n… output truncated for transport";
+
+fn bound_detail(text: &mut String) {
+    bound_text(text, DETAIL_MAX);
+}
+
+/// Cut text to at most \`max\` bytes, the marker included, on a character boundary (v1 truncateDetail).
+fn bound_text(text: &mut String, max: usize) {
+    if text.len() > max {
+        let mut end = max.saturating_sub(DETAIL_MARKER.len());
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+        text.push_str(DETAIL_MARKER);
+    }
+}
+
+/// A JSON value within \`max\` bytes: a string is cut as text, anything larger is cut as its JSON.
+/// Returns the bytes it now takes.
+fn bound_value(value: &mut Value, max: usize) -> usize {
+    if let Some(text) = value.as_str() {
+        let mut text = text.to_owned();
+        bound_text(&mut text, max);
+        let len = text.len();
+        *value = Value::String(text);
+        return len;
+    }
+    let mut text = serde_json::to_string(value).unwrap_or_default();
+    if text.len() > max {
+        bound_text(&mut text, max);
+        let len = text.len();
+        *value = Value::String(text);
+        return len;
+    }
+    text.len()
+}
+
+async fn get_turn_item(host: &Host, thread: &ThreadId, id: &ItemId) -> CommandReply {
+    let store = &host.inner.store;
+    let head = store
+        .last_seq(thread)
+        .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
+    let mut before = head.saturating_add(1);
+    // The store seeks backwards in <= 1 MiB pages; worst case scans this thread's entire log,
+    // including sealed segments, but never reads any other thread or retains the whole log.
+    let completed = loop {
+        let (lines, more, first) = store
+            .read_page_cursor(thread, before, 200)
+            .map_err(store_error)?;
+        if let Some(item) = lines.into_iter().rev().find_map(|line| match line.event {
+            LogEvent::ItemCompleted(item) if item.item.id == *id => Some(*item),
+            _ => None,
+        }) {
+            break item;
+        }
+        if !more {
+            return Err(command_error(Reason::RequestNotFound, "item not found"));
+        }
+        before = first.filter(|seq| *seq < before).ok_or_else(|| {
+            command_error(Reason::Internal, "thread history page did not advance")
+        })?;
+    };
+    let mut item = completed.item;
+    if let Some(blob) = &completed.blob {
+        let mut text = String::from_utf8(store.read_blob(thread, blob).map_err(store_error)?)
+            .map_err(|_| command_error(Reason::Internal, "item blob is not UTF-8"))?;
+        // Restored text obeys the same detail limit as output (lane E review P2).
+        bound_detail(&mut text);
+        match &mut item.body {
+            TurnItemBody::UserMessage { text: field, .. }
+            | TurnItemBody::AssistantMessage { text: field, .. }
+            | TurnItemBody::Reasoning { text: field, .. } => *field = text,
+            TurnItemBody::ProposedPlan { markdown, .. } => *markdown = text,
+            TurnItemBody::FileChange { diff_str, .. } => *diff_str = Some(text),
+            TurnItemBody::Subagent { result, .. } => *result = Some(text),
+            TurnItemBody::SystemNotice { message, .. } => *message = text,
+            TurnItemBody::Compaction { summary, .. } => *summary = Some(text),
+            _ => {
+                return Err(command_error(
+                    Reason::Internal,
+                    "item has an unexpected blob",
+                ));
+            }
+        }
+    }
+    let omitted = match &item.body {
+        TurnItemBody::CommandExecution { output_omitted, .. }
+        | TurnItemBody::DynamicTool { output_omitted, .. } => *output_omitted == Some(true),
+        TurnItemBody::FileChange { patch_omitted, .. } => *patch_omitted == Some(true),
+        _ => false,
+    };
+    if omitted {
+        let session = host
+            .inner
+            .sessions
+            .lock()
+            .expect("sessions")
+            .get(thread)
+            .map(|(_, session)| Arc::clone(session))
+            .ok_or_else(|| command_error(Reason::NotAvailable, "no session is running"))?;
+        let locator = completed.engine_locator.as_ref().ok_or_else(|| {
+            command_error(Reason::NotAvailable, "this item has no engine locator")
+        })?;
+        let read = session
+            .read_item(locator)
+            .await
+            .map_err(|error| match error {
+                goat2_engine_api::EngineError::Unsupported(_) => command_error(
+                    Reason::NotAvailable,
+                    "this engine cannot re-read tool output",
+                ),
+                // The engine no longer has that turn or item (another engine thread, a reset).
+                goat2_engine_api::EngineError::Unavailable(_) => {
+                    command_error(Reason::NotAvailable, "the engine no longer has this item")
+                }
+                _ => command_error(Reason::Internal, "the engine could not read this item"),
+            })?;
+        // Retain all identity, status and summary fields from the log, trusting only the body
+        // field requested from the engine's locator.
+        match (&mut item.body, read.body) {
+            (
+                TurnItemBody::CommandExecution {
+                    output,
+                    output_omitted,
+                    ..
+                },
+                TurnItemBody::CommandExecution { output: full, .. },
+            ) => {
+                *output = full;
+                *output_omitted = None;
+            }
+            (
+                TurnItemBody::DynamicTool {
+                    input,
+                    output,
+                    output_omitted,
+                    ..
+                },
+                TurnItemBody::DynamicTool {
+                    input: full_input,
+                    output: full,
+                    ..
+                },
+            ) => {
+                // The log keeps at most a call's target (lane B: a goat_call is logged as {path});
+                // the engine's full arguments win whenever it returns them (v1's detail view returned
+                // them; bounded below).
+                if !full_input.is_null() {
+                    *input = full_input;
+                }
+                *output = full;
+                *output_omitted = None;
+            }
+            (
+                TurnItemBody::FileChange {
+                    patch,
+                    patch_omitted,
+                    ..
+                },
+                TurnItemBody::FileChange { patch: full, .. },
+            ) => {
+                *patch = full;
+                *patch_omitted = None;
+            }
+            _ => {
+                return Err(command_error(
+                    Reason::Internal,
+                    "the engine returned a different item type",
+                ));
+            }
+        }
+        let missing = match &item.body {
+            TurnItemBody::CommandExecution { output, .. } => output.is_none(),
+            TurnItemBody::DynamicTool { output, .. } => output.is_none(),
+            TurnItemBody::FileChange { patch, .. } => patch.is_none(),
+            _ => false,
+        };
+        if missing {
+            return Err(command_error(
+                Reason::NotAvailable,
+                "the engine did not return the omitted tool output",
+            ));
+        }
+    }
+    match &mut item.body {
+        TurnItemBody::CommandExecution {
+            output: Some(output),
+            ..
+        } => bound_detail(output),
+        // One 256 KiB budget for a tool's output and its arguments together (lane E): the output
+        // first, the arguments get what is left (at least the marker's room).
+        TurnItemBody::DynamicTool { input, output, .. } => {
+            let used = output
+                .as_mut()
+                .map_or(0, |output| bound_value(output, DETAIL_MAX));
+            if !input.is_null() {
+                bound_value(
+                    input,
+                    DETAIL_MAX
+                        .saturating_sub(used)
+                        .max(DETAIL_MARKER.len() + 64),
+                );
+            }
+        }
+        TurnItemBody::FileChange { patch, .. }
+            if patch.as_ref().is_some_and(|p| p.len() > DETAIL_MAX) =>
+        {
+            *patch = None
+        }
+        _ => {}
+    }
+    Ok(CommandValue {
+        turn_item: Some(item),
+        ..Default::default()
+    })
 }
 
 fn provider_refusal(refusal: crate::providers::ProviderRefusal) -> crate::api::CommandError {
@@ -1261,14 +1741,25 @@ fn provider_refusal(refusal: crate::providers::ProviderRefusal) -> crate::api::C
     }
 }
 
+/// [provider_refusal] for refresh_providers and the sign-in commands, whose `not_available` is
+/// given before they did anything (provider settings being saved, a sign-in the driver does not
+/// support; auth_logout's re-probe started before it is harmless to repeat): it is passing.
+fn provider_refusal_passing(refusal: crate::providers::ProviderRefusal) -> Refused {
+    match refusal {
+        crate::providers::ProviderRefusal::NotAvailable(m) => {
+            Refused::passing(Reason::NotAvailable, m)
+        }
+        other => provider_refusal(other).into(),
+    }
+}
+
 // ---------------------------------------------------------------- ACP registry
 
+/// The host's ACP registry; a host without one refuses as a module that has not landed (passing).
 #[allow(clippy::result_large_err)]
-fn acp_registry(
-    host: &Host,
-) -> Result<&crate::engine::acp::RegistrySource, crate::api::CommandError> {
+fn acp_registry(host: &Host) -> Result<&crate::engine::acp::RegistrySource, Refused> {
     host.inner.acp_registry.get().ok_or_else(|| {
-        command_error(
+        Refused::passing(
             Reason::NotAvailable,
             "this command is not available in this host build yet",
         )
@@ -1276,19 +1767,23 @@ fn acp_registry(
 }
 
 /// v1 `AcpRegistryOperationError` (its message is the catalog's detail) as a command refusal.
-fn registry_refusal(refusal: crate::engine::acp::RegistryRefusal) -> crate::api::CommandError {
+/// The catalog's `registry_unavailable` (its index refresh, before any install) is passing; the
+/// wire shape mismatch, which can follow an install, is replayed.
+fn registry_refusal(refusal: crate::engine::acp::RegistryRefusal) -> Refused {
     use crate::engine::acp::RegistryRefusal as R;
     use goat2_engine_acp::registry::contracts::AcpRegistryOperationErrorReason as Why;
     match refusal {
-        R::Invalid(m) => command_error(Reason::InvalidRequest, m),
-        R::Failed(e) => command_error(
-            match e.reason {
-                Why::AgentNotFound => Reason::ProviderNotFound,
-                Why::RegistryUnavailable => Reason::NotAvailable,
-                _ => Reason::DriverUnavailable,
-            },
-            e.detail,
-        ),
+        R::Invalid(m) => command_error(Reason::InvalidRequest, m).into(),
+        R::Failed(e) => match e.reason {
+            Why::RegistryUnavailable => Refused::passing(Reason::NotAvailable, e.detail),
+            Why::AgentNotFound => command_error(Reason::ProviderNotFound, e.detail).into(),
+            _ => command_error(Reason::DriverUnavailable, e.detail).into(),
+        },
+        R::ShapeMismatch => command_error(
+            Reason::NotAvailable,
+            crate::engine::acp::REGISTRY_SHAPE_MISMATCH,
+        )
+        .into(),
     }
 }
 
@@ -1326,6 +1821,7 @@ async fn accept_url_auth(
         option_id: None,
         text: None,
         answers: None,
+        answered_by: None,
     };
     ask(host, &link.thread_id, |tx| Msg::Resolve(resolution, tx))
         .await
@@ -1336,8 +1832,8 @@ async fn accept_url_auth(
 // CommandError passes clippy's 128-byte limit once serde_json/preserve_order is unified (see
 // [change]).
 #[allow(clippy::result_large_err)]
-async fn organize(host: &Host, thread_id: &ThreadId, op: OrganizeOp) -> CommandReply {
-    host.organize(thread_id, op).await.map_err(refusal)?;
+async fn organize(host: &Host, thread_id: &ThreadId, op: OrganizeOp) -> Executed {
+    host.organize(thread_id, op).await?;
     Ok(thread_value(thread_id))
 }
 
@@ -1391,7 +1887,7 @@ fn change(host: &Host, thread_id: &ThreadId, changed: ThreadChanged) -> CommandR
 /// card.engine.providerInstanceId and would run the new model's name on the old driver.
 /// Same-instance model and effort changes stay allowed. Ok(Some(instance)) = write the move.
 #[allow(clippy::result_large_err)]
-fn provider_change(
+pub(crate) fn provider_change(
     host: &Host,
     thread_id: &ThreadId,
     selection: &goat2_contracts::ModelSelection,
@@ -1441,7 +1937,26 @@ fn provider_change(
                 Reason::InvalidRequest,
                 format!("provider {wanted} is turned off in settings"),
             )),
-            Some(_) => Ok(Some(selection.instance_id.clone())),
+            Some(_) => {
+                // A move takes the model with it: one only another driver lists would run under
+                // the wrong driver there too (custom ids stay allowed, as for same-instance
+                // changes above).
+                if let Some(other) = host
+                    .inner
+                    .providers
+                    .model_elsewhere(&wanted, &selection.model)
+                {
+                    let (to, theirs) = provider_names(host, &wanted, &other);
+                    return Err(command_error(
+                        Reason::InvalidRequest,
+                        format!(
+                            "{} is a {theirs} model; pick a {to} model.",
+                            selection.model
+                        ),
+                    ));
+                }
+                Ok(Some(selection.instance_id.clone()))
+            }
         };
     }
     let (thing, replacement) = if card.kind == goat2_contracts::ThreadKind::Bot {
@@ -1552,121 +2067,12 @@ fn cascade_stamp(at: &str) -> bool {
         .is_some_and(|(_, fraction)| fraction.bytes().take_while(u8::is_ascii_digit).count() == 9)
 }
 
-async fn queue(host: &Host, thread_id: &ThreadId, edit: QueueEdit) -> CommandReply {
-    ask(host, thread_id, |tx| Msg::Queue(edit, tx))
-        .await
-        .map_err(refusal)?;
+async fn queue(host: &Host, thread_id: &ThreadId, edit: QueueEdit) -> Executed {
+    ask(host, thread_id, |tx| Msg::Queue(edit, tx)).await?;
     Ok(CommandValue {
         thread_id: Some(thread_id.clone()),
         ..Default::default()
     })
-}
-
-// ---------------------------------------------------------------- bots
-
-fn bots_dir(host: &Host) -> std::path::PathBuf {
-    host.inner.opts.data_dir.join("bots")
-}
-
-fn save_bot(host: &Host, profile: &BotProfile) -> Result<(), StoreError> {
-    let dir = bots_dir(host);
-    std::fs::create_dir_all(&dir)?;
-    let tmp = dir.join(format!("{}.json.tmp", profile.bot_id));
-    std::fs::write(
-        &tmp,
-        serde_json::to_vec_pretty(profile).map_err(std::io::Error::other)?,
-    )?;
-    std::fs::rename(tmp, dir.join(format!("{}.json", profile.bot_id)))?;
-    Ok(())
-}
-
-fn create_bot(
-    host: &Host,
-    name: String,
-    purpose: String,
-    face: BotFace,
-    model_selection: ModelSelection,
-    role: BotRole,
-) -> Result<BotProfile, StoreError> {
-    let bot_id = if role == BotRole::Main {
-        BotId::new("goat")
-    } else {
-        BotId::new(new_id("bot"))
-    };
-    let card = create_thread(
-        host,
-        None,
-        NewThread {
-            kind: ThreadKind::Bot,
-            title: name.clone(),
-            bot_id: Some(bot_id.clone()),
-            parent: None,
-            side_chat_of: None,
-            engine: engine_config(
-                &model_selection,
-                DEFAULT_RUNTIME_MODE,
-                host.inner.opts.default_cwd.clone(),
-            ),
-        },
-    )?;
-    let profile = BotProfile {
-        bot_id,
-        name,
-        purpose,
-        face,
-        role,
-        session_thread_id: card.id,
-        default_model_selection: model_selection,
-        instructions: None,
-    };
-    save_bot(host, &profile)?;
-    host.inner.bots.lock().expect("bots").push(profile.clone());
-    let _ = host
-        .inner
-        .cards_tx
-        .send(CardUpdate::BotChanged(Arc::new(profile.clone())));
-    Ok(profile)
-}
-
-/// Load `bots/*.json`; create the main bot GOAT on first start.
-pub(crate) fn load_bots(host: &Host) -> Result<(), StoreError> {
-    let dir = bots_dir(host);
-    let mut bots = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().is_some_and(|e| e == "json")
-                && let Ok(bytes) = std::fs::read(&path)
-                && let Ok(profile) = serde_json::from_slice::<BotProfile>(&bytes)
-            {
-                bots.push(profile);
-            }
-        }
-    }
-    bots.sort_by(|a, b| {
-        (a.role != BotRole::Main, &a.name).cmp(&(b.role != BotRole::Main, &b.name))
-    });
-    let has_main = bots.iter().any(|b| b.role == BotRole::Main);
-    *host.inner.bots.lock().expect("bots") = bots;
-    if !has_main {
-        create_bot(
-            host,
-            "GOAT".to_owned(),
-            "Your main bot".to_owned(),
-            BotFace {
-                shape: "goat".to_owned(),
-                color: "#0169CC".to_owned(),
-                goat: true,
-            },
-            ModelSelection {
-                instance_id: ProviderInstanceId::new("codex"),
-                model: DEFAULT_CODEX_MODEL.to_owned(),
-                options: None,
-            },
-            BotRole::Main,
-        )?;
-    }
-    Ok(())
 }
 
 /// Rebuild the recent-id table from `input.accepted.clientRequestId` of active and recent
@@ -1887,6 +2293,7 @@ impl WsHost for Host {
             machine,
             &crate::server::version(),
             sample,
+            self.fleet_work(),
         )))
     }
 
@@ -1904,6 +2311,10 @@ impl WsHost for Host {
 
     fn checkpoints(&self) -> Option<Arc<crate::checkpoint::CheckpointService>> {
         Some(self.inner.checkpoints.clone())
+    }
+
+    fn assets(&self) -> Option<Arc<crate::assets::AssetService>> {
+        Some(self.inner.assets.clone())
     }
 
     fn cards_caught_up(&self) {
@@ -2061,5 +2472,49 @@ mod dedupe_tests {
         assert_ne!(kept, dedupe_args(&frame(Some("tok-SECRET-2"))));
         // A removal carries no value: kept as is.
         assert!(dedupe_args(&frame(None)).is_object());
+    }
+
+    /// P3-T: the dedupe reruns only a refusal marked passing. The refusals given after work was
+    /// done (the terminal UI failing to open once the engine session stopped, a registry answer
+    /// that does not fit the wire, which can follow an install) are unmarked and replayed
+    /// although their reason is `not_available`; the TUI hold, the child budget and the registry
+    /// index refresh are marked and run again. The mark never changes the wire error.
+    #[test]
+    fn only_a_refusal_marked_passing_runs_again() {
+        use crate::core::actor::{TUI_HOLDS, TUI_OPEN_FAILED};
+        use crate::engine::acp::{REGISTRY_SHAPE_MISMATCH, RegistryRefusal};
+        use goat2_engine_acp::registry::RegistryError;
+        use goat2_engine_acp::registry::contracts::AcpRegistryOperationErrorReason as Why;
+
+        let replayed: [Executed; 2] = [
+            Err(Refusal::new(Reason::NotAvailable, TUI_OPEN_FAILED).into()),
+            Err(registry_refusal(RegistryRefusal::ShapeMismatch)),
+        ];
+        for executed in &replayed {
+            assert!(!passing_refusal(executed), "{executed:?}");
+        }
+        let Err(mismatch) = &replayed[1] else {
+            unreachable!()
+        };
+        assert_eq!(
+            mismatch.error,
+            command_error(Reason::NotAvailable, REGISTRY_SHAPE_MISMATCH)
+        );
+
+        let rerun: [Executed; 3] = [
+            Err(Refusal::passing(Reason::NotAllowed, TUI_HOLDS).into()),
+            Err(Refused::passing(
+                Reason::ChildBudget,
+                "the parent already runs 4 children",
+            )),
+            Err(registry_refusal(RegistryRefusal::Failed(
+                RegistryError::new(Why::RegistryUnavailable, "the index could not be fetched"),
+            ))),
+        ];
+        for executed in &rerun {
+            assert!(passing_refusal(executed), "{executed:?}");
+        }
+        let Err(hold) = &rerun[0] else { unreachable!() };
+        assert_eq!(hold.error, command_error(Reason::NotAllowed, TUI_HOLDS));
     }
 }

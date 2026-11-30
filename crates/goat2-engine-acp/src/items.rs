@@ -384,6 +384,7 @@ pub fn tool_body(state: &ToolState) -> TurnItemBody {
             output: None,
             output_omitted: has_output.then_some(true),
             tool_summary: None,
+            output_meta: None,
         },
     }
 }

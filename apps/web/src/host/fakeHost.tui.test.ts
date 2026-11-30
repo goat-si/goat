@@ -65,3 +65,27 @@ it("releases the session when the TUI exits on its own (Claude)", async () => {
   host.terminals.end(terminal.terminalId, "exited");
   expect((await command({ type: "send_input", threadId: "t-cron", text: "again", mode: "followup" })).ok).toBe(true);
 });
+
+it("reruns a send refused while the TUI held the session when it is resent with the same request id (goat2-host e2a1add82a9)", async () => {
+  const { host, command } = await setup();
+  host.setEngineRef("t-copy", { driver: "codex", id: "019d-copy" });
+  const terminal = (await command({ type: "terminal_open_tui", threadId: "t-copy", ...grid })).value!.terminal!;
+  const frames: HostFrame[] = [];
+  host.onFrame((frame) => frames.push(frame));
+  const resend = async (reqId: string, text = "hi") => {
+    host.send({ type: "send_input", threadId: "t-copy", text, mode: "followup", reqId, clientRequestId: "resend-1" } as unknown as ClientFrame);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    return frames.find((f): f is CommandResult => f.type === "command_result" && f.reqId === reqId)!;
+  };
+  expect((await resend("a")).error).toMatchObject({ reason: "not_allowed", message: HELD });
+  // Still held: the same id is refused again (rerun, not replayed as accepted).
+  expect((await resend("b")).error).toMatchObject({ reason: "not_allowed", message: HELD });
+  // Other arguments under the same id still conflict.
+  expect((await resend("c", "other")).error?.reason).toBe("idempotency_conflict");
+  expect((await command({ type: "terminal_close", terminalId: terminal.terminalId })).ok).toBe(true);
+  const sent = await resend("d");
+  expect(sent.ok).toBe(true);
+  expect(sent.value?.deduped).toBeUndefined();
+  // Once accepted, a repeat is the cached answer.
+  expect((await resend("e")).value?.deduped).toBe(true);
+});

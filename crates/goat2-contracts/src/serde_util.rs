@@ -913,3 +913,21 @@ mod rfc3339_tests {
         }
     }
 }
+
+/// For an absent-only flag: omitted when false.
+pub(crate) fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+/// An absent-only flag that is only ever written as `true`: `false` and null are refused.
+pub(crate) fn true_when_present<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    match Option::<bool>::deserialize(d)? {
+        Some(true) => Ok(true),
+        _ => Err(serde::de::Error::custom("must be true when present")),
+    }
+}
+
+/// JSON Schema for [true_when_present].
+pub(crate) fn true_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({ "const": true })
+}

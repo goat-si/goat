@@ -829,20 +829,27 @@ pub struct Fold {
     pub starting_input_ids: Vec<InputId>,
     /// Requests still open (including `resend`), so the inbox renders without earlier lines.
     pub open_requests: Vec<RequestOpened>,
-    /// Children started and not yet reported; `card.children.running` is its length.
+    /// Children started and not yet reported: the host's record of unreported children (restart
+    /// reporting). Since goat2 9f5e8d8 `card.children` is derived from the child cards, not from this.
     pub running_child_ids: Vec<ThreadId>,
     /// Outcome of the last finished run, for the `failed` status after later events.
     pub last_run_outcome: Option<RunOutcome>,
     pub counters: FoldCounters,
-    /// Store contract (implemented by the thread-store fold; until then these fields stay absent):
+    /// Store contract (implemented by the thread-store fold, goat2 2e8997e5efd):
     /// native history, keyed by (driver, subagentId). Each item.completed, including late
-    /// items after run.finished, updates runId, status, title, task, model, childThreadId and last seq/at;
-    /// first seq/at stay fixed. On run.finished the run's non-terminal entries become interrupted.
+    /// items after run.finished, updates itemId, itemOrdinal, runId, status, title, task, model,
+    /// childThreadId and last seq/at; firstItemId and first seq/at stay fixed. On run.finished the run's
+    /// non-terminal entries become interrupted.
     /// Keep the newest 256 by lastSeq; count evictions saturating in nativeAgentsTruncated.
-    /// This fold is carried in card.json and checkpoints, not the startup card index; the store
-    /// restores it on first touch. Old data reads empty with nativeAgentsFrom absent. Tracking
-    /// starts at the applied seq when first folded by the implementing store, or 1 for new threads. UI history
-    /// is partial if nativeAgentsFrom is absent or > 1, or nativeAgentsTruncated > 0.
+    /// The history lives in the in-memory fold and card.json, not the startup card index; the store
+    /// restores it on first touch. A checkpoint line may carry it (stores up to lane A's
+    /// checkpoint change) or leave it out; readers take the history from the fold, card.json or
+    /// thread_caught_up, never from a checkpoint line, and a store that resumes from a checkpoint
+    /// without it (nativeAgents, nativeAgentsTruncated and nativeAgentsFrom all absent) tracks
+    /// from the next folded line (nativeAgentsFrom = that seq). Old data reads empty with
+    /// nativeAgentsFrom absent. Tracking starts at the applied seq when first folded by the
+    /// implementing store, or 1 for new threads. UI history is partial if nativeAgentsFrom is
+    /// absent or > 1, or nativeAgentsTruncated > 0.
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
@@ -876,6 +883,43 @@ pub struct NativeAgentSummary {
     #[ts(as = "String")]
     #[schemars(with = "String", length(min = 1, max = 256))]
     pub subagent_id: String,
+    /// TurnItem id of the latest subagent item that updated this entry: the id a live
+    /// `item_started` or a later `item.completed` for the same item carries. A subagent can
+    /// span several items (spawn, input, wait); the ones between first and latest are not kept,
+    /// so a client maps an older item through the loaded items. Absent in entries folded before
+    /// this field; null is invalid; 1..=256 UTF-16 units like `subagentId`. The thread-store
+    /// fold sets it on every update and leaves out an item id outside that bound.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "native_agent_fields::item_id"
+    )]
+    #[ts(optional, as = "Option<String>")]
+    #[schemars(with = "String", length(min = 1, max = 256))]
+    pub item_id: Option<ItemId>,
+    /// TurnItem id of the item that created this entry; fixed like `firstSeq`. Absent in
+    /// entries folded before this field; null is invalid; bounded like `itemId`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "native_agent_fields::item_id"
+    )]
+    #[ts(optional, as = "Option<String>")]
+    #[schemars(with = "String", length(min = 1, max = 256))]
+    pub first_item_id: Option<ItemId>,
+    /// `TurnItem.ordinal` of the same latest item that sets `itemId`, `runId` and `lastSeq`, so
+    /// a client can order a live item of the same run (which has an ordinal but no log seq)
+    /// against this snapshot. The thread-store fold sets it on insert and on every update, also
+    /// when that item's id is left out for being out of bound. Absent in entries folded before
+    /// this field: the order against a live item is then unknown. Null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "u32")]
+    pub item_ordinal: Option<u32>,
     pub run_id: RunId,
     pub status: crate::TurnItemStatus,
     #[serde(
@@ -948,6 +992,19 @@ pub(crate) mod native_agent_fields {
                 return Err(de::Error::custom("invalid subagent id"));
             }
             Ok(v)
+        }
+    }
+    pub mod item_id {
+        use super::*;
+        use crate::ItemId;
+        pub fn serialize<S: Serializer>(v: &Option<ItemId>, s: S) -> Result<S::Ok, S::Error> {
+            match v {
+                Some(v) => super::id::serialize(v.as_str(), s),
+                None => s.serialize_none(),
+            }
+        }
+        pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<ItemId>, D::Error> {
+            super::id::deserialize(d).map(|v| Some(ItemId(v)))
         }
     }
     macro_rules! text {

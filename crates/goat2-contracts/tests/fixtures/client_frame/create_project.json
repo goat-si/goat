@@ -1,0 +1,1 @@
+{"type":"create_project","reqId":"example","clientRequestId":"example","title":"goat","workspaceRoot":"/Users/me/Developer/goat","createWorkspaceRootIfMissing":false,"defaultModelSelection":{"instanceId":"codex","model":"gpt-6.1-terra"},"scripts":[{"id":"dev","name":"Dev","command":"pnpm dev","icon":"play","runOnWorktreeCreate":false}]}

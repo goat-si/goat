@@ -562,6 +562,19 @@ pub enum TurnItemBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         tool_summary: Option<String>,
+        /// Compact metadata from the output (v1 `CompactToolOutput`): kept when the output itself is
+        /// omitted, so html-render and McpApp rows survive. Never the output, arguments or secrets.
+        /// Absent or an object of at most 8192 bytes as compact JSON (serde, on read and write; JSON
+        /// Schema cannot count bytes, so the schema does not carry that bound).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::tool_output_meta::read_output_meta",
+            serialize_with = "crate::tool_output_meta::write_output_meta"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::tool_output_meta::CompactToolOutput")]
+        output_meta: Option<Box<crate::tool_output_meta::CompactToolOutput>>,
     },
     Compaction {
         driver: Option<String>,
@@ -605,6 +618,27 @@ pub enum TurnItemBody {
         #[ts(optional)]
         progress: Option<String>,
         result: Option<String>,
+    },
+    /// One finished `screen_run` cell (Part 3, P3-S): outcome, a fixed action kind, the browser
+    /// engine it used and up to 4 thumbnails by attachment id. No source, typed values, evidence,
+    /// window title, URL or free-form summary.
+    ScreenCell {
+        /// The cell's outcome. Named apart from the item's own `status`, which shares the object.
+        cell_status: crate::screen::ScreenRunStatus,
+        action: crate::screen::ScreenCellActionKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        engine: Option<crate::screen::BrowserEngine>,
+        #[serde(with = "crate::serde_util::safe_u64")]
+        #[ts(as = "u64")]
+        #[schemars(with = "u64")]
+        duration_ms: u64,
+        #[serde(
+            deserialize_with = "crate::screen::screen_cell_images",
+            serialize_with = "crate::screen::write_screen_cell_images"
+        )]
+        #[schemars(length(max = 4))]
+        images: Vec<crate::screen::ScreenCellImageRef>,
     },
     /// A redacted rendered preparation log, bounded in UTF-16 units like v1.
     WorkspacePreparation {
@@ -650,7 +684,7 @@ pub struct TurnItemBodyUnknown {
 
 fn unknown_item_schema(schema: &mut schemars::Schema) {
     if let Some(properties) = schema.get_mut("properties").and_then(|p| p.as_object_mut()) {
-        properties.insert("type".into(), serde_json::json!({"type":"string", "not":{"enum":["user_message", "assistant_message", "reasoning", "proposed_plan", "todo_list", "user_input_request", "approval_request", "file_change", "command_execution", "web_search", "file_search", "checkpoint", "thread_created", "dynamic_tool", "compaction", "system_notice", "error", "subagent", "workspace_preparation"]}}));
+        properties.insert("type".into(), serde_json::json!({"type":"string", "not":{"enum":["user_message", "assistant_message", "reasoning", "proposed_plan", "todo_list", "user_input_request", "approval_request", "file_change", "command_execution", "web_search", "file_search", "checkpoint", "thread_created", "dynamic_tool", "compaction", "system_notice", "error", "subagent", "workspace_preparation", "screen_cell"]}}));
     }
 }
 
@@ -682,6 +716,7 @@ impl<'de> Deserialize<'de> for TurnItemBodyUnknown {
                 | "error"
                 | "subagent"
                 | "workspace_preparation"
+                | "screen_cell"
         ) {
             return Err(serde::de::Error::custom("invalid item body"));
         }
@@ -714,6 +749,7 @@ impl TurnItemBody {
             Self::SystemNotice { .. } => "system_notice",
             Self::Error { .. } => "error",
             Self::Subagent { .. } => "subagent",
+            Self::ScreenCell { .. } => "screen_cell",
             Self::WorkspacePreparation { .. } => "workspace_preparation",
             Self::Unknown(value) => &value.kind,
         }

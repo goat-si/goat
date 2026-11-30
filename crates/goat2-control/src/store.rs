@@ -147,7 +147,11 @@ impl StateMachineStore {
             inner.state = decode_snapshot(&data)?;
             inner.last_applied = meta.last_log_id;
             inner.membership = meta.last_membership.clone();
-            inner.snapshot = Some((meta, data));
+            // A seed snapshot (a new lineage's starting state, no log position) restores the state
+            // but is never offered to openraft as a snapshot to send or install.
+            if meta.last_log_id.is_some() {
+                inner.snapshot = Some((meta, data));
+            }
         }
         Ok(Self {
             inner: Arc::new(Mutex::new(inner)),
@@ -157,6 +161,25 @@ impl StateMachineStore {
 
     pub async fn read<R>(&self, f: impl FnOnce(&ControlState) -> R) -> R {
         f(&self.inner.lock().await.state)
+    }
+
+    /// Replaces the state of an empty store (a new lineage's first state); nothing is applied yet.
+    pub async fn seed(&self, state: ControlState) {
+        let mut inner = self.inner.lock().await;
+        inner.state = state;
+        inner.last_applied = None;
+        inner.snapshot = None;
+    }
+
+    /// [`Self::seed`], and on a control folder also writes the state as a seed snapshot file (no
+    /// log position), so it survives a crash before the new record's first real snapshot.
+    pub async fn seed_durable(&self, state: ControlState) -> io::Result<()> {
+        let _publishing = self.publish.lock().await;
+        let data = encode_snapshot(&state);
+        let folder = self.inner.lock().await.folder.clone();
+        persist(folder, SnapshotMetaOf::<C>::default(), data).await?;
+        self.seed(state).await;
+        Ok(())
     }
 }
 
