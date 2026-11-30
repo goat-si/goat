@@ -46,7 +46,7 @@ describe("GOAT 2 shell projection", () => {
     expect(iso(root.activityRunStartedAt)).toBe("2026-11-01T00:00:00.000Z");
     expect(snap.threads.find((t) => t.id === "child")?.lineage).toMatchObject({ parentThreadId: "root", rootThreadId: "root", relationshipToParent: "subagent" });
     expect(snap.archivedThreads[0]).toMatchObject({ id: "fork", forkedFrom: { type: "run", threadId: "child", runId: "run" }, lineage: { rootThreadId: "root", relationshipToParent: "fork" } });
-    expect(STAND_IN_FIELDS).toContain("createdAt");
+    expect(STAND_IN_FIELDS).not.toContain("createdAt"); expect(STAND_IN_FIELDS).toContain("itemCount");
     expect(projectShellSnapshot([...cards].reverse(), [project], "host").projects.map((p) => p.id)).toEqual(snap.projects.map((p) => p.id));
   });
   it("maps statuses and only exposes actionable request ids", () => {
