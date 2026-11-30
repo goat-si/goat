@@ -8,7 +8,9 @@
 //! match keys the driver logs for a goat_call to html.render: input {path, title, height}.
 //! - Kept per thread, tagged with the calling run; at most [MAX_PER_THREAD]. A run's records go
 //!   when its run.finished line is written, and earlier runs' records when the thread records
-//!   again, so the map holds only running runs' few references.
+//!   again, so the map holds only running runs' few references. Accepted cost (lane E, pool
+//!   review): a row its engine completes after the run's run.finished can no longer recover its
+//!   page; engines complete a turn's items before the turn ends, so this is rare.
 //! - Taken oldest first among the records of the item's run whose title and height equal the
 //!   item's after the same normalising html.render applies (page_title, clamp_height). A missing
 //!   or non-matching key takes nothing: the host never attaches a page to the wrong row.

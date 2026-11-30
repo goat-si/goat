@@ -271,6 +271,21 @@ export function withHtmlRender(w: FakeWorld): FakeWorld {
   return w;
 }
 
+/** Verification scene "v1-html-lost" (P3-R): an html.render row whose engine lost the result, as an Antigravity
+ * thread logged it before the host recovered pages: goat_call target input, output omitted, no outputMeta and no
+ * engine locator, so get_turn_item refuses it (e2e/htmllost.spec.ts). */
+export function withLostHtmlRender(w: FakeWorld): FakeWorld {
+  const t = w.threads["t-billing"]!;
+  const i = t.lines.findIndex((l) => l.type === "item.completed" && l.item.id === "b1-a");
+  const at = (t.lines[i] as { at?: string }).at ?? "2026-11-28T15:34:11Z";
+  const lost = line(0, at, { type: "item.completed", runId: "run-b1", engineLocator: null,
+    item: item("t-billing", "run-b1", "b1-html-lost", at, { type: "dynamic_tool", toolName: "mcp_goat_goat_call", input: { path: "html.render" },
+      outputOmitted: true } as never) });
+  t.lines.splice(i, 0, lost);
+  t.lines = t.lines.map((l, n) => ({ ...l, seq: n + 1 }));
+  return w;
+}
+
 export function withOmittedOutput(w: FakeWorld): FakeWorld {
   const t = w.threads["t-billing"]!;
   const i = t.lines.findIndex((l) => l.type === "item.completed" && l.item.id === "b1-4");

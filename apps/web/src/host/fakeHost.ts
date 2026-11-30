@@ -790,6 +790,10 @@ export class FakeHost implements Transport {
         if (!t) return this.fail("thread_not_found", "No such thread.");
         const item = t.lines.flatMap((l) => (l.type === "item.completed" && l.item.id === frame.itemId ? [l.item] : []))[0];
         if (!item) return this.unavailable("item_not_found", "not_found", "No such item.");
+        // As the real host: an omitted output it cannot read back (no engine detail) is not available.
+        if ((item as { outputOmitted?: boolean }).outputOmitted === true && t.details?.[item.id] === undefined) {
+          return this.fail("not_available", "this item has no engine locator");
+        }
         return this.ok({ threadId: t.card.id, turnItem: t.details?.[item.id] ?? item });
       }
       // The demo host keeps no read state (the real host stores lastReadSeq in ui-state.json),
