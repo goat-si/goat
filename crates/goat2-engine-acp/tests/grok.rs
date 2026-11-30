@@ -108,7 +108,8 @@ async fn start(env: &[(&str, &str)]) -> Session {
     .await
 }
 
-async fn send(session: &Session, text: &str) {
+/// Starts a turn and returns its id (`acp-turn-<session>-<launch nonce>-<n>`).
+async fn send(session: &Session, text: &str) -> String {
     let started = session
         .handle
         .session
@@ -121,10 +122,10 @@ async fn send(session: &Session, text: &str) {
             &session.settings,
         )
         .await;
-    assert!(
-        matches!(started, TurnStartResult::Accepted { .. }),
-        "{started:?}"
-    );
+    match started {
+        TurnStartResult::Accepted { turn_id } => turn_id,
+        other => panic!("{other:?}"),
+    }
 }
 
 async fn next(session: &mut Session) -> EngineEvent {
@@ -564,10 +565,9 @@ async fn polled_background_command_completes_and_turn_completed_settles() {
 #[tokio::test]
 async fn interrupt_after_the_answer_keeps_grok_running() {
     let mut session = start(&[("GOAT_ACP_GROK_SCENARIO", "hold")]).await;
-    send(&session, "hello").await;
+    let turn_id = send(&session, "hello").await;
     until_text(&mut session, "waiting").await;
-    let turn_id = "acp-turn-mock-session-1-1";
-    session.handle.session.interrupt(turn_id).await.unwrap();
+    session.handle.session.interrupt(&turn_id).await.unwrap();
     let (_, outcome) = until_finished(&mut session, |_| None).await;
     assert_eq!(outcome, TurnOutcome::Interrupted);
     send(&session, "again").await;
@@ -778,14 +778,11 @@ async fn stop_settles_a_wedged_prompt_at_once() {
         ("GOAT_ACP_IGNORE_CANCEL", "1"),
     ])
     .await;
-    send(&session, "hello").await;
+    let turn_id = send(&session, "hello").await;
     until_text(&mut session, "partial before stall").await;
     tokio::time::timeout(
         Duration::from_secs(5),
-        session
-            .handle
-            .session
-            .interrupt("acp-turn-mock-session-1-1"),
+        session.handle.session.interrupt(&turn_id),
     )
     .await
     .expect("interrupt returns without the cancel timeout")

@@ -378,6 +378,9 @@ struct Shared {
     program: PathBuf,
     /// The session's GOAT MCP token and the instance's private home, kept out of MCP rows.
     tool_redaction: Arc<crate::tool_redaction::ToolRedaction>,
+    /// Fresh per engine launch: the turn counter restarts with each launch, and a relaunch on
+    /// the same resumed session must not reuse an earlier launch's turn and item ids.
+    launch_nonce: String,
 }
 
 impl Drop for Shared {
@@ -2137,6 +2140,17 @@ pub fn prompt_id_of(turn_id: &str, prompt_seq: u64) -> String {
     format!("{turn_id}:{prompt_seq}")
 }
 
+/// A GOAT turn's id: `acp-turn-<sessionId>-<launchNonce>-<counter>`. Item ids, the plan id and
+/// prompt ids ([prompt_id_of]) extend it; nothing parses it back, every consumer compares it whole.
+fn turn_id_of(session_id: &str, launch_nonce: &str, counter: u64) -> String {
+    format!("acp-turn-{session_id}-{launch_nonce}-{counter}")
+}
+
+/// 8 random hex characters (32 bits of a v4 UUID): short, carries nothing about the host or user.
+fn launch_nonce() -> String {
+    uuid::Uuid::new_v4().simple().to_string()[..8].to_owned()
+}
+
 fn selected(option_id: &str) -> Value {
     json!({"outcome": {"outcome": "selected", "optionId": option_id}})
 }
@@ -2348,7 +2362,11 @@ impl EngineSession for AcpSession {
             }
             state.turn_counter += 1;
             state.prompt_counter += 1;
-            let turn_id = format!("acp-turn-{}-{}", shared.session_id(), state.turn_counter);
+            let turn_id = turn_id_of(
+                &shared.session_id(),
+                &shared.launch_nonce,
+                state.turn_counter,
+            );
             let (settled_tx, _) = watch::channel(false);
             let projector = TurnProjector::new(
                 shared.thread_id.clone(),
@@ -3177,6 +3195,7 @@ impl AcpEngineFactory {
                 &spec.mcp.bearer_token,
                 spec.instance.as_ref().and_then(|i| i.home.as_deref()),
             )),
+            launch_nonce: launch_nonce(),
         });
 
         let stderr_hook = {

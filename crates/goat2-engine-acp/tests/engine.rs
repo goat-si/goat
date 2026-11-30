@@ -926,6 +926,95 @@ async fn resume_loads_the_saved_session_and_switches_model() {
     assert_eq!(set[0]["params"]["value"], "mock-fast");
 }
 
+/// The turn id and every item id of one turn (the ids the client keys timeline rows by).
+fn turn_ids(turn_id: &str, events: &[EngineEvent]) -> Vec<String> {
+    let mut ids = vec![turn_id.to_owned()];
+    for event in events {
+        let id = match event {
+            EngineEvent::TextDelta { item_id, .. } | EngineEvent::ContentDelta { item_id, .. } => {
+                item_id.as_str().to_owned()
+            }
+            EngineEvent::ItemStarted { item, .. } | EngineEvent::ItemCompleted { item, .. } => {
+                item.id.as_str().to_owned()
+            }
+            _ => continue,
+        };
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+/// Owner P1 (Dev Antigravity thread): the ACP agent relaunched on the same resumed session
+/// restarted the turn counter, so a new turn reused the previous turn's turn and item ids and its
+/// rows landed on the old turn's rows. Ids stay unique across a relaunch on the same session.
+#[tokio::test]
+async fn turn_and_item_ids_do_not_repeat_after_a_relaunch_on_the_same_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut first = start(
+        MockFlavor::new(&[]),
+        spec(dir.path(), RuntimeMode::FullAccess),
+    )
+    .await;
+    let started = first
+        .session
+        .start_turn(input("hi"), &settings(RuntimeMode::FullAccess))
+        .await;
+    let TurnStartResult::Accepted {
+        turn_id: first_turn,
+    } = started
+    else {
+        panic!("first turn not accepted: {started:?}");
+    };
+    let (events, outcome) = until_finished(&mut first).await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    let before = turn_ids(&first_turn, &events);
+    assert!(before.len() > 1, "the first turn made items: {before:?}");
+    let saved = first.engine_ref.clone();
+    first.session.shutdown().await;
+
+    let mut resume = spec(dir.path(), RuntimeMode::FullAccess);
+    resume.resume = Some(saved.clone());
+    let mut second = start(MockFlavor::new(&[]), resume).await;
+    assert_eq!(second.engine_ref.id, saved.id, "same session resumed");
+    let started = second
+        .session
+        .start_turn(input("hi"), &settings(RuntimeMode::FullAccess))
+        .await;
+    let TurnStartResult::Accepted {
+        turn_id: second_turn,
+    } = started
+    else {
+        panic!("second turn not accepted: {started:?}");
+    };
+    let (events, outcome) = until_finished(&mut second).await;
+    second.session.shutdown().await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    let after = turn_ids(&second_turn, &events);
+    assert!(after.len() > 1, "the second turn made items: {after:?}");
+
+    let repeated: Vec<&String> = after.iter().filter(|id| before.contains(id)).collect();
+    assert!(
+        repeated.is_empty(),
+        "ids repeated after the relaunch: {repeated:?}"
+    );
+    for turn in [&first_turn, &second_turn] {
+        let prefix = format!("acp-turn-{}-", saved.id);
+        let rest = turn
+            .strip_prefix(&prefix)
+            .expect("turn id names the session");
+        let (nonce, counter) = rest.split_once('-').expect("nonce and counter");
+        assert!(
+            !nonce.is_empty()
+                && nonce.len() <= 12
+                && nonce.bytes().all(|b| b.is_ascii_alphanumeric()),
+            "short launch nonce: {turn}"
+        );
+        assert_eq!(counter, "1", "the counter restarts per launch: {turn}");
+    }
+}
+
 #[tokio::test]
 async fn resume_without_load_or_resume_support_fails_closed() {
     let dir = tempfile::tempdir().unwrap();

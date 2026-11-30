@@ -248,7 +248,7 @@ mod tests {
             &json!({"sessionId": "s", "_meta": {"promptId": "task-completed-call-1"}, "update": {}})
         ));
         assert!(!is_task_completed_wake(
-            &json!({"sessionId": "s", "_meta": {"promptId": "acp-turn-s-1:1"}, "update": {}})
+            &json!({"sessionId": "s", "_meta": {"promptId": "acp-turn-s-0a1b2c3d-1:1"}, "update": {}})
         ));
         assert_eq!(
             prompt_complete_from_session_update(
