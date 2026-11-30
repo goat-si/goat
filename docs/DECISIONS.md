@@ -175,3 +175,6 @@ Newest at the bottom.
   is built now"): no screen waits for a Paper board, and lanes and the owner must NOT draw boards for every screen. Without a
   board, build from Paper's design sense (tokens, colours, spacing, window frame) + `docs/DESIGN.md` + GOAT 1's real UI code.
   Boards are drawn or updated only when Jun asks for a design or a new visual direction must be agreed before code.
+- **Composer shows only the context ring** (Jun 2026-11-30): the provider quota ring ("Weekly · N% left · resets …") is removed
+  from the thread composer; only the context-window ring stays (threads and bot chat). Provider quota stays on the Usage
+  surfaces (Settings › Providers / usage page), not next to the model chip.
