@@ -201,6 +201,28 @@ pub fn render_unit(spec: &Spec) -> Result<String, String> {
     ))
 }
 
+/// Frozen S4b systemd renderer, kept for exact recognition and safe migration.
+pub(crate) fn render_unit_s4b(spec: &Spec) -> Result<String, String> {
+    check(spec, &['$'], "systemd unit")?;
+    let mut words = vec![systemd_word(&spec.exe.to_string_lossy())];
+    words.extend(args(spec).iter().map(|a| systemd_word(a)));
+    let exec = words.join(" ");
+    let path_env = systemd_word(&format!("PATH={}", spec.path_env));
+    let unit_name = format!("{}.service", unit_base(&spec.data_dir));
+    Ok(format!(
+        "# goat2-host service: data-dir={}\n[Unit]\nDescription={MARKER}\nAfter=network-online.target\nWants=network-online.target\nStartLimitIntervalSec=300\nStartLimitBurst=5\n\n[Service]\nWorkingDirectory=%h\nExecStart={exec}\nEnvironment={path_env}\nEnvironment=GOAT2_HOST_OWNER=service\nEnvironment=GOAT2_SERVICE_UNIT={unit_name}\nKillMode=mixed\nOOMPolicy=continue\nCPUWeight=1000\nIOWeight=1000\nMemoryLow=1536M\nManagedOOMPreference=avoid\nRestart=always\nRestartSec=5\nStandardOutput=append:{}\nStandardError=append:{}\n\n[Install]\nWantedBy=default.target\n",
+        spec.data_dir.display(),
+        spec.data_dir
+            .join("service.log")
+            .to_string_lossy()
+            .replace('%', "%%"),
+        spec.data_dir
+            .join("service.log")
+            .to_string_lossy()
+            .replace('%', "%%")
+    ))
+}
+
 /// Task Scheduler definition (v1 `pen-task.xml`). Task Scheduler expands %VAR% without an escape,
 /// so a path with % is refused (as Pen does).
 pub fn render_task(spec: &Spec, account: &str) -> Result<String, String> {

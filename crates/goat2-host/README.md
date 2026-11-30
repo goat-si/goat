@@ -38,7 +38,10 @@ Design sources: PRD Part 1 (`goat-si/goat2-design` `prd-src/part1/{runtime,stora
   `GOAT2_SERVICE_UNIT`, `GOAT2_APP_OWNER_ID`, `GOAT2_SHELL_ENV`, and `GOAT2_DATA_DIR` are
   protected (case-insensitive); settings such as `GOAT2_HOST_PORT` and `GOAT2_CODEX_BIN` may be set. Missing files are ignored; other read errors stop startup.
   Service commands serialize on a unit lock and use atomic rename operations to detect a
-  unit replaced at the final file-operation boundary.
+  unit replaced at the final file-operation boundary. Exact S4b-format units remain usable and
+  migrate to the current format on reinstall. Loaded output modes are verified through systemd;
+  configured log paths are checked in the exact locked unit file. Systemd 255 does not expose
+  the loaded append paths independently.
 - The store lock refuses a second host for the same data dir before it signals or writes
   anything; `goat2-host` then exits 75 and the app attaches to the running one.
 - 127.0.0.1 clients always reach this host (GOAT v1's 127.0.0.1 vs *:PORT takeover). Unix: the host

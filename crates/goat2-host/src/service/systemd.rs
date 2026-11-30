@@ -1,5 +1,5 @@
 //! Linux per-user service management. All manager invocations pass through `ManagerRunner`.
-use super::{Spec, render_unit, unit_base};
+use super::{Spec, render_unit, render_unit_s4b, unit_base};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -56,6 +56,13 @@ const FIXED_PROCESS_PROPERTIES: &[(&str, &str)] = &[
     ("RootDirectoryStartOnly", "no"),
     ("OOMPolicy", "continue"),
     ("Restart", "always"),
+    ("RestartUSec", "5s"),
+    ("CPUWeight", "1000"),
+    ("IOWeight", "1000"),
+    ("MemoryLow", "1610612736"),
+    ("ManagedOOMPreference", "avoid"),
+    ("StandardOutput", "append"),
+    ("StandardError", "append"),
     ("KillSignal", "15"),
     ("RestartKillSignal", "15"),
     ("FinalKillSignal", "9"),
@@ -491,6 +498,10 @@ impl Context<'_> {
     fn account_home(&self) -> Result<PathBuf, String> {
         Err("account home unavailable".into())
     }
+    /// Compares every entry in EMPTY_ARRAY_PROPERTIES, EMPTY_SCALAR_PROPERTIES and
+    /// FIXED_PROCESS_PROPERTIES, plus WorkingDirectory against the account home. Loaded
+    /// output modes must be append. Systemd 255 does not expose loaded append paths;
+    /// configured paths are checked only through the exact locked on-disk unit body.
     fn verify_process_properties(&self) -> Result<(), String> {
         let home = self.account_home()?;
         let object = format!(
@@ -756,6 +767,7 @@ fn validate_definition(body: &str, dir: &Path) -> bool {
         path_env: path_env.to_owned(),
     };
     render_unit(&spec).is_ok_and(|expected| body == expected)
+        || render_unit_s4b(&spec).is_ok_and(|expected| body == expected)
 }
 fn unit_dir() -> Result<PathBuf, String> {
     Ok(std::env::var_os("XDG_CONFIG_HOME")
@@ -1202,7 +1214,9 @@ mod tests {
             if args.contains(&"is-enabled") && !*self.enabled.lock().unwrap() {
                 return Err(RunError::Failed("disabled".into()));
             }
-            let stdout = if program == "getent" {
+            let stdout = if program == "systemd-analyze" {
+                String::new()
+            } else if program == "getent" {
                 format!(
                     "user:x:{}:0::{}:/bin/sh",
                     args[1],
@@ -2029,6 +2043,149 @@ mod tests {
                 && err.contains(&c.unit_path.display().to_string())
                 && err.contains(&conflict.display().to_string())
         );
+    }
+    #[test]
+    fn systemd255_empty_unit_dump_does_not_block_valid_append_modes() {
+        let f = fixture();
+        let dir = f.path().join("data");
+        let r = fake(0, true);
+        let c = ctx(&r, f.path(), &dir);
+        std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+        assert!(
+            r.run(
+                "systemd-analyze",
+                &["--user", "dump", &c.unit],
+                Duration::from_secs(1)
+            )
+            .unwrap()
+            .stdout
+            .is_empty()
+        );
+        r.calls.lock().unwrap().clear();
+        c.verify_loaded().unwrap();
+        assert!(
+            r.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|call| !call.starts_with("systemd-analyze "))
+        );
+    }
+    #[test]
+    fn s4d_s4b_unit_is_accepted_migrated_and_uninstalled() {
+        let f = fixture();
+        let dir = f.path().join("data");
+        let r = fake(41, true);
+        let c = ctx(&r, f.path(), &dir);
+        let legacy = render_unit_s4b(&spec(&dir)).unwrap();
+        assert!(validate_definition(&legacy, &dir));
+        assert!(!validate_definition(
+            &legacy.replace("RestartSec=5", "RestartSec=6"),
+            &dir
+        ));
+        std::fs::write(&c.unit_path, &legacy).unwrap();
+        let status = execute(
+            &r,
+            ServiceCommand::Status,
+            &dir,
+            f.path(),
+            Path::new("/opt/goat2-host"),
+            "test",
+            "/usr/bin:/bin",
+        )
+        .unwrap();
+        assert_eq!(status["installed"], true);
+        *r.host.lock().unwrap() =
+            Some(json!({"running":true, "owner":"service", "pid":41, "dataDir":dir}));
+        execute(
+            &r,
+            ServiceCommand::Restart,
+            &dir,
+            f.path(),
+            Path::new("/opt/goat2-host"),
+            "test",
+            "/usr/bin:/bin",
+        )
+        .unwrap();
+        execute(
+            &r,
+            ServiceCommand::Install {
+                no_start: true,
+                allow_dev_binary: true,
+            },
+            &dir,
+            f.path(),
+            Path::new("/opt/goat2-host"),
+            "test",
+            "/usr/bin:/bin",
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&c.unit_path).unwrap(),
+            render_unit(&spec(&dir)).unwrap()
+        );
+        execute(
+            &r,
+            ServiceCommand::Uninstall,
+            &dir,
+            f.path(),
+            Path::new("/opt/goat2-host"),
+            "test",
+            "/usr/bin:/bin",
+        )
+        .unwrap();
+        assert!(!c.unit_path.exists());
+        // A service that was not migrated can also be uninstalled safely.
+        std::fs::write(&c.unit_path, &legacy).unwrap();
+        execute(
+            &r,
+            ServiceCommand::Uninstall,
+            &dir,
+            f.path(),
+            Path::new("/opt/goat2-host"),
+            "test",
+            "/usr/bin:/bin",
+        )
+        .unwrap();
+        assert!(!c.unit_path.exists());
+        // A one-line near miss is refused by the public status command.
+        std::fs::write(&c.unit_path, legacy.replace("RestartSec=5", "RestartSec=6")).unwrap();
+        let calls = r.calls.lock().unwrap().len();
+        let error = execute(
+            &r,
+            ServiceCommand::Status,
+            &dir,
+            f.path(),
+            Path::new("/opt/goat2-host"),
+            "test",
+            "/usr/bin:/bin",
+        )
+        .unwrap_err();
+        assert!(error.contains("foreign"));
+        assert_eq!(r.calls.lock().unwrap().len(), calls);
+    }
+    #[test]
+    fn s4d_generated_process_properties_and_loaded_output_modes_are_checked() {
+        for (key, value) in [
+            ("StandardOutput", "journal"),
+            ("StandardError", "inherit"),
+            ("Restart", "on-failure"),
+            ("RestartUSec", "10s"),
+            ("OOMPolicy", "stop"),
+            ("CPUWeight", "999"),
+            ("IOWeight", "999"),
+            ("MemoryLow", "0"),
+            ("ManagedOOMPreference", "none"),
+            ("WorkingDirectory", "/foreign"),
+        ] {
+            let f = fixture();
+            let dir = f.path().join("data");
+            let r = fake(0, true);
+            let c = ctx(&r, f.path(), &dir);
+            std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+            *r.property_override.lock().unwrap() = Some((key.into(), value.into()));
+            assert!(c.verify_loaded().is_err(), "{key}");
+        }
     }
     #[test]
     fn review5_different_goat2_host_is_refused_before_reload() {
