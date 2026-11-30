@@ -41,3 +41,4 @@ flowchart BT
 - `crates/goat2-host` -> `apps/forge-helper` over a JSON line protocol (process boundary, no Rust/Node link); `apps/forge-helper` -> v1 `packages/source-control-*` lifted (P3-G).
 - `apps/desktop` (dev only) -> `@electron/fuses` 2.1.3: build-time only, `scripts/build-dev-app.sh` flips the Electron fuses for GOAT 2 (Dev) (Node inspector off unless `GOAT2_DEV_INSPECT=1`); not shipped in the app (lane G).
 - `crates/goat2-screen-cell` -> `rquickjs` 0.15 (default std only, bundled C; no dynamic loading, module loader or WASM), `serde`, `serde_json`; the host spawns it as a binary and never links rquickjs in-process (P3-S).
+- `crates/goat2-host` -> `goat2-mesh` (RemoteCards hub for `includeRemote` card subscriptions; R-D S8, lane E approved the placement). One direction only: `goat2-mesh` never depends on `goat2-host`.
