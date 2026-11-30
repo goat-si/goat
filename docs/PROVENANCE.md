@@ -1891,6 +1891,16 @@ control socket itself, goat2-mesh).
 
 Perf note: nothing in v1 Pen's hot paths changes; the PRD's Pen hazards (10-minute full push, "is it on" probing,
 `pen pipe` losing its last traffic report on SIGHUP) are R-A's scope.
+
+## Lane P2-E bot runtime (goat origin/dev 916b5ccc1b2)
+
+| GOAT 2 path | Source path (goat origin/dev 916b5ccc1b2) | How |
+|---|---|---|
+| crates/goat2-host/src/bot/registry.rs | apps/server/src/channels/ChannelBotProfiles.ts, ChannelBotHome.ts | ported to Rust: profile file per bot, update keeps fields not given, one main bot (moved unchanged from core/commands.rs) |
+| crates/goat2-host/src/bot/commands.rs update_bot, instructions byte cap | apps/server/src/channels/ChannelBotProfiles.ts (update keeps fields not given); packages/contracts/src/botProfile.ts BOT_INSTRUCTIONS_MAX_BYTES 16384 | ported: the store refuses instructions over 16384 UTF-8 bytes before writing bots/<botId>.json |
+| crates/goat2-host/src/bot/models.rs | packages/shared/src/model.ts resolveSelectableModel (slug, name, aliases, static aliases); packages/contracts/src/model.ts:170 MODEL_SLUG_ALIASES_BY_PROVIDER (Codex rows); apps/web/src/modelSelection.ts resolveAppModelSelectionForInstance (else catalog default, else first) | ported; added (owner fix): newest model of the same family before the catalog default; no catalog = keep the selection (v1 unavailable state) |
+
+GOAT 2 decisions in this lane (no v1 source): BotFace.goat is read but never used: the main bot shows GOAT 1's face by role, so the registry stores the flag false for every bot on create, update and load, and update_bot refuses to change the main bot's face (owner decision, PRD Part 6 appearance, goat2-design b794ff3).
 ## packages/secret-redaction and goat2-host secrets::redact (lane P3-V, owner decision 2026-11-29)
 
 | GOAT 2 path | Source (goat 916b5ccc1b2) | How |
