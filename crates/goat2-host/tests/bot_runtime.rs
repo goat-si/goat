@@ -2395,6 +2395,95 @@ async fn approvals_never_go_to_the_parent_and_a_wider_worker_needs_the_person() 
     );
 }
 
+/// Lane E (v1 DecisionFeed.ts:120 parity): a log that cannot be read makes the inbox an error,
+/// never an item missing its question; a deleted thread is simply gone.
+#[tokio::test]
+async fn an_unreadable_log_makes_the_inbox_an_error_not_a_wrong_item() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = setup_quiet().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "ie-1", "ask me").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let mut ask = decision_args("unused");
+    ask.kind = goat2_host::api::AskKind::Question;
+    ask.options = Vec::new();
+    ask.summary = "Which branch?".into();
+    ask.questions = vec![question("branch", &["main", "dev"])];
+    t.host.request_ask(&me, ask).await;
+    eventually("the question is listed", || {
+        goat2_host::bot::decisions::inbox(&t.host).is_ok_and(|read| read.items.len() == 1)
+    })
+    .await;
+    let log = walk(t.dir.path())
+        .into_iter()
+        .find(|p| p.ends_with("goat.jsonl") && p.to_string_lossy().contains(id.as_str()))
+        .expect("the bot thread's log");
+    let mode = std::fs::metadata(&log).unwrap().permissions();
+    std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let read = goat2_host::bot::decisions::inbox(&t.host);
+    std::fs::set_permissions(&log, mode).unwrap();
+    assert!(read.is_err(), "an unreadable log is an error: {read:?}");
+}
+
+/// cc-03 P1: a thread the store holds as damaged (its log replaced outside the store) costs only
+/// its own items: the inbox still lists the others and names the damaged thread.
+#[tokio::test]
+async fn a_damaged_thread_does_not_take_the_inbox_down() {
+    let t = setup_quiet().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "dm-1", "go").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let question = |summary: &str| {
+        let mut ask = decision_args("unused");
+        ask.kind = goat2_host::api::AskKind::Question;
+        ask.options = Vec::new();
+        ask.summary = summary.into();
+        ask.questions = vec![question("q", &["Yes", "No"])];
+        ask
+    };
+    let worker = start_worker(&t, &me, "Do it").await;
+    eventually("worker running", || running(&t, &worker)).await;
+    let wme = caller(&t, &worker).await;
+    t.host.request_ask(&me, question("Bot's?")).await;
+    t.host.request_ask(&wme, question("Worker's?")).await;
+    eventually("both listed", || {
+        goat2_host::bot::decisions::inbox(&t.host).is_ok_and(|read| read.items.len() == 2)
+    })
+    .await;
+    let log = walk(t.dir.path())
+        .into_iter()
+        .find(|p| p.ends_with("goat.jsonl") && p.to_string_lossy().contains(id.as_str()))
+        .expect("the bot thread's log");
+    // Replaced outside the store: the store quarantines the thread until a restart.
+    std::fs::write(&log, b"").unwrap();
+    let read = goat2_host::bot::decisions::inbox(&t.host).expect("the inbox still reads");
+    let titles: Vec<_> = read.items.iter().map(|i| i.title.as_str()).collect();
+    assert_eq!(titles, ["Worker's?"], "the other thread's item stays");
+    assert_eq!(
+        read.unreadable,
+        std::slice::from_ref(&id),
+        "the damaged thread is named"
+    );
+    // Again: the damage stays, the answer is the same (no all-or-nothing error).
+    let again = goat2_host::bot::decisions::inbox(&t.host).unwrap();
+    assert_eq!((again.items.len(), again.unreadable.len()), (1, 1));
+}
+
+fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out.extend(walk(&path));
+        } else {
+            out.push(path);
+        }
+    }
+    out
+}
+
 #[tokio::test]
 async fn the_inbox_lists_resend_holds_and_routing_changes_signal_it() {
     let t = setup().await;
@@ -2413,7 +2502,7 @@ async fn the_inbox_lists_resend_holds_and_routing_changes_signal_it() {
         .await
         .unwrap()
         .unwrap();
-    let items = goat2_host::bot::decisions::inbox(&t.host);
+    let items = goat2_host::bot::decisions::inbox(&t.host).unwrap().items;
     assert_eq!(items.len(), 1);
     assert_eq!(
         items[0].routed_to,
@@ -2433,6 +2522,8 @@ async fn the_inbox_lists_resend_holds_and_routing_changes_signal_it() {
     })).await.unwrap();
     eventually("resend listed", || {
         goat2_host::bot::decisions::inbox(&t.host)
+            .unwrap()
+            .items
             .iter()
             .any(|i| i.id.starts_with(&format!("pending:{worker}:resend")))
     })
@@ -2604,7 +2695,7 @@ async fn inbox_items_carry_kind_bot_counted_and_dock() {
     else {
         panic!()
     };
-    let items = goat2_host::bot::decisions::inbox(&t.host);
+    let items = goat2_host::bot::decisions::inbox(&t.host).unwrap().items;
     let item = items.iter().find(|i| i.title == "Mine?").unwrap();
     assert_eq!(item.kind, Some(goat2_contracts::RequestKind::Decision));
     assert_eq!(item.bot_id.as_ref(), Some(&b.bot_id));

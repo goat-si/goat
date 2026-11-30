@@ -376,7 +376,10 @@ async fn the_first_list_is_there_when_the_host_starts() {
 async fn the_feed_publishes_the_inbox_and_one_list_per_change() {
     let t = setup().await;
     let mut rx = t.host.watch_inbox().expect("the host serves the inbox");
-    assert_eq!(**rx.borrow_and_update(), decisions::inbox(&t.host));
+    assert_eq!(
+        **rx.borrow_and_update(),
+        decisions::inbox(&t.host).unwrap().items
+    );
     let id = bot(&t);
     say(&t, &id, "f-1", "plan the release").await;
     eventually("running", || running(&t, &id)).await;
@@ -392,7 +395,7 @@ async fn the_feed_publishes_the_inbox_and_one_list_per_change() {
     let items = next(&mut rx).await;
     assert_eq!(items.len(), 1, "{items:?}");
     assert_eq!(items[0].title, "Mine?");
-    assert_eq!(*items, decisions::inbox(&t.host));
+    assert_eq!(*items, decisions::inbox(&t.host).unwrap().items);
     assert_eq!(no_more_lists(&t, &mut rx).await, 0, "one change, one list");
 
     // A routing change: a worker's decision goes to the bot first; the bot escalates it.
@@ -439,7 +442,7 @@ async fn the_feed_publishes_the_inbox_and_one_list_per_change() {
     assert!(matches!(done, SurfaceResult::Ok { .. }), "{done:?}");
     let items = next(&mut rx).await;
     assert_eq!(routed(&items), Some(goat2_contracts::DecisionRoute::Person));
-    assert_eq!(*items, decisions::inbox(&t.host));
+    assert_eq!(*items, decisions::inbox(&t.host).unwrap().items);
     assert_eq!(no_more_lists(&t, &mut rx).await, 0, "one change, one list");
 }
 
@@ -551,7 +554,7 @@ async fn a_cancelled_parent_wake_routes_the_item_to_the_person() {
     let items = next(&mut rx).await;
     assert_eq!(routed(&items), Some(goat2_contracts::DecisionRoute::Person));
     assert!(items[0].counted);
-    assert_eq!(*items, decisions::inbox(&t.host));
+    assert_eq!(*items, decisions::inbox(&t.host).unwrap().items);
 }
 
 /// Review r1 P2: a usage limit that closes while a later ask stays open leaves the card's
@@ -678,7 +681,7 @@ async fn a_request_item_completed_after_its_request_updates_the_list() {
     ));
     let items = next(&mut rx).await;
     assert_eq!(questions(&items), 1);
-    assert_eq!(*items, decisions::inbox(&t.host));
+    assert_eq!(*items, decisions::inbox(&t.host).unwrap().items);
 }
 
 /// Lane E's attention feed through the real host: a bot's own question writes an attention event
@@ -977,7 +980,7 @@ async fn inbox_cost_with_2000_cards_and_50_open_requests() {
         let h = host.clone();
         let (ms, n) = tokio::task::spawn_blocking(move || {
             let start = Instant::now();
-            let items = decisions::inbox(&h);
+            let items = decisions::inbox(&h).unwrap().items;
             (start.elapsed().as_secs_f64() * 1000.0, items.len())
         })
         .await
