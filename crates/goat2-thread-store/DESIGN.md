@@ -244,7 +244,7 @@ but not in the index row's doc, so startup stays small: a slot loaded from an in
 from card.json on first touch (card.json at the row's exact state), else replays the log; no
 card.json or row is written before that restore.
 
-Provider move (G16, lane C C5-24): `provider.switched` moves a started thread (an input or a run)
+Provider move (G16, lane C C5-24): `provider.switched` moves a started thread (an input, a run or an engine ref, the same test thread.changed uses)
 to another provider instance. Append refuses it unless the new instance differs, `modelSelection`
 names it, `from*` match the card's current instance and model, and nothing is in flight: no active
 run, pending steer, starting input, resend hold or open resend request, no open engine request

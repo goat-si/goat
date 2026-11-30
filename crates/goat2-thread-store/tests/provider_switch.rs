@@ -493,3 +493,42 @@ fn card_files_holding_a_pending_handoff_are_v2_and_still_used() {
     }
     assert_eq!(doc_v(dir.path()), (1, 1));
 }
+
+/// E2's H1 review: a native fork starts with an engine ref but no input. thread.changed already
+/// treats it as started (G9 refuses the instance change), so provider.switched must take it, or
+/// neither event could move it.
+#[test]
+fn a_native_fork_with_an_engine_ref_and_no_input_can_move() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = open(dir.path());
+    let t = tid("fork");
+    let mut fork = created("fork", "/w");
+    fork.engine_ref = Some(EngineRef {
+        driver: EngineDriver::Codex,
+        id: "native-session".into(),
+    });
+    store.create_thread(Some(t.clone()), fork).unwrap();
+    assert!(store.card(&t).unwrap().unwrap().engine_ref.is_some());
+    // The pre-start path refuses it ...
+    let change = LogEvent::ThreadChanged(Box::new(ThreadChanged {
+        provider_instance_id: Some(ProviderInstanceId::new("claude")),
+        model_selection: Some(ModelSelection {
+            instance_id: ProviderInstanceId::new("claude"),
+            model: "claude-opus".into(),
+            options: None,
+        }),
+        ..Default::default()
+    }));
+    refused(&store, &t, vec![change], "before the thread's first input");
+    // ... and the move takes it.
+    let card = store
+        .append(&t, vec![switched("h1", "claude")])
+        .unwrap()
+        .card;
+    assert_eq!(
+        card.engine.provider_instance_id,
+        ProviderInstanceId::new("claude")
+    );
+    assert!(card.engine_ref.is_none());
+    assert!(card.handoff_pending.is_some());
+}

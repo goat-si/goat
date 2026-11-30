@@ -2725,7 +2725,11 @@ impl Store {
             }
             // G16: a started thread moves to another instance only with nothing in flight.
             LogEvent::ProviderSwitched(e) => {
-                if fold.counters.inputs == 0 && fold.counters.runs == 0 {
+                // "Started" is the same test thread.changed uses to refuse an instance change: an
+                // input, a run or an engine ref (a native fork starts with one), so exactly one of
+                // the two events can change a thread's instance.
+                if fold.counters.inputs == 0 && fold.counters.runs == 0 && card.engine_ref.is_none()
+                {
                     return invalid("provider.switched: the thread has not started; change the instance with thread.changed".into());
                 }
                 if fold.pending_handoff.is_some() {
