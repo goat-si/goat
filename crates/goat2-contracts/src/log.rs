@@ -582,7 +582,8 @@ pub struct InputSteering {
 ///
 /// Host rules: write it only when both drivers report `supportsProviderSwitchingViaHandoff`.
 /// Store validation (lane A, refused as an invalid event otherwise): the thread has started (an
-/// input or a run); `providerInstanceId` differs from the card's and comes with its
+/// input, a run or an engine ref, so a native fork can move; goat2 0c0e297e55a); `from` fields
+/// equal the card's current engine; `providerInstanceId` differs from the card's and comes with its
 /// `modelSelection`; nothing is in flight (no active run, pending steer, starting input, open
 /// steer or resend hold, open engine request outside a run, or other pending handoff). Queued
 /// inputs stay queued and go to the new instance.

@@ -143,10 +143,11 @@ fn inbox_snapshot_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D
     Ok(id)
 }
 
-/// Attention events a subscription will never get (C5-22, lane E; see `HostFrame::Attention`):
-/// sequences `from` to `to`, inclusive, `from <= to` (checked on read and on write, so a host
-/// can't send a gap its readers refuse). Sent by the host; a newer host may add fields, which
-/// readers ignore.
+/// Attention events a subscription will never get (C5-22, lane E; see `HostFrame::Attention`): no
+/// event numbered `from` to `to`, inclusive, will arrive. The range may include numbers that never
+/// had an event (the host skips unused reserved numbers after a restart). `from <= to` (checked on
+/// read and on write, so a host can't send a gap its readers refuse). Sent by the host; a newer host
+/// may add fields, which readers ignore.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AttentionGap {
@@ -425,8 +426,11 @@ pub enum ClientFrame {
     },
     /// Start the bot attention feed (structure/71 I-2, v1 channel attention stream): `attention`
     /// frames carry events whose `sequence` is greater than `afterSequence` (all when absent).
-    /// A sequence never repeats. Sequences are contiguous; ones the host no longer keeps (it keeps
-    /// a bounded recent window) are reported as an `attention` frame's `gap` (C5-22).
+    /// A sequence never repeats and only grows. Numbers may be skipped (after a restart the host
+    /// skips unused reserved numbers), so a missing number alone is not a loss. Events the host no
+    /// longer keeps (it keeps a bounded recent window) or dropped are reported as an `attention`
+    /// frame's `gap` (C5-22); the host reports one only when an event was really lost past the
+    /// subscription's position.
     SubscribeAttention {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
@@ -2931,10 +2935,11 @@ pub enum HostFrame {
         part: Option<InboxPart>,
     },
     /// New bot attention events in `sequence` order (answer for `subscribe_attention`). With
-    /// `gap` (C5-22, lane E): the events from `gap.from` to `gap.to` (inclusive) were removed
-    /// by the host before this subscription got them (it keeps only a recent window) and will
-    /// never arrive; `events` may be empty or hold events after `gap.to`. The client reloads its
-    /// attention view, or treats the missing ones as read; it never waits for them.
+    /// `gap` (C5-22, lane E): no event numbered `gap.from` to `gap.to` (inclusive) will arrive.
+    /// At least one event in it was lost before this subscription got it (pruned from the recent
+    /// window, or dropped), and the range may include numbers that never had an event. `events`
+    /// may be empty or hold events after `gap.to`. The client reloads its attention view, or
+    /// treats the range as read; it never waits for it.
     Attention {
         sub_id: String,
         events: Vec<crate::attention::ChannelAttentionEvent>,

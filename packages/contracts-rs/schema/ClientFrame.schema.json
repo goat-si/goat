@@ -1569,7 +1569,7 @@
       "type": "object"
     },
     {
-      "description": "Start the bot attention feed (structure/71 I-2, v1 channel attention stream): `attention`\nframes carry events whose `sequence` is greater than `afterSequence` (all when absent).\nA sequence never repeats. Sequences are contiguous; ones the host no longer keeps (it keeps\na bounded recent window) are reported as an `attention` frame's `gap` (C5-22).",
+      "description": "Start the bot attention feed (structure/71 I-2, v1 channel attention stream): `attention`\nframes carry events whose `sequence` is greater than `afterSequence` (all when absent).\nA sequence never repeats and only grows. Numbers may be skipped (after a restart the host\nskips unused reserved numbers), so a missing number alone is not a loss. Events the host no\nlonger keeps (it keeps a bounded recent window) or dropped are reported as an `attention`\nframe's `gap` (C5-22); the host reports one only when an event was really lost past the\nsubscription's position.",
       "properties": {
         "afterSequence": {
           "format": "uint64",
