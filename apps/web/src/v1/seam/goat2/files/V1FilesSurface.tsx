@@ -5,7 +5,7 @@
 // closing it by hand is remembered per tab and wins over the width rule.
 // The picked file opens on the left in v1's FilePreviewPanel (lifted unchanged: text and code, Markdown, large files
 // paged from the host, images and PDF through host asset URLs).
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type DragEvent as ReactDragEvent } from "react";
 
 import FileBrowserPanel from "../../../components/files/FileBrowserPanel";
 import { FileSurfaceLoading } from "../../../components/files/fileSurfaceChrome";
@@ -16,14 +16,100 @@ const FilePreviewPanel = lazy(
 );
 import { PanelRightIcon } from "../../../components/solar";
 import { Button } from "../../../components/ui/button";
-import type { ScopedThreadRef } from "@goat/contracts";
+import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { ThreadId, type ScopedThreadRef } from "@goat/contracts";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat/shared/keybindings";
 
+import {
+  hasDesktopFileDrag,
+  registerOpenFileInThreadHandler,
+  startDesktopFileDrag,
+} from "../../../../desktop/useDesktopBridges.ts";
 import { useClient } from "../../../../host/HostProvider.tsx";
+import { useRightPanelStore } from "../../../rightPanelStore";
+import { ThreadComposerHandleProvider } from "../../composerHandleContext";
+import { useDesktopAvailableEditors } from "../../state/shell";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { registerFilesThread, setGoat2FilesClient } from "./hostFiles";
 
-const NO_EDITORS: readonly never[] = [];
+registerOpenFileInThreadHandler(({ threadId, relativePath }) => {
+  const ref = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId));
+  const store = useRightPanelStore.getState();
+  if (relativePath) {
+    store.openFile(ref, relativePath);
+  } else {
+    store.open(ref, "files");
+  }
+});
+
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const WINDOWS_DRIVE_ABS_RE = /^[A-Za-z]:[\\/]/;
+
+function isAbsoluteWorkspaceRoot(rawCwd: string): boolean {
+  const trimmed = rawCwd.trim();
+  if (trimmed.length === 0 || CONTROL_CHAR_RE.test(trimmed)) return false;
+  if (WINDOWS_DRIVE_ABS_RE.test(trimmed)) return true;
+  return trimmed.startsWith("/") && !trimmed.startsWith("//");
+}
+
+function normalizeSlashes(value: string): string {
+  const replaced = value.replaceAll("\\", "/");
+  if (/^[A-Za-z]:\/+$/.test(replaced)) return `${replaced.slice(0, 2)}/`;
+  return replaced.length > 1 ? replaced.replace(/\/+$/, "") : replaced;
+}
+
+/**
+ * Resolves a workspace-relative file path against an absolute workspace root (`cwd`), rejecting
+ * relative/empty roots, absolute or `~` targets, trailing directory slashes, control characters,
+ * or any `..`/dot-only traversal segment that could escape `cwd`.
+ */
+export function resolveContainedWorkspaceFilePath(cwd: string, relativePath: string): string | null {
+  if (!isAbsoluteWorkspaceRoot(cwd)) return null;
+  const trimmed = relativePath.trim();
+  if (
+    trimmed.length === 0 ||
+    CONTROL_CHAR_RE.test(trimmed) ||
+    trimmed.startsWith("/") ||
+    trimmed.startsWith("\\") ||
+    trimmed.startsWith("~") ||
+    trimmed.endsWith("/") ||
+    trimmed.endsWith("\\") ||
+    /^[A-Za-z]:/.test(trimmed)
+  ) {
+    return null;
+  }
+  const rawSegments = trimmed.split(/[\\/]/);
+  const safeSegments: string[] = [];
+  for (const segment of rawSegments) {
+    if (segment === "" || segment === ".") continue;
+    if (/^[. ]+$/.test(segment) && (segment.match(/\./g)?.length ?? 0) >= 2) {
+      return null;
+    }
+    safeSegments.push(segment);
+  }
+  if (safeSegments.length === 0) return null;
+
+  const normalizedCwd = normalizeSlashes(cwd.trim());
+  const prefix = normalizedCwd.endsWith("/") ? normalizedCwd : `${normalizedCwd}/`;
+  const resolved = `${prefix}${safeSegments.join("/")}`;
+  if (!resolved.startsWith(prefix) || resolved === normalizedCwd) {
+    return null;
+  }
+  return WINDOWS_DRIVE_ABS_RE.test(cwd.trim()) ? resolved.replaceAll("/", "\\") : resolved;
+}
+
+function extractDraggedTreeItemPath(event: DragEvent): string | null {
+  const pathNodes = typeof event.composedPath === "function" ? event.composedPath() : [];
+  for (const node of pathNodes) {
+    if (typeof node !== "object" || node === null) continue;
+    const getAttribute = (node as { getAttribute?: (name: string) => string | null }).getAttribute;
+    if (typeof getAttribute !== "function") continue;
+    const itemPath = getAttribute.call(node, "data-item-path");
+    if (itemPath) return itemPath;
+  }
+  const target = event.target instanceof Element ? event.target.closest("[data-item-path]") : null;
+  return target?.getAttribute("data-item-path") ?? null;
+}
 
 export const FILES_TREE_WIDTH = 216;
 export const FILES_TREE_FOLD_BELOW = 480;
@@ -55,6 +141,8 @@ export function V1FilesSurface({
   readonly initialRevealId?: number | undefined;
 }) {
   const client = useClient();
+  const { editors: availableEditors } = useDesktopAvailableEditors();
+  const canDragFile = hasDesktopFileDrag();
   // The host client and this thread's folder for the viewer's reads, saves and asset URLs (seam/state/projects.ts,
   // seam/assets/assetUrls.ts). Installed while rendering: v1's file atoms start the first read while the viewer (a
   // child) renders, before any effect of this component, insertion effects included (tried: the file-link browser
@@ -70,6 +158,7 @@ export function V1FilesSurface({
   );
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const treeAsideRef = useRef<HTMLElement | null>(null);
   const [narrow, setNarrow] = useState(false);
   const [choice, setChoice] = useState(() => readChoice(surfaceId));
   const [selected, setSelected] = useState<{
@@ -157,7 +246,35 @@ export function V1FilesSurface({
       else next.delete(path);
       return next;
     });
+  // Intercept file tree drags in native capture phase BEFORE FileBrowserPanel's own capture dragstart
+  // listener runs, so taking over with OS native startFileDrag never wedges dragMention.isDragInProgress().
+  useEffect(() => {
+    const aside = treeAsideRef.current;
+    if (!aside || !treeOpen) return;
+    const onNativeTreeDragStart = (event: DragEvent) => {
+      if (!hasDesktopFileDrag()) return;
+      const rawItemPath = extractDraggedTreeItemPath(event);
+      if (!rawItemPath) return;
+      const absPath = resolveContainedWorkspaceFilePath(cwd, rawItemPath);
+      if (absPath === null) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      void startDesktopFileDrag(absPath);
+    };
+    aside.addEventListener("dragstart", onNativeTreeDragStart, true);
+    return () => aside.removeEventListener("dragstart", onNativeTreeDragStart, true);
+  }, [cwd, treeOpen]);
+
+  const selectedDragPath = selected ? resolveContainedWorkspaceFilePath(cwd, selected.path) : null;
+  const handleSelectedFileDragStart = (event: ReactDragEvent<HTMLElement>) => {
+    if (!selectedDragPath || !hasDesktopFileDrag()) return;
+    event.preventDefault();
+    event.stopPropagation();
+    void startDesktopFileDrag(selectedDragPath);
+  };
   return (
+    <ThreadComposerHandleProvider threadId={threadRef.threadId}>
     <div
       ref={rootRef}
       data-files-surface
@@ -171,6 +288,9 @@ export function V1FilesSurface({
           <span
             className="min-w-0 flex-1 truncate text-sm text-foreground"
             title={selected?.path}
+            data-files-drag-handle={selectedDragPath && canDragFile ? selected!.path : undefined}
+            draggable={Boolean(selectedDragPath && canDragFile)}
+            onDragStart={handleSelectedFileDragStart}
           >
             {selected ? (
               selected.path
@@ -201,8 +321,8 @@ export function V1FilesSurface({
                 threadRef={threadRef}
                 composerDraftTarget={threadRef}
                 keybindings={DEFAULT_RESOLVED_KEYBINDINGS}
-                availableEditors={NO_EDITORS}
-                openInShortcutEnabled={false}
+                availableEditors={availableEditors}
+                openInShortcutEnabled={availableEditors.length > 0}
                 revealLine={selected.line}
                 revealRequestId={selected.revealId}
                 onOpenFile={openFile}
@@ -224,6 +344,7 @@ export function V1FilesSurface({
       </section>
       {treeOpen ? (
         <aside
+          ref={treeAsideRef}
           data-files-tree
           style={{ width: FILES_TREE_WIDTH }}
           className="flex min-h-0 shrink-0 flex-col border-l-[0.5px] border-border"
@@ -240,5 +361,6 @@ export function V1FilesSurface({
         </aside>
       ) : null}
     </div>
+    </ThreadComposerHandleProvider>
   );
 }
