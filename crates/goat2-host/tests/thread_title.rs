@@ -759,3 +759,122 @@ async fn the_bounded_read_matches_the_full_build_for_blank_padded_and_empty_answ
     .unwrap();
     assert_eq!(format_thread_title_context(&short), reference);
 }
+
+/// A thread started without a title (the host seeds it from the first message, as the composer
+/// does), so the automatic first-message title runs.
+async fn start_untitled(t: &T, key: &str, text: &str) -> ThreadId {
+    t.host
+        .command(serde_json::from_value(serde_json::json!({
+            "type": "start_thread", "reqId": format!("r-{key}"), "clientRequestId": key, "kind": "user",
+            "modelSelection": {"instanceId": "codex", "model": "test-model"}, "cwd": "/tmp", "text": text
+        })).unwrap())
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap()
+}
+
+fn text_calls(t: &T) -> Vec<String> {
+    t.fake
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            FakeCall::GenerateText { prompt, .. } => Some(prompt),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_message_titles_an_untitled_thread_and_an_explicit_title_is_kept() {
+    let t = open(Duration::from_secs(10)).await;
+    t.fake.set_text_answer(
+        Some(Ok(
+            serde_json::json!({"title": "Sidebar Flicker", "needsRefinement": false}),
+        )),
+        Duration::ZERO,
+    );
+    let id = start_untitled(&t, "auto", "the sidebar flickers when I switch threads").await;
+    eventually("titled", || card(&t, &id).title == "Sidebar Flicker").await;
+    assert_eq!(card(&t, &id).title_source, Some(TitleSource::Auto));
+    assert_eq!(
+        outcome(&t, &id),
+        Some((TitleRegenerationOutcome::Renamed, None))
+    );
+    let prompts = text_calls(&t);
+    assert_eq!(prompts.len(), 1);
+    assert!(
+        prompts[0].starts_with(
+            "Generate a title that will help the user recognize this GOAT thread weeks later."
+        ),
+        "{}",
+        prompts[0]
+    );
+    assert!(
+        prompts[0].ends_with("User message:\nthe sidebar flickers when I switch threads"),
+        "{}",
+        prompts[0]
+    );
+    // A title chosen at the start (not the first message's seed) is kept: no generation.
+    let _kept = start_thread(&t, "chosen-title", Some("another ask")).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(text_calls(&t).len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_person_s_rename_before_the_first_title_arrives_is_kept() {
+    let t = open(Duration::from_secs(10)).await;
+    t.fake.set_text_answer(
+        Some(Ok(
+            serde_json::json!({"title": "Generated", "needsRefinement": false}),
+        )),
+        Duration::ZERO,
+    );
+    t.fake.hold_text();
+    let id = start_untitled(&t, "person", "fix the login page").await;
+    eventually("generation started", || !text_calls(&t).is_empty()).await;
+    t.host
+        .command(
+            serde_json::from_value(serde_json::json!({"type": "rename_thread", "reqId": "r",
+            "clientRequestId": "rn", "threadId": id, "title": "Login Work"}))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    t.fake.release_text();
+    eventually("done", || outcome(&t, &id).is_some()).await;
+    assert_eq!(
+        outcome(&t, &id),
+        Some((TitleRegenerationOutcome::Unchanged, None))
+    );
+    assert_eq!(card(&t, &id).title, "Login Work");
+    assert_eq!(card(&t, &id).title_source, Some(TitleSource::Person));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_title_is_tried_three_times_then_fails_quietly() {
+    let t = open(Duration::from_secs(30)).await;
+    t.fake
+        .set_text_answer(Some(Err("codex: unavailable".into())), Duration::ZERO);
+    let id = start_untitled(&t, "retry", "plan the release").await;
+    let status = card(&t, &id).status;
+    let start = Instant::now();
+    while outcome(&t, &id).is_none() {
+        assert!(start.elapsed() < Duration::from_secs(15), "no completion");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(text_calls(&t).len(), 3, "v1 retries an initial title twice");
+    assert!(
+        start.elapsed() >= Duration::from_secs(6),
+        "2 s and 4 s apart"
+    );
+    assert_eq!(
+        outcome(&t, &id),
+        Some((
+            TitleRegenerationOutcome::Failed,
+            Some(GENERATION_FAILED.into())
+        ))
+    );
+    assert_eq!(card(&t, &id).title, "plan the release");
+    let _ = status;
+}
