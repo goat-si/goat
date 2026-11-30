@@ -9,6 +9,7 @@ package mobile
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -52,6 +53,23 @@ func IdentityFromSecret(secret []byte) (*Identity, error) {
 // Secret is the signing seed followed by the Noise private key, 64 bytes.
 func (i *Identity) Secret() []byte {
 	return append(append([]byte{}, i.id.SignPriv.Seed()...), i.id.NoisePriv...)
+}
+
+// IdentityFromNoiseKey builds a phone identity from a 32-byte X25519 private key alone, for a client that already keeps
+// one (GOAT 1's pairingFlow stores just that key). A phone is known to a node only by its Noise key: Pair and Dial
+// never use the signing half, so it is derived from the Noise key and the same key always gives the same identity.
+func IdentityFromNoiseKey(noisePriv []byte) (*Identity, error) {
+	if len(noisePriv) != 32 {
+		return nil, errors.New("mobile: a Noise private key is 32 bytes")
+	}
+	h := sha256.New()
+	h.Write([]byte("goat2-pen mobile signing seed v1\x00"))
+	h.Write(noisePriv)
+	id, err := ident.FromSeeds(h.Sum(nil), noisePriv)
+	if err != nil {
+		return nil, err
+	}
+	return &Identity{id}, nil
 }
 
 // NoisePub is the phone's Noise public key, base64url without padding: the key a node lists for it.
@@ -227,6 +245,10 @@ func (s *Stream) Code() string { return s.code }
 
 // SAS is a pairing's full comparison value, base64url ("" for a Dial).
 func (s *Stream) SAS() string { return s.sas }
+
+// HandshakeHash is the Noise handshake hash h after message 2 (32 bytes, the same at both ends), for a client that
+// derives its own comparison code from it (GOAT 1's pairing.ts); SAS and Code are derived from it.
+func (s *Stream) HandshakeHash() []byte { return append([]byte(nil), s.sec.HandshakeHash...) }
 
 // Send writes data to the program.
 func (s *Stream) Send(data []byte) error {

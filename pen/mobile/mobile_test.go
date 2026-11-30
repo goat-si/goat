@@ -133,10 +133,18 @@ func TestPairThenDial(t *testing.T) {
 	if want := session.PairCode(session.PairSAS(h)); s.Code() != want || len(s.Code()) != 6 {
 		t.Fatalf("phone code %q, node code %q", s.Code(), want)
 	}
+	if got := s.HandshakeHash(); !bytes.Equal(got, h) || len(got) != 32 {
+		t.Fatalf("phone handshake hash %x, node %x", got, h)
+	}
 	roundTrip(t, s, "paired")
 	s.Close()
 
-	d, err := Dial(phone, node, "goat2", 10000)
+	// A client that keeps only the Noise key (GOAT 1's pairingFlow) is the same listed client.
+	fromNoise, err := IdentityFromNoiseKey(phone.Secret()[32:])
+	if err != nil || fromNoise.NoisePub() != phone.NoisePub() {
+		t.Fatalf("identity from the Noise key: %v, %v", fromNoise, err)
+	}
+	d, err := Dial(fromNoise, node, "goat2", 10000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,6 +169,16 @@ func TestNodeAndIdentityInputs(t *testing.T) {
 	}
 	if _, err := IdentityFromSecret(make([]byte, 10)); err == nil {
 		t.Fatal("a short secret was taken")
+	}
+	if _, err := IdentityFromNoiseKey(make([]byte, 31)); err == nil {
+		t.Fatal("a short Noise key was taken")
+	}
+	key := make([]byte, 32)
+	rand.Read(key)
+	a, errA := IdentityFromNoiseKey(key)
+	b, errB := IdentityFromNoiseKey(key)
+	if errA != nil || errB != nil || !bytes.Equal(a.Secret(), b.Secret()) || !bytes.Equal(a.Secret()[32:], key) {
+		t.Fatal("one Noise key gave two identities")
 	}
 }
 
