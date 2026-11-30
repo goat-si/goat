@@ -280,3 +280,23 @@ async fn a_projection_that_wants_a_replay_reconnects_without_a_cursor() {
     let (after, _tx) = opened.recv().await.unwrap();
     assert_eq!(after, None, "a refill replays the machine");
 }
+
+/// Lane D: a dial still opening past v1's 5 s hold shows its slot released (releasedSeq) before it ends (endedSeq).
+#[tokio::test(start_paused = true)]
+async fn a_slot_released_by_the_hold_shows_before_the_dial_ends() {
+    let hub = RemoteCards::new(NonZeroUsize::new(10).unwrap());
+    let (source, _opened) = fake(true, Duration::from_secs(20));
+    let (_task, stats) = start(&hub, "m", source, &DialGate::default());
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    let v = stats.lock().unwrap().view();
+    let d = &v.history[0];
+    assert_eq!(d.ended_seq, None, "still opening");
+    assert!(d.released_seq.is_some_and(|r| r > d.started_seq), "{d:?}");
+    tokio::time::sleep(Duration::from_secs(15)).await;
+    let v = stats.lock().unwrap().view();
+    let d = &v.history[0];
+    assert!(
+        d.ended_seq.is_some_and(|e| e > d.released_seq.unwrap()),
+        "{d:?}"
+    );
+}

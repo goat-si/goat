@@ -101,7 +101,7 @@ impl RemoteLinks {
             .map(|l| {
                 (
                     l.machine.clone(),
-                    l.stats.lock().unwrap_or_else(|p| p.into_inner()).clone(),
+                    l.stats.lock().unwrap_or_else(|p| p.into_inner()).view(),
                 )
             })
             .collect()

@@ -101,9 +101,37 @@ pub struct LinkStats {
     pub connected: bool,
     /// The newest attempts, oldest first ([DIAL_HISTORY] at most).
     pub history: Vec<DialRecord>,
+    /// The slot release of the dial still opening: read by [LinkStats::view], so a release by the 5 s hold shows
+    /// before the open ends (lane D).
+    pending: Option<PendingRelease>,
 }
 
+/// The release cell of a dial still holding (or recently holding) its gate slot.
+#[derive(Debug, Clone)]
+struct PendingRelease(Arc<std::sync::atomic::AtomicU64>);
+
+impl PartialEq for PendingRelease {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for PendingRelease {}
+
 impl LinkStats {
+    /// A copy for /debug/mesh: the last dial's releasedSeq filled in as soon as the gate released its slot, also when
+    /// that was the 5 s hold while the open is still pending.
+    pub fn view(&self) -> LinkStats {
+        let mut v = self.clone();
+        if let (Some(p), Some(last)) = (&v.pending, v.history.last_mut())
+            && last.released_seq.is_none()
+        {
+            let r = p.0.load(std::sync::atomic::Ordering::Acquire);
+            last.released_seq = (r > 0).then_some(r);
+        }
+        v.pending = None;
+        v
+    }
+
     fn push(&mut self, r: DialRecord) {
         if self.history.len() == DIAL_HISTORY {
             self.history.remove(0);
@@ -172,6 +200,8 @@ pub async fn run_link<S: CardSource>(
                 ended_seq: None,
                 released_seq: None,
             });
+        stats.lock().unwrap_or_else(|p| p.into_inner()).pending =
+            Some(PendingRelease(released.clone()));
         let opened = tokio::time::timeout(OPEN_TIMEOUT, source.open(after))
             .await
             .unwrap_or(Err(LinkError::Timeout));
@@ -183,6 +213,7 @@ pub async fn run_link<S: CardSource>(
             last.ended_seq = Some(ended_seq);
             last.released_seq =
                 Some(released.load(std::sync::atomic::Ordering::Acquire)).filter(|r| *r > 0);
+            s.pending = None;
         }
         let mut conn = match opened {
             Ok(conn) => conn,
