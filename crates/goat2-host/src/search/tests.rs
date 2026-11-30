@@ -1992,29 +1992,34 @@ fn review6_2_completeness_comes_from_the_same_snapshot_as_the_rows() {
     assert!(result.progress.is_some());
 }
 
-/// A store that stamps every card and line with one time, so every write ties to the millisecond.
+/// A store that stamps every card with `card_at` and every line with `line_at` of its thread, so
+/// a test chooses which writes tie.
 struct Frozen {
     inner: Arc<dyn ThreadStore>,
+    line_at: fn(&ThreadId) -> &'static str,
+    card_at: fn(&ThreadId) -> &'static str,
 }
 
 const FROZEN_AT: &str = "2026-11-30T00:00:00.000Z";
 
-fn frozen_card(mut card: ThreadCard) -> ThreadCard {
-    card.updated_at = FROZEN_AT.into();
-    card
+impl Frozen {
+    fn card(&self, mut card: ThreadCard) -> ThreadCard {
+        card.updated_at = (self.card_at)(&card.id).into();
+        card
+    }
+
+    fn appended(&self, id: &ThreadId, mut appended: Appended) -> Appended {
+        appended.lines = frozen_lines((self.line_at)(id), appended.lines);
+        appended.card = self.card(appended.card);
+        appended
+    }
 }
 
-fn frozen_lines(mut lines: Vec<LogLine>) -> Vec<LogLine> {
+fn frozen_lines(at: &str, mut lines: Vec<LogLine>) -> Vec<LogLine> {
     for line in &mut lines {
-        line.at = FROZEN_AT.into();
+        line.at = at.into();
     }
     lines
-}
-
-fn frozen_appended(mut appended: Appended) -> Appended {
-    appended.lines = frozen_lines(appended.lines);
-    appended.card = frozen_card(appended.card);
-    appended
 }
 
 impl ThreadStore for Frozen {
@@ -2022,23 +2027,31 @@ impl ThreadStore for Frozen {
         self.inner.index_epoch()
     }
     fn create(&self, id: &ThreadId, created: ThreadCreated) -> StoreResult<Appended> {
-        self.inner.create(id, created).map(frozen_appended)
+        self.inner.create(id, created).map(|a| self.appended(id, a))
     }
     fn append(&self, id: &ThreadId, events: Vec<LogEvent>) -> StoreResult<Appended> {
-        self.inner.append(id, events).map(frozen_appended)
+        self.inner.append(id, events).map(|a| self.appended(id, a))
     }
     fn card(&self, id: &ThreadId) -> Option<ThreadCard> {
-        self.inner.card(id).map(frozen_card)
+        self.inner.card(id).map(|c| Frozen::card(self, c))
     }
     fn fold(&self, id: &ThreadId) -> Option<Fold> {
         self.inner.fold(id)
     }
     fn cards(&self) -> Vec<ThreadCard> {
-        self.inner.cards().into_iter().map(frozen_card).collect()
+        self.inner
+            .cards()
+            .into_iter()
+            .map(|c| Frozen::card(self, c))
+            .collect()
     }
     fn cards_after(&self, after: Option<&CardCursor>) -> CardsAfter {
         let mut cards = self.inner.cards_after(after);
-        cards.cards = cards.cards.into_iter().map(frozen_card).collect();
+        cards.cards = cards
+            .cards
+            .into_iter()
+            .map(|c| Frozen::card(self, c))
+            .collect();
         cards
     }
     fn subscribe_cards(
@@ -2060,7 +2073,10 @@ impl ThreadStore for Frozen {
         self.inner.last_seq(id)
     }
     fn read_after(&self, id: &ThreadId, after: u64) -> StoreResult<Vec<LogLine>> {
-        self.inner.read_after(id, after).map(frozen_lines)
+        let at = (self.line_at)(id);
+        self.inner
+            .read_after(id, after)
+            .map(|l| frozen_lines(at, l))
     }
     fn read_page(
         &self,
@@ -2069,7 +2085,7 @@ impl ThreadStore for Frozen {
         limit: usize,
     ) -> StoreResult<(Vec<LogLine>, bool)> {
         let (lines, more) = self.inner.read_page(id, before, limit)?;
-        Ok((frozen_lines(lines), more))
+        Ok((frozen_lines((self.line_at)(id), lines), more))
     }
     fn read_blob(&self, id: &ThreadId, blob: &BlobRef) -> StoreResult<Vec<u8>> {
         self.inner.read_blob(id, blob)
@@ -2090,6 +2106,8 @@ fn threads_and_messages_written_in_the_same_millisecond_keep_their_written_order
     let w = World::new();
     let frozen: Arc<dyn ThreadStore> = Arc::new(Frozen {
         inner: w.store().inner().clone(),
+        line_at: |_| FROZEN_AT,
+        card_at: |_| FROZEN_AT,
     });
     let store = SearchingStore::new(frozen.clone(), w.index().clone());
     // Written in an order that neither the ids nor their reverse give.
@@ -2122,4 +2140,86 @@ fn threads_and_messages_written_in_the_same_millisecond_keep_their_written_order
         .map(|id| w.index().rowids(id)[0])
         .collect();
     assert!(rowids.windows(2).all(|p| p[0] < p[1]), "{rowids:?}");
+}
+
+#[test]
+fn rowids_keep_message_time_inside_a_millisecond_when_the_backfill_reads_the_older_thread_first() {
+    // pen-linux, review_3 flake: the old thread's last message and the new thread's message fell
+    // in one millisecond (.504070028 and .504969591); the old thread, renamed last, is backfilled
+    // first.
+    let w = World::new();
+    let frozen: Arc<dyn ThreadStore> = Arc::new(Frozen {
+        inner: w.store().inner().clone(),
+        line_at: |id| {
+            if id.as_str() == "old" {
+                "2026-11-30T07:42:04.504070028Z"
+            } else {
+                "2026-11-30T07:42:04.504969591Z"
+            }
+        },
+        card_at: |_| FROZEN_AT,
+    });
+    let store = SearchingStore::new(frozen.clone(), w.index().clone());
+    for (n, id) in ["old", "new"].into_iter().enumerate() {
+        let t = ThreadId::from(id);
+        store.create(&t, created(id, None)).unwrap();
+        let (inp, run) = (format!("in{n}"), format!("r{n}"));
+        store
+            .append(
+                &t,
+                vec![
+                    input(&inp, "a turnstone note"),
+                    run_started(&run, &[&inp]),
+                    run_finished(&run),
+                ],
+            )
+            .unwrap();
+    }
+    store
+        .append(&ThreadId::from("old"), vec![title("old renamed")])
+        .unwrap();
+    w.index().rebuild(&*frozen).unwrap();
+    let times = w.index().times_in_rowid_order();
+    let mut sorted = times.clone();
+    sorted.sort();
+    assert_eq!(times, sorted, "rowid order is message time order");
+}
+
+#[test]
+fn threads_updated_within_one_millisecond_order_by_the_later_update_not_the_card_seq() {
+    // pen-linux, review_3 flake: a reopened store numbers its cards again (oldest first), so the
+    // card seq of a thread renamed last can be lower; within one millisecond the later update
+    // still comes first.
+    let w = World::new();
+    let frozen: Arc<dyn ThreadStore> = Arc::new(Frozen {
+        inner: w.store().inner().clone(),
+        line_at: |_| FROZEN_AT,
+        card_at: |id| {
+            if id.as_str() == "old" {
+                "2026-11-30T07:42:04.504969591Z"
+            } else {
+                "2026-11-30T07:42:04.504070028Z"
+            }
+        },
+    });
+    let store = SearchingStore::new(frozen.clone(), w.index().clone());
+    // "new" is written last, so it holds the higher card seq; "old" was updated later.
+    for id in ["old", "new"] {
+        store
+            .create(
+                &ThreadId::from(id),
+                created(&format!("whimbrel {id}"), None),
+            )
+            .unwrap();
+    }
+    assert_eq!(w.find("whimbrel"), vec!["old", "new"], "search");
+    w.index().rebuild(&*frozen).unwrap();
+    assert_eq!(w.find("whimbrel"), vec!["old", "new"], "after a rebuild");
+    let counting = Counting::new(frozen.clone());
+    w.index().rebuild(&counting).unwrap();
+    assert_eq!(
+        counting.order(),
+        vec!["old".to_owned(), "new".to_owned()],
+        "backfill order"
+    );
 }

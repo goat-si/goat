@@ -27,7 +27,7 @@ export interface Goat2SidebarCard {
   readonly title: string;
   readonly fenced?: unknown;
   /** P5-W: a failed preparation shows the thread as a failed run. */
-  readonly workspace?: { readonly preparation: string | null; readonly branch?: string | null } | null;
+  readonly workspace?: { readonly preparation: string | null; readonly branch?: string | null; readonly worktreePath?: string | null } | null;
   readonly projectId: string | null;
   readonly parent: { readonly threadId: string } | null;
   readonly sideChatOf?: string | undefined;

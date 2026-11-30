@@ -1453,6 +1453,8 @@ pub enum ClientFrame {
     /// the selection yields `conflict` / `stale_run`. Other reasons include `thread_not_found`,
     /// `idempotency_conflict`, `unknown_outcome` when durable keys or reservation fail, and
     /// `not_available` for a transient preparation failure after its reservation is released.
+    /// MCP callers receive `failed_precondition` / `no_active_run` if their calling run is no
+    /// longer active; this refusal is not stored and a retry may run again.
     /// Stored rejections (missing source or target, lineage, archived target, invalid run) replay
     /// for seven days with the same `clientRequestId`; after fixing the cause, such as unarchiving
     /// the target, use a fresh ID. Pass-through refusals (`run_not_completed`, `not_found`,

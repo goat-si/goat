@@ -96,7 +96,7 @@ func TestARegistrationWhoseHolderIsGoneEndsAndAnIdleOneKeepsReading(t *testing.T
 		"timeout", // the holder is gone and this read missed its close
 	)
 	lr := &io.LimitedReader{R: c, N: 64 << 10}
-	req := Request{Op: "service.register", Name: "goat", Port: 1, Key: ident.B64.EncodeToString(newKey(t))}
+	req := Request{Op: "service.register", Name: "goat2", Port: 1, Key: ident.B64.EncodeToString(newKey(t))}
 	done := make(chan bool, 1)
 	go func() {
 		done <- a.d.controlRegister(ctx, c, bufio.NewReader(lr), lr, req, func(any) {}, func(err error) { t.Errorf("refused: %v", err) })

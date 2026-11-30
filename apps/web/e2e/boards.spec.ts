@@ -287,9 +287,9 @@ test("a child that needs you lifts its launcher into Priority with the blue summ
   await expect(group.getByRole("button", { name: /1 needs you/ })).toBeVisible();
   const dot = group.locator("button > span[aria-hidden] > span").first();
   await expect(dot).toHaveCSS("background-color", "rgb(1, 105, 204)");
-  // The launcher's own row carries the blue lift dot too.
-  const liftDot = await page.locator('[data-sidebar-row="goat2-local:t-billing"] span.inline-flex.font-medium').first().evaluate((el) => getComputedStyle(el, "::before").backgroundColor);
-  expect(liftDot).toBe("rgb(1, 105, 204)");
+  // The launcher's own row says Approval in blue, the request its child lifted (v1 withSidebarChildRequest).
+  const lifted = await page.locator('[data-sidebar-row="goat2-local:t-billing"] [data-card-status="Approval"] > span').first().evaluate((el) => getComputedStyle(el).color);
+  expect(lifted).toBe("rgb(1, 105, 204)");
   // The launcher's row is in Priority (above the Threads fold header); the child is not listed on its own.
   const order = await page.locator('[data-testid=sidebar-priority-header], [data-sidebar-row="goat2-local:t-billing"], [data-testid=sidebar-settled-header]').evaluateAll((els) => els.map((e) => e.getAttribute("data-sidebar-row") ?? e.getAttribute("data-testid")));
   expect(order.indexOf("goat2-local:t-billing")).toBeGreaterThan(order.indexOf("sidebar-priority-header"));
@@ -328,41 +328,59 @@ test("Clear read takes an unread finished thread out of Priority and marks it re
   await expect.poll(() => received(page, "mark_read").then((f) => f.map((x) => x.threadId))).toContain("t-done");
 });
 
-test("an unread row is bold with no dot (blue is for needs-you only)", async ({ page }) => {
+test("an unread finished row says Done in grey with a bold title, and no dot (blue is for needs-you only)", async ({ page }) => {
   await open(page, "1NEM-1");
   await addChildCard(page, { id: "t-done", title: "Finished elsewhere", parent: null, status: "idle", latestAnswerExcerpt: "All done.", unread: true });
   const row = page.locator('[data-sidebar-row="goat2-local:t-done"]').and(page.getByTestId("sidebar-row-card"));
   await expect(row).toBeVisible();
-  const dot = row.locator("span.size-2.rounded-full.bg-info");
-  await expect(dot).toHaveCount(1);
-  await expect(dot).toBeHidden();
+  // v1 mobile DONE_STATUS_LABEL, grey under GOAT 2's colour rule.
+  const done = row.locator('[data-card-status="Done"] > span');
+  await expect(done).toHaveText("Done");
+  expect(await done.evaluate((el) => getComputedStyle(el).color)).not.toBe("rgb(1, 105, 204)");
+  await expect(row.locator("span.size-2.rounded-full")).toHaveCount(0);
   // Card updates reach the list at most every 100 ms (mesh-30), so the weight is polled.
   await expect.poll(() => row.locator("span[dir]").evaluate((el) => getComputedStyle(el).fontWeight)).toBe("600");
 });
 
-test("rows that need you carry the blue dot (approval and question); an unread running row is bold", async ({ page }) => {
+test("rows that need you say so in blue (Approval, Input); an unread running row is bold", async ({ page }) => {
   await open(page, "1NEM-1");
-  const dotOf = (id: string) => page.locator('[data-sidebar-row="goat2-local:' + id + '"] span.inline-flex.font-medium').first().evaluate((el) => getComputedStyle(el, "::before").backgroundColor);
-  expect(await dotOf("t-auth")).toBe("rgb(1, 105, 204)"); // approval
-  expect(await dotOf("t-csv")).toBe("rgb(1, 105, 204)"); // question
+  const labelColour = (id: string, label: string) => page.locator('[data-sidebar-row="goat2-local:' + id + '"] [data-card-status="' + label + '"] > span').first().evaluate((el) => getComputedStyle(el).color);
+  expect(await labelColour("t-auth", "Approval")).toBe("rgb(1, 105, 204)");
+  expect(await labelColour("t-csv", "Input")).toBe("rgb(1, 105, 204)");
   await addChildCard(page, { id: "t-busy", title: "Busy again", parent: null, status: "running", latestAnswerExcerpt: "First answer.", unread: true });
   const row = page.locator('[data-sidebar-row="goat2-local:t-busy"]').and(page.getByTestId("sidebar-row-card"));
   await expect(row).toBeVisible();
+  await expect(row.locator('[data-card-status="Working"]')).toBeVisible();
   // Card updates reach the list at most every 100 ms (mesh-30), so the weight is polled.
   await expect.poll(() => row.locator("span[dir]").evaluate((el) => getComputedStyle(el).fontWeight)).toBe("600");
 });
 
-test("thread rows are two lines like v1 mobile's card: project icon and title with the status, then v1's meta line ending in the provider icon (owner 2026-11-30)", async ({ page }) => {
+test("thread rows are GOAT 1 mobile's ThreadListV2 card: project icon, title and status, then the meta line ending in the provider icon (owner 2026-11-30)", async ({ page }) => {
   await open(page, "1NEM-1");
   await addChildCard(page, { id: "t-two", title: "Two line row", parent: null, status: "idle", latestAnswerExcerpt: "Merged the fix.", unread: true });
   const row = page.locator('[data-sidebar-row="goat2-local:t-two"]').and(page.getByTestId("sidebar-row-card"));
   await expect(row).toContainText("Two line row");
+  const card = row.locator("[data-thread-card]");
+  await expect(card).toHaveCount(1);
   // No preview line: the answer text is not in the row.
-  await expect(row.locator("[data-sidebar-row-preview]")).toHaveCount(0);
   await expect(row).not.toContainText("Merged the fix.");
-  // Two lines: v1's 54 px card.
-  const box = await row.boundingBox();
-  expect(box!.height).toBeLessThan(60);
+  // Line 1: the project's icon (favicon, else v1 mobile's monogram, never a two-letter badge) leads the title.
+  const icon = card.locator("[data-project-favicon], [data-project-monogram]").first();
+  await expect(icon).toBeVisible();
+  const iconBox = (await icon.boundingBox())!;
+  expect(Math.round(iconBox.width)).toBe(15);
+  const title = card.locator("span[dir]");
+  const titleBox = (await title.boundingBox())!;
+  expect(titleBox.x).toBeGreaterThan(iconBox.x + iconBox.width);
+  await expect(card.locator('[data-card-status="Done"]')).toBeVisible();
+  // Line 2 starts where the title text does (TITLE_TEXT_INSET 23 px) and ends with the provider icon.
+  const meta = title.locator("xpath=../following-sibling::div[1]");
+  const metaBox = (await meta.boundingBox())!;
+  expect(metaBox.y).toBeGreaterThanOrEqual(titleBox.y + titleBox.height - 1);
+  expect(Math.round(await meta.evaluate((el) => parseFloat(getComputedStyle(el).paddingLeft)))).toBe(23);
+  // Two lines for a one-line title: 10 + 22 + 4 + 16 + 10 px.
+  const box = (await card.boundingBox())!;
+  expect(box.height).toBeLessThan(70);
 });
 
 test("an unread failed thread ranks in Priority (the Threads fold stays closed)", async ({ page }) => {

@@ -1,0 +1,595 @@
+//! Whether the app the host runs in may use the screen: the driver's `check_permissions` answer
+//! turned into GOAT's not-ready + next step (the same shape `screen_run` uses, P3-S).
+//!
+//! In embedded mode the driver reads the HOST app's TCC grants (it is a child in the host's
+//! responsibility chain) and never raises a prompt, so a missing grant is something a person
+//! turns on in System Settings for that app.
+//!
+//! "The host app" is proved, never assumed: the host asks macOS for its own responsible process
+//! ([HostTcc::current]) and accepts the driver's answer only when the driver reports that same
+//! responsible process. A driver that is its own responsible process, or whose responsible
+//! process is a terminal or any other app, is refused.
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::api::{ErrorCode, SurfaceError};
+
+/// Bundle ids of the GOAT 2 apps whose grants computer use may use (release and Dev,
+/// scripts/build-dev-app.sh BUNDLE_ID). The manifest never lets the driver touch them either.
+/// Ad-hoc signatures are accepted (Dev has no Team ID): docs/gaps/cu-sign.md (CU-SIGN) says
+/// what Nightly/Prod must pin before they use computer use.
+pub const GOAT_APP_BUNDLE_IDS: &[&str] = &["si.goat.goat2", "si.goat.goat2.dev"];
+
+/// Whose TCC grants count for this host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostTcc {
+    /// macOS: the process macOS holds responsible for the host (TCC charges it), and the bundle
+    /// id the host itself read from that process's app bundle, accepted only when the bundle's
+    /// code signature verifies and its signing identifier is that bundle id ([signed_bundle_id];
+    /// None for a bare binary, an unreadable bundle or a broken / mismatched signature). Grants count only when this bundle is a
+    /// GOAT app ([GOAT_APP_BUNDLE_IDS]) and the driver reports this same responsible pid.
+    Responsible { pid: u32, bundle_id: Option<String> },
+    /// macOS, but the host could not read its own responsible process: nothing is accepted.
+    Unknown,
+    /// Not macOS: there is no TCC responsibility chain to prove; only the grants are read.
+    NotApplicable,
+}
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    // libsystem (the same call goat-cu's responsibility.rs makes for the driver).
+    fn responsibility_get_pid_responsible_for_pid(pid: libc::pid_t) -> libc::pid_t;
+}
+
+impl HostTcc {
+    /// This process's own answer.
+    pub fn current() -> Self {
+        #[cfg(target_os = "macos")]
+        {
+            // SAFETY: both calls only read kernel state for a pid; getpid cannot fail and a
+            // failed lookup returns <= 0, which is handled.
+            let responsible = unsafe { responsibility_get_pid_responsible_for_pid(libc::getpid()) };
+            match u32::try_from(responsible) {
+                Ok(pid) if pid > 1 => HostTcc::Responsible {
+                    pid,
+                    bundle_id: executable_of(pid)
+                        .and_then(|exe| enclosing_app(&exe))
+                        .and_then(|app| signed_bundle_id(&app)),
+                },
+                _ => HostTcc::Unknown,
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            HostTcc::NotApplicable
+        }
+    }
+
+    /// True when the responsible process is a GOAT app the host itself identified.
+    pub fn is_goat_app(&self) -> bool {
+        matches!(self, HostTcc::Responsible { bundle_id: Some(id), .. }
+            if GOAT_APP_BUNDLE_IDS.contains(&id.as_str()))
+    }
+}
+
+/// The executable of a running process (proc_pidpath).
+#[cfg(target_os = "macos")]
+fn executable_of(pid: u32) -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut buffer = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: the buffer is writable for its full length, which is passed as the size.
+    let len = unsafe {
+        libc::proc_pidpath(
+            i32::try_from(pid).ok()?,
+            buffer.as_mut_ptr().cast(),
+            u32::try_from(buffer.len()).ok()?,
+        )
+    };
+    let len = usize::try_from(len).ok().filter(|n| *n > 0)?;
+    Some(std::ffi::OsStr::from_bytes(&buffer[..len]).into())
+}
+
+/// The app bundle whose main executable `exe` is (`<X>.app/Contents/MacOS/<name>`); None for
+/// anything else (a bare binary, a helper nested deeper is still its own `.app`).
+pub fn enclosing_app(exe: &std::path::Path) -> Option<std::path::PathBuf> {
+    let macos = exe.parent()?;
+    let contents = macos.parent()?;
+    let app = contents.parent()?;
+    (macos.file_name()? == "MacOS"
+        && contents.file_name()? == "Contents"
+        && app.extension()? == "app")
+        .then(|| app.to_path_buf())
+}
+
+/// The bundle id of a validly signed app bundle: `codesign --verify --strict` must pass (an
+/// edited Info.plist or executable breaks the seal, ad-hoc Dev signatures included) and the
+/// signing identifier must equal CFBundleIdentifier. Runs the system codesign twice; call it once
+/// per driver start (it reads the whole bundle).
+#[cfg(target_os = "macos")]
+pub fn signed_bundle_id(app: &std::path::Path) -> Option<String> {
+    use std::process::{Command, Stdio};
+    let bundle_id = read_bundle_id(app)?;
+    let verified = Command::new("/usr/bin/codesign")
+        .args(["--verify", "--strict"])
+        .arg(app)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .ok()?
+        .success();
+    if !verified {
+        return None;
+    }
+    let out = Command::new("/usr/bin/codesign")
+        .args(["-d", "--verbose=1"])
+        .arg(app)
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    // codesign -d prints its fields on stderr.
+    let fields = String::from_utf8_lossy(&out.stderr);
+    let identifier = fields.lines().find_map(|l| l.strip_prefix("Identifier="))?;
+    (identifier.trim() == bundle_id).then_some(bundle_id)
+}
+
+/// CFBundleIdentifier of an app bundle, read by the system's plutil (XML or binary plist).
+#[cfg(target_os = "macos")]
+pub fn read_bundle_id(app: &std::path::Path) -> Option<String> {
+    let out = std::process::Command::new("/usr/bin/plutil")
+        .args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"])
+        .arg(app.join("Contents").join("Info.plist"))
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let id = String::from_utf8(out.stdout).ok()?.trim().to_owned();
+    (out.status.success() && !id.is_empty()).then_some(id)
+}
+
+/// A macOS privacy grant computer use needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Permission {
+    /// Reading other apps' windows and sending them input.
+    Accessibility,
+    /// Window pictures (get_window_state screenshots, zoom, visual evidence).
+    ScreenRecording,
+}
+
+impl Permission {
+    /// The System Settings > Privacy & Security list the person opens.
+    pub fn settings_pane(self) -> &'static str {
+        match self {
+            Permission::Accessibility => "Accessibility",
+            Permission::ScreenRecording => "Screen & System Audio Recording",
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Permission::Accessibility => "accessibility",
+            Permission::ScreenRecording => "screen_recording",
+        }
+    }
+}
+
+/// The driver's `check_permissions` structuredContent (fields GOAT reads).
+#[derive(Debug, Clone, Deserialize)]
+pub struct PermissionStatus {
+    pub accessibility: bool,
+    pub screen_recording: bool,
+    /// Who the grants belong to (`attribution`, `embedded`, responsible process).
+    #[serde(default)]
+    pub source: Option<Value>,
+}
+
+impl PermissionStatus {
+    /// Missing grants, Accessibility first.
+    pub fn missing(&self) -> Vec<Permission> {
+        let mut missing = Vec::new();
+        if !self.accessibility {
+            missing.push(Permission::Accessibility);
+        }
+        if !self.screen_recording {
+            missing.push(Permission::ScreenRecording);
+        }
+        missing
+    }
+
+    /// True only when the grants are provably a GOAT app's: embedded mode, host attribution, the
+    /// driver's responsible process is exactly the host's own and not the driver itself, the
+    /// host itself read that process's bundle id as a GOAT app's, and the driver, when it names
+    /// the responsible bundle, names the same one. The driver says "host" in embedded mode
+    /// whatever launched it; a launcher that disclaims responsibility makes it its own
+    /// responsible process (real answer in the tests); a terminal or any other app as the
+    /// responsible process says nothing about GOAT.
+    pub fn host_attributed(&self, host: &HostTcc) -> bool {
+        let HostTcc::Responsible {
+            pid: expected,
+            bundle_id: Some(host_bundle),
+        } = host
+        else {
+            return false;
+        };
+        if !host.is_goat_app() {
+            return false;
+        }
+        let Some(source) = self.source.as_ref() else {
+            return false;
+        };
+        let pid = source.get("pid").and_then(Value::as_u64);
+        let responsible = source.get("responsible_pid").and_then(Value::as_u64);
+        let driver_bundle_agrees = match source.get("responsible_bundle_id") {
+            None | Some(Value::Null) => true,
+            Some(Value::String(id)) => id == host_bundle,
+            Some(_) => false,
+        };
+        source.get("embedded").and_then(Value::as_bool) == Some(true)
+            && source.get("attribution").and_then(Value::as_str) == Some("host")
+            && matches!((pid, responsible), (Some(pid), Some(r)) if r == u64::from(*expected) && r != pid)
+            && driver_bundle_agrees
+    }
+
+    /// Not-ready answer when the grants are not provably `app_name`'s (macOS) or one is
+    /// missing; None when computer use may run.
+    pub fn not_ready(&self, app_name: &str, host: &HostTcc) -> Option<SurfaceError> {
+        if *host != HostTcc::NotApplicable && !self.host_attributed(host) {
+            return Some(identity_unverified_error(self.source.as_ref(), app_name));
+        }
+        let missing = self.missing();
+        if missing.is_empty() {
+            return None;
+        }
+        Some(not_ready_error(&missing, app_name))
+    }
+}
+
+/// `computer_use_identity_unverified`: the driver is not running inside `app_name`'s
+/// responsibility chain, so its permission answer says nothing about `app_name`.
+pub fn identity_unverified_error(source: Option<&Value>, app_name: &str) -> SurfaceError {
+    let mut error = SurfaceError::new(
+        ErrorCode::Unavailable,
+        "computer_use_identity_unverified",
+        format!(
+            "The computer use driver is not running under {app_name}, so its screen permissions cannot be checked; no app was touched."
+        ),
+        false,
+    );
+    error.details = Some(json!({
+        "responsibleExecutable": source.and_then(|s| s.get("responsible_executable")).cloned(),
+        "nextStep": format!("Use computer use from {app_name}, then make a new request."),
+    }));
+    error
+}
+
+/// `computer_use_permission_missing`: nothing ran; a person turns the grants on for `app_name`.
+pub fn not_ready_error(missing: &[Permission], app_name: &str) -> SurfaceError {
+    let panes: Vec<&str> = missing.iter().map(|p| p.settings_pane()).collect();
+    let mut error = SurfaceError::new(
+        ErrorCode::Unavailable,
+        "computer_use_permission_missing",
+        format!(
+            "{app_name} does not have macOS permission to use the screen ({}); no app was touched.",
+            panes.join(", ")
+        ),
+        false,
+    );
+    error.details = Some(json!({
+        "missing": missing.iter().map(|p| p.id()).collect::<Vec<_>>(),
+        "nextStep": next_step(missing, app_name),
+    }));
+    error
+}
+
+/// What a person does, in order. macOS applies a new Screen Recording grant only after the app
+/// restarts.
+pub fn next_step(missing: &[Permission], app_name: &str) -> String {
+    let mut steps: Vec<String> = missing
+        .iter()
+        .map(|p| {
+            format!(
+                "Open System Settings > Privacy & Security > {} and turn on {app_name}.",
+                p.settings_pane()
+            )
+        })
+        .collect();
+    if missing.contains(&Permission::ScreenRecording) {
+        steps.push(format!(
+            "Quit and reopen {app_name} so macOS applies Screen Recording."
+        ));
+    }
+    steps.push("Then make a new request.".into());
+    steps.join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The GOAT 2 (Dev) app as the host reads it: responsible pid 500, its bundle id.
+    fn app() -> HostTcc {
+        HostTcc::Responsible {
+            pid: 500,
+            bundle_id: Some("si.goat.goat2.dev".into()),
+        }
+    }
+
+    /// The same responsible pid, but the process is some other app (a terminal).
+    fn terminal() -> HostTcc {
+        HostTcc::Responsible {
+            pid: 500,
+            bundle_id: Some("com.apple.Terminal".into()),
+        }
+    }
+
+    // A real answer of the driver (embedded, pen-macmini 2026-11-30; 4691caa3 and the pinned
+    // 0.69.0-goat.1 answer the same), started from an agent tool's shell: the driver says
+    // "host", but its responsible process is itself (responsible_pid == pid).
+    const REAL_SELF_RESPONSIBLE: &str = r#"{"accessibility": true, "direct_capture_error": null, "direct_capture_status": "not_checked", "screen_recording": false, "screen_recording_capturable": null, "source": {"attribution": "host", "direct_runtime": false, "disclaim_env": false, "embedded": true, "executable": "/x/cua-driver", "host_bundle_id": "", "parent_pid": 31687, "pid": 31688, "responsible_bundle_id": null, "responsible_executable": "/x/cua-driver", "responsible_pid": 31688, "responsible_ppid": 31687}}"#;
+
+    /// An answer whose responsible process is `responsible_pid`.
+    fn answer(
+        accessibility: bool,
+        screen_recording: bool,
+        responsible_pid: u64,
+    ) -> PermissionStatus {
+        serde_json::from_value(json!({
+            "accessibility": accessibility, "screen_recording": screen_recording,
+            "source": {"attribution": "host", "embedded": true, "pid": 31688,
+                       "responsible_pid": responsible_pid,
+                       "responsible_executable": "/Applications/Some.app/Contents/MacOS/Some"}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_driver_that_is_its_own_responsible_process_proves_nothing_about_the_app() {
+        let status: PermissionStatus = serde_json::from_str(REAL_SELF_RESPONSIBLE).unwrap();
+        assert!(status.accessibility, "the booleans look fine...");
+        // ...but they are the driver's own, even if the host happened to be that pid.
+        assert!(!status.host_attributed(&app()));
+        assert!(!status.host_attributed(&HostTcc::Responsible {
+            pid: 31688,
+            bundle_id: Some("si.goat.goat2.dev".into())
+        }));
+        let error = status.not_ready("GOAT 2 (Dev)", &app()).expect("not ready");
+        assert_eq!(error.reason, "computer_use_identity_unverified");
+        let details = error.details.unwrap();
+        assert_eq!(details["responsibleExecutable"], json!("/x/cua-driver"));
+        assert!(
+            details["nextStep"]
+                .as_str()
+                .unwrap()
+                .contains("from GOAT 2 (Dev)")
+        );
+    }
+
+    #[test]
+    fn grants_of_another_responsible_app_such_as_a_terminal_are_refused() {
+        // Round-2 review counterexample: responsible pid > 1 and not the driver, but not GOAT.
+        let terminal = answer(true, true, 777);
+        assert!(!terminal.host_attributed(&app()));
+        assert_eq!(
+            terminal.not_ready("GOAT 2 (Dev)", &app()).unwrap().reason,
+            "computer_use_identity_unverified"
+        );
+    }
+
+    #[test]
+    fn a_host_that_cannot_read_its_own_responsible_process_accepts_nothing() {
+        let status = answer(true, true, 500);
+        assert!(!status.host_attributed(&HostTcc::Unknown));
+        assert_eq!(
+            status
+                .not_ready("GOAT 2 (Dev)", &HostTcc::Unknown)
+                .unwrap()
+                .reason,
+            "computer_use_identity_unverified"
+        );
+    }
+
+    #[test]
+    fn under_the_app_a_missing_screen_recording_grant_names_the_pane_and_the_restart() {
+        let status = answer(true, false, 500);
+        assert!(status.host_attributed(&app()));
+        assert_eq!(status.missing(), [Permission::ScreenRecording]);
+        let error = status.not_ready("GOAT 2 (Dev)", &app()).expect("not ready");
+        assert_eq!(error.reason, "computer_use_permission_missing");
+        assert!(!error.retryable);
+        let details = error.details.unwrap();
+        assert_eq!(details["missing"], json!(["screen_recording"]));
+        let step = details["nextStep"].as_str().unwrap();
+        assert!(step.contains("Screen & System Audio Recording and turn on GOAT 2 (Dev)"));
+        assert!(step.contains("Quit and reopen GOAT 2 (Dev)"));
+        assert!(!step.contains("> Accessibility"));
+    }
+
+    #[test]
+    fn both_grants_under_the_app_make_it_ready_and_accessibility_alone_needs_no_restart() {
+        assert!(
+            answer(true, true, 500)
+                .not_ready("GOAT 2 (Dev)", &app())
+                .is_none()
+        );
+        let step = next_step(&[Permission::Accessibility], "GOAT 2 (Dev)");
+        assert!(step.contains("> Accessibility and turn on GOAT 2 (Dev)"));
+        assert!(!step.contains("Quit and reopen"));
+    }
+
+    #[test]
+    fn answers_without_the_proof_fields_are_never_ready_on_macos() {
+        for source in [
+            json!({"attribution": "driver", "embedded": false, "pid": 2, "responsible_pid": 500}),
+            json!({"attribution": "host", "embedded": true, "pid": 2}),
+            json!({"attribution": "host", "embedded": true, "responsible_pid": 500}),
+        ] {
+            let status: PermissionStatus = serde_json::from_value(
+                json!({"accessibility": true, "screen_recording": true, "source": source}),
+            )
+            .unwrap();
+            assert!(!status.host_attributed(&app()), "{source}");
+            assert!(
+                status.not_ready("GOAT 2 (Dev)", &app()).is_some(),
+                "{source}"
+            );
+        }
+        let no_source: PermissionStatus =
+            serde_json::from_value(json!({"accessibility": true, "screen_recording": true}))
+                .unwrap();
+        assert_eq!(
+            no_source.not_ready("GOAT 2 (Dev)", &app()).unwrap().reason,
+            "computer_use_identity_unverified"
+        );
+    }
+
+    #[test]
+    fn off_macos_only_the_grants_count() {
+        assert!(
+            answer(true, true, 777)
+                .not_ready("GOAT 2", &HostTcc::NotApplicable)
+                .is_none()
+        );
+        assert_eq!(
+            answer(false, true, 777)
+                .not_ready("GOAT 2", &HostTcc::NotApplicable)
+                .unwrap()
+                .reason,
+            "computer_use_permission_missing"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_host_reads_its_own_responsible_process_on_macos() {
+        // A test binary is not inside a GOAT app bundle: read, but never a GOAT app.
+        let host = HostTcc::current();
+        assert!(
+            matches!(host, HostTcc::Responsible { pid, .. } if pid > 1),
+            "{host:?}"
+        );
+        assert!(!host.is_goat_app(), "{host:?}");
+    }
+    #[test]
+    fn the_same_responsible_pid_is_not_enough_when_it_is_not_a_goat_app() {
+        // P2 from the slice 1 closure check: driver and host share a responsible process, but
+        // that process is a terminal (or the host is not in an app bundle at all).
+        let status = answer(true, true, 500);
+        assert!(status.host_attributed(&app()));
+        assert!(!status.host_attributed(&terminal()));
+        assert!(!status.host_attributed(&HostTcc::Responsible {
+            pid: 500,
+            bundle_id: None
+        }));
+        assert_eq!(
+            status
+                .not_ready("GOAT 2 (Dev)", &terminal())
+                .unwrap()
+                .reason,
+            "computer_use_identity_unverified"
+        );
+    }
+
+    #[test]
+    fn a_driver_naming_another_responsible_bundle_is_refused() {
+        let mut status = answer(true, true, 500);
+        status.source.as_mut().unwrap()["responsible_bundle_id"] = json!("com.apple.Terminal");
+        assert!(!status.host_attributed(&app()));
+        status.source.as_mut().unwrap()["responsible_bundle_id"] = json!("si.goat.goat2.dev");
+        assert!(status.host_attributed(&app()));
+        status.source.as_mut().unwrap()["responsible_bundle_id"] = json!(7);
+        assert!(!status.host_attributed(&app()));
+    }
+
+    #[test]
+    fn only_a_main_executable_inside_an_app_bundle_has_an_app() {
+        use std::path::Path;
+        assert_eq!(
+            enclosing_app(Path::new(
+                "/Applications/GOAT 2 (Dev).app/Contents/MacOS/GOAT 2 (Dev)"
+            )),
+            Some("/Applications/GOAT 2 (Dev).app".into())
+        );
+        for exe in [
+            "/usr/bin/cargo",
+            "/Applications/X.app/Contents/Resources/goat2-host",
+            "/opt/X.bundle/Contents/MacOS/x",
+            "/MacOS/x",
+        ] {
+            assert_eq!(enclosing_app(Path::new(exe)), None, "{exe}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_bundle_id_is_read_from_the_app_itself() {
+        let app = std::path::Path::new("/System/Applications/TextEdit.app");
+        assert_eq!(read_bundle_id(app).as_deref(), Some("com.apple.TextEdit"));
+        assert_eq!(
+            read_bundle_id(std::path::Path::new("/nonexistent/None.app")),
+            None
+        );
+    }
+    /// A minimal app bundle, ad-hoc signed by the system codesign with `identifier`.
+    #[cfg(target_os = "macos")]
+    fn signed_app(dir: &std::path::Path, bundle_id: &str, identifier: &str) -> std::path::PathBuf {
+        use std::process::Command;
+        let app = dir.join("Probe.app");
+        let macos = app.join("Contents/MacOS");
+        std::fs::create_dir_all(&macos).unwrap();
+        std::fs::copy("/usr/bin/true", macos.join("Probe")).unwrap();
+        std::fs::write(
+            app.join("Contents/Info.plist"),
+            format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>{bundle_id}</string><key>CFBundleExecutable</key><string>Probe</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>\n"
+            ),
+        )
+        .unwrap();
+        let signed = Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-", "--identifier", identifier])
+            .arg(&app)
+            .output()
+            .unwrap();
+        assert!(
+            signed.status.success(),
+            "{}",
+            String::from_utf8_lossy(&signed.stderr)
+        );
+        app
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_a_validly_signed_bundle_with_a_matching_identifier_is_identified() {
+        assert_eq!(
+            signed_bundle_id(std::path::Path::new("/System/Applications/TextEdit.app")).as_deref(),
+            Some("com.apple.TextEdit")
+        );
+        let good = tempfile::tempdir().unwrap();
+        let app = signed_app(good.path(), "si.goat.goat2.dev", "si.goat.goat2.dev");
+        assert_eq!(signed_bundle_id(&app).as_deref(), Some("si.goat.goat2.dev"));
+
+        // Editing the sealed Info.plist after signing breaks the seal: not believed.
+        let plist = app.join("Contents/Info.plist");
+        let text = std::fs::read_to_string(&plist).unwrap();
+        std::fs::write(&plist, text.replace("si.goat.goat2.dev", "si.goat.goat2")).unwrap();
+        assert_eq!(read_bundle_id(&app).as_deref(), Some("si.goat.goat2"));
+        assert_eq!(
+            signed_bundle_id(&app),
+            None,
+            "a bundle edited after signing is refused"
+        );
+
+        // Validly signed, but under another identity than the bundle id it claims.
+        let other = tempfile::tempdir().unwrap();
+        let app = signed_app(other.path(), "si.goat.goat2.dev", "com.example.other");
+        assert_eq!(
+            signed_bundle_id(&app),
+            None,
+            "signing identifier != bundle id is refused"
+        );
+    }
+}

@@ -720,6 +720,14 @@ pub mod drive {
         fn subscribe(&mut self, alias: &str) -> Result<(), String> {
             let thread_id = self.threads[alias].clone();
             self.folds.entry(thread_id.clone()).or_default();
+            // Test only (tests/goat2_runner.rs): a subscription answered late, as a loaded host
+            // answers it, so the end-of-run wait is tested against lines that come after QUIET.
+            if let Some(ms) = std::env::var("GOAT2_PARITY_SUBSCRIBE_DELAY_MS")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+            {
+                std::thread::sleep(Duration::from_millis(ms));
+            }
             self.send(&ClientFrame::SubscribeThread {
                 sub_id: format!("t:{alias}"),
                 thread_id,
@@ -1189,6 +1197,8 @@ pub mod drive {
             .map(|alias| (alias.clone(), AliasMap::default()))
             .collect();
         let mut failure: Option<String> = None;
+        // (thread alias, input alias) of every input the host took, in step order.
+        let mut taken: Vec<(String, String)> = Vec::new();
         let first_start = wall_ms();
         let mut session = Session {
             host: Some(start_host(base, transcript.as_deref(), None)?),
@@ -1513,6 +1523,16 @@ pub mod drive {
                 }
                 continue;
             }
+            // An input the host took: the end of the run waits for its input.accepted line.
+            match step {
+                Step::Send { thread, input, .. }
+                | Step::Start {
+                    thread,
+                    input: Some(input),
+                    ..
+                } => taken.push((thread.clone(), input.clone())),
+                _ => {}
+            }
             if let ClientFrame::StartThread { .. } = frame {
                 let Some(id) = result["value"]["threadId"].as_str() else {
                     failure = Some("start_thread returned no threadId".into());
@@ -1523,13 +1543,19 @@ pub mod drive {
             }
         }
         release(u64::MAX);
-        // Let the host finish: every thread that took input idle, and quiet for a moment, or
-        // give up after the step timeout.
+        // Let the host finish: every input it took seen on its thread (a command's answer can
+        // come before the thread's lines, and on a loaded machine by more than QUIET: without this
+        // the quiet test passed with no thread holding an input yet, and the run ended with no
+        // events), every thread that took input idle, and quiet for a moment; or give up after
+        // the step timeout.
         session.pump(Instant::now() + STEP_TIMEOUT, |s| {
-            s.folds
-                .values()
-                .filter(|f| !f.inputs.is_empty())
-                .all(Fold::idle)
+            taken
+                .iter()
+                .all(|(thread, input)| s.fold(thread).is_some_and(|f| f.inputs.contains_key(input)))
+                && s.folds
+                    .values()
+                    .filter(|f| !f.inputs.is_empty())
+                    .all(Fold::idle)
                 && s.last_change.is_some_and(|t| t.elapsed() > QUIET)
         });
         if let Some(contact) = core_contact(base, previous) {

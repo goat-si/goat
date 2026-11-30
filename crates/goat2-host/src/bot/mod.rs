@@ -38,6 +38,10 @@ pub struct BotState {
     pub(crate) alerts_seq: tokio::sync::watch::Sender<u64>,
     /// Bumped when routing changes what the inbox shows ([decisions::watch]).
     pub(crate) inbox_gen: tokio::sync::watch::Sender<u64>,
+    /// Run items for the session-first receipt task ([guards::start]); None until host start.
+    pub(crate) seen: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Vec<guards::Seen>>>>,
+    /// Batches sent on `seen` ([guards::seen_batches]).
+    pub(crate) seen_batches: std::sync::atomic::AtomicU64,
 }
 
 impl Default for BotState {
@@ -50,6 +54,8 @@ impl Default for BotState {
             alerts: Mutex::default(),
             alerts_seq: tokio::sync::watch::channel(0).0,
             inbox_gen: tokio::sync::watch::channel(0).0,
+            seen: Mutex::default(),
+            seen_batches: std::sync::atomic::AtomicU64::new(0),
         }
     }
 }
@@ -69,6 +75,7 @@ pub(crate) fn start(host: &Host) {
     expiry::start(host);
     models::start(host);
     routing::reconcile(host);
+    guards::start(host);
 }
 
 /// Whether the bot thread's engine can steer a message into a running turn (v1 capability flag
@@ -210,6 +217,23 @@ pub(crate) fn apply_brief(
             })
         }
         ThreadKind::User | ThreadKind::Unknown(_) => None,
+    }
+}
+
+/// How a person's message steered into a running bot turn reaches the session (engine text
+/// only; the log keeps the person's words).
+pub const STEERED_MESSAGE: &str = "[A new message from the person arrived while you were working on the one before. Reply to it now with goat_send_to_user {kind: \"result\"}, then finish the earlier request and send its result too.]";
+
+/// Hook (a person's message steered into a running turn): on a bot thread, say that it arrived
+/// mid-turn. GOAT 2 steers where v1 queued (owner decision, PROVENANCE); without this a session
+/// that had not written anything yet answered only the newest message and dropped the first
+/// (real Codex run of done criterion 4).
+pub(crate) fn frame_steer(host: &Host, thread: &ThreadId, inputs: &mut [EngineInput]) {
+    if !registry::is_bot_thread(host, thread) {
+        return;
+    }
+    for input in inputs {
+        input.text = format!("{STEERED_MESSAGE}\n\n{}", input.text);
     }
 }
 

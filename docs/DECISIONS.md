@@ -182,8 +182,10 @@ Newest at the bottom.
   with GOAT 1's face engine (`client-runtime/src/goatBot/face.ts`, `faceHead.ts`, `GoatBotFace.tsx`; mobile
   `features/goat-bot/GoatBotFace.tsx` @ 916b5ccc1b2), never initials, emoji or generic avatars.
 - **Desktop thread rows are TWO lines, exactly GOAT 1 mobile ThreadListV2's card row** (Jun 2026-11-30, corrects the same-day
-  "three lines" entry, which was the owner's mistake): line 1 title (one line, ellipsis) + right status/time slot; line 2 GOAT 1's
-  meta line as v1 renders it (folder/project, origin, archive hint, PR badge, machine, provider logo). No preview line.
+  "three lines" entry, which was the owner's mistake, and the re-laid-out desktop card that followed it): GOAT 1's mobile card
+  AS IS, ported to DOM (thread-list-v2-items.tsx:845-1110 @916b5ccc1b2): line 1 the project's real favicon (15 px; v1's
+  monogram only when the project has none), the title (up to two lines) and the status / time slot; line 2 GOAT 1's meta line
+  (worktree glyph, folder · origin or the last error, PR badge, machine, provider icons). No preview line, no initials badge.
 - **Home gets a "Now" strip on top** (owner decision on Jun's "홈은 위에 하나 더", 2026-11-30): above the pinned bots on the
   desktop bot home and the mobile Bots tab, one row of up to 3 compact cards across all machines: things that need you first
   (blue dot, the question in one line, Answer), then running threads (live "Working 3m", machine, provider logo). Tap opens it.

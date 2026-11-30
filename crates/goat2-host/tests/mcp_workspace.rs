@@ -146,6 +146,7 @@ async fn workspace_reads_lists_and_authorizes_real_files() {
     )
     .unwrap();
     let caller = Caller {
+        process_generation: 1,
         thread_id: ThreadId::from("caller"),
         run_id: RunId::from("run"),
         kind: ThreadKind::Bot,
@@ -385,6 +386,7 @@ async fn workspace_write_is_conditional_and_authorized() {
     )
     .unwrap();
     let caller = Caller {
+        process_generation: 1,
         thread_id: ThreadId::from("caller"),
         run_id: RunId::from("run"),
         kind: ThreadKind::Bot,
@@ -444,6 +446,7 @@ async fn workspace_write_is_conditional_and_authorized() {
     assert_eq!(std::fs::read(managed.join("note")).unwrap(), b"stale");
     args.thread_id = None;
     let approval = Caller {
+        process_generation: 1,
         thread_id: ThreadId::from("approval"),
         ..caller
     };
@@ -480,6 +483,7 @@ async fn a_workspace_containing_the_data_folder_never_exposes_it() {
     )
     .unwrap();
     let as_thread = |id: &str| Caller {
+        process_generation: 1,
         thread_id: ThreadId::from(id),
         run_id: RunId::from("run"),
         kind: ThreadKind::Bot,

@@ -2023,7 +2023,7 @@ async fn thread(
     // subscription has seen (sent or dropped), which skips live lines the replay already carried.
     let mut last = sent.seq;
     let mut streams = Streams::default();
-    streams.load(&full, &sub, &id, snapshot);
+    streams.load(host.as_ref(), &full, &sub, &id, snapshot);
     send_running(&full, &sub, &id, host.running_items(&id));
     // The agent cursor (P3-K): after the snapshot and in the same burst, the latest snapshot of each
     // live target; then the host's coalesced snapshots. Ephemeral: never part of the replayed log.
@@ -2044,10 +2044,10 @@ async fn thread(
         }
         if again.is_none() {
             tokio::select! {
-                _ = tick.tick(), if !streams.pending.is_empty() => streams.flush(&tx, &full, &sub, &id),
+                _ = tick.tick(), if !streams.pending.is_empty() => streams.flush(host.as_ref(), &tx, &full, &sub, &id),
                 cursor = cursor_rx.recv(), if cursor_open => match cursor {
                     Some(snapshot) => {
-                        streams.flush(&tx, &full, &sub, &id);
+                        streams.flush(host.as_ref(), &tx, &full, &sub, &id);
                         let noted = snapshot.clone();
                         send(&tx, HostFrame::AgentCursor { machine: None,
                             sub_id: sub.clone(),
@@ -2059,9 +2059,11 @@ async fn thread(
                     None => cursor_open = false,
                 },
                 requested = resync.recv() => {
-                    streams.flush(&tx, &full, &sub, &id);
+                    streams.flush(host.as_ref(), &tx, &full, &sub, &id);
+                    // Only a stream still live now: an ended one's text is never sent again (its
+                    // ending line reached or reaches the client after what was sent).
                     if let Some(item_id) = requested
-                        && let Some(stream) = streams.texts.get(&item_id)
+                        && let Some(stream) = streams.live(host.as_ref(), &id, &item_id)
                     {
                         // The whole item, asked for by the client: a burst like a snapshot while
                         // the queue has room; otherwise the subscription resumes once the client
@@ -2086,7 +2088,8 @@ async fn thread(
                 }
                 update = rx.recv() => match update {
                     Ok(ThreadLive::Line(line)) if line.seq > last => {
-                        streams.flush(&tx, &full, &sub, &id);
+                        streams.flush(host.as_ref(), &tx, &full, &sub, &id);
+                        streams.past_replay = true;
                         last = line.seq;
                         send_whole_if_large(&tx, &full, HostFrame::ThreadEvent { machine: None,
                             sub_id: sub.clone(),
@@ -2099,24 +2102,24 @@ async fn thread(
                             sent.seq = line.seq;
                         }
                     }
-                    Ok(ThreadLive::Text { item_id, offset, stream_kind, text }) => {
-                        if !streams.append(item_id, offset, stream_kind, text) {
+                    Ok(ThreadLive::Text { item_id, stream, offset, stream_kind, text }) => {
+                        if !streams.append(item_id, stream, offset, stream_kind, text) {
                             // Refresh rather than retain an incomplete or divergent buffer: the
                             // resume's snapshot (offset 0) replaces the client's text of the item.
                             again = Some(Again::Resume);
                         } else if streams.pending_bytes >= coalesce.bytes {
-                            streams.flush(&tx, &full, &sub, &id);
+                            streams.flush(host.as_ref(), &tx, &full, &sub, &id);
                         }
                     }
                     Ok(ThreadLive::ItemStarted(item)) => {
                         if host.item_is_running(&id, &item) {
-                            streams.flush(&tx, &full, &sub, &id);
+                            streams.flush(host.as_ref(), &tx, &full, &sub, &id);
                             // A large start (e.g. a Write carrying a whole file) goes whole, as log lines do.
                             send_whole_if_large(&tx, &full, started_frame(&sub, &id, &item));
                         }
                     }
                     Ok(ThreadLive::Usage { usage, updated_at }) => {
-                        streams.flush(&tx, &full, &sub, &id);
+                        streams.flush(host.as_ref(), &tx, &full, &sub, &id);
                         send(&tx, HostFrame::ThreadUsage { machine: None,
                             sub_id: sub.clone(),
                             thread_id: id.clone(),
@@ -2125,7 +2128,7 @@ async fn thread(
                         });
                     }
                     Ok(ThreadLive::TextDone { item_id }) => {
-                        streams.flush(&tx, &full, &sub, &id);
+                        streams.flush(host.as_ref(), &tx, &full, &sub, &id);
                         streams.texts.remove(&item_id);
                     }
                     Ok(ThreadLive::Reset { reason, .. }) => again = Some(Again::Reset(reason)),
@@ -2155,7 +2158,7 @@ async fn thread(
             };
             last = cursor.seq;
             sent = cursor;
-            streams.load(&full, &sub, &id, items);
+            streams.load(host.as_ref(), &full, &sub, &id, items);
             // The items still running, checked now: an item that completed while the client was
             // away is not started again (P3-R running tool rows, after a resume or a reset).
             send_running(&full, &sub, &id, host.running_items(&id));
@@ -2265,11 +2268,21 @@ struct Coalesce {
 #[derive(Default)]
 struct Streams {
     texts: HashMap<ItemId, Stream>,
+    /// A live line newer than the subscription's replay came (set after the flush that precedes
+    /// it). Lines reach the feed in seq order, so every delta taken after it was sent after the
+    /// replay's read, while its stream was live: a stream of such text that ended since ended
+    /// with a line newer than the replay, which follows on the feed (the host ends a stream
+    /// before it appends that line), so its text may go out first. Until then a flush sends only
+    /// streams the host still has live ([WsHost::live_streams]): a delta queued before the
+    /// replay's read may belong to a stream that ended in the replayed range.
+    past_replay: bool,
     /// Items with unsent text, in the order their first unsent delta came.
     pending: Vec<ItemId>,
     pending_bytes: usize,
 }
 struct Stream {
+    /// The host's stream id ([crate::api::StreamingItem::stream]).
+    stream: u64,
     kind: goat2_contracts::ContentStreamKind,
     /// The stream from `base` on (a `command_output` item: its tail).
     text: String,
@@ -2305,8 +2318,41 @@ impl Stream {
     }
 }
 impl Streams {
-    fn load(&mut self, tx: &Tx, sub: &str, id: &ThreadId, items: Vec<StreamingItem>) {
-        for item in items {
+    /// The item's stream if the host still has it live; an ended one is forgotten.
+    fn live(&mut self, host: &dyn WsHost, id: &ThreadId, item_id: &ItemId) -> Option<&Stream> {
+        let stream = self.texts.get(item_id)?.stream;
+        if host.live_streams(id, &[stream]).contains(&stream) {
+            self.texts.get(item_id)
+        } else {
+            self.forget(item_id);
+            None
+        }
+    }
+
+    /// Drop an item's stream and its unsent text.
+    fn forget(&mut self, item_id: &ItemId) {
+        if let Some(stream) = self.texts.remove(item_id) {
+            if let Some((_, unsent)) = stream.unsent {
+                self.pending_bytes = self.pending_bytes.saturating_sub(unsent.len());
+            }
+            self.pending.retain(|id| id != item_id);
+        }
+    }
+
+    /// The captured snapshot, only the streams still live now ([WsHost::live_streams]): a stream
+    /// that ended since it was captured (its ending line may be in the replay just sent) is
+    /// never sent as text still being written.
+    fn load(
+        &mut self,
+        host: &dyn WsHost,
+        tx: &Tx,
+        sub: &str,
+        id: &ThreadId,
+        items: Vec<StreamingItem>,
+    ) {
+        let ids: Vec<u64> = items.iter().map(|item| item.stream).collect();
+        let live = host.live_streams(id, &ids);
+        for item in items.into_iter().filter(|item| live.contains(&item.stream)) {
             send(
                 tx,
                 HostFrame::TextAppend {
@@ -2324,6 +2370,7 @@ impl Streams {
             self.texts.insert(
                 item.item_id,
                 Stream {
+                    stream: item.stream,
                     kind: item.stream_kind,
                     text: item.text,
                     units,
@@ -2339,11 +2386,21 @@ impl Streams {
     fn append(
         &mut self,
         item_id: ItemId,
+        stream_id: u64,
         offset: u64,
         kind: goat2_contracts::ContentStreamKind,
         text: String,
     ) -> bool {
+        // Another stream under the same item id (an earlier one ended): start over with it.
+        if self
+            .texts
+            .get(&item_id)
+            .is_some_and(|stream| stream.stream != stream_id)
+        {
+            self.forget(&item_id);
+        }
         let stream = self.texts.entry(item_id.clone()).or_insert_with(|| Stream {
+            stream: stream_id,
             kind,
             text: String::new(),
             units: 0,
@@ -2408,9 +2465,33 @@ impl Streams {
     /// up. Over half the cap it goes through the capped sender like any frame, and a client that
     /// stopped reading gets the normal reset (review round 4 P1: large deltas grew the queue
     /// without bound). A replace sends the item's tail, its first piece marked `replace`.
-    fn flush(&mut self, tx: &Tx, full: &Tx, sub: &str, id: &ThreadId) {
+    ///
+    /// Until [Streams::past_replay], only streams still live now are sent ([WsHost::live_streams],
+    /// one lookup per flush, no frame sent while the host's lock is held): the others are
+    /// forgotten with their unsent text, whatever was queued before the subscription's replay.
+    fn flush(&mut self, host: &dyn WsHost, tx: &Tx, full: &Tx, sub: &str, id: &ThreadId) {
         let mut burst = false;
+        let ids: Vec<u64> = self
+            .pending
+            .iter()
+            .filter_map(|item_id| self.texts.get(item_id).map(|stream| stream.stream))
+            .collect();
+        let live = if self.past_replay {
+            ids.iter().copied().collect()
+        } else if ids.is_empty() {
+            HashSet::new()
+        } else {
+            host.live_streams(id, &ids)
+        };
         for item_id in std::mem::take(&mut self.pending) {
+            if self
+                .texts
+                .get(&item_id)
+                .is_some_and(|stream| !live.contains(&stream.stream))
+            {
+                self.texts.remove(&item_id);
+                continue;
+            }
             let Some(stream) = self.texts.get_mut(&item_id) else {
                 continue;
             };
@@ -2560,6 +2641,7 @@ mod tests {
         MaybeTlsStream, WebSocketStream, tungstenite::Message as ClientMessage,
     };
     type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+    type OnWatch = std::sync::Mutex<Option<Box<dyn FnOnce(&Fake) + Send>>>;
     struct Fake {
         store: Arc<LaneAStore>,
         cards: broadcast::Sender<CardUpdate>,
@@ -2575,6 +2657,10 @@ mod tests {
         providers: tokio::sync::watch::Sender<crate::providers::ProviderList>,
         /// What [WsHost::running_items] answers, in order; [WsHost::item_is_running] checks it.
         running: std::sync::Mutex<Vec<Arc<TurnItem>>>,
+        /// Streams [WsHost::live_streams] answers as ended (every other one is live).
+        ended_streams: std::sync::Mutex<HashSet<u64>>,
+        /// Run once right after [WsHost::watch_thread] subscribes (before the replay reads).
+        on_watch: OnWatch,
         /// What [WsHost::remote_cards] answers (R-D).
         remote: std::sync::Mutex<Option<Arc<RemoteCards>>>,
         /// The inbox list; served by [WsHost::watch_inbox] only while `serves_inbox` is set.
@@ -2628,11 +2714,23 @@ mod tests {
         fn watch_cards(&self) -> broadcast::Receiver<CardUpdate> {
             self.cards.subscribe()
         }
+        fn live_streams(&self, _: &ThreadId, streams: &[u64]) -> HashSet<u64> {
+            let ended = self.ended_streams.lock().unwrap();
+            streams
+                .iter()
+                .copied()
+                .filter(|s| !ended.contains(s))
+                .collect()
+        }
         fn watch_thread(
             &self,
             _: &ThreadId,
         ) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>) {
             let rx = self.lines.subscribe();
+            let hook = self.on_watch.lock().unwrap().take();
+            if let Some(hook) = hook {
+                hook(self);
+            }
             if self
                 .inject_line
                 .swap(false, std::sync::atomic::Ordering::SeqCst)
@@ -2649,6 +2747,7 @@ mod tests {
                 rx,
                 vec![StreamingItem {
                     item_id: ItemId::from("item"),
+                    stream: 1,
                     stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
                     base: 0,
                     text: "hello".into(),
@@ -2772,6 +2871,8 @@ mod tests {
             caught_up_signal: tokio::sync::Notify::new(),
             providers: tokio::sync::watch::channel(None).0,
             running: Default::default(),
+            ended_streams: Default::default(),
+            on_watch: Default::default(),
             remote: Default::default(),
             overflow: Default::default(),
             inbox: tokio::sync::watch::channel(Arc::default()).0,
@@ -3355,6 +3456,7 @@ mod tests {
         assert_eq!(read(&mut ws).await["text"], "hello");
         host.lines
             .send(ThreadLive::Text {
+                stream: 1,
                 item_id: ItemId::from("item"),
                 stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
                 offset: 5,
@@ -3819,6 +3921,7 @@ mod tests {
         let big = "r".repeat(20 * 1024);
         host.lines
             .send(ThreadLive::Text {
+                stream: 1,
                 item_id: ItemId::from("item"),
                 stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
                 offset: 5,
@@ -4003,6 +4106,259 @@ mod tests {
             seen.push(frame);
         }
     }
+
+    fn live_run_started(run: &str) -> LogEvent {
+        LogEvent::RunStarted(goat2_contracts::RunStarted {
+            run_id: run.into(),
+            input_ids: vec![],
+            generation: 1,
+            engine_ref: None,
+        })
+    }
+    /// Run A ends with a cut-off item (its item.completed then run.finished), as the host
+    /// writes them.
+    fn live_run_end(store: &LaneAStore, run: &str, cut: Option<&str>) -> Vec<LogLine> {
+        let id = ThreadId::from("t");
+        let mut events = Vec::new();
+        if let Some(item_id) = cut {
+            let mut item =
+                crate::engine::fake::assistant_item(&id, &ItemId::from(item_id), "turn", "x");
+            item.run_id = Some(run.into());
+            item.status = goat2_contracts::TurnItemStatus::Interrupted;
+            events.push(LogEvent::ItemCompleted(Box::new(
+                goat2_contracts::ItemCompleted {
+                    run_id: run.into(),
+                    item,
+                    engine_locator: None,
+                    blob: None,
+                },
+            )));
+        }
+        events.push(LogEvent::RunFinished(goat2_contracts::RunFinished {
+            stopped_by: None,
+            run_id: run.into(),
+            outcome: goat2_contracts::RunOutcome::Interrupted,
+            reason: None,
+            token_usage: None,
+        }));
+        store.append(&id, events).unwrap().lines
+    }
+    /// Frames until one matches, waiting up to 10 s for each: these tests write the store (with
+    /// fsync) inside the subscribe, which a loaded machine can slow past [read]'s 2 s.
+    async fn read_until_slow(ws: &mut Socket, want: impl Fn(&Value) -> bool) -> Value {
+        loop {
+            let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
+                .await
+                .expect("a frame within 10 s")
+                .unwrap()
+                .unwrap();
+            let v: Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+            if want(&v) {
+                return v;
+            }
+        }
+    }
+    /// A later line through the live feed; returns the next frame the client gets.
+    async fn next_after_a_line(host: &Fake, ws: &mut Socket) -> Value {
+        let lines = host
+            .store
+            .append(
+                &ThreadId::from("t"),
+                vec![LogEvent::ThreadChanged(Box::default())],
+            )
+            .unwrap()
+            .lines;
+        for line in lines {
+            host.lines.send(ThreadLive::Line(Arc::new(line))).unwrap();
+        }
+        read(ws).await
+    }
+    /// Run A's delta (past the coalescing size: it flushes as soon as it is taken) reaches the
+    /// live feed after the subscribe; A then ends (its stream leaves the live set, its cut item,
+    /// run.finished, the checkpoint) and run B starts, all before the replay reads. The full
+    /// replay starts at the checkpoint after A's end. The queued delta's stream is not live: it
+    /// is never sent.
+    #[tokio::test]
+    async fn a_queued_delta_of_a_stream_that_ended_before_the_replay_is_never_sent() {
+        let (_dir, host, url) = setup().await;
+        let id = ThreadId::from("t");
+        host.store
+            .append(&id, vec![live_run_started("run_1")])
+            .unwrap();
+        host.ended_streams.lock().unwrap().insert(1);
+        *host.on_watch.lock().unwrap() = Some(Box::new(|host: &Fake| {
+            host.lines
+                .send(ThreadLive::Text {
+                    item_id: ItemId::from("a1"),
+                    stream: 7,
+                    offset: 0,
+                    stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
+                    text: "x".repeat(5_000),
+                })
+                .unwrap();
+            host.ended_streams.lock().unwrap().insert(7);
+            let mut lines = live_run_end(&host.store, "run_1", Some("a1"));
+            lines.extend(
+                host.store
+                    .append(&ThreadId::from("t"), vec![live_run_started("run_2")])
+                    .unwrap()
+                    .lines,
+            );
+            host.lines
+                .send(ThreadLive::TextDone {
+                    item_id: ItemId::from("a1"),
+                })
+                .unwrap();
+            for line in lines {
+                host.lines.send(ThreadLive::Line(Arc::new(line))).unwrap();
+            }
+        }));
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
+        )
+        .await;
+        let first = read_until_slow(&mut ws, |_| true).await;
+        assert_eq!(first["line"]["type"], "checkpoint", "{first}");
+        read_until_slow(&mut ws, |v| v["type"] == "thread_caught_up").await;
+        let after = next_after_a_line(&host, &mut ws).await;
+        assert_eq!(after["line"]["type"], "thread.changed", "{after}");
+    }
+    /// The same for a command's output: no item.completed is ever written for it, the run's end
+    /// ends it. Its queued delta is not sent either.
+    #[tokio::test]
+    async fn a_queued_command_output_delta_of_an_ended_run_is_never_sent() {
+        let (_dir, host, url) = setup().await;
+        let id = ThreadId::from("t");
+        host.store
+            .append(&id, vec![live_run_started("run_1")])
+            .unwrap();
+        host.ended_streams.lock().unwrap().insert(1);
+        *host.on_watch.lock().unwrap() = Some(Box::new(|host: &Fake| {
+            host.lines
+                .send(ThreadLive::Text {
+                    item_id: ItemId::from("cmd"),
+                    stream: 8,
+                    offset: 0,
+                    stream_kind: goat2_contracts::ContentStreamKind::CommandOutput,
+                    text: "y".repeat(5_000),
+                })
+                .unwrap();
+            host.ended_streams.lock().unwrap().insert(8);
+            let lines = live_run_end(&host.store, "run_1", None);
+            host.lines
+                .send(ThreadLive::TextDone {
+                    item_id: ItemId::from("cmd"),
+                })
+                .unwrap();
+            for line in lines {
+                host.lines.send(ThreadLive::Line(Arc::new(line))).unwrap();
+            }
+        }));
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
+        )
+        .await;
+        read_until_slow(&mut ws, |v| v["type"] == "thread_caught_up").await;
+        let after = next_after_a_line(&host, &mut ws).await;
+        assert_eq!(after["line"]["type"], "thread.changed", "{after}");
+    }
+    /// A captured snapshot whose stream ended before it is sent is not sent.
+    #[tokio::test]
+    async fn a_snapshot_of_a_stream_that_ended_is_never_sent() {
+        let (_dir, host, url) = setup().await;
+        host.ended_streams.lock().unwrap().insert(1);
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
+        )
+        .await;
+        read_until(&mut ws, |v| v["type"] == "thread_caught_up").await;
+        let after = next_after_a_line(&host, &mut ws).await;
+        assert_eq!(after["line"]["type"], "thread.changed", "{after}");
+    }
+    /// resync_item for an item whose stream ended (its TextDone still queued): no text.
+    #[tokio::test]
+    async fn a_resync_of_a_stream_that_ended_sends_no_text() {
+        let (_dir, host, url) = setup().await;
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
+        )
+        .await;
+        read_until(&mut ws, |v| v["type"] == "thread_caught_up").await;
+        assert_eq!(read(&mut ws).await["text"], "hello");
+        host.ended_streams.lock().unwrap().insert(1);
+        write(
+            &mut ws,
+            json!({"type":"resync_item","subId":"s","itemId":"item"}),
+        )
+        .await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let after = next_after_a_line(&host, &mut ws).await;
+        assert_eq!(after["line"]["type"], "thread.changed", "{after}");
+    }
+    /// Guards: a stream still live is sent after the replay, and once the subscription is past
+    /// its replay, a stream that ends in order flushes its last text before its ending line.
+    #[tokio::test]
+    async fn live_streams_and_streams_ending_in_order_are_still_sent() {
+        let (_dir, host, url) = setup().await;
+        host.ended_streams.lock().unwrap().insert(1);
+        *host.on_watch.lock().unwrap() = Some(Box::new(|host: &Fake| {
+            host.lines
+                .send(ThreadLive::Text {
+                    item_id: ItemId::from("live"),
+                    stream: 9,
+                    offset: 0,
+                    stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
+                    text: "still going".into(),
+                })
+                .unwrap();
+        }));
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
+        )
+        .await;
+        read_until(&mut ws, |v| v["type"] == "thread_caught_up").await;
+        let live = next_after_a_line(&host, &mut ws).await;
+        assert_eq!(
+            (live["type"].as_str(), live["text"].as_str()),
+            (Some("text_append"), Some("still going")),
+            "{live}"
+        );
+        assert_eq!(read(&mut ws).await["line"]["type"], "thread.changed");
+        // Past the replay: a quick item streams and ends (its stream leaves the live set and its
+        // TextDone comes before its item.completed, as the host orders them).
+        host.lines
+            .send(ThreadLive::Text {
+                item_id: ItemId::from("quick"),
+                stream: 10,
+                offset: 0,
+                stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
+                text: "done fast".into(),
+            })
+            .unwrap();
+        host.ended_streams.lock().unwrap().insert(10);
+        host.lines
+            .send(ThreadLive::TextDone {
+                item_id: ItemId::from("quick"),
+            })
+            .unwrap();
+        let quick = next_after_a_line(&host, &mut ws).await;
+        assert_eq!(
+            (quick["type"].as_str(), quick["text"].as_str()),
+            (Some("text_append"), Some("done fast")),
+            "{quick}"
+        );
+    }
+
     async fn read_until(ws: &mut Socket, want: impl Fn(&Value) -> bool) -> Value {
         loop {
             let frame = read(ws).await;
@@ -4876,6 +5232,8 @@ mod tests {
             caught_up_signal: tokio::sync::Notify::new(),
             providers: tokio::sync::watch::channel(None).0,
             running: Default::default(),
+            ended_streams: Default::default(),
+            on_watch: Default::default(),
             remote: Default::default(),
             overflow: Default::default(),
             inbox: tokio::sync::watch::channel(Arc::default()).0,
@@ -4919,6 +5277,7 @@ mod tests {
         for i in 0..100u64 {
             host.lines
                 .send(ThreadLive::Text {
+                    stream: 1,
                     item_id: ItemId::from("item"),
                     stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
                     offset: 5 + 2 * i,
@@ -4965,6 +5324,7 @@ mod tests {
         let kind = goat2_contracts::ContentStreamKind::CommandOutput;
         host.lines
             .send(ThreadLive::Text {
+                stream: 1,
                 item_id: ItemId::from("cmd"),
                 stream_kind: kind,
                 offset: 0,
@@ -4980,6 +5340,7 @@ mod tests {
         // One delta far larger than the far-behind threshold.
         host.lines
             .send(ThreadLive::Text {
+                stream: 1,
                 item_id: ItemId::from("cmd"),
                 stream_kind: kind,
                 offset: 6,
@@ -5006,6 +5367,7 @@ mod tests {
         // Appends continue from the whole stream's length.
         host.lines
             .send(ThreadLive::Text {
+                stream: 1,
                 item_id: ItemId::from("cmd"),
                 stream_kind: kind,
                 offset: 100_006,
@@ -5040,6 +5402,7 @@ mod tests {
         // fake's snapshot holds only "item").
         host.lines
             .send(ThreadLive::Text {
+                stream: 1,
                 item_id: ItemId::from("cmd"),
                 stream_kind: kind,
                 // Starts below the subscription's kept tail (cut at the large delta, base
@@ -5071,6 +5434,7 @@ mod tests {
         for i in 0..2000u64 {
             host.lines
                 .send(ThreadLive::Text {
+                    stream: 1,
                     item_id: ItemId::from("item"),
                     stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
                     offset: 5 + i * 4096,
@@ -5189,6 +5553,7 @@ mod tests {
                 for i in 0..600u64 {
                     // A new item each time (offset 0): the fake host's snapshot never holds it.
                     let _ = host.lines.send(ThreadLive::Text {
+                        stream: 1,
                         item_id: ItemId::new(format!("live{i}")),
                         stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
                         offset: 0,
@@ -5268,6 +5633,7 @@ mod tests {
         for i in 0..400u64 {
             host.lines
                 .send(ThreadLive::Text {
+                    stream: 1,
                     item_id: ItemId::from("item"),
                     stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
                     offset: 5 + i * 20 * 1024,
@@ -5714,6 +6080,7 @@ mod tests {
         let chunk = "y".repeat(4096);
         for i in 0..2000u64 {
             let _ = host.lines.send(ThreadLive::Text {
+                stream: 1,
                 item_id: ItemId::new(format!("live{i}")),
                 stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
                 offset: 0,
@@ -6000,6 +6367,7 @@ mod tests {
             tokio::spawn(async move {
                 for i in 0..600u64 {
                     let _ = host.lines.send(ThreadLive::Text {
+                        stream: 1,
                         item_id: ItemId::new(format!("live{i}")),
                         stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
                         offset: 0,
@@ -6050,6 +6418,7 @@ mod tests {
         let big = "é".repeat(50 * 1024);
         host.lines
             .send(ThreadLive::Text {
+                stream: 1,
                 item_id: ItemId::from("big"),
                 stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
                 offset: 0,

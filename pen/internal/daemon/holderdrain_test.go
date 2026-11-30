@@ -13,12 +13,12 @@ import (
 	"github.com/goat-si/goat/apps/pen/internal/relaytest"
 )
 
-// drainingHolder registers "goat" twice on a and returns the first holder once its registration ended: it read
+// drainingHolder registers "goat2" twice on a and returns the first holder once its registration ended: it read
 // "replaced" and the half-close, and never closes its side, so the node is draining it.
 func drainingHolder(t *testing.T, a *node, ended <-chan string) (draining, active *holder) {
 	t.Helper()
-	draining = register(t, a, "goat", 1, newKey(t))
-	active = register(t, a, "goat", 1, newKey(t))
+	draining = register(t, a, "goat2", 1, newKey(t))
+	active = register(t, a, "goat2", 1, newKey(t))
 	if m, ok := draining.next(t); !ok || m["t"] != "replaced" {
 		t.Fatalf("the first holder got %v, %v; want replaced", m, ok)
 	}

@@ -220,6 +220,35 @@ Host module owners: `screen` P3-S, `cua` P3-U, `files` P3-F, `checkpoint` P3-D, 
   `preview-stream.browser.ts`), `features/threads/ThreadComputerUse*`.
 - Gate: P3-B + P3-U.
 
+#### P3-M map (2026-11-30, thread mcp:c1c12f95-ddf5-4b3b-8414-3ab71331763a)
+
+The UI is already here: M-0 lifted every file named above byte-identical to v1 @916b5ccc
+(`apps/mobile/src/features/browser/*`, `threads/ThreadComputerUseCard.tsx`, `threadComputerUseEntry.tsx`) and
+it is mounted as in v1 (`ThreadDetailScreen.tsx:1247` float, `:251` opens route `ThreadBrowserPreview`,
+`Stack.tsx:882`). What is missing is every data source under it. P3-M's work is those sources, not the views.
+
+| v1 piece @916b5ccc | Reads in v1 | GOAT 2 source | Exists on goat2? |
+|---|---|---|---|
+| Float 184px (`ThreadBrowserFloat.tsx:17` `PLAYER_LONG_SIDE`), full screen (`BrowserPreviewRouteScreen.tsx`), tab menu | `state/preview.ts:66-117`: `preview.list {threadId}` + `preview.events` (serverEpoch/revision replay), filtered to `runtime === "server"` (`:129-137`) | per-thread browser tab list frame (lane C `BrowserSurface`; desktop keeps it in web localStorage for now, `structure/00_map.md:47`) | no frame |
+| Live picture + touch/keys back (`PreviewStreamWebView.tsx`, `preview-stream.browser.ts`) | `state/preview.ts:183-218`: hub ticket for `/api/preview-stream` (`client-runtime/src/preview/serverBrowserStream.ts:21`), served by v1 `apps/server/src/preview/ServerBrowserStream.ts` | stream of P3-B's screencast plus input, over the phone's `goat2` service line | no route |
+| Bottom address row 40px, Back/Forward/Reload pills (`BrowserPreviewRouteScreen.tsx:253-286`) | same stream's command channel | same | no route |
+| CU card (`ThreadComputerUseCard.tsx`, `threadComputerUseEntry.tsx`) | thread turn items + `useTurnItemDetail` | `subscribe_thread` items (M-B) | wire yes, phone codec no |
+| Phone socket for all of the above | v1 hub proxy | `pen/mobile` `Dial` (M-A) | Go package yes; `gomobile bind` not run (owner-only toolchain) |
+
+Not in v1 mobile, so written new from the PRD (part9/screens.md section 8, browser.md, engines.md section 7):
+the agent band with Take over / Stop on the full-screen browser (M2) and on the CU card (M3), the "has control"
+line under the float (M1), the Aside mirror with "Live · N fps", and the "Do this on the Mac" line.
+
+Two facts the PRD does not settle. (1) v1's phone shows only server-browser tabs (`runtime === "server"`,
+v1 `ServerBrowser*.ts`), never the desktop webview tabs; GOAT 2's equivalent is P3-B's `apps/browser-helper`,
+which is not built yet, while engines.md section 7 has the phone watch the desktop's own tabs through
+`SharedScreencast.ts`. (2) Every row above needs a host frame or route owned by lane C / P3-B / P3-S first.
+Owner decision 2026-11-30: follow GOAT 1, the phone shows browser-helper server tabs first; desktop tabs through
+`SharedScreencast` are a deliberate later slice. Proposals for (b): `docs/lanes/P3M-proposals.md`.
+Slice order: (a) this map; (b) contracts for the tab list + stream (lane C, P3-B); (c) a mobile `preview` source
+behind `state/preview.ts` on those frames, with the views untouched; (d) the new agent band, mirror and
+"Do this on the Mac" pieces. (c) and (d) can only be verified in a real phone run after M-A and M-B land.
+
 ### P3-D2 parity (lane D continues, `goat2_parity`, juns-macbook-pro)
 - Per lane: v1 vs GOAT 2 scenario (browser open/act/verify, CU approve+act+stop, `screen_run` mixed cell, diff
   scopes, PR read) recorded and compared; deliberate differences written in `docs/parity/`.

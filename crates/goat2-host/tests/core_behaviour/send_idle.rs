@@ -453,11 +453,13 @@ fn first_input(t: &T, id: &ThreadId) -> InputAccepted {
 }
 
 /// G15 (Jun, 2026-11-30 10:01-10:07 KST): with the host critical, two new threads a person sent
-/// sat with no run. Under critical pressure one new run is admitted (v1 EffectOutbox.ts:215-219
-/// @916b5ccc1b2); the next person's send waits, named as held by pressure, is never cancelled or
-/// withdrawn, and both runs complete once pressure drops.
+/// sat with no run. Under critical pressure one new run is admitted while it starts (v1
+/// EffectOutbox.ts:215-219 @916b5ccc1b2). Until the engine accepts its turn the next person's
+/// send waits, named as held by pressure; once the turn is accepted (owner decision 2026-11-30,
+/// v1 parity) the next run starts beside it while the host is still critical and the first is
+/// still running. Nothing is cancelled or withdrawn, and both runs complete.
 #[tokio::test]
-async fn under_critical_pressure_a_person_send_starts_and_the_next_waits_uncancelled() {
+async fn under_critical_pressure_the_next_person_send_starts_once_the_first_turn_is_accepted() {
     use goat2_host::pressure::{Level, Settings};
     // The quiet machine's readings, then critical ones fed by hand.
     let t = setup_with(manual(), |o| {
@@ -479,33 +481,46 @@ async fn under_critical_pressure_a_person_send_starts_and_the_next_waits_uncance
     };
     feed(&t, &critical, Level::Critical).await;
 
+    // The engine has not accepted the first turn yet: it is still starting.
+    let hold = t.fake.hold_all_turn_starts();
     let first = start_user_thread(&t, "crit-first", Some("hello")).await;
     let first_in = first_input(&t, &first);
     assert!(
         first_in.starts_run,
         "the one critical slot is free: it starts"
     );
-    eventually("the first run", || running(&t, &first)).await;
+    eventually("the first turn start is with the engine", || {
+        t.fake.turn_starts_held_by_all() == 1
+    })
+    .await;
 
     let second = start_user_thread(&t, "crit-second", Some("who are you")).await;
     let second_in = first_input(&t, &second);
     assert!(
         !second_in.starts_run,
-        "the slot is taken: it waits, reported queued"
+        "the first still starts and holds the slot: it waits, reported queued"
     );
     eventually("held by pressure, named", || {
         t.host.admission().held_by_pressure == vec![second.clone()]
     })
     .await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(
-        !running(&t, &second),
-        "one new run at a time while critical"
-    );
+    assert!(!t.host.admits_new_run(), "one starting run at a time");
     assert_eq!(t.host.admission().waiting, 1);
+    assert!(
+        t.host
+            .pressure()
+            .busy_message()
+            .starts_with("This Mac is busy: memory"),
+        "the reason it waits"
+    );
 
-    feed(&t, &QuietMachine.sample(), Level::Ok).await;
-    eventually("the second run starts", || running(&t, &second)).await;
+    // The first turn is accepted: the second run starts while the first runs, still critical.
+    hold.release();
+    eventually("the second run starts beside the first", || {
+        running(&t, &first) && running(&t, &second)
+    })
+    .await;
+    assert_eq!(t.host.pressure().level, Level::Critical);
     assert!(t.host.admission().held_by_pressure.is_empty());
     assert!(t.fake.finish_turn(&first, "one"));
     assert!(t.fake.finish_turn(&second, "two"));

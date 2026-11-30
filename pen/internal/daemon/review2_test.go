@@ -74,9 +74,9 @@ func TestAReplacementClosesTheOldSessionsWhileTheOldHolderCannotBeWrittenTo(t *t
 		o.ClientClosed = func() { closed <- struct{}{} }
 	})
 	key := newKey(t)
-	prog := newProgram(t, "goat", key)
+	prog := newProgram(t, "goat2", key)
 	prog.serve()
-	old := register(t, a, "goat", prog.port(), key)
+	old := register(t, a, "goat2", prog.port(), key)
 	p := phone(t)
 	old.setList(t, 1, p)
 	sec, err := dialAs(ctx, rs, p, a, goatService())
@@ -90,7 +90,7 @@ func TestAReplacementClosesTheOldSessionsWhileTheOldHolderCannotBeWrittenTo(t *t
 	old.c.Write([]byte(cancelOp("AAAAAAAAAAAAAAAA") + "\n"))
 	// The old holder's writer holds write ownership and is stuck: replaced cannot be written.
 	awaitSignal(t, ctx, g.reached, "the old holder's writer never reached its write hook")
-	register(t, a, "goat", prog.port(), key)
+	register(t, a, "goat2", prog.port(), key)
 	awaitSignal(t, ctx, closed, "the old registration's client session was not closed")
 	if code := closedWith(ctx, sec); code != wire.CodeNotAdmitted {
 		t.Fatalf("the old registration's client session closed %d, want 4401 while its holder notice is blocked", code)
@@ -114,10 +114,10 @@ func TestTheEndOfAReplacedRegistrationWaitsForItsMemberDeliveriesToClose(t *test
 	})
 	b := joiner(t, ctx, rs, a.invite(t, time.Minute), "b")
 	key := newKey(t)
-	prog := newProgram(t, "goat", key)
+	prog := newProgram(t, "goat2", key)
 	prog.serve()
-	old := register(t, a, "goat", prog.port(), key)
-	sec, err := openService(t, ctx, []string{rs.URL}, b, memberNamed(t, b, "a"), "goat")
+	old := register(t, a, "goat2", prog.port(), key)
+	sec, err := openService(t, ctx, []string{rs.URL}, b, memberNamed(t, b, "a"), "goat2")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +126,7 @@ func TestTheEndOfAReplacedRegistrationWaitsForItsMemberDeliveriesToClose(t *test
 	}
 	<-prog.identities
 	g.armed.Store(true)
-	register(t, a, "goat", prog.port(), key)
+	register(t, a, "goat2", prog.port(), key)
 	<-g.reached // the old registration's teardown has started and holds before closing the member delivery
 	if m, ok := old.next(t); !ok || m["t"] != "replaced" {
 		t.Fatalf("old holder got %v, %v; want replaced while the teardown is held", m, ok)
@@ -168,9 +168,9 @@ func TestAListDropFinishesClosingTheSessionAndItsDeliveryBeforeItsAnswer(t *test
 		}
 	})
 	key := newKey(t)
-	prog := newProgram(t, "goat", key)
+	prog := newProgram(t, "goat2", key)
 	prog.serve()
-	h := register(t, a, "goat", prog.port(), key)
+	h := register(t, a, "goat2", prog.port(), key)
 	p := phone(t)
 	h.setList(t, 1, p)
 	sec, err := dialAs(ctx, rs, p, a, goatService())
@@ -202,9 +202,9 @@ func TestAReplacementClosesTheOldSessionsBeforeTheNewHolderIsAnswered(t *testing
 		o.ClientClosed = func() { closed <- struct{}{} }
 	})
 	key := newKey(t)
-	prog := newProgram(t, "goat", key)
+	prog := newProgram(t, "goat2", key)
 	prog.serve()
-	old := register(t, a, "goat", prog.port(), key)
+	old := register(t, a, "goat2", prog.port(), key)
 	p := phone(t)
 	old.setList(t, 1, p)
 	sec, err := dialAs(ctx, rs, p, a, goatService())
@@ -220,7 +220,7 @@ func TestAReplacementClosesTheOldSessionsBeforeTheNewHolderIsAnswered(t *testing
 		t.Fatal(err)
 	}
 	defer c.Close()
-	if _, err := c.Write([]byte(`{"op":"service.register","name":"goat","port":` + strconv.Itoa(prog.port()) +
+	if _, err := c.Write([]byte(`{"op":"service.register","name":"goat2","port":` + strconv.Itoa(prog.port()) +
 		`,"key":"` + ident.B64.EncodeToString(key) + `"}` + "\n")); err != nil {
 		t.Fatal(err)
 	}

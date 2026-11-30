@@ -219,6 +219,7 @@ impl McpHost for Fake {
             ));
         }
         Ok(api::Caller {
+            process_generation: 1,
             thread_id: g.thread_id.clone(),
             run_id: RunId::from("run"),
             kind: if g.thread_id.as_str() == "parent"

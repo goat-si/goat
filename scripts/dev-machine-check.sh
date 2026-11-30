@@ -60,7 +60,7 @@ else
   # [cache] settings: exact values, or a size that only has to be set (it differs per machine).
   config="$(kache config list 2>/dev/null || true)"
   value() { printf '%s\n' "$config" | sed -n "s/^cache\.$1 = //p" | head -1 | tr -d '"'; }
-  for exact in "auto_clean_superseded_executables=2" "auto_clean_unused_units_days=7" \
+  for exact in "auto_clean_superseded_executables=2" "auto_clean_unused_units_days=3" \
     "auto_recover_targets=true" "auto_clean_orphaned_targets=true"; do
     key="${exact%%=*}"; want="${exact#*=}"; have="$(value "$key")"
     if [ "$have" != "$want" ]; then

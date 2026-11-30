@@ -1,4 +1,11 @@
 export const BRAND_ASSET_PATHS = {
+  // GOAT 2 app icon (assets/goat2/README.md): the GOAT bot head; every GOAT 2 channel and OS.
+  goat2MacIconIcns: "assets/goat2/goat2.icns",
+  goat2MacIconPng: "assets/goat2/goat2-macos-1024.png",
+  goat2UniversalIconPng: "assets/goat2/goat2-universal-1024.png",
+  goat2WindowsIconIco: "assets/goat2/goat2-windows.ico",
+  goat2LinuxIconPng: "assets/goat2/goat2-512.png",
+
   developmentIconComposerProject: "assets/dev/app-icon.icon",
   developmentIosIconPng: "assets/dev/blueprint-ios-1024.png",
   developmentUniversalIconPng: "assets/dev/blueprint-universal-1024.png",

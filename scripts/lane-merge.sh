@@ -48,7 +48,11 @@ markers() { git grep -n -E '^(<<<<<<<|\|\|\|\|\|\|\||=======|>>>>>>>)( |$)' -- .
 pen_gate() {
   grep -q '^pen/' <<<"$(git diff --name-only "${BASE:-HEAD~1}" HEAD)" || return 0
   command -v go >/dev/null || { echo "pen/ changed but go is not installed on this machine"; return 1; }
-  ( cd pen && [ -z "$(gofmt -l .)" ] && go vet ./... && go test ./... )
+  ( cd pen && [ -z "$(gofmt -l .)" ] && go vet ./... && go test ./... ) || return 1
+  # The phone's Pen client (owner 2026-11-30, PRD part9/stack §5) must build for both phones: gomobile binds pen/mobile;
+  # until gomobile is on every gate machine, a cross-build of the package stands in for it.
+  ( cd pen && GOOS=android GOARCH=arm64 go build ./mobile && GOOS=ios GOARCH=arm64 go build ./mobile ) ||
+    { echo "pen/mobile does not build for android/arm64 or ios/arm64"; return 1; }
 }
 # apps/mobile (Part 9, Expo/RN, v1 toolchain package-local) and packages/v1/* (the v1 closure only mobile imports):
 # pnpm -r typecheck below already covers them; this adds the mobile unit tests (vite-plus, ~1 min) when the
@@ -187,7 +191,24 @@ echo "MERGED $BR -> goat2 ${PUSHED:0:11}${FAST:+ (fast path: origin moved withou
 if [ -n "$FAST" ] && [ -z "$SKIP" ]; then
   echo "post-push compile check on ${PUSHED:0:11}"
   BASE=$NEW; post_scope=$(rust_scope)
-  if ! { { [ -z "$post_scope" ] || cargo check --workspace --all-targets; } && pnpm -r typecheck; }; then
+  # A red here used to show only the log's tail, which under load can be kache's "process didn't exit
+  # successfully" with the real error cut off (P5-W, cd5cdc5dd96). Keep each check's full output in a log and
+  # print its first errors before the tail (owner 2026-11-30).
+  POSTLOG="/tmp/goat2-postpush-${PUSHED:0:11}"
+  post_red() {  # $1 = log file, the rest = grep arguments that pick its first errors
+    echo "---- first errors ($1) ----"
+    grep "${@:2}" "$1" || echo "(no error lines matched; see the tail)"
+    echo "---- tail ($1) ----"
+    tail -n 20 "$1"
+  }
+  POST_RED=""
+  # tee keeps the live output; pipefail (set at the top) makes the pipeline fail when the check does.
+  if [ -n "$post_scope" ] && ! cargo check --workspace --all-targets 2>&1 | tee "$POSTLOG.cargo.log"; then
+    post_red "$POSTLOG.cargo.log" -m 20 -A 8 '^error'; POST_RED=1
+  elif ! pnpm -r typecheck 2>&1 | tee "$POSTLOG.typecheck.log"; then
+    post_red "$POSTLOG.typecheck.log" -m 40 'error TS'; POST_RED=1
+  fi
+  if [ -n "$POST_RED" ]; then
     echo "POST-PUSH CHECK RED: goat2 ${PUSHED:0:11} is broken by this merge. Fix forward NOW (top priority) and tell the owner."
     exit 2
   fi

@@ -42,9 +42,9 @@ func TestAPairingWhoseInviteExpiresWhileItWaitsForTheBurnCannotBurn(t *testing.T
 		}
 	})
 	key := newKey(t)
-	prog := newProgram(t, "goat", key)
+	prog := newProgram(t, "goat2", key)
 	prog.serve()
-	f := &pairFixture{ctx: ctx, rs: rs, a: a, clk: clk, prog: prog, h: register(t, a, "goat", prog.port(), key)}
+	f := &pairFixture{ctx: ctx, rs: rs, a: a, clk: clk, prog: prog, h: register(t, a, "goat2", prog.port(), key)}
 	psk := f.invite(t, "EEEEEEEEEEEEEEEE")
 	p, err := f.pair(t, phone(t), psk, servicePair("EEEEEEEEEEEEEEEE"))
 	if err != nil {
@@ -124,10 +124,10 @@ func TestAPhoneSlotStaysCountedUntilTheOwnerOfItsCloseFinishes(t *testing.T) {
 	defer rs.Close()
 	a, held := heldNode(t, ctx, rs, nil)
 	key := newKey(t)
-	prog := newProgram(t, "goat", newKey(t)) // its proof fails: the session's own goroutine finishes early
+	prog := newProgram(t, "goat2", newKey(t)) // its proof fails: the session's own goroutine finishes early
 	prog.reached, prog.hold = make(chan struct{}, 1), make(chan struct{})
 	prog.serve()
-	h := register(t, a, "goat", prog.port(), key)
+	h := register(t, a, "goat2", prog.port(), key)
 	p := phone(t)
 	h.setList(t, 1, p)
 	if _, err := dialAs(ctx, rs, p, a, goatService()); err != nil {
@@ -164,10 +164,10 @@ func TestStoppingTheDaemonDuringAHandshakeReturnsItsPhoneSlot(t *testing.T) {
 func TestAListDropClosesTheProgramsConnectionForThatKey(t *testing.T) {
 	f := newClientFixture(t)
 	key := newKey(t)
-	prog := newProgram(t, "goat", key)
+	prog := newProgram(t, "goat2", key)
 	prog.finished = make(chan struct{}, 4)
 	prog.serve()
-	f.h = register(t, f.a, "goat", prog.port(), key)
+	f.h = register(t, f.a, "goat2", prog.port(), key)
 	p := phone(t)
 	f.h.setList(t, 1, p)
 	sec, err := dialAs(f.ctx, f.rs, p, f.a, goatService())

@@ -1383,6 +1383,7 @@ impl McpHost for Host {
         Ok(Caller {
             thread_id: grant.thread_id.clone(),
             run_id,
+            process_generation: grant.process_generation,
             kind: rt.kind.unwrap_or(ThreadKind::User),
         })
     }
@@ -1491,6 +1492,7 @@ impl McpHost for Host {
                     );
                 };
                 let first = NewInput {
+                    caller_run: None,
                     from: InputSource::System,
                     kind: None,
                     source: None,
@@ -1632,6 +1634,7 @@ impl McpHost for Host {
             self.add_waiter(&child.id, caller.run_id.clone())
         });
         let input = NewInput {
+            caller_run: None,
             from: InputSource::System,
             kind: None,
             source: None,
@@ -1735,6 +1738,7 @@ impl McpHost for Host {
             }
         };
         let input = NewInput {
+            caller_run: None,
             from: InputSource::System,
             kind: None,
             source: None,
@@ -2056,7 +2060,18 @@ impl McpHost for Host {
             target_thread_id: args.target_thread_id,
             run_id,
         };
-        command_surface(super::commands::handle(self, command).await)
+        command_surface(
+            super::commands::handle_merge_back_for(
+                self,
+                command,
+                Some(super::commands::CallerRun {
+                    thread_id: caller.thread_id.clone(),
+                    run_id: caller.run_id.clone(),
+                    process_generation: caller.process_generation,
+                }),
+            )
+            .await,
+        )
     }
 
     async fn authorize_thread_organize(
@@ -2879,6 +2894,7 @@ mod handoff_tests {
             rt.process_generation = 1;
         });
         let caller = Caller {
+            process_generation: 1,
             thread_id: card.id.clone(),
             run_id,
             kind: ThreadKind::User,
@@ -3023,6 +3039,7 @@ mod handoff_tests {
             rt.process_generation = 1;
         });
         let other_caller = Caller {
+            process_generation: 1,
             thread_id: other_card.id.clone(),
             run_id: other_run,
             kind: ThreadKind::User,

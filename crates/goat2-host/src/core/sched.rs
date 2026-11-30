@@ -4,9 +4,14 @@
 //! 2026-11-29, PRD decisions.md: no fixed run cap, dynamic admission from v1's host pressure,
 //! never kill running work). Under critical pressure one new run at a time is admitted (G15, v1
 //! parity: EffectOutbox.ts:215-219 @916b5ccc1b2 drops its start lane to one slot while critical).
-//! As in v1, only new runs count against that slot: work already running when the host turned
-//! critical keeps running and does not hold it, and a run gives it back when it ends or parks on
-//! a child wait. A waiting person's run takes the slot first; a child's or background run takes it
+//! As in v1, only starting runs count against that slot: a new run counts as starting from its
+//! admission until the engine accepts its turn ([RunSlot::turn_accepted]; owner decision
+//! 2026-11-30, "free the slot once the turn starts"), or until its start ends without a turn
+//! (declined, refused, failed, stopped, fenced) or it parks on a child wait. While critical, a new
+//! run is admitted only when no run is starting, also one admitted before the host turned
+//! critical (v1 EffectExecutionFences.ts:109-113 counts every executing start under the reduced
+//! capacity). Work whose turn was already accepted never counts and keeps running; a run keeps
+//! its place in `running` after acceptance. A waiting person's run takes the slot first; a child's or background run takes it
 //! only when no person's run waits. A fixed cap applies only when one is set (GOAT2_MAX_RUNS,
 //! tests). A run taking its slot back after a child wait is running work: it skips the pressure
 //! check and never holds the critical slot.
@@ -45,8 +50,9 @@ struct State {
     waiters: Vec<Waiter>,
     /// The host's pressure level; while it is critical one new run at a time is admitted.
     level: Level,
-    /// New runs admitted while critical that still hold their slot (0 or 1).
-    critical_slot: usize,
+    /// New runs whose turn the engine has not accepted yet, whatever the level they were
+    /// admitted at. While critical, a new run is admitted only when this is 0.
+    starting: usize,
 }
 
 pub struct Scheduler {
@@ -92,8 +98,8 @@ impl std::fmt::Debug for RunSlot {
 struct SlotState {
     /// This slot is counted in `running`.
     holding: bool,
-    /// This slot is also the critical slot (counted in `critical_slot`).
-    critical: bool,
+    /// This run is still starting (counted in `State::starting`).
+    starting: bool,
     /// Waits currently parking this slot.
     parks: usize,
     finished: bool,
@@ -102,13 +108,13 @@ struct SlotState {
 }
 
 impl RunPermit {
-    fn new(sched: &Arc<Scheduler>, critical: bool) -> Self {
+    fn new(sched: &Arc<Scheduler>, starting: bool) -> Self {
         Self {
             slot: Arc::new(RunSlot {
                 sched: sched.clone(),
                 st: Mutex::new(SlotState {
                     holding: true,
-                    critical,
+                    starting,
                     parks: 0,
                     finished: false,
                     reacquiring: false,
@@ -122,27 +128,51 @@ impl RunPermit {
         self.slot.clone()
     }
 
+    /// See [RunSlot::turn_accepted].
+    pub fn turn_accepted(&self) {
+        self.slot.turn_accepted();
+    }
+
     /// Hand this permit's count over (the caller now accounts for it) without releasing.
     fn disown(self) {
         let mut st = self.slot.st.lock().expect("slot");
         st.holding = false;
-        st.critical = false;
+        st.starting = false;
         st.finished = true;
     }
 }
 
 impl RunSlot {
+    /// The engine accepted this run's turn: the run stops counting against the critical slot
+    /// and the next waiting run is admitted at once; the run keeps its place in `running`.
+    ///
+    /// v1 parity: v1's critical start lane (EffectOutbox.ts:215-219 @916b5ccc1b2, capacity 1
+    /// while critical) counts every `provider-turn.start` effect still executing, detached ones
+    /// included while capacity is reduced (EffectExecutionFences.ts:106-122). That effect
+    /// settles when RunExecutionService.startRootRun returns, right after the provider accepts
+    /// the turn ("Wait for acceptance", RunExecutionService.ts:1900-1910; the token refresher it
+    /// forks there is detached and does not delay the return), before the turn runs. GOAT 2's
+    /// matching point is `start_turn` / `start_continuation` answering Accepted, where the
+    /// actor writes run.accepted and the run becomes Running. A start that ends without a turn
+    /// stops counting when its permit drops (finish).
+    pub fn turn_accepted(&self) {
+        let starting = std::mem::take(&mut self.st.lock().expect("slot").starting);
+        if starting {
+            self.sched.release_start();
+        }
+    }
+
     fn finish(&self) {
-        let (release, critical) = {
+        let (release, starting) = {
             let mut st = self.st.lock().expect("slot");
             st.finished = true;
             (
                 std::mem::take(&mut st.holding),
-                std::mem::take(&mut st.critical),
+                std::mem::take(&mut st.starting),
             )
         };
         if release {
-            self.sched.release(critical);
+            self.sched.release(starting);
         }
     }
 
@@ -151,7 +181,7 @@ impl RunSlot {
     /// never start. The critical slot goes with it: the child may need it, and the run taking
     /// its slot back is running work that does not count against it.
     pub fn park(self: &Arc<Self>) -> Parked {
-        let (release, critical) = {
+        let (release, starting) = {
             let mut st = self.st.lock().expect("slot");
             if st.finished {
                 (false, false)
@@ -162,12 +192,12 @@ impl RunSlot {
                 // resumed one already took the slot back.
                 (
                     std::mem::take(&mut st.holding),
-                    std::mem::take(&mut st.critical),
+                    std::mem::take(&mut st.starting),
                 )
             }
         };
         if release {
-            self.sched.release(critical);
+            self.sched.release(starting);
         }
         Parked {
             slot: Some(self.clone()),
@@ -307,7 +337,7 @@ impl Scheduler {
                 running: 0,
                 waiters: Vec::new(),
                 level: Level::Ok,
-                critical_slot: 0,
+                starting: 0,
             }),
             starts: Arc::new(Semaphore::new(max_starts)),
             changes: tokio::sync::watch::channel(0).0,
@@ -335,7 +365,8 @@ impl Scheduler {
     }
 
     /// May a waiter of this kind get a slot now? Under critical pressure a new run needs the
-    /// critical slot free, and a child's or background run also needs no person's run waiting.
+    /// critical slot free (no run starting), and a child's or background run also needs no
+    /// person's run waiting.
     fn admissible(&self, state: &State, resume: bool, priority: Priority) -> bool {
         if self.max_runs.is_some_and(|max| state.running >= max) {
             return false;
@@ -343,7 +374,7 @@ impl Scheduler {
         if resume || state.level != Level::Critical {
             return true;
         }
-        state.critical_slot == 0
+        state.starting == 0
             && (priority == Priority::Human
                 || !state
                     .waiters
@@ -488,13 +519,23 @@ impl Scheduler {
         self.changed();
     }
 
-    fn release(self: &Arc<Self>, critical: bool) {
+    fn release(self: &Arc<Self>, starting: bool) {
         {
             let mut state = self.state.lock().expect("sched");
             state.running = state.running.saturating_sub(1);
-            if critical {
-                state.critical_slot = state.critical_slot.saturating_sub(1);
+            if starting {
+                state.starting = state.starting.saturating_sub(1);
             }
+            self.admit(&mut state);
+        }
+        self.changed();
+    }
+
+    /// A run's turn was accepted: it no longer counts as starting, the run stays counted.
+    fn release_start(self: &Arc<Self>) {
+        {
+            let mut state = self.state.lock().expect("sched");
+            state.starting = state.starting.saturating_sub(1);
             self.admit(&mut state);
         }
         self.changed();
@@ -516,18 +557,20 @@ impl Scheduler {
                 return;
             };
             let waiter = state.waiters.remove(best);
-            // A new run admitted while critical holds the critical slot until it ends or parks.
-            let critical = !waiter.resume && state.level == Level::Critical;
+            // A new run counts as starting (the critical slot) until its turn is accepted, or
+            // until it ends or parks before that, at any level: it still counts if the host
+            // turns critical meanwhile. A run taking its slot back is running work.
+            let starting = !waiter.resume;
             state.running += 1;
-            if critical {
-                state.critical_slot += 1;
+            if starting {
+                state.starting += 1;
             }
-            if let Err(permit) = waiter.tx.send(RunPermit::new(self, critical)) {
+            if let Err(permit) = waiter.tx.send(RunPermit::new(self, starting)) {
                 // The waiter went away: undo without re-entering release.
                 permit.disown();
                 state.running -= 1;
-                if critical {
-                    state.critical_slot -= 1;
+                if starting {
+                    state.starting -= 1;
                 }
             }
         }
@@ -668,9 +711,18 @@ mod tests {
             vec![ThreadId::from("b"), ThreadId::from("c")],
             "the waiting threads are named"
         );
-        // The slot holder ends: the next waiter takes the slot, the one after still waits.
+        // The slot holder's turn is accepted (v1: its start effect settles): the next waiter
+        // takes the slot while the first keeps running, the one after still waits.
+        first.turn_accepted();
+        let second = second
+            .try_recv()
+            .expect("admitted when the first's turn is accepted");
+        assert!(third.try_recv().is_err());
+        assert_eq!(sched.running(), 2, "the first run keeps its run slot");
+        // A second acceptance of the same run frees nothing more, and the first run ending
+        // does not free the slot the second holds.
+        first.turn_accepted();
         drop(first);
-        let second = second.try_recv().expect("admitted when the first ends");
         assert!(third.try_recv().is_err());
         assert_eq!(sched.running(), 1);
         // Pressure drops: everything waiting is admitted.
@@ -681,11 +733,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_start_that_ends_before_its_turn_is_accepted_frees_the_critical_slot() {
+        // Declined, refused, failed, stopped or fenced: the actor drops the permit.
+        let sched = Scheduler::new(None, 1);
+        sched.set_level(Level::Critical);
+        let first = sched
+            .acquire_for(Priority::Human, ThreadId::from("a"))
+            .try_recv()
+            .expect("one new run while critical");
+        let mut second = sched.acquire_for(Priority::Human, ThreadId::from("b"));
+        assert!(second.try_recv().is_err());
+        drop(first);
+        let second = second.try_recv().expect("the slot is free again");
+        assert_eq!(sched.running(), 1);
+        // An accepted turn's later end does not release the critical slot a second time.
+        second.turn_accepted();
+        let third = sched
+            .acquire_for(Priority::Human, ThreadId::from("c"))
+            .try_recv()
+            .expect("the slot is free after the acceptance");
+        let mut fourth = sched.acquire_for(Priority::Human, ThreadId::from("d"));
+        drop(second);
+        assert!(fourth.try_recv().is_err(), "the third still starts");
+        drop(third);
+        let _fourth = fourth.try_recv().expect("then the fourth");
+    }
+
+    #[tokio::test]
+    async fn the_slot_an_accepted_turn_frees_goes_to_a_waiting_person_before_a_child() {
+        let sched = Scheduler::new(None, 1);
+        sched.set_level(Level::Critical);
+        let holder = sched
+            .acquire_for(Priority::Human, ThreadId::from("holder"))
+            .try_recv()
+            .expect("one new run while critical");
+        let mut child = sched.acquire_for(Priority::Child, ThreadId::from("child"));
+        let mut person = sched.acquire_for(Priority::Human, ThreadId::from("person"));
+        assert!(child.try_recv().is_err() && person.try_recv().is_err());
+        holder.turn_accepted();
+        let person_run = person.try_recv().expect("the waiting person goes first");
+        assert!(
+            child.try_recv().is_err(),
+            "the child waits behind the person"
+        );
+        person_run.turn_accepted();
+        let _child = child.try_recv().expect("then the child");
+        assert_eq!(sched.running(), 3);
+        drop(holder);
+    }
+
+    #[tokio::test]
     async fn runs_already_running_do_not_hold_the_critical_slot() {
         // v1 counted only starts against its critical start lane, never turns already running.
         let sched = Scheduler::new(None, 1);
-        let _a = sched.acquire(Priority::Background).await.unwrap();
-        let _b = sched.acquire(Priority::Child).await.unwrap();
+        let a = sched.acquire(Priority::Background).await.unwrap();
+        let b = sched.acquire(Priority::Child).await.unwrap();
+        a.turn_accepted();
+        b.turn_accepted();
         sched.set_level(Level::Critical);
         let _person = sched
             .acquire_for(Priority::Human, ThreadId::from("p"))
@@ -694,6 +798,32 @@ mod tests {
         assert_eq!(sched.running(), 3);
         let mut next = sched.acquire_for(Priority::Human, ThreadId::from("q"));
         assert!(next.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_start_admitted_before_the_host_turned_critical_still_holds_the_slot() {
+        // v1 EffectExecutionFences.ts:109-113 @916b5ccc1b2: under the reduced (critical) start
+        // capacity every executing start counts, whenever it was claimed.
+        let sched = Scheduler::new(None, 1);
+        let early = sched
+            .acquire_for(Priority::Human, ThreadId::from("early"))
+            .try_recv()
+            .expect("not critical: admitted");
+        sched.set_level(Level::Critical);
+        let mut next = sched.acquire_for(Priority::Human, ThreadId::from("next"));
+        assert!(
+            next.try_recv().is_err(),
+            "the earlier start is still starting"
+        );
+        assert_eq!(
+            sched.admission().held_by_pressure,
+            vec![ThreadId::from("next")]
+        );
+        early.turn_accepted();
+        let _next = next
+            .try_recv()
+            .expect("admitted once the early turn is accepted");
+        assert_eq!(sched.running(), 2);
     }
 
     #[tokio::test]

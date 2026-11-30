@@ -34,9 +34,9 @@ func TestAHandshakeThatReachesItsDeadlineUnconfirmedReturnsItsSlot(t *testing.T)
 		}
 	})
 	key := newKey(t)
-	prog := newProgram(t, "goat", key)
+	prog := newProgram(t, "goat2", key)
 	prog.serve()
-	h := register(t, n, "goat", prog.port(), key)
+	h := register(t, n, "goat2", prog.port(), key)
 	k := phone(t)
 	h.setList(t, 1, k)
 	s := &slotNode{ctx: ctx, a: rs, n: n, counts: counts, h: h, prog: prog}

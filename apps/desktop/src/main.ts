@@ -498,6 +498,8 @@ function createWindow(): BrowserWindow {
     show: false,
     autoHideMenuBar: true,
     ...(process.platform === "darwin" ? { disableAutoHideCursor: true } : {}),
+    // Windows/Linux take the window icon from here (macOS uses the bundle's goat2.icns); assets/goat2.
+    ...(process.platform !== "darwin" && existsSync(join(HERE, "..", "icon.png")) ? { icon: join(HERE, "..", "icon.png") } : {}),
     backgroundColor: getInitialWindowBackgroundColor(shouldUseDarkColors),
     title: windowTitle(supervisor.state),
     ...getWindowTitleBarOptions(shouldUseDarkColors, process.platform),

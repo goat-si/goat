@@ -34,9 +34,9 @@ func TestAListDropWaitsForADroppedKeysHandshakeThatConfirmedButIsNotRegisteredYe
 		}
 	})
 	key := newKey(t)
-	prog := newProgram(t, "goat", key)
+	prog := newProgram(t, "goat2", key)
 	prog.serve()
-	h := register(t, a, "goat", prog.port(), key)
+	h := register(t, a, "goat2", prog.port(), key)
 	k := phone(t)
 	h.setList(t, 1, k)
 	<-waiting // the first list dropped nothing
@@ -89,11 +89,11 @@ func TestAListDropDuringADeliveryAnswersBeforeThatDeliveryEnds(t *testing.T) {
 		}
 	})
 	key := newKey(t)
-	prog := newProgram(t, "goat", key)
+	prog := newProgram(t, "goat2", key)
 	prog.reached, prog.hold = make(chan struct{}, 1), make(chan struct{})
 	prog.serve()
 	defer close(prog.hold)
-	h := register(t, a, "goat", prog.port(), key)
+	h := register(t, a, "goat2", prog.port(), key)
 	k := phone(t)
 	h.setList(t, 1, k)
 	sec, err := dialAs(ctx, rs, k, a, goatService())

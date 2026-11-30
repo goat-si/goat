@@ -57,10 +57,10 @@ func TestADeliveryThatFailsWhileAListDropIsClosingItKeepsTheDropsCode(t *testing
 	defer rs.Close()
 	a, held := heldNode(t, ctx, rs, nil)
 	key := newKey(t)
-	prog := newProgram(t, "goat", newKey(t)) // its answer cannot prove key: the delivery fails at line 2
+	prog := newProgram(t, "goat2", newKey(t)) // its answer cannot prove key: the delivery fails at line 2
 	prog.reached, prog.hold = make(chan struct{}, 1), make(chan struct{})
 	prog.serve()
-	h := register(t, a, "goat", prog.port(), key)
+	h := register(t, a, "goat2", prog.port(), key)
 	p := phone(t)
 	h.setList(t, 1, p)
 	sec, err := dialAs(ctx, rs, p, a, goatService())
@@ -97,9 +97,9 @@ func TestReplacingARegistrationWhileItsListDropIsClosingTellsTheOldHolderAtOnceA
 	ended := make(chan string, 8)
 	a, held := heldNode(t, ctx, rs, ended)
 	key := newKey(t)
-	prog := newProgram(t, "goat", key)
+	prog := newProgram(t, "goat2", key)
 	prog.serve()
-	old := register(t, a, "goat", prog.port(), key)
+	old := register(t, a, "goat2", prog.port(), key)
 	p := phone(t)
 	old.setList(t, 1, p)
 	sec, err := dialAs(ctx, rs, p, a, goatService())
@@ -123,7 +123,7 @@ func TestReplacingARegistrationWhileItsListDropIsClosingTellsTheOldHolderAtOnceA
 			events <- m["t"].(string)
 		}
 	}()
-	register(t, a, "goat", prog.port(), key) // replaces old while its teardown holds the close
+	register(t, a, "goat2", prog.port(), key) // replaces old while its teardown holds the close
 	// The old holder learns at once, while the close is still held.
 	if e := <-events; e != "replaced" {
 		t.Fatalf("old holder got %q, want replaced", e)

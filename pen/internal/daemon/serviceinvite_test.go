@@ -41,9 +41,9 @@ func newPairFixture(t *testing.T) *pairFixture {
 		o.ServiceEnded = func(id string) { ended <- id }
 	})
 	key := newKey(t)
-	prog := newProgram(t, "goat", key)
+	prog := newProgram(t, "goat2", key)
 	prog.serve()
-	return &pairFixture{ctx: ctx, rs: rs, a: a, clk: clk, prog: prog, h: register(t, a, "goat", prog.port(), key), ended: ended}
+	return &pairFixture{ctx: ctx, rs: rs, a: a, clk: clk, prog: prog, h: register(t, a, "goat2", prog.port(), key), ended: ended}
 }
 
 // invite opens a service invite and returns its id and psk.
@@ -57,7 +57,7 @@ func (f *pairFixture) invite(t *testing.T, id string) []byte {
 }
 
 func servicePair(id string) session.Payload {
-	return session.Payload{V: 1, Stream: "service-pair", Invite: id, Name: "goat"}
+	return session.Payload{V: 1, Stream: "service-pair", Invite: id, Name: "goat2"}
 }
 
 // pair sends a service-pair message 1 and returns the handshake once message 2 verified.
@@ -112,7 +112,7 @@ func TestFourPairingHandshakesAreAnsweredTheFifthIsRefusedAndABurnAfterExhaustio
 		t.Fatal(err)
 	}
 	want := map[string]any{
-		"v": float64(1), "mesh": f.a.d.view().MeshID, "self": f.a.d.NodeID(), "stream": "goat",
+		"v": float64(1), "mesh": f.a.d.view().MeshID, "self": f.a.d.NodeID(), "stream": "goat2",
 		"pairing": map[string]any{
 			"invite":   id,
 			"noisePub": noiseText(who[2]),
@@ -278,7 +278,7 @@ func TestAReplacedRegistrationsInviteAnswersNoNewHandshake(t *testing.T) {
 	f := newPairFixture(t)
 	const id = "RRRRRRRRRRRRRRRR"
 	psk := f.invite(t, id)
-	register(t, f.a, "goat", f.prog.port(), f.prog.key)
+	register(t, f.a, "goat2", f.prog.port(), f.prog.key)
 	if _, err := f.pair(t, phone(t), psk, servicePair(id)); relay.CodeOf(err) != wire.CodeNotAdmitted {
 		t.Fatalf("the replaced registration's invite got %v, want 4401 with no message 2", err)
 	}

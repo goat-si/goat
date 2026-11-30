@@ -108,3 +108,13 @@ certificate expires within 14 days.
 Releases pass the Worker, then the Seoul relay:
 `scripts/build.sh <version> https://goat2-pen-relay.pos090001.workers.dev`. `go test ./...` runs the tests;
 `scripts/threenode.sh` checks three nodes end to end against local relays.
+
+## Phone client
+
+`pen/mobile` (package `mobile`) is the phone's Pen client, bound with gomobile into an iOS xcframework and an Android
+aar (owner decision 2026-11-30, PRD part9/stack §5): `NewIdentity` / `IdentityFromSecret` (64-byte secret for the
+keychain), `NewNode(nodeID, noisePub, relays)`, `Pair` (a service-pair handshake from the invite's 32-byte secret,
+with its six-digit `Code`) and `Dial` (a service stream as a listed client), each giving a `Stream` with `Send`,
+`Recv`, `CloseWrite` and `Close`. Its API uses only types gomobile binds and it imports nothing desktop-only.
+`gomobile bind -target=ios,android ./mobile` builds it; the merge gate cross-builds it for android/arm64 and ios/arm64.
+The account room's presence read comes when the relay's account room exists.

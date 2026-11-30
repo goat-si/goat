@@ -28,6 +28,7 @@ pub enum Reason {
     ThreadNotFound,
     RequestNotFound,
     RunNotFound,
+    NoActiveRun,
     /// A thread file (asset service) that is missing or gone; create_asset_url (lane C).
     AttachmentNotFound,
     BotNotFound,
@@ -70,6 +71,7 @@ impl Reason {
             Self::ThreadNotFound => "thread_not_found",
             Self::RequestNotFound => "request_not_found",
             Self::RunNotFound => "run_not_found",
+            Self::NoActiveRun => "no_active_run",
             Self::AttachmentNotFound => "attachment_not_found",
             Self::BotNotFound => "bot_not_found",
             Self::NotAllowed => "not_allowed",
@@ -106,7 +108,9 @@ impl Reason {
             | Self::ProviderNotFound
             | Self::MachineNotFound => AgentSurfaceErrorCode::NotFound,
             Self::NotAllowed => AgentSurfaceErrorCode::PermissionDenied,
-            Self::SteerRefused | Self::RunNotFound => AgentSurfaceErrorCode::FailedPrecondition,
+            Self::SteerRefused | Self::RunNotFound | Self::NoActiveRun => {
+                AgentSurfaceErrorCode::FailedPrecondition
+            }
             Self::ThreadRunning | Self::ResendHeld => AgentSurfaceErrorCode::FailedPrecondition,
             Self::IdempotencyConflict
             | Self::NotQueued
