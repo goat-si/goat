@@ -1531,6 +1531,69 @@ fn bound_value(value: &mut Value, max: usize) -> usize {
     text.len()
 }
 
+/// get_turn_item for a thread no session runs for (owner decision ac9b0022, lane E's rules): the
+/// thread's own provider instance re-reads the item from the engine's record through
+/// [goat2_engine_api::EngineFactory::read_item], which may start a short-lived helper process.
+/// - Never starts a session; a thread without an engine session pointer answers as before.
+/// - At most [super::ITEM_READERS] reads at once host-wide, none while host pressure is critical.
+/// - One deadline ([super::HostOptions::item_read_deadline]) covers the wait for a reader slot and
+///   the read; dropping the future on timeout ends the driver's work.
+/// - Every failure is `not_available` (the logged item stays; a retry reads again, the command
+///   keeps no reply), never a refusal that reads as lost data. The caller applies the same body
+///   merge, 256 KiB budget and bounds as for a live session's read.
+async fn read_without_session(
+    host: &Host,
+    thread: &ThreadId,
+    locator: &goat2_contracts::EngineItemLocator,
+) -> Result<goat2_contracts::TurnItem, crate::api::CommandError> {
+    let card = host
+        .inner
+        .store
+        .card(thread)
+        .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
+    let engine_ref = card
+        .engine_ref
+        .clone()
+        .ok_or_else(|| command_error(Reason::NotAvailable, "no session is running"))?;
+    if host.pressure().level == crate::pressure::Level::Critical {
+        return Err(command_error(
+            Reason::NotAvailable,
+            "this host is too busy to read the output now; try again shortly",
+        ));
+    }
+    let (factory, target) = host
+        .inner
+        .providers
+        .factory_for_start(card.engine.provider_instance_id.as_str())
+        .map_err(|_| command_error(Reason::NotAvailable, "no session is running"))?;
+    let read = goat2_engine_api::ItemRead {
+        thread_id: thread.clone(),
+        engine_ref,
+        locator: locator.clone(),
+        cwd: Some(card.engine.cwd.clone()).filter(|cwd| !cwd.is_empty()),
+    };
+    let slots = Arc::clone(&host.inner.item_readers);
+    let work = async move {
+        let _slot = slots.acquire_owned().await.ok();
+        factory.read_item(&target, read).await
+    };
+    match tokio::time::timeout(host.inner.opts.item_read_deadline, work).await {
+        Err(_) => Err(command_error(
+            Reason::NotAvailable,
+            "reading the output took too long (busy or slow); try again",
+        )),
+        Ok(Ok(item)) => Ok(item),
+        Ok(Err(goat2_engine_api::EngineError::Unsupported(_))) => Err(command_error(
+            Reason::NotAvailable,
+            "this engine cannot re-read tool output without a running session",
+        )),
+        Ok(Err(_)) => Err(command_error(
+            Reason::NotAvailable,
+            "the engine could not read this output now; try again",
+        )),
+    }
+}
+
 async fn get_turn_item(host: &Host, thread: &ThreadId, id: &ItemId) -> CommandReply {
     let store = &host.inner.store;
     let head = store
@@ -1586,31 +1649,33 @@ async fn get_turn_item(host: &Host, thread: &ThreadId, id: &ItemId) -> CommandRe
         _ => false,
     };
     if omitted {
+        let locator = completed.engine_locator.as_ref().ok_or_else(|| {
+            command_error(Reason::NotAvailable, "this item has no engine locator")
+        })?;
         let session = host
             .inner
             .sessions
             .lock()
             .expect("sessions")
             .get(thread)
-            .map(|(_, session)| Arc::clone(session))
-            .ok_or_else(|| command_error(Reason::NotAvailable, "no session is running"))?;
-        let locator = completed.engine_locator.as_ref().ok_or_else(|| {
-            command_error(Reason::NotAvailable, "this item has no engine locator")
-        })?;
-        let read = session
-            .read_item(locator)
-            .await
-            .map_err(|error| match error {
-                goat2_engine_api::EngineError::Unsupported(_) => command_error(
-                    Reason::NotAvailable,
-                    "this engine cannot re-read tool output",
-                ),
-                // The engine no longer has that turn or item (another engine thread, a reset).
-                goat2_engine_api::EngineError::Unavailable(_) => {
-                    command_error(Reason::NotAvailable, "the engine no longer has this item")
-                }
-                _ => command_error(Reason::Internal, "the engine could not read this item"),
-            })?;
+            .map(|(_, session)| Arc::clone(session));
+        let read = match session {
+            Some(session) => session
+                .read_item(locator)
+                .await
+                .map_err(|error| match error {
+                    goat2_engine_api::EngineError::Unsupported(_) => command_error(
+                        Reason::NotAvailable,
+                        "this engine cannot re-read tool output",
+                    ),
+                    // The engine no longer has that turn or item (another engine thread, a reset).
+                    goat2_engine_api::EngineError::Unavailable(_) => {
+                        command_error(Reason::NotAvailable, "the engine no longer has this item")
+                    }
+                    _ => command_error(Reason::Internal, "the engine could not read this item"),
+                })?,
+            None => read_without_session(host, thread, locator).await?,
+        };
         // Retain all identity, status and summary fields from the log, trusting only the body
         // field requested from the engine's locator.
         match (&mut item.body, read.body) {

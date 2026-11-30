@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 /// How long the host waits for all engine sessions together at shutdown before it kills the
 /// process groups of those that did not stop (the desktop's and `goat2-host stop`'s waits cover it).
 pub const ENGINE_SHUTDOWN_BUDGET: Duration = Duration::from_secs(3);
+/// Session-free engine item reads at once, host-wide (get_turn_item; lane E).
+pub const ITEM_READERS: usize = 2;
 
 /// An engine start admitted before shutdown (see `Inner::starting`).
 struct StartInFlight {
@@ -64,6 +66,9 @@ pub struct HostOptions {
     /// How long a title job may take (v1 OwnedEffectDeadline.generateTitle: 120 s; tests shorten
     /// it).
     pub title_deadline: Duration,
+    /// How long get_turn_item's session-free engine read may take, waiting for a reader slot
+    /// included (lane E: 10 s, lane B's reader start budget; tests shorten it).
+    pub item_read_deadline: Duration,
     pub collect_window: Duration,
     pub child_coalesce: Duration,
     pub memory_limit_bytes: u64,
@@ -121,6 +126,7 @@ impl HostOptions {
             max_children: MAX_CHILDREN_PER_BOT,
             idle_stop: Duration::from_secs(ENGINE_IDLE_STOP_SECS),
             title_deadline: crate::thread_actions::title::TITLE_DEADLINE,
+            item_read_deadline: Duration::from_secs(10),
             collect_window: Duration::from_millis(COLLECT_WINDOW_MS),
             child_coalesce: Duration::from_millis(CHILD_WAKE_COALESCE_MS),
             memory_limit_bytes: ENGINE_GROUP_MEMORY_LIMIT_BYTES,
@@ -284,6 +290,9 @@ pub(crate) struct Inner {
     /// Threads with a title job running (thread_actions/title.rs): a pending request whose job is
     /// gone (its completion could not be saved) is settled by the next request.
     pub title_running: Mutex<std::collections::HashSet<ThreadId>>,
+    /// Session-free engine reads at once, host-wide (get_turn_item without a live session; lane
+    /// E: at most 2, so a burst of expands cannot start many helper processes).
+    pub item_readers: Arc<tokio::sync::Semaphore>,
     pub sched: Arc<Scheduler>,
     pub pressure: Arc<crate::pressure::Monitor>,
     pressure_now: tokio::sync::watch::Sender<crate::pressure::Snapshot>,
@@ -465,6 +474,7 @@ impl Host {
             inner: Arc::new(Inner {
                 title_jobs: Arc::new(tokio::sync::Semaphore::new(1)),
                 title_running: Mutex::new(Default::default()),
+                item_readers: Arc::new(tokio::sync::Semaphore::new(ITEM_READERS)),
                 sched: Scheduler::new(opts.max_runs, opts.max_starts),
                 pressure: Arc::new(crate::pressure::Monitor::new(
                     opts.pressure_settings.clone(),

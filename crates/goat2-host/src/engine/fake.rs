@@ -140,6 +140,13 @@ struct Shared {
     hold_starts: bool,
     /// What read_item answers per (turn id, item id); unset = Unsupported, as most engines.
     read_items: HashMap<(String, String), TurnItem>,
+    /// What the factory's session-free read_item answers per (turn id, item id); unset =
+    /// Unsupported. Each read takes `factory_read_delay` and is recorded in `factory_reads`.
+    factory_read_items: HashMap<(String, String), TurnItem>,
+    factory_read_delay: Duration,
+    factory_reads: Vec<goat2_engine_api::ItemRead>,
+    factory_reads_running: usize,
+    factory_reads_peak: usize,
     held_interrupts: Vec<(ThreadId, String)>,
     senders: HashMap<ThreadId, mpsc::UnboundedSender<EngineEvent>>,
     active_turn: HashMap<ThreadId, String>,
@@ -227,6 +234,26 @@ impl FakeEngine {
             .expect("fake")
             .read_items
             .insert((turn_id.to_string(), item_id.to_string()), item);
+    }
+
+    /// Let the factory's session-free read_item answer this item for that engine locator.
+    pub fn set_factory_read_item(&self, turn_id: &str, item_id: &str, item: TurnItem) {
+        self.shared
+            .lock()
+            .expect("fake")
+            .factory_read_items
+            .insert((turn_id.to_string(), item_id.to_string()), item);
+    }
+
+    /// How long each session-free read_item takes.
+    pub fn set_factory_read_delay(&self, delay: Duration) {
+        self.shared.lock().expect("fake").factory_read_delay = delay;
+    }
+
+    /// The session-free reads the host made, and the most that ran at once.
+    pub fn factory_reads(&self) -> (Vec<goat2_engine_api::ItemRead>, usize) {
+        let shared = self.shared.lock().expect("fake");
+        (shared.factory_reads.clone(), shared.factory_reads_peak)
     }
 
     /// Report these capability flags instead of Codex's.
@@ -685,6 +712,35 @@ struct FakeSession {
 
 #[async_trait]
 impl EngineFactory for FakeEngine {
+    async fn read_item(
+        &self,
+        _target: &crate::engine::ProviderTarget,
+        read: goat2_engine_api::ItemRead,
+    ) -> Result<TurnItem, EngineError> {
+        let (answer, delay) = {
+            let mut shared = self.shared.lock().expect("fake");
+            let key = (
+                read.locator.turn_id.clone(),
+                read.locator.item_id.as_str().to_string(),
+            );
+            let answer = shared.factory_read_items.get(&key).cloned();
+            shared.factory_reads.push(read);
+            shared.factory_reads_running += 1;
+            shared.factory_reads_peak = shared.factory_reads_peak.max(shared.factory_reads_running);
+            (answer, shared.factory_read_delay)
+        };
+        // Counted down even when the host drops this future at its deadline.
+        struct Running(Arc<Mutex<Shared>>);
+        impl Drop for Running {
+            fn drop(&mut self) {
+                self.0.lock().expect("fake").factory_reads_running -= 1;
+            }
+        }
+        let _running = Running(Arc::clone(&self.shared));
+        tokio::time::sleep(delay).await;
+        answer.ok_or_else(|| EngineError::Unsupported("read_item".into()))
+    }
+
     async fn generate_text(
         &self,
         _target: &crate::engine::ProviderTarget,

@@ -21,12 +21,18 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
+        Self::with(|_| {}).await
+    }
+
+    async fn with(tune: impl FnOnce(&mut HostOptions)) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let (store, report) = LaneAStore::open(dir.path()).unwrap();
         let fake = FakeEngine::new(FakeScript::default());
         assert!(report.settled.is_empty());
+        let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
+        tune(&mut opts);
         let host = Host::open(
-            HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
+            opts,
             Arc::new(store),
             Arc::new(fake.clone()),
             StallRecorder::open(dir.path()).unwrap(),
@@ -416,4 +422,237 @@ async fn arguments_and_output_share_the_detail_budget() {
             .as_str()
             .is_some_and(|s| s.ends_with("output truncated for transport"))
     );
+}
+
+/// Run one message so the card gets an engine session pointer, then wait (bounded) until the
+/// idle stop has ended that session: the thread now has no live session.
+async fn run_then_stop(f: &Fixture) {
+    f.host
+        .command(ClientFrame::SendInput {
+            req_id: "go".into(),
+            client_request_id: "go".into(),
+            thread_id: f.thread.clone(),
+            text: "go".into(),
+            mode: goat2_contracts::InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let stopped = f.fake.calls().iter().any(|call| {
+            matches!(call, goat2_host::engine::fake::FakeCall::Shutdown { thread_id } if *thread_id == f.thread)
+        });
+        let pointer = f
+            .host
+            .store()
+            .card(&f.thread)
+            .and_then(|c| c.engine_ref)
+            .is_some();
+        if stopped && pointer {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the session never stopped"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+fn idle_stop(opts: &mut HostOptions) {
+    opts.idle_stop = std::time::Duration::from_millis(50);
+}
+
+fn omitted_command(f: &Fixture, id: &str, native: &str) {
+    let logged: TurnItemBody = serde_json::from_value(serde_json::json!({
+        "type": "command_execution", "input": "echo detail", "output": "full output"
+    }))
+    .unwrap();
+    f.append(
+        f.item(id, logged),
+        Some(EngineItemLocator {
+            turn_id: "turn-1".into(),
+            item_id: native.into(),
+        }),
+    );
+}
+
+fn engine_command(f: &Fixture, output: &str) -> TurnItem {
+    let mut item = f.item(
+        "engine-id",
+        serde_json::from_value(serde_json::json!({
+            "type": "command_execution", "input": "engine input", "output": output
+        }))
+        .unwrap(),
+    );
+    item.title = Some("engine title".into());
+    item.status = TurnItemStatus::Failed;
+    item
+}
+
+/// No live session: the thread's own provider re-reads the item from the engine's record (owner
+/// decision ac9b0022) with the card's engine pointer and workspace; identity, status and title
+/// stay the log's, as for a live read.
+#[tokio::test]
+async fn omitted_output_without_a_session_is_read_through_the_provider() {
+    let f = Fixture::with(idle_stop).await;
+    run_then_stop(&f).await;
+    omitted_command(&f, "old", "native-old");
+    f.fake.set_factory_read_item(
+        "turn-1",
+        "native-old",
+        engine_command(&f, "the whole output"),
+    );
+    let got = f.get("old").await.unwrap().turn_item.unwrap();
+    assert_eq!(got.id.as_str(), "old");
+    assert_eq!(got.title.as_deref(), Some("kept title"));
+    assert_eq!(got.status, TurnItemStatus::Completed);
+    assert!(matches!(got.body,
+        TurnItemBody::CommandExecution { input, output: Some(output), output_omitted: None, .. }
+            if input == "echo detail" && output == "the whole output"));
+    let (reads, _) = f.fake.factory_reads();
+    let card = f.host.store().card(&f.thread).unwrap();
+    assert_eq!(reads.len(), 1);
+    assert_eq!(reads[0].thread_id, f.thread);
+    assert_eq!(Some(&reads[0].engine_ref), card.engine_ref.as_ref());
+    assert_eq!(reads[0].locator.item_id.as_str(), "native-old");
+    assert_eq!(reads[0].cwd.as_deref(), Some("/tmp"));
+}
+
+/// The session-free read is bounded like a live one (256 KiB detail limit).
+#[tokio::test]
+async fn a_session_free_read_is_bounded() {
+    let f = Fixture::with(idle_stop).await;
+    run_then_stop(&f).await;
+    omitted_command(&f, "big", "native-big");
+    f.fake.set_factory_read_item(
+        "turn-1",
+        "native-big",
+        engine_command(&f, &"y".repeat(600 * 1024)),
+    );
+    let Some(TurnItemBody::CommandExecution {
+        output: Some(output),
+        ..
+    }) = f.get("big").await.unwrap().turn_item.map(|i| i.body)
+    else {
+        panic!("command item")
+    };
+    assert!(output.len() <= 256 * 1024, "{}", output.len());
+    assert!(output.ends_with("output truncated for transport"));
+}
+
+/// An engine that cannot read without a session, or a read past the deadline, answers
+/// not_available (retryable), never an error that reads as lost data.
+#[tokio::test]
+async fn an_unsupported_or_slow_session_free_read_is_not_available() {
+    let f = Fixture::with(|opts| {
+        idle_stop(opts);
+        opts.item_read_deadline = std::time::Duration::from_secs(1);
+    })
+    .await;
+    run_then_stop(&f).await;
+    omitted_command(&f, "none", "native-none");
+    assert_eq!(f.get("none").await.unwrap_err().reason, "not_available");
+    omitted_command(&f, "slow", "native-slow");
+    f.fake
+        .set_factory_read_item("turn-1", "native-slow", engine_command(&f, "late"));
+    f.fake
+        .set_factory_read_delay(std::time::Duration::from_secs(5));
+    let started = std::time::Instant::now();
+    let err = f.get("slow").await.unwrap_err();
+    assert_eq!(err.reason, "not_available");
+    assert!(err.message.contains("took too long"), "{}", err.message);
+    assert!(started.elapsed() < std::time::Duration::from_secs(30));
+    // The timed-out read was dropped with its slot: a retry reads again at once.
+    f.fake.set_factory_read_delay(std::time::Duration::ZERO);
+    assert!(f.get("slow").await.is_ok());
+}
+
+/// At most two session-free reads run at once host-wide; the rest wait for a slot.
+#[tokio::test]
+async fn session_free_reads_run_at_most_two_at_once() {
+    let f = Fixture::with(idle_stop).await;
+    run_then_stop(&f).await;
+    for i in 0..5 {
+        let native = format!("native-{i}");
+        omitted_command(&f, &format!("item-{i}"), &native);
+        f.fake
+            .set_factory_read_item("turn-1", &native, engine_command(&f, "out"));
+    }
+    f.fake
+        .set_factory_read_delay(std::time::Duration::from_millis(100));
+    let gets = (0..5).map(|i| {
+        let f = &f;
+        async move { f.get(&format!("item-{i}")).await }
+    });
+    for got in futures_util::future::join_all(gets).await {
+        assert!(got.is_ok(), "{got:?}");
+    }
+    let (reads, peak) = f.fake.factory_reads();
+    assert_eq!(reads.len(), 5);
+    assert_eq!(peak, 2);
+}
+
+/// A machine whose pressure readings the test sets.
+#[derive(Debug, Default)]
+struct Scripted(std::sync::Mutex<goat2_host::pressure::Sample>);
+
+impl goat2_host::pressure::Sampler for Scripted {
+    fn sample(&self) -> goat2_host::pressure::Sample {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+async fn wait_for_level(host: &Host, level: goat2_host::pressure::Level) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while host.pressure().level != level {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "pressure never reached {level:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+/// While host pressure is critical, a session-free read starts no helper and answers
+/// not_available; once it clears, the same read goes through.
+#[tokio::test]
+async fn no_session_free_read_while_host_pressure_is_critical() {
+    use goat2_host::pressure::{Level, Sample, Settings};
+    let calm = Sample {
+        load_per_core: Some(0.2),
+        memory_free_ratio: Some(0.5),
+        ..Sample::default()
+    };
+    let machine = Arc::new(Scripted(std::sync::Mutex::new(calm.clone())));
+    let sampler = machine.clone();
+    let f = Fixture::with(move |opts| {
+        idle_stop(opts);
+        opts.pressure_sampler = Some(sampler);
+        opts.pressure_interval = std::time::Duration::from_millis(20);
+        opts.pressure_settings = Settings {
+            sustain: std::time::Duration::from_millis(1),
+            recover: std::time::Duration::from_millis(1),
+            ..Settings::default()
+        };
+    })
+    .await;
+    run_then_stop(&f).await;
+    omitted_command(&f, "busy", "native-busy");
+    f.fake
+        .set_factory_read_item("turn-1", "native-busy", engine_command(&f, "out"));
+    *machine.0.lock().unwrap() = Sample {
+        load_per_core: Some(0.2),
+        memory_free_ratio: Some(0.01),
+        ..Sample::default()
+    };
+    wait_for_level(&f.host, Level::Critical).await;
+    let err = f.get("busy").await.unwrap_err();
+    assert_eq!(err.reason, "not_available");
+    assert!(f.fake.factory_reads().0.is_empty());
+    *machine.0.lock().unwrap() = calm;
+    wait_for_level(&f.host, Level::Ok).await;
+    assert!(f.get("busy").await.is_ok());
 }
