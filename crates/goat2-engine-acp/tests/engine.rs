@@ -2060,8 +2060,8 @@ async fn mcp_rows_never_show_the_session_token_or_the_private_home() {
 }
 
 /// P2-B for P3-R's host recovery (goat2-host html_render/recover.rs): an html.render row keeps the
-/// page's title (one line, at most 200 characters) and height, the two keys the host matches a
-/// recorded page on; no other argument.
+/// page's title (whole, inner newlines included, cut only past 200 characters) and height, the two
+/// keys the host matches a recorded page on; no other argument.
 #[tokio::test]
 async fn an_html_render_goat_call_logs_its_title_and_height() {
     let long = "y".repeat(250);
@@ -2085,7 +2085,7 @@ async fn an_html_render_goat_call_logs_its_title_and_height() {
     );
     assert_eq!(
         input("arguments"),
-        serde_json::json!({"path": "html.render", "title": "Two", "height": 99999.5})
+        serde_json::json!({"path": "html.render", "title": "Two\nlines", "height": 99999.5})
     );
     assert_eq!(
         input("input"),
@@ -2093,7 +2093,7 @@ async fn an_html_render_goat_call_logs_its_title_and_height() {
     );
     assert_eq!(
         input("leading"),
-        serde_json::json!({"path": "html.render", "title": "  Chart", "height": 300})
+        serde_json::json!({"path": "html.render", "title": "\r\n  Chart\r\n", "height": 300})
     );
     assert_eq!(input("other"), serde_json::json!({"path": "thread.send"}));
     for id in ["args", "arguments", "input", "leading"] {

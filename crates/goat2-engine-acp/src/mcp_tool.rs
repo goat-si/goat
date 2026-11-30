@@ -231,7 +231,8 @@ const HTML_RENDER_PATH: &str = "html.render";
 const HTML_RENDER_TOOLS: [&str; 2] = ["html_render", "goat_html_render"];
 
 /// html.render's two match keys from its arguments into the target: `title`, the agent's own
-/// string cut to its first non-blank line and to at most [TARGET_MAX_CHARS] characters (html.render
+/// string whole, inner newlines included (html.render keeps them, so a page titled "Two\nlines"
+/// must not match a row logged as "Two"), cut only past [TARGET_MAX_CHARS] characters (html.render
 /// refuses a longer title, so a kept page's title is never cut; the host's page_title then trims it
 /// as html.render did when it kept the page), and `height`, the number as sent (the host clamps
 /// it). A key that is missing or not a string / number is left out, so the host matches nothing
@@ -241,12 +242,7 @@ fn html_render_keys(target: &mut Value, arguments: &Value) {
         return;
     };
     if let Some(Value::String(title)) = arguments.get("title") {
-        let line = title
-            .split(['\n', '\r'])
-            .find(|line| !line.trim().is_empty())
-            .unwrap_or_default();
-        let line: String = line.chars().take(TARGET_MAX_CHARS).collect();
-        target["title"] = Value::String(line);
+        target["title"] = Value::String(title.chars().take(TARGET_MAX_CHARS).collect());
     }
     if let Some(height @ Value::Number(_)) = arguments.get("height") {
         target["height"] = height.clone();

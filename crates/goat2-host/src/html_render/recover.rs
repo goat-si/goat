@@ -211,6 +211,39 @@ mod tests {
         );
     }
 
+    /// html.render keeps inner newlines in a title (page_title trims only the ends), and the ACP
+    /// driver logs the title whole: a row titled "Two\nlines" takes that page and never a page
+    /// titled "Two" of the same height, even an older one.
+    #[test]
+    fn a_multi_line_title_matches_only_its_own_page() {
+        let (t, r) = ids();
+        let kept = Recorded::default();
+        kept.record(&t, &r, reference("html-two", &page_title("Two"), 300));
+        kept.record(
+            &t,
+            &r,
+            reference("html-lines", &page_title(" Two\nlines\n"), 300),
+        );
+        let mut lines = row(
+            serde_json::json!({"path": "html.render", "title": "Two\nlines", "height": 300}),
+            TurnItemStatus::Completed,
+        );
+        kept.recover(&t, &r, &mut lines);
+        assert_eq!(page(&lines).as_deref(), Some("html-lines"));
+        let mut again = row(
+            serde_json::json!({"path": "html.render", "title": "Two\nlines", "height": 300}),
+            TurnItemStatus::Completed,
+        );
+        kept.recover(&t, &r, &mut again);
+        assert_eq!(page(&again), None, "the page titled Two is not taken");
+        let mut two = row(
+            serde_json::json!({"path": "html.render", "title": "Two", "height": 300}),
+            TurnItemStatus::Completed,
+        );
+        kept.recover(&t, &r, &mut two);
+        assert_eq!(page(&two).as_deref(), Some("html-two"));
+    }
+
     #[test]
     fn no_match_key_or_another_run_or_another_tool_takes_nothing() {
         let (t, r) = ids();
