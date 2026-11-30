@@ -677,9 +677,17 @@ describe("GeneralSettingsScreen component integration", () => {
   it("shows why keep awake is unavailable and enables it when supported", async () => {
     const { fake, client } = await createConnectedHost();
     const container = mountScreen(client);
+    expect(container.textContent).not.toContain("This machine can't keep itself awake.");
     await flushMacrotasks();
     expect(container.querySelector('[aria-label="Keep awake while agents work"]')?.getAttribute("aria-disabled")).toBe("true");
     expect(container.textContent).toContain("This machine can't keep itself awake.");
+    await act(async () => client.close());
+    expect(container.textContent).not.toContain("This machine can't keep itself awake.");
+  });
+  it("enables keep awake when supported", async () => {
+    const { fake, client } = await createConnectedHost();
+    const container = mountScreen(client);
+    await flushMacrotasks();
     await act(async () => fake.setKeepAwakeSupported(true));
     const toggle = container.querySelector<HTMLElement>('[role="switch"][aria-label="Keep awake while agents work"]');
     expect(toggle?.getAttribute("aria-disabled")).not.toBe("true");

@@ -161,9 +161,10 @@ function GeneralDisplaySection({ host }: { readonly host: HostGeneralSettingsSta
   const gt = useGT();
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
   const client = useOptionalHostClient();
-  const [keepAwakeSupported, setKeepAwakeSupported] = useState(false);
+  const [keepAwakeSupported, setKeepAwakeSupported] = useState<boolean | null>(null);
   useEffect(() => {
-    setKeepAwakeSupported(false);
+    // Unknown until this host's host_status answers; the reason shows only on an explicit false.
+    setKeepAwakeSupported(null);
     return client?.watchKeepAwakeCapability(setKeepAwakeSupported);
   }, [client]);
   return (
@@ -175,7 +176,7 @@ function GeneralDisplaySection({ host }: { readonly host: HostGeneralSettingsSta
         id="keep-awake-while-agents-work"
         title={gt("Keep awake while agents work")}
         description={gt("Prevent idle sleep during active runs on this machine. Closing a laptop lid can still put it to sleep.")}
-        status={keepAwakeSupported ? host.errors.keepAwakeWhileAgentsWork : gt("This machine can't keep itself awake.")}
+        status={keepAwakeSupported === false ? gt("This machine can't keep itself awake.") : keepAwakeSupported === true ? host.errors.keepAwakeWhileAgentsWork : undefined}
         control={<Switch
           aria-label={gt("Keep awake while agents work")}
           checked={host.settings.keepAwakeWhileAgentsWork}

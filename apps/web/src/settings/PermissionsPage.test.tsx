@@ -54,6 +54,9 @@ describe("permissions", () => {
       expect(await readComputerUsePermissions(true, vi.fn().mockResolvedValue({ ok: true, value: { computerUsePermissions: value } }))).toBeNull();
     }
     expect(log).toHaveBeenCalledTimes(3);
+    expect(log.mock.calls[0]?.[0]).toContain("checkedAt");
+    expect(log.mock.calls[1]?.[0]).toContain("nextStep");
+    expect(log.mock.calls[2]?.[0]).toContain("panes");
   });
   it("renders future grants and states safely and shows the next step", async () => {
     command.mockReset();
@@ -84,33 +87,33 @@ describe("permissions", () => {
     await act(async () => root.unmount()); el.remove();
   });
   it("subscribes only while watched and forgets the capability on disconnect", () => {
-    const send = vi.fn(); const seen: boolean[] = [];
+    const send = vi.fn(); const seen: (boolean | null)[] = [];
     const feed = new HostCapabilityFeed(send, () => "s");
     feed.onOpen(); const stop = feed.watch((v) => seen.push(v));
     expect(send).toHaveBeenCalledWith({ type: "subscribe_host_status", subId: "s" });
     feed.onFrame({ type: "host_status", subId: "s", computerUsePermissions: true } as never);
     feed.onClosed();
-    expect(seen).toEqual([false, true, false]);
+    expect(seen).toEqual([null, true, null]);
     stop();
   });
   it("shares one subscription across capability watchers until the last leaves", () => {
     const send = vi.fn();
-    const permissions: boolean[] = []; const awake: boolean[] = [];
+    const permissions: (boolean | null)[] = []; const awake: (boolean | null)[] = [];
     const feed = new HostCapabilityFeed(send, () => "shared");
     feed.onOpen();
     const stopPermissions = feed.watch((value) => permissions.push(value));
     const stopAwake = feed.watch((value) => awake.push(value), "keepAwakeWhileAgentsWork");
     expect(send).toHaveBeenCalledTimes(1);
     feed.onFrame({ type: "host_status", subId: "shared", computerUsePermissions: true, keepAwakeWhileAgentsWork: true } as never);
-    expect(permissions).toEqual([false, true]);
-    expect(awake).toEqual([false, true]);
+    expect(permissions).toEqual([null, true]);
+    expect(awake).toEqual([null, true]);
     stopPermissions();
     expect(send).toHaveBeenCalledTimes(1);
     stopAwake();
     expect(send).toHaveBeenLastCalledWith({ type: "unsubscribe", subId: "shared" });
   });
   it("renders unknown states and re-reads on focus only while mounted", async () => {
-    vi.useFakeTimers(); command.mockReset(); watch.mockImplementation((cb) => { cb(false); return () => {}; });
+    vi.useFakeTimers(); command.mockReset(); watch.mockImplementation((cb) => { cb(null); return () => {}; });
     Object.defineProperty(window, "goat2Desktop", { configurable: true, value: { platform: "darwin", openSystemSettings: vi.fn() } });
     Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
     const el = document.createElement("div"); document.body.append(el); const root = createRoot(el);

@@ -37,7 +37,7 @@ const rows: ReadonlyArray<{ pane: Pane; title: string; description?: string }> =
 ];
 export function PermissionsSettingsMain() {
   const client = useClient();
-  const [enabled, setEnabled] = useState(false);
+  const [enabled, setEnabled] = useState<boolean | null>(null);
   const [grants, setGrants] = useState<ComputerUsePermissions | null>(null);
   const [notification, setNotification] = useState<NotificationPermission | undefined>();
   const [error, setError] = useState<string | null>(null);

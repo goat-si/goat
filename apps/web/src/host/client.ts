@@ -1071,8 +1071,8 @@ export class HostClient {
   }
 
   /** The pending computer-use permission capability, watched only while its page is open. */
-  watchPermissionsCapability(cb: (enabled: boolean) => void): () => void { return this.hostCapability.watch(cb); }
-  watchKeepAwakeCapability(cb: (enabled: boolean) => void): () => void { return this.hostCapability.watch(cb, "keepAwakeWhileAgentsWork"); }
+  watchPermissionsCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb); }
+  watchKeepAwakeCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "keepAwakeWhileAgentsWork"); }
 
   /** Paired phones and waiting pairings (phones.ts); the latest feed is replayed to a new watcher. */
   watchPhones(cb: (feed: PhonesFeed) => void): () => void {
