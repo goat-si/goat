@@ -182,7 +182,7 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   through it. v1 is a blobless clone at `~/Developer/goat`; `~/Developer/codex` is not there (ask the owner).
   `macbookair` cannot link Rust (Command Line Tools older than its SDK): TS-only lanes there. These machines reach
   `juns-macbook-pro-origin`, `mac-studio`, `macbookpro2` and `lidge` by those ssh names (Pen).
-- **Model mix (owner 2026-11-30):** lanes on the token-free machines run on Kimi K3.1 Pro at effort `max`
+- **Model mix (owner 2026-11-30):** lanes on the token-free machines run on Claude Opus 5.5 (replaces Kimi K3.1 Pro, owner 2026-11-30) at effort `max`
   (`kimi/k3.1-pro`) and send implementation, research and review subagents to `gpt-6.1-terra`.
 - **Stacked start (owner 2026-11-30):** a lane whose gate lane has not merged may start from the gate's branch
   head (worktree baseRef = the gate branch). Build on it; when `squash of <gate branch>` lands on origin/goat2,
