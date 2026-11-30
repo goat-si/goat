@@ -1,0 +1,132 @@
+{
+  "$defs": {
+    "ComputerUseGrant": {
+      "anyOf": [
+        {
+          "enum": [
+            "granted",
+            "missing",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ComputerUsePane": {
+      "description": "A system settings pane a person opens to grant a permission: its URL (1..=2048 characters, no\nwhitespace, e.g. `x-apple.systempreferences:...?Privacy_Accessibility`) and display name\n(1..=128 characters, trimmed).",
+      "properties": {
+        "name": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^\\S(.*\\S)?$",
+          "type": "string"
+        },
+        "url": {
+          "maxLength": 2048,
+          "minLength": 1,
+          "pattern": "^\\S+$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "name"
+      ],
+      "type": "object"
+    },
+    "ComputerUsePanes": {
+      "description": "The two panes computer use needs.",
+      "properties": {
+        "accessibility": {
+          "$ref": "#/$defs/ComputerUsePane"
+        },
+        "screenRecording": {
+          "$ref": "#/$defs/ComputerUsePane"
+        }
+      },
+      "required": [
+        "accessibility",
+        "screenRecording"
+      ],
+      "type": "object"
+    },
+    "ComputerUsePlatform": {
+      "anyOf": [
+        {
+          "enum": [
+            "macos",
+            "windows",
+            "linux"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ComputerUseReadiness": {
+      "anyOf": [
+        {
+          "enum": [
+            "ready",
+            "permission_missing",
+            "identity_unverified",
+            "driver_unavailable"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The answer to `computer_use_permissions`. `nextStep` is one sentence telling the person what to\ndo next (1..=1024 characters, as v1 screenCode.ts `nextStep`), or `null` when nothing is needed.\n`checkedAt` is when the host asked the driver, in Unix milliseconds. Checked on read and on\nwrite with one fixed error that never echoes input.",
+  "properties": {
+    "accessibility": {
+      "$ref": "#/$defs/ComputerUseGrant"
+    },
+    "checkedAt": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "nextStep": {
+      "maxLength": 1024,
+      "minLength": 1,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "panes": {
+      "$ref": "#/$defs/ComputerUsePanes"
+    },
+    "platform": {
+      "$ref": "#/$defs/ComputerUsePlatform"
+    },
+    "screenRecording": {
+      "$ref": "#/$defs/ComputerUseGrant"
+    },
+    "state": {
+      "$ref": "#/$defs/ComputerUseReadiness"
+    }
+  },
+  "required": [
+    "platform",
+    "state",
+    "accessibility",
+    "screenRecording",
+    "nextStep",
+    "panes",
+    "checkedAt"
+  ],
+  "title": "ComputerUsePermissions",
+  "type": "object"
+}

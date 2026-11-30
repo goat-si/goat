@@ -18,6 +18,7 @@ pub mod browse;
 pub mod capabilities;
 pub mod card;
 pub mod codegen;
+pub mod computer_use_permissions;
 pub mod cursor;
 pub mod decision;
 pub mod forge;
@@ -70,6 +71,11 @@ pub use bot::*;
 pub use browse::*;
 pub use capabilities::*;
 pub use card::*;
+pub use computer_use_permissions::{
+    ComputerUseGrant, ComputerUseGrantKnown, ComputerUsePane, ComputerUsePanes,
+    ComputerUsePermissions, ComputerUsePlatform, ComputerUsePlatformKnown, ComputerUseReadiness,
+    ComputerUseReadinessKnown,
+};
 pub use cursor::*;
 pub use decision::*;
 pub use forge::*;

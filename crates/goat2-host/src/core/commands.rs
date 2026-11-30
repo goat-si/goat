@@ -1802,6 +1802,11 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
         } => create_attachment_upload_boxed(host, client_request_id, thread_id, attachment).await,
         // R-D phones: reached only on a host that serves no phones (with phones the command path above makes it)
         // slice 4's host part serves cancel_phone_invite; until then it passes, so a resend runs again then
+        // C5-38: P3-U's handler answers computer_use_permissions; until then it passes
+        Command::ComputerUsePermissions { .. } => Err(Refused::passing(
+            Reason::NotAvailable,
+            "computer use permissions are not available on this host yet",
+        )),
         Command::CreatePhoneInvite { .. } | Command::CancelPhoneInvite { .. } => {
             Err(Refused::passing(
                 Reason::NotAvailable,

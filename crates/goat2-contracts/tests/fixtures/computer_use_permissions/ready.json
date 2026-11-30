@@ -1,0 +1,18 @@
+{
+  "platform": "macos",
+  "state": "ready",
+  "accessibility": "granted",
+  "screenRecording": "granted",
+  "nextStep": null,
+  "panes": {
+    "accessibility": {
+      "url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+      "name": "Accessibility"
+    },
+    "screenRecording": {
+      "url": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+      "name": "Screen Recording"
+    }
+  },
+  "checkedAt": 1764560400000
+}

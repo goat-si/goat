@@ -464,6 +464,15 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
             json!({"type":"start_thread","reqId":"start-attached","clientRequestId":"c536-start","kind":"user",
                 "text":"see attached","attachments":[{"type":"file","id":"att-1","name":"notes.txt","mimeType":"text/plain","sizeBytes":12}]}),
         ),
+        // C5-38: computer use permissions pass as not_available until P3-U's handler, also on a resend
+        (
+            "cup",
+            json!({"type":"computer_use_permissions","reqId":"cup","clientRequestId":"c538"}),
+        ),
+        (
+            "cup-same",
+            json!({"type":"computer_use_permissions","reqId":"cup-same","clientRequestId":"c538"}),
+        ),
     ] {
         ws.send(Message::text(frame.to_string())).await.unwrap();
         let res = until(&mut ws, &mut all, |f| {

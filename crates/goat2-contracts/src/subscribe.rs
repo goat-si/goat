@@ -2219,6 +2219,21 @@ pub enum ClientFrame {
         )]
         device_id: String,
     },
+    /// Read this host's computer-use permissions for Settings > Permissions (C5-38; P3-U serves
+    /// it, macOS first). Answer: `command_result` with `computerUsePermissions`, or `not_available`
+    /// (passing) where `host_status.computerUsePermissions` is not true. A read: the host asks the
+    /// driver each time, a repeat with the same `clientRequestId` asks again and is never replayed.
+    /// Local UI; closed, with one fixed error that never echoes input.
+    #[serde(deserialize_with = "closed_computer_use_permissions")]
+    #[schemars(extend("additionalProperties" = false))]
+    ComputerUsePermissions {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+    },
     /// "Pair a device" (R-D; R-E's Settings > Machines): a new Pen service invite for this machine, answered by
     /// command_result with value.phoneInvite {inviteId, qr, expiresAt}. It replaces this machine's live invite (one
     /// at a time; the old QR stops pairing). Code `resource_exhausted`, reason `phones_full` when MAX_PHONES (8)
@@ -2705,6 +2720,9 @@ impl ClientFrame {
             | Self::CreatePhoneInvite {
                 client_request_id, ..
             }
+            | Self::ComputerUsePermissions {
+                client_request_id, ..
+            }
             | Self::AnswerPhonePairing {
                 client_request_id, ..
             }
@@ -2930,6 +2948,15 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::AttachmentUploadUrl")]
     pub attachment_upload: Option<crate::AttachmentUploadUrl>,
+    /// `computer_use_permissions` (C5-38). Absent-only; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::ComputerUsePermissions")]
+    pub computer_use_permissions: Option<crate::ComputerUsePermissions>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -3198,6 +3225,12 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         keep_awake_while_agents_work: bool,
+        /// True when this host answers `computer_use_permissions` (C5-38; P3-U sets it where the
+        /// computer-use driver can report its grants, macOS first). The UI shows Settings >
+        /// Permissions' live grants only then. Omitted when false, as a host before this field sends.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        computer_use_permissions: bool,
     },
     /// This machine's paired phones, whole, on subscribe_phones and on every change (R-D); at most 8, sorted by id.
     /// Local UI socket only. Closed: an unknown member is refused.
@@ -4071,6 +4104,9 @@ closed_frame!(closed_restore_thread_workspace, (String, String, ThreadId, crate:
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.mode));
 closed_frame!(closed_subscribe_phones, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_create_phone_invite, (String, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String
+}, |r: Raw| (r.req_id, r.client_request_id));
+closed_frame!(closed_computer_use_permissions, (String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String
 }, |r: Raw| (r.req_id, r.client_request_id));
 closed_frame!(closed_answer_phone_pairing, (String, String, String, bool), {

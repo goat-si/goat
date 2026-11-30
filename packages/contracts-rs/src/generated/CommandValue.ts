@@ -6,6 +6,7 @@ import type { AttachmentUploadUrl } from "./AttachmentUploadUrl.ts";
 import type { BotId } from "./BotId.ts";
 import type { BotProfile } from "./BotProfile.ts";
 import type { ChannelListBotNotesResult } from "./ChannelListBotNotesResult.ts";
+import type { ComputerUsePermissions } from "./ComputerUsePermissions.ts";
 import type { DirectoryBrowse } from "./DirectoryBrowse.ts";
 import type { GlobalSkillsInventory } from "./GlobalSkillsInventory.ts";
 import type { InputId } from "./InputId.ts";
@@ -50,7 +51,11 @@ phoneInvite?: PhoneInvite,
 /**
  * `create_attachment_upload_url` (C5-36): where to POST the bytes. Absent-only; null is invalid.
  */
-attachmentUpload?: AttachmentUploadUrl, threadId?: ThreadId, botId?: BotId, inputId?: InputId, runId?: RunId, requestId?: RequestId,
+attachmentUpload?: AttachmentUploadUrl,
+/**
+ * `computer_use_permissions` (C5-38). Absent-only; null is invalid.
+ */
+computerUsePermissions?: ComputerUsePermissions, threadId?: ThreadId, botId?: BotId, inputId?: InputId, runId?: RunId, requestId?: RequestId,
 /**
  * True when this `clientRequestId` was already applied and the earlier result is returned. A
  * refusal of a passing condition is not kept this way: its retry runs again ([ClientFrame]).

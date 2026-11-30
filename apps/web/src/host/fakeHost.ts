@@ -706,6 +706,8 @@ export class FakeHost implements Transport {
           return this.ok({ attachmentUpload: { attachmentId, relativeUrl: `/api/attachments/upload/${token}`, expiresAt } });
         }
         return this.fail("not_available", "Attachment uploads are not available in this demo.");
+      case "computer_use_permissions":
+        return this.fail("not_available", "Computer use permissions are not available in this demo.");
       case "cancel_phone_invite":
         if (!this.phonesServed) return this.fail("not_available", "Phones are not available in this demo.");
         if (this.phoneInvite?.inviteId === frame.inviteId) {

@@ -1,0 +1,71 @@
+//! C5-38: computer-use permissions status (P3-U serves it, G6 shows it).
+use goat2_contracts::*;
+use serde_json::json;
+
+fn ok() -> serde_json::Value {
+    serde_json::from_str(include_str!(
+        "fixtures/computer_use_permissions/missing_screen_recording.json"
+    ))
+    .unwrap()
+}
+
+/// "unknown" is a grant value of its own, never read as granted; unknown values from a newer host read back.
+#[test]
+fn unknown_grants_and_newer_values_round_trip() {
+    let mut v = ok();
+    v["accessibility"] = "unknown".into();
+    let p: ComputerUsePermissions = serde_json::from_value(v.clone()).unwrap();
+    assert_eq!(
+        p.accessibility,
+        ComputerUseGrant::from(ComputerUseGrantKnown::Undetermined)
+    );
+    assert_ne!(
+        p.accessibility,
+        ComputerUseGrant::from(ComputerUseGrantKnown::Granted)
+    );
+    assert_eq!(serde_json::to_value(&p).unwrap(), v);
+    let newer: ComputerUsePermissions = serde_json::from_str(include_str!(
+        "fixtures/computer_use_permissions/unknown_values.json"
+    ))
+    .unwrap();
+    assert!(serde_json::to_string(&newer).unwrap().contains("freebsd"));
+}
+
+/// The host cannot write what a reader refuses, and a refusal never echoes input.
+#[test]
+fn checked_on_write_and_never_echoed() {
+    let mut p: ComputerUsePermissions = serde_json::from_value(ok()).unwrap();
+    p.next_step = Some(String::new());
+    assert!(serde_json::to_string(&p).is_err());
+    let mut v = ok();
+    v["panes"]["accessibility"]["url"] = "SECRET PANE".into();
+    let err = serde_json::from_value::<ComputerUsePermissions>(v)
+        .unwrap_err()
+        .to_string();
+    assert!(!err.contains("SECRET"), "{err}");
+}
+
+/// host_status without the capability writes no key (today's bytes) and reads back as false.
+#[test]
+fn host_status_omits_the_capability_when_false() {
+    let frame: HostFrame =
+        serde_json::from_str(include_str!("fixtures/host_frame/host_status.json")).unwrap();
+    assert!(
+        !serde_json::to_string(&frame)
+            .unwrap()
+            .contains("computerUsePermissions")
+    );
+    let with: HostFrame = serde_json::from_str(include_str!(
+        "fixtures/host_frame/host_status_computer_use_permissions.json"
+    ))
+    .unwrap();
+    let HostFrame::HostStatus {
+        computer_use_permissions,
+        ..
+    } = with
+    else {
+        panic!()
+    };
+    assert!(computer_use_permissions);
+    let _ = json!(null);
+}

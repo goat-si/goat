@@ -1,0 +1,164 @@
+//! Computer-use permissions status for Settings > Permissions (C5-38; P3-U serves it, G6 shows
+//! it). Read on demand with `computer_use_permissions`; `host_status.computerUsePermissions` says
+//! whether this host can answer. Pane URLs follow v1 apps/desktop/src/permissions/MacPermission.ts:1-9
+//! @ 916b5ccc1b2.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+crate::open_enum! {
+    /// The host's platform.
+    pub enum ComputerUsePlatform => ComputerUsePlatformKnown {
+    Macos => "macos",
+    Windows => "windows",
+    Linux => "linux",
+    }
+}
+
+crate::open_enum! {
+    /// Whether computer use can run now: `ready`, a grant is missing, the helper's signing
+    /// identity could not be verified, or the driver is not available.
+    pub enum ComputerUseReadiness => ComputerUseReadinessKnown {
+    Ready => "ready",
+    PermissionMissing => "permission_missing",
+    IdentityUnverified => "identity_unverified",
+    DriverUnavailable => "driver_unavailable",
+    }
+}
+
+crate::open_enum! {
+    /// One grant. `unknown` means the driver could not be asked or the platform has no such grant;
+    /// a client never shows it as granted.
+    pub enum ComputerUseGrant => ComputerUseGrantKnown {
+    Granted => "granted",
+    Missing => "missing",
+    Undetermined => "unknown",
+    }
+}
+
+/// A system settings pane a person opens to grant a permission: its URL (1..=2048 characters, no
+/// whitespace, e.g. `x-apple.systempreferences:...?Privacy_Accessibility`) and display name
+/// (1..=128 characters, trimmed).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ComputerUsePane {
+    #[schemars(length(min = 1, max = 2048), regex(pattern = r"^\S+$"))]
+    pub url: String,
+    #[schemars(length(min = 1, max = 128), regex(pattern = r"^\S(.*\S)?$"))]
+    pub name: String,
+}
+
+/// The two panes computer use needs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ComputerUsePanes {
+    pub accessibility: ComputerUsePane,
+    pub screen_recording: ComputerUsePane,
+}
+
+/// The answer to `computer_use_permissions`. `nextStep` is one sentence telling the person what to
+/// do next (1..=1024 characters, as v1 screenCode.ts `nextStep`), or `null` when nothing is needed.
+/// `checkedAt` is when the host asked the driver, in Unix milliseconds. Checked on read and on
+/// write with one fixed error that never echoes input.
+#[derive(Debug, Clone, PartialEq, Eq, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("required" = ["platform", "state", "accessibility", "screenRecording", "nextStep", "panes", "checkedAt"]))]
+pub struct ComputerUsePermissions {
+    pub platform: ComputerUsePlatform,
+    pub state: ComputerUseReadiness,
+    pub accessibility: ComputerUseGrant,
+    pub screen_recording: ComputerUseGrant,
+    #[schemars(length(min = 1, max = 1024))]
+    pub next_step: Option<String>,
+    pub panes: ComputerUsePanes,
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub checked_at: u64,
+}
+
+fn present_nullable<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Option::<String>::deserialize(d)
+}
+
+/// A pane name holds no line break or other control character (the schema's `.` excludes line
+/// terminators). Rust's `trim` and the schema's `\S` classify a few Unicode spaces differently;
+/// that residual is in PROVENANCE.
+fn plain_line(s: &str) -> bool {
+    !s.chars()
+        .any(|c| c.is_control() || c == '\u{2028}' || c == '\u{2029}')
+}
+
+fn chars(s: &str) -> usize {
+    s.chars().count()
+}
+
+impl ComputerUsePermissions {
+    fn valid(&self) -> bool {
+        let pane = |p: &ComputerUsePane| {
+            (1..=2048).contains(&chars(&p.url))
+                && !p.url.chars().any(char::is_whitespace)
+                && (1..=128).contains(&chars(&p.name))
+                && p.name.trim() == p.name
+                && plain_line(&p.name)
+        };
+        pane(&self.panes.accessibility)
+            && pane(&self.panes.screen_recording)
+            && self
+                .next_step
+                .as_deref()
+                .is_none_or(|s| (1..=1024).contains(&chars(s)))
+            && self.checked_at <= crate::limits::MAX_SAFE_WIRE_INTEGER
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Wire {
+    platform: ComputerUsePlatform,
+    state: ComputerUseReadiness,
+    accessibility: ComputerUseGrant,
+    screen_recording: ComputerUseGrant,
+    /// Present, as a string or null (C5-38 review: the generated TypeScript requires it).
+    #[serde(deserialize_with = "present_nullable")]
+    next_step: Option<String>,
+    panes: ComputerUsePanes,
+    checked_at: u64,
+}
+
+impl Serialize for ComputerUsePermissions {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        if !self.valid() {
+            return Err(serde::ser::Error::custom(
+                "invalid computer use permissions",
+            ));
+        }
+        Wire {
+            platform: self.platform.clone(),
+            state: self.state.clone(),
+            accessibility: self.accessibility.clone(),
+            screen_recording: self.screen_recording.clone(),
+            next_step: self.next_step.clone(),
+            panes: self.panes.clone(),
+            checked_at: self.checked_at,
+        }
+        .serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for ComputerUsePermissions {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let bad = || serde::de::Error::custom("invalid computer use permissions");
+        let w = Wire::deserialize(d).map_err(|_| bad())?;
+        let v = Self {
+            platform: w.platform,
+            state: w.state,
+            accessibility: w.accessibility,
+            screen_recording: w.screen_recording,
+            next_step: w.next_step,
+            panes: w.panes,
+            checked_at: w.checked_at,
+        };
+        if v.valid() { Ok(v) } else { Err(bad()) }
+    }
+}

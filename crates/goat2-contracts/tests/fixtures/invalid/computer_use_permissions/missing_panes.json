@@ -1,0 +1,8 @@
+{
+  "platform": "macos",
+  "state": "permission_missing",
+  "accessibility": "granted",
+  "screenRecording": "missing",
+  "nextStep": "Turn on Screen Recording for GOAT in System Settings.",
+  "checkedAt": 1764560400000
+}

@@ -1,0 +1,17 @@
+{
+  "platform": "macos",
+  "state": "permission_missing",
+  "accessibility": "granted",
+  "screenRecording": "missing",
+  "panes": {
+    "accessibility": {
+      "url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+      "name": "Accessibility"
+    },
+    "screenRecording": {
+      "url": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+      "name": "Screen Recording"
+    }
+  },
+  "checkedAt": 1764560400000
+}

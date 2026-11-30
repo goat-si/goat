@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 123] = [
+pub const ROOTS: [&str; 124] = [
     "MeshCache",
     "StorageCleanupSettings",
     "StorageCleanupReport",
@@ -46,6 +46,7 @@ pub const ROOTS: [&str; 123] = [
     "PhoneInvite",
     "AttachmentUploadRequest",
     "AttachmentUploadUrl",
+    "ComputerUsePermissions",
     "MeshCacheEntry",
     "ThreadStartMcpInput",
     "MachineRef",
@@ -236,6 +237,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<AttachmentImageMimeType>(&cfg)?;
         export::<AttachmentUploadRequest>(&cfg)?;
         export::<AttachmentUploadUrl>(&cfg)?;
+        export::<ComputerUsePermissions>(&cfg)?;
         export::<MeshCacheEntry>(&cfg)?;
         export::<ThreadStartMcpInput>(&cfg)?;
         export::<MachineRef>(&cfg)?;
@@ -570,6 +572,7 @@ pub fn render_json_schemas() -> Files {
     schema_file::<PhoneInvite>(&mut files, "PhoneInvite");
     schema_file::<AttachmentUploadRequest>(&mut files, "AttachmentUploadRequest");
     schema_file::<AttachmentUploadUrl>(&mut files, "AttachmentUploadUrl");
+    schema_file::<ComputerUsePermissions>(&mut files, "ComputerUsePermissions");
     schema_file::<MeshCacheEntry>(&mut files, "MeshCacheEntry");
     schema_file::<ThreadStartMcpInput>(&mut files, "ThreadStartMcpInput");
     schema_file::<MachineRef>(&mut files, "MachineRef");
@@ -729,6 +732,7 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "phone_invite",
         "attachment_upload_request",
         "attachment_upload_url",
+        "computer_use_permissions",
         "mesh_hello",
         "peer_frame",
         "host_json_file",
