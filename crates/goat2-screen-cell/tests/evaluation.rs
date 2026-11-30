@@ -220,3 +220,23 @@ fn promises_settle_jobs_and_rejections_are_not_successes() {
     cell.reset().unwrap();
     assert_eq!(run(&mut cell, "1").value, Some(json!(1)));
 }
+
+#[test]
+fn suspended_guest_promise_requires_reset_even_if_the_cell_returned() {
+    let mut cell = ScreenCell::new().unwrap();
+    let result = run(
+        &mut cell,
+        "globalThis.release = null; new Promise(r => release = r).then(() => screen.state.leaked = true); 1",
+    );
+    assert_eq!(result.status, Status::Failed);
+    assert!(result.error.unwrap().message.contains("suspended"));
+    assert_eq!(run(&mut cell, "release()").status, Status::Failed);
+    cell.reset().unwrap();
+    assert_eq!(run(&mut cell, "screen.state.leaked").value, None);
+    let result = run(
+        &mut cell,
+        "globalThis.release = null; new Promise(r => release = r).then(() => screen.state.leaked = true); throw Error('stop')",
+    );
+    assert_eq!(result.status, Status::Failed);
+    assert_eq!(run(&mut cell, "release()").status, Status::Failed);
+}

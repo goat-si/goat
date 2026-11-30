@@ -2,9 +2,10 @@
 //!
 //! This is not a sandbox or a host-call interface; run it in the isolated child. A cell is a
 //! global script with top-level await. `screen.state` and other globals persist until `reset`.
-//! A promise with no runnable jobs fails and requires reset, since its suspended code could
-//! otherwise resume in a later cell. Likewise, queued jobs left by an interrupted cell require
-//! reset. There is no external event loop in this primitive.
+//! Suspended promises require reset, since their code could otherwise resume in a later cell.
+//! Likewise, queued jobs left by an interrupted cell require reset. Promise tracking retains
+//! at most 8192 promises per cell; exceeding that conservative bound also requires reset.
+//! There is no external event loop in this primitive.
 
 use std::{
     cell::{Cell, RefCell},
@@ -12,7 +13,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rquickjs::{Context, Ctx, Error as JsError, Function, Runtime, Value};
+use rquickjs::promise::{PromiseHookType, PromiseState};
+use rquickjs::{Context, Ctx, Error as JsError, Function, Persistent, Runtime, Value};
 use serde_json::Value as JsonValue;
 
 // v1: ScreenRunLimits.ts:3 and ScreenRunChild.ts:128-131,295-301,493-526 @ 916b5ccc1b2.
@@ -96,6 +98,8 @@ pub struct ScreenCell {
     deadline: Deadline,
     capture: Rc<RefCell<Capture>>,
     needs_reset: bool,
+    promises: Rc<RefCell<Vec<Persistent<Value<'static>>>>>,
+    promise_overflow: Rc<Cell<bool>>,
 }
 
 impl ScreenCell {
@@ -103,6 +107,20 @@ impl ScreenCell {
         let runtime = Runtime::new()?;
         runtime.set_memory_limit(MEMORY_BYTES);
         runtime.set_max_stack_size(STACK_BYTES);
+        let promises = Rc::new(RefCell::new(Vec::new()));
+        let promise_overflow = Rc::new(Cell::new(false));
+        let tracked = Rc::clone(&promises);
+        let overflow = Rc::clone(&promise_overflow);
+        runtime.set_promise_hook(Some(Box::new(move |ctx, kind, value, _| {
+            if kind == PromiseHookType::Init {
+                let mut promises = tracked.borrow_mut();
+                if promises.len() < 8192 {
+                    promises.push(Persistent::save(&ctx, value));
+                } else {
+                    overflow.set(true);
+                }
+            }
+        })));
         let deadline: Deadline = Rc::new(Cell::new(None));
         let interrupt_deadline = Rc::clone(&deadline);
         runtime.set_interrupt_handler(Some(Box::new(move || expired(&interrupt_deadline))));
@@ -144,6 +162,8 @@ impl ScreenCell {
             deadline,
             capture,
             needs_reset: false,
+            promises,
+            promise_overflow,
         })
     }
 
@@ -178,6 +198,8 @@ impl ScreenCell {
                 "Cell deadline expired before execution.",
             );
         }
+        self.promises.borrow_mut().clear();
+        self.promise_overflow.set(false);
         *self.capture.borrow_mut() = Capture::default();
         self.deadline.set(Some((Instant::now(), timeout)));
         let mut pending = false;
@@ -230,7 +252,33 @@ impl ScreenCell {
             result = Evaluation::failure(Status::Deadline, "Error", "Cell deadline exceeded.");
         }
         self.deadline.set(None);
-        self.needs_reset = pending || self.runtime.is_job_pending();
+        let promises = std::mem::take(&mut *self.promises.borrow_mut());
+        let suspended = self.context.with(|ctx| {
+            // eval_promise creates the first promise for the script itself. If evaluation
+            // throws, QuickJS may leave that internal completion promise pending.
+            promises.into_iter().skip(1).any(|promise| {
+                promise
+                    .restore(&ctx)
+                    .ok()
+                    .and_then(|value| {
+                        value
+                            .as_promise()
+                            .map(|promise| promise.state() == PromiseState::Pending)
+                    })
+                    .unwrap_or(true)
+            })
+        });
+        self.needs_reset =
+            pending || suspended || self.promise_overflow.get() || self.runtime.is_job_pending();
+        if (suspended || self.promise_overflow.get())
+            && matches!(result.status, Status::Completed | Status::OutputLimit)
+        {
+            result = Evaluation::failure(
+                Status::Failed,
+                "Error",
+                "A promise remains suspended; reset is required.",
+            );
+        }
         let output = std::mem::take(&mut *self.capture.borrow_mut());
         result.console = output.lines;
         result.console_truncated = output.truncated;
