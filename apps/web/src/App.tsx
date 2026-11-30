@@ -31,6 +31,7 @@ import { ProjectsSettingsMain } from "./settings/ProjectsSettingsPage.tsx";
 import { SETTINGS_GROUPS, SettingsNav, settingsSection } from "./settings/SettingsNav.tsx";
 import { PlannedSettingsPage } from "./settings/PlannedSettingsPage.tsx";
 import { AppearanceSettingsMain, SETTINGS_APPEARANCE_PATH } from "./settings/AppearanceSettingsPage.tsx";
+import { DeveloperSettingsMain, SETTINGS_DEVELOPER_PATH } from "./settings/DeveloperSettingsPage.tsx";
 import { NotificationsSettingsMain, SETTINGS_NOTIFICATIONS_PATH } from "./settings/NotificationsPage.tsx";
 import { SETTINGS_KEYBINDINGS_PATH, ShortcutsSettingsMain } from "./settings/ShortcutsSettingsPage.tsx";
 import { AboutSettingsMain, SETTINGS_ABOUT_PATH } from "./settings/AboutSettingsPage.tsx";
@@ -434,6 +435,8 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         : ui.settingsPath === SETTINGS_PROJECTS_PATH
           ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null}
               main={<ProjectsSettingsMain projectId={ui.settingsSearch?.projectId ?? null} onSelect={(projectId) => setUi({ settingsSearch: { projectId } })} />} />
+        : ui.settingsPath === SETTINGS_DEVELOPER_PATH
+          ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<DeveloperSettingsMain />} />
         : (ui.settingsPath ?? SETTINGS_PROVIDERS_PATH) === SETTINGS_PROVIDERS_PATH
           ? <ProvidersMode ui={ui} setUi={setUi} top={top} rail={rail} nav={settingsNav} />
           : <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<PlannedSettingsPage label={settingsSection(ui.settingsPath!)?.label ?? "Settings"} />} />

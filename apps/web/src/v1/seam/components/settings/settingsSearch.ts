@@ -11,6 +11,7 @@ export type SettingsPath =
   | "/settings/projects"
   | "/settings/general"
   | "/settings/diagnostics"
+  | "/settings/developer"
   | "/settings/appearance"
   | "/settings/notifications"
   | "/settings/machines"
@@ -77,6 +78,7 @@ export interface SettingsSearchAvailability {
 
 export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/diagnostics": msg("Diagnostics"),
+  "/settings/developer": msg("Developer"),
   "/settings/projects": msg("Project"),
   "/settings/general": msg("General"),
   "/settings/appearance": msg("Appearance"),
@@ -212,6 +214,27 @@ export const LIVE_SETTINGS_SEARCH_ITEMS: ReadonlyArray<SettingsSearchItem> = [
     title: "Archived Threads",
     to: "/settings/archived",
     searchTerms: ["archived", "threads", "restore", "unarchive"],
+  },
+  {
+    id: "developer",
+    title: "Developer",
+    to: "/settings/developer",
+    searchTerms: [
+      "developer",
+      "diagnostics",
+      "connection",
+      "host",
+      "runtime",
+      "build",
+      "commit",
+      "outbox",
+      "providers",
+      "health",
+      "telemetry",
+      "json",
+      "snapshot",
+      "debug",
+    ],
   },
 ];
 

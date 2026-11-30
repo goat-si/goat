@@ -1,0 +1,5 @@
+# Settings › Developer diagnostics primitives from GOAT 1 @916b5ccc1b2 (Neon Worker 36 #6D)
+apps/web/src/components/settings/DiagnosticsStatsGrid.tsx
+apps/web/src/components/settings/DiagnosticsSettings.logic.ts
+apps/web/src/components/settings/diagnosticsDuration.ts
+apps/web/src/components/settings/cpuTime.ts

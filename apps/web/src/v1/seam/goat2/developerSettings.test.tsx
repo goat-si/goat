@@ -1,0 +1,486 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SETTINGS_DEVELOPER_PATH } from "../../../settings/SettingsMode.tsx";
+import { SETTINGS_GROUPS, settingsSection } from "../../../settings/SettingsNav.tsx";
+import {
+  LIVE_SETTINGS_SEARCH_ITEMS,
+  searchSettings,
+} from "../components/settings/settingsSearch.ts";
+import { setGoat2Location } from "../npm/tanstack-react-router.tsx";
+import { formatCpuTime, formatCpuTimeMs } from "../../components/settings/cpuTime.ts";
+import {
+  formatProcessName,
+  formatShortProcessName,
+} from "../../components/settings/DiagnosticsSettings.logic.ts";
+import { formatDuration } from "../../components/settings/diagnosticsDuration.ts";
+import { toastManager } from "../../components/ui/toast.tsx";
+import {
+  buildRedactedDiagnosticSnapshot,
+  classifyProviderHealth,
+  resolveConnectionStatus,
+  sanitizeDriverId,
+  sanitizeTransportState,
+  serializeRedactedDiagnosticSnapshot,
+  summarizeProvidersByDriver,
+  type DeveloperDiagnosticsData,
+} from "./developerDiagnostics.ts";
+import { DeveloperSettingsScreen } from "./DeveloperSettingsScreen.tsx";
+import { V1I18n } from "./i18n.tsx";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+let cleanup: (() => void) | null = null;
+
+function makeSampleData(overrides: Partial<DeveloperDiagnosticsData> = {}): DeveloperDiagnosticsData {
+  return {
+    transportState: "open",
+    demoMode: false,
+    desktop: true,
+    everConnected: true,
+    disconnectCount: 2,
+    outboxLength: 1,
+    fromCache: false,
+    cardsCaughtUp: true,
+    build: {
+      commit: "6b9be62e7cc1234567890",
+      branch: "goat2",
+      builtAt: "2026-11-30T17:30:00Z",
+      dirty: false,
+    },
+    store: {
+      threads: 14,
+      activeRunningThreads: 3,
+      needsYouThreads: 2,
+      queuedThreads: 1,
+      failedThreads: 0,
+      bots: 4,
+      projects: 5,
+      projectsAvailable: true,
+    },
+    providers: [
+      { driver: "codex", enabled: true, installed: true, probeStatus: "ready", authStatus: "authenticated" },
+      { driver: "codex", enabled: true, installed: true, probeStatus: "ready", authStatus: "authenticated" },
+      { driver: "claudeAgent", enabled: true, installed: true, probeStatus: "warning", authStatus: "unauthenticated" },
+      { driver: "omo", enabled: true, installed: true, probeStatus: "error", authStatus: "unknown" },
+      { driver: "grok", enabled: false, installed: true, probeStatus: "ready", authStatus: "authenticated" },
+    ],
+    providersUnavailable: false,
+    sessionUptimeMs: 12_500,
+    capturedAt: "2026-11-30T17:45:00Z",
+    ...overrides,
+  };
+}
+
+beforeEach(() => {
+  setGoat2Location({ pathname: SETTINGS_DEVELOPER_PATH, hash: "", search: {}, state: {} });
+  if (typeof globalThis.ResizeObserver === "undefined") {
+    globalThis.ResizeObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+  }
+  if (typeof Element !== "undefined" && typeof Element.prototype.getAnimations !== "function") {
+    Element.prototype.getAnimations = () => [];
+  }
+});
+
+afterEach(() => {
+  cleanup?.();
+  cleanup = null;
+  vi.restoreAllMocks();
+  document.body.innerHTML = "";
+});
+
+function renderDeveloperScreen(
+  data: DeveloperDiagnosticsData,
+  onSnapshotCopied?: (json: string) => void,
+) {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  act(() => {
+    root.render(
+      createElement(
+        V1I18n,
+        null,
+        createElement(DeveloperSettingsScreen, { data, ...(onSnapshotCopied ? { onSnapshotCopied } : {}) }),
+      ),
+    );
+  });
+  cleanup = () => {
+    act(() => root.unmount());
+    container.remove();
+  };
+  return container;
+}
+
+describe("Settings › Developer", () => {
+  it("marks /settings/developer as live in SettingsNav and searchable in CommandPalette", () => {
+    const entry = settingsSection(SETTINGS_DEVELOPER_PATH);
+    expect(entry).not.toBeNull();
+    expect(entry?.label).toBe("Developer");
+    expect(entry?.live).toBe(true);
+    expect(
+      SETTINGS_GROUPS.flatMap((g) => g.sections).some(
+        (s) => s.path === SETTINGS_DEVELOPER_PATH && s.live,
+      ),
+    ).toBe(true);
+
+    const byDeveloper = searchSettings("developer", LIVE_SETTINGS_SEARCH_ITEMS);
+    expect(byDeveloper.some((item) => item.to === SETTINGS_DEVELOPER_PATH)).toBe(true);
+
+    const byDiagnostics = searchSettings("diagnostics", LIVE_SETTINGS_SEARCH_ITEMS);
+    expect(byDiagnostics.some((item) => item.to === SETTINGS_DEVELOPER_PATH)).toBe(true);
+  });
+
+  it("resolves host connection status across connected, demo, connecting, and disconnected", () => {
+    expect(resolveConnectionStatus({ transportState: "open", demoMode: false })).toBe("connected");
+    expect(resolveConnectionStatus({ transportState: "open", demoMode: true })).toBe("demo");
+    expect(resolveConnectionStatus({ transportState: "connecting", demoMode: false })).toBe("connecting");
+    expect(resolveConnectionStatus({ transportState: "connecting", demoMode: true })).toBe("connecting");
+    expect(resolveConnectionStatus({ transportState: "closed", demoMode: false })).toBe("disconnected");
+    expect(resolveConnectionStatus({ transportState: "closed", demoMode: true })).toBe("disconnected");
+  });
+
+  it("summarizes provider health counts per driver accurately", () => {
+    expect(
+      classifyProviderHealth({
+        driver: "claudeAgent",
+        enabled: true,
+        installed: true,
+        probeStatus: "warning",
+        authStatus: "unauthenticated",
+      }),
+    ).toBe("needsSignIn");
+
+    const summary = summarizeProvidersByDriver(makeSampleData().providers);
+    expect(summary.status).toBe("loaded");
+    expect(summary.totals).toEqual({
+      total: 5,
+      enabled: 4,
+      ready: 2,
+      needsSignIn: 1,
+      warning: 0,
+      error: 1,
+      disabled: 1,
+    });
+    expect(summary.byDriver.map((d) => d.driver)).toEqual(["claudeAgent", "codex", "grok", "omo"]);
+    expect(summary.byDriver.find((d) => d.driver === "codex")).toEqual({
+      driver: "codex",
+      total: 2,
+      ready: 2,
+      needsSignIn: 0,
+      warning: 0,
+      error: 0,
+      disabled: 0,
+    });
+
+    expect(summarizeProvidersByDriver(null).status).toBe("loading");
+    expect(summarizeProvidersByDriver(null, true).status).toBe("unavailable");
+  });
+
+  it("strictly redacts secrets, prompts, credentials, emails, URLs, and file paths from diagnostic JSON", () => {
+    const secrets = [
+      "SUPER_SECRET_PROMPT_TEXT_12345",
+      "sk-ant-api03-SECRETTOKEN9999",
+      "Bearer eyJhbGciOiJIUzI1NiJ9.secret",
+      "alice.private@corp.example.com",
+      "/Users/alice/.ssh/id_ed25519",
+      "ws://127.0.0.1:9999?token=topsecret",
+      "https://oauth.example.com/callback?code=987654",
+    ];
+
+    const poisonedInput = {
+      ...makeSampleData({
+        build: {
+          commit: "sk-ant-api03-SECRETTOKEN9999",
+          branch: "https://oauth.example.com/callback?code=987654",
+          builtAt: "not-a-timestamp /Users/alice/.ssh/id_ed25519",
+          dirty: true,
+        },
+        providers: [
+          {
+            driver: "codex?token=topsecret",
+            enabled: true,
+            installed: true,
+            probeStatus: "ready",
+            authStatus: "authenticated",
+            // Extra sensitive properties simulating an accidental raw object pass-through:
+            email: "alice.private@corp.example.com",
+            binaryPath: "/Users/alice/.ssh/id_ed25519",
+            message: "Bearer eyJhbGciOiJIUzI1NiJ9.secret",
+            authorizationUrl: "https://oauth.example.com/callback?code=987654",
+          } as unknown as NonNullable<DeveloperDiagnosticsData["providers"]>[number],
+        ],
+      }),
+      // Extra poisoned top-level fields:
+      prompt: "SUPER_SECRET_PROMPT_TEXT_12345",
+      token: "sk-ant-api03-SECRETTOKEN9999",
+      wsUrl: "ws://127.0.0.1:9999?token=topsecret",
+      workspaceRoot: "/Users/alice/.ssh/id_ed25519",
+    } as DeveloperDiagnosticsData;
+
+    const json = serializeRedactedDiagnosticSnapshot(poisonedInput, "2026-11-30T17:50:00Z");
+    const parsed = JSON.parse(json) as ReturnType<typeof buildRedactedDiagnosticSnapshot>;
+
+    expect(parsed.schemaVersion).toBe(1);
+    expect(parsed.redacted).toBe(true);
+    expect(parsed.build.commit).toBeNull();
+    expect(parsed.build.branch).toBeNull();
+    expect(parsed.build.builtAt).toBeNull();
+    expect(parsed.providers.byDriver[0]?.driver).toBe("unknown");
+
+    for (const secret of secrets) {
+      expect(json).not.toContain(secret);
+    }
+  });
+
+  it("rejects adversarial emails, absolute paths, API keys, and JWTs in build.branch", () => {
+    const adversarialBranches = [
+      "alice.private@corp.example.com",
+      "/Users/alice/.ssh/id_ed25519",
+      "sk-ant-api03-SECRETTOKEN9999",
+      "feature/sk-proj-secret123456",
+      "ghp_1234567890abcdefghijklmnop",
+      "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.sig",
+      "AIzaSyDummyKeyValue123456",
+      "feature/",
+      "a//b",
+      "../etc/passwd",
+    ];
+
+    for (const branch of adversarialBranches) {
+      const json = serializeRedactedDiagnosticSnapshot(
+        makeSampleData({
+          build: {
+            commit: "6b9be62e7cc",
+            branch,
+            builtAt: "2026-11-30T17:30:00Z",
+            dirty: false,
+          },
+        }),
+        "2026-11-30T17:50:00Z",
+      );
+      const parsed = JSON.parse(json) as ReturnType<typeof buildRedactedDiagnosticSnapshot>;
+      expect(parsed.build.branch).toBeNull();
+      expect(json).not.toContain(branch);
+    }
+
+    const valid = buildRedactedDiagnosticSnapshot(
+      makeSampleData({
+        build: {
+          commit: "6b9be62e7cc",
+          branch: "feat/developer-diag_v1.2",
+          builtAt: "2026-11-30T17:30:00Z",
+          dirty: false,
+        },
+      }),
+      "2026-11-30T17:50:00Z",
+    );
+    expect(valid.build.branch).toBe("feat/developer-diag_v1.2");
+  });
+
+  it("enforces strict runtime allowlists for driver IDs and transportState without throwing", () => {
+    expect(sanitizeDriverId("codex")).toBe("codex");
+    expect(sanitizeDriverId("acpRegistry")).toBe("acpRegistry");
+    expect(sanitizeDriverId("sk-proj-secret-driver-key")).toBe("unknown");
+    expect(sanitizeDriverId(null)).toBe("unknown");
+    expect(sanitizeDriverId(42)).toBe("unknown");
+
+    expect(sanitizeTransportState("open")).toBe("open");
+    expect(sanitizeTransportState("sk-live-transport-secret")).toBe("closed");
+    expect(sanitizeTransportState(undefined)).toBe("closed");
+
+    const poisoned = makeSampleData({
+      transportState: "sk-live-transport-secret" as DeveloperDiagnosticsData["transportState"],
+      providers: [
+        {
+          driver: "sk-proj-secret-driver-key",
+          enabled: true,
+          installed: true,
+          probeStatus: "ready",
+          authStatus: "authenticated",
+        },
+        {
+          driver: null as unknown as string,
+          enabled: true,
+          installed: true,
+          probeStatus: "ready",
+          authStatus: "authenticated",
+        },
+      ],
+    });
+
+    const json = serializeRedactedDiagnosticSnapshot(poisoned, "2026-11-30T17:50:00Z");
+    const parsed = JSON.parse(json) as ReturnType<typeof buildRedactedDiagnosticSnapshot>;
+
+    expect(parsed.runtime.transportState).toBe("closed");
+    expect(parsed.runtime.connectionStatus).toBe("disconnected");
+    expect(parsed.providers.byDriver).toEqual([
+      {
+        driver: "unknown",
+        total: 2,
+        ready: 2,
+        needsSignIn: 0,
+        warning: 0,
+        error: 0,
+        disabled: 0,
+      },
+    ]);
+    expect(json).not.toContain("sk-live-transport-secret");
+    expect(json).not.toContain("sk-proj-secret-driver-key");
+  });
+
+  it("renders live connection, store, build, provider health, and honest P6-H notice", () => {
+    const container = renderDeveloperScreen(makeSampleData());
+
+    expect(container.querySelector('[data-testid="developer-connection-badge"]')?.textContent).toBe("Connected");
+    expect(container.querySelector('[data-testid="stat-host-status"]')?.textContent).toContain("Connected");
+    expect(container.querySelector('[data-testid="stat-disconnect-count"]')?.textContent).toContain("2");
+    expect(container.querySelector('[data-testid="stat-outbox-length"]')?.textContent).toContain("1");
+    expect(container.querySelector('[data-testid="stat-view-uptime"]')?.textContent).toContain("12.5 s");
+
+    expect(container.querySelector('[data-testid="stat-store-threads"]')?.textContent).toContain("14");
+    expect(container.querySelector('[data-testid="stat-store-running"]')?.textContent).toContain("3");
+    expect(container.querySelector('[data-testid="stat-store-bots"]')?.textContent).toContain("4");
+    expect(container.querySelector('[data-testid="stat-store-projects"]')?.textContent).toContain("5");
+
+    expect(container.querySelector('[data-testid="stat-build-commit"]')?.textContent).toContain("6b9be62");
+    expect(container.querySelector('[data-testid="stat-build-branch"]')?.textContent).toContain("goat2");
+    expect(container.querySelector('[data-testid="stat-build-dirty"]')?.textContent).toContain("Clean");
+
+    expect(container.querySelector('[data-testid="stat-providers-ready"]')?.textContent).toContain("2");
+    expect(container.querySelector('[data-testid="stat-providers-signin"]')?.textContent).toContain("1");
+    expect(container.querySelector('[data-testid="stat-providers-error"]')?.textContent).toContain("1");
+    expect(container.querySelector('[data-testid="stat-providers-disabled"]')?.textContent).toContain("1");
+
+    const table = container.querySelector('[data-testid="developer-provider-table"]');
+    expect(table).not.toBeNull();
+    expect(table?.querySelector('[data-provider-driver="codex"]')?.textContent).toContain("Codex");
+    expect(table?.querySelector('[data-provider-driver="claudeAgent"]')?.textContent).toContain("Claude");
+
+    const notice = container.querySelector('[data-testid="developer-p6h-notice"]');
+    expect(notice?.textContent).toContain("P6-H");
+    expect(notice?.textContent).toContain("CPU and memory telemetry");
+    expect(notice?.textContent).toContain("trace spans");
+    expect(notice?.textContent).toContain("log tail streaming");
+  });
+
+  it("copies a strictly redacted diagnostic JSON snapshot on click", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const onCopied = vi.fn();
+    const container = renderDeveloperScreen(makeSampleData(), onCopied);
+    const button = container.querySelector<HTMLButtonElement>('[data-testid="developer-copy-json"]');
+    expect(button).not.toBeNull();
+
+    await act(async () => {
+      button!.click();
+      await Promise.resolve();
+    });
+
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(onCopied).toHaveBeenCalledTimes(1);
+    const copied = writeText.mock.calls[0]![0] as string;
+    const parsed = JSON.parse(copied) as ReturnType<typeof buildRedactedDiagnosticSnapshot>;
+    expect(parsed.redacted).toBe(true);
+    expect(parsed.runtime.connectionStatus).toBe("connected");
+    expect(parsed.runtime.disconnectCount).toBe(2);
+    expect(parsed.runtime.outboxLength).toBe(1);
+    expect(parsed.build.commit).toBe("6b9be62e7cc1234567890");
+    expect(parsed.store.threads).toBe(14);
+    expect(parsed.store.activeRunningThreads).toBe(3);
+    expect(parsed.providers.totals.ready).toBe(2);
+    expect(parsed.telemetryScope.hostProcessTelemetry).toBe("planned_p6_h");
+  });
+
+  it("shows an error toast and does not fire onSnapshotCopied when clipboard copy fails", async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error("Clipboard permission denied"));
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    const execCommandSpy = vi.fn().mockReturnValue(false);
+    Object.defineProperty(document, "execCommand", {
+      configurable: true,
+      value: execCommandSpy,
+    });
+    const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const toastSpy = vi.spyOn(toastManager, "add");
+
+    const onCopied = vi.fn();
+    const container = renderDeveloperScreen(makeSampleData(), onCopied);
+    const button = container.querySelector<HTMLButtonElement>('[data-testid="developer-copy-json"]');
+    expect(button).not.toBeNull();
+
+    await act(async () => {
+      button!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(onCopied).not.toHaveBeenCalled();
+    expect(button!.textContent).toContain("Copy diagnostic JSON");
+    expect(toastSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "error",
+        title: "Could not copy diagnostic JSON",
+      }),
+    );
+    expect(consoleErrorSpy).toHaveBeenCalled();
+  });
+
+  it("renders per-driver warning counts so status cells sum accurately to Total", () => {
+    const container = renderDeveloperScreen(
+      makeSampleData({
+        providers: [
+          { driver: "acpRegistry", enabled: true, installed: true, probeStatus: "ready", authStatus: "authenticated" },
+          { driver: "acpRegistry", enabled: true, installed: true, probeStatus: "warning", authStatus: "authenticated" },
+        ],
+      }),
+    );
+
+    const headers = [...container.querySelectorAll('[data-testid="developer-provider-table"] thead th')].map((th) =>
+      th.textContent?.trim(),
+    );
+    expect(headers).toEqual(["Driver", "Ready", "Needs sign-in", "Warning", "Error", "Disabled", "Total"]);
+
+    const acpRow = container.querySelector('[data-provider-driver="acpRegistry"]');
+    const cells = [...(acpRow?.querySelectorAll("td") ?? [])].slice(1).map((td) => Number(td.textContent?.trim()));
+    // [ready, needsSignIn, warning, error, disabled, total]
+    expect(cells).toEqual([1, 0, 1, 0, 0, 2]);
+  });
+
+  it("handles missing build metadata and loading/unavailable providers cleanly", () => {
+    const container = renderDeveloperScreen(
+      makeSampleData({
+        demoMode: true,
+        desktop: false,
+        build: null,
+        providers: null,
+        providersUnavailable: true,
+      }),
+    );
+
+    expect(container.querySelector('[data-testid="developer-connection-badge"]')?.textContent).toBe("Demo");
+    expect(container.querySelector('[data-testid="stat-build-commit"]')?.textContent).toContain("—");
+    expect(container.querySelector('[data-testid="developer-providers-unavailable"]')).not.toBeNull();
+  });
+
+  it("preserves verbatim lifted GOAT 1 diagnostic formatting utilities", () => {
+    expect(formatDuration(450)).toBe("450 ms");
+    expect(formatDuration(2_500)).toBe("2.50 s");
+    expect(formatCpuTime(12.34)).toBe("12.3s");
+    expect(formatCpuTimeMs(65_000)).toBe("1.08m");
+    expect(formatProcessName("/usr/local/bin/goat-host --port 8080")).toBe("goat-host");
+    expect(formatShortProcessName("short-proc")).toBe("short-proc");
+  });
+});
