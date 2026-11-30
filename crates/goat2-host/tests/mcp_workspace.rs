@@ -2,7 +2,9 @@ use goat2_contracts::{
     EngineConfig, FollowUpMode, ItemId, LogEvent, ParentRef, ProjectId, ProjectText, RunId,
     ThreadChanged, ThreadCreated, ThreadId, ThreadKind, ThreadWorkspace,
 };
-use goat2_host::api::{Caller, McpHost, SurfaceResult, WorkspaceListArgs, WorkspaceReadArgs};
+use goat2_host::api::{
+    Caller, McpHost, SurfaceResult, WorkspaceListArgs, WorkspaceReadArgs, WorkspaceSearchArgs,
+};
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use goat2_host::projects::{ProjectCreate, Projects, ProjectsOptions};
@@ -189,6 +191,64 @@ async fn workspace_reads_lists_and_authorizes_real_files() {
     project.project_id = Some(ProjectId::new("other"));
     assert_eq!(
         failure(host.workspace_read(&caller, project).await)["reason"],
+        "not_your_project"
+    );
+    let mut search = WorkspaceSearchArgs {
+        project_id: None,
+        thread_id: None,
+        query: "file".into(),
+        limit: None,
+        kind: None,
+        case_sensitive: None,
+        whole_word: None,
+        use_regex: None,
+    };
+    let names = value(host.workspace_search(&caller, search.clone()).await);
+    assert!(
+        names["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["path"] == "file.txt")
+    );
+    search.query = "git".into();
+    let names = value(host.workspace_search(&caller, search.clone()).await);
+    assert!(
+        names["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| !e["path"].as_str().unwrap().contains(".git"))
+    );
+    search.query = "abcdefghij".into();
+    search.kind = Some("content".into());
+    let contents = value(host.workspace_search(&caller, search.clone()).await);
+    assert!(
+        contents["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["path"] == "file.txt" && m["lineNumber"] == 1)
+    );
+    search.kind = None;
+    search.query = "child".into();
+    search.thread_id = Some(ThreadId::from("child"));
+    assert!(
+        value(host.workspace_search(&caller, search.clone()).await)["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["path"] == "child.txt")
+    );
+    search.thread_id = Some(ThreadId::from("stranger"));
+    assert_eq!(
+        failure(host.workspace_search(&caller, search.clone()).await)["reason"],
+        "not_your_child"
+    );
+    search.thread_id = None;
+    search.project_id = Some(ProjectId::new("other"));
+    assert_eq!(
+        failure(host.workspace_search(&caller, search).await)["reason"],
         "not_your_project"
     );
     let listing = value(
