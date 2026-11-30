@@ -567,7 +567,13 @@ func TestAPeerThatStopsReadingIsDroppedWithItsGoroutines(t *testing.T) {
 	rs := relaytest.NewWithLimits(l)
 	done := make(chan string, 16)
 	rs.Relay.Hooks.OnSocketDone = func(nodeID, role string) { done <- role }
-	rs.Start()
+	// The relay's send buffers stay small: a kernel that autotunes them up to the 4 MiB window (Linux tcp_wmem)
+	// would otherwise take the whole window from a slow writer (-race) and the write to the stuck client never blocks.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs.StartOn(smallSendBuffers{ln})
 	t.Cleanup(rs.Close)
 	n := ready(t, rs, nodeOpts{})
 	stuckClient(t, rs, n.nodeID)
@@ -752,4 +758,15 @@ func TestLimitsLeftZeroMeanTheContractDefaults(t *testing.T) {
 	if got := <-c.texts; got != "pong" {
 		t.Fatalf("got %q, want pong", got)
 	}
+}
+
+// smallSendBuffers accepts TCP connections with a 16 KiB send buffer.
+type smallSendBuffers struct{ net.Listener }
+
+func (l smallSendBuffers) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if tc, ok := c.(*net.TCPConn); ok {
+		tc.SetWriteBuffer(16 << 10)
+	}
+	return c, err
 }

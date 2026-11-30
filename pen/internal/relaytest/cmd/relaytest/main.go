@@ -34,10 +34,11 @@ func main() {
 	homeOut := flag.String("home-out", "", "with -members: write the node under test's state folder here")
 	name := flag.String("name", "observed", "with -home-out: the node under test's name")
 	events := flag.String("events", "", "write the JSON-lines event log to this file")
-	serviceMap := flag.String("service-map", "", "with -members: file of \"<nodeId|*> <host:port or /unix/path>\" lines; fake members pipe accepted service streams there")
+	serviceMap := flag.String("service-map", "", "with -members: file of \"<nodeId|#i|*> <host:port or /unix/path>\" lines (#i: the i-th fake member, see -members-out); fake members pipe accepted service streams there")
+	membersOut := flag.String("members-out", "", "with -members: write \"<i> <nodeId>\" per fake member to this file before members_ready")
 	flag.Parse()
-	if (*homeOut != "" || *serviceMap != "") && *members == 0 {
-		fail(fmt.Errorf("-home-out and -service-map need -members"))
+	if (*homeOut != "" || *serviceMap != "" || *membersOut != "") && *members == 0 {
+		fail(fmt.Errorf("-home-out, -service-map and -members-out need -members"))
 	}
 	ln, err := net.Listen("tcp", *addr)
 	if err != nil {
@@ -109,6 +110,11 @@ func main() {
 		}
 		if fleet, err = relaytest.StartFleet(ctx, url, *members, opt); err != nil {
 			abort(err)
+		}
+		if *membersOut != "" {
+			if err := fleet.WriteMembers(*membersOut); err != nil {
+				abort(err)
+			}
 		}
 		rctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		err = fleet.WaitReady(rctx, s)

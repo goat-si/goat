@@ -4,6 +4,7 @@ package relaytest
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -199,6 +200,15 @@ func NewWithLimits(l relayserver.Limits) *Server {
 // Start serves an unstarted relay on 127.0.0.1.
 func (s *Server) Start() {
 	s.http = httptest.NewServer(s.Relay)
+	s.URL = s.http.URL
+}
+
+// StartOn serves an unstarted relay on ln (a test that shapes its sockets, such as their buffers).
+func (s *Server) StartOn(ln net.Listener) {
+	s.http = httptest.NewUnstartedServer(s.Relay)
+	s.http.Listener.Close()
+	s.http.Listener = ln
+	s.http.Start()
 	s.URL = s.http.URL
 }
 

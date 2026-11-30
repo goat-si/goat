@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -117,7 +119,8 @@ func TestAFleetAnswersTheNodeUnderTestAndLogsEachEvent(t *testing.T) {
 	rs.Log = NewEventLog(&buf)
 	home := t.TempDir()
 	fctx, stop := context.WithCancel(ctx)
-	f, err := StartFleet(fctx, rs.URL, 12, FleetOptions{Home: home, Name: "box", Log: rs.Log, ServiceMap: map[string]string{"*": echoServer(t)}})
+	// Only member 6 (Members[5], the target below) has a program behind it.
+	f, err := StartFleet(fctx, rs.URL, 12, FleetOptions{Home: home, Name: "box", Log: rs.Log, ServiceMap: map[string]string{"#6": echoServer(t)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,6 +177,15 @@ func TestAFleetAnswersTheNodeUnderTestAndLogsEachEvent(t *testing.T) {
 	if got.String() != "mesh_hello" {
 		t.Fatalf("the mapped program answered %q", got.String())
 	}
+	// Member 2 has no entry: it ends the stream.
+	target = f.Members[1]
+	if sec, err = open(id, session.Payload{V: 1, Stream: "service", Name: "goat2"}); err == nil {
+		err = stream.Splice(ctx, sec, strings.NewReader("x"), io.Discard, nil)
+	}
+	if err == nil {
+		t.Fatal("an unmapped member's service stream ended cleanly")
+	}
+	target = f.Members[5]
 
 	stranger, _ := ident.Generate(nil)
 	if _, err := open(stranger, session.Payload{V: 1, Stream: "mesh"}); err == nil {
@@ -181,7 +193,7 @@ func TestAFleetAnswersTheNodeUnderTestAndLogsEachEvent(t *testing.T) {
 	}
 
 	// The fake members log their close after the caller's end; wait for it.
-	want := map[string]bool{"members_ready": false, "session_close": false, "service_close": false, "session_refused": false, "socket_open": false, "msg": false, "uplink": false}
+	want := map[string]bool{"members_ready": false, "session_close": false, "service_close": false, "service_ended": false, "session_refused": false, "socket_open": false, "msg": false, "uplink": false}
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		var last int64 = -1
@@ -198,7 +210,8 @@ func TestAFleetAnswersTheNodeUnderTestAndLogsEachEvent(t *testing.T) {
 			case "session_close":
 				want[ev] = want[ev] || e["stream"] == "mesh" && e["from"] == f.Observed.NodeID() && e["to"] == target.NodeID() && e["ok"] == true
 			case "service_close":
-				want[ev] = want[ev] || e["name"] == "goat2" && e["result"] == "piped" && e["bytes_in"].(float64) == 10 && e["bytes_out"].(float64) == 10
+				want[ev] = want[ev] || e["name"] == "goat2" && e["to"] == f.Members[5].NodeID() && e["result"] == "piped" && e["bytes_in"].(float64) == 10 && e["bytes_out"].(float64) == 10
+				want["service_ended"] = want["service_ended"] || e["to"] == f.Members[1].NodeID() && e["result"] == "ended"
 			default:
 				if _, ok := want[ev]; ok {
 					want[ev] = true
@@ -221,7 +234,45 @@ func TestAFleetAnswersTheNodeUnderTestAndLogsEachEvent(t *testing.T) {
 	}
 	rs.Log.Summary()
 	evs := buf.events(t)
-	if s := evs[len(evs)-1]; s["ev"] != "summary" || s["totals"].(map[string]any)["service_close"].(float64) != 1 {
+	if s := evs[len(evs)-1]; s["ev"] != "summary" || s["totals"].(map[string]any)["service_close"].(float64) != 2 {
 		t.Fatalf("last line %v", s)
+	}
+}
+
+// A harness maps members by their place before their ids exist, and reads the ids from WriteMembers' file.
+func TestServiceMapsNameMembersByPlaceAndWriteMembersListsThem(t *testing.T) {
+	dir := t.TempDir()
+	path := dir + "/map.txt"
+	text := "# fake remotes\n#1 127.0.0.1:9001\n#12 /tmp/r12.sock  # unix\n* 127.0.0.1:9000\n\n"
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m, err := ReadServiceMap(path)
+	if err != nil || len(m) != 3 || m["#1"] != "127.0.0.1:9001" || m["#12"] != "/tmp/r12.sock" || m["*"] != "127.0.0.1:9000" {
+		t.Fatalf("read %v, %v", m, err)
+	}
+	for _, bad := range []string{"#0 a:1\n", "#01 a:1\n", "nodeid a:1\n", "#1\n"} {
+		os.WriteFile(path, []byte(bad), 0o644)
+		if _, err := ReadServiceMap(path); err == nil {
+			t.Fatalf("%q was taken", bad)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if _, err := StartFleet(ctx, "http://127.0.0.1:1", 3, FleetOptions{ServiceMap: map[string]string{"#4": "a:1"}}); err == nil {
+		t.Fatal("#4 was taken for a fleet of 3")
+	}
+	f, err := StartFleet(ctx, "http://127.0.0.1:1", 3, FleetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { cancel(); f.Close() }()
+	if err := f.WriteMembers(dir + "/members.txt"); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(dir + "/members.txt")
+	want := fmt.Sprintf("1 %s\n2 %s\n3 %s\n", f.Members[0].NodeID(), f.Members[1].NodeID(), f.Members[2].NodeID())
+	if string(b) != want {
+		t.Fatalf("members file %q, want %q", b, want)
 	}
 }

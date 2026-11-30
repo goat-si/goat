@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -40,7 +41,8 @@ type Fleet struct {
 
 	store   *mesh.Store
 	log     *EventLog
-	service map[string]string // fake member nodeId (or "*") -> address
+	service map[string]string // fake member nodeId, "#<i>" or "*" -> address
+	index   map[string]int    // fake member nodeId -> i, its 1-based place in Members
 	uplinks []*relay.Uplink
 	wg      sync.WaitGroup
 }
@@ -54,8 +56,10 @@ type FleetOptions struct {
 	Name string
 	// Log receives the fake members' events (nil: none).
 	Log *EventLog
-	// ServiceMap maps a fake member's nodeId, or "*" for all, to the address its service streams are piped to:
-	// host:port for TCP, or a path for a unix socket. A member with no entry ends each service stream it accepts.
+	// ServiceMap maps a fake member to the address its service streams are piped to (host:port for TCP, or a path
+	// for a unix socket): by its nodeId, by "#<i>" for Members[i-1] (creation order, so a harness can map members
+	// before their ids exist; WriteMembers lists them), or "*" for all; that is also the order of precedence. A
+	// member with no entry ends each service stream it accepts.
 	ServiceMap map[string]string
 }
 
@@ -72,6 +76,11 @@ func StartFleet(ctx context.Context, relayURL string, n int, opt FleetOptions) (
 		return nil, fmt.Errorf("relaytest: %q is not a node name", name)
 	}
 	f := &Fleet{log: opt.Log, service: opt.ServiceMap}
+	for k := range opt.ServiceMap {
+		if i, ok := memberKey(k); ok && (i < 1 || i > n) {
+			return nil, fmt.Errorf("relaytest: service map entry %s names no member of %d", k, n)
+		}
+	}
 	var st *state.Store
 	var err error
 	if opt.Home != "" {
@@ -90,6 +99,10 @@ func StartFleet(ctx context.Context, relayURL string, n int, opt FleetOptions) (
 			return nil, err
 		}
 		f.Members = append(f.Members, id)
+	}
+	f.index = make(map[string]int, n)
+	for i, id := range f.Members {
+		f.index[id.NodeID()] = i + 1
 	}
 	if err := f.build(name); err != nil {
 		return nil, err
@@ -234,6 +247,32 @@ func (f *Fleet) NodeIDs() []string {
 	return out
 }
 
+// WriteMembers writes path with one "<i> <nodeId>" line per fake member, i from 1 in creation order (the "#<i>"
+// keys of a service map); it replaces path in one rename.
+func (f *Fleet) WriteMembers(path string) error {
+	var b strings.Builder
+	for i, id := range f.Members {
+		fmt.Fprintf(&b, "%d %s\n", i+1, id.NodeID())
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(b.String()), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// memberKey reads a "#<i>" service map key.
+func memberKey(k string) (int, bool) {
+	if !strings.HasPrefix(k, "#") {
+		return 0, false
+	}
+	i, err := strconv.Atoi(k[1:])
+	if err != nil || k[1:] != strconv.Itoa(i) {
+		return -1, true
+	}
+	return i, true
+}
+
 // WaitReady returns once every fake member's uplink is authenticated at rs and logs {"ev":"members_ready","n":N}.
 func (f *Fleet) WaitReady(ctx context.Context, rs *Server) error {
 	for _, id := range f.Members {
@@ -300,6 +339,9 @@ func (f *Fleet) serveService(ctx context.Context, sec *session.Secure, from, to 
 	f.log.Emit("service_open", "from", from, "to", to, "name", name)
 	addr := f.service[to]
 	if addr == "" {
+		addr = f.service["#"+strconv.Itoa(f.index[to])]
+	}
+	if addr == "" {
 		addr = f.service["*"]
 	}
 	var in, out atomic.Int64
@@ -361,7 +403,8 @@ func (c countWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// ReadServiceMap reads a -service-map file: one "<nodeId|*> <address>" per line, # comments and blank lines skipped.
+// ReadServiceMap reads a -service-map file: one "<nodeId|#i|*> <address>" per line. A line whose first word starts
+// with "#" not followed by a digit is a comment, as is anything from a word starting with "#" after the address.
 func ReadServiceMap(path string) (map[string]string, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -371,16 +414,19 @@ func ReadServiceMap(path string) (map[string]string, error) {
 	out := map[string]string{}
 	sc := bufio.NewScanner(file)
 	for line := 1; sc.Scan(); line++ {
-		text := sc.Text()
-		if i := strings.IndexByte(text, '#'); i >= 0 {
-			text = text[:i]
+		fields := strings.Fields(sc.Text())
+		for j := 1; j < len(fields); j++ {
+			if strings.HasPrefix(fields[j], "#") {
+				fields = fields[:j]
+				break
+			}
 		}
-		fields := strings.Fields(text)
-		if len(fields) == 0 {
+		if len(fields) == 0 || strings.HasPrefix(fields[0], "#") && (len(fields[0]) == 1 || fields[0][1] < '0' || fields[0][1] > '9') {
 			continue
 		}
-		if len(fields) != 2 || fields[0] != "*" && !ident.ValidNodeID(fields[0]) {
-			return nil, fmt.Errorf("%s:%d: want \"<nodeId|*> <address>\"", path, line)
+		i, indexed := memberKey(fields[0])
+		if len(fields) != 2 || indexed && i < 1 || !indexed && fields[0] != "*" && !ident.ValidNodeID(fields[0]) {
+			return nil, fmt.Errorf("%s:%d: want \"<nodeId|#i|*> <address>\"", path, line)
 		}
 		out[fields[0]] = fields[1]
 	}
