@@ -1715,167 +1715,19 @@ pub fn rfc3339_now() -> String {
     format_rfc3339_ms(now_ms())
 }
 
-pub fn format_rfc3339_ms(ms: i64) -> String {
-    let secs = ms.div_euclid(1000);
-    let millis = ms.rem_euclid(1000);
-    let days = secs.div_euclid(86_400);
-    let rem = secs.rem_euclid(86_400);
-    let (y, m, d) = civil_from_days(days);
-    format!(
-        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{millis:03}Z",
-        rem / 3600,
-        rem % 3600 / 60,
-        rem % 60
-    )
-}
+pub use goat2_engine_support::time::format_rfc3339_ms;
 
-/// `YYYY-MM-DDTHH:MM:SS[.fff…](Z|±HH:MM)` to epoch milliseconds; anything else (impossible
-/// dates, bad offsets, trailing text) is None.
+/// Parse a timestamp using the Codex rules.
 pub fn parse_rfc3339_ms(text: &str) -> Option<i64> {
-    let b = text.as_bytes();
-    let num = |s: usize, n: usize| -> Option<i64> {
-        let part = text.get(s..s + n)?;
-        part.bytes()
-            .all(|c| c.is_ascii_digit())
-            .then(|| part.parse().ok())
-            .flatten()
-    };
-    if b.len() < 20
-        || b[4] != b'-'
-        || b[7] != b'-'
-        || !matches!(b[10], b'T' | b't')
-        || b[13] != b':'
-        || b[16] != b':'
-    {
-        return None;
-    }
-    let (y, mo, d, h, mi, s) = (
-        num(0, 4)?,
-        num(5, 2)?,
-        num(8, 2)?,
-        num(11, 2)?,
-        num(14, 2)?,
-        num(17, 2)?,
-    );
-    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-    let month_days = [
-        31,
-        if leap { 29 } else { 28 },
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-    ];
-    if !(1..=12).contains(&mo)
-        || d < 1
-        || d > month_days[(mo - 1) as usize]
-        || h > 23
-        || mi > 59
-        || s > 59
-    {
-        return None;
-    }
-    let mut i = 19;
-    let mut millis = 0;
-    if b.get(i) == Some(&b'.') {
-        i += 1;
-        let start = i;
-        while b.get(i).is_some_and(u8::is_ascii_digit) {
-            i += 1;
-        }
-        if i == start {
-            return None;
-        }
-        let padded: String = text[start..i]
-            .chars()
-            .chain(std::iter::repeat('0'))
-            .take(3)
-            .collect();
-        millis = padded.parse::<i64>().ok()?;
-    }
-    let offset_min = match *b.get(i)? {
-        b'Z' | b'z' => {
-            i += 1;
-            0
-        }
-        sign @ (b'+' | b'-') => {
-            if b.get(i + 3) != Some(&b':') {
-                return None;
-            }
-            let (oh, om) = (num(i + 1, 2)?, num(i + 4, 2)?);
-            if oh > 23 || om > 59 {
-                return None;
-            }
-            i += 6;
-            if sign == b'+' {
-                oh * 60 + om
-            } else {
-                -(oh * 60 + om)
-            }
-        }
-        _ => return None,
-    };
-    if i != b.len() {
-        return None;
-    }
-    let days = days_from_civil(y, mo, d);
-    Some(((days * 86_400 + h * 3600 + mi * 60 + s) - offset_min * 60) * 1000 + millis)
-}
-
-// Howard Hinnant's civil calendar algorithms.
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
-fn civil_from_days(z: i64) -> (i64, i64, i64) {
-    let z = z + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
-    (y, m, d)
+    goat2_engine_support::time::parse_rfc3339_ms(
+        text,
+        goat2_engine_support::time::ParseMode::Strict,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn time_round_trips() {
-        assert_eq!(format_rfc3339_ms(0), "1970-01-01T00:00:00.000Z");
-        assert_eq!(
-            format_rfc3339_ms(1_795_872_371_052),
-            "2026-11-28T13:26:11.052Z"
-        );
-        assert_eq!(
-            parse_rfc3339_ms("2026-11-28T13:26:11.052Z"),
-            Some(1_795_872_371_052)
-        );
-        assert_eq!(
-            parse_rfc3339_ms("2026-11-28T22:26:11.052+09:00"),
-            Some(1_795_872_371_052)
-        );
-        assert_eq!(
-            parse_rfc3339_ms("2026-11-28T13:26:11.052123Z"),
-            Some(1_795_872_371_052)
-        );
-        assert_eq!(parse_rfc3339_ms("not a time"), None);
-    }
 
     #[test]
     fn versions() {
@@ -2309,22 +2161,6 @@ mod tests {
             codex_endpoint(None, Some("https://api.openai.com/v1")),
             None
         );
-    }
-
-    #[test]
-    fn timestamps_are_validated() {
-        for bad in [
-            "2026-02-30T00:00:00Z",
-            "2026-11-28T25:00:00Z",
-            "2026-11-28T13:26:11Zjunk",
-            "2026-11-28T13:26:11+0900",
-            "2026-11-28T13:26:11+24:00",
-            "2026-11-28T13:26:11.Z",
-            "2026-13-01T00:00:00Z",
-        ] {
-            assert_eq!(parse_rfc3339_ms(bad), None, "{bad}");
-        }
-        assert!(parse_rfc3339_ms("2024-02-29T00:00:00Z").is_some());
     }
 
     #[test]

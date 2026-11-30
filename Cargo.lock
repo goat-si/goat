@@ -1144,6 +1144,7 @@ dependencies = [
  "async-trait",
  "goat2-contracts",
  "goat2-engine-api",
+ "goat2-engine-support",
  "goat2-secret-redaction",
  "jsonschema",
  "libc",

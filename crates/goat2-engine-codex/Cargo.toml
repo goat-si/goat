@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 async-trait = "0.1"
+goat2-engine-support = { path = "../goat2-engine-support" }
 goat2-engine-api = { path = "../goat2-engine-api" }
 goat2-contracts = { path = "../goat2-contracts" }
 goat2-secret-redaction = { path = "../goat2-secret-redaction" }
