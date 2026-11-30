@@ -122,13 +122,18 @@ const store = create<Goat2DraftStoreState>()((set, get) => ({
     return { draftsByThreadKey: { ...state.draftsByThreadKey, [key]: { ...draft, files: draft.files.map((file) => file.id === id ? { ...file, uploadEnvironmentId: environmentId, uploadedAttachmentId: attachmentId } : file) } } };
   }),
   markFileUploadMissing: (target, id, environmentId, attachmentId) => {
-    const key = draftKey(target), draft = get().draftsByThreadKey[key];
-    if (!draft?.files.some((file) => file.id === id && file.file === null && file.uploadEnvironmentId === environmentId && file.uploadedAttachmentId === attachmentId)) return false;
-    set((state) => ({ draftsByThreadKey: { ...state.draftsByThreadKey, [key]: { ...draft, files: draft.files.map((file) => {
-      if (file.id !== id) return file;
-      const copy = { ...file }; delete copy.uploadEnvironmentId; delete copy.uploadedAttachmentId; return copy;
-    }) } } }));
-    return true;
+    const key = draftKey(target);
+    let marked = false;
+    set((state) => {
+      const draft = state.draftsByThreadKey[key];
+      if (!draft?.files.some((file) => file.id === id && file.file === null && file.uploadEnvironmentId === environmentId && file.uploadedAttachmentId === attachmentId)) return state;
+      marked = true;
+      return { draftsByThreadKey: { ...state.draftsByThreadKey, [key]: { ...draft, files: draft.files.map((file) => {
+        if (file.id !== id) return file;
+        const copy = { ...file }; delete copy.uploadEnvironmentId; delete copy.uploadedAttachmentId; return copy;
+      }) } } };
+    });
+    return marked;
   },
   setProviderModelOptions: () => {
     throw new Error("GOAT 2 has no v1 composer drafts; pass onModelOptionsChange to TraitsPicker.");

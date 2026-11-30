@@ -30,15 +30,16 @@ export class BrowserSettingsReadError extends Data.TaggedError("BrowserSettingsR
   }
 }
 
-const unavailable = (): Promise<AtomCommandResult<void, BrowserPreviewUnavailableError>> =>
+const unavailable = (message = "In-app browser is available in the GOAT desktop app."): Promise<AtomCommandResult<void, BrowserPreviewUnavailableError>> =>
   Promise.resolve(
     AsyncResult.failure<void, BrowserPreviewUnavailableError>(
-      Cause.fail(new BrowserPreviewUnavailableError({ message: "In-app browser is available in the GOAT desktop app." })),
+      Cause.fail(new BrowserPreviewUnavailableError({ message })),
     ),
   );
 
+// GOAT 2 has no local file preview in the browser tab yet (desktop app included), so this names that, not the app.
 export async function openFileInPreview(_input: object) {
-  return unavailable();
+  return unavailable("File preview isn't available yet.");
 }
 
 export async function openUrlInPreview(input: {
