@@ -2795,6 +2795,77 @@ async fn attention_events_survive_a_restart_and_sequences_continue() {
     );
 }
 
+/// Lane E (C5-22): lost_through counts events retention removed (here at load), survives a
+/// restart, and is not raised by the numbers a restart's reservation block skips.
+#[tokio::test]
+async fn lost_through_counts_retention_and_survives_a_restart_but_not_a_skipped_block() {
+    use goat2_host::bot::alerts;
+    let old = goat2_contracts::ChannelAttentionEvent {
+        bot_id: goat2_contracts::BotId::new("goat"),
+        thread_id: ThreadId::new("thr_old"),
+        request_id: None,
+        request: None,
+        event_id: "thr_old:1:finished:r".into(),
+        sequence: 5,
+        kind: goat2_contracts::ChannelAttentionKind::Finished,
+        generation: 1,
+        occurred_at: "2000-01-01T00:00:00.000Z".into(),
+        bot_name: "GOAT".into(),
+    };
+    let line = format!("{}\n", serde_json::to_string(&old).unwrap());
+    let t = setup_prepared(
+        move |dir| std::fs::write(dir.join("attention.jsonl"), &line).unwrap(),
+        quiet,
+    )
+    .await;
+    let b = alerts::bounds(&t.host).unwrap();
+    assert_eq!((b.oldest_kept, b.newest, b.lost_through), (None, 5, 5));
+    assert_eq!(*alerts::watch(&t.host).borrow(), 5);
+    let t = reopen(t).await;
+    let b = alerts::bounds(&t.host).unwrap();
+    assert_eq!(b.lost_through, 5, "kept across the restart");
+    let (_, id) = bot(&t);
+    say(&t, &id, "lt-1", "ask me").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    t.host.request_ask(&me, decision_args("After?")).await;
+    eventually("one event", || {
+        alerts::events_after(&t.host, 0).unwrap().len() == 1
+    })
+    .await;
+    let e = alerts::events_after(&t.host, 0).unwrap()[0].clone();
+    assert!(
+        e.sequence > 1000,
+        "a restart skips a reserved block: {}",
+        e.sequence
+    );
+    assert_eq!(
+        alerts::bounds(&t.host).unwrap().lost_through,
+        5,
+        "a skipped block is not lost"
+    );
+}
+
+/// Lane E P2: a store that loads after a failed preload moves the watch to its newest at once,
+/// with no new event.
+#[tokio::test]
+async fn a_late_load_moves_the_watch_to_the_newest() {
+    use goat2_host::bot::alerts;
+    let t = setup_prepared(
+        |dir| {
+            std::fs::create_dir(dir.join("attention.jsonl")).unwrap();
+            std::fs::write(dir.join("attention.seq"), r#"{"reserved":1000,"newest":7}"#).unwrap();
+        },
+        quiet,
+    )
+    .await;
+    assert_eq!(*alerts::watch(&t.host).borrow(), 0, "preload failed");
+    assert!(alerts::bounds(&t.host).is_err());
+    std::fs::remove_dir(t.dir.path().join("attention.jsonl")).unwrap();
+    assert_eq!(alerts::bounds(&t.host).unwrap().newest, 7);
+    assert_eq!(*alerts::watch(&t.host).borrow(), 7);
+}
+
 /// Lane E: an event store that cannot be read at start loses no attention event: the ask waits
 /// in memory, and once the file is readable the 2 s settle numbers it with no client reading
 /// the feed.
@@ -2881,7 +2952,9 @@ async fn a_failed_append_never_reuses_its_sequence_after_a_restart() {
         alerts::bounds(&t.host).unwrap(),
         AlertBounds {
             oldest_kept: Some(first.sequence),
-            newest: lost.sequence
+            newest: lost.sequence,
+            // A failed append is not lost to the store's account: no gap is reported for it.
+            lost_through: 0,
         }
     );
     assert_eq!(*alerts::watch(&t.host).borrow(), lost.sequence);

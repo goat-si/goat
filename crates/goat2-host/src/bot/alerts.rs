@@ -63,6 +63,10 @@ pub enum AlertsError {
 pub struct AlertBounds {
     pub oldest_kept: Option<u64>,
     pub newest: u64,
+    /// The highest sequence of any event this store will never deliver: removed by retention,
+    /// or dropped from the queue at its cap. Numbers a reservation block skipped (after a
+    /// restart) never raise it, so a feed reports a gap only when this is past its position.
+    pub lost_through: u64,
 }
 
 /// `attention.seq`.
@@ -70,6 +74,9 @@ pub struct AlertBounds {
 pub struct SeqFile {
     pub reserved: u64,
     pub newest: u64,
+    /// [AlertBounds::lost_through], kept across restarts (absent in older files = 0).
+    #[serde(default)]
+    pub lost_through: u64,
 }
 
 /// Attention events in memory, mirrored to the file.
@@ -90,6 +97,8 @@ pub struct Alerts {
     queued_ids: HashSet<String>,
     /// Queued events dropped at the cap: their sequence numbers are skipped, never handed out.
     lost: u64,
+    /// [AlertBounds::lost_through].
+    lost_through: u64,
     /// The file writer (one thread, in order): the publish path never touches the disk.
     writer: Option<std::sync::mpsc::Sender<FileWrite>>,
 }
@@ -101,6 +110,8 @@ enum FileWrite {
     Rewrite(Vec<ChannelAttentionEvent>),
     /// Reserve sequences below this (nothing to write when already reserved).
     Reserve(u64),
+    /// Raise [SeqFile::lost_through] to this.
+    Lost(u64),
     /// Answered once every earlier write is done (host shutdown).
     Flush(std::sync::mpsc::Sender<()>),
 }
@@ -129,6 +140,16 @@ fn start_writer(
                                 confirmed.fetch_max(seq.reserved, Ordering::SeqCst);
                             }
                             Err(_) => seq = before,
+                        }
+                        (result, Vec::new())
+                    }
+                    FileWrite::Lost(through) if through <= seq.lost_through => (Ok(()), Vec::new()),
+                    FileWrite::Lost(through) => {
+                        let before = seq;
+                        seq.lost_through = through;
+                        let result = write_seq(&seq_path, &seq);
+                        if result.is_err() {
+                            seq = before;
                         }
                         (result, Vec::new())
                     }
@@ -326,6 +347,7 @@ struct Loaded {
     next: u64,
     newest: u64,
     reserved: u64,
+    lost_through: u64,
 }
 
 /// Load the store if it is not loaded. The disk work runs outside the alerts lock, so a publish
@@ -343,8 +365,21 @@ fn ensure_loaded(host: &Host) -> Result<(), AlertsError> {
         a.newest = loaded.newest;
         a.reserved = Arc::new(AtomicU64::new(loaded.reserved));
         a.requested = loaded.reserved;
+        a.lost_through = loaded.lost_through;
         a.loaded = true;
     }
+    // A store loaded after a failed preload: the watch moves to its newest now, not at the next
+    // event (a feed waiting for an all-aged-out gap reads it from here).
+    let newest = a.newest;
+    drop(a);
+    host.inner.bot.alerts_seq.send_if_modified(|seq| {
+        if newest > *seq {
+            *seq = newest;
+            true
+        } else {
+            false
+        }
+    });
     Ok(())
 }
 
@@ -363,12 +398,20 @@ fn read_loaded(host: &Host) -> Result<Loaded, AlertsError> {
         .max(seq.newest);
     let next = (newest + 1).max(seq.reserved).max(1);
     let reserved = next + SEQ_BLOCK;
-    write_seq(&seq_file(host), &SeqFile { reserved, newest }).map_err(|err| {
+    // Retention at load counts as lost (a skipped reservation block does not).
+    let pruned = prune_events(&mut events);
+    let lost_through = seq.lost_through.max(pruned.unwrap_or(0));
+    let record = SeqFile {
+        reserved,
+        newest,
+        lost_through,
+    };
+    write_seq(&seq_file(host), &record).map_err(|err| {
         tracing::warn!(%err, "attention.seq not written");
         AlertsError::Reserve
     })?;
     // A torn line or events past retention leave the file: append never lands after a torn line.
-    if (prune_events(&mut events) || torn)
+    if (pruned.is_some() || torn)
         && let Err(err) = rewrite_events(&file(host), &events)
     {
         tracing::warn!(%err, "attention.jsonl not rewritten");
@@ -379,6 +422,7 @@ fn read_loaded(host: &Host) -> Result<Loaded, AlertsError> {
         next,
         newest,
         reserved,
+        lost_through,
     })
 }
 
@@ -409,6 +453,7 @@ fn writer_of(host: &Host, a: &mut Alerts) -> Option<std::sync::mpsc::Sender<File
         let seq = SeqFile {
             reserved: a.reserved.load(Ordering::SeqCst),
             newest: a.newest,
+            lost_through: a.lost_through,
         };
         a.writer = Some(start_writer(
             file(host),
@@ -467,6 +512,8 @@ fn drain(
             return out;
         }
         a.newest = a.next;
+        a.lost_through = a.next;
+        let _ = writer.send(FileWrite::Lost(a.lost_through));
         a.next += 1;
         a.lost -= 1;
     }
@@ -527,23 +574,38 @@ fn commit(
 
 /// v1 pruneOwner: older than 7 days, or beyond the newest 500. Returns whether anything left.
 fn prune(a: &mut Alerts) -> bool {
-    let changed = prune_events(&mut a.events);
-    if changed {
-        // Dedupe ids go with their events (the id set never outgrows what is kept).
-        a.ids = a.events.iter().map(|e| e.event_id.clone()).collect();
+    let Some(removed) = prune_events(&mut a.events) else {
+        return false;
+    };
+    // Dedupe ids go with their events (the id set never outgrows what is kept).
+    a.ids = a.events.iter().map(|e| e.event_id.clone()).collect();
+    if removed > a.lost_through {
+        a.lost_through = removed;
+        if let Some(writer) = &a.writer {
+            let _ = writer.send(FileWrite::Lost(removed));
+        }
     }
-    changed
+    true
 }
 
-fn prune_events(events: &mut Vec<ChannelAttentionEvent>) -> bool {
-    let before = events.len();
+/// v1 pruneOwner on a list; the highest sequence it removed, None when nothing went.
+fn prune_events(events: &mut Vec<ChannelAttentionEvent>) -> Option<u64> {
     let cut = cutoff();
-    events.retain(|e| e.occurred_at > cut);
+    let mut removed = None;
+    events.retain(|e| {
+        let keep = e.occurred_at > cut;
+        if !keep {
+            removed = removed.max(Some(e.sequence));
+        }
+        keep
+    });
     if events.len() > EVENT_LIMIT {
         let drop = events.len() - EVENT_LIMIT;
-        events.drain(..drop);
+        for e in events.drain(..drop) {
+            removed = removed.max(Some(e.sequence));
+        }
     }
-    events.len() != before
+    removed
 }
 
 /// The bot a thread works for: its own bot thread, or the bot thread that started this worker.
@@ -695,6 +757,7 @@ pub fn bounds(host: &Host) -> Result<AlertBounds, AlertsError> {
     Ok(AlertBounds {
         oldest_kept: a.events.first().map(|e| e.sequence),
         newest: a.newest,
+        lost_through: a.lost_through,
     })
 }
 
@@ -738,6 +801,34 @@ mod tests {
 
     /// Lane E 1: once events wait, a new one goes behind them, so sequences follow arrival.
     #[test]
+    fn retention_raises_lost_through() {
+        // Lane E (C5-22): retention raises lost_through to the highest sequence it removed and
+        // tells the writer to keep it.
+        let (tx, rx) = std::sync::mpsc::channel::<FileWrite>();
+        let mut a = Alerts::default();
+        loaded_from(&mut a, 10);
+        a.writer = Some(tx);
+        for (i, at) in [
+            (3, "2000-01-01T00:00:00.000Z"),
+            (4, "2000-01-02T00:00:00.000Z"),
+        ] {
+            let mut e = ev(&format!("old{i}"));
+            e.sequence = i;
+            e.occurred_at = at.into();
+            a.events.push(e);
+        }
+        let mut fresh = ev("new");
+        fresh.sequence = 5;
+        a.events.push(fresh);
+        assert!(prune(&mut a));
+        assert_eq!(a.lost_through, 4);
+        assert_eq!(a.events.len(), 1);
+        assert!(rx.try_iter().any(|w| matches!(w, FileWrite::Lost(4))));
+        assert!(!prune(&mut a), "nothing more to remove");
+    }
+
+    /// Lane E 1: once events wait, a new one goes behind them, so sequences follow arrival.
+    #[test]
     fn waiting_events_are_numbered_in_arrival_order() {
         let (tx, _rx) = std::sync::mpsc::channel::<FileWrite>();
         let mut a = Alerts::default();
@@ -776,6 +867,7 @@ mod tests {
             out[0].sequence, 12,
             "10 and 11 belong to the two lost events"
         );
+        assert_eq!(a.lost_through, 11, "the dropped events' numbers are lost");
         assert_eq!(out.last().unwrap().sequence, 11 + QUEUE_LIMIT as u64);
         assert_eq!(a.lost, 0);
         assert_eq!(a.next, 12 + QUEUE_LIMIT as u64);
