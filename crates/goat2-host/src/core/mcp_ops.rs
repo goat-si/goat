@@ -375,7 +375,9 @@ fn private_data_refusal() -> SurfaceResult {
 #[async_trait]
 impl McpHost for Host {
     async fn workspace_search(&self, caller: &Caller, args: WorkspaceSearchArgs) -> SurfaceResult {
-        use crate::mcp::workspace_path::{agent_workspace_path, valid_agent_relative_path};
+        use crate::mcp::workspace_path::{
+            AgentPathError, agent_workspace_path, valid_agent_relative_path,
+        };
         use goat2_contracts::project_search::{
             ProjectSearchContentsInput, ProjectSearchEntriesInput,
         };
@@ -408,11 +410,32 @@ impl McpHost for Host {
                 Ok(private) => private,
                 Err(refusal) => return *refusal,
             };
-            // Paths in the host data folder never appear, even when the workspace contains it.
+            let Ok(root_real) = std::fs::canonicalize(&root) else {
+                return agent_path_refusal(AgentPathError::Invalid);
+            };
+            // A content search reads files before its results can be checked, and its walk does
+            // not skip the host data folder; in a workspace that contains that folder, a file
+            // swapped between the read and the check could leak private text (review r6 round 2
+            // P1). Refused there until the search walk excludes the data folder itself.
+            if args.kind.as_deref() == Some("content") && private.inside(&root_real) {
+                return err(
+                    ErrorCode::FailedPrecondition,
+                    "workspace_contains_host_data",
+                    "Content search is not available in a workspace that contains GOAT's data folder; search by name or pick a narrower workspace",
+                );
+            }
+            // Paths in the host data folder never appear, even when the workspace contains it:
+            // both the file and the folder it was found in must resolve outside that folder.
+            let outside = |relative: &str, allow_root: bool| {
+                agent_workspace_path(std::path::Path::new(&root), relative, false)
+                    .is_ok_and(|target| !private.contains(&root_real, &target.path))
+                    || (allow_root && relative.is_empty())
+            };
             let allowed = |path: &str| {
+                let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
                 valid_agent_relative_path(path, false)
-                    && agent_workspace_path(std::path::Path::new(&root), path, false)
-                        .is_ok_and(|target| !private.contains(&target.path))
+                    && outside(path, false)
+                    && outside(parent, true)
             };
             let service = crate::files::FilesService::shared();
             let limit = u64::from(args.limit.unwrap_or(100));
@@ -523,7 +546,9 @@ impl McpHost for Host {
                 Err(e) => return agent_path_refusal(e),
             };
             match private_data(&internal_dir) {
-                Ok(private) if private.contains(&target.path) => return private_data_refusal(),
+                Ok(private) if private.contains(&target.root, &target.path) => {
+                    return private_data_refusal();
+                }
                 Ok(_) => {}
                 Err(refusal) => return *refusal,
             }
@@ -779,13 +804,13 @@ impl McpHost for Host {
                 Ok(target) => target,
                 Err(e) => return agent_path_refusal(e),
             };
-            // Never list the host data folder or anything in it (managed worktrees excepted),
-            // even when the workspace contains it (review r6 P1).
+            // Never list the host data folder or anything in it, even when the workspace contains
+            // it (review r6 P1); a managed worktree that is itself the workspace lists normally.
             let private = match private_data(&data_dir) {
                 Ok(private) => private,
                 Err(refusal) => return *refusal,
             };
-            if private.contains(&target.path) {
+            if private.contains(&target.root, &target.path) {
                 return private_data_refusal();
             }
             use sha2::{Digest, Sha256};
@@ -822,7 +847,7 @@ impl McpHost for Host {
             listing.entries.retain(|entry| {
                 valid_agent_relative_path(&entry.path, false)
                     && agent_workspace_path(std::path::Path::new(&root), &entry.path, false)
-                        .is_ok_and(|entry| !private.contains(&entry.path))
+                        .is_ok_and(|entry| !private.contains(&target.root, &entry.path))
             });
             listing.entries.sort_by(|a, b| a.path.cmp(&b.path));
             let basename = |path: &str| path.rsplit('/').next().unwrap_or("").to_owned();

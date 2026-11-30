@@ -453,8 +453,10 @@ async fn workspace_write_is_conditional_and_authorized() {
     );
 }
 
-/// Review r6 P1: a workspace that contains the host data folder (a project rooted at the home
-/// folder, with GOAT's data under it) never shows that folder to agents, except managed worktrees.
+/// Review r6 P1 and round 2: a workspace that contains the host data folder (a project rooted at
+/// the home folder, with GOAT's data under it) never shows that folder to agents, managed worktrees
+/// included, and refuses content search there; a thread whose own workspace is a managed worktree
+/// uses it normally.
 #[tokio::test]
 async fn a_workspace_containing_the_data_folder_never_exposes_it() {
     let tmp = tempfile::tempdir().unwrap();
@@ -466,6 +468,7 @@ async fn a_workspace_containing_the_data_folder_never_exposes_it() {
     std::fs::write(home.join("notes.txt"), "mine").unwrap();
     let (store, _) = LaneAStore::open(&data).unwrap();
     add_thread(&store, "caller", &home, None);
+    add_thread(&store, "wt-thread", &data.join("worktrees/own/wt"), None);
     let host = Host::open(
         HostOptions::new(data.clone(), 1, "token".into(), home.display().to_string()),
         Arc::new(store),
@@ -473,11 +476,12 @@ async fn a_workspace_containing_the_data_folder_never_exposes_it() {
         StallRecorder::open(&data).unwrap(),
     )
     .unwrap();
-    let caller = Caller {
-        thread_id: ThreadId::from("caller"),
+    let as_thread = |id: &str| Caller {
+        thread_id: ThreadId::from(id),
         run_id: RunId::from("run"),
         kind: ThreadKind::Bot,
     };
+    let caller = as_thread("caller");
     let list = |path: Option<&str>| WorkspaceListArgs {
         project_id: None,
         thread_id: None,
@@ -485,6 +489,18 @@ async fn a_workspace_containing_the_data_folder_never_exposes_it() {
         limit: None,
         cursor: None,
     };
+    let search = |query: &str, kind: &str| WorkspaceSearchArgs {
+        project_id: None,
+        thread_id: None,
+        query: query.into(),
+        limit: None,
+        kind: Some(kind.into()),
+        case_sensitive: None,
+        whole_word: None,
+        use_regex: None,
+    };
+    let refused = "workspace_path_outside_root";
+
     let top = value(host.workspace_list(&caller, list(None)).await);
     let names: Vec<_> = top["entries"]
         .as_array()
@@ -494,52 +510,32 @@ async fn a_workspace_containing_the_data_folder_never_exposes_it() {
         .collect();
     assert!(names.contains(&"notes.txt".to_owned()), "{names:?}");
     assert!(!names.iter().any(|n| n.starts_with(".goat2")), "{names:?}");
-    assert_eq!(
-        failure(host.workspace_list(&caller, list(Some(".goat2"))).await)["reason"],
-        "workspace_path_outside_root"
-    );
-    let worktree = value(
-        host.workspace_list(&caller, list(Some(".goat2/worktrees/own/wt")))
-            .await,
-    );
-    assert_eq!(
-        worktree["entries"][0]["path"],
-        ".goat2/worktrees/own/wt/kept.txt"
-    );
-    for kind in ["name", "content"] {
-        let query = if kind == "name" {
-            "secret-token"
-        } else {
-            "private"
-        };
-        let found = value(
-            host.workspace_search(
-                &caller,
-                WorkspaceSearchArgs {
-                    project_id: None,
-                    thread_id: None,
-                    query: query.into(),
-                    limit: None,
-                    kind: Some(kind.into()),
-                    case_sensitive: None,
-                    whole_word: None,
-                    use_regex: None,
-                },
-            )
-            .await,
-        );
-        assert!(
-            !found.to_string().contains("secret-token"),
-            "{kind} search exposed the data folder: {found}"
-        );
+    for path in [".goat2", ".goat2/worktrees/own/wt"] {
+        let answer = failure(host.workspace_list(&caller, list(Some(path))).await);
+        assert_eq!(answer["reason"], refused, "{path}");
     }
-    assert_eq!(
-        failure(
-            host.workspace_read(&caller, read(".goat2/secret-token.txt"))
-                .await
-        )["reason"],
-        "workspace_path_outside_root"
+    for path in [
+        ".goat2/secret-token.txt",
+        ".goat2/worktrees/own/wt/kept.txt",
+    ] {
+        let answer = failure(host.workspace_read(&caller, read(path)).await);
+        assert_eq!(answer["reason"], refused, "{path}");
+    }
+    let by_name = value(
+        host.workspace_search(&caller, search("secret-token", "name"))
+            .await,
     );
+    assert!(!by_name.to_string().contains("secret-token"), "{by_name}");
+    let notes = value(
+        host.workspace_search(&caller, search("notes", "name"))
+            .await,
+    );
+    assert!(notes.to_string().contains("notes.txt"), "{notes}");
+    let content = failure(
+        host.workspace_search(&caller, search("private", "content"))
+            .await,
+    );
+    assert_eq!(content["reason"], "workspace_contains_host_data");
     let write = goat2_host::api::WorkspaceWriteArgs {
         project_id: None,
         thread_id: None,
@@ -551,7 +547,18 @@ async fn a_workspace_containing_the_data_folder_never_exposes_it() {
     };
     assert_eq!(
         failure(host.workspace_write(&caller, write).await)["reason"],
-        "workspace_path_outside_root"
+        refused
     );
     assert!(!data.join("planted.txt").exists());
+
+    let worktree = as_thread("wt-thread");
+    let own = value(host.workspace_list(&worktree, list(None)).await);
+    assert_eq!(own["entries"][0]["path"], "kept.txt", "{own}");
+    let kept = value(host.workspace_read(&worktree, read("kept.txt")).await);
+    assert_eq!(kept["contents"], "worktree");
+    let found = value(
+        host.workspace_search(&worktree, search("worktree", "content"))
+            .await,
+    );
+    assert!(found.to_string().contains("kept.txt"), "{found}");
 }
