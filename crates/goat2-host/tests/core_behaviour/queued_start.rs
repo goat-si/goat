@@ -256,3 +256,34 @@ async fn a_hold_restored_after_a_restart_still_starts_the_selected_input_alone()
     assert_eq!(queued(&t, &id), [a, c]);
     drop(keep);
 }
+
+/// A thread deleted while a queued start's engine start is in flight answers that start at once
+/// (thread_not_found); it never waits for the engine start (review r2 P2).
+#[tokio::test]
+async fn a_queued_start_whose_engine_start_is_in_flight_settles_when_the_thread_is_deleted() {
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    let (id, [_, b, _]) = first_generation(path.clone(), |t| {
+        Box::pin(async move { stopped_with_three(&t, "qs-delete").await })
+    });
+    // After a restart no session is left, so the queued start needs an engine start: held.
+    let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+    t.fake.hold_starts(true);
+    let host = t.host.clone();
+    let (thread, input) = (id.clone(), b.clone());
+    let pending = tokio::spawn(async move {
+        host.start_queued_input(&thread, &input)
+            .await
+            .map(|s| s.run_id)
+            .map_err(|r| r.code.as_str())
+    });
+    eventually("engine start in flight", || t.fake.starts_in_flight() == 1).await;
+    t.host.delete_thread(&id).await.unwrap();
+    let answer = tokio::time::timeout(Duration::from_secs(5), pending)
+        .await
+        .expect("answered without waiting for the engine start")
+        .unwrap();
+    assert_eq!(answer, Err("thread_not_found"));
+    t.fake.hold_starts(false);
+    drop(keep);
+}

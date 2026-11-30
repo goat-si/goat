@@ -673,6 +673,7 @@ fn refuse_deleted(msg: Msg) {
         Msg::Organize(_, reply) => drop(reply.send(Err(gone()))),
         Msg::ArmSettleAfter { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::Delete(reply) => drop(reply.send(Err(gone()))),
+        Msg::StartQueued(_, reply) => drop(reply.send(Err(gone()))),
         _ => {}
     }
 }
@@ -1151,6 +1152,16 @@ impl Actor {
                 }
                 self.stop_session("deleted").await;
                 self.set_held(false);
+                // A queued start still deciding (its engine start admitted) never starts now:
+                // answer it here, since a deleted actor answers nothing else until it ends, which
+                // waits for that engine start.
+                self.start_only = None;
+                if let Some(reply) = self.start_reply.take() {
+                    let _ = reply.send(Err(Refusal::new(
+                        Reason::ThreadNotFound,
+                        "the thread was deleted",
+                    )));
+                }
                 self.deleted = true;
                 let _ = reply.send(Ok(()));
             }
