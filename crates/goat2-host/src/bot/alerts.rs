@@ -245,6 +245,8 @@ pub(crate) fn noted(host: &Host, thread: &ThreadId, lines: &[LogLine]) {
 }
 
 /// Events after `sequence`, oldest first, at most [PAGE_SIZE] (v1 attention feed page).
+/// Reads <dataDir>/attention.jsonl from disk on its first call after host start (blocking: call
+/// that one from spawn_blocking, or once when the feed starts); memory only after that.
 pub fn events_after(host: &Host, sequence: u64) -> Vec<ChannelAttentionEvent> {
     let mut a = host.inner.bot.alerts.lock().expect("alerts");
     load(host, &mut a);
