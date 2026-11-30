@@ -115,6 +115,24 @@ async fn workspace_reads_lists_and_authorizes_real_files() {
         )
         .unwrap();
     add_thread(&store, "stranger", &other_root, None);
+    // A managed worktree under <data>/worktrees is readable; elsewhere in the data folder is not.
+    let managed = data.join("worktrees").join("own").join("managed-child");
+    let private = data.join("private");
+    for (id, dir) in [("managed", &managed), ("private", &private)] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("note.txt"), "inside data").unwrap();
+        add_thread(&store, id, dir, Some("caller"));
+        let workspace: ThreadWorkspace = serde_json::from_value(json!({"mode":"worktree", "root":root, "worktreePath":dir, "branch":id, "baseRef":null, "managed":true, "preparation":null})).unwrap();
+        store
+            .append(
+                &ThreadId::from(id),
+                vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                    workspace: Some(Some(workspace)),
+                    ..Default::default()
+                }))],
+            )
+            .unwrap();
+    }
     let host = Host::open(
         HostOptions::new(data.clone(), 1, "token".into(), root.display().to_string()),
         Arc::new(store),
@@ -127,6 +145,18 @@ async fn workspace_reads_lists_and_authorizes_real_files() {
         run_id: RunId::from("run"),
         kind: ThreadKind::Bot,
     };
+    let mut in_managed = read("note.txt");
+    in_managed.thread_id = Some(ThreadId::from("managed"));
+    assert_eq!(
+        value(host.workspace_read(&caller, in_managed).await)["contents"],
+        "inside data"
+    );
+    let mut in_private = read("note.txt");
+    in_private.thread_id = Some(ThreadId::from("private"));
+    assert_eq!(
+        failure(host.workspace_read(&caller, in_private).await)["reason"],
+        "workspace_path_outside_root"
+    );
     let full = value(host.workspace_read(&caller, read("file.txt")).await);
     assert_eq!(full["contents"], "abcdefghij");
     assert_eq!(full["eof"], true);
