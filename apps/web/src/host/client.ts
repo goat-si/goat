@@ -296,6 +296,7 @@ export class HostClient {
       const cards = a.cards !== b.cards;
       const other =
         a.bots !== b.bots || a.cardsCaughtUp !== b.cardsCaughtUp || a.cardsSubId !== b.cardsSubId || a.cardsResets !== b.cardsResets ||
+        a.machinesReplaying !== b.machinesReplaying ||
         before.connection !== this.snapshot.connection || before.fromCache !== this.snapshot.fromCache;
       if ((cards || other) && !(cards && !other && this.cardChangeIds !== undefined)) {
         for (const w of this.cardWatchers) {
@@ -356,7 +357,9 @@ export class HostClient {
       this.setState(state);
       const after = this.snapshot.fromCache ? null : state.cardCursor;
       this.fullSync = after === null ? { subId: cardsSubId, cards: new Set(), bots: new Set() } : null;
-      this.send({ type: "subscribe_cards", subId: cardsSubId, after });
+      // includeRemote (R-D): remote machines' cards too; a machine-scoped cards_reset then resets that machine only
+      // (store.ts). A host without remote cards ignores it and serves local cards.
+      this.send({ type: "subscribe_cards", subId: cardsSubId, after, includeRemote: true });
       for (const t of Object.values(threads)) {
         if (this.watched.has(t.threadId) && t.subId) this.send({ type: "subscribe_thread", subId: t.subId, threadId: t.threadId, after: t.cursor });
       }
@@ -496,7 +499,8 @@ export class HostClient {
     }
     if (frame.type === "cards_reset" && frame.subId === this.snapshot.state.cardsSubId) {
       goat2PerfHook()?.("cards_reset");
-      if (this.snapshot.fromCache) this.set({ fromCache: false });
+      // Only a full reset replaces the cached view; a machine's reset leaves the local cards as they are.
+      if (this.snapshot.fromCache && !frame.machine) this.set({ fromCache: false });
     }
     if (this.applyFullSync(frame)) return;
     const toolOutput = isToolOutputFrame(this.snapshot.state, frame);
@@ -530,6 +534,12 @@ export class HostClient {
         full.bots.add(frame.bot.botId);
         return false;
       case "cards_reset":
+        // A machine-scoped reset forgets only that machine's cards (its fresh ones follow); a full one forgets all.
+        if (frame.machine) {
+          const nodeId = frame.machine.nodeId;
+          for (const id of [...full.cards]) if (s.cards[id]?.machine?.nodeId === nodeId) full.cards.delete(id);
+          return false;
+        }
         full.cards.clear();
         full.bots.clear();
         return false;

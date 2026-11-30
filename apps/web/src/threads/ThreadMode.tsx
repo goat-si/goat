@@ -12,7 +12,7 @@ import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
 import type { ThreadCard, TurnItem } from "../host/wire.ts";
-import { FENCED_TEXT, type TranscriptEntry, type WorkStep } from "../host/store.ts";
+import { cardsSettled, FENCED_TEXT, type TranscriptEntry, type WorkStep } from "../host/store.ts";
 import { plannedProps } from "../planned/Planned.tsx";
 import { plannedTooltip } from "../planned/registry.ts";
 import type { UiState } from "../ui-state/uiState.ts";
@@ -108,7 +108,9 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
   ui: UiState; setUi: (p: Partial<UiState> | ((s: UiState) => Partial<UiState>)) => void; rail: ReactNode; lights: ReactNode; stamp: ReactNode; toggleSidebar: () => void;
 }) {
   // Only what the sidebar and header read (not streamed text): useHostSelector re-renders on these alone.
-  const snap = useHostSelector((s) => ({ cards: s.state.cards, cardsCaughtUp: s.state.cardsCaughtUp, fromCache: s.fromCache, connection: s.connection }));
+  // Settled, not just caught up (R-D): while a machine's cards are sent again after its reset, an open thread of that
+  // machine is missing for a moment and must show as opening, never as a new-thread draft.
+  const snap = useHostSelector((s) => ({ cards: s.state.cards, cardsCaughtUp: cardsSettled(s.state), fromCache: s.fromCache, connection: s.connection }));
   const { now } = useHostContext();
   const selected = ui.threadId ? snap.cards[ui.threadId] ?? null : null;
   const bellCount = needsYouCount(Object.values(snap.cards));

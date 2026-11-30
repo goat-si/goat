@@ -48,6 +48,9 @@ export interface HostState {
   /** Counts accepted cards_reset frames: a reset and its replay can reach a listener in one animation frame on the same
    * subscription, so readers that must know a reset happened (P5-N notifications) compare this. */
   cardsResets?: number;
+  /** Machines whose cards a machine-scoped cards_reset dropped and the host is sending again (R-D): their cards are
+   * missing only until the next cards_caught_up, which ends the replay (contracts subscribe.rs CardsReset). */
+  machinesReplaying?: readonly string[];
   cardCursor: CardCursor | null;
   cards: Record<string, ThreadCard>;
   bots: Record<string, BotProfile>;
@@ -114,13 +117,31 @@ export function isToolOutputFrame(state: HostState, frame: HostFrame): boolean {
     (isToolOutputKind(frame.streamKind) || state.toolOutput[frame.threadId]?.[frame.itemId] !== undefined);
 }
 
+/** Every card the host has is here: caught up, and no machine's cards are being sent again after its reset. A card that
+ * is missing now is really gone (or not made yet), not on its way back. */
+export function cardsSettled(state: Pick<HostState, "cardsCaughtUp" | "machinesReplaying">): boolean {
+  return state.cardsCaughtUp && (state.machinesReplaying?.length ?? 0) === 0;
+}
+
 /** Apply one host frame. Frames for a subscription that is not current are ignored. */
 export function apply(state: HostState, frame: HostFrame): ApplyResult {
   const none = (s: HostState): ApplyResult => ({ state: s, outgoing: [] });
   switch (frame.type) {
-    case "cards_reset":
+    case "cards_reset": {
       if (frame.subId !== state.cardsSubId) return none(state);
-      return none({ ...state, cards: {}, bots: {}, cardsCaughtUp: false, cardCursor: null, cardsResets: (state.cardsResets ?? 0) + 1 });
+      const cardsResets = (state.cardsResets ?? 0) + 1;
+      // A machine-scoped reset (R-D remote cards, subscribe_cards includeRemote): only that machine's cards and its
+      // cursor entry start over; local cards, bots and the caught-up state stay (contracts subscribe.rs CardsReset).
+      if (frame.machine) {
+        const nodeId = frame.machine.nodeId;
+        const cards = Object.fromEntries(Object.entries(state.cards).filter(([, card]) => card.machine?.nodeId !== nodeId));
+        const remotes = state.cardCursor?.remotes?.filter((r) => r.nodeId !== nodeId);
+        const cardCursor = state.cardCursor === null ? null : { epoch: state.cardCursor.epoch, cardSeq: state.cardCursor.cardSeq, ...(remotes && remotes.length > 0 ? { remotes } : {}) };
+        const machinesReplaying = [...(state.machinesReplaying ?? []).filter((id) => id !== nodeId), nodeId];
+        return none({ ...state, cards, cardCursor, cardsResets, machinesReplaying });
+      }
+      return none({ ...state, cards: {}, bots: {}, cardsCaughtUp: false, cardCursor: null, cardsResets, machinesReplaying: [] });
+    }
     case "card_changed": {
       if (frame.subId !== state.cardsSubId) return none(state);
       const prev = state.cards[frame.card.id];
@@ -143,7 +164,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     }
     case "cards_caught_up":
       if (frame.subId !== state.cardsSubId) return none(state);
-      return none({ ...state, cardsCaughtUp: true, cardCursor: frame.cursor });
+      return none({ ...state, cardsCaughtUp: true, cardCursor: frame.cursor, machinesReplaying: [] });
     case "bot_changed":
       if (frame.subId !== state.cardsSubId) return none(state);
       return none({ ...state, bots: { ...state.bots, [frame.bot.botId]: frame.bot } });

@@ -1702,3 +1702,36 @@ test("a delete answered late leaves whatever thread the person opened meanwhile"
   await expect(page.locator('[data-sidebar-row="goat2-local:t-copy"]')).toHaveCount(0);
   await expect(page.locator("[data-timeline]").first()).toHaveAttribute("data-timeline", "t-mem");
 });
+
+test("a remote machine's cards_reset keeps its open thread opening, never the new-thread hero, until the card is back (R-D review P1)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  const hero = page.locator("[data-new-thread-hero]");
+  const threadId = await page.locator("[data-timeline]").first().getAttribute("data-timeline");
+  expect(threadId).not.toBeNull();
+  // The open thread lives on machine m2 (a remote card, R-D).
+  await page.evaluate((id) => {
+    const fake = (window as unknown as { __goat2Fake: { cardSubs: Set<string>; world: { threads: Record<string, { card: Record<string, unknown> }> }; emit: (f: unknown) => void } }).__goat2Fake;
+    const card = { ...fake.world.threads[id!]!.card, machine: { nodeId: "m2", name: "Studio" }, cardSeq: 5000 };
+    for (const subId of fake.cardSubs) fake.emit({ type: "card_changed", subId, card });
+  }, threadId);
+  await expect(page.locator("[data-thread-opening]")).toHaveCount(0);
+  // m2's projection starts over: its cards go, the local ones stay, and its fresh cards come later.
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: { cardSubs: Set<string>; world: { epoch: string }; emit: (f: unknown) => void } }).__goat2Fake;
+    for (const subId of fake.cardSubs) fake.emit({ type: "cards_reset", subId, reason: "epoch_changed", epoch: "m2-b", machine: { nodeId: "m2", name: "Studio" } });
+  });
+  await expect(page.locator("[data-thread-opening]")).toHaveText("Updating");
+  await page.waitForTimeout(400);
+  await expect(hero).toHaveCount(0);
+  await page.evaluate((id) => {
+    const fake = (window as unknown as { __goat2Fake: { cardSubs: Set<string>; world: { epoch: string; threads: Record<string, { card: Record<string, unknown> }> }; emit: (f: unknown) => void } }).__goat2Fake;
+    const card = { ...fake.world.threads[id!]!.card, machine: { nodeId: "m2", name: "Studio" }, cardSeq: 1 };
+    for (const subId of fake.cardSubs) {
+      fake.emit({ type: "card_changed", subId, card });
+      fake.emit({ type: "cards_caught_up", subId, cursor: { epoch: fake.world.epoch, cardSeq: 100, remotes: [{ nodeId: "m2", epoch: "m2-b", cardSeq: 1 }] } });
+    }
+  }, threadId);
+  await expect(page.locator("[data-thread-opening]")).toHaveCount(0);
+  await expect(hero).toHaveCount(0);
+  await expect(page.locator("[data-timeline]").first()).toHaveAttribute("data-timeline", threadId!);
+});
