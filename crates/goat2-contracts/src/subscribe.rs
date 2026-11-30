@@ -1130,9 +1130,9 @@ pub enum ClientFrame {
     },
     /// Mint a URL for a workspace file (images, PDF, media; v1 FilePreviewPanel.tsx:1015 minted one
     /// with `assetEnvironment.createUrl`). Paths as `workspace_read_file`. Answer: `command_result`
-    /// with `assetUrl`, the same shape and rules as `create_asset_url`. A read: answered afresh,
-    /// never replayed. The host refuses it with `not_available` until its asset service lands
-    /// (lane P3-F, shared with P3-R's `create_asset_url`).
+    /// with `assetUrl`, the same shape and rules as `create_asset_url` (the host's one asset service,
+    /// shared with P3-R). A read: answered afresh, never replayed. A refused file carries its v1
+    /// `ProjectFileFailure` reason; a host without an asset service answers `not_available`.
     #[serde(deserialize_with = "closed_workspace_asset_url")]
     #[schemars(extend("additionalProperties" = false))]
     WorkspaceAssetUrl {

@@ -3163,7 +3163,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "Mint a URL for a workspace file (images, PDF, media; v1 FilePreviewPanel.tsx:1015 minted one\nwith `assetEnvironment.createUrl`). Paths as `workspace_read_file`. Answer: `command_result`\nwith `assetUrl`, the same shape and rules as `create_asset_url`. A read: answered afresh,\nnever replayed. The host refuses it with `not_available` until its asset service lands\n(lane P3-F, shared with P3-R's `create_asset_url`).",
+      "description": "Mint a URL for a workspace file (images, PDF, media; v1 FilePreviewPanel.tsx:1015 minted one\nwith `assetEnvironment.createUrl`). Paths as `workspace_read_file`. Answer: `command_result`\nwith `assetUrl`, the same shape and rules as `create_asset_url` (the host's one asset service,\nshared with P3-R). A read: answered afresh, never replayed. A refused file carries its v1\n`ProjectFileFailure` reason; a host without an asset service answers `not_available`.",
       "properties": {
         "clientRequestId": {
           "maxLength": 256,

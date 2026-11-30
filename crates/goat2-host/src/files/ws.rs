@@ -151,9 +151,15 @@ pub(crate) fn handle(
             });
             None
         }
-        // The host asset service lands with the viewer slice; until then this read is refused here,
-        // before any cache could keep it.
-        ClientFrame::WorkspaceAssetUrl { req_id, .. } => {
+        // A URL for a workspace file from the host's asset service (P3-R; v1 FilePreviewPanel.tsx:1015
+        // assetEnvironment.createUrl): the file is resolved with the viewer's read rules first, so a
+        // refusal carries its v1 ProjectFileFailure tag, then minted. Like a read, never replayed.
+        ClientFrame::WorkspaceAssetUrl {
+            req_id,
+            cwd,
+            relative_path,
+            ..
+        } => {
             let (tx, host) = (tx.clone(), host.clone());
             tokio::spawn(async move {
                 if let Some((key, args)) = reservation
@@ -162,15 +168,54 @@ pub(crate) fn handle(
                     send(&tx, HostFrame::command_err(req_id, e));
                     return;
                 }
+                let Some(assets) = host.assets() else {
+                    send(
+                        &tx,
+                        HostFrame::command_err(
+                            req_id,
+                            command_error(
+                                Reason::NotAvailable,
+                                "workspace asset URLs are not available on this host",
+                            ),
+                        ),
+                    );
+                    return;
+                };
+                let internal = host.files_internal_dir();
+                let minted = tokio::task::spawn_blocking(move || {
+                    // Resolved here for the v1 reason a refusal carries; mint resolves again with the
+                    // same rules but keeps only "outside", so both checks stay.
+                    super::file_io::resolve_asset_file(
+                        cwd.as_str(),
+                        &relative_path,
+                        internal.as_deref(),
+                    )?;
+                    assets
+                        .mint(crate::assets::AssetSource::WorkspaceFile {
+                            cwd: cwd.as_str().to_owned(),
+                            relative_path,
+                        })
+                        .map_err(|_| super::file_io::FileFailure::OperationFailed)
+                })
+                .await;
                 send(
                     &tx,
-                    HostFrame::command_err(
-                        req_id,
-                        command_error(
-                            Reason::NotAvailable,
-                            "workspace asset URLs are not available yet",
+                    match minted {
+                        Ok(Ok(url)) => HostFrame::command_ok(
+                            req_id,
+                            CommandValue {
+                                asset_url: Some(url),
+                                ..Default::default()
+                            },
                         ),
-                    ),
+                        Ok(Err(failure)) => {
+                            HostFrame::command_err(req_id, failure.to_command_error())
+                        }
+                        Err(_) => HostFrame::command_err(
+                            req_id,
+                            command_error(Reason::Internal, "the asset URL did not finish"),
+                        ),
+                    },
                 );
             });
             None

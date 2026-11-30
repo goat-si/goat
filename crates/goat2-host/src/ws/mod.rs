@@ -3745,12 +3745,12 @@ mod tests {
         assert_eq!(changed["directories"], json!([""]));
     }
 
-    /// Lane P3-F slice 3: a read answers afresh for a reused clientRequestId (never replayed) and
-    /// asset URLs are refused until the asset service lands (saves go through the host command
-    /// path, tested in tests/workspace_files.rs).
+    /// Lane P3-F slice 3: a read answers afresh for a reused clientRequestId (never replayed); a host
+    /// without an asset service refuses asset URLs (saves and minting through the real host:
+    /// tests/workspace_files.rs).
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn workspace_file_frames_read_afresh_and_refuse_assets_for_now() {
+    async fn workspace_file_frames_read_afresh_and_mint_asset_urls() {
         let work = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(work.path()).unwrap();
         std::fs::write(root.join("a.txt"), "one").unwrap();
@@ -3779,6 +3779,8 @@ mod tests {
             outside["error"]["reason"], "workspace_path_outside_root",
             "{outside}"
         );
+        // This test host has no asset service: refused, never replayed (the real host mints one,
+        // tests/workspace_files.rs).
         write(&mut ws, json!({"type":"workspace_asset_url","reqId":"u1","clientRequestId":"k5","cwd":cwd,"relativePath":"a.txt"})).await;
         let asset = read_ws_until(&mut ws, result("u1")).await;
         assert_eq!(asset["error"]["reason"], "not_available", "{asset}");

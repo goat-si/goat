@@ -286,15 +286,33 @@ fn text_format(contents: &str, encoding: WorkspaceTextEncoding, bom: bool) -> Wo
 
 const BOM: &[u8] = &[0xef, 0xbb, 0xbf];
 
-/// A workspace file an asset URL may serve (P3-R asset service): the Files viewer's read rules
-/// (`resolve_read_target`, the host's data folder never), an existing regular file.
+/// A workspace file an asset URL may serve (P3-R asset service; v1 apps/server/src/assets/workspaceAssetFile.ts
+/// `inspectCanonicalWorkspaceFile` @ 916b5ccc1b2): a path relative to the workspace that stays inside it (never
+/// an absolute or `~` path: unlike a viewer read, an asset URL needs no token once minted, so it must never
+/// reach a host file outside the workspace; review on fcb161bd0), whose real path is inside the real root,
+/// outside `.git` and the host's data folder (its managed worktrees excepted), and a regular file. Used both
+/// when minting and on every serve.
 pub(crate) fn resolve_asset_file(
     cwd: &str,
     requested: &str,
     internal: Option<&Path>,
 ) -> Outcome<PathBuf> {
-    let (_, target) = resolve_read_target(cwd, requested, false)?;
-    let target = target.ok_or(FileFailure::DeletedOnDisk)?;
+    if requested == "~" || requested.starts_with("~/") || requested.starts_with("~\\") {
+        return Err(FileFailure::WorkspacePathOutsideRoot);
+    }
+    let root = paths::normalize_root(cwd).map_err(|_| FileFailure::OperationFailed)?;
+    let (absolute, _) = paths::resolve_within_root(&root, requested)
+        .ok_or(FileFailure::WorkspacePathOutsideRoot)?;
+    let real_root = fs::canonicalize(&root).or_else(failed)?;
+    // A missing file fails like v1 readFile without allowMissing (realpath fails).
+    let target = fs::canonicalize(&absolute).or_else(failed)?;
+    if !inside(&real_root, &target)
+        || target == real_root
+        || in_git_folder(&target)
+        || in_git_folder(&absolute)
+    {
+        return Err(FileFailure::ResolvedPathOutsideRoot);
+    }
     if let Some(internal) = internal_dir(internal)?
         && internal_hit(&internal, &target)
     {
