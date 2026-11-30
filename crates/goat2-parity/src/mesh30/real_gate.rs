@@ -21,13 +21,11 @@ pub struct Dial {
 /// The exact most slots held at once from the gate's order, when every dial carries it: `None`
 /// when no dial does (fall back to the millisecond bounds), an error for mixed or impossible order.
 /// A dial without `released_seq` still holds its slot at the end of the history.
-/// `now` (ms): a dial still pending (no `endedSeq`) past the 5 s hold has been released by the
-/// host, but goat2-mesh writes `releasedSeq` only when the open finishes, so such a snapshot can't be
-/// recounted (it would hold a slot the host has freed): an error, never a count.
-pub fn exact_slots<'a>(
-    dials: impl IntoIterator<Item = &'a Dial>,
-    now: u64,
-) -> Option<Result<usize, String>> {
+/// Since goat2 b95bf1705fd the host writes `releasedSeq` as soon as its gate frees the slot (also by
+/// the 5 s hold while the open is pending), before `endedSeq` if need be, and every start, end and
+/// release value comes from one host-wide counter: a dial without `releasedSeq` still holds its slot,
+/// and a repeated value is impossible evidence (it could hide an overlap), so it fails.
+pub fn exact_slots<'a>(dials: impl IntoIterator<Item = &'a Dial>) -> Option<Result<usize, String>> {
     let dials: Vec<&Dial> = dials.into_iter().collect();
     let carries = dials
         .iter()
@@ -44,8 +42,19 @@ pub fn exact_slots<'a>(
         )));
     }
     let mut events = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
     for d in &dials {
         let start = d.started_seq.unwrap_or_default();
+        for v in [Some(start), d.ended_seq, d.released_seq]
+            .into_iter()
+            .flatten()
+        {
+            if !seen.insert(v) {
+                return Some(Err(format!(
+                    "gate order value {v} appears twice (one host-wide counter)"
+                )));
+            }
+        }
         if d.ended_seq.is_some_and(|e| e <= start) || d.released_seq.is_some_and(|r| r <= start) {
             return Some(Err(format!(
                 "a dial ends or is released before seq {start}"
@@ -54,14 +63,6 @@ pub fn exact_slots<'a>(
         if d.ended_seq.is_some() && d.released_seq.is_none() {
             return Some(Err(format!(
                 "the dial started at seq {start} ended but has no releasedSeq"
-            )));
-        }
-        if d.ended_seq.is_none()
-            && d.released_seq.is_none()
-            && d.started_ms.saturating_add(5_000) < now
-        {
-            return Some(Err(format!(
-                "the dial started at seq {start} is pending past the 5 s hold without releasedSeq; recount incomplete"
             )));
         }
         // Releases sort before starts at the same value: the slot is held over [start, release).
@@ -265,17 +266,17 @@ mod tests {
         };
         // Four slots, then a handover: the fifth starts after one is released. Same ms, exact 4.
         let mut dials: Vec<_> = (0..4).map(|i| seq(i, Some(10 + i))).collect();
-        dials.push(seq(11, Some(20)));
-        assert_eq!(exact_slots(&dials, 100), Some(Ok(4)));
+        dials.push(seq(14, Some(20)));
+        assert_eq!(exact_slots(&dials), Some(Ok(4)));
         assert!(check_exact_dial_limit(4, 4).is_ok());
         // The fifth starts before any release: 5.
         dials[4] = seq(5, Some(20));
-        assert_eq!(exact_slots(&dials, 100), Some(Ok(5)));
+        assert_eq!(exact_slots(&dials), Some(Ok(5)));
         assert!(check_exact_dial_limit(4, 5).is_err());
         assert!(check_exact_dial_limit(5, 4).is_err());
         // A pending dial (never released) keeps its slot.
         let pending: Vec<_> = (0..5).map(|i| seq(i, None)).collect();
-        assert_eq!(exact_slots(&pending, 100), Some(Ok(5)));
+        assert_eq!(exact_slots(&pending), Some(Ok(5)));
         // Mixed or impossible order is an error, never a count.
         let mut mixed: Vec<_> = (0..2).map(|i| seq(i, Some(10 + i))).collect();
         mixed.push(Dial {
@@ -283,39 +284,47 @@ mod tests {
             connected_ms: Some(2),
             ..Default::default()
         });
-        assert!(matches!(exact_slots(&mixed, 100), Some(Err(_))));
-        assert!(matches!(exact_slots(&[seq(5, Some(5))], 100), Some(Err(_))));
+        assert!(matches!(exact_slots(&mixed), Some(Err(_))));
+        assert!(matches!(exact_slots(&[seq(5, Some(5))]), Some(Err(_))));
         // No order at all: the millisecond bounds apply.
-        assert_eq!(exact_slots(&[pending_ms()], 100), None);
+        assert_eq!(exact_slots(&[pending_ms()]), None);
         // Review of 1f76dd6: an end or release without a start is not "no order" (it never falls
-        // back to the millisecond bounds); an end without its release is inconsistent; a dial pending
-        // past the 5 s hold has been released by the host but carries no releasedSeq yet.
+        // back to the millisecond bounds); an end without its release is inconsistent.
         let release_only = Dial {
             started_ms: 1,
             released_seq: Some(3),
             ..Default::default()
         };
-        assert!(matches!(exact_slots(&[release_only], 100), Some(Err(_))));
+        assert!(matches!(exact_slots(&[release_only]), Some(Err(_))));
         let ended_unreleased = Dial {
             started_ms: 1,
             started_seq: Some(1),
             ended_seq: Some(2),
             ..Default::default()
         };
-        assert!(matches!(
-            exact_slots(&[ended_unreleased], 100),
-            Some(Err(_))
-        ));
+        assert!(matches!(exact_slots(&[ended_unreleased]), Some(Err(_))));
+        // Since goat2 b95bf1705fd: a dial without releasedSeq holds its slot however long it has
+        // been pending (the host writes the release when the 5 s hold frees it), and the release
+        // may come before the end.
         let pending_long = Dial {
             started_ms: 1,
             started_seq: Some(1),
             ..Default::default()
         };
-        assert_eq!(
-            exact_slots(std::slice::from_ref(&pending_long), 5_001),
-            Some(Ok(1))
-        );
-        assert!(matches!(exact_slots(&[pending_long], 5_002), Some(Err(_))));
+        assert_eq!(exact_slots(&[pending_long]), Some(Ok(1)));
+        let held_then_ended = Dial {
+            started_ms: 1,
+            started_seq: Some(1),
+            released_seq: Some(2),
+            ended_seq: Some(3),
+            ..Default::default()
+        };
+        assert_eq!(exact_slots(&[held_then_ended]), Some(Ok(1)));
+        // Review of 83b987c: one host-wide counter, so a repeated value is impossible evidence. Here
+        // the 5th dial's start reuses a release value; deduplicated, it would read as a handover.
+        let mut dup: Vec<_> = (0..4).map(|i| seq(i, Some(10 + i))).collect();
+        dup.push(seq(10, Some(20)));
+        assert!(matches!(exact_slots(&dup), Some(Err(e)) if e.contains("twice")));
     }
 
     fn pending_ms() -> Dial {
@@ -417,8 +426,18 @@ pub fn evaluate(
     let reported = host
         .and_then(|h| h.get("maxDialsInFlight"))
         .and_then(|v| v.as_u64());
-    let overlap = histories.as_ref().and_then(|d| dial_overlap(d, now).ok());
-    let exact = histories.as_deref().and_then(|d| exact_slots(d, now));
+    let overlap_checked = histories.as_ref().map(|d| dial_overlap(d, now));
+    let overlap = overlap_checked
+        .as_ref()
+        .and_then(|r| r.as_ref().ok().copied());
+    // The exact count still needs valid timestamps (review of 83b987c): an invalid history is
+    // refused on either path.
+    let exact = histories.as_deref().and_then(exact_slots).map(|r| {
+        r.and_then(|n| match &overlap_checked {
+            Some(Err(e)) => Err(format!("invalid dial timestamps: {e}")),
+            _ => Ok(n),
+        })
+    });
     let dial_result = match (reported, &exact) {
         _ if !truncated.is_empty() => Err(format!(
             "dial history incomplete, can't recount: {}",
@@ -600,6 +619,34 @@ mod evaluation_tests {
 
     /// R-D: history keeps the last 32 dials, `dials` counts them all. A machine whose history
     /// is shorter than its count can't be recounted, so the gate fails instead of trusting it.
+    /// Review of 83b987c: the exact path still needs valid timestamps. A dial connected before it
+    /// started, with an otherwise valid gate order, fails instead of being counted.
+    #[test]
+    fn the_exact_count_refuses_invalid_timestamps() {
+        let (mut host, remotes, obs) = inputs();
+        for (i, m) in host["machines"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .enumerate()
+        {
+            let s = (i as u64) * 3;
+            m["history"][0] = json!({"startedMs": i * 2 + 1, "connectedMs": i * 2 + 2, "failedMs": null,
+                "startedSeq": s, "endedSeq": s + 1, "releasedSeq": s + 2});
+        }
+        let gate = |h: &Value| {
+            evaluate(Some(h), Some(&remotes), &obs, 100)
+                .gates
+                .into_iter()
+                .find(|g| g.name == "dial limit")
+                .unwrap()
+        };
+        assert!(gate(&host).pass);
+        host["machines"][7]["history"][0]["connectedMs"] = json!(0);
+        let g = gate(&host);
+        assert!(!g.pass && g.detail.contains("timestamps"), "{}", g.detail);
+    }
+
     #[test]
     fn a_truncated_dial_history_is_not_recounted() {
         let (mut host, remotes, obs) = inputs();

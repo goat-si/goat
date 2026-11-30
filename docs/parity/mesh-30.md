@@ -256,9 +256,12 @@ and an independent recount from `GET /debug/mesh` history. Since goat2 7751d5cb0
 gate's order (`startedSeq`, `endedSeq`, `releasedSeq` from one counter); a dial holds a slot over
 `[startedSeq, releasedSeq)` (no `releasedSeq` yet: still held), and the recount is exact. A history where only some
 dials carry `startedSeq` (or any dial carries `endedSeq`/`releasedSeq` without it), a release or end at or before its
-start, or an end without its release fails. A dial still pending past the 5 s hold has been released by the host, but
-goat2-mesh writes `releasedSeq` only when the open finishes, so such a snapshot is reported as an incomplete recount
-(a failure, never a count). Without any order (an older host) the recount falls back
+start, an end without its release, a value repeated anywhere in the history (all come from one host-wide counter),
+or invalid timestamps fails. Since goat2 b95bf1705fd the host writes `releasedSeq` as soon as its gate frees the slot,
+also by the 5 s hold while an open is still pending (before `endedSeq`), so a dial without `releasedSeq` holds its
+slot. One host-side race is open (reported to R-D): if the 5 s hold fires while the open completes, an ended dial can
+miss its `releasedSeq` (`goat2-mesh` `connect.rs` hold timer vs `link.rs` completion); the gate then fails on "ended
+but has no releasedSeq", never passes. Without any order (an older host) the recount falls back
 to millisecond bounds: ends first at equal times gives the lower bound, starts first and zero-length dials the upper;
 it passes only when the upper bound is <= 4 and is reported inconclusive, never passed, when only the lower bound is.
 The host keeps the last 32 dials per machine beside `dials`, the total since its link started: a machine whose
