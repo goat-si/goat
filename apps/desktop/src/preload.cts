@@ -164,6 +164,10 @@ const preview: DesktopPreviewBridge = Object.freeze({
 } satisfies DesktopPreviewBridge);
 
 const trustedDesktopApi = Object.freeze({
+  openSystemSettings: (pane: string): Promise<boolean> => {
+    if (!["screen-recording", "accessibility", "input-monitoring", "full-disk-access", "microphone", "notifications", "automation"].includes(pane)) return Promise.resolve(false);
+    return ipcRenderer.invoke("goat2:open-system-settings", pane);
+  },
   setTrayMenu: (payload: import('./tray/trayMenuPayload.ts').TrayMenuPayload): void => ipcRenderer.send("goat2:tray-menu", payload),
   onTrayAction: (listener: (action: import('./tray/trayMenuPayload.ts').TrayAction) => void): (() => void) => {
     const wrapped = (_event: Electron.IpcRendererEvent, payload: unknown) => {
