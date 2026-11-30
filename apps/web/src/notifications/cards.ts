@@ -14,7 +14,10 @@
 // ThreadNotificationCoordinator.tsx:276-279, and GoatBotAttentionNotifier.tsx); side chats are quiet (v1 :526-533);
 // everything else uses thread notifications.
 import type { BotProfile, ThreadCard } from "../host/wire.ts";
+import { cardSnoozed } from "../host/cardSnooze.ts";
 import { cardNeedsYouCount } from "../requests/needsYouCount.ts";
+
+export { cardSnoozed };
 
 /** What thread notifications cover (GOAT 2, PRD health.md 알림: results only when turned on). */
 export type ThreadAlerts = "needs_you" | "needs_you_and_results";
@@ -114,26 +117,6 @@ export function observeCard(
 export function cardRunQuiet(card: ThreadCard): boolean {
   const outcome = card.latestRunOutcome;
   return outcome != null && outcome !== "completed" && outcome !== "failed";
-}
-
-/** The host's snooze rule (rules.rs is_snoozed): a snooze in force unless the thread raised its hand after it. */
-export function cardSnoozed(card: ThreadCard, now: number): boolean {
-  const until = ms(card.snoozedUntil);
-  if (until === null || until <= now) return false;
-  const snoozedAt = ms(card.snoozedAt);
-  const needs = card.needsYou;
-  if (needs) {
-    if (needs.kind !== "question") return false;
-    const opened = ms(card.needsYouAt);
-    // Snoozing an open question means "ask me later": only a newer one wakes it; unknown times keep it visible.
-    if (snoozedAt === null || opened === null || (card.openAsks ?? 0) > 1 || opened > snoozedAt) return false;
-  }
-  if (card.status === "failed") {
-    if (snoozedAt === null) return false;
-    const done = ms(card.latestRunCompletedAt);
-    if (done !== null && done > snoozedAt) return false;
-  }
-  return true;
 }
 
 /** v1 isSnoozedForNotification (logic.ts:31-40) over cardSnoozed: a run that completed while snoozed stays quiet. */

@@ -37,6 +37,19 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
     __resetSnoozeSettingsCacheForTests();
   });
 
+  it("reads snooze with the notifications' rule: a newer question woke the thread, so it offers Snooze, not Wake", () => {
+    const asleep = card({ snoozedUntil: "2026-11-30T12:00:00Z", snoozedAt: "2026-11-30T08:30:00Z" });
+    expect(byId(threadMenuItems(asleep, NOW).items, "unsnooze")).toBeDefined();
+    const woken = card({
+      snoozedUntil: "2026-11-30T12:00:00Z",
+      snoozedAt: "2026-11-30T08:30:00Z",
+      needsYou: { kind: "question", summary: "Which branch?" },
+      needsYouAt: "2026-11-30T08:50:00Z",
+      openAsks: 1,
+    });
+    expect(byId(threadMenuItems(woken, NOW).items, "unsnooze")).toBeUndefined();
+  });
+
   it("offers v1's thread actions in v1's order, the host-backed ones live", () => {
     const { items } = threadMenuItems(card(), NOW);
     expect(items.map((item) => item.id)).toEqual([

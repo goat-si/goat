@@ -7,6 +7,7 @@
 import type { ContextMenuItem, SnoozePresetSetting } from "@goat/contracts";
 import type { TimestampFormat } from "@goat/contracts/settings";
 import type { Goat2SidebarCard as ThreadCard } from "./cardShell.ts";
+import { cardSnoozed } from "../../../../host/cardSnooze.ts";
 import { canSnooze, pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "@goat/client-runtime/state/thread-settled";
 import { buildThreadActionMenuItems, type ThreadActionMenuId } from "../../../components/threadActionMenu.logic.ts";
 import { formatShortTimestamp } from "../../../timestampFormat.ts";
@@ -24,9 +25,10 @@ function laterDisabled(items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>
   return items.map((item) => (LATER.has(item.id) ? { ...item, disabled: true, detail: LATER_UPDATE } : item));
 }
 
-/** A snoozed card (v1 effectiveSnoozed's stored half: the snooze has not run out). */
+/** A snoozed card: the one rule every screen uses (host/cardSnooze.ts, the host's rules.rs is_snoozed, v1
+ * effectiveSnoozed), so a thread a newer question or a failure woke offers Snooze, not Wake. */
 export function cardIsSnoozed(card: ThreadCard, now: Date): boolean {
-  return card.snoozedUntil != null && Date.parse(card.snoozedUntil) > now.getTime();
+  return cardSnoozed(card, now.getTime());
 }
 
 /** A settled card. The host writes settledOverride "settled" for a manual settle and for automatic settlement alike

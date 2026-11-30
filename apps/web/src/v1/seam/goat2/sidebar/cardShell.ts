@@ -48,6 +48,10 @@ export interface Goat2SidebarCard {
   readonly unsettledAt?: string | null | undefined;
   readonly snoozedUntil?: string | null | undefined;
   readonly snoozedAt?: string | null | undefined;
+  /** What can wake a snooze early (host ThreadCard; the snooze rule in host/cardSnooze.ts reads them). */
+  readonly needsYouAt?: string | null | undefined;
+  readonly openAsks?: number | null | undefined;
+  readonly latestRunCompletedAt?: string | null | undefined;
   readonly autoSettleDisabledAt?: string | null | undefined;
   /** A title regeneration in progress (host ThreadCard, lane C C5-7). */
   readonly titleRegeneration?: { readonly requestId: string } | null | undefined;
