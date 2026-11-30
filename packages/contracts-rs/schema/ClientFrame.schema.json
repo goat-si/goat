@@ -3070,6 +3070,45 @@
     },
     {
       "additionalProperties": false,
+      "description": "Browse the host's folders by a typed path (C5-23, P5-U's Add project; v1 `filesystem.browse`,\n`FilesystemBrowseInput` filesystem.ts:29-33 @ 916b5ccc1b2). Closed. `partialPath` and `cwd`\nare trimmed (ECMAScript whitespace, as v1 `TrimmedNonEmptyString`), non-empty and at most\n[crate::limits::BROWSE_PATH_MAX_UTF16] UTF-16 units (serde is authoritative; the schema's\n`maxLength` counts code points before trimming). Answer: `command_result` with\n`directoryBrowse`. The host follows v1 `WorkspaceEntries.browse`: `~` expands to the host's\nhome; a relative `partialPath` (`./`, `../`) resolves against `cwd`; a `partialPath` that ends\nin a separator, or is `~`, lists that folder, any other lists its parent filtered by the last\nsegment as a case-insensitive name prefix; entries starting with `.` are listed only when the\npath ends in a separator or the prefix starts with `.`; only folders and symlinks to folders\nare listed (a symlink's target is checked with a short timeout and left out if it does not\nanswer); a folder the host may not read answers an empty list. Refusals (`code` / `reason`,\nv1 `FilesystemBrowseFailure`): `invalid_request` / `windows_path_unsupported` (a Windows path\non a host that is not Windows), `failed_precondition` / `current_project_required` (a relative\n`partialPath` without `cwd`), `not_found` / `path_missing` (the folder does not exist; v1's\n`pathMissing` flag), `unavailable` / `read_directory_failed` (any other read failure). A\nmessage never carries the path. It is a read: the `clientRequestId` is reserved with its\narguments (another command or other arguments on it are an `idempotency_conflict`), but each\nidentical frame reads afresh and is never replayed. A host build that does not serve it yet\nanswers `unavailable` / `not_available` (passing: a resend runs again once it does).",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "maxLength": 512,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "partialPath": {
+          "maxLength": 512,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "browse_directory",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "partialPath"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Read a file of a workspace (lane P3-F; v1 `projects.readFile`, `ProjectReadFileInput`\nproject.ts:454-460 @ 916b5ccc1b2). `relativePath` is relative to `cwd`, or an absolute host\npath as v1 allows for reads (only workspace-relative paths are writable); non-empty, at most\n[crate::limits::WORKSPACE_FILE_PATH_MAX_UTF16] UTF-16 units (serde is authoritative: the JSON\nSchema's `maxLength` counts code points, an accepted residual). `range` (new) reads one page.\nAnswer: `command_result` with `workspaceFile`; a refusal's `error.reason` is a v1\n`ProjectFileFailure` tag (see [CommandError]). As v1: a binary file (a NUL byte) is refused\nwith `binary_file`; text that is not UTF-8 is answered, decoded lossily, with\n`textFormat.encoding` `unsupported`. The answer always fits one frame: the host ends\n`contents` early (`truncated`, `nextOffset` = the next unread byte) rather than exceed it, and\nrefuses with `payload_too_large` when the request id leaves no room for any text. The\n`clientRequestId` is reserved with these arguments (another command or other arguments on it\nare an `idempotency_conflict`), but each identical frame reads the file afresh: never replayed.",
       "properties": {
         "allowMissing": {

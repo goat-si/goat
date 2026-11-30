@@ -1198,6 +1198,10 @@
             "null"
           ]
         },
+        "directoryBrowse": {
+          "$ref": "#/$defs/DirectoryBrowse",
+          "description": "`browse_directory`: the folder listed and its matching child folders (C5-23)."
+        },
         "inputId": {
           "anyOf": [
             {
@@ -2131,6 +2135,48 @@
           "type": "string"
         }
       ]
+    },
+    "DirectoryBrowse": {
+      "description": "`command_result.value.directoryBrowse` (v1 `FilesystemBrowseResult`): the folder that was listed\nand its child folders that match the typed prefix.",
+      "properties": {
+        "entries": {
+          "description": "Child folders (and symlinks to folders) whose names start with the typed prefix, sorted by\nname with numeric collation; at most [crate::limits::BROWSE_ENTRIES_MAX] (a host rule).",
+          "items": {
+            "$ref": "#/$defs/DirectoryBrowseEntry"
+          },
+          "type": "array"
+        },
+        "parentPath": {
+          "description": "The folder listed, absolute, `~` already expanded by the host.",
+          "type": "string"
+        },
+        "truncated": {
+          "const": true,
+          "description": "`true` when the host left entries out to stay within\n[crate::limits::BROWSE_ENTRIES_MAX] (GOAT 2; v1 had no bound). Absent otherwise, never\n`false` or null."
+        }
+      },
+      "required": [
+        "parentPath",
+        "entries"
+      ],
+      "type": "object"
+    },
+    "DirectoryBrowseEntry": {
+      "description": "v1 `FilesystemBrowseEntry`.",
+      "properties": {
+        "fullPath": {
+          "description": "Absolute path of the folder: what the client sends on (for example as\n`open_project_folder.workspaceRoot`).",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "fullPath"
+      ],
+      "type": "object"
     },
     "EngineConfig": {
       "description": "Engine settings for a thread, with v1 `OrchestrationV2AppThread` field names.",

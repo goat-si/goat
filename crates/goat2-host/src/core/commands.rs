@@ -1390,6 +1390,11 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             Reason::NotAvailable,
             "remote machines are not available yet",
         )),
+        // C5-23: P3-F's files module serves it (v1 filesystem.browse); until then a passing refusal.
+        Command::BrowseDirectory { .. } => Err(Refused::passing(
+            Reason::NotAvailable,
+            "browsing the host's folders is not available in this host build yet",
+        )),
         Command::TerminalOpenTui {
             thread_id,
             cols,

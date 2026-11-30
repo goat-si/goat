@@ -1098,6 +1098,42 @@ pub enum ClientFrame {
         cwd: String,
         directory_path: String,
     },
+    /// Browse the host's folders by a typed path (C5-23, P5-U's Add project; v1 `filesystem.browse`,
+    /// `FilesystemBrowseInput` filesystem.ts:29-33 @ 916b5ccc1b2). Closed. `partialPath` and `cwd`
+    /// are trimmed (ECMAScript whitespace, as v1 `TrimmedNonEmptyString`), non-empty and at most
+    /// [crate::limits::BROWSE_PATH_MAX_UTF16] UTF-16 units (serde is authoritative; the schema's
+    /// `maxLength` counts code points before trimming). Answer: `command_result` with
+    /// `directoryBrowse`. The host follows v1 `WorkspaceEntries.browse`: `~` expands to the host's
+    /// home; a relative `partialPath` (`./`, `../`) resolves against `cwd`; a `partialPath` that ends
+    /// in a separator, or is `~`, lists that folder, any other lists its parent filtered by the last
+    /// segment as a case-insensitive name prefix; entries starting with `.` are listed only when the
+    /// path ends in a separator or the prefix starts with `.`; only folders and symlinks to folders
+    /// are listed (a symlink's target is checked with a short timeout and left out if it does not
+    /// answer); a folder the host may not read answers an empty list. Refusals (`code` / `reason`,
+    /// v1 `FilesystemBrowseFailure`): `invalid_request` / `windows_path_unsupported` (a Windows path
+    /// on a host that is not Windows), `failed_precondition` / `current_project_required` (a relative
+    /// `partialPath` without `cwd`), `not_found` / `path_missing` (the folder does not exist; v1's
+    /// `pathMissing` flag), `unavailable` / `read_directory_failed` (any other read failure). A
+    /// message never carries the path. It is a read: the `clientRequestId` is reserved with its
+    /// arguments (another command or other arguments on it are an `idempotency_conflict`), but each
+    /// identical frame reads afresh and is never replayed. A host build that does not serve it yet
+    /// answers `unavailable` / `not_available` (passing: a resend runs again once it does).
+    #[serde(deserialize_with = "closed_browse_directory")]
+    #[schemars(extend("additionalProperties" = false))]
+    BrowseDirectory {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[schemars(length(min = 1, max = 512), regex(pattern = r"\S"))]
+        partial_path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1, max = 512), regex(pattern = r"\S"))]
+        cwd: Option<String>,
+    },
     /// Read a file of a workspace (lane P3-F; v1 `projects.readFile`, `ProjectReadFileInput`
     /// project.ts:454-460 @ 916b5ccc1b2). `relativePath` is relative to `cwd`, or an absolute host
     /// path as v1 allows for reads (only workspace-relative paths are writable); non-empty, at most
@@ -2056,6 +2092,9 @@ impl ClientFrame {
             | Self::WorkspaceListEntries {
                 client_request_id, ..
             }
+            | Self::BrowseDirectory {
+                client_request_id, ..
+            }
             | Self::WorkspaceReadFile {
                 client_request_id, ..
             }
@@ -2196,6 +2235,15 @@ pub struct CommandValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub workspace_listing: Option<crate::workspace_files::WorkspaceListing>,
+    /// `browse_directory`: the folder listed and its matching child folders (C5-23).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::browse::DirectoryBrowse")]
+    pub directory_browse: Option<crate::browse::DirectoryBrowse>,
     /// `workspace_read_file`: the file's text (or one page of it).
     #[serde(
         default,
@@ -3187,6 +3235,41 @@ type WorkspaceReadFileFields = (
     Option<bool>,
     Option<crate::workspace_files::WorkspaceFileRange>,
 );
+/// A `browse_directory` path: trimmed of ECMAScript whitespace (v1 `TrimmedNonEmptyString`), then
+/// non-empty and at most [crate::limits::BROWSE_PATH_MAX_UTF16] UTF-16 units.
+fn browse_path(raw: String) -> Option<String> {
+    let trimmed = raw.trim_matches(crate::serde_util::is_ecmascript_whitespace);
+    let units = trimmed.encode_utf16().count();
+    (1..=crate::limits::BROWSE_PATH_MAX_UTF16)
+        .contains(&units)
+        .then(|| trimmed.to_owned())
+}
+
+/// `browse_directory` is closed; both paths are trimmed and bounded (no value is echoed on refusal).
+fn closed_browse_directory<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<(String, String, String, Option<String>), D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        partial_path: String,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        cwd: Option<String>,
+    }
+    let invalid = || serde::de::Error::custom("invalid client frame");
+    let r = Raw::deserialize(d).map_err(|_| invalid())?;
+    let partial_path = browse_path(r.partial_path).ok_or_else(invalid)?;
+    let cwd = match r.cwd {
+        Some(cwd) => Some(browse_path(cwd).ok_or_else(invalid)?),
+        None => None,
+    };
+    Ok((r.req_id, r.client_request_id, partial_path, cwd))
+}
+
 /// `workspace_read_file` is closed; the path and range are bounded (no value is echoed on refusal).
 fn closed_workspace_read_file<'de, D: serde::Deserializer<'de>>(
     d: D,
