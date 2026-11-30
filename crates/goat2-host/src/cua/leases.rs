@@ -1,0 +1,893 @@
+//! Which thread uses an app now, and the host-wide pause when a person uses the screen.
+//!
+//! App leases port v1 apps/server/src/cua/ComputerUseAppLeases.ts @ 25cd07b7ba5 (ADR-0023 D17):
+//! a thread's admitted mutating call on an app's window leases that app to the thread; another
+//! thread's mutating call on it, or a desktop call that could reach it, is refused `app_busy`
+//! (nothing sent) while the lease lasts; reads need no lease. Leases meet on the pid the call
+//! acted on or on the app's key, and lapse APP_LEASE_IDLE_MS after the holder's last mutating
+//! use; Stop, turn end and Stop all release them. Not ported yet: v1's per-call tickets (a call
+//! of another control still out in the app holds it too, H2/H3 in
+//! ComputerUseCallReservations.appTicket): the screen port's calls are serialized per thread by
+//! the dispatcher, and the ticket bookkeeping lands with the port wiring.
+//!
+//! The pause follows GOAT 2's PRD (browser.md: "Paused, you used the screen · Resume"): a
+//! person's keyboard or pointer event, told apart from the agents' own input by
+//! [AgentInputLog], pauses every app input on this host until a person resumes. v1 at this
+//! commit judged such events but did not pause admitted work (ComputerUseLeases.ts humanInput);
+//! the difference is deliberate and written in docs/parity/computer-use-approvals.md.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use goat2_contracts::ThreadId;
+use serde_json::Value;
+
+use super::input_log::{AgentInputLog, InputKind};
+use super::manifest::app_key;
+
+/// How long an app stays leased after its holder's last mutating call on it (v1).
+pub const APP_LEASE_IDLE_MS: i64 = 60_000;
+/// Events dated further than this from the host's clock are not judged (v1 REPORT_SKEW_MS).
+pub const REPORT_SKEW_MS: i64 = 60_000;
+
+/// What a call needs free: nothing (reads), one app window (its process and window, and its
+/// key when known), or every app (a desktop or foreground call may reach any of them).
+/// [AppNeed::Invalid] is refused before anything is sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppNeed {
+    None,
+    App {
+        pid: u32,
+        window_id: u64,
+        app: Option<String>,
+    },
+    Every,
+    Invalid,
+}
+
+/// v1 READS (ComputerUseCallReservations.ts @ 25cd07b7ba5).
+const READS: &[&str] = &[
+    "check_permissions",
+    "health_report",
+    "get_guide",
+    "list_apps",
+    "list_windows",
+    "get_accessibility_tree",
+    "get_window_state",
+    "wait_for_window_settle",
+    "get_screen_size",
+    "get_cursor_position",
+    "verify_state",
+    "zoom",
+    "get_session",
+    "list_sessions",
+    "get_agent_cursor_state",
+    "get_config",
+    "start_session",
+    "end_session",
+];
+/// v1 WINDOW_MUTATIONS: inputs that can be scoped to one exact window.
+const WINDOW_MUTATIONS: &[&str] = &[
+    "click",
+    "double_click",
+    "right_click",
+    "drag",
+    "scroll",
+    "type_text",
+    "press_key",
+    "hotkey",
+    "set_value",
+    "invoke_menu",
+    "set_window_frame",
+];
+const BATCH_TOOLS: &[&str] = &["run_steps", "run_script"];
+
+/// v1 foreground(): any `delivery_mode`/`dispatch` "foreground", or a `*foreground*` key set to
+/// true, at any depth (16 levels; deeper counts as foreground).
+fn foreground(value: &Value, depth: usize) -> bool {
+    if depth > 16 {
+        return true;
+    }
+    match value {
+        Value::Array(items) => items.iter().any(|v| foreground(v, depth + 1)),
+        Value::Object(map) => map.iter().any(|(key, child)| {
+            ((key == "delivery_mode" || key == "dispatch")
+                && child
+                    .as_str()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("foreground")))
+                || (key.contains("foreground") && *child == Value::Bool(true))
+                || foreground(child, depth + 1)
+        }),
+        _ => false,
+    }
+}
+
+/// v1 requiresForeground(): calls that take the desktop whatever window they name. Batches always
+/// do here: GOAT 2 offers no background-scoped batch yet.
+fn requires_foreground(tool: &str, args: &Value) -> bool {
+    if tool == "move_cursor" {
+        return super::input_log::moves_pointer(args);
+    }
+    BATCH_TOOLS.contains(&tool)
+        || tool == "bring_to_front"
+        || tool == "launch_app"
+        || foreground(args, 0)
+}
+
+fn positive(value: Option<&Value>) -> Option<u64> {
+    value.and_then(Value::as_u64).filter(|v| *v > 0)
+}
+
+/// What a cua-driver call needs, from its tool and arguments: a port of v1 callResource
+/// (ComputerUseCallReservations.ts:83-101). Reads need nothing; launch, bring-to-front,
+/// foreground delivery, real pointer moves and batches take the desktop; a window input needs
+/// its app only when it names an exact positive pid and window_id, otherwise it takes the
+/// desktop; a malformed target is invalid. `app` is the app key the caller resolved for the pid.
+pub fn need_for(tool: &str, args: &Value, app: Option<&str>) -> AppNeed {
+    let desktop = requires_foreground(tool, args);
+    if BATCH_TOOLS.contains(&tool) {
+        return AppNeed::Every;
+    }
+    if !WINDOW_MUTATIONS.contains(&tool) {
+        return if !desktop && READS.contains(&tool) {
+            AppNeed::None
+        } else {
+            AppNeed::Every
+        };
+    }
+    let target = args.get("target").filter(|t| t.is_object());
+    if target.is_some() && (args.get("pid").is_some() || args.get("window_id").is_some()) {
+        return AppNeed::Invalid;
+    }
+    let exact = target.unwrap_or(args);
+    if exact.get("pid").is_some() && positive(exact.get("pid")).is_none() {
+        return AppNeed::Invalid;
+    }
+    if exact.get("window_id").is_some() && positive(exact.get("window_id")).is_none() {
+        return AppNeed::Invalid;
+    }
+    if desktop || target.is_some_and(|t| t.get("kind").and_then(Value::as_str) != Some("window")) {
+        return AppNeed::Every;
+    }
+    match (
+        positive(exact.get("pid")).and_then(|p| u32::try_from(p).ok()),
+        positive(exact.get("window_id")),
+    ) {
+        (Some(pid), Some(window_id)) => AppNeed::App {
+            pid,
+            window_id,
+            app: app.map(str::to_owned),
+        },
+        _ => AppNeed::Every,
+    }
+}
+
+/// Another thread's lease in a call's way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppBusy {
+    pub holder: ThreadId,
+    /// The app's key when known, else its pid.
+    pub app: String,
+}
+
+/// Why an app input may not start; nothing was sent in either case.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// `app_busy`: another thread uses the app.
+    Busy(AppBusy),
+    /// `screen_paused`: a person used the screen; a person resumes.
+    Paused,
+    /// `invalid_target`: the call's target is malformed (v1 callResource "invalid").
+    Invalid,
+}
+
+#[derive(Debug, Clone)]
+struct Lease {
+    thread: ThreadId,
+    pids: BTreeSet<u32>,
+    app: Option<String>,
+    used_at: i64,
+}
+
+impl Lease {
+    fn live(&self, now: i64) -> bool {
+        now - self.used_at < APP_LEASE_IDLE_MS
+    }
+
+    /// v1 meets(): the same process, or the same app by key.
+    fn meets(&self, pid: u32, app: Option<&str>) -> bool {
+        self.pids.contains(&pid)
+            || matches!((self.app.as_deref(), app), (Some(a), Some(b)) if app_key(a) == app_key(b))
+    }
+
+    fn label(&self) -> String {
+        self.app.clone().unwrap_or_else(|| {
+            self.pids
+                .iter()
+                .next()
+                .map(|p| format!("pid {p}"))
+                .unwrap_or_default()
+        })
+    }
+}
+
+/// The app leases of this host.
+#[derive(Debug, Default)]
+pub struct AppLeases {
+    leases: Vec<Lease>,
+}
+
+impl AppLeases {
+    /// Ok when `thread` may run a call needing `need` now.
+    pub fn check(&self, thread: &ThreadId, need: &AppNeed, now: i64) -> Result<(), AppBusy> {
+        let busy = |lease: &Lease| AppBusy {
+            holder: lease.thread.clone(),
+            app: lease.label(),
+        };
+        let others = self
+            .leases
+            .iter()
+            .filter(|l| &l.thread != thread && l.live(now));
+        match need {
+            AppNeed::None => Ok(()),
+            // Refused by admit() before it gets here; never leased.
+            AppNeed::Invalid => Ok(()),
+            AppNeed::App { pid, app, .. } => {
+                match others.into_iter().find(|l| l.meets(*pid, app.as_deref())) {
+                    Some(lease) => Err(busy(lease)),
+                    None => Ok(()),
+                }
+            }
+            AppNeed::Every => match others.into_iter().next() {
+                Some(lease) => Err(busy(lease)),
+                None => Ok(()),
+            },
+        }
+    }
+
+    /// Records an admitted mutating call: the app is `thread`'s until it idles out or is
+    /// released. A desktop call leases nothing (it holds no one app).
+    pub fn record_use(&mut self, thread: &ThreadId, need: &AppNeed, now: i64) {
+        self.leases.retain(|l| l.live(now));
+        let AppNeed::App { pid, app, .. } = need else {
+            return;
+        };
+        match self
+            .leases
+            .iter_mut()
+            .find(|l| &l.thread == thread && l.meets(*pid, app.as_deref()))
+        {
+            Some(lease) => {
+                lease.pids.insert(*pid);
+                if lease.app.is_none() {
+                    lease.app = app.clone();
+                }
+                lease.used_at = lease.used_at.max(now);
+            }
+            None => self.leases.push(Lease {
+                thread: thread.clone(),
+                pids: BTreeSet::from([*pid]),
+                app: app.clone(),
+                used_at: now,
+            }),
+        }
+    }
+
+    /// Stop, turn end, thread deleted: the thread holds no app any more.
+    pub fn release_thread(&mut self, thread: &ThreadId) {
+        self.leases.retain(|l| &l.thread != thread);
+    }
+
+    /// Stop all: every lease ends; returns the threads that held one.
+    pub fn release_all(&mut self) -> Vec<ThreadId> {
+        let mut holders: Vec<ThreadId> = self.leases.drain(..).map(|l| l.thread).collect();
+        holders.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        holders.dedup();
+        holders
+    }
+
+    /// Threads other than `asker` that hold a live lease, with the apps they hold.
+    pub fn holders(&self, asker: &ThreadId, now: i64) -> Vec<AppBusy> {
+        self.leases
+            .iter()
+            .filter(|l| &l.thread != asker && l.live(now))
+            .map(|l| AppBusy {
+                holder: l.thread.clone(),
+                app: l.label(),
+            })
+            .collect()
+    }
+}
+
+/// How a batch of observed input events was judged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HumanInput {
+    /// A person's event: every app input on this host is paused.
+    Paused,
+    /// Every judged event was the agents' own.
+    Agents,
+    /// No event could be judged (too old, too far from now, or none).
+    Refused,
+}
+
+/// The host-wide pause, fed by the agents' input calls and the observed input events.
+///
+/// The pause judges only with its own spans (the [AgentInputLog] forgets calls open longer than
+/// OPEN_MS and then has no tail for them): a live owner's open call covers its kinds from
+/// BEFORE_MS before it began until it ends, however long; a closed call covers BEFORE_MS before
+/// it began to AFTER_MS after it ended, whatever happened to its owner, and is kept KEEP_MS past
+/// that tail. All time arithmetic saturates, so no timestamp a report carries can overflow.
+#[derive(Debug, Default)]
+pub struct ScreenPause {
+    log: AgentInputLog,
+    live_owners: HashSet<String>,
+    /// Open calls by (owner, call): start and kinds. A tuple key, so no owner or call name can
+    /// be mistaken for another.
+    open_calls: HashMap<(String, String), (i64, Vec<InputKind>)>,
+    /// Recently closed calls: (start, end, kinds).
+    closed_calls: Vec<(i64, i64, Vec<InputKind>)>,
+    paused_at: Option<i64>,
+    /// When a person last resumed: events up to then never pause again.
+    resumed_at: Option<i64>,
+}
+
+impl ScreenPause {
+    fn log_key(owner: &str, call: &str) -> String {
+        // The log's own key; the pause never parses it.
+        format!("{}:{owner}{call}", owner.len())
+    }
+
+    /// One of `owner`'s calls that can post `kinds` started. A repeated start for one key ends
+    /// the earlier call there, as v1's log does: its span (and tail) stays.
+    pub fn agent_input_started(&mut self, owner: &str, call: &str, at: i64, kinds: &[InputKind]) {
+        self.live_owners.insert(owner.to_owned());
+        let key = (owner.to_owned(), call.to_owned());
+        if let Some((start, earlier)) = self.open_calls.insert(key, (at, kinds.to_vec())) {
+            self.closed_calls.push((start, at.max(start), earlier));
+        }
+        self.log.started(&Self::log_key(owner, call), at, kinds);
+    }
+
+    /// That call answered, was cancelled or cut off. An end dated before the open call's start
+    /// belongs to an earlier call under the same key and is ignored.
+    pub fn agent_input_ended(&mut self, owner: &str, call: &str, at: i64) {
+        let key = (owner.to_owned(), call.to_owned());
+        match self.open_calls.get(&key) {
+            Some((start, _)) if at >= *start => {
+                let (start, kinds) = self.open_calls.remove(&key).expect("present");
+                self.closed_calls.push((start, at, kinds));
+                self.log.ended(&Self::log_key(owner, call), at);
+            }
+            _ => {}
+        }
+    }
+
+    /// `owner` (a thread's control) ended at `now`: its open calls close there (a later control
+    /// reusing the name cannot revive them) and only their tails still cover.
+    pub fn owner_ended(&mut self, owner: &str, now: i64) {
+        self.live_owners.remove(owner);
+        let ended: Vec<(String, String)> = self
+            .open_calls
+            .keys()
+            .filter(|(o, _)| o == owner)
+            .cloned()
+            .collect();
+        for key in ended {
+            let (start, kinds) = self.open_calls.remove(&key).expect("listed");
+            self.closed_calls.push((start, now.max(start), kinds));
+            self.log.ended(&Self::log_key(&key.0, &key.1), now);
+        }
+    }
+
+    /// Judges observed events in time order (v1 humanInput, with GOAT 2's pause): an event later
+    /// than `now`, more than REPORT_SKEW_MS old, not newer than KEEP_MS (v1 remembers), or not
+    /// after the last resume is not judged. An event a covering span of its kind contains is the
+    /// agents'; the first event none contains is a person's and pauses the host. `kind` None =
+    /// unknown kind (a person's).
+    pub fn human_input(&mut self, now: i64, events: &[(i64, Option<InputKind>)]) -> HumanInput {
+        use super::input_log::{AFTER_MS, BEFORE_MS, KEEP_MS};
+        self.log.prune(now);
+        self.closed_calls
+            .retain(|(_, end, _)| now.saturating_sub(end.saturating_add(AFTER_MS)) < KEEP_MS);
+        let mut sorted = events.to_vec();
+        sorted.sort_by_key(|(at, _)| *at);
+        let mut judged = false;
+        for (at, kind) in sorted {
+            let age = now.saturating_sub(at);
+            if at > now
+                || age > REPORT_SKEW_MS
+                || age >= KEEP_MS
+                || self.resumed_at.is_some_and(|r| at <= r)
+            {
+                continue;
+            }
+            judged = true;
+            let covered = kind.is_some_and(|kind| {
+                self.open_calls.iter().any(|((owner, _), (start, kinds))| {
+                    self.live_owners.contains(owner)
+                        && kinds.contains(&kind)
+                        && start.saturating_sub(BEFORE_MS) <= at
+                }) || self.closed_calls.iter().any(|(start, end, kinds)| {
+                    kinds.contains(&kind)
+                        && start.saturating_sub(BEFORE_MS) <= at
+                        && at <= end.saturating_add(AFTER_MS)
+                })
+            });
+            if covered {
+                continue;
+            }
+            self.paused_at.get_or_insert(at);
+            return HumanInput::Paused;
+        }
+        if judged {
+            HumanInput::Agents
+        } else {
+            HumanInput::Refused
+        }
+    }
+
+    /// A person pressed Resume at `now`; input from before then cannot pause again.
+    pub fn resume(&mut self, now: i64) {
+        self.paused_at = None;
+        self.resumed_at = Some(self.resumed_at.map_or(now, |r| r.max(now)));
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused_at.is_some()
+    }
+}
+
+/// The gate before any app input: paused first (a person outranks every lease), then leases.
+pub fn admit(
+    pause: &ScreenPause,
+    leases: &AppLeases,
+    thread: &ThreadId,
+    need: &AppNeed,
+    now: i64,
+) -> Result<(), Refusal> {
+    if *need == AppNeed::Invalid {
+        return Err(Refusal::Invalid);
+    }
+    if *need != AppNeed::None && pause.is_paused() {
+        return Err(Refusal::Paused);
+    }
+    leases.check(thread, need, now).map_err(Refusal::Busy)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn t(id: &str) -> ThreadId {
+        ThreadId::new(id)
+    }
+
+    fn app(pid: u32, id: &str) -> AppNeed {
+        AppNeed::App {
+            pid,
+            window_id: 1,
+            app: Some(id.into()),
+        }
+    }
+
+    #[test]
+    fn needs_follow_v1_call_resources() {
+        let win = json!({"target": {"kind": "window", "pid": 7, "window_id": 3}});
+        assert_eq!(
+            need_for("get_window_state", &json!({"pid": 5, "window_id": 1}), None),
+            AppNeed::None
+        );
+        assert_eq!(
+            need_for("click", &win, Some("com.apple.TextEdit")),
+            AppNeed::App {
+                pid: 7,
+                window_id: 3,
+                app: Some("com.apple.TextEdit".into())
+            }
+        );
+        assert_eq!(
+            need_for(
+                "type_text",
+                &json!({"pid": 7, "window_id": 3, "text": "a"}),
+                None
+            ),
+            AppNeed::App {
+                pid: 7,
+                window_id: 3,
+                app: None
+            }
+        );
+        // Review P1: these take the desktop, so another thread's lease or the pause stops them.
+        assert_eq!(
+            need_for("launch_app", &json!({"bundle_id": "x"}), None),
+            AppNeed::Every
+        );
+        assert_eq!(
+            need_for("bring_to_front", &json!({"pid": 7}), None),
+            AppNeed::Every
+        );
+        assert_eq!(
+            need_for(
+                "click",
+                &json!({"target": {"kind": "window", "pid": 7, "window_id": 3}, "delivery_mode": "foreground"}),
+                None
+            ),
+            AppNeed::Every
+        );
+        assert_eq!(
+            need_for("click", &json!({"pid": 7}), None),
+            AppNeed::Every,
+            "pid without window_id"
+        );
+        assert_eq!(need_for("run_script", &json!({}), None), AppNeed::Every);
+        assert_eq!(
+            need_for("move_cursor", &json!({"pid": 7, "window_id": 3}), None),
+            AppNeed::Every,
+            "not a read"
+        );
+        assert_eq!(
+            need_for(
+                "click",
+                &json!({"target": {"kind": "desktop", "display_id": "primary"}}),
+                None
+            ),
+            AppNeed::Every
+        );
+        assert_eq!(
+            need_for("hotkey", &json!({"keys": ["cmd", "q"]}), None),
+            AppNeed::Every
+        );
+        assert_eq!(
+            need_for(
+                "click",
+                &json!({"target": {"kind": "window", "pid": 7, "window_id": 3}, "pid": 7}),
+                None
+            ),
+            AppNeed::Invalid
+        );
+        assert_eq!(
+            need_for("click", &json!({"pid": 0, "window_id": 3}), None),
+            AppNeed::Invalid
+        );
+        let pause = ScreenPause::default();
+        let leases = AppLeases::default();
+        assert_eq!(
+            admit(&pause, &leases, &t("a"), &AppNeed::Invalid, 0),
+            Err(Refusal::Invalid)
+        );
+    }
+
+    #[test]
+    fn launch_and_foreground_wait_for_another_threads_lease() {
+        let mut leases = AppLeases::default();
+        leases.record_use(&t("a"), &app(7, "com.apple.TextEdit"), 1_000);
+        let pause = ScreenPause::default();
+        let launch = need_for("launch_app", &json!({"bundle_id": "com.apple.Notes"}), None);
+        assert!(matches!(
+            admit(&pause, &leases, &t("b"), &launch, 2_000),
+            Err(Refusal::Busy(_))
+        ));
+        let fg = need_for(
+            "type_text",
+            &json!({"pid": 9, "window_id": 4, "delivery_mode": "foreground"}),
+            None,
+        );
+        assert!(matches!(
+            admit(&pause, &leases, &t("b"), &fg, 2_000),
+            Err(Refusal::Busy(_))
+        ));
+    }
+
+    #[test]
+    fn another_threads_input_on_a_leased_app_is_busy_until_it_idles() {
+        let mut leases = AppLeases::default();
+        leases.record_use(&t("a"), &app(7, "com.apple.TextEdit"), 1_000);
+        // Same app by key, another process: still the holder's app (v1 meets on either).
+        let busy = leases
+            .check(&t("b"), &app(9, "COM.APPLE.TEXTEDIT"), 2_000)
+            .unwrap_err();
+        assert_eq!(
+            busy,
+            AppBusy {
+                holder: t("a"),
+                app: "com.apple.TextEdit".into()
+            }
+        );
+        // Same pid, app unknown: meets on the process.
+        assert!(
+            leases
+                .check(
+                    &t("b"),
+                    &AppNeed::App {
+                        pid: 7,
+                        window_id: 9,
+                        app: None
+                    },
+                    2_000
+                )
+                .is_err()
+        );
+        assert!(
+            leases
+                .check(&t("a"), &app(7, "com.apple.TextEdit"), 2_000)
+                .is_ok(),
+            "the holder"
+        );
+        assert!(
+            leases
+                .check(&t("b"), &app(8, "com.apple.Notes"), 2_000)
+                .is_ok(),
+            "another app"
+        );
+        assert!(
+            leases.check(&t("b"), &AppNeed::None, 2_000).is_ok(),
+            "reads need no lease"
+        );
+        assert!(
+            leases.check(&t("b"), &AppNeed::Every, 2_000).is_err(),
+            "desktop could reach it"
+        );
+        assert!(
+            leases
+                .check(
+                    &t("b"),
+                    &app(7, "com.apple.TextEdit"),
+                    1_000 + APP_LEASE_IDLE_MS
+                )
+                .is_ok(),
+            "idled out"
+        );
+    }
+
+    #[test]
+    fn each_use_extends_the_lease_and_stop_releases_it() {
+        let mut leases = AppLeases::default();
+        leases.record_use(&t("a"), &app(7, "x"), 0);
+        leases.record_use(&t("a"), &app(7, "x"), 50_000);
+        assert!(
+            leases.check(&t("b"), &app(7, "x"), 100_000).is_err(),
+            "60 s from the last use"
+        );
+        leases.release_thread(&t("a"));
+        assert!(leases.check(&t("b"), &app(7, "x"), 100_001).is_ok());
+        leases.record_use(&t("a"), &app(7, "x"), 0);
+        leases.record_use(&t("c"), &app(8, "y"), 0);
+        leases.record_use(&t("c"), &app(9, "z"), 0);
+        assert_eq!(leases.release_all(), [t("a"), t("c")]);
+        assert!(leases.holders(&t("b"), 1).is_empty());
+    }
+
+    #[test]
+    fn a_persons_input_pauses_every_app_input_until_resume() {
+        let mut pause = ScreenPause::default();
+        let leases = AppLeases::default();
+        // The agent's own click covers a pointer event at the same time: not a person.
+        pause.agent_input_started("ctl-a", "call-1", 10_000, &[InputKind::Pointer]);
+        assert_eq!(
+            pause.human_input(10_200, &[(10_100, Some(InputKind::Pointer))]),
+            HumanInput::Agents
+        );
+        assert!(!pause.is_paused());
+        // A key during that click is a person's.
+        assert_eq!(
+            pause.human_input(10_300, &[(10_250, Some(InputKind::Keyboard))]),
+            HumanInput::Paused
+        );
+        assert!(pause.is_paused());
+        assert_eq!(
+            admit(&pause, &leases, &t("a"), &app(7, "x"), 10_400),
+            Err(Refusal::Paused)
+        );
+        assert_eq!(
+            admit(&pause, &leases, &t("a"), &AppNeed::None, 10_400),
+            Ok(()),
+            "reads go on"
+        );
+        pause.resume(10_450);
+        assert_eq!(
+            admit(&pause, &leases, &t("a"), &app(7, "x"), 10_500),
+            Ok(())
+        );
+        // The same late-delivered event, from before the resume, cannot pause again.
+        assert_eq!(
+            pause.human_input(10_600, &[(10_250, Some(InputKind::Keyboard))]),
+            HumanInput::Refused
+        );
+        assert!(!pause.is_paused());
+    }
+
+    #[test]
+    fn an_agents_own_long_run_of_input_never_pauses_the_host() {
+        // Review P1: past v1's 10 s run cap a covered event reads as a person's for arbitration,
+        // but the agent's own input must not pause the host.
+        let mut pause = ScreenPause::default();
+        let mut t0 = 0;
+        for i in 0..40 {
+            let call = format!("call-{i}");
+            pause.agent_input_started("ctl-a", &call, t0, &[InputKind::Keyboard]);
+            pause.agent_input_ended("ctl-a", &call, t0 + 400);
+            t0 += 500;
+        }
+        assert_eq!(
+            pause.human_input(t0, &[(t0 - 300, Some(InputKind::Keyboard))]),
+            HumanInput::Agents
+        );
+        assert!(!pause.is_paused());
+    }
+
+    #[test]
+    fn a_single_call_open_longer_than_ten_seconds_still_covers_its_own_input() {
+        // Round 2 P1: the log forgets an open call after OPEN_MS; the pause must not.
+        let mut pause = ScreenPause::default();
+        pause.agent_input_started("ctl-a", "long", 0, &[InputKind::Keyboard]);
+        assert_eq!(
+            pause.human_input(10_100, &[(10_001, Some(InputKind::Keyboard))]),
+            HumanInput::Agents
+        );
+        assert_eq!(
+            pause.human_input(20_100, &[(20_000, Some(InputKind::Keyboard))]),
+            HumanInput::Agents
+        );
+        assert!(!pause.is_paused());
+        // A pointer event during that keyboard call is a person's.
+        assert_eq!(
+            pause.human_input(20_200, &[(20_150, Some(InputKind::Pointer))]),
+            HumanInput::Paused
+        );
+        // Once the call ended (and its tail passed), a key is a person's again.
+        let mut ended = ScreenPause::default();
+        ended.agent_input_started("ctl-a", "long", 0, &[InputKind::Keyboard]);
+        ended.agent_input_ended("ctl-a", "long", 15_000);
+        assert_eq!(
+            ended.human_input(16_000, &[(15_900, Some(InputKind::Keyboard))]),
+            HumanInput::Paused
+        );
+    }
+
+    #[test]
+    fn an_ended_owners_calls_never_come_back_when_the_owner_name_is_reused() {
+        // Closure-check P1: Stop ends the owner; a later control under the same name must not
+        // revive its unfinished call.
+        let mut pause = ScreenPause::default();
+        pause.agent_input_started("ctl-a", "never-ended", 0, &[InputKind::Keyboard]);
+        pause.owner_ended("ctl-a", 1_000);
+        pause.agent_input_started("ctl-a", "fresh-pointer", 20_000, &[InputKind::Pointer]);
+        assert_eq!(
+            pause.human_input(20_200, &[(20_100, Some(InputKind::Keyboard))]),
+            HumanInput::Paused,
+            "the old keyboard call no longer covers"
+        );
+    }
+
+    #[test]
+    fn a_long_call_keeps_its_tail_after_the_log_forgot_it() {
+        // Closure-check 2 P1: the call stayed open past OPEN_MS (a human_input prunes the log),
+        // then ended; its own late-delivered event inside the 500 ms tail is still the agent's.
+        let mut pause = ScreenPause::default();
+        pause.agent_input_started("ctl-a", "long", 0, &[InputKind::Keyboard]);
+        assert_eq!(
+            pause.human_input(12_000, &[(11_900, Some(InputKind::Keyboard))]),
+            HumanInput::Agents
+        );
+        pause.agent_input_ended("ctl-a", "long", 15_000);
+        assert_eq!(
+            pause.human_input(15_400, &[(15_300, Some(InputKind::Keyboard))]),
+            HumanInput::Agents
+        );
+        // The same when the owner ends instead of the call.
+        let mut stopped = ScreenPause::default();
+        stopped.agent_input_started("ctl-b", "long", 0, &[InputKind::Pointer]);
+        stopped.human_input(12_000, &[]);
+        stopped.owner_ended("ctl-b", 15_000);
+        assert_eq!(
+            stopped.human_input(15_400, &[(15_300, Some(InputKind::Pointer))]),
+            HumanInput::Agents
+        );
+        assert!(!pause.is_paused() && !stopped.is_paused());
+        // Past the tail, a key is a person's.
+        assert_eq!(
+            pause.human_input(15_700, &[(15_600, Some(InputKind::Keyboard))]),
+            HumanInput::Paused
+        );
+    }
+
+    #[test]
+    fn a_reused_call_key_keeps_the_earlier_calls_span() {
+        // Closure-check 3 P1: a keyboard call, then a pointer call under the same key; the first
+        // call's own late keyboard event is still the agent's.
+        let mut pause = ScreenPause::default();
+        pause.agent_input_started("ctl-a", "k", 1_000, &[InputKind::Keyboard]);
+        pause.agent_input_started("ctl-a", "k", 2_000, &[InputKind::Pointer]);
+        assert_eq!(
+            pause.human_input(2_100, &[(1_990, Some(InputKind::Keyboard))]),
+            HumanInput::Agents
+        );
+        assert!(!pause.is_paused());
+    }
+
+    #[test]
+    fn extreme_timestamps_neither_overflow_nor_pause() {
+        // Closure-check 4: i64::MIN / i64::MAX in reports must not panic or pause.
+        let mut pause = ScreenPause::default();
+        assert_eq!(
+            pause.human_input(1_000, &[(i64::MIN, None)]),
+            HumanInput::Refused
+        );
+        assert_eq!(
+            pause.human_input(1_000, &[(i64::MAX, None)]),
+            HumanInput::Refused
+        );
+        pause.agent_input_started("o", "c", i64::MIN, &[InputKind::Keyboard]);
+        pause.agent_input_ended("o", "c", i64::MAX);
+        assert_eq!(
+            pause.human_input(i64::MAX, &[(i64::MAX, None)]),
+            HumanInput::Paused
+        );
+    }
+
+    #[test]
+    fn a_stale_end_never_closes_a_restarted_call() {
+        // Closure-check 4: an end for the earlier call, delivered after the key restarted, must
+        // not close the new call in the past.
+        let mut pause = ScreenPause::default();
+        pause.agent_input_started("o", "c", 1_000, &[InputKind::Keyboard]);
+        pause.agent_input_ended("o", "c", 1_100);
+        pause.agent_input_started("o", "c", 2_000, &[InputKind::Keyboard]);
+        pause.agent_input_ended("o", "c", 1_100);
+        assert_eq!(
+            pause.human_input(2_100, &[(2_100, Some(InputKind::Keyboard))]),
+            HumanInput::Agents
+        );
+    }
+
+    #[test]
+    fn owner_names_with_any_characters_stay_distinct() {
+        let mut pause = ScreenPause::default();
+        pause.agent_input_started("a\u{0}b", "c", 1_000, &[InputKind::Keyboard]);
+        assert_eq!(
+            pause.human_input(1_100, &[(1_100, Some(InputKind::Keyboard))]),
+            HumanInput::Agents
+        );
+        pause.owner_ended("a", 1_200);
+        assert_eq!(
+            pause.human_input(2_000, &[(2_000, Some(InputKind::Keyboard))]),
+            HumanInput::Agents,
+            "ending owner a does not end owner a\\0b"
+        );
+    }
+
+    #[test]
+    fn a_future_dated_event_never_pauses() {
+        let mut pause = ScreenPause::default();
+        assert_eq!(
+            pause.human_input(10_000, &[(10_001, Some(InputKind::Pointer))]),
+            HumanInput::Refused
+        );
+        assert!(!pause.is_paused());
+    }
+
+    #[test]
+    fn an_ended_controls_open_call_covers_nothing_and_stale_events_are_not_judged() {
+        let mut pause = ScreenPause::default();
+        pause.agent_input_started("ctl-a", "call-1", 1_000, &[InputKind::Pointer]);
+        pause.owner_ended("ctl-a", 1_050);
+        // Ending the owner ends its call: only v1's 500 ms tail after that still covers...
+        assert_eq!(
+            pause.human_input(1_200, &[(1_100, Some(InputKind::Pointer))]),
+            HumanInput::Agents
+        );
+        // ...and a pointer event past the tail is a person's.
+        assert_eq!(
+            pause.human_input(1_700, &[(1_600, Some(InputKind::Pointer))]),
+            HumanInput::Paused
+        );
+        let mut fresh = ScreenPause::default();
+        assert_eq!(
+            fresh.human_input(100_000, &[(100_000 - REPORT_SKEW_MS - 1, None)]),
+            HumanInput::Refused
+        );
+        assert_eq!(fresh.human_input(100_000, &[]), HumanInput::Refused);
+        assert!(!fresh.is_paused());
+    }
+}

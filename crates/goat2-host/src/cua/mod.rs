@@ -9,7 +9,10 @@
 //! driver carries the input guards (security prompts, Save/Open dialogs, key hand-back, screen
 //! lock, held-input journal); this module wires them to the host and never re-implements them.
 
+pub mod approvals;
 pub mod driver;
+pub mod input_log;
+pub mod leases;
 pub mod manifest;
 pub mod permissions;
 pub mod pin;
