@@ -643,6 +643,23 @@ export const client_frame__mcp_app_request_update_model_context = {
   "type": "mcp_app_request"
 } satisfies ClientFrame;
 
+export const client_frame__merge_back = {
+  "clientRequestId": "c",
+  "reqId": "r",
+  "targetThreadId": "origin",
+  "threadId": "fork",
+  "type": "merge_back"
+} satisfies ClientFrame;
+
+export const client_frame__merge_back_run = {
+  "clientRequestId": "c",
+  "reqId": "r",
+  "runId": "run",
+  "targetThreadId": "origin",
+  "threadId": "fork",
+  "type": "merge_back"
+} satisfies ClientFrame;
+
 export const client_frame__open_machine = {
   "clientRequestId": "open-1",
   "machine": {
@@ -3182,6 +3199,46 @@ export const log_event__child_started = {
   "type": "child.started"
 } satisfies LogEvent;
 
+export const log_event__fork_thread_created = {
+  "botId": null,
+  "clientRequestId": "request",
+  "engine": {
+    "cwd": "example",
+    "modelSelection": {
+      "instanceId": "codex",
+      "model": "example"
+    },
+    "providerInstanceId": "codex",
+    "runtimeMode": "auto"
+  },
+  "engineRef": {
+    "driver": "codex",
+    "id": "native"
+  },
+  "followUpMode": "steer",
+  "forkedFrom": {
+    "epoch": "source-epoch",
+    "runId": "run",
+    "seq": 3,
+    "threadId": "source"
+  },
+  "kind": "bot",
+  "parent": null,
+  "projectId": null,
+  "requestHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "title": "example",
+  "type": "thread.created",
+  "workspace": {
+    "baseRef": null,
+    "branch": null,
+    "managed": false,
+    "mode": "local",
+    "preparation": null,
+    "root": "/repo",
+    "worktreePath": null
+  }
+} satisfies LogEvent;
+
 export const log_event__input_accepted = {
   "clientRequestId": "example",
   "from": {
@@ -3189,6 +3246,44 @@ export const log_event__input_accepted = {
   },
   "inputId": "example",
   "mode": "steer",
+  "text": "example",
+  "type": "input.accepted"
+} satisfies LogEvent;
+
+export const log_event__input_accepted_future_kind = {
+  "clientRequestId": "example",
+  "from": {
+    "kind": "user"
+  },
+  "inputId": "example",
+  "kind": "future_kind",
+  "mode": "steer",
+  "requestHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "source": {
+    "epoch": "epoch",
+    "runId": "run",
+    "seq": 3,
+    "threadId": "fork"
+  },
+  "text": "example",
+  "type": "input.accepted"
+} satisfies LogEvent;
+
+export const log_event__input_accepted_merge_back = {
+  "clientRequestId": "example",
+  "from": {
+    "kind": "user"
+  },
+  "inputId": "example",
+  "kind": "merge_back",
+  "mode": "steer",
+  "requestHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "source": {
+    "epoch": "epoch",
+    "runId": "run",
+    "seq": 3,
+    "threadId": "fork"
+  },
   "text": "example",
   "type": "input.accepted"
 } satisfies LogEvent;
@@ -4480,6 +4575,49 @@ export const log_line__child_started = {
   "v": 1
 } satisfies LogLine;
 
+export const log_line__fork_thread_created = {
+  "at": "2026-11-28T10:00:00Z",
+  "botId": null,
+  "clientRequestId": "request",
+  "engine": {
+    "cwd": "example",
+    "modelSelection": {
+      "instanceId": "codex",
+      "model": "example"
+    },
+    "providerInstanceId": "codex",
+    "runtimeMode": "auto"
+  },
+  "engineRef": {
+    "driver": "codex",
+    "id": "native"
+  },
+  "followUpMode": "steer",
+  "forkedFrom": {
+    "epoch": "source-epoch",
+    "runId": "run",
+    "seq": 3,
+    "threadId": "source"
+  },
+  "kind": "bot",
+  "parent": null,
+  "projectId": null,
+  "requestHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "seq": 1,
+  "title": "example",
+  "type": "thread.created",
+  "v": 1,
+  "workspace": {
+    "baseRef": null,
+    "branch": null,
+    "managed": false,
+    "mode": "local",
+    "preparation": null,
+    "root": "/repo",
+    "worktreePath": null
+  }
+} satisfies LogLine;
+
 export const log_line__input_accepted = {
   "at": "2026-11-28T10:00:00Z",
   "clientRequestId": "example",
@@ -4489,6 +4627,50 @@ export const log_line__input_accepted = {
   "inputId": "example",
   "mode": "steer",
   "seq": 1,
+  "text": "example",
+  "type": "input.accepted",
+  "v": 1
+} satisfies LogLine;
+
+export const log_line__input_accepted_future_kind = {
+  "at": "2026-11-28T10:00:00Z",
+  "clientRequestId": "example",
+  "from": {
+    "kind": "user"
+  },
+  "inputId": "example",
+  "kind": "future_kind",
+  "mode": "steer",
+  "requestHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "seq": 1,
+  "source": {
+    "epoch": "epoch",
+    "runId": "run",
+    "seq": 3,
+    "threadId": "fork"
+  },
+  "text": "example",
+  "type": "input.accepted",
+  "v": 1
+} satisfies LogLine;
+
+export const log_line__input_accepted_merge_back = {
+  "at": "2026-11-28T10:00:00Z",
+  "clientRequestId": "example",
+  "from": {
+    "kind": "user"
+  },
+  "inputId": "example",
+  "kind": "merge_back",
+  "mode": "steer",
+  "requestHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "seq": 1,
+  "source": {
+    "epoch": "epoch",
+    "runId": "run",
+    "seq": 3,
+    "threadId": "fork"
+  },
   "text": "example",
   "type": "input.accepted",
   "v": 1
@@ -9199,4 +9381,422 @@ export const worktrees_directory_status__unavailable = {
     "reason": "missing"
   }
 } satisfies WorktreesDirectoryStatus;
+
+export const invalid__client_frame__fork_clientRequestId_257 = {
+  "clientRequestId": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "reqId": "r",
+  "threadId": "source",
+  "type": "fork_thread",
+  "worktree": {}
+} as const;
+
+export const invalid__client_frame__fork_null_runId = {
+  "clientRequestId": "c",
+  "reqId": "r",
+  "runId": null,
+  "threadId": "source",
+  "type": "fork_thread",
+  "worktree": {}
+} as const;
+
+export const invalid__client_frame__fork_null_title = {
+  "clientRequestId": "c",
+  "reqId": "r",
+  "threadId": "source",
+  "title": null,
+  "type": "fork_thread",
+  "worktree": {}
+} as const;
+
+export const invalid__client_frame__fork_null_worktree = {
+  "clientRequestId": "c",
+  "reqId": "r",
+  "threadId": "source",
+  "type": "fork_thread",
+  "worktree": null
+} as const;
+
+export const invalid__client_frame__fork_reqId_257 = {
+  "clientRequestId": "c",
+  "reqId": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "threadId": "source",
+  "type": "fork_thread",
+  "worktree": {}
+} as const;
+
+export const invalid__client_frame__fork_title_201 = {
+  "clientRequestId": "c",
+  "reqId": "r",
+  "threadId": "source",
+  "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "type": "fork_thread",
+  "worktree": {}
+} as const;
+
+export const invalid__client_frame__fork_unknown_top = {
+  "clientRequestId": "c",
+  "reqId": "r",
+  "threadId": "source",
+  "type": "fork_thread",
+  "unknown": "SECRET_SENTINEL",
+  "worktree": {}
+} as const;
+
+export const invalid__client_frame__fork_unknown_worktree = {
+  "clientRequestId": "c",
+  "reqId": "r",
+  "threadId": "source",
+  "type": "fork_thread",
+  "worktree": {
+    "unknown": "SECRET_SENTINEL"
+  }
+} as const;
+
+export const invalid__log_line__fork_bad_request_hash = {
+  "at": "2026-11-28T10:00:00Z",
+  "botId": null,
+  "clientRequestId": "request",
+  "engine": {
+    "cwd": "example",
+    "modelSelection": {
+      "instanceId": "codex",
+      "model": "example"
+    },
+    "providerInstanceId": "codex",
+    "runtimeMode": "auto"
+  },
+  "engineRef": {
+    "driver": "codex",
+    "id": "native"
+  },
+  "followUpMode": "steer",
+  "forkedFrom": {
+    "epoch": "source-epoch",
+    "runId": "run",
+    "seq": 3,
+    "threadId": "source"
+  },
+  "kind": "bot",
+  "parent": null,
+  "projectId": null,
+  "requestHash": "GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG",
+  "seq": 1,
+  "title": "example",
+  "type": "thread.created",
+  "v": 1,
+  "workspace": {
+    "baseRef": null,
+    "branch": null,
+    "managed": false,
+    "mode": "local",
+    "preparation": null,
+    "root": "/repo",
+    "worktreePath": null
+  }
+} as const;
+
+export const invalid__log_line__fork_clientRequestId_257 = {
+  "at": "2026-11-28T10:00:00Z",
+  "botId": null,
+  "clientRequestId": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "engine": {
+    "cwd": "example",
+    "modelSelection": {
+      "instanceId": "codex",
+      "model": "example"
+    },
+    "providerInstanceId": "codex",
+    "runtimeMode": "auto"
+  },
+  "engineRef": {
+    "driver": "codex",
+    "id": "native"
+  },
+  "followUpMode": "steer",
+  "forkedFrom": {
+    "epoch": "source-epoch",
+    "runId": "run",
+    "seq": 3,
+    "threadId": "source"
+  },
+  "kind": "bot",
+  "parent": null,
+  "projectId": null,
+  "requestHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "seq": 1,
+  "title": "example",
+  "type": "thread.created",
+  "v": 1,
+  "workspace": {
+    "baseRef": null,
+    "branch": null,
+    "managed": false,
+    "mode": "local",
+    "preparation": null,
+    "root": "/repo",
+    "worktreePath": null
+  }
+} as const;
+
+export const invalid__log_line__fork_null_clientRequestId = {
+  "at": "2026-11-28T10:00:00Z",
+  "botId": null,
+  "clientRequestId": null,
+  "engine": {
+    "cwd": "example",
+    "modelSelection": {
+      "instanceId": "codex",
+      "model": "example"
+    },
+    "providerInstanceId": "codex",
+    "runtimeMode": "auto"
+  },
+  "engineRef": {
+    "driver": "codex",
+    "id": "native"
+  },
+  "followUpMode": "steer",
+  "forkedFrom": {
+    "epoch": "source-epoch",
+    "runId": "run",
+    "seq": 3,
+    "threadId": "source"
+  },
+  "kind": "bot",
+  "parent": null,
+  "projectId": null,
+  "requestHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "seq": 1,
+  "title": "example",
+  "type": "thread.created",
+  "v": 1,
+  "workspace": {
+    "baseRef": null,
+    "branch": null,
+    "managed": false,
+    "mode": "local",
+    "preparation": null,
+    "root": "/repo",
+    "worktreePath": null
+  }
+} as const;
+
+export const invalid__log_line__fork_null_engineRef = {
+  "at": "2026-11-28T10:00:00Z",
+  "botId": null,
+  "clientRequestId": "request",
+  "engine": {
+    "cwd": "example",
+    "modelSelection": {
+      "instanceId": "codex",
+      "model": "example"
+    },
+    "providerInstanceId": "codex",
+    "runtimeMode": "auto"
+  },
+  "engineRef": null,
+  "followUpMode": "steer",
+  "forkedFrom": {
+    "epoch": "source-epoch",
+    "runId": "run",
+    "seq": 3,
+    "threadId": "source"
+  },
+  "kind": "bot",
+  "parent": null,
+  "projectId": null,
+  "requestHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "seq": 1,
+  "title": "example",
+  "type": "thread.created",
+  "v": 1,
+  "workspace": {
+    "baseRef": null,
+    "branch": null,
+    "managed": false,
+    "mode": "local",
+    "preparation": null,
+    "root": "/repo",
+    "worktreePath": null
+  }
+} as const;
+
+export const invalid__log_line__fork_null_epoch = {
+  "at": "2026-11-28T10:00:00Z",
+  "botId": null,
+  "clientRequestId": "request",
+  "engine": {
+    "cwd": "example",
+    "modelSelection": {
+      "instanceId": "codex",
+      "model": "example"
+    },
+    "providerInstanceId": "codex",
+    "runtimeMode": "auto"
+  },
+  "engineRef": {
+    "driver": "codex",
+    "id": "native"
+  },
+  "followUpMode": "steer",
+  "forkedFrom": {
+    "epoch": null,
+    "runId": "run",
+    "seq": 3,
+    "threadId": "source"
+  },
+  "kind": "bot",
+  "parent": null,
+  "projectId": null,
+  "requestHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "seq": 1,
+  "title": "example",
+  "type": "thread.created",
+  "v": 1,
+  "workspace": {
+    "baseRef": null,
+    "branch": null,
+    "managed": false,
+    "mode": "local",
+    "preparation": null,
+    "root": "/repo",
+    "worktreePath": null
+  }
+} as const;
+
+export const invalid__log_line__fork_null_forkedFrom = {
+  "at": "2026-11-28T10:00:00Z",
+  "botId": null,
+  "clientRequestId": "request",
+  "engine": {
+    "cwd": "example",
+    "modelSelection": {
+      "instanceId": "codex",
+      "model": "example"
+    },
+    "providerInstanceId": "codex",
+    "runtimeMode": "auto"
+  },
+  "engineRef": {
+    "driver": "codex",
+    "id": "native"
+  },
+  "followUpMode": "steer",
+  "forkedFrom": null,
+  "kind": "bot",
+  "parent": null,
+  "projectId": null,
+  "requestHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "seq": 1,
+  "title": "example",
+  "type": "thread.created",
+  "v": 1,
+  "workspace": {
+    "baseRef": null,
+    "branch": null,
+    "managed": false,
+    "mode": "local",
+    "preparation": null,
+    "root": "/repo",
+    "worktreePath": null
+  }
+} as const;
+
+export const invalid__log_line__fork_null_requestHash = {
+  "at": "2026-11-28T10:00:00Z",
+  "botId": null,
+  "clientRequestId": "request",
+  "engine": {
+    "cwd": "example",
+    "modelSelection": {
+      "instanceId": "codex",
+      "model": "example"
+    },
+    "providerInstanceId": "codex",
+    "runtimeMode": "auto"
+  },
+  "engineRef": {
+    "driver": "codex",
+    "id": "native"
+  },
+  "followUpMode": "steer",
+  "forkedFrom": {
+    "epoch": "source-epoch",
+    "runId": "run",
+    "seq": 3,
+    "threadId": "source"
+  },
+  "kind": "bot",
+  "parent": null,
+  "projectId": null,
+  "requestHash": null,
+  "seq": 1,
+  "title": "example",
+  "type": "thread.created",
+  "v": 1,
+  "workspace": {
+    "baseRef": null,
+    "branch": null,
+    "managed": false,
+    "mode": "local",
+    "preparation": null,
+    "root": "/repo",
+    "worktreePath": null
+  }
+} as const;
+
+export const invalid__log_line__fork_null_workspace = {
+  "at": "2026-11-28T10:00:00Z",
+  "botId": null,
+  "clientRequestId": "request",
+  "engine": {
+    "cwd": "example",
+    "modelSelection": {
+      "instanceId": "codex",
+      "model": "example"
+    },
+    "providerInstanceId": "codex",
+    "runtimeMode": "auto"
+  },
+  "engineRef": {
+    "driver": "codex",
+    "id": "native"
+  },
+  "followUpMode": "steer",
+  "forkedFrom": {
+    "epoch": "source-epoch",
+    "runId": "run",
+    "seq": 3,
+    "threadId": "source"
+  },
+  "kind": "bot",
+  "parent": null,
+  "projectId": null,
+  "requestHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "seq": 1,
+  "title": "example",
+  "type": "thread.created",
+  "v": 1,
+  "workspace": null
+} as const;
+
+export const normalize__fork_worktree_default = {
+  "input": {
+    "clientRequestId": "c",
+    "reqId": "r",
+    "threadId": "source",
+    "type": "fork_thread",
+    "worktree": {}
+  },
+  "output": {
+    "clientRequestId": "c",
+    "reqId": "r",
+    "threadId": "source",
+    "type": "fork_thread",
+    "worktree": {
+      "includeUncommitted": true
+    }
+  },
+  "root": "client_frame"
+} as const;
 

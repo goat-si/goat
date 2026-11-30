@@ -1235,6 +1235,45 @@ pub enum ClientFrame {
         #[schemars(with = "ForkWorktreeOptions")]
         worktree: Option<ForkWorktreeOptions>,
     },
+    /// Submit a fork's selected completed run to its direct origin as a system followup.
+    /// An absent runId selects the latest stable run. Retries use clientRequestId;
+    /// changing source, target or requested run with the same key conflicts.
+    /// A clientRequestId is honoured for 7 days; after that it is a new request.
+    /// Refusals include `not_allowed` for a source that is not a direct fork, a missing or
+    /// mismatched origin epoch, different projects when both have one, or an archived target.
+    /// Older forks without an epoch in `ForkedFrom` cannot merge back. A selected source run
+    /// that is not completed yields `failed_precondition` / `run_not_completed`; a missing
+    /// requested run yields `failed_precondition` / `run_not_found`, and a source that moved past
+    /// the selection yields `conflict` / `stale_run`. Other reasons include `thread_not_found`,
+    /// `idempotency_conflict`, `unknown_outcome` when durable keys or reservation fail, and
+    /// `not_available` for a transient preparation failure after its reservation is released.
+    /// Stored rejections (missing source or target, lineage, archived target, invalid run) replay
+    /// for seven days with the same `clientRequestId`; after fixing the cause, such as unarchiving
+    /// the target, use a fresh ID. Pass-through refusals (`run_not_completed`, `not_found`,
+    /// `invalid_request`, `permission_denied`) are not stored and re-evaluate on retry.
+    /// The summary can also yield `payload_too_large` or `invalid_request`.
+    #[serde(deserialize_with = "closed_merge_back")]
+    #[schemars(extend("additionalProperties" = false))]
+    MergeBack {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[schemars(with = "String", length(min = 1, max = 256))]
+        thread_id: ThreadId,
+        #[schemars(with = "String", length(min = 1, max = 256))]
+        target_thread_id: ThreadId,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1, max = 256))]
+        run_id: Option<RunId>,
+    },
     /// Create a thread, optionally with its first input.
     StartThread {
         #[serde(deserialize_with = "client_frame_id")]
@@ -1795,6 +1834,9 @@ impl ClientFrame {
             | Self::ForkThread {
                 client_request_id, ..
             }
+            | Self::MergeBack {
+                client_request_id, ..
+            }
             | Self::RetryThread {
                 client_request_id, ..
             }
@@ -2145,6 +2187,7 @@ pub enum AgentSurfaceErrorCode {
 /// - `resource_exhausted` / `child_budget`;
 /// - `invalid_request` / `invalid_request`, `payload_too_large`;
 /// - `unavailable` / `not_available` (the command's host module has not landed yet);
+/// - `unknown_outcome` / `unknown_outcome`;
 /// - `internal` / `internal`.
 ///
 /// `workspace_read_file` and `workspace_write_file` refuse with a v1
@@ -2640,6 +2683,14 @@ pub(crate) fn present_client_frame_id<'de, D: serde::Deserializer<'de>>(
     client_frame_id(d).map(Some)
 }
 
+fn merge_thread_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ThreadId, D::Error> {
+    client_frame_id(d).map(ThreadId)
+}
+
+fn merge_run_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<RunId>, D::Error> {
+    client_frame_id(d).map(|id| Some(RunId(id)))
+}
+
 fn fork_title<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     let title = String::deserialize(d)?;
     if title.chars().count() > crate::limits::CARD_TITLE_MAX_CHARS {
@@ -2716,6 +2767,13 @@ closed_frame!(closed_fork_thread, (String, String, ThreadId, Option<RunId>, Opti
     #[serde(default, deserialize_with = "fork_title")] title: Option<String>,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] worktree: Option<ForkWorktreeOptions>
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.run_id, r.title, r.worktree));
+closed_frame!(closed_merge_back, (String, String, ThreadId, ThreadId, Option<RunId>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    #[serde(deserialize_with = "merge_thread_id")] thread_id: ThreadId,
+    #[serde(deserialize_with = "merge_thread_id")] target_thread_id: ThreadId,
+    #[serde(default, deserialize_with = "merge_run_id")] run_id: Option<RunId>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.target_thread_id, r.run_id));
 closed_frame!(closed_open_project_folder, (String, String, crate::ProjectText), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, workspace_root: crate::ProjectText
 }, |r: Raw| (r.req_id, r.client_request_id, r.workspace_root));

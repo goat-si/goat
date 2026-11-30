@@ -3184,6 +3184,9 @@ mod tests {
                 vec![LogEvent::InputAccepted(goat2_contracts::InputAccepted {
                     input_id: goat2_contracts::InputId::new("in_large"),
                     from: goat2_contracts::InputSource::User,
+                    kind: None,
+                    source: None,
+                    request_hash: None,
                     mode: goat2_contracts::InputMode::Followup,
                     text: "w".repeat(40 * 1024),
                     attachments: Vec::new(),

@@ -3337,6 +3337,49 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
+      "description": "Submit a fork's selected completed run to its direct origin as a system followup.\nAn absent runId selects the latest stable run. Retries use clientRequestId;\nchanging source, target or requested run with the same key conflicts.\nA clientRequestId is honoured for 7 days; after that it is a new request.\nRefusals include `not_allowed` for a source that is not a direct fork, a missing or\nmismatched origin epoch, different projects when both have one, or an archived target.\nOlder forks without an epoch in `ForkedFrom` cannot merge back. A selected source run\nthat is not completed yields `failed_precondition` / `run_not_completed`; a missing\nrequested run yields `failed_precondition` / `run_not_found`, and a source that moved past\nthe selection yields `conflict` / `stale_run`. Other reasons include `thread_not_found`,\n`idempotency_conflict`, `unknown_outcome` when durable keys or reservation fail, and\n`not_available` for a transient preparation failure after its reservation is released.\nStored rejections (missing source or target, lineage, archived target, invalid run) replay\nfor seven days with the same `clientRequestId`; after fixing the cause, such as unarchiving\nthe target, use a fresh ID. Pass-through refusals (`run_not_completed`, `not_found`,\n`invalid_request`, `permission_denied`) are not stored and re-evaluate on retry.\nThe summary can also yield `payload_too_large` or `invalid_request`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "runId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "targetThreadId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "merge_back",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "targetThreadId"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Create a thread, optionally with its first input.",
       "properties": {
         "botId": {

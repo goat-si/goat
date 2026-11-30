@@ -75,6 +75,44 @@ impl SearchingStore {
 }
 
 impl ThreadStore for SearchingStore {
+    fn recovery_boundary(&self, id: &ThreadId) -> StoreResult<goat2_contracts::ThreadCursor> {
+        self.inner.recovery_boundary(id)
+    }
+
+    fn recovery_scan(
+        &self,
+        id: &ThreadId,
+        lower: &goat2_contracts::ThreadCursor,
+    ) -> StoreResult<(goat2_contracts::ThreadCursor, Vec<Vec<u8>>)> {
+        self.inner.recovery_scan(id, lower)
+    }
+
+    fn append_recovery_checked(
+        &self,
+        id: &ThreadId,
+        boundary: &goat2_contracts::ThreadCursor,
+        events: Vec<LogEvent>,
+    ) -> StoreResult<Appended> {
+        let delivered = self.delivered(id, Some(&events));
+        self.indexed(
+            id,
+            &delivered,
+            self.inner.append_recovery_checked(id, boundary, events),
+        )
+    }
+
+    fn append_recovery_decided(
+        &self,
+        id: &ThreadId,
+        boundary: &goat2_contracts::ThreadCursor,
+        build: &mut dyn FnMut(&ThreadCard) -> Vec<LogEvent>,
+    ) -> StoreResult<Option<Appended>> {
+        // Do not read the fold inside build: the checked store holds its slot lock there.
+        let delivered = self.delivered(id, None);
+        let appended = self.inner.append_recovery_decided(id, boundary, build);
+        self.indexed_opt(id, &delivered, appended)
+    }
+
     fn index_epoch(&self) -> goat2_contracts::Epoch {
         self.inner.index_epoch()
     }
@@ -182,6 +220,15 @@ impl ThreadStore for SearchingStore {
 
     fn read_blob(&self, id: &ThreadId, blob: &goat2_contracts::BlobRef) -> StoreResult<Vec<u8>> {
         self.inner.read_blob(id, blob)
+    }
+
+    fn read_blob_bounded(
+        &self,
+        id: &ThreadId,
+        blob: &goat2_contracts::BlobRef,
+        max_bytes: usize,
+    ) -> StoreResult<Vec<u8>> {
+        self.inner.read_blob_bounded(id, blob, max_bytes)
     }
 
     fn put_blob(

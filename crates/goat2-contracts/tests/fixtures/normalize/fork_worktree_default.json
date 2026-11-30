@@ -1,0 +1,19 @@
+{
+  "root": "client_frame",
+  "input": {
+    "type": "fork_thread",
+    "reqId": "r",
+    "clientRequestId": "c",
+    "threadId": "source",
+    "worktree": {}
+  },
+  "output": {
+    "type": "fork_thread",
+    "reqId": "r",
+    "clientRequestId": "c",
+    "threadId": "source",
+    "worktree": {
+      "includeUncommitted": true
+    }
+  }
+}

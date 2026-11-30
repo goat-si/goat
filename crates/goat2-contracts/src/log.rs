@@ -207,7 +207,9 @@ pub struct ThreadCreated {
     #[ts(optional)]
     #[schemars(with = "String", length(min = 1, max = 256))]
     pub client_request_id: Option<String>,
-    /// Salted SHA-256 digest of canonical source/run/title/worktree arguments; not user content.
+    /// Keyed SHA-256 using the private persisted key over canonical source/run/title/worktree
+    /// arguments; no raw arguments are stored. An unavailable key store returns not_available;
+    /// a restored different key makes the saved replay hash mismatch with idempotency_conflict.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -398,6 +400,13 @@ pub enum InputSource {
 }
 
 crate::open_enum! {
+    /// Optional provenance of a system input, tolerant of future kinds.
+    pub enum InputKind => InputKindKnown {
+    MergeBack => "merge_back",
+    }
+}
+
+crate::open_enum! {
     /// How an input is admitted while a run may be active.
     pub enum InputMode => InputModeKnown {
     Steer => "steer",
@@ -422,6 +431,32 @@ pub struct InputAccepted {
     /// Idempotency key, kept so the host dedupes across restarts. Host-generated for child and
     /// system inputs.
     pub client_request_id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "InputKind")]
+    pub kind: Option<InputKind>,
+    /// Selected source fork and stable run boundary.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::MergeBackSource")]
+    pub source: Option<crate::MergeBackSource>,
+    /// Keyed digest of canonical source, target and requested run arguments.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_request_hash"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String", regex(pattern = r"^[0-9a-f]{64}$"))]
+    pub request_hash: Option<String>,
     /// The host admitted this input to start the thread's next run right away: no active run
     /// (or the active run already has a Stop sent and only waits for the engine's answer), no
     /// Stop hold, no resend hold, no collect window, and run admission open. A UI shows it as

@@ -19,6 +19,8 @@ export type ThreadCreated = { kind: ThreadKind, title: string, projectId: Projec
  */
 clientRequestId?: string,
 /**
- * Salted SHA-256 digest of canonical source/run/title/worktree arguments; not user content.
+ * Keyed SHA-256 using the private persisted key over canonical source/run/title/worktree
+ * arguments; no raw arguments are stored. An unavailable key store returns not_available;
+ * a restored different key makes the saved replay hash mismatch with idempotency_conflict.
  */
 requestHash?: string, engine: EngineConfig, followUpMode: FollowUpMode, };

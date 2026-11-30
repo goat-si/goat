@@ -334,6 +334,10 @@ impl McpHost for Host {
                 };
                 let first = NewInput {
                     from: InputSource::System,
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    target_boundary: None,
                     text: args.task.clone(),
                     attachments: Vec::new(),
                     mode: None,
@@ -468,6 +472,10 @@ impl McpHost for Host {
         });
         let input = NewInput {
             from: InputSource::System,
+            kind: None,
+            source: None,
+            request_hash: None,
+            target_boundary: None,
             text: args.task,
             attachments: Vec::new(),
             mode: None,
@@ -567,6 +575,10 @@ impl McpHost for Host {
         };
         let input = NewInput {
             from: InputSource::System,
+            kind: None,
+            source: None,
+            request_hash: None,
+            target_boundary: None,
             text: args.text,
             attachments: Vec::new(),
             mode: args.mode,

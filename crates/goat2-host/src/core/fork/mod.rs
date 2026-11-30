@@ -1,9 +1,12 @@
-//! Finished-run thread forks (Part 5, lane P5-K).
+//! Finished-run thread forks and merge-back (Part 5, lane P5-K).
 
 use crate::api::{CommandError, Reason};
 
 pub(crate) mod coordinator;
 pub(crate) mod history;
+pub(crate) mod merge;
+pub(crate) mod merge_receipt;
+pub(crate) mod merge_summary;
 pub(crate) mod source;
 
 pub(crate) type ForkResult<T> = Result<T, Box<CommandError>>;

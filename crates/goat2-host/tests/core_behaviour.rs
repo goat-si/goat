@@ -101,6 +101,508 @@ async fn setup(script: FakeScript) -> T {
 }
 
 #[tokio::test]
+async fn merge_back_refuses_incomplete_run_and_invalid_lineage() {
+    let t = setup(manual()).await;
+    let target = start_user_thread(&t, "merge-target-incomplete", None).await;
+    let card = t.host.store().card(&target).unwrap();
+    let source = ThreadId::new("merge-incomplete-source");
+    t.host
+        .store()
+        .create(
+            &source,
+            goat2_contracts::ThreadCreated {
+                kind: ThreadKind::User,
+                title: "fork".into(),
+                project_id: card.project_id.clone(),
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                forked_from: Some(goat2_contracts::ForkedFrom {
+                    thread_id: target.clone(),
+                    epoch: Some(card.epoch.clone()),
+                    seq: card.applied_seq,
+                    run_id: None,
+                }),
+                engine_ref: None,
+                workspace: None,
+                client_request_id: None,
+                request_hash: None,
+                engine: card.engine.clone(),
+                follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+            },
+        )
+        .unwrap();
+    t.host
+        .store()
+        .append(
+            &source,
+            vec![
+                LogEvent::RunStarted(goat2_contracts::RunStarted {
+                    run_id: "failed".into(),
+                    input_ids: vec![],
+                    generation: 1,
+                    engine_ref: None,
+                }),
+                LogEvent::RunFinished(goat2_contracts::RunFinished {
+                    run_id: "failed".into(),
+                    outcome: RunOutcome::Failed,
+                    stopped_by: None,
+                    reason: None,
+                    token_usage: None,
+                }),
+            ],
+        )
+        .unwrap();
+    let frame = |key: &str, source: &ThreadId| -> ClientFrame {
+        serde_json::from_value(serde_json::json!({
+            "type": "merge_back", "reqId": "r", "clientRequestId": key,
+            "threadId": source, "targetThreadId": target, "runId": "failed"
+        }))
+        .unwrap()
+    };
+    let missing: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "merge_back", "reqId": "r", "clientRequestId": "merge-missing-run",
+        "threadId": source, "targetThreadId": target, "runId": "missing"
+    }))
+    .unwrap();
+    for _ in 0..2 {
+        let error = t.host.command(missing.clone()).await.unwrap_err();
+        assert_eq!(
+            error.code,
+            goat2_contracts::AgentSurfaceErrorCode::FailedPrecondition
+        );
+        assert_eq!(error.reason, "run_not_found");
+    }
+    t.host
+        .store()
+        .append(
+            &source,
+            vec![
+                LogEvent::RunStarted(goat2_contracts::RunStarted {
+                    run_id: "old".into(),
+                    input_ids: vec![],
+                    generation: 1,
+                    engine_ref: None,
+                }),
+                LogEvent::RunFinished(goat2_contracts::RunFinished {
+                    run_id: "old".into(),
+                    outcome: RunOutcome::Completed,
+                    stopped_by: None,
+                    reason: None,
+                    token_usage: None,
+                }),
+                LogEvent::RunStarted(goat2_contracts::RunStarted {
+                    run_id: "new".into(),
+                    input_ids: vec![],
+                    generation: 1,
+                    engine_ref: None,
+                }),
+            ],
+        )
+        .unwrap();
+    let stale: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "merge_back", "reqId": "r", "clientRequestId": "merge-stale-run",
+        "threadId": source, "targetThreadId": target, "runId": "old"
+    }))
+    .unwrap();
+    for _ in 0..2 {
+        let error = t.host.command(stale.clone()).await.unwrap_err();
+        assert_eq!(error.code, goat2_contracts::AgentSurfaceErrorCode::Conflict);
+        assert_eq!(error.reason, "stale_run");
+    }
+    let before = events(&t, &target);
+    for _ in 0..2 {
+        let error = t
+            .host
+            .command(frame("merge-incomplete", &source))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.code,
+            goat2_contracts::AgentSurfaceErrorCode::FailedPrecondition
+        );
+        assert_eq!(error.reason, "run_not_completed");
+        assert!(!error.retryable);
+    }
+    assert_eq!(events(&t, &target).len(), before.len());
+    assert_eq!(
+        t.host
+            .command(frame("merge-invalid-lineage", &target))
+            .await
+            .unwrap_err()
+            .reason,
+        "not_allowed"
+    );
+    assert_eq!(events(&t, &target).len(), before.len());
+}
+
+#[tokio::test]
+async fn merge_back_rejects_missing_source() {
+    let t = setup(manual()).await;
+    let target = start_user_thread(&t, "merge-target", None).await;
+    let before = t.host.store().card(&target).unwrap().applied_seq;
+    let frame: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "merge_back", "reqId": "r", "clientRequestId": "merge-key",
+        "threadId": "fork", "targetThreadId": target
+    }))
+    .unwrap();
+    for _ in 0..2 {
+        let error = t.host.command(frame.clone()).await.unwrap_err();
+        assert_eq!(error.reason, "thread_not_found");
+    }
+    // Simulate a settlement that could not be committed: the next call must observe
+    // the active durable row even though this host already answered the same key.
+    let db = rusqlite::Connection::open(
+        t._dir
+            .as_ref()
+            .unwrap()
+            .path()
+            .join("mcp-keys/mcp-keys.sqlite"),
+    )
+    .unwrap();
+    let row: String = db
+        .query_row("SELECT row FROM merge_back_receipts", [], |r| r.get(0))
+        .unwrap();
+    let mut active: serde_json::Value = serde_json::from_str(&row).unwrap();
+    let epoch = t.host.store().card(&target).unwrap().epoch.to_string();
+    active["state"] = serde_json::json!({"state":"admitting", "boundary":{"epoch":epoch, "incarnation":epoch, "lower_seq":1}});
+    db.execute(
+        "UPDATE merge_back_receipts SET state='admitting', expires_at=NULL, row=?1",
+        [active.to_string()],
+    )
+    .unwrap();
+    assert_eq!(
+        t.host.command(frame.clone()).await.unwrap_err().reason,
+        "unknown_outcome"
+    );
+    // Move the retained rejection past its seven-day expiry using a controlled row timestamp.
+    let mut expired: serde_json::Value = serde_json::from_str(&row).unwrap();
+    expired["state"]["expires_at"] = serde_json::json!(0);
+    db.execute(
+        "UPDATE merge_back_receipts SET state='rejected', expires_at=0, row=?1",
+        [expired.to_string()],
+    )
+    .unwrap();
+    assert_eq!(
+        t.host.command(frame).await.unwrap_err().reason,
+        "thread_not_found"
+    );
+    let expiry: i64 = db
+        .query_row("SELECT expires_at FROM merge_back_receipts", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert!(expiry > 0);
+    assert_eq!(t.host.store().card(&target).unwrap().applied_seq, before);
+}
+
+#[tokio::test]
+async fn merge_back_durable_replay_and_busy_target() {
+    let mut t = setup(manual()).await;
+    let target = start_user_thread(&t, "merge-busy", Some("running")).await;
+    eventually("target running", || running(&t, &target)).await;
+    let card = t.host.store().card(&target).unwrap();
+    let source = ThreadId::new("merge-source");
+    t.host
+        .store()
+        .create(
+            &source,
+            goat2_contracts::ThreadCreated {
+                kind: ThreadKind::User,
+                title: "fork".into(),
+                project_id: card.project_id.clone(),
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                forked_from: Some(goat2_contracts::ForkedFrom {
+                    thread_id: target.clone(),
+                    epoch: Some(card.epoch.clone()),
+                    seq: card.applied_seq,
+                    run_id: None,
+                }),
+                engine_ref: None,
+                workspace: None,
+                client_request_id: None,
+                request_hash: None,
+                engine: card.engine.clone(),
+                follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+            },
+        )
+        .unwrap();
+    t.host
+        .store()
+        .append(
+            &source,
+            vec![
+                LogEvent::RunStarted(goat2_contracts::RunStarted {
+                    run_id: "finished".into(),
+                    input_ids: vec![],
+                    generation: 1,
+                    engine_ref: None,
+                }),
+                LogEvent::RunFinished(goat2_contracts::RunFinished {
+                    run_id: "finished".into(),
+                    outcome: RunOutcome::Completed,
+                    stopped_by: None,
+                    reason: None,
+                    token_usage: None,
+                }),
+            ],
+        )
+        .unwrap();
+    let frame = |key: &str, source: &ThreadId| -> ClientFrame {
+        serde_json::from_value(serde_json::json!({
+            "type": "merge_back", "reqId": "r", "clientRequestId": key,
+            "threadId": source, "targetThreadId": target, "runId": "finished"
+        }))
+        .unwrap()
+    };
+    // A temporary source read failure occurs after reservation but before actor admission.
+    let log = t
+        ._dir
+        .as_ref()
+        .unwrap()
+        .path()
+        .join("threads")
+        .join(source.as_str())
+        .join("goat.jsonl");
+    let held = log.with_extension("held");
+    std::fs::rename(&log, &held).unwrap();
+    let failed = t.host.command(frame("merge-durable", &source)).await;
+    let released = t.host.command(frame("merge-release", &source)).await;
+    std::fs::rename(&held, &log).unwrap();
+    assert_eq!(failed.unwrap_err().reason, "not_available");
+    assert_eq!(released.unwrap_err().reason, "not_available");
+    assert_eq!(
+        t.host
+            .command(frame("merge-release", &target))
+            .await
+            .unwrap_err()
+            .reason,
+        "not_allowed"
+    );
+    let (first, retry) = tokio::join!(
+        t.host.command(frame("merge-durable", &source)),
+        t.host.command(frame("merge-durable", &source)),
+    );
+    let first = first.unwrap();
+    let retry = retry.unwrap();
+    assert_eq!(first.input_id, retry.input_id);
+    assert_eq!(retry.deduped, Some(true));
+    assert_eq!(
+        t.host
+            .command(frame("merge-durable", &target))
+            .await
+            .unwrap_err()
+            .reason,
+        "idempotency_conflict"
+    );
+    let accepted: Vec<_> = events(&t, &target)
+        .into_iter()
+        .filter_map(|event| match event {
+            LogEvent::InputAccepted(input)
+                if input.kind == Some(goat2_contracts::InputKind::MergeBack) =>
+            {
+                Some(input)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(accepted.len(), 1);
+    assert_eq!(accepted[0].from, InputSource::System);
+    assert_eq!(accepted[0].mode, InputMode::Followup);
+    assert_eq!(accepted[0].source.as_ref().unwrap().thread_id, source);
+    assert_eq!(
+        accepted[0].source.as_ref().unwrap().epoch,
+        t.host.store().card(&source).unwrap().epoch
+    );
+    // Expiry of the accepted receipt permits different arguments on the same host.
+    let db = rusqlite::Connection::open(
+        t._dir
+            .as_ref()
+            .unwrap()
+            .path()
+            .join("mcp-keys/mcp-keys.sqlite"),
+    )
+    .unwrap();
+    let row: String = db
+        .query_row(
+            "SELECT row FROM merge_back_receipts WHERE state='accepted'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let mut expired: serde_json::Value = serde_json::from_str(&row).unwrap();
+    expired["state"]["expires_at"] = serde_json::json!(0);
+    db.execute(
+        "UPDATE merge_back_receipts SET expires_at=0, row=?1 WHERE state='accepted'",
+        [expired.to_string()],
+    )
+    .unwrap();
+    // A different run selection is a fresh request, even though it selects the same run.
+    let changed: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "merge_back", "reqId": "r", "clientRequestId": "merge-durable",
+        "threadId": source, "targetThreadId": target
+    }))
+    .unwrap();
+    let second = t.host.command(changed.clone()).await.unwrap();
+    assert_ne!(second.input_id, first.input_id);
+    assert_eq!(
+        t.host.command(changed).await.unwrap().input_id,
+        second.input_id
+    );
+    assert_eq!(events(&t, &target).iter().filter(|event| matches!(event, LogEvent::InputAccepted(input) if input.kind == Some(goat2_contracts::InputKind::MergeBack))).count(), 2);
+    assert_eq!(
+        t.host
+            .command(frame("merge-wrong-lineage", &target))
+            .await
+            .unwrap_err()
+            .reason,
+        "not_allowed"
+    );
+    let dir = t._dir.take().unwrap();
+    let path = dir.path().to_path_buf();
+    t.host.shutdown().await;
+    drop(t);
+    let reopened = open_at(&path, Some(dir), FakeEngine::new(manual()), 2).await;
+    let replay = reopened
+        .host
+        .command(serde_json::from_value(serde_json::json!({"type":"merge_back", "reqId":"r", "clientRequestId":"merge-durable", "threadId":source, "targetThreadId":target})).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(replay.input_id, second.input_id);
+    assert_eq!(replay.deduped, Some(true));
+    assert_eq!(events(&reopened, &target).iter().filter(|event| matches!(event, LogEvent::InputAccepted(input) if input.kind == Some(goat2_contracts::InputKind::MergeBack))).count(), 2);
+}
+
+#[tokio::test]
+async fn merge_back_expired_key_accepts_different_source_and_target() {
+    let t = setup(manual()).await;
+    let target_a = start_user_thread(&t, "merge-expiry-target-a", None).await;
+    let target_b = start_user_thread(&t, "merge-expiry-target-b", None).await;
+    let source_a = ThreadId::new("merge-expiry-source-a");
+    let source_b = ThreadId::new("merge-expiry-source-b");
+    for (source, target) in [(&source_a, &target_a), (&source_b, &target_b)] {
+        let card = t.host.store().card(target).unwrap();
+        t.host
+            .store()
+            .create(
+                source,
+                goat2_contracts::ThreadCreated {
+                    kind: ThreadKind::User,
+                    title: "fork".into(),
+                    project_id: card.project_id.clone(),
+                    bot_id: None,
+                    parent: None,
+                    side_chat_of: None,
+                    forked_from: Some(goat2_contracts::ForkedFrom {
+                        thread_id: target.clone(),
+                        epoch: Some(card.epoch.clone()),
+                        seq: card.applied_seq,
+                        run_id: None,
+                    }),
+                    engine_ref: None,
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine: card.engine.clone(),
+                    follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+                },
+            )
+            .unwrap();
+        t.host
+            .store()
+            .append(
+                source,
+                vec![
+                    LogEvent::RunStarted(goat2_contracts::RunStarted {
+                        run_id: "finished".into(),
+                        input_ids: vec![],
+                        generation: 1,
+                        engine_ref: None,
+                    }),
+                    LogEvent::RunFinished(goat2_contracts::RunFinished {
+                        run_id: "finished".into(),
+                        outcome: RunOutcome::Completed,
+                        stopped_by: None,
+                        reason: None,
+                        token_usage: None,
+                    }),
+                ],
+            )
+            .unwrap();
+    }
+    let frame = |source: &ThreadId, target: &ThreadId| -> ClientFrame {
+        serde_json::from_value(serde_json::json!({
+            "type": "merge_back", "reqId": "r", "clientRequestId": "merge-expiry-key",
+            "threadId": source, "targetThreadId": target, "runId": "finished"
+        }))
+        .unwrap()
+    };
+    let first = t.host.command(frame(&source_a, &target_a)).await.unwrap();
+    assert_eq!(
+        t.host
+            .command(frame(&source_b, &target_b))
+            .await
+            .unwrap_err()
+            .reason,
+        "idempotency_conflict"
+    );
+    let count = |target: &ThreadId| {
+        events(&t, target).iter().filter(|event| matches!(event,
+        LogEvent::InputAccepted(input) if input.kind == Some(goat2_contracts::InputKind::MergeBack)
+    )).count()
+    };
+    assert_eq!((count(&target_a), count(&target_b)), (1, 0));
+    let db = rusqlite::Connection::open(
+        t._dir
+            .as_ref()
+            .unwrap()
+            .path()
+            .join("mcp-keys/mcp-keys.sqlite"),
+    )
+    .unwrap();
+    let row: String = db
+        .query_row(
+            "SELECT row FROM merge_back_receipts WHERE state='accepted'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let mut expired: serde_json::Value = serde_json::from_str(&row).unwrap();
+    expired["state"]["expires_at"] = serde_json::json!(0);
+    db.execute(
+        "UPDATE merge_back_receipts SET expires_at=0, row=?1 WHERE state='accepted'",
+        [expired.to_string()],
+    )
+    .unwrap();
+    let second = t.host.command(frame(&source_b, &target_b)).await.unwrap();
+    assert_ne!(first.input_id, second.input_id);
+    assert_ne!(second.deduped, Some(true));
+    let replay = t.host.command(frame(&source_b, &target_b)).await.unwrap();
+    assert_eq!(replay.input_id, second.input_id);
+    assert_eq!(replay.deduped, Some(true));
+    assert_eq!((count(&target_a), count(&target_b)), (1, 1));
+}
+
+#[tokio::test]
+async fn merge_back_conflicts_with_existing_command_key() {
+    let t = setup(manual()).await;
+    let target = start_user_thread(&t, "merge-key-owner", None).await;
+    let before = t.host.store().card(&target).unwrap().applied_seq;
+    let frame: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "merge_back", "reqId": "r", "clientRequestId": "merge-key-owner",
+        "threadId": "fork", "targetThreadId": target
+    }))
+    .unwrap();
+    assert_eq!(
+        t.host.command(frame).await.unwrap_err().reason,
+        "idempotency_conflict"
+    );
+    assert_eq!(t.host.store().card(&target).unwrap().applied_seq, before);
+}
+
+#[tokio::test]
 async fn pin_commands_preserve_and_clear_state_and_dedupe() {
     let t = setup(manual()).await;
     let id = start_user_thread(&t, "pin-start", None).await;
@@ -961,6 +1463,9 @@ async fn restart_settles_runs_and_wakes_parents() {
                         text: "maybe sent".into(),
                         attachments: vec![],
                         client_request_id: "held-1".into(),
+                        kind: None,
+                        source: None,
+                        request_hash: None,
                         starts_run: false,
                     })],
                 )
@@ -1709,6 +2214,9 @@ async fn recovery_tells_apart_two_results_of_the_same_child() {
                             text: "second result".into(),
                             attachments: vec![],
                             client_request_id: format!("child:{child}:run_b"),
+                            kind: None,
+                            source: None,
+                            request_hash: None,
                             starts_run: false,
                         }),
                     ],

@@ -1,0 +1,9 @@
+{
+  "type": "fork_thread",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "threadId": "source",
+  "worktree": {
+    "unknown": "SECRET_SENTINEL"
+  }
+}

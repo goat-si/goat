@@ -149,6 +149,18 @@ fn fork_history_filters_orders_compacts_and_excludes_later() {
 }
 
 #[test]
+fn fork_history_redacts_secrets_in_delivered_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = LaneAStore::open(dir.path()).unwrap();
+    let id = ThreadId::new("thread");
+    create_thread(&store, &id, None, None);
+    let lines = vec![item(2, user("Authorization: Bearer abc.def.ghi"), None)];
+    let text = portable_context(&store, &link(&store, &id, 2), &lines, None).unwrap();
+    assert!(!text.contains("abc.def.ghi"));
+    assert!(text.len() <= super::history::PORTABLE_CONTEXT_MAX_BYTES);
+}
+
+#[test]
 fn fork_history_exact_and_over_budget_are_utf8() {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = LaneAStore::open(dir.path()).unwrap();
@@ -175,6 +187,7 @@ fn fork_history_blob_resolution_omission_and_errors() {
     std::fs::create_dir_all(&blobs).unwrap();
     std::fs::write(blobs.join("valid.txt"), "한국 😀").unwrap();
     std::fs::write(blobs.join("invalid.txt"), [0xff]).unwrap();
+    std::fs::write(blobs.join("large.txt"), "😀".repeat(100)).unwrap();
     let reference = |path: &str, size_bytes| BlobRef {
         path: path.into(),
         size_bytes,
@@ -196,6 +209,7 @@ fn fork_history_blob_resolution_omission_and_errors() {
         reference("blobs/missing.txt", 1),
         reference("blobs/invalid.txt", 1),
         reference("blobs/valid.txt", 1),
+        reference("blobs/large.txt", 1),
     ] {
         assert!(render_items(&store, &id, &[item(2, user("head"), Some(blob))], 200).is_err());
     }

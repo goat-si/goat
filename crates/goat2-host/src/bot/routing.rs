@@ -164,6 +164,10 @@ pub(crate) async fn opened(host: Host, child: ThreadId, request: RequestOpened) 
                 attachments: Vec::new(),
                 mode: None,
                 client_request_id: format!("decision-route:{id}"),
+                kind: None,
+                source: None,
+                request_hash: None,
+                target_boundary: None,
             },
             tx,
         )

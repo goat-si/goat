@@ -1919,6 +1919,15 @@ control socket itself, goat2-mesh).
 Perf note: nothing in v1 Pen's hot paths changes; the PRD's Pen hazards (10-minute full push, "is it on" probing,
 `pen pipe` losing its last traffic report on SIGHUP) are R-A's scope.
 
+## P5-K merge-back preparation (v1 `916b5ccc1b2`)
+
+| GOAT 2 | v1 source at `916b5ccc1b2` | Provenance |
+|---|---|---|
+| `crates/goat2-host/src/core/fork/merge.rs` source and project rules | `packages/contracts/src/agentSurface/entries/thread.ts:806-807` @ `916b5ccc1b2` | v1 accepted a checkpoint source point and a completed or waiting run; GOAT 2 accepts only a completed run. v1 required the same project; GOAT 2 allows merge-back when either side has no project. |
+| `crates/goat2-host/src/core/fork/merge.rs` | `apps/server/src/orchestration-v2/ThreadForkService.ts:123-133,153-170`; `Orchestrator.ts:3991-4086` | Adapted direct-fork and stable-source validation. v1 records fork lineage and a fork transfer, then requires the matching transfer and a completed or waiting source run; GOAT 2 checks direct lineage including the origin epoch and requires a completed run. |
+| `crates/goat2-host/src/core/fork/merge_summary.rs` | `apps/server/src/orchestration-v2/Orchestrator.ts:6963-6994`; `ContextHandoffService.ts:110-146,349-405` | Adapted fork-delta summary. v1 prepares a handoff on a later target run and includes several item kinds; GOAT 2 summarizes the fork's user messages and final assistant messages through the selected run, with an 8 KiB byte budget and omission markers. |
+| `crates/goat2-host/src/core/commands.rs` merge-back admission | `packages/contracts/src/agentSurface/entries/thread.ts:797-808`; `packages/contracts/src/orchestrationV2.ts:3317-3324`; `apps/server/src/orchestration-v2/Orchestrator.ts:4078-4123` | Deliberately changed: v1 creates a pending context transfer and refuses an active or queued target. GOAT 2 directly admits a System Followup input, including when the target is busy (it queues), and uses a new durable receipt domain. This transfers conversation context; it does not merge code or worktrees. |
+
 ## Lane P2-E bot runtime (goat origin/dev 916b5ccc1b2)
 
 | GOAT 2 path | Source path (goat origin/dev 916b5ccc1b2) | How |

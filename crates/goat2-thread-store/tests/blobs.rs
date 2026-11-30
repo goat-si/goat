@@ -6,6 +6,43 @@ use goat2_thread_store::contract::*;
 use serde_json::json;
 
 #[test]
+fn bounded_blob_reads_validate_actual_and_recorded_lengths() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = open(dir.path());
+    let t = tid("t");
+    store
+        .create_thread(Some(t.clone()), created("b", "/w"))
+        .unwrap();
+    let blob = store.put_blob(&t, "bounded", b"hello").unwrap();
+    assert_eq!(store.read_blob_bounded(&t, &blob, 5).unwrap(), b"hello");
+    assert!(matches!(
+        store.read_blob_bounded(&t, &blob, 4),
+        Err(StoreError::PayloadTooLarge(_))
+    ));
+    let mut forged = blob.clone();
+    forged.size_bytes = 1;
+    std::fs::write(
+        dir.path().join("threads/t").join(&blob.path),
+        vec![b'x'; 100_000],
+    )
+    .unwrap();
+    assert!(matches!(
+        store.read_blob_bounded(&t, &forged, 5),
+        Err(StoreError::PayloadTooLarge(_))
+    ));
+    std::fs::write(dir.path().join("threads/t").join(&blob.path), b"bad").unwrap();
+    assert!(matches!(
+        store.read_blob_bounded(&t, &blob, 5),
+        Err(StoreError::Io(e)) if e.kind() == std::io::ErrorKind::InvalidData
+    ));
+    forged.path = "blobs/missing.txt".into();
+    assert!(matches!(
+        store.read_blob_bounded(&t, &forged, 5),
+        Err(StoreError::Io(_))
+    ));
+}
+
+#[test]
 fn a_large_answer_moves_to_a_blob_and_reconstructs_exactly() {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = open(dir.path());

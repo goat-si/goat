@@ -543,7 +543,30 @@ pub fn render_json_schemas() -> Files {
 pub fn render_all() -> Result<Files, String> {
     let mut files = render_typescript()?;
     files.extend(render_json_schemas());
-    files.insert(FIXTURE_TS.into(), render_fixture_module(&load_fixtures()?));
+    let mut fixture_module = render_fixture_module(&load_fixtures()?);
+    // Fork boundary cases are raw data: invalid inputs cannot satisfy the generated wire types.
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let mut boundary = Files::new();
+    for dir in ["normalize", "invalid/client_frame", "invalid/log_line"] {
+        read_tree(&base, &base.join(dir), &mut boundary)?;
+    }
+    for (path, text) in boundary {
+        let name = path.rsplit('/').next().ok_or("invalid fixture path")?;
+        if !name.starts_with("fork_") {
+            continue;
+        }
+        let value: serde_json::Value =
+            serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
+        let identifier = path
+            .strip_suffix(".json")
+            .ok_or("invalid fixture path")?
+            .replace('/', "__");
+        fixture_module.push_str(&format!(
+            "export const {identifier} = {} as const;\n\n",
+            serde_json::to_string_pretty(&sorted(value)).expect("fixture JSON")
+        ));
+    }
+    files.insert(FIXTURE_TS.into(), fixture_module);
     Ok(files)
 }
 
