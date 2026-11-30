@@ -1,12 +1,10 @@
 //! Bot commands from the UI (contracts step 2): `update_bot`, `list_bot_notes`, `write_bot_notes`,
 //! `mark_read`. The core command handler (dedupe by clientRequestId) calls in here.
 
-use std::sync::Arc;
-
 use goat2_contracts::{BotFace, BotId, ModelSelection, ThreadId};
 
 use super::{attention, mcp::NOTES_LOCK, notes, registry};
-use crate::api::{CardUpdate, CommandReply, CommandValue, Reason, command_error};
+use crate::api::{CommandReply, CommandValue, Reason, command_error};
 use crate::core::Host;
 
 /// `update_bot` fields (None = unchanged; `instructions: Some("")` clears them).
@@ -150,14 +148,68 @@ pub(crate) async fn write_bot_notes(
 
 #[allow(clippy::result_large_err)] // the contracts CommandError, as core/commands.rs change()
 pub(crate) fn mark_read(host: &Host, thread: &ThreadId, seq: u64) -> CommandReply {
-    let card = attention::mark_read(host, thread, seq)
+    attention::mark_read(host, thread, seq)
         .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
-    let _ = host
-        .inner
-        .cards_tx
-        .send(CardUpdate::Refreshed(Arc::new(card)));
+    // Published under the thread's publish lock, so never after a delete's CardRemoved.
+    host.publish_refreshed(thread);
     Ok(CommandValue {
         thread_id: Some(thread.clone()),
         ..Default::default()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use crate::api::CardUpdate;
+    use crate::core::{Host, HostOptions};
+    use crate::stall::StallRecorder;
+
+    /// Lane E (fence_card): a mark_read whose card was read before a delete must not publish a
+    /// Refreshed after the delete's CardRemoved, or the deleted thread comes back in the UI.
+    #[tokio::test]
+    async fn a_refresh_racing_a_delete_publishes_nothing_after_the_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        let thread = host.bots_snapshot()[0].session_thread_id.clone();
+        let mut rx = host.inner.cards_tx.subscribe();
+        // mark_read has seen the card...
+        assert!(super::attention::mark_read(&host, &thread, 1).is_some());
+        // ...then the thread is deleted before the refresh goes out.
+        let (seq, deleted) = host.delete_published(&thread);
+        assert!(deleted.is_ok() && seq.is_some());
+        assert!(!host.publish_refreshed(&thread), "nothing to refresh");
+        // The removal reaches cards_tx through the store's card relay task, so wait for it
+        // (bounded) instead of reading the channel once; then drain what followed it.
+        let mut after_removal = Vec::new();
+        let mut removed = false;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !removed {
+            let update = tokio::time::timeout_at(deadline, rx.recv())
+                .await
+                .expect("the removal reaches cards_tx")
+                .expect("cards channel open");
+            if let CardUpdate::Removed { ref thread_id, .. } = update {
+                removed = thread_id == &thread;
+            }
+        }
+        tokio::task::yield_now().await;
+        while let Ok(update) = rx.try_recv() {
+            match update {
+                CardUpdate::Refreshed(card) if card.id == thread => after_removal.push(card),
+                _ => {}
+            }
+        }
+        assert!(after_removal.is_empty(), "a refresh followed the removal");
+    }
 }
