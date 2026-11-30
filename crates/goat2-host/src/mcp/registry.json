@@ -1421,7 +1421,7 @@
         }
       }
     ],
-    "guide": "Listing does not answer an item. A worker's question is also in the person's inbox; answer it here only when the person's earlier instructions already settle it.",
+    "guide": "Listing does not answer an item. A worker's question is also in the person's inbox; answer it here only when the person's earlier instructions already settle it. When the answer has unreadable, it names threads whose decisions could not be read (a damaged log): their items are missing, so the list is not complete.",
     "annotations": {
       "idempotentHint": true,
       "openWorldHint": false
