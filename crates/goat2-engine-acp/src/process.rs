@@ -13,8 +13,9 @@
 //! `getpwuid_r` and name lookups) aborts the forked child in `_notify_fork_child`
 //! (`_os_once_gate_corruption_abort`, SIGKILL) before it runs the agent. Seen as agents dying at
 //! `initialize` under parallel load. std also forks when the program is a bare name and the
-//! child's `PATH` differs from the host's (cleared or set environment), so every spawn in this
-//! crate first resolves a bare name with [resolve_program], the search `execvp` would do.
+//! child's `PATH` differs from the host's (cleared or set environment), and on macOS when the
+//! program is relative and a cwd is set, so every spawn in this crate first makes the program
+//! absolute with [resolve_program], searching the child `PATH` for a bare name as `execvp` would.
 //!
 //! The priority is lowered just after the spawn, so it is not atomic: on macOS it applies to the
 //! whole process; on Linux the nice value is per thread, so threads or children the agent makes in
@@ -178,21 +179,36 @@ impl std::fmt::Debug for Launch {
     }
 }
 
-/// The program to hand to std: a name with a path separator unchanged, a bare name resolved the way
-/// `execvp` would in the child, against `child_path` (None = `/usr/bin:/bin`) with relative
-/// entries taken from `cwd`. Keeps std on `posix_spawn`, which forks never (module docs). A name
-/// found nowhere is the ENOENT error std's own spawn returns, without spawning anything.
+/// The program to hand to std, always absolute on Unix: a name with a path separator joined to the
+/// child's working directory, a bare name resolved the way `execvp` would in the child, against
+/// `child_path` (None = `/usr/bin:/bin`) with relative entries joined to the child's working
+/// directory. Keeps std on `posix_spawn`, which forks never (module docs): on macOS std declines
+/// `posix_spawn` for a relative program when a cwd is set (Rust 1.95 `sys/process/unix/unix.rs`),
+/// and joining a relative cwd here as well as in the child's chdir would apply it twice. A name found
+/// nowhere is the ENOENT error std's own spawn returns, without spawning anything.
+///
+/// Ported from lane ES's `goat2-engine-codex/src/process.rs` at 55fe96de6c8 (ES slice 1). Known
+/// gap carried from ES: the search stops at the first executable hit, so a first PATH hit whose
+/// shebang interpreter is missing fails at spawn where `execvp` would go on to later entries.
 pub fn resolve_program(
     program: &Path,
     child_path: Option<&std::ffi::OsStr>,
     cwd: Option<&Path>,
 ) -> io::Result<PathBuf> {
-    if !cfg!(unix) || program.components().count() != 1 || program.is_absolute() {
+    let text = program.as_os_str();
+    if !cfg!(unix) || program.is_absolute() || text.is_empty() {
         return Ok(program.to_path_buf());
     }
-    let text = program.as_os_str();
-    if text.is_empty() || text.to_string_lossy().contains('/') {
-        return Ok(program.to_path_buf());
+    // The directory the child runs in, absolute: a relative cwd is taken from the host's.
+    let child_cwd = || -> io::Result<PathBuf> {
+        match cwd {
+            Some(dir) if dir.is_absolute() => Ok(dir.to_path_buf()),
+            Some(dir) => Ok(std::env::current_dir()?.join(dir)),
+            None => std::env::current_dir(),
+        }
+    };
+    if text.to_string_lossy().contains('/') {
+        return Ok(child_cwd()?.join(program));
     }
     let default = std::ffi::OsString::from("/usr/bin:/bin");
     let search = child_path.unwrap_or(&default);
@@ -202,13 +218,11 @@ pub fn resolve_program(
     for entry in std::env::split_paths(search) {
         // An empty entry is the current directory, as in execvp.
         let dir = if entry.as_os_str().is_empty() {
-            PathBuf::from(".")
+            child_cwd()?
+        } else if entry.is_relative() {
+            child_cwd()?.join(entry)
         } else {
             entry
-        };
-        let dir = match cwd {
-            Some(cwd) if dir.is_relative() => cwd.join(dir),
-            _ => dir,
         };
         let candidate = dir.join(program);
         match executable(&candidate) {
@@ -242,8 +256,11 @@ enum Candidate {
 /// Whether this process may execute the path as execvp decides it: access(X_OK) with the
 /// process's own ids, on a regular file.
 fn executable(path: &Path) -> Candidate {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return Candidate::Missing;
+    // A directory on the way that cannot be searched is EACCES to execvp, as is the file.
+    let meta = match std::fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Candidate::Denied,
+        Err(_) => return Candidate::Missing,
     };
     #[cfg(unix)]
     {
@@ -1196,6 +1213,86 @@ mod tests {
         let none = std::env::join_paths([dir.path().join("c")]).unwrap();
         let error = resolve_program(Path::new("fx"), Some(&none), None).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    }
+
+    /// A relative cwd is anchored at the host's once, and the result is absolute, for a program
+    /// with a separator and for a relative PATH entry (ported from ES, 55fe96de6c8).
+    #[test]
+    fn resolve_relative_cwd_and_program() {
+        use std::os::unix::fs::PermissionsExt;
+        let cwd = PathBuf::from(format!(
+            "../../target/resolve-relative-acp-{}",
+            std::process::id()
+        ));
+        let root = std::env::current_dir().unwrap().join(&cwd);
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        let agent = root.join("bin/agent");
+        std::fs::write(&agent, b"#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let searched = resolve_program(Path::new("agent"), Some("bin".as_ref()), Some(&cwd));
+        let explicit = resolve_program(Path::new("./bin/agent"), None, Some(&cwd));
+        // An empty PATH entry is the child's cwd, here the relative `<cwd>/bin`.
+        let empty_entry = resolve_program(
+            Path::new("agent"),
+            Some(":".as_ref()),
+            Some(&cwd.join("bin")),
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(searched.unwrap(), agent);
+        assert_eq!(explicit.unwrap(), root.join("./bin/agent"));
+        assert_eq!(empty_entry.unwrap(), agent);
+    }
+
+    /// A search directory this process cannot search is EACCES, as execvp reports it.
+    #[test]
+    fn resolve_denied_search_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        // SAFETY: geteuid has no arguments and no side effects.
+        if unsafe { libc::geteuid() } == 0 {
+            return; // root searches any directory
+        }
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target")
+            .join(format!("resolve-permission-acp-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("agent"), b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(root.join("agent"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let result = resolve_program(Path::new("agent"), Some(root.as_os_str()), None);
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn resolve_search_skips_denied_and_reports_missing() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target")
+            .join(format!("resolve-acp-{}", std::process::id()));
+        let first = root.join("a");
+        let second = root.join("b");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let blocked = first.join("agent");
+        let runs = second.join("agent");
+        std::fs::write(&blocked, b"blocked").unwrap();
+        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::write(&runs, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&runs, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let denied = std::env::join_paths([&first]).unwrap();
+        let both = std::env::join_paths([&first, &second]).unwrap();
+        let denied_result = resolve_program(Path::new("agent"), Some(&denied), None);
+        let both_result = resolve_program(Path::new("agent"), Some(&both), None);
+        let missing_result = resolve_program(Path::new("missing"), Some(&both), None);
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(
+            denied_result.unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(both_result.unwrap(), runs);
+        assert_eq!(missing_result.unwrap_err().kind(), io::ErrorKind::NotFound);
     }
 
     /// The agent still runs `nice` lower than the host after the priority moved out of

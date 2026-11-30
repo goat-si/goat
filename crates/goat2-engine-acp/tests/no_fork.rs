@@ -1,13 +1,15 @@
 //! Every spawn path in the crate keeps std on posix_spawn, never fork (crate::process module
 //! docs: on macOS a fork during a libSystem once-initializer SIGKILLs the child before exec).
 //! std forks for a bare program name when the child's PATH differs from the host's, so each
-//! path is driven with exactly that case. A `pthread_atfork` prepare hook runs in the parent on
+//! path is driven with exactly that case; macOS std also forks for a relative program with a cwd,
+//! driven at the end. A `pthread_atfork` prepare hook runs in the parent on
 //! every fork and never on posix_spawn. Its own test binary with one test, so no other test's
 //! spawn can move the count.
 #![cfg(unix)]
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use goat2_engine_acp::process::{ChildProcess, Launch};
@@ -94,4 +96,49 @@ async fn bare_names_with_a_changed_path_never_fork() {
         .expect("missing program");
     assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
     assert_eq!(FORKS.load(Ordering::SeqCst), 0);
+
+    // Relative programs with a cwd (ported from ES, 55fe96de6c8): on macOS std declines
+    // posix_spawn for a relative program when a cwd is set, so resolve_program must hand it an
+    // absolute one, with a relative cwd applied once.
+    let relative_root = format!("../../target/no-fork-acp-{}", std::process::id());
+    let root = std::env::current_dir().unwrap().join(&relative_root);
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    let agent = root.join("bin/agent");
+    std::fs::write(&agent, b"#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let cases = [
+        ("./bin/agent + cwd", "./bin/agent", root.clone(), None),
+        (
+            "agent via PATH=bin + cwd",
+            "agent",
+            root.clone(),
+            Some("bin"),
+        ),
+        (
+            "agent via PATH=bin + relative cwd",
+            "agent",
+            PathBuf::from(&relative_root),
+            Some("bin"),
+        ),
+    ];
+    let mut outcomes = Vec::new();
+    for (name, program, cwd, path) in cases {
+        let before = FORKS.load(Ordering::SeqCst);
+        let mut launch = Launch::new(program);
+        launch.cwd = Some(cwd);
+        if let Some(path) = path {
+            launch.env_set.push(("PATH".into(), path.into()));
+        }
+        let spawned = match ChildProcess::spawn(&launch) {
+            Ok(mut child) => child.wait().await.is_ok_and(|status| status.success()),
+            Err(_) => false,
+        };
+        outcomes.push((name, spawned, FORKS.load(Ordering::SeqCst) - before));
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+    let expected: Vec<_> = outcomes
+        .iter()
+        .map(|(name, _, _)| (*name, true, 0))
+        .collect();
+    assert_eq!(outcomes, expected, "(case, ran and exited 0, forks)");
 }
