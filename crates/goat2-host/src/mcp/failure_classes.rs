@@ -335,6 +335,13 @@ pub(crate) fn class_of(reason: &str) -> Option<FailureClass> {
         "wait_timeout" => before(Timeout),
         // html.render gave up before anything was kept (the run lock and the write come after).
         "render_timeout" => before(Timeout),
+        // queued_run.start (core actor check_queued_start): decided by the thread's actor before
+        // anything starts.
+        "thread_running" => before(FailedPrecondition),
+        "not_queued" => before(Conflict),
+        "resend_held" => before(FailedPrecondition),
+        // A fenced thread refuses every write until the host restarts.
+        "restart_required" => before(FailedPrecondition),
         _ => return None,
     })
 }

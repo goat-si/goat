@@ -495,6 +495,19 @@ pub struct UserSendArgs {
     pub text: String,
 }
 
+/// `queued_run.start` (v1 lifecycle.ts @916b5ccc1b2; P5-M owns its catalog entry): start one
+/// queued input of a stopped child thread now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QueuedRunStartArgs {
+    pub thread_id: ThreadId,
+    /// The queued input's id, as queue.list names it.
+    pub queued_run_id: goat2_contracts::InputId,
+    /// The MCP key: a retry with the same key and arguments replays the first outcome.
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
 /// `request.ask` / `goat_ask`: a question, an approval, or a decision with options.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -848,4 +861,8 @@ pub trait McpHost: Send + Sync + 'static {
             false,
         )
     }
+    /// `queued_run.start`: ok `{accepted: true, threadId, queuedRunId, runId}` (`runId` null
+    /// while the run waits for a slot), or an error whose `reason` is the refusal. Keyed by
+    /// `clientRequestId` once the path's catalog entry carries `idempotency: "key"`.
+    async fn queued_run_start(&self, caller: &Caller, args: QueuedRunStartArgs) -> SurfaceResult;
 }

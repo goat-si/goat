@@ -159,6 +159,10 @@ pub enum Msg {
         reply: Option<Reply<Option<RunId>>>,
     },
     ResumeQueue(Reply<()>),
+    /// `queued_run.start`: start this queued input now, alone, while the thread is stopped.
+    /// Answered with the run once its run.started is written, or with none when the start waits
+    /// or does not happen ([Actor::answer_queued_start]).
+    StartQueued(InputId, Reply<Option<RunId>>),
     Resolve(Resolution, Reply<()>),
     Queue(QueueEdit, Reply<()>),
     /// A thread action (settle, snooze, ...) decided against the actor's own run state
@@ -233,6 +237,7 @@ impl std::fmt::Debug for Msg {
             Msg::Stop { .. } => "stop",
             Msg::Interrupt { .. } => "interrupt",
             Msg::ResumeQueue(_) => "resume_queue",
+            Msg::StartQueued(..) => "start_queued",
             Msg::Resolve(..) => "resolve",
             Msg::Queue(..) => "queue",
             Msg::Organize(..) => "organize",
@@ -420,6 +425,11 @@ struct Actor {
     held: bool,
     fork_holds: std::collections::HashSet<String>,
     portable_delivered: bool,
+    /// A queued start picked this input to run alone; the Stop hold stays for the rest. The run
+    /// that starts with it consumes it; a Stop clears it.
+    start_only: Option<InputId>,
+    /// That queued start's answer, until its run.started is written or the start waits.
+    start_reply: Option<Reply<Option<RunId>>>,
     /// Inputs admitted to start (`input.accepted startsRun`) may still be waiting for their run;
     /// [Actor::withdraw_starts] reads the fold only while this is set.
     starts_admitted: bool,
@@ -519,6 +529,8 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         held,
         fork_holds: std::collections::HashSet::new(),
         portable_delivered: false,
+        start_only: None,
+        start_reply: None,
         starts_admitted: false,
         start_admitted: false,
         pending_starts: 0,
@@ -567,6 +579,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
             if actor.is_fenced() {
                 actor.settle_fenced().await;
             }
+            actor.answer_queued_start();
             actor.sync_runtime();
             let took = started.elapsed();
             if took >= crate::stall::STALL_THRESHOLD {
@@ -818,7 +831,7 @@ impl Actor {
     /// The inputs the next run would carry, as begin_run takes them (take_batch; a continuation
     /// runs alone).
     fn next_batch_ids(&self, fold: &goat2_contracts::Fold) -> Vec<InputId> {
-        let mut batch = take_batch(&pending_in(fold));
+        let mut batch = self.batch_from(&pending_in(fold));
         if let Some(at) = batch
             .iter()
             .position(|q| self.continuations.iter().any(|(id, _)| *id == q.input_id))
@@ -826,6 +839,83 @@ impl Actor {
             batch.truncate(at.max(1));
         }
         batch.into_iter().map(|q| q.input_id).collect()
+    }
+
+    /// The next run's inputs before the continuation rule: the input a queued start picked,
+    /// alone, else [take_batch].
+    fn batch_from(&self, pending: &[QueuedInput]) -> Vec<QueuedInput> {
+        match &self.start_only {
+            Some(only) => pending
+                .iter()
+                .filter(|q| q.input_id == *only)
+                .cloned()
+                .collect(),
+            None => take_batch(pending),
+        }
+    }
+
+    /// `queued_run.start` (v1 Orchestrator.ts:12370-12400, :12573-12580 @916b5ccc1b2): start one
+    /// queued input now, alone, through the normal start path; the other inputs stay queued
+    /// under the Stop hold. Every refusal comes before any effect.
+    async fn start_queued(&mut self, input_id: InputId, reply: Reply<Option<RunId>>) {
+        if let Err(refusal) = self.check_queued_start(&input_id).await {
+            let _ = reply.send(Err(refusal));
+            return;
+        }
+        self.start_only = Some(input_id);
+        self.start_reply = Some(reply);
+        self.maybe_start();
+    }
+
+    async fn check_queued_start(&mut self, input_id: &InputId) -> Result<(), Refusal> {
+        if self.is_fenced() {
+            return Err(fenced_refusal());
+        }
+        // Stopped: the Stop hold is set and no run is active, starting or picked already.
+        if !self.held || !matches!(self.phase, Phase::Idle) || self.start_only.is_some() {
+            return Err(Refusal::new(
+                Reason::ThreadRunning,
+                "A queued user message can only be sent now while the thread is stopped.",
+            ));
+        }
+        let fold = self
+            .host
+            .inner
+            .store
+            .fold(&self.id)
+            .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
+        // Still waiting in the queue, and a message: v1 refuses a child's result (a delegated
+        // completion); an engine continuation runs only through its own start.
+        let queued = pending_in(&fold)
+            .iter()
+            .any(|q| q.input_id == *input_id && !matches!(q.source, InputSource::Child { .. }))
+            && !fold.starting_input_ids.contains(input_id)
+            && !self.continuations.iter().any(|(id, _)| id == input_id);
+        if !queued {
+            return Err(Refusal::new(
+                Reason::NotQueued,
+                "the input is no longer queued",
+            ));
+        }
+        if resend_blocked_in(&fold) {
+            return Err(Refusal::new(
+                Reason::ResendHeld,
+                "an earlier run waits for resend or drop",
+            ));
+        }
+        self.check_tui_free().await
+    }
+
+    /// After every message: a queued start whose run is not written yet answers accepted
+    /// without a run id once it waits (for a run or process-start slot, or the session's
+    /// terminal UI) or did not happen (a Stop, the fence, shutdown); its input stays queued.
+    /// begin_run and fail_before_send answer with the run they wrote.
+    fn answer_queued_start(&mut self) {
+        let deciding =
+            matches!(self.phase, Phase::WaitingPermit | Phase::Starting(_)) && self.start_admitted;
+        if !deciding && let Some(reply) = self.start_reply.take() {
+            let _ = reply.send(Ok(None));
+        }
     }
 
     /// Withdraw the admissions to start of every starting input not in `keep`.
@@ -1081,6 +1171,7 @@ impl Actor {
                 }
                 let _ = reply.send(result);
             }
+            Msg::StartQueued(input_id, reply) => self.start_queued(input_id, reply).await,
             Msg::Resolve(resolution, reply) => {
                 let result = self.resolve(resolution).await;
                 let _ = reply.send(result);
@@ -2288,7 +2379,7 @@ impl Actor {
 
     fn maybe_start(&mut self) {
         if !matches!(self.phase, Phase::Idle)
-            || self.held
+            || (self.held && self.start_only.is_none())
             || !self.fork_holds.is_empty()
             || self.resend_blocked()
             || self.is_fenced()
@@ -2296,7 +2387,13 @@ impl Actor {
             return;
         }
         let pending = self.pending();
-        let Some(head) = pending.first() else {
+        let head = match &self.start_only {
+            Some(only) => pending.iter().find(|q| q.input_id == *only),
+            None => pending.first(),
+        };
+        let Some(head) = head else {
+            // A queued start's input left the queue while it waited: nothing starts.
+            self.start_only = None;
             return;
         };
         // A worktree is prepared before the first run asks for a permit (PRD part5/worktree §3):
@@ -2305,7 +2402,10 @@ impl Actor {
         if self.preparation_blocks() {
             return;
         }
-        if let Some(at) = self.not_before {
+        // A queued start runs its input now; a collect window waits only for the queue.
+        if self.start_only.is_none()
+            && let Some(at) = self.not_before
+        {
             if Instant::now() < at {
                 return;
             }
@@ -2348,7 +2448,14 @@ impl Actor {
             return;
         }
         // A start in flight never crosses the fence.
-        if self.held || self.is_fenced() || self.resend_blocked() || self.pending().is_empty() {
+        if (self.held && self.start_only.is_none())
+            || self.is_fenced()
+            || self.resend_blocked()
+            || self.batch_from(&self.pending()).is_empty()
+        {
+            // A queued start's pick that cannot start now (its input left the queue while it
+            // waited, the fence, a resend hold) does not happen: the thread is stopped again.
+            self.start_only = None;
             self.phase = Phase::Idle;
             return;
         }
@@ -2581,7 +2688,8 @@ impl Actor {
     /// request (resend or drop), visible and kept across a restart, so they are not retried in a
     /// loop. Resend is safe: nothing reached the engine.
     async fn fail_before_send(&mut self, permit: RunPermit, reason: &str) {
-        let batch = take_batch(&self.pending());
+        let batch = self.batch_from(&self.pending());
+        let selected = self.start_only.take().is_some();
         // Nothing left to run (the person cancelled the inputs while the engine was starting):
         // no run is written, as in begin_run. A resend request would have nothing to hold.
         if batch.is_empty() {
@@ -2593,7 +2701,7 @@ impl Actor {
         let input_ids: Vec<InputId> = batch.iter().map(|q| q.input_id.clone()).collect();
         // Held behind a resend request the person answers: no guard line for them.
         crate::bot::inputs_dropped(&self.host, &run_id, &input_ids);
-        self.append(vec![
+        let written = self.append(vec![
             LogEvent::RunStarted(RunStarted {
                 run_id: run_id.clone(),
                 input_ids,
@@ -2609,6 +2717,12 @@ impl Actor {
                 reason: Some(reason.to_owned()),
             }),
         ]);
+        if selected
+            && written.is_some()
+            && let Some(reply) = self.start_reply.take()
+        {
+            let _ = reply.send(Ok(Some(run_id.clone())));
+        }
         drop(permit);
         self.phase = Phase::Idle;
         self.host.runtime_update(&self.id, |rt| {
@@ -2627,7 +2741,9 @@ impl Actor {
         permit: RunPermit,
         engine_ref: Option<goat2_contracts::EngineRef>,
     ) {
-        let mut batch = take_batch(&self.pending());
+        let mut batch = self.batch_from(&self.pending());
+        // A queued start's pick is consumed by this start, whatever happens to it.
+        let selected = self.start_only.take().is_some();
         // A continuation never shares a batch: start_continuation takes it alone, and inside a
         // larger batch it would go out with start_turn as a prompt. First: it runs alone;
         // later: the batch stops before it.
@@ -2637,7 +2753,7 @@ impl Actor {
         {
             batch.truncate(at.max(1));
         }
-        if batch.is_empty() || self.held {
+        if batch.is_empty() || (self.held && !selected) {
             self.phase = Phase::Idle;
             return;
         }
@@ -2696,6 +2812,9 @@ impl Actor {
         {
             self.phase = Phase::Idle;
             return;
+        }
+        if selected && let Some(reply) = self.start_reply.take() {
+            let _ = reply.send(Ok(Some(run_id.clone())));
         }
         let Some((session, driver)) = self
             .session
@@ -4093,6 +4212,8 @@ impl Actor {
     }
 
     async fn stop(&mut self, hold: bool) -> Option<RunId> {
+        // A queued start not begun yet does not happen: its input stays queued.
+        self.start_only = None;
         if hold {
             self.set_held(true);
         }

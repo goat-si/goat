@@ -23,10 +23,10 @@ use super::commands::{NewThread, ask, create_thread};
 use super::{ChildOutcome, Host};
 use crate::api::{
     AskKind, Caller, ErrorCode, Handoff, HandoffObservation, HandoffWithdrawArgs, HtmlRenderArgs,
-    McpGrant, McpHost, NextCall, ReportResultArgs, RequestAskArgs, SurfaceError, SurfaceResult,
-    ThreadListArgs, ThreadReadArgs, ThreadSendArgs, ThreadStartArgs, ThreadStopArgs,
-    ThreadWaitArgs, UserSendArgs, WorkspaceListArgs, WorkspaceReadArgs, WorkspaceSearchArgs,
-    WorkspaceWriteArgs,
+    McpGrant, McpHost, NextCall, QueuedRunStartArgs, ReportResultArgs, RequestAskArgs,
+    SurfaceError, SurfaceResult, ThreadListArgs, ThreadReadArgs, ThreadSendArgs, ThreadStartArgs,
+    ThreadStopArgs, ThreadWaitArgs, UserSendArgs, WorkspaceListArgs, WorkspaceReadArgs,
+    WorkspaceSearchArgs, WorkspaceWriteArgs,
 };
 use crate::util::new_id;
 
@@ -2207,6 +2207,29 @@ impl McpHost for Host {
             Err(e) => return *e,
         };
         crate::bot::mcp::notes_change(self, caller, args).await
+    }
+
+    async fn queued_run_start(&self, caller: &Caller, args: QueuedRunStartArgs) -> SurfaceResult {
+        let card = match self.own_child(caller, &args.thread_id) {
+            Ok(c) => c,
+            Err(e) => return *e,
+        };
+        let _fenced = match self.fence(caller).await {
+            Ok(guard) => guard,
+            Err(e) => return *e,
+        };
+        match self.start_queued_input(&card.id, &args.queued_run_id).await {
+            Ok(started) => SurfaceResult::ok(json!({
+                "accepted": true,
+                "threadId": card.id,
+                "queuedRunId": args.queued_run_id,
+                "runId": started.run_id,
+            })),
+            Err(r) => {
+                let e = crate::api::command_error(r.code, r.message);
+                SurfaceResult::err(e.code, e.reason, e.message, e.retryable)
+            }
+        }
     }
 
     /// `handoff.create` / `request_secret` (`goat_handoff_create`): opens a value-free secret

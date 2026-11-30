@@ -32,14 +32,26 @@ fn registry() -> &'static Vec<Value> {
     VALUE.get_or_init(|| catalog::load(catalog::SOURCES).expect("valid embedded registry"))
 }
 fn entry(name: &str) -> Option<&'static Value> {
-    registry().iter().find(|e| {
-        e["path"] == name
-            || e["name"] == name
-            || e["aliases"]
-                .as_array()
-                .is_some_and(|a| a.iter().any(|v| v == name))
-    })
+    registry()
+        .iter()
+        .find(|e| {
+            e["path"] == name
+                || e["name"] == name
+                || e["aliases"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|v| v == name))
+        })
+        .or_else(|| unlisted(name))
 }
+/// Paths served before their catalog entry exists: none in a build (`queued_run.start` waits
+/// for P5-M's entry, which must carry `idempotency: "key"`); tests add that entry to prove the
+/// keyed path.
+#[cfg(not(test))]
+fn unlisted(_: &str) -> Option<&'static Value> {
+    None
+}
+#[cfg(test)]
+use tests::unlisted;
 fn version() -> String {
     catalog::fingerprint(catalog::SOURCES)
 }
@@ -564,6 +576,10 @@ async fn dispatch(
             host.handoff_withdraw(caller, decode!(args, e, api::HandoffWithdrawArgs))
                 .await
         }
+        "queued_run.start" => {
+            host.queued_run_start(caller, decode!(args, e, api::QueuedRunStartArgs))
+                .await
+        }
         "surface.describe" => describe(&args),
         _ => SurfaceResult::err(
             ErrorCode::InvalidRequest,
@@ -720,6 +736,9 @@ impl Service {
             }
             "operation.cancel" => {
                 serde_json::from_value::<operations::CancelArgs>(args.clone()).map(|_| ())
+            }
+            "queued_run.start" => {
+                serde_json::from_value::<api::QueuedRunStartArgs>(args.clone()).map(|_| ())
             }
             _ => Ok(()),
         };

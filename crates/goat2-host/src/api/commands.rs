@@ -37,6 +37,11 @@ pub enum Reason {
     StaleRun,
     IdempotencyConflict,
     NotQueued,
+    /// `queued_run.start` on a thread that is not stopped (no Stop hold, or a run active or
+    /// starting).
+    ThreadRunning,
+    /// `queued_run.start` while an earlier run waits for resend or drop.
+    ResendHeld,
     ChildBudget,
     PayloadTooLarge,
     InvalidRequest,
@@ -68,6 +73,8 @@ impl Reason {
             Self::StaleRun => "stale_run",
             Self::IdempotencyConflict => "idempotency_conflict",
             Self::NotQueued => "not_queued",
+            Self::ThreadRunning => "thread_running",
+            Self::ResendHeld => "resend_held",
             Self::ChildBudget => "child_budget",
             Self::PayloadTooLarge => "payload_too_large",
             Self::InvalidRequest => "invalid_request",
@@ -93,6 +100,7 @@ impl Reason {
             | Self::ProviderNotFound => AgentSurfaceErrorCode::NotFound,
             Self::NotAllowed => AgentSurfaceErrorCode::PermissionDenied,
             Self::SteerRefused | Self::RunNotFound => AgentSurfaceErrorCode::FailedPrecondition,
+            Self::ThreadRunning | Self::ResendHeld => AgentSurfaceErrorCode::FailedPrecondition,
             Self::IdempotencyConflict | Self::NotQueued | Self::StaleRun | Self::NotesChanged => {
                 AgentSurfaceErrorCode::Conflict
             }

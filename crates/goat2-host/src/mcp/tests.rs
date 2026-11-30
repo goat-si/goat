@@ -11,6 +11,8 @@ struct Fake {
     calls: AtomicUsize,
     caller_calls: AtomicUsize,
     routes: std::sync::Mutex<Vec<&'static str>>,
+    /// queued_run.start calls that reached the host.
+    starts: AtomicUsize,
     /// Some: keyed outcomes are kept under this dir (as the host's data dir).
     dir: Option<std::path::PathBuf>,
     /// Some: the host's own keyed store, asked on every keyed call (as Host::keys).
@@ -24,6 +26,19 @@ struct Fake {
     block_organize: std::sync::atomic::AtomicBool,
     organize_started: tokio::sync::Notify,
     handoffs: std::sync::Mutex<HashMap<String, api::HandoffObservation>>,
+}
+
+/// `queued_run.start` as P5-M's catalog entry will declare it (keyed), for these tests only.
+pub(super) fn unlisted(name: &str) -> Option<&'static Value> {
+    static ENTRY: OnceLock<Value> = OnceLock::new();
+    (name == "queued_run.start").then(|| {
+        ENTRY.get_or_init(|| {
+            json!({"path":"queued_run.start","name":"goat_queued_run_start","idempotency":"key",
+                "inputSchema":{"type":"object","properties":{"threadId":{"type":"string"},
+                "queuedRunId":{"type":"string"},"clientRequestId":{"type":"string"}},
+                "required":["threadId","queuedRunId"],"additionalProperties":false}})
+        })
+    })
 }
 #[async_trait]
 impl McpHost for Fake {
@@ -418,6 +433,12 @@ impl McpHost for Fake {
     async fn bot_notes_change(&self, _: &api::Caller, _: api::BotNotesChangeArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("bot.notes_change");
         SurfaceResult::ok(json!({}))
+    }
+    async fn queued_run_start(&self, _: &api::Caller, a: api::QueuedRunStartArgs) -> SurfaceResult {
+        let n = self.starts.fetch_add(1, Ordering::SeqCst);
+        SurfaceResult::ok(
+            json!({"accepted":true,"threadId":a.thread_id,"queuedRunId":a.queued_run_id,"runId":format!("run-{n}")}),
+        )
     }
 }
 impl Fake {
@@ -1718,5 +1739,30 @@ async fn fork_and_merge_authorize_before_dispatch_on_every_call() {
         assert_eq!(denied["error"]["reason"], "not_your_child");
         assert_eq!(host.routes.lock().unwrap().len(), before + 2);
         host.deny_organize.store(false, Ordering::SeqCst);
+    }
+}
+
+/// queued_run.start goes through the keyed path: a retry with the same clientRequestId replays
+/// the first outcome without starting again, also after a restart; other arguments conflict.
+#[tokio::test]
+async fn queued_run_start_retries_replay_the_first_outcome() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, first) = serve_with(Some(dir.path().to_path_buf())).await;
+    let start = |queued: &str| json!({"path":"queued_run.start","args":{"threadId":"child","queuedRunId":queued,"clientRequestId":"start-1"}});
+    let r = call(&url, "good", "goat_call", start("in-2")).await;
+    assert_eq!(r["value"]["runId"], "run-0", "{r}");
+    assert_eq!(r, call(&url, "good", "goat_call", start("in-2")).await);
+    assert_eq!(first.starts.load(Ordering::SeqCst), 1);
+    let other = call(&url, "good", "goat_call", start("in-3")).await;
+    assert_eq!(other["error"]["reason"], "idempotency_mismatch");
+    #[cfg(not(windows))] // keyed outcomes are memory-only on Windows (lane E)
+    {
+        let (url, second) = serve_with(Some(dir.path().to_path_buf())).await;
+        assert_eq!(r, call(&url, "good", "goat_call", start("in-2")).await);
+        assert_eq!(
+            second.starts.load(Ordering::SeqCst),
+            0,
+            "replayed, not run again"
+        );
     }
 }
