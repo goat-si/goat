@@ -41,7 +41,9 @@ impl LogHeader {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct LogLine {
-    /// Line format version, [LOG_FORMAT_VERSION] when written by this build.
+    /// Line format version: [LOG_FORMAT_VERSION], or
+    /// [crate::limits::PROVIDER_SWITCHED_LINE_VERSION] on a `provider.switched` line
+    /// ([LogEvent::line_version]; [LogLine::new] sets it).
     pub v: u32,
     /// Per-thread sequence, starting at 1, at most [crate::limits::MAX_SAFE_WIRE_INTEGER].
     #[serde(with = "crate::serde_util::safe_u64")]
@@ -55,9 +57,10 @@ pub struct LogLine {
 }
 
 impl LogLine {
+    /// A line for `event` at its [LogEvent::line_version].
     pub fn new(seq: u64, at: impl Into<String>, event: LogEvent) -> Self {
         Self {
-            v: LOG_FORMAT_VERSION,
+            v: event.line_version(),
             seq,
             at: at.into(),
             event,
@@ -147,6 +150,15 @@ impl LogEvent {
             Self::UserNotified(_) => "user.notified",
             Self::Checkpoint(_) => "checkpoint",
             Self::ProviderSwitched(_) => "provider.switched",
+        }
+    }
+
+    /// The `v` a line carrying this event is written with: [LOG_FORMAT_VERSION], or
+    /// [crate::limits::PROVIDER_SWITCHED_LINE_VERSION] for `provider.switched`.
+    pub fn line_version(&self) -> u32 {
+        match self {
+            Self::ProviderSwitched(_) => crate::limits::PROVIDER_SWITCHED_LINE_VERSION,
+            _ => LOG_FORMAT_VERSION,
         }
     }
 
@@ -556,9 +568,11 @@ pub struct InputSteering {
 
 /// `provider.switched`: a started thread moves to another provider instance through a context
 /// handoff (G16; v1 `thread.provider-switched` and `ContextHandoffService.prepareProviderHandoff`
-/// @ 916b5ccc1b2). An added type: a build older than this contract skips the line and keeps the
-/// thread on its old instance and engine ref. A thread that never started changes instance through
-/// `thread.changed` (G9) and never through this event.
+/// @ 916b5ccc1b2). Written as a `v` [crate::limits::PROVIDER_SWITCHED_LINE_VERSION] line, a fence a
+/// reader that does not fold the move already honours: it stops reading the thread there
+/// (unsupported line) instead of skipping it and folding the next `run.started`, whose engine ref
+/// belongs to the new instance, under the old one. A thread that never started changes instance
+/// through `thread.changed` (G9) and never through this event.
 ///
 /// Host rules: write it only when both drivers report `supportsProviderSwitchingViaHandoff`.
 /// Store validation (lane A, refused as an invalid event otherwise): the thread has started (an

@@ -271,9 +271,9 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
     match &line.event {
         LogEvent::ThreadCreated(_) | LogEvent::Checkpoint(_) => {}
         // G16 (C5-24): lane A folds provider.switched (engine follows the move, engineRef
-        // clears, Fold.pendingHandoff). Until then this store refuses the event on append
-        // (known.rs), so none of its own logs has one, and a newer build's line folds as an older
-        // store's skip does: the thread stays on its old instance and engine ref.
+        // clears, Fold.pendingHandoff). Until then this arm is never reached: this store refuses
+        // the event on append (known.rs), and reads a newer build's line (v 2,
+        // PROVIDER_SWITCHED_LINE_VERSION) as unsupported, stopping the thread there.
         LogEvent::ProviderSwitched(_) => {}
         // The steer send boundary: the input leaves the queue and waits in pendingSteers until
         // input.delivered {as: steer} settles it or its run ends (then it is held for resend).

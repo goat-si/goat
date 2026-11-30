@@ -7,9 +7,11 @@ import type { ProviderInstanceId } from "./ProviderInstanceId.ts";
 /**
  * `provider.switched`: a started thread moves to another provider instance through a context
  * handoff (G16; v1 `thread.provider-switched` and `ContextHandoffService.prepareProviderHandoff`
- * @ 916b5ccc1b2). An added type: a build older than this contract skips the line and keeps the
- * thread on its old instance and engine ref. A thread that never started changes instance through
- * `thread.changed` (G9) and never through this event.
+ * @ 916b5ccc1b2). Written as a `v` [crate::limits::PROVIDER_SWITCHED_LINE_VERSION] line, a fence a
+ * reader that does not fold the move already honours: it stops reading the thread there
+ * (unsupported line) instead of skipping it and folding the next `run.started`, whose engine ref
+ * belongs to the new instance, under the old one. A thread that never started changes instance
+ * through `thread.changed` (G9) and never through this event.
  *
  * Host rules: write it only when both drivers report `supportsProviderSwitchingViaHandoff`.
  * Store validation (lane A, refused as an invalid event otherwise): the thread has started (an

@@ -16,6 +16,13 @@
 /// and the open enums `RequestOrigin`, `GoatBotAlerts` and `ChannelAttentionKind`, under that rule.
 pub const LOG_FORMAT_VERSION: u32 = 1;
 
+/// `v` of a `provider.switched` line (C5-24): one above [LOG_FORMAT_VERSION], so a reader that
+/// does not fold the move stops at it (unsupported line: the thread reads as written by a newer
+/// build) instead of skipping it and folding later lines, such as the next `run.started` and its
+/// engine ref, under the old instance. A reader that folds `provider.switched` reads lines up to
+/// this version; every other line stays at [LOG_FORMAT_VERSION].
+pub const PROVIDER_SWITCHED_LINE_VERSION: u32 = 2;
+
 /// Bot instructions limit in characters (Unicode scalar values), checked by serde and by the JSON
 /// Schema `maxLength` alike (v1 `BotInstructions`).
 pub const BOT_INSTRUCTIONS_MAX_CHARS: usize = 16384;

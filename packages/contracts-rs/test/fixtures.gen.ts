@@ -6126,7 +6126,7 @@ export const log_line__provider_switched = {
   "seq": 7,
   "strategy": "full_thread_summary",
   "type": "provider.switched",
-  "v": 1
+  "v": 2
 } satisfies LogLine;
 
 export const log_line__request_opened = {
