@@ -84,6 +84,7 @@ async fn a_quiet_thread_settles_at_the_next_host_start_after_the_set_quiet_time(
             text: Some("go".into()),
             mode: None,
             workspace_strategy: None,
+            project_id: None,
         })
         .await
         .unwrap()

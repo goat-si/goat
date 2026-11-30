@@ -139,6 +139,7 @@ pub fn command_for_step(step: &Step, ctx: &StepContext<'_>) -> Result<Option<Cli
                     text: Some(text.clone()),
                     mode: None,
                     workspace_strategy: None,
+                    project_id: None,
                 }
             }
         },
@@ -180,6 +181,7 @@ pub fn command_for_step(step: &Step, ctx: &StepContext<'_>) -> Result<Option<Cli
                 text: text.clone(),
                 mode: None,
                 workspace_strategy: None,
+                project_id: None,
             }
         }
         Step::Archive {

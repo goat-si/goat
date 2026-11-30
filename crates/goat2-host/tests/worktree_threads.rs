@@ -116,6 +116,7 @@ async fn start(t: &T, key: &str, cwd: &Path, ws: WorkspaceStrategy) -> ThreadId 
             mode: None,
             workspace_strategy: Some(ws),
             machine: None,
+            project_id: None,
         })
         .await
         .unwrap()
@@ -507,6 +508,7 @@ async fn a_parent_stopping_a_child_while_its_worktree_is_prepared_keeps_the_chil
             mode: None,
             workspace_strategy: None,
             machine: None,
+            project_id: None,
         })
         .await
         .unwrap()
@@ -536,6 +538,7 @@ async fn a_parent_stopping_a_child_while_its_worktree_is_prepared_keeps_the_chil
                 serde_json::json!({"type": "worktree", "baseRef": "main", "startFromOrigin": false}),
             )),
             machine: None,
+            project_id: None,
         })
         .await
         .unwrap()
@@ -1019,6 +1022,7 @@ async fn a_draft_thread_gets_its_worktree_from_its_first_message() {
             mode: None,
             workspace_strategy: None,
             machine: None,
+            project_id: None,
         })
         .await
         .unwrap()
@@ -1083,6 +1087,7 @@ async fn a_draft_thread_gets_its_worktree_from_its_first_message() {
             mode: None,
             workspace_strategy: None,
             machine: None,
+            project_id: None,
         })
         .await
         .unwrap()
@@ -1125,6 +1130,7 @@ async fn a_first_send_refused_after_its_workspace_was_recorded_can_be_sent_again
             bot_id: None,
             parent: None,
             side_chat_of: None,
+            project_id: None,
             model_selection: Some(ModelSelection {
                 instance_id: "codex".into(),
                 model: "test-model".into(),
@@ -1290,6 +1296,7 @@ async fn a_launch_that_cannot_be_saved_fails_the_start_and_an_unreadable_one_fai
             mode: None,
             workspace_strategy: Some(ws()),
             machine: None,
+            project_id: None,
         })
         .await;
     assert!(refused.is_err(), "{refused:?}");

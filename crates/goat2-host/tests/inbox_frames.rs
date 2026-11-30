@@ -377,6 +377,10 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
             "remote-start",
             json!({"type":"start_thread","reqId":"remote-start","clientRequestId":"rc2-start","kind":"user","machine":{"nodeId":"remote","name":"Remote"}}),
         ),
+        (
+            "project-start",
+            json!({"type":"start_thread","reqId":"project-start","clientRequestId":"c522-project","kind":"user","modelSelection":{"instanceId":"codex","model":"example"},"projectId":"proj-1"}),
+        ),
     ] {
         ws.send(Message::text(frame.to_string())).await.unwrap();
         let res = until(&mut ws, &mut all, |f| {
@@ -397,7 +401,11 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
         assert!(replay.get("value").is_none());
         let mut different = frame;
         different["reqId"] = json!(format!("{req}-different"));
-        different["machine"]["name"] = json!("sentinel-secret-arguments");
+        if different.get("machine").is_some() {
+            different["machine"]["name"] = json!("sentinel-secret-arguments");
+        } else {
+            different["projectId"] = json!("sentinel-secret-arguments");
+        }
         ws.send(Message::text(different.to_string())).await.unwrap();
         let conflict = until(&mut ws, &mut all, |f| {
             f["type"] == "command_result" && f["reqId"] == format!("{req}-different")

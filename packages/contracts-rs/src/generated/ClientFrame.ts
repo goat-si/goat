@@ -62,10 +62,11 @@ export type ClientFrame = { "type": "open_machine", reqId: string, clientRequest
  * invalid). Absent or `false`: the host sends every `inbox` frame whole, as before, and
  * never a `part`; an inbox too large for one frame (the host chooses its outgoing message
  * limit; goat2-host uses [crate::limits::WS_MAX_CLIENT_MESSAGE_BYTES]) is never sent and
- * never cut: the subscription gets one `error` frame for this `subId` (code
- * `not_available`) and stays open, the client keeps its previous list, and the host sends
- * the whole list again once one fits. A client that wants the list anyway subscribes again
- * with a new `subId` and `acceptParts: true`.
+ * never cut: the subscription gets an `error` frame for this `subId` (code
+ * `not_available`, sent once until a list fits again) and stays open, the client keeps its
+ * previous list, and the host sends the whole list again once one fits. A client that
+ * wants the list anyway unsubscribes and subscribes again with a new `subId` and
+ * `acceptParts: true`.
  */
 acceptParts?: boolean, } | { "type": "subscribe_attention", subId: string, afterSequence?: number, } | { "type": "subscribe_settings", subId: string, } | { "type": "subscribe_projects", subId: string, } | { "type": "create_project", reqId: string, clientRequestId: string, title: string, workspaceRoot?: string, createWorkspaceRootIfMissing?: boolean,
 /**
@@ -156,7 +157,20 @@ machine?: MachineRef,
 /**
  * Required for ordinary threads. A side chat can inherit its parent's selection.
  */
-modelSelection?: ModelSelection, runtimeMode?: RuntimeModeKnown, cwd?: string, text?: string, mode?: StartMode, workspaceStrategy?: WorkspaceStrategy, } | { "type": "stop_thread", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "stop_agents", reqId: string, clientRequestId: string, threadId: ThreadId, targets: Array<StopAgentTarget>, } | { "type": "resume_queue", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "resolve_request", reqId: string, clientRequestId: string, threadId: ThreadId, requestId: RequestId, outcome: RequestOutcomeKnown, text?: string, answers?: { [key in string]: JsonValue },
+modelSelection?: ModelSelection, runtimeMode?: RuntimeModeKnown, cwd?: string, text?: string, mode?: StartMode, workspaceStrategy?: WorkspaceStrategy,
+/**
+ * The project the thread belongs to (C5-22, P5-W; v1 `thread.create` `projectId`).
+ * Absent-only (null is invalid), same id rule as the MCP inputs' `projectId`. The host
+ * refuses an unknown project with `not_found` / `project_not_found` (the reason the
+ * project frames use) and an archived one with `failed_precondition` /
+ * `project_archived` (a GOAT 2 reason, new with this field); when `cwd` is absent the
+ * thread starts in the project's `workspaceRoot`. The thread records it as
+ * `thread.created` `projectId`. A host
+ * build without that wiring answers a frame carrying it with `unavailable` /
+ * `not_available` (passing: a resend with the same `clientRequestId` runs again),
+ * never by starting a thread without its project.
+ */
+projectId?: ProjectId, } | { "type": "stop_thread", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "stop_agents", reqId: string, clientRequestId: string, threadId: ThreadId, targets: Array<StopAgentTarget>, } | { "type": "resume_queue", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "resolve_request", reqId: string, clientRequestId: string, threadId: ThreadId, requestId: RequestId, outcome: RequestOutcomeKnown, text?: string, answers?: { [key in string]: JsonValue },
 /**
  * Kind `decision`: the chosen option id (with outcome `decided`).
  */

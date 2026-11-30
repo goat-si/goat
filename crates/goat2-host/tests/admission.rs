@@ -122,6 +122,7 @@ async fn start_thread(t: &T, key: &str) -> ThreadId {
             text: Some("go".into()),
             mode: None,
             workspace_strategy: None,
+            project_id: None,
         })
         .await
         .unwrap()

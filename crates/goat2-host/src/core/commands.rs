@@ -1515,6 +1515,15 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             Reason::NotAvailable,
             "remote machines are not available yet",
         )),
+        // C5-22: P5-W wires projectId (validate, default cwd, record it); until then never start a
+        // thread without the project it was asked for.
+        Command::StartThread {
+            project_id: Some(_),
+            ..
+        } => Err(Refused::passing(
+            Reason::NotAvailable,
+            "starting a thread in a project is not available in this host build yet",
+        )),
         Command::TerminalOpenTui {
             thread_id,
             cols,

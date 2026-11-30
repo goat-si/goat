@@ -795,6 +795,7 @@ async fn attention(
                 HostFrame::Attention {
                     sub_id: sub_id.clone(),
                     events,
+                    gap: None,
                 },
             );
             tx.burst_done();

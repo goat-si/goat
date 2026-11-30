@@ -861,6 +861,7 @@ async fn start_user_thread(t: &T, key: &str, text: Option<&str>) -> ThreadId {
             text: text.map(str::to_owned),
             mode: None,
             workspace_strategy: None,
+            project_id: None,
         })
         .await
         .unwrap();
@@ -1421,6 +1422,7 @@ async fn a_child_start_refused_on_the_budget_runs_again_when_resent() {
         mode: None,
         workspace_strategy: None,
         machine: None,
+        project_id: None,
     };
     let mut children = Vec::new();
     for i in 0..4 {
@@ -3916,6 +3918,7 @@ async fn start_thread_on(t: &T, key: &str, instance: &str) -> ThreadId {
             text: Some("hi".into()),
             mode: None,
             workspace_strategy: None,
+            project_id: None,
         })
         .await
         .unwrap()
@@ -4511,6 +4514,7 @@ async fn each_provider_instance_runs_with_its_own_home() {
             text: Some("hi".into()),
             mode: None,
             workspace_strategy: None,
+            project_id: None,
         })
         .await
         .unwrap();
@@ -4602,6 +4606,7 @@ async fn a_linked_provider_home_is_never_used() {
             text: Some("hi".into()),
             mode: None,
             workspace_strategy: None,
+            project_id: None,
         })
         .await
         .unwrap();
@@ -7493,6 +7498,7 @@ fn start_frame(
         text: None,
         mode: None,
         workspace_strategy: None,
+        project_id: None,
     }
 }
 

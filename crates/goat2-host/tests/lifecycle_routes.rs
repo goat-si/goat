@@ -73,6 +73,7 @@ async fn stop_if_idle_needs_the_token_refuses_busy_and_detached_hosts_and_stops_
             text: Some("go".into()),
             mode: None,
             workspace_strategy: None,
+            project_id: None,
         })
         .await
         .unwrap()

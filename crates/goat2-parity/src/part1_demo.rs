@@ -515,6 +515,7 @@ fn start_thread(
         mode: None,
         side_chat_of: None,
         workspace_strategy: None,
+        project_id: None,
     };
     let v = host.command(req, &frame)?;
     v["threadId"]
@@ -809,6 +810,7 @@ fn user_start(i: &str, title: String, model: &str, ws: &Path, text: Option<Strin
         mode: None,
         side_chat_of: None,
         workspace_strategy: None,
+        project_id: None,
     }
 }
 
