@@ -1,13 +1,19 @@
-//! Spawning `codex app-server` (or any child) in its own process group at lower CPU priority, and
-//! ending the whole group.
+//! Spawning a child in its own process group at lower CPU priority, and ending the group.
 //!
-//! Unix: `process_group(0)` makes the child a group leader; `setpriority` in `pre_exec` lowers it
-//! (and every descendant it spawns, such as agent tool commands) by `Launch::nice`; `kill(-pgid)`
-//! ends the group. Windows: the direct child only (Job Objects are Part 2).
+//! Unix: `process_group(0)` creates a group; the host lowers priority after spawn, and
+//! `kill(-pgid)` ends the group. Windows controls only the direct child.
+//!
+//! A `pre_exec` hook forces fork+exec instead of `posix_spawn`; on macOS a fork during a
+//! libSystem once-initializer can SIGKILL the child before exec. A bare program with a changed
+//! child PATH also forces fork, and on macOS so does a relative program with a cwd, so
+//! [resolve_program] hands std an absolute path, searching the child PATH for a bare name.
+//!
+//! Priority adjustment after spawn is not atomic. On Linux, threads or descendants created before
+//! the adjustment can retain the host priority; on macOS priority applies to the whole process.
 
 use std::ffi::OsString;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -51,6 +57,24 @@ impl Launch {
         self
     }
 
+    /// The `PATH` the child will see: `env_set`'s, else the inherited one unless it is removed
+    /// (None: no `PATH`, which `execvp` searches as `/usr/bin:/bin`).
+    fn child_path(&self) -> Option<OsString> {
+        if let Some((_, value)) = self.env_set.iter().rev().find(|(name, _)| name == "PATH") {
+            return Some(value.clone());
+        }
+        let removed = self.env_remove.iter().any(|name| name == "PATH")
+            || self
+                .env_remove_prefixes
+                .iter()
+                .any(|prefix| "PATH".starts_with(prefix.as_str()));
+        if removed {
+            None
+        } else {
+            std::env::var_os("PATH")
+        }
+    }
+
     /// The host's own agent identity must not leak into a Codex child.
     pub fn without_host_identity(mut self) -> Self {
         self.env_remove_prefixes
@@ -65,6 +89,109 @@ impl Launch {
             .map(OsString::from),
         );
         self
+    }
+}
+
+/// The program to hand to std, always absolute on Unix: a name with a path separator joined to the
+/// child's working directory, a bare name resolved the way `execvp` would in the child, against
+/// `child_path` (None = `/usr/bin:/bin`) with relative entries joined to the child's working
+/// directory. Keeps std on `posix_spawn`, which forks never (module docs): on macOS std declines
+/// `posix_spawn` for a relative program when a cwd is set (Rust 1.95 `sys/process/unix/unix.rs`),
+/// and joining a relative cwd here as well as in the child's chdir would apply it twice. A name found
+/// nowhere is the ENOENT error std's own spawn returns, without spawning anything.
+pub fn resolve_program(
+    program: &Path,
+    child_path: Option<&std::ffi::OsStr>,
+    cwd: Option<&Path>,
+) -> io::Result<PathBuf> {
+    let text = program.as_os_str();
+    if !cfg!(unix) || program.is_absolute() || text.is_empty() {
+        return Ok(program.to_path_buf());
+    }
+    // The directory the child runs in, absolute: a relative cwd is taken from the host's.
+    let child_cwd = || -> io::Result<PathBuf> {
+        match cwd {
+            Some(dir) if dir.is_absolute() => Ok(dir.to_path_buf()),
+            Some(dir) => Ok(std::env::current_dir()?.join(dir)),
+            None => std::env::current_dir(),
+        }
+    };
+    if text.to_string_lossy().contains('/') {
+        return Ok(child_cwd()?.join(program));
+    }
+    let default = std::ffi::OsString::from("/usr/bin:/bin");
+    let search = child_path.unwrap_or(&default);
+    // execvp: an entry that exists but cannot be executed is skipped and remembered, so the
+    // search ends in EACCES rather than ENOENT (final review 9 finding 1).
+    let mut denied = false;
+    for entry in std::env::split_paths(search) {
+        // An empty entry is the current directory, as in execvp.
+        let dir = if entry.as_os_str().is_empty() {
+            child_cwd()?
+        } else if entry.is_relative() {
+            child_cwd()?.join(entry)
+        } else {
+            entry
+        };
+        let candidate = dir.join(program);
+        match executable(&candidate) {
+            Candidate::Runs => return Ok(candidate),
+            Candidate::Denied => denied = true,
+            Candidate::Missing => {}
+        }
+    }
+    Err(io::Error::from_raw_os_error(spawn_errno(denied)))
+}
+
+/// ENOENT, or EACCES when a candidate existed but could not be executed.
+fn spawn_errno(denied: bool) -> i32 {
+    #[cfg(unix)]
+    {
+        if denied { libc::EACCES } else { libc::ENOENT }
+    }
+    #[cfg(not(unix))]
+    {
+        if denied { 13 } else { 2 }
+    }
+}
+
+enum Candidate {
+    Runs,
+    /// Exists, but this process may not execute it (or it is a directory).
+    Denied,
+    Missing,
+}
+
+/// Whether this process may execute the path as execvp decides it: access(X_OK) with the
+/// process's own ids, on a regular file.
+fn executable(path: &Path) -> Candidate {
+    // A directory on the way that cannot be searched is EACCES to execvp, as is the file.
+    let meta = match std::fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Candidate::Denied,
+        Err(_) => return Candidate::Missing,
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+            return Candidate::Missing;
+        };
+        // SAFETY: plain syscall on a NUL-terminated path.
+        let may_run = unsafe { libc::access(c_path.as_ptr(), libc::X_OK) } == 0;
+        if meta.is_file() && may_run {
+            Candidate::Runs
+        } else {
+            Candidate::Denied
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if meta.is_file() {
+            Candidate::Runs
+        } else {
+            Candidate::Denied
+        }
     }
 }
 
@@ -126,6 +253,11 @@ pub struct ChildProcess {
 impl ChildProcess {
     /// Start the child with piped stdio in a new process group, `nice` lower than the host.
     pub fn spawn(launch: &Launch) -> io::Result<Self> {
+        let program = resolve_program(
+            &launch.program,
+            launch.child_path().as_deref(),
+            launch.cwd.as_deref(),
+        )?;
         // No Node inspector in a child (goat2_engine_api::node_inspector).
         let (args, _) = goat2_engine_api::node_inspector::strip_inspector_args(
             launch.program.as_os_str(),
@@ -134,7 +266,7 @@ impl ChildProcess {
             true,
             launch.cwd.as_deref(),
         );
-        let mut command = Command::new(&launch.program);
+        let mut command = Command::new(&program);
         command
             .args(&args)
             .stdin(Stdio::piped())
@@ -162,23 +294,19 @@ impl ChildProcess {
         }
         goat2_engine_api::node_inspector::remove_inspector_node_options(command.as_std_mut(), true);
         #[cfg(unix)]
-        {
-            command.process_group(0);
-            let target = unix::target_priority(launch.nice);
-            // SAFETY: setpriority is async-signal-safe; the closure allocates nothing.
-            unsafe {
-                command.pre_exec(move || {
-                    if libc::setpriority(libc::PRIO_PROCESS, 0, target) != 0 {
-                        return Err(io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
-        }
+        command.process_group(0);
         let mut child = command.spawn()?;
         let pid = child
             .id()
             .ok_or_else(|| io::Error::other("child exited before its pid was read"))?;
+        #[cfg(unix)]
+        {
+            let target = unix::target_priority(launch.nice);
+            // SAFETY: plain syscall on the child just spawned; it may already have exited.
+            unsafe {
+                libc::setpriority(libc::PRIO_PROCESS, pid as libc::id_t, target);
+            }
+        }
         let stdin = child.stdin.take();
         let stdout = child.stdout.take();
         let stderr_tail = Arc::new(Mutex::new(StderrTail::default()));
@@ -466,5 +594,95 @@ mod unix {
             }
         }
         Ok(total_kib * 1024)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod spawn_safety_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn resolve_relative_cwd_and_program() {
+        let cwd = PathBuf::from(format!(
+            "../../target/resolve-relative-claude-{}",
+            std::process::id()
+        ));
+        let root = std::env::current_dir().unwrap().join(&cwd);
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        let agent = root.join("bin/agent");
+        std::fs::write(&agent, b"#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let searched = resolve_program(Path::new("agent"), Some("bin".as_ref()), Some(&cwd));
+        let explicit = resolve_program(Path::new("./bin/agent"), None, Some(&cwd));
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(searched.unwrap(), agent);
+        assert_eq!(explicit.unwrap(), root.join("./bin/agent"));
+    }
+
+    #[test]
+    fn resolve_denied_search_directory() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target")
+            .join(format!("resolve-permission-claude-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("agent"), b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(root.join("agent"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let result = resolve_program(Path::new("agent"), Some(root.as_os_str()), None);
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        // SAFETY: geteuid has no arguments and no side effects.
+        if unsafe { libc::geteuid() } != 0 {
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        }
+    }
+
+    #[test]
+    fn resolve_search_skips_denied_and_reports_missing() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target")
+            .join(format!("resolve-claude-{}", std::process::id()));
+        let first = root.join("a");
+        let second = root.join("b");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let blocked = first.join("agent");
+        let runs = second.join("agent");
+        std::fs::write(&blocked, b"blocked").unwrap();
+        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::write(&runs, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&runs, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let denied = std::env::join_paths([&first]).unwrap();
+        assert_eq!(
+            resolve_program(Path::new("agent"), Some(&denied), None)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        let both = std::env::join_paths([&first, &second]).unwrap();
+        assert_eq!(
+            resolve_program(Path::new("agent"), Some(&both), None).unwrap(),
+            runs
+        );
+        assert_eq!(
+            resolve_program(Path::new("missing"), Some(&both), None)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_agent_runs_at_the_lowered_priority() {
+        let launch = Launch::new("/bin/sh").arg("-c").arg("exec sleep 30");
+        let mut child = ChildProcess::spawn(&launch).unwrap();
+        let expected = unix::target_priority(launch.nice);
+        // SAFETY: reading the priority of our own child.
+        let got = unsafe { libc::getpriority(libc::PRIO_PROCESS, child.pid() as libc::id_t) };
+        child.terminate_group().await;
+        assert_eq!(got, expected);
     }
 }
