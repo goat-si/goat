@@ -243,6 +243,16 @@ drain and sends `cards_reset {too_far_behind}` plus every card on the same socke
 
 ## Phase 2 (Part 4)
 
+### Phase 2 slice A2: remote link drop
+
+After the initial churn window the observer saves a boot `/debug/mesh` snapshot and asks the fake
+remotes to cut all open TCP links without WebSocket close frames. It waits up to 60 seconds for all
+30 to catch up again and for a newer remote card change, observes another five seconds of churn,
+and saves the final snapshot. The remote event log gates each reconnect and checks that its first
+resubscribe uses the last `cards_caught_up` cursor sent before the drop. The observer gates zero
+`cards_reset` frames during the drop phase and newer remote card churn. Both host snapshots must
+pass the dial-limit recount, including the incomplete-history check.
+
 ### Phase 2 slice A1: how to run
 
 With the R-D mesh host changes present, run
@@ -259,9 +269,7 @@ dials carry `startedSeq` (or any dial carries `endedSeq`/`releasedSeq` without i
 start, an end without its release, a value repeated anywhere in the history (all come from one host-wide counter),
 or invalid timestamps fails. Since goat2 b95bf1705fd the host writes `releasedSeq` as soon as its gate frees the slot,
 also by the 5 s hold while an open is still pending (before `endedSeq`), so a dial without `releasedSeq` holds its
-slot. One host-side race is open (reported to R-D): if the 5 s hold fires while the open completes, an ended dial can
-miss its `releasedSeq` (`goat2-mesh` `connect.rs` hold timer vs `link.rs` completion); the gate then fails on "ended
-but has no releasedSeq", never passes. Without any order (an older host) the recount falls back
+slot. Since goat2 51a55993762 a freed slot always shows its releasedSeq (the release race is fixed); an ended dial without releasedSeq still fails. Without any order (an older host) the recount falls back
 to millisecond bounds: ends first at equal times gives the lower bound, starts first and zero-length dials the upper;
 it passes only when the upper bound is <= 4 and is reported inconclusive, never passed, when only the lower bound is.
 The host keeps the last 32 dials per machine beside `dials`, the total since its link started: a machine whose

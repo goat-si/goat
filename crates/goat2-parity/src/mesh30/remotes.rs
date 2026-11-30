@@ -7,7 +7,10 @@ use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::{Json, Router, routing::get};
+use axum::{
+    Json, Router,
+    routing::{get, post},
+};
 use futures_util::StreamExt;
 use goat2_contracts::{CardCursor, ClientFrame, HostFrame, ThreadCard};
 use serde::Serialize;
@@ -45,11 +48,13 @@ struct Machine {
     world: World,
     batch: Batcher,
     tx: broadcast::Sender<Vec<ThreadCard>>,
+    next_connection: u64,
 }
 
 struct Core {
     machines: Vec<Machine>,
     events: Vec<Value>,
+    connections: std::collections::HashMap<(usize, u64), tokio::sync::oneshot::Sender<()>>,
 }
 
 struct Shared {
@@ -138,8 +143,26 @@ async fn send_frame(socket: &mut WebSocket, frame: &HostFrame) -> bool {
     socket.send(Message::Text(text.into())).await.is_ok()
 }
 
-async fn connection(mut socket: WebSocket, ep: Endpoint) {
-    event(&mut lock(&ep.shared.core), ep.machine, "open", json!({}));
+async fn connection(socket: WebSocket, ep: Endpoint) {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let id = {
+        let mut core = lock(&ep.shared.core);
+        let id = core.machines[ep.machine].next_connection;
+        core.machines[ep.machine].next_connection += 1;
+        core.connections.insert((ep.machine, id), tx);
+        event(&mut core, ep.machine, "open", json!({"connectionId": id}));
+        id
+    };
+    tokio::select! {
+        _ = rx => {},
+        _ = serve_connection(socket, &ep, id) => {},
+    }
+    let mut core = lock(&ep.shared.core);
+    core.connections.remove(&(ep.machine, id));
+    event(&mut core, ep.machine, "close", json!({"connectionId": id}));
+}
+
+async fn serve_connection(mut socket: WebSocket, ep: &Endpoint, id: u64) {
     let mut subscription: Option<(String, u64, broadcast::Receiver<Vec<ThreadCard>>)> = None;
     loop {
         tokio::select! {
@@ -150,7 +173,7 @@ async fn connection(mut socket: WebSocket, ep: Endpoint) {
                         ClientFrame::SubscribeCards { sub_id, after, .. } => {
                             let (frames, cursor, rx) = {
                                 let mut core = lock(&ep.shared.core);
-                                event(&mut core, ep.machine, "subscribe", json!({"after": after, "subId": sub_id}));
+                                event(&mut core, ep.machine, "subscribe", json!({"after": after, "subId": sub_id, "connectionId": id}));
                                 let m = &core.machines[ep.machine];
                                 let (frames, cursor) = snapshot(&m.world, after.as_ref(), &sub_id);
                                 (frames, cursor, m.tx.subscribe())
@@ -160,7 +183,7 @@ async fn connection(mut socket: WebSocket, ep: Endpoint) {
                             if !ok { break; }
                             let caught = HostFrame::CardsCaughtUp { sub_id: sub_id.clone(), cursor: cursor.clone(), remotes_truncated: vec![] };
                             if !send_frame(&mut socket, &caught).await { break; }
-                            event(&mut lock(&ep.shared.core), ep.machine, "caught_up", json!({"cursor": cursor, "subId": sub_id}));
+                            event(&mut lock(&ep.shared.core), ep.machine, "caught_up", json!({"cursor": cursor, "subId": sub_id, "connectionId": id}));
                             subscription = Some((sub_id, cursor.card_seq, rx));
                         }
                         ClientFrame::Unsubscribe { sub_id } => {
@@ -179,7 +202,6 @@ async fn connection(mut socket: WebSocket, ep: Endpoint) {
                 if let Some((sub, floor, _)) = &subscription {
                     for card in cards.into_iter().filter(|c| c.card_seq > *floor) {
                         if !send_frame(&mut socket, &HostFrame::CardChanged { sub_id: sub.clone(), card: Box::new(clean(card)) }).await {
-                            event(&mut lock(&ep.shared.core), ep.machine, "close", json!({}));
                             return;
                         }
                     }
@@ -187,7 +209,6 @@ async fn connection(mut socket: WebSocket, ep: Endpoint) {
             }
         }
     }
-    event(&mut lock(&ep.shared.core), ep.machine, "close", json!({}));
 }
 
 async fn ready(State(shared): State<Arc<Shared>>) -> Response {
@@ -204,6 +225,24 @@ async fn ready(State(shared): State<Arc<Shared>>) -> Response {
     )
         .into_response()
 }
+async fn drop_links(State(shared): State<Arc<Shared>>, Json(body): Json<Value>) -> Response {
+    if body.get("target").and_then(Value::as_str) != Some("remotes") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "expected target remotes"})),
+        )
+            .into_response();
+    }
+    let mut core = lock(&shared.core);
+    let connections = std::mem::take(&mut core.connections);
+    let count = connections.len();
+    for ((machine, id), cancel) in connections {
+        event(&mut core, machine, "drop", json!({"connectionId": id}));
+        let _ = cancel.send(());
+    }
+    Json(json!({"dropped": count})).into_response()
+}
+
 async fn metrics(State(shared): State<Arc<Shared>>) -> Json<Value> {
     let core = lock(&shared.core);
     let cursors: Vec<_> = core
@@ -270,12 +309,14 @@ pub async fn start() -> std::io::Result<Ready> {
             world: World::for_machine(i, &stamp),
             batch: Batcher::new(Duration::from_millis(16)),
             tx: broadcast::channel(1024).0,
+            next_connection: 0,
         })
         .collect();
     let shared = Arc::new(Shared {
         core: Mutex::new(Core {
             machines,
             events: vec![],
+            connections: std::collections::HashMap::new(),
         }),
         listeners: AtomicUsize::new(MACHINES),
         churn_running: AtomicBool::new(false),
@@ -312,6 +353,7 @@ pub async fn start() -> std::io::Result<Ready> {
     let app = Router::new()
         .route("/ready", get(ready))
         .route("/metrics", get(metrics))
+        .route("/drop", post(drop_links))
         .with_state(shared.clone());
     tokio::spawn(async move {
         if let Err(error) = axum::serve(control, app).await {
@@ -403,6 +445,66 @@ mod tests {
                 }
             }
             assert_eq!(count, 334);
+        }).await.unwrap();
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn drop_cuts_connection_and_listener_accepts_resume() {
+        use std::io::{Read, Write};
+        use tungstenite::client::IntoClientRequest;
+        let ready = start().await.unwrap();
+        let remote = ready.remotes[0].clone();
+        tokio::task::spawn_blocking(move || {
+            let connect = || {
+                let mut request = remote.url.as_str().into_client_request().unwrap();
+                request.headers_mut().insert("Authorization", format!("Bearer {}", remote.token).parse().unwrap());
+                let (mut socket, _) = tungstenite::connect(request).unwrap();
+                if let tungstenite::stream::MaybeTlsStream::Plain(stream) = socket.get_mut() {
+                    stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+                }
+                socket
+            };
+            let mut socket = connect();
+            let sub = |after| ClientFrame::SubscribeCards { sub_id: "sub".into(), after, include_remote: None };
+            socket.send(tungstenite::Message::text(serde_json::to_string(&sub(None)).unwrap())).unwrap();
+            let cursor = loop {
+                let frame: HostFrame = serde_json::from_str(&socket.read().unwrap().into_text().unwrap()).unwrap();
+                if let HostFrame::CardsCaughtUp { cursor, .. } = frame { break cursor; }
+            };
+            let addr = ready.control_url.strip_prefix("http://").unwrap();
+            let mut http = std::net::TcpStream::connect(addr).unwrap();
+            let body = r#"{"target":"remotes"}"#;
+            write!(http, "POST /drop HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            let mut response = String::new(); http.read_to_string(&mut response).unwrap();
+            assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+            if let tungstenite::stream::MaybeTlsStream::Plain(stream) = socket.get_mut() { stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap(); }
+            loop { match socket.read() {
+                Err(tungstenite::Error::Protocol(tungstenite::error::ProtocolError::ResetWithoutClosingHandshake)) => break,
+                Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::ConnectionReset) => break,
+                Err(e) => panic!("expected abrupt TCP drop: {e}"),
+                Ok(tungstenite::Message::Close(_)) => panic!("unexpected close frame"),
+                Ok(_) => {}
+            } }
+            let mut next = connect();
+            next.send(tungstenite::Message::text(serde_json::to_string(&sub(Some(cursor.clone()))).unwrap())).unwrap();
+            loop {
+                let frame: HostFrame = serde_json::from_str(&next.read().unwrap().into_text().unwrap()).unwrap();
+                if matches!(frame, HostFrame::CardsCaughtUp { .. }) { break; }
+            }
+            let mut http = std::net::TcpStream::connect(addr).unwrap();
+            write!(http, "GET /metrics HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").unwrap();
+            let mut response = String::new(); http.read_to_string(&mut response).unwrap();
+            let body = response.split_once("\r\n\r\n").unwrap().1;
+            let metrics: Value = serde_json::from_str(body).unwrap();
+            let events = metrics["events"].as_array().unwrap();
+            let drop_index = events.iter().position(|e| e["kind"] == "drop" && e["nodeId"] == remote.node_id).unwrap();
+            assert!(events[drop_index+1..].iter().any(|e| e["kind"] == "subscribe" && e["nodeId"] == remote.node_id && e["after"] == json!(cursor)));
+            let drop_id = events[drop_index]["connectionId"].as_u64().unwrap();
+            let original = events.iter().find(|e| e["kind"] == "caught_up" && e["nodeId"] == remote.node_id).unwrap();
+            assert_eq!(original["connectionId"], json!(drop_id));
+            let next = events[drop_index+1..].iter().find(|e| e["kind"] == "open" && e["nodeId"] == remote.node_id).unwrap();
+            let next_id = next["connectionId"].as_u64().unwrap();
+            assert_eq!(next_id, drop_id + 1);
+            assert!(events[drop_index+1..].iter().any(|e| e["kind"] == "subscribe" && e["nodeId"] == remote.node_id && e["connectionId"] == next_id && e["after"] == json!(cursor)));
         }).await.unwrap();
     }
 }

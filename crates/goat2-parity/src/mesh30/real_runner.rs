@@ -1,5 +1,5 @@
 //! Process-isolated real-host observer for mesh-30 slice A1.
-use super::real_gate::{Observation, evaluate};
+use super::real_gate::{Observation, evaluate_drop};
 use goat2_contracts::{CardCursor, ClientFrame, HostFrame, ThreadCard};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -42,6 +42,10 @@ fn start(mut cmd: Command, what: &str) -> Result<(Process, Value), String> {
 }
 
 fn http(url: &str, token: Option<&str>) -> Result<Value, String> {
+    http_request(url, token, None)
+}
+
+fn http_request(url: &str, token: Option<&str>, body: Option<&str>) -> Result<Value, String> {
     let rest = url.strip_prefix("http://").ok_or("bad HTTP URL")?;
     let (authority, path) = rest.split_once('/').ok_or("missing HTTP path")?;
     let mut stream = TcpStream::connect(authority).map_err(|e| e.to_string())?;
@@ -51,11 +55,16 @@ fn http(url: &str, token: Option<&str>) -> Result<Value, String> {
     let auth = token
         .map(|t| format!("Authorization: Bearer {t}\r\n"))
         .unwrap_or_default();
-    write!(
-        stream,
-        "GET /{path} HTTP/1.1\r\nHost: {authority}\r\n{auth}Connection: close\r\n\r\n"
-    )
-    .map_err(|e| e.to_string())?;
+    let request = match body {
+        Some(body) => format!(
+            "POST /{path} HTTP/1.1\r\nHost: {authority}\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ),
+        None => {
+            format!("GET /{path} HTTP/1.1\r\nHost: {authority}\r\n{auth}Connection: close\r\n\r\n")
+        }
+    };
+    write!(stream, "{request}").map_err(|e| e.to_string())?;
     let mut bytes = String::new();
     stream
         .read_to_string(&mut bytes)
@@ -149,6 +158,34 @@ impl ChurnBarrier {
     }
 }
 
+fn machine_baselines(cards: &HashMap<String, ThreadCard>) -> HashMap<String, u64> {
+    let mut baselines = HashMap::new();
+    for card in cards.values() {
+        if let Some(machine) = &card.machine {
+            baselines
+                .entry(machine.node_id.clone())
+                .and_modify(|seq: &mut u64| *seq = (*seq).max(card.card_seq))
+                .or_insert(card.card_seq);
+        }
+    }
+    baselines
+}
+
+fn newer_than_baseline(baselines: &HashMap<String, u64>, card: &ThreadCard) -> bool {
+    card.machine
+        .as_ref()
+        .and_then(|m| baselines.get(&m.node_id))
+        .is_some_and(|seq| card.card_seq > *seq)
+}
+
+/// A change the remote generated after the drop: its `updatedAt` (stamped by the fake remote with
+/// `metrics::rfc3339_ms`, one fixed-width UTC format and the same clock as the runner) is later than
+/// the drop time. A frame queued before the drop and read after recovery doesn't count, however
+/// late it is read (review of ead4e95).
+fn generated_after(card: &ThreadCard, drop_stamp: Option<&str>) -> bool {
+    drop_stamp.is_some_and(|stamp| card.updated_at.as_str() > stamp)
+}
+
 pub fn run(work: &Path, out: &Path) -> Result<bool, String> {
     std::fs::create_dir_all(work.join("hc")).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
@@ -237,6 +274,14 @@ pub fn run(work: &Path, out: &Path) -> Result<bool, String> {
     let mut barrier = ChurnBarrier::default();
     let mut arrivals = Vec::new();
     let mut boot_deadline = Instant::now() + Duration::from_secs(60);
+    let mut boot_metrics = None;
+    let mut drop_started = None;
+    let mut before_drop = HashMap::new();
+    let mut drop_stamp: Option<String> = None;
+    let mut post_drop_changes = 0_u64;
+    let mut post_drop_window = None;
+    let mut recovered = false;
+    let mut next_sync_check = Instant::now();
     loop {
         if Instant::now() >= boot_deadline {
             if obs.churn_start_ms.is_none() {
@@ -245,8 +290,64 @@ pub fn run(work: &Path, out: &Path) -> Result<bool, String> {
                     obs.cards.len()
                 ));
             }
-            obs.churn_end_ms = Some(millis());
-            break;
+            if drop_started.is_none() {
+                obs.churn_end_ms = Some(millis());
+                boot_metrics = Some(http(&debug_url, Some(&token))?);
+                before_drop = machine_baselines(&barrier.cards);
+                let at = millis();
+                let result = http_request(
+                    &format!("{control}/drop"),
+                    None,
+                    Some(r#"{"target":"remotes"}"#),
+                )?;
+                if result.get("dropped").and_then(Value::as_u64) != Some(30) {
+                    return Err(format!("drop expected 30 open links: {result}"));
+                }
+                drop_started = Some(at);
+                drop_stamp = Some(super::metrics::rfc3339_ms(at as f64));
+                obs.drop_start_ms = Some(at);
+                boot_deadline = Instant::now() + Duration::from_secs(60);
+                continue;
+            }
+            if post_drop_window.is_some() {
+                break;
+            }
+            return Err("remotes did not reconnect and deliver newer cards within 60s".into());
+        }
+        if drop_started.is_some()
+            && post_drop_window.is_none()
+            && !recovered
+            && Instant::now() >= next_sync_check
+        {
+            next_sync_check = Instant::now() + Duration::from_millis(100);
+            let metrics = http(&format!("{control}/metrics"), None)?;
+            let events = metrics
+                .get("events")
+                .and_then(Value::as_array)
+                .ok_or("missing remote events")?;
+            let reconnected = (1..=30).all(|n| {
+                let id = format!("mesh30-machine-{n:02}");
+                let drop_pos = events
+                    .iter()
+                    .rposition(|e| e["nodeId"] == id && e["kind"] == "drop");
+                drop_pos.is_some_and(|i| {
+                    events[i + 1..]
+                        .iter()
+                        .any(|e| e["nodeId"] == id && e["kind"] == "caught_up")
+                })
+            });
+            let host = http(&debug_url, Some(&token))?;
+            let synced = host
+                .get("machines")
+                .and_then(Value::as_array)
+                .is_some_and(|m| {
+                    m.len() == 30
+                        && m.iter()
+                            .all(|v| v.get("synced").and_then(Value::as_bool) == Some(true))
+                });
+            if reconnected && synced {
+                recovered = true;
+            }
         }
         match socket.read() {
             Ok(Message::Text(text)) => {
@@ -254,9 +355,23 @@ pub fn run(work: &Path, out: &Path) -> Result<bool, String> {
                 let frame: HostFrame =
                     serde_json::from_str(&text).map_err(|e| format!("invalid host frame: {e}"))?;
                 obs.frames_seen += 1;
+                if drop_started.is_some() {
+                    obs.drop_frames += 1;
+                }
                 arrivals.push(json!({"at": at, "frame": frame}));
                 match frame {
                     HostFrame::CardChanged { card, .. } => {
+                        if recovered
+                            && newer_than_baseline(&before_drop, &card)
+                            && generated_after(&card, drop_stamp.as_deref())
+                        {
+                            post_drop_changes += 1;
+                            obs.drop_changes += 1;
+                            if post_drop_window.is_none() {
+                                post_drop_window = Some(Instant::now());
+                                boot_deadline = Instant::now() + Duration::from_secs(5);
+                            }
+                        }
                         if barrier.changed(&card) {
                             obs.churn_changes += 1;
                         }
@@ -274,7 +389,12 @@ pub fn run(work: &Path, out: &Path) -> Result<bool, String> {
                             boot_deadline = Instant::now() + Duration::from_secs(10);
                         }
                     }
-                    HostFrame::CardsReset { .. } => obs.resets += 1,
+                    HostFrame::CardsReset { .. } => {
+                        obs.resets += 1;
+                        if drop_started.is_some() {
+                            obs.drop_resets += 1;
+                        }
+                    }
                     HostFrame::Ping { at } => {
                         let pong = ClientFrame::Pong { at };
                         socket
@@ -295,12 +415,25 @@ pub fn run(work: &Path, out: &Path) -> Result<bool, String> {
             _ => {}
         }
     }
+    obs.drop_end_ms = Some(millis());
     let host_metrics = http(&debug_url, Some(&token))?;
     let remote_metrics = http(&format!("{control}/metrics"), None)?;
-    let mut eval = evaluate(Some(&host_metrics), Some(&remote_metrics), &obs, millis());
+    let mut eval = evaluate_drop(
+        boot_metrics.as_ref(),
+        Some(&host_metrics),
+        Some(&remote_metrics),
+        &obs,
+        millis(),
+    );
     eval.numbers["syncMs"] = json!(sync_ms);
+    eval.numbers["dropAtMs"] = json!(drop_started);
+    eval.numbers["postDropChanges"] = json!(post_drop_changes);
     for (name, value) in [
         ("host.json", &host_metrics),
+        (
+            "host-boot.json",
+            &boot_metrics.ok_or("missing boot snapshot")?,
+        ),
         ("remotes.json", &remote_metrics),
         ("frames.json", &json!(arrivals)),
         (
@@ -340,6 +473,54 @@ mod tests {
     use super::*;
     use crate::mesh30::world::{World, WorldConfig};
     use goat2_contracts::{Epoch, RemoteCardCursor};
+
+    #[test]
+    fn recovery_churn_uses_each_machines_host_sequence_not_remote_cursor() {
+        let world = World::new(WorldConfig::default(), "2026-11-29T12:00:00.000Z");
+        let mut first = world.card(0).clone();
+        let mut second = world.card(1).clone();
+        first.card_seq = 1370;
+        second.card_seq = 1371;
+        assert_eq!(
+            first.machine.as_ref().unwrap().node_id,
+            second.machine.as_ref().unwrap().node_id
+        );
+        let remote_cursor = CardCursor::local(Epoch::new("remote"), 10_000);
+        let cards = HashMap::from([
+            (first.id.to_string(), first.clone()),
+            (second.id.to_string(), second),
+        ]);
+        let baseline = machine_baselines(&cards);
+        assert!(!newer_than_baseline(&baseline, &first));
+        first.card_seq = 1371;
+        assert!(!newer_than_baseline(&baseline, &first));
+        first.card_seq = 1372;
+        assert!(first.card_seq < remote_cursor.card_seq);
+        assert!(newer_than_baseline(&baseline, &first));
+        first.machine = None;
+        assert!(!newer_than_baseline(&baseline, &first));
+    }
+
+    /// Review of ead4e95: a change queued before the drop and read after recovery has a newer host
+    /// seq than the baseline, but the remote generated it before the drop, so it isn't churn after
+    /// the drop.
+    #[test]
+    fn a_queued_pre_drop_change_is_not_churn_after_the_drop() {
+        let world = World::new(WorldConfig::default(), "2026-11-29T12:00:00.000Z");
+        let mut card = world.card(0).clone();
+        let drop_at = 1_795_996_800_000.0; // 2026-11-30T00:00:00.000Z
+        let stamp = crate::mesh30::metrics::rfc3339_ms(drop_at);
+        card.updated_at = crate::mesh30::metrics::rfc3339_ms(drop_at - 3.0);
+        assert!(!generated_after(&card, Some(&stamp)));
+        card.updated_at = stamp.clone();
+        assert!(
+            !generated_after(&card, Some(&stamp)),
+            "same ms is not after"
+        );
+        card.updated_at = crate::mesh30::metrics::rfc3339_ms(drop_at + 1.0);
+        assert!(generated_after(&card, Some(&stamp)));
+        assert!(!generated_after(&card, None), "no drop recorded");
+    }
 
     #[test]
     fn duplicate_snapshot_after_caught_up_is_not_churn() {

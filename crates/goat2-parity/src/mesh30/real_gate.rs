@@ -341,6 +341,11 @@ pub struct Observation {
     pub churn_changes: u64,
     pub churn_start_ms: Option<u64>,
     pub churn_end_ms: Option<u64>,
+    pub drop_start_ms: Option<u64>,
+    pub drop_end_ms: Option<u64>,
+    pub drop_frames: u64,
+    pub drop_resets: u64,
+    pub drop_changes: u64,
 }
 
 /// Evaluate independently against raw host and remote metrics. Missing data always fails.
@@ -517,6 +522,161 @@ pub fn evaluate(
     }
 }
 
+/// An event's time in whole ms. The fake remotes write fractional ms (`metrics::now_ms` is an
+/// f64); reading them as integers made every real event look timeless (review of ead4e95).
+fn event_ms(e: &serde_json::Value) -> Option<u64> {
+    e.get("at")
+        .and_then(|v| v.as_f64())
+        .filter(|f| f.is_finite() && *f >= 0.0)
+        .map(|f| f as u64)
+}
+
+/// Add the drop-phase gates to the A1 evaluation; both snapshots independently recount dials.
+pub fn evaluate_drop(
+    boot: Option<&serde_json::Value>,
+    final_host: Option<&serde_json::Value>,
+    remotes: Option<&serde_json::Value>,
+    obs: &Observation,
+    now: u64,
+) -> super::gate::Evaluation {
+    use super::gate::Gate;
+    let require_order = |host: Option<&serde_json::Value>,
+                         evaluation: &mut super::gate::Evaluation| {
+        let missing_order = host
+            .and_then(|h| h.get("machines"))
+            .and_then(|v| v.as_array())
+            .is_some_and(|machines| {
+                machines
+                    .iter()
+                    .filter_map(|m| m.get("history").and_then(|v| v.as_array()))
+                    .flatten()
+                    .any(|d| d.get("startedSeq").and_then(|v| v.as_u64()).is_none())
+            });
+        if missing_order {
+            let gate = evaluation
+                .gates
+                .iter_mut()
+                .find(|g| g.name == "dial limit")
+                .expect("dial gate");
+            gate.pass = false;
+            gate.detail = format!("no gate order: {}", gate.detail);
+        }
+    };
+    let mut result = evaluate(final_host, remotes, obs, now);
+    require_order(final_host, &mut result);
+    let mut boot_eval = evaluate(boot, remotes, obs, obs.drop_start_ms.unwrap_or(now));
+    require_order(boot, &mut boot_eval);
+    let boot_dial = boot_eval
+        .gates
+        .iter()
+        .find(|g| g.name == "dial limit")
+        .expect("dial gate");
+    result.gates.push(Gate {
+        name: "boot dial limit".into(),
+        pass: boot_dial.pass,
+        detail: boot_dial.detail.clone(),
+    });
+    let events = remotes
+        .and_then(|r| r.get("events"))
+        .and_then(|v| v.as_array());
+    let mut connected = 0;
+    let mut resumed = 0;
+    if let (Some(events), Some(start), Some(end)) = (events, obs.drop_start_ms, obs.drop_end_ms) {
+        for n in 1..=30 {
+            let id = format!("mesh30-machine-{n:02}");
+            let own: Vec<_> = events
+                .iter()
+                .filter(|e| e.get("nodeId").and_then(|v| v.as_str()) == Some(id.as_str()))
+                .collect();
+            let Some(drop_pos) = own
+                .iter()
+                .position(|e| e.get("kind").and_then(|v| v.as_str()) == Some("drop"))
+            else {
+                continue;
+            };
+            let drop_event = own[drop_pos];
+            let Some(dropped_id) = drop_event.get("connectionId").and_then(|v| v.as_u64()) else {
+                continue;
+            };
+            let Some(open_pos) = own[drop_pos + 1..]
+                .iter()
+                .position(|e| e.get("kind").and_then(|v| v.as_str()) == Some("open"))
+            else {
+                continue;
+            };
+            let open_pos = drop_pos + 1 + open_pos;
+            let Some(next_id) = own[open_pos].get("connectionId").and_then(|v| v.as_u64()) else {
+                continue;
+            };
+            if next_id == dropped_id {
+                continue;
+            }
+            let Some(sub) = own[open_pos + 1..].iter().find(|e| {
+                e.get("kind").and_then(|v| v.as_str()) == Some("subscribe")
+                    && e.get("connectionId").and_then(|v| v.as_u64()) == Some(next_id)
+            }) else {
+                continue;
+            };
+            let drop_at = event_ms(drop_event);
+            let open_at = event_ms(own[open_pos]);
+            let sub_at = event_ms(sub);
+            if !matches!((drop_at, open_at, sub_at), (Some(d), Some(o), Some(t)) if d >= start && o >= d && t >= o && t <= end && t - d <= 60_000)
+            {
+                continue;
+            }
+            connected += 1;
+            let pre = &own[..drop_pos];
+            let opened = pre.iter().any(|e| {
+                e.get("kind").and_then(|v| v.as_str()) == Some("open")
+                    && e.get("connectionId").and_then(|v| v.as_u64()) == Some(dropped_id)
+            });
+            let cursor = pre
+                .iter()
+                .rev()
+                .find(|e| {
+                    e.get("kind").and_then(|v| v.as_str()) == Some("caught_up")
+                        && e.get("connectionId").and_then(|v| v.as_u64()) == Some(dropped_id)
+                })
+                .and_then(|e| e.get("cursor"))
+                .filter(|v| v.is_object());
+            if opened && cursor.is_some() && cursor == sub.get("after") {
+                resumed += 1;
+            }
+        }
+    }
+    let duration_ok = matches!((obs.drop_start_ms, obs.drop_end_ms), (Some(a), Some(b)) if b > a);
+    for (name, pass, detail) in [
+        (
+            "remotes reconnected",
+            connected == 30,
+            format!("{connected}/30 within bound"),
+        ),
+        (
+            "resume from the delivered cursor",
+            resumed == 30,
+            format!("{resumed}/30 match last pre-drop caught_up"),
+        ),
+        (
+            "no cards_reset across the drop",
+            duration_ok && obs.drop_resets == 0 && obs.drop_frames > 0,
+            format!("{} resets", obs.drop_resets),
+        ),
+        (
+            "churn after the drop",
+            duration_ok && obs.drop_changes > 0,
+            format!("{} newer remote card changes", obs.drop_changes),
+        ),
+    ] {
+        result.gates.push(Gate {
+            name: name.into(),
+            pass,
+            detail,
+        });
+    }
+    result.pass = result.gates.iter().all(|g| g.pass);
+    result
+}
+
 #[cfg(test)]
 mod evaluation_tests {
     use super::*;
@@ -551,6 +711,236 @@ mod evaluation_tests {
             json!({"events": events}),
             obs,
         )
+    }
+
+    #[test]
+    fn a2_refuses_snapshots_without_gate_order() {
+        let (host, remotes, obs) = inputs();
+        let result = evaluate_drop(Some(&host), Some(&host), Some(&remotes), &obs, 200);
+        for name in ["boot dial limit", "dial limit"] {
+            let gate = result.gates.iter().find(|g| g.name == name).unwrap();
+            assert!(
+                !gate.pass && gate.detail.contains("no gate order"),
+                "{gate:?}"
+            );
+        }
+    }
+
+    /// Review of ead4e95: the fake remotes log fractional-ms times (`now_ms` is an f64); the gate
+    /// read them as integers and reported 0/30 on real logs that matched. These events go through
+    /// serde_json text, as the runner reads them.
+    #[test]
+    fn fractional_event_times_from_a_real_log_are_read() {
+        let (host, mut remotes, mut obs) = inputs();
+        obs.drop_start_ms = Some(100);
+        obs.drop_end_ms = Some(200);
+        let events = remotes["events"].as_array_mut().unwrap();
+        for n in 1..=30 {
+            let id = format!("mesh30-machine-{n:02}");
+            let cursor = json!({"epoch":"remote", "cardSeq":n});
+            events.extend([
+                json!({"nodeId":id,"kind":"open","connectionId":1,"at":90.25}),
+                json!({"nodeId":id,"kind":"caught_up","connectionId":1,"cursor":cursor,"at":99.5}),
+                json!({"nodeId":id,"kind":"drop","connectionId":1,"at":100.75}),
+                json!({"nodeId":id,"kind":"open","connectionId":2,"at":105.125}),
+                json!({"nodeId":id,"kind":"subscribe","connectionId":2,"after":cursor,"at":110.9}),
+            ]);
+        }
+        let remotes: Value = serde_json::from_str(&remotes.to_string()).unwrap();
+        let result = evaluate_drop(Some(&host), Some(&host), Some(&remotes), &obs, 200);
+        for name in ["remotes reconnected", "resume from the delivered cursor"] {
+            let g = result.gates.iter().find(|g| g.name == name).unwrap();
+            assert!(g.pass, "{name}: {}", g.detail);
+        }
+    }
+
+    #[test]
+    fn resume_rejects_cursor_from_a_different_connection() {
+        let (host, mut remotes, mut obs) = inputs();
+        obs.drop_start_ms = Some(100);
+        obs.drop_end_ms = Some(200);
+        let events = remotes["events"].as_array_mut().unwrap();
+        for n in 1..=30 {
+            let id = format!("mesh30-machine-{n:02}");
+            let cursor = json!({"epoch":"remote", "cardSeq":n});
+            events.extend([
+                json!({"nodeId":id,"kind":"open","connectionId":1,"at":90}),
+                json!({"nodeId":id,"kind":"caught_up","connectionId":if n == 1 { 7 } else { 1 },"cursor":cursor,"at":99}),
+                json!({"nodeId":id,"kind":"drop","connectionId":1,"at":100}),
+                json!({"nodeId":id,"kind":"open","connectionId":2,"at":105}),
+                json!({"nodeId":id,"kind":"subscribe","connectionId":2,"after":cursor,"at":110}),
+            ]);
+        }
+        let result = evaluate_drop(Some(&host), Some(&host), Some(&remotes), &obs, 200);
+        let gate = result
+            .gates
+            .iter()
+            .find(|g| g.name == "resume from the delivered cursor")
+            .unwrap();
+        assert!(!gate.pass, "{gate:?}");
+        let events = remotes["events"].as_array_mut().unwrap();
+        let caught = events
+            .iter_mut()
+            .find(|e| e["kind"] == "caught_up" && e["nodeId"] == "mesh30-machine-01")
+            .unwrap();
+        caught["connectionId"] = json!(1);
+        let good = evaluate_drop(Some(&host), Some(&host), Some(&remotes), &obs, 200);
+        assert!(
+            good.gates
+                .iter()
+                .find(|g| g.name == "resume from the delivered cursor")
+                .unwrap()
+                .pass
+        );
+        let events = remotes["events"].as_array_mut().unwrap();
+        let index = events
+            .iter()
+            .position(|e| {
+                e["kind"] == "subscribe" && e["nodeId"] == "mesh30-machine-01" && e["at"] == 110
+            })
+            .unwrap();
+        events[index]["connectionId"] = json!(3);
+        events.insert(
+            index,
+            json!({"nodeId":"mesh30-machine-01", "kind":"open", "connectionId":3, "at":108}),
+        );
+        let result = evaluate_drop(Some(&host), Some(&host), Some(&remotes), &obs, 200);
+        assert!(
+            !result
+                .gates
+                .iter()
+                .find(|g| g.name == "resume from the delivered cursor")
+                .unwrap()
+                .pass
+        );
+    }
+
+    #[test]
+    fn drop_gates_refuse_missing_or_wrong_evidence() {
+        let (mut host, mut remotes, mut obs) = inputs();
+        for (i, machine) in host["machines"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .enumerate()
+        {
+            let seq = (i as u64) * 3;
+            machine["history"][0]["startedSeq"] = json!(seq);
+            machine["history"][0]["endedSeq"] = json!(seq + 1);
+            machine["history"][0]["releasedSeq"] = json!(seq + 2);
+        }
+        obs.drop_start_ms = Some(100);
+        obs.drop_end_ms = Some(200);
+        obs.drop_changes = 1;
+        obs.drop_frames = 1;
+        let events = remotes["events"].as_array_mut().unwrap();
+        for n in 1..=30 {
+            let id = format!("mesh30-machine-{n:02}");
+            let cursor = json!({"epoch": "remote", "cardSeq": n});
+            events.push(json!({"nodeId": id, "kind": "open", "connectionId": 0, "at": 90}));
+            events.push(json!({"nodeId": id, "kind": "caught_up", "connectionId": 0, "cursor": cursor, "at": 99}));
+            events.push(json!({"nodeId": id, "kind": "drop", "connectionId": 0, "at": 100}));
+            events.push(json!({"nodeId": id, "kind": "open", "connectionId": 1, "at": 105}));
+            events.push(json!({"nodeId": id, "kind": "subscribe", "connectionId": 1, "after": cursor, "at": 110}));
+        }
+        let gate = |boot: Option<&Value>,
+                    final_host: Option<&Value>,
+                    r: Option<&Value>,
+                    o: &Observation,
+                    name: &str| {
+            evaluate_drop(boot, final_host, r, o, 200)
+                .gates
+                .into_iter()
+                .find(|g| g.name == name)
+                .unwrap()
+                .pass
+        };
+        let good = evaluate_drop(Some(&host), Some(&host), Some(&remotes), &obs, 200);
+        assert!(good.pass, "{:?}", good.gates);
+        assert!(!gate(
+            None,
+            Some(&host),
+            Some(&remotes),
+            &obs,
+            "boot dial limit"
+        ));
+        let mut bad_host = host.clone();
+        bad_host["machines"][0]["dials"] = json!(40);
+        assert!(!gate(
+            Some(&bad_host),
+            Some(&host),
+            Some(&remotes),
+            &obs,
+            "boot dial limit"
+        ));
+        assert!(!gate(
+            Some(&host),
+            Some(&bad_host),
+            Some(&remotes),
+            &obs,
+            "dial limit"
+        ));
+        assert!(!gate(
+            Some(&host),
+            Some(&host),
+            None,
+            &obs,
+            "remotes reconnected"
+        ));
+        let mut bad = remotes.clone();
+        let events = bad["events"].as_array_mut().unwrap();
+        let sub = events
+            .iter_mut()
+            .find(|e| e["kind"] == "subscribe" && e["at"] == 110)
+            .unwrap();
+        sub["at"] = json!(201);
+        assert!(!gate(
+            Some(&host),
+            Some(&host),
+            Some(&bad),
+            &obs,
+            "remotes reconnected"
+        ));
+        let sub = bad["events"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|e| e["kind"] == "subscribe" && e["at"] == 201)
+            .unwrap();
+        sub["at"] = json!(110);
+        sub["after"]["cardSeq"] = json!(999);
+        assert!(!gate(
+            Some(&host),
+            Some(&host),
+            Some(&bad),
+            &obs,
+            "resume from the delivered cursor"
+        ));
+        obs.drop_resets = 1;
+        assert!(!gate(
+            Some(&host),
+            Some(&host),
+            Some(&remotes),
+            &obs,
+            "no cards_reset across the drop"
+        ));
+        obs.drop_resets = 0;
+        obs.drop_changes = 0;
+        assert!(!gate(
+            Some(&host),
+            Some(&host),
+            Some(&remotes),
+            &obs,
+            "churn after the drop"
+        ));
+        obs.drop_end_ms = None;
+        assert!(!gate(
+            Some(&host),
+            Some(&host),
+            Some(&remotes),
+            &obs,
+            "no cards_reset across the drop"
+        ));
     }
 
     /// goat2 7751d5cb066 adds startedSeq/endedSeq/releasedSeq to every dial: the gate counts from
