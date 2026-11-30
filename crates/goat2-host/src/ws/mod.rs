@@ -6837,6 +6837,75 @@ mod tests {
         assert_eq!(opened["value"]["terminal"]["cwd"], folder, "{opened}");
     }
 
+    // v1 projectScriptRuntimeEnv (packages/shared/src/projectScripts.ts:96-108, legacy names
+    // legacyT3Names.ts) on every drawer terminal (useThreadTerminalActions.ts:110): the host derives
+    // it from the thread's workspace, so a terminal_open carries no environment.
+    #[tokio::test]
+    async fn terminal_open_sets_v1s_project_env_from_the_threads_workspace() {
+        let core = crate::terminal::fake_core::FakeCore::start(vec![]).await;
+        let terminals = Arc::new(crate::terminal::TerminalService::new(
+            crate::terminal::TerminalConfig {
+                data_dir: "/Users/test/.goat2-dev".into(),
+                socket: core.socket.clone(),
+                hc_program: None,
+                history_lines: 5_000,
+                history_bytes: 1 << 20,
+            },
+        ));
+        let (dir, host, url) = setup_with(Some(terminals)).await;
+        let root = dir.path().display().to_string();
+        let worktree = dir.path().join("wt");
+        std::fs::create_dir(&worktree).unwrap();
+        let worktree = worktree.display().to_string();
+        for (id, mode, worktree_path) in [
+            (
+                "w",
+                goat2_contracts::ThreadEnvMode::Worktree,
+                Some(worktree.clone()),
+            ),
+            ("l", goat2_contracts::ThreadEnvMode::Local, None),
+        ] {
+            let mut thread = created();
+            thread.engine.cwd = worktree_path.clone().unwrap_or_else(|| root.clone());
+            thread.workspace = Some(goat2_contracts::ThreadWorkspace {
+                mode,
+                root: root.clone(),
+                worktree_path,
+                branch: None,
+                base_ref: None,
+                managed: false,
+                preparation: None,
+                note: None,
+                repository: None,
+                same_repository: None,
+            });
+            host.store.create(&ThreadId::from(id), thread).unwrap();
+        }
+        let mut ws = connect(&url).await;
+        for thread in ["w", "l", "t"] {
+            write(&mut ws, json!({"type":"terminal_open","reqId":thread,"clientRequestId":thread,"threadId":thread,"cols":80,"rows":24})).await;
+            let opened = read_until(&mut ws, |f| {
+                f["type"] == "command_result" && f["reqId"] == thread
+            })
+            .await;
+            assert_eq!(opened["ok"], true, "{opened}");
+        }
+        assert_eq!(
+            core.run_envs(),
+            vec![
+                json!({
+                    "GOAT_PROJECT_ROOT": root,
+                    "GOAT_WORKTREE_PATH": worktree,
+                    "T3CODE_PROJECT_ROOT": root,
+                    "T3CODE_WORKTREE_PATH": worktree,
+                }),
+                json!({"GOAT_PROJECT_ROOT": root, "T3CODE_PROJECT_ROOT": root}),
+                json!({}),
+            ],
+            "worktree thread, local project thread, thread without a workspace"
+        );
+    }
+
     fn decision(id: &str, context: &str) -> goat2_contracts::DecisionItem {
         goat2_contracts::DecisionItem {
             machine: None,

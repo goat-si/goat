@@ -375,12 +375,26 @@ async fn open(
         .card(thread_id)
         .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
     let cwd = cwd.unwrap_or(card.engine.cwd);
+    // v1 projectScriptRuntimeEnv on every drawer terminal (useThreadTerminalActions.ts:110), from the
+    // thread's workspace: root is v1's project.workspaceRoot, worktreePath v1's worktreePath.
+    let env = card
+        .workspace
+        .map(|w| {
+            crate::worktree::setup_script::project_script_runtime_env(
+                std::path::Path::new(&w.root),
+                w.worktree_path.as_deref().map(std::path::Path::new),
+            )
+            .into_iter()
+            .collect()
+        })
+        .unwrap_or_default();
     let (info, deduped) = service
         .open_once(
             client_request_id,
             thread_id.as_str(),
             &cwd,
             shell.unwrap_or_default(),
+            env,
             cols,
             rows,
         )

@@ -718,19 +718,19 @@ async fn open_once_is_idempotent_and_keeps_a_terminal_whose_attach_must_wait() {
     let core = FakeCore::start(vec![]).await;
     let terminals = TerminalService::new(config(&core));
     let (first, deduped) = terminals
-        .open_once("k1", "thr_1", "/tmp", vec![], 80, 24)
+        .open_once("k1", "thr_1", "/tmp", vec![], Default::default(), 80, 24)
         .await
         .unwrap();
     assert!(!deduped);
     let (again, deduped) = terminals
-        .open_once("k1", "thr_1", "/tmp", vec![], 80, 24)
+        .open_once("k1", "thr_1", "/tmp", vec![], Default::default(), 80, 24)
         .await
         .unwrap();
     assert!(deduped);
     assert_eq!(first, again);
     assert_eq!(
         terminals
-            .open_once("k1", "thr_1", "/other", vec![], 80, 24)
+            .open_once("k1", "thr_1", "/other", vec![], Default::default(), 80, 24)
             .await,
         Err(TerminalError::IdempotencyConflict)
     );
@@ -742,7 +742,7 @@ async fn open_once_is_idempotent_and_keeps_a_terminal_whose_attach_must_wait() {
     // The core created the terminal but cannot attach yet: open still answers with it.
     core.refuse_attach(true);
     let (waiting, _) = terminals
-        .open_once("k2", "thr_1", "/tmp", vec![], 80, 24)
+        .open_once("k2", "thr_1", "/tmp", vec![], Default::default(), 80, 24)
         .await
         .unwrap();
     assert!(waiting.live);

@@ -17,8 +17,8 @@
 //   project's workspaceRoot for a thread without one (v1 useChatTerminalActions.ts:212), through the thread's terminal
 //   registry (seam/state/threadTerminals.ts), so it is one host session that the drawer <-> panel move carries like any
 //   other. The host checks the folder (terminal/service.rs check_cwd) and its refusal is reported.
-// - v1 also sets GOAT_PROJECT_ROOT / GOAT_WORKTREE_PATH in the script's shell (projectScriptRuntimeEnv); terminal_open has
-//   no env field on the wire (goat2-contracts ClientFrame), so they are not set until lane C adds one.
+// - v1 also sets GOAT_PROJECT_ROOT / GOAT_WORKTREE_PATH in the script's shell (projectScriptRuntimeEnv); goat2-host sets
+//   them on every terminal_open from the thread's workspace (terminal/ws.rs), so the client sends no env.
 // - A failed run shows one alert line under the chat (v1 setThreadError shows it in the thread's error banner).
 // - Saving a script uses the project update command in projectScriptActions.ts.
 import type { KeybindingCommand, ProjectScript, ResolvedKeybindingsConfig } from "@goat/contracts";

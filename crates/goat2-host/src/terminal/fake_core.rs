@@ -26,6 +26,8 @@ struct FakeState {
     refuse_attach: bool,
     log: Vec<String>,
     tui_runs: Vec<TuiRun>,
+    /// The `env` of every `terminal.run`, in call order.
+    run_envs: Vec<Value>,
     /// How many `terminal.list` calls were answered.
     lists: Option<Arc<tokio::sync::watch::Sender<usize>>>,
     /// Holds the reply to the next `terminal.get`: tells the first sender once it is held and sends
@@ -95,6 +97,11 @@ impl FakeCore {
 
     pub fn tui_runs(&self) -> Vec<TuiRun> {
         self.state.lock().unwrap().tui_runs.clone()
+    }
+
+    /// The `env` each `terminal.run` asked for, in call order.
+    pub fn run_envs(&self) -> Vec<Value> {
+        self.state.lock().unwrap().run_envs.clone()
     }
 
     /// The count of answered `terminal.list` calls; each answer is fixed when it is counted.
@@ -273,6 +280,7 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
             match method {
                 "terminal.run" => {
                     st.tui_runs.extend(tui_run);
+                    st.run_envs.push(params["env"].clone());
                     let address = format!("t{}", st.next);
                     st.next += 1;
                     st.log.push(format!("run {address}"));

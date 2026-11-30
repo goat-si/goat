@@ -46,8 +46,11 @@ pub fn setup_project_script(scripts: &[ProjectScriptSpec]) -> Option<&ProjectScr
 }
 
 /// v1 `projectScriptRuntimeEnv` (`projectScripts.ts:96-108`) with its legacy `T3CODE_*` names
-/// (`legacyT3Names.ts:50-55,110-117`), plus the colour settings of `ProjectSetupScriptRunner.ts:543-551`.
-pub fn setup_script_env(project_root: &Path, worktree: Option<&Path>) -> Vec<(String, String)> {
+/// (`legacyT3Names.ts:50-55,110-117`): what v1 sets in every project script and drawer terminal.
+pub fn project_script_runtime_env(
+    project_root: &Path,
+    worktree: Option<&Path>,
+) -> Vec<(String, String)> {
     let mut env = vec![(
         "GOAT_PROJECT_ROOT".to_string(),
         project_root.to_string_lossy().into_owned(),
@@ -63,6 +66,12 @@ pub fn setup_script_env(project_root: &Path, worktree: Option<&Path>) -> Vec<(St
         .map(|(k, v)| (k.replacen("GOAT_", "T3CODE_", 1), v.clone()))
         .collect();
     env.extend(legacy);
+    env
+}
+
+/// [project_script_runtime_env] plus the colour settings of `ProjectSetupScriptRunner.ts:543-551`.
+pub fn setup_script_env(project_root: &Path, worktree: Option<&Path>) -> Vec<(String, String)> {
+    let mut env = project_script_runtime_env(project_root, worktree);
     env.push(("COLORTERM".into(), String::new()));
     env.push(("NO_COLOR".into(), "1".into()));
     env.push(("FORCE_COLOR".into(), "0".into()));

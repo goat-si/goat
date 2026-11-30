@@ -701,12 +701,16 @@ impl TerminalService {
 
     /// [`Self::open`] once per `client_request_id`: a repeat with the same arguments gets the first
     /// result (and `true`: deduped), with other arguments [`TerminalError::IdempotencyConflict`].
+    /// `env` is set in the terminal's shell; it is not part of the request's identity (the host
+    /// derives it, the client never sends it) and is never logged.
+    #[allow(clippy::too_many_arguments)]
     pub async fn open_once(
         &self,
         client_request_id: &str,
         thread_id: &str,
         cwd: &str,
         argv: Vec<String>,
+        env: BTreeMap<String, String>,
         cols: u16,
         rows: u16,
     ) -> Result<(TerminalInfo, bool), TerminalError> {
@@ -734,7 +738,17 @@ impl TerminalService {
         let result = cell
             .get_or_init(|| async {
                 check_cwd(cwd).await?;
-                self.open(thread_id, cwd, argv, cols, rows).await
+                self.open_with(
+                    thread_id,
+                    cwd,
+                    (cols, rows),
+                    OpenOptions {
+                        argv,
+                        env,
+                        ..Default::default()
+                    },
+                )
+                .await
             })
             .await
             .clone();
