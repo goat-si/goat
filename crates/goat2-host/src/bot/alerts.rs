@@ -348,8 +348,11 @@ fn ensure_loaded(host: &Host) -> Result<(), AlertsError> {
     Ok(())
 }
 
-/// Read both files and reserve the first block before any sequence is handed out. A second
-/// concurrent read computes the same start from the same files and is discarded.
+/// Read both files and reserve the first block before any sequence is handed out. Two reads at
+/// once are safe: the one installed first wins and the other is discarded. If the discarded one
+/// read after the winner's reservation it wrote a higher one, which the winner's writer may
+/// later lower; nothing at or above the winner's confirmed reservation was handed out, so no
+/// sequence can repeat. Temp file names are unique, so the writes never tear each other.
 fn read_loaded(host: &Host) -> Result<Loaded, AlertsError> {
     let (mut events, seq, torn) = read_store(&file(host), &seq_file(host))?;
     let newest = events
@@ -433,7 +436,15 @@ fn admit(
         let Some(e) = a.queue.pop_front() else { break };
         a.queued_ids.remove(&e.event_id);
         a.lost += 1;
-        tracing::warn!(event = %e.event_id, "attention event lost: too many wait for a sequence");
+        // Each of the first ten, then every hundredth (a store that stays unreadable on a busy
+        // host would otherwise log one line per event).
+        if a.lost <= 10 || a.lost.is_multiple_of(100) {
+            tracing::warn!(
+                event = %e.event_id,
+                lost = a.lost,
+                "attention event lost: too many wait for a sequence"
+            );
+        }
     }
     drain(a, writer)
 }
@@ -450,6 +461,8 @@ fn drain(
         return out;
     };
     while a.lost > 0 {
+        // The skipped number moves newest with nothing appended: a client sees the gap once a
+        // later event lands; the reservation keeps the number from ever being handed out.
         if !ensure_reserved(a, writer) {
             return out;
         }
@@ -500,10 +513,15 @@ fn commit(
         }
     }
     drop(a);
+    // Only forward: two commits finish out of order after the lock (publish and the settle
+    // timer), and the watch must never go back.
     host.inner.bot.alerts_seq.send_if_modified(|seq| {
-        let changed = *seq != newest;
-        *seq = newest;
-        changed
+        if newest > *seq {
+            *seq = newest;
+            true
+        } else {
+            false
+        }
     });
 }
 
