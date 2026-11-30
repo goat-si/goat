@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"io"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -165,6 +166,10 @@ func TestPairThenDial(t *testing.T) {
 }
 
 func TestNodeAndIdentityInputs(t *testing.T) {
+	// A bind script proves its -X flag took: PEN_TEST_CHANNEL names the channel this test binary was linked for.
+	if want, ok := os.LookupEnv("PEN_TEST_CHANNEL"); ok && Channel() != want {
+		t.Fatalf("Channel %q, linked for %q", Channel(), want)
+	}
 	if _, err := NewNode("bad", "x", "http://r"); err == nil {
 		t.Fatal("a bad node id was taken")
 	}

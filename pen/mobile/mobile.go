@@ -22,6 +22,7 @@ import (
 	"github.com/goat-si/goat/apps/pen/internal/relay"
 	"github.com/goat-si/goat/apps/pen/internal/relays"
 	"github.com/goat-si/goat/apps/pen/internal/session"
+	"github.com/goat-si/goat/apps/pen/internal/state"
 	"github.com/goat-si/goat/apps/pen/internal/stream"
 	"github.com/goat-si/goat/apps/pen/internal/wire"
 )
@@ -79,6 +80,10 @@ func (i *Identity) NoisePub() string { return ident.B64.EncodeToString(i.id.Nois
 // AllowedRelays is the relays this build's channel may dial (pen/internal/relays), one URL per line: the compiled list a
 // pairing QR check accepts relays from (GOAT 1's decodePairQr compiledRelays).
 func AllowedRelays() string { return strings.Join(relays.List(), "\n") }
+
+// Channel is the channel this build was linked for: "" for release, "dev" for GOAT 2 (Dev). The Go linker ignores
+// -X for a symbol that does not exist, so a Dev bind checks this after binding instead of trusting its flag.
+func Channel() string { return state.Channel }
 
 // Node is the node a phone talks to: its id, its Noise public key (base64url) and its relays.
 type Node struct {
