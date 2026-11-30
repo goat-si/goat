@@ -1148,6 +1148,23 @@ impl Host {
         tx.is_some_and(|tx| tx.send(msg).is_ok())
     }
 
+    /// Re-send a thread's card with its UI fields served again (\`unread\` after \`mark_read\`),
+    /// under the thread's publish lock and read from the store inside it: a thread deleted
+    /// meanwhile publishes nothing, so a refresh never follows its \`CardRemoved\` (lane E).
+    pub(crate) fn publish_refreshed(&self, id: &ThreadId) -> bool {
+        let order = self.publish_order(id);
+        let _ordered = order.lock().expect("publish order");
+        let Some(card) = self.inner.store.card(id) else {
+            return false;
+        };
+        let card = crate::bot::attention::serve(self, card);
+        let _ = self
+            .inner
+            .cards_tx
+            .send(CardUpdate::Refreshed(Arc::new(card)));
+        true
+    }
+
     /// Delete a thread from the store and broadcast the card removal, under the thread's publish
     /// lock so no write of it is broadcast after the removal.
     pub(crate) fn delete_published(&self, id: &ThreadId) -> (Option<u64>, StoreResult<()>) {
