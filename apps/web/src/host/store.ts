@@ -64,7 +64,48 @@ export interface HostState {
   toolOutput: Record<string, Record<string, ToolOutput>>;
 }
 
-export interface ToolOutput { kind: ToolOutputKind; text: string }
+/** base: UTF-16 units of the stream before text that are not kept (a command's output keeps its last
+ * COMMAND_OUTPUT_TAIL_UTF16 units, as the host does); omitted when text is the whole stream. rev: how many times the
+ * host replaced this output (text_append replace, or an older host's offset-0 snapshot); a reader that holds a view of
+ * the text builds it again when rev changes, since a replacement may change text it already showed. Omitted when 0. */
+export interface ToolOutput { kind: ToolOutputKind; text: string; base?: number; rev?: number }
+
+/** The units of a command's live output kept: the host's tail (E2 goat2_host_fixes_cmdtail, limits COMMAND_OUTPUT_TAIL_UTF16;
+ * v1 TERMINAL_OUTPUT_TAIL_CHARS, packages/shared/src/terminalOutput.ts:42 @916b5ccc1b2). */
+export const COMMAND_OUTPUT_TAIL_UTF16 = 64 * 1024;
+
+/**
+ * One text_append into a stream held as {base, text} (text is the stream from unit base on). replace: the host's copy
+ * from offset on (a snapshot, a resync, or the tail of a command the subscriber fell behind on); offset 0 without it is
+ * an older host's snapshot. Otherwise an append at the end extends it, one that overlaps what is held (with the same
+ * text there) adds only what is new, and a gap past the end or a different overlap means: resync. "same" when nothing
+ * new arrived.
+ */
+export function appendStream(held: { base: number; text: string } | null, frame: { offset: number; text: string; replace?: boolean | undefined }): { base: number; text: string } | "same" | "resync" {
+  if (frame.replace === true || frame.offset === 0) return { base: frame.offset, text: frame.text };
+  const base = held?.base ?? 0;
+  const text = held?.text ?? "";
+  const end = base + text.length;
+  if (frame.offset > end) return "resync";
+  // Wholly before the kept start: text already seen and let go.
+  if (frame.offset + frame.text.length <= base) return "same";
+  // The part this append shares with what is held must be the same text (the host only ever appends); anything else
+  // means the copies diverged: resync. Only the held part is compared (the host may resend from before our base).
+  const from = Math.max(frame.offset, base);
+  const shared = Math.min(end, frame.offset + frame.text.length);
+  if (frame.text.slice(from - frame.offset, shared - frame.offset) !== text.slice(from - base, shared - base)) return "resync";
+  if (frame.offset + frame.text.length <= end) return "same";
+  return { base, text: text + frame.text.slice(end - frame.offset) };
+}
+
+/** A stream cut to its last max units, never between the two halves of a surrogate pair. */
+export function keepTail(stream: { base: number; text: string }, max: number): { base: number; text: string } {
+  if (stream.text.length <= max) return stream;
+  let cut = stream.text.length - max;
+  const unit = stream.text.charCodeAt(cut);
+  if (unit >= 0xdc00 && unit <= 0xdfff) cut += 1;
+  return { base: stream.base + cut, text: stream.text.slice(cut) };
+}
 export type ToolOutputKind = Extract<ContentStreamKind, "command_output" | "file_change_output">;
 
 /** Stream kinds that carry tool output (v1 RuntimeContentStreamKind, providerRuntime.ts:88-89). */
@@ -122,6 +163,10 @@ export function isToolOutputFrame(state: HostState, frame: HostFrame): boolean {
 export function cardsSettled(state: Pick<HostState, "cardsCaughtUp" | "machinesReplaying">): boolean {
   return state.cardsCaughtUp && (state.machinesReplaying?.length ?? 0) === 0;
 }
+
+/** text_append's replace flag (E2: lane C's contract adds replace?: true; read here before the generated type has it). */
+const replaceOf = (frame: { offset: number; text: string }): { offset: number; text: string; replace?: boolean } =>
+  ({ offset: frame.offset, text: frame.text, replace: (frame as { replace?: unknown }).replace === true });
 
 /** Apply one host frame. Frames for a subscription that is not current are ignored. */
 export function apply(state: HostState, frame: HostFrame): ApplyResult {
@@ -229,25 +274,26 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       if (!t || t.subId !== frame.subId) return none(state);
       const output = state.toolOutput[frame.threadId]?.[frame.itemId];
       if (output !== undefined || isToolOutputKind(frame.streamKind)) {
-        // Tool output: same offset rules as streamed text, kept beside the thread view (see HostState.toolOutput).
-        const have = output?.text ?? "";
-        if (frame.offset !== 0 && frame.offset !== have.length) {
-          return { state, outgoing: [{ type: "resync_item", subId: frame.subId, itemId: frame.itemId }] };
-        }
+        // Tool output: kept beside the thread view (see HostState.toolOutput) as the host keeps it, a bounded tail for
+        // command output (base: what is not kept, shown as v1's "Earlier output not shown").
+        const next = appendStream(output ? { base: output.base ?? 0, text: output.text } : null, replaceOf(frame));
+        if (next === "resync") return { state, outgoing: [{ type: "resync_item", subId: frame.subId, itemId: frame.itemId }] };
+        if (next === "same") return none(state);
         const kind = output?.kind ?? (frame.streamKind as ToolOutputKind);
-        const text = frame.offset === 0 ? frame.text : have + frame.text;
-        return none({ ...state, toolOutput: { ...state.toolOutput, [frame.threadId]: { ...state.toolOutput[frame.threadId], [frame.itemId]: { kind, text } } } });
+        const kept = kind === "command_output" ? keepTail(next, COMMAND_OUTPUT_TAIL_UTF16) : next;
+        const replaced = output !== undefined && (replaceOf(frame).replace === true || frame.offset === 0);
+        const rev = (output?.rev ?? 0) + (replaced ? 1 : 0);
+        const value: ToolOutput = { kind, text: kept.text, ...(kept.base > 0 ? { base: kept.base } : {}), ...(rev > 0 ? { rev } : {}) };
+        return none({ ...state, toolOutput: { ...state.toolOutput, [frame.threadId]: { ...state.toolOutput[frame.threadId], [frame.itemId]: value } } });
       }
       const have = t.streaming[frame.itemId] ?? "";
       // The item's first delta fixes its kind; a resync snapshot (offset 0) keeps the kind already known.
       const kinds = (v: ThreadView) => ({ ...v.streamKinds, [frame.itemId]: v.streamKinds[frame.itemId] ?? frame.streamKind ?? "assistant_text" });
-      if (frame.offset === 0) {
-        return none(withThread(state, frame.threadId, (v) => ({ ...v, streaming: { ...v.streaming, [frame.itemId]: frame.text }, streamKinds: kinds(v) })));
-      }
-      if (frame.offset !== have.length) {
-        return { state, outgoing: [{ type: "resync_item", subId: frame.subId, itemId: frame.itemId }] };
-      }
-      return none(withThread(state, frame.threadId, (v) => ({ ...v, streaming: { ...v.streaming, [frame.itemId]: have + frame.text }, streamKinds: kinds(v) })));
+      // Streamed text is held whole (only command output is ever cut by the host, base > 0): a replace sets it.
+      const next = appendStream({ base: 0, text: have }, { ...replaceOf(frame), offset: replaceOf(frame).replace === true ? 0 : frame.offset });
+      if (next === "resync") return { state, outgoing: [{ type: "resync_item", subId: frame.subId, itemId: frame.itemId }] };
+      if (next === "same") return none(state);
+      return none(withThread(state, frame.threadId, (v) => ({ ...v, streaming: { ...v.streaming, [frame.itemId]: next.text }, streamKinds: kinds(v) })));
     }
     case "thread_usage": {
       const t = state.threads[frame.threadId];

@@ -38,6 +38,39 @@ describe("advanceOutput", () => {
     expect(done.running).toBe(false);
     expect(done.output).toBe(b.output);
   });
+  it("a stream whose start the host did not keep shows as truncated, and after its start moves on only new text is fed", () => {
+    const a = advanceOutput(null, "line 1\nline 2\n", true, 500);
+    expect(a.output.truncated).toBe(true);
+    expect(a.output.text).toContain("line 2");
+    // The kept tail moved on (base 507: "line 1" and its newline dropped) and grew: only "line 3" is new.
+    const b = advanceOutput({ text: "line 1\nline 2\n", view: a, base: 500 }, "line 2\nline 3\n", true, 507);
+    expect(b.output.text).toContain("line 3");
+    expect(b.output.text.match(/line 2/g)?.length).toBe(1);
+    expect(b.output.truncated).toBe(true);
+    // Unchanged text and base: the same view.
+    expect(advanceOutput({ text: "line 2\nline 3\n", view: b, base: 507 }, "line 2\nline 3\n", true, 507)).toBe(b);
+    // A whole stream is not truncated.
+    expect(advanceOutput(null, "all\n", false).output.truncated).toBe(false);
+  });
+  it("the finished command's whole output after a live tail is built again, so a color set before the tail applies (tail review P1)", () => {
+    const head = "[31mred start\n";
+    const tail = "line 2\nline 3\n";
+    const live = advanceOutput(null, tail, true, head.length);
+    expect(live.output.truncated).toBe(true);
+    const whole = head + tail + "done\n";
+    const done = advanceOutput({ text: tail, view: live, base: head.length }, whole, false, 0);
+    expect(done.output).toEqual(advanceOutput(null, whole, false).output);
+    expect(done.output.truncated).toBe(false);
+  });
+  it("a replacement that changes earlier text while its last 256 units match is built again (rev; tail review round 2 P1)", () => {
+    const end = "k".repeat(300);
+    const shown = advanceOutput(null, "wrong start\n" + end, true);
+    // The host replaced the output (rev 1): same last units, grown, with a corrected start.
+    const fixed = "right start\n" + end + "more\n";
+    const next = advanceOutput({ text: "wrong start\n" + end, view: shown }, fixed, true, 0, 1);
+    expect(next.output).toEqual(advanceOutput(null, fixed, true).output);
+    expect(next.output.text).not.toContain("wrong");
+  });
 });
 
 describe("commandOutputFamily (the atom a mounted panel reads)", () => {
