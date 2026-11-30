@@ -656,23 +656,35 @@ impl Host {
         }
         // Screenshots reach the model only when the cell returned their imageRef (v1 attached
         // reply.image to the result the same way); the rest are dropped here and never stored.
-        let images = {
-            let mut returned = std::collections::BTreeSet::new();
-            collect_strings(
-                frame.get("value").unwrap_or(&serde_json::Value::Null),
-                &mut returned,
-            );
-            std::mem::take(&mut *held_images.lock().unwrap())
-                .into_iter()
-                .filter(|image| returned.contains(image.image_ref.as_str()))
-                .collect()
-        };
+        let images = attached_images(
+            status,
+            frame.get("value"),
+            std::mem::take(&mut *held_images.lock().unwrap()),
+        );
         SurfaceResult::Ok {
             value,
             meta: waited.then(|| json!({"waitedReason":"Waiting for screen cell capacity."})),
             images,
         }
     }
+}
+
+/// The screenshots a finished cell's live result carries: only for a completed cell, and only
+/// those whose imageRef appears in the value it returned. A failed, stopped or timed-out cell
+/// carries none, even if its frame holds a value; everything not attached is dropped here.
+fn attached_images(
+    status: goat2_contracts::ScreenRunStatus,
+    returned: Option<&serde_json::Value>,
+    held: Vec<crate::screen::app_port::AppImage>,
+) -> Vec<crate::screen::app_port::AppImage> {
+    if status != goat2_contracts::ScreenRunStatus::Completed {
+        return Vec::new();
+    }
+    let mut refs = std::collections::BTreeSet::new();
+    collect_strings(returned.unwrap_or(&serde_json::Value::Null), &mut refs);
+    held.into_iter()
+        .filter(|image| refs.contains(image.image_ref.as_str()))
+        .collect()
 }
 
 /// Every string anywhere in a JSON value (keys excluded).
@@ -3172,6 +3184,35 @@ mod handoff_tests {
         };
         assert_eq!(value["status"], "completed", "{value}");
         value["value"].clone()
+    }
+
+    #[test]
+    fn only_a_completed_cell_carries_the_images_it_returned() {
+        use crate::screen::app_port::AppImage;
+        use goat2_contracts::ScreenRunStatus;
+        let image = |r: &str| AppImage {
+            image_ref: r.into(),
+            mime_type: "image/png",
+            bytes: vec![1, 2, 3],
+        };
+        let held = || vec![image("a"), image("b")];
+        let returned = serde_json::json!({"shot": {"imageRef": "a"}, "list": ["x"]});
+        assert_eq!(
+            super::attached_images(ScreenRunStatus::Completed, Some(&returned), held()),
+            vec![image("a")]
+        );
+        for status in [
+            ScreenRunStatus::Failed,
+            ScreenRunStatus::Stopped,
+            ScreenRunStatus::Deadline,
+            ScreenRunStatus::ResourceExhausted,
+        ] {
+            assert!(
+                super::attached_images(status.clone(), Some(&returned), held()).is_empty(),
+                "{status:?} carries no images"
+            );
+        }
+        assert!(super::attached_images(ScreenRunStatus::Completed, None, held()).is_empty());
     }
 
     /// Screenshots reach the live result only when the cell returns their imageRef, and never

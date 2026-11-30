@@ -997,7 +997,7 @@ read reply
                 }
             );
         }
-        // The child has exited after its result line, so the replies file is complete.
+        // The child wrote its result line only after recording every reply, so the file is complete.
         let replies: Vec<Value> = std::fs::read_to_string(path.with_extension("replies"))
             .or_else(|_| std::fs::read_to_string(format!("{}.replies", path.display())))
             .unwrap()
@@ -1077,7 +1077,7 @@ read reply
             )
             .await;
         assert!(result.is_ok(), "{result:?}");
-        // The child has exited after its result line, so the replies file is complete.
+        // The child wrote its result line only after recording every reply, so the file is complete.
         let replies: Vec<Value> = std::fs::read_to_string(format!("{}.replies", path.display()))
             .unwrap()
             .lines()
