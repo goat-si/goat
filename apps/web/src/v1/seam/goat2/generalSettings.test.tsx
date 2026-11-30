@@ -663,7 +663,9 @@ describe("GeneralSettingsScreen component integration", () => {
     ]);
     expect(container.textContent).toContain("Tool calls in chat");
     expect(container.textContent).toContain("awaiting composer runtime wiring");
-    expect(container.textContent).toContain("awaiting sidebar snooze menu wiring");
+    expect(container.textContent).toContain(
+      "Applied live to the sidebar snooze menu button and thread context menu.",
+    );
     expect(container.textContent).toContain("not yet wired to the host runtime");
     expect(container.textContent).toContain("awaiting sidebar and desktop shell wiring");
     client.close();

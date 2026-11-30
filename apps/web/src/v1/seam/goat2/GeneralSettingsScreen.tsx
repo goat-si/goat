@@ -2,11 +2,12 @@
 // - Host-backed settings (crates/goat2-contracts/src/settings.rs HostSettings via watchSettings + update_settings):
 //   newWorktreesStartFromOrigin, textGenerationModelSelection, and threadTitleInstructions.
 // - Client-persisted General, Composer, and Confirmations settings (v1/seam/hooks/useSettings.ts ClientSettings):
-//   ToolCallVisibilityRow (live), timestampFormat (active in diff panels & snooze previews), plus locally persisted
+//   ToolCallVisibilityRow (live), timestampFormat (active in diff panels & snooze menus/previews), plus locally persisted
 //   Composer and Confirmations preferences awaiting downstream runtime wiring.
 // - Persisted Snooze & Usage-limit preferences (generalSnoozePrefs.ts, adapted from GOAT 1
-//   SnoozeSettingsSections.tsx & SnoozePresetsSettings.tsx @916b5ccc1b2, MIT; docs/PROVENANCE.md), stored locally
-//   until sidebar snooze menu preset wiring (P5-U) and host usage-limit runtime land.
+//   SnoozeSettingsSections.tsx & SnoozePresetsSettings.tsx @916b5ccc1b2, MIT; docs/PROVENANCE.md):
+//   snoozePresets is live in both the sidebar snooze menu button and thread row context menu;
+//   usage-limit auto-resume/snooze toggles are stored locally until host usage-limit runtime lands.
 import type { SnoozePresetSetting } from "@goat/contracts";
 import {
   DEFAULT_CLIENT_SETTINGS,
@@ -141,7 +142,7 @@ function GeneralDisplaySection() {
       <SettingsRow
         id="time-format"
         title="Time format"
-        description="System default follows your browser or OS clock preference. Applied to diff panels and snooze previews."
+        description="System default follows your browser or OS clock preference. Applied to diff panels and snooze menus."
         resetAction={
           timestampFormat !== DEFAULT_CLIENT_SETTINGS.timestampFormat ? (
             <SettingResetButton
@@ -556,7 +557,7 @@ function SnoozePresetsRow(props: {
       id="snooze-options"
       title="Snooze options"
       description="Choices in every snooze menu, listed soonest first. Weekdays mean the next one after today."
-      status="Saved locally on this device. Custom presets are stored now and awaiting sidebar snooze menu wiring."
+      status="Saved locally on this device. Applied live to the sidebar snooze menu button and thread context menu."
       resetAction={
         snoozePresetsChanged(props.presets) ? (
           <SettingResetButton
