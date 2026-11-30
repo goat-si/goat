@@ -6,6 +6,7 @@ import type { EngineRef } from "./EngineRef.ts";
 import type { Epoch } from "./Epoch.ts";
 import type { FollowUpMode } from "./FollowUpMode.ts";
 import type { ForkedFrom } from "./ForkedFrom.ts";
+import type { HandoffPending } from "./HandoffPending.ts";
 import type { LastTitleRegeneration } from "./LastTitleRegeneration.ts";
 import type { LatestRunOutcome } from "./LatestRunOutcome.ts";
 import type { MachineRef } from "./MachineRef.ts";
@@ -48,7 +49,13 @@ machine?: MachineRef,
  * stopped and drop its live run, queue and starting rows. The card's other fields reflect
  * the last written state.
  */
-fenced?: ThreadFence, id: ThreadId, kind: ThreadKind,
+fenced?: ThreadFence,
+/**
+ * A provider move whose handoff has not settled (G16): derived from `Fold.pendingHandoff`,
+ * persisted with the card so the host finds every pending handoff at start without reading
+ * folds. Absent when none; null is invalid.
+ */
+handoffPending?: HandoffPending, id: ThreadId, kind: ThreadKind,
 /**
  * At most [CARD_TITLE_MAX_CHARS] characters.
  */

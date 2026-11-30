@@ -3,6 +3,7 @@ import type { FoldCounters } from "./FoldCounters.ts";
 import type { HeldInputs } from "./HeldInputs.ts";
 import type { InputId } from "./InputId.ts";
 import type { NativeAgentSummary } from "./NativeAgentSummary.ts";
+import type { PendingHandoff } from "./PendingHandoff.ts";
 import type { QueuedInput } from "./QueuedInput.ts";
 import type { RequestOpened } from "./RequestOpened.ts";
 import type { RunId } from "./RunId.ts";
@@ -73,6 +74,11 @@ steeredInputs?: Array<QueuedInput>,
  * above). Omitted when empty; checkpoints written before this field read as empty.
  */
 pendingSteers?: Array<QueuedInput>,
+/**
+ * The provider move waiting for its handoff item (see [PendingHandoff]). Absent when none;
+ * null is invalid; checkpoints written before this field read as none.
+ */
+pendingHandoff?: PendingHandoff,
 /**
  * Queued inputs the host admitted to start the next run right away (`input.accepted`
  * `startsRun`), in acceptance order. Invariant: always a subset of `queuedInputs`; an id

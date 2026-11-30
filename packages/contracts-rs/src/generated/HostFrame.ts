@@ -37,7 +37,14 @@ import type { TurnItem } from "./TurnItem.ts";
 /**
  * Frames the host sends.
  */
-export type HostFrame = { "type": "fleet", subId: string, snapshot: FleetSnapshot, } | { "type": "host_status", subId: string, pressure: HostPressure, disk: HostDiskPressure, admission: HostAdmission, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "providers", subId: string, providers: Array<ServerProviderEntry>, } | { "type": "inbox", subId: string, items: Array<DecisionItem>, part?: InboxPart, } | { "type": "attention", subId: string, events: Array<ChannelAttentionEvent>, } | { "type": "settings", subId: string, settings: HostSettings, } | { "type": "cards_reset", subId: string, reason: ResetReason, epoch: Epoch, machine?: MachineRef, } | { "type": "card_changed", subId: string, card: ThreadCard, } | { "type": "card_removed",
+export type HostFrame = { "type": "fleet", subId: string, snapshot: FleetSnapshot, } | { "type": "host_status", subId: string, pressure: HostPressure, disk: HostDiskPressure, admission: HostAdmission, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "providers", subId: string, providers: Array<ServerProviderEntry>,
+/**
+ * True when this host can move a started thread to another provider instance (G16,
+ * `provider.switched`). A UI offers the switch only when this is true AND both
+ * instances report `supportsProviderSwitchingViaHandoff`, never on the engine flag
+ * alone. Present only as `true`; absent on hosts before E2's handoff delivery (H2).
+ */
+providerHandoff?: true, } | { "type": "inbox", subId: string, items: Array<DecisionItem>, part?: InboxPart, } | { "type": "attention", subId: string, events: Array<ChannelAttentionEvent>, } | { "type": "settings", subId: string, settings: HostSettings, } | { "type": "cards_reset", subId: string, reason: ResetReason, epoch: Epoch, machine?: MachineRef, } | { "type": "card_changed", subId: string, card: ThreadCard, } | { "type": "card_removed",
 /**
  * Forwarded origin; absent for this host.
  */

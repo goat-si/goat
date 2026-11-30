@@ -1,0 +1,63 @@
+{
+  "card": {
+    "appliedSeq": 1,
+    "botId": null,
+    "cardSeq": 1,
+    "children": {
+      "running": 1,
+      "total": 1
+    },
+    "engine": {
+      "providerInstanceId": "claude",
+      "modelSelection": {
+        "instanceId": "claude",
+        "model": "claude-opus"
+      },
+      "runtimeMode": "auto",
+      "cwd": "example"
+    },
+    "engineRef": null,
+    "epoch": "example",
+    "followUpMode": "steer",
+    "id": "example",
+    "kind": "bot",
+    "needsYou": null,
+    "parent": null,
+    "projectId": null,
+    "status": "idle",
+    "title": "example",
+    "updatedAt": "2026-11-28T10:00:00Z",
+    "latestAnswerExcerpt": "example",
+    "archivedAt": null,
+    "handoffPending": {
+      "contextHandoffId": "handoff-1"
+    }
+  },
+  "fold": {
+    "activeRunId": null,
+    "activeRunInputIds": [],
+    "activeRunReachedEngine": true,
+    "counters": {
+      "inputs": 1,
+      "items": 1,
+      "runs": 1
+    },
+    "heldInputs": [],
+    "lastRunOutcome": null,
+    "openRequests": [],
+    "queuedInputs": [],
+    "runningChildIds": [],
+    "pendingHandoff": {
+      "contextHandoffId": "handoff-1",
+      "fromProviderInstanceId": "codex",
+      "fromModelSelection": {
+        "instanceId": "codex",
+        "model": "gpt-5"
+      },
+      "toProviderInstanceId": "claude",
+      "strategy": "full_thread_summary",
+      "at": "2026-11-28T10:00:00Z"
+    }
+  },
+  "v": 1
+}

@@ -15,7 +15,8 @@ import type { TitleSource } from "./TitleSource.ts";
  */
 export type ThreadChanged = { titleRegeneration?: TitleRegeneration, lastTitleRegeneration?: LastTitleRegeneration, title?: string, modelSelection?: ModelSelection,
 /**
- * Host-written with modelSelection only while the thread has never started.
+ * Host-written with modelSelection only while the thread has never started (G9). A started
+ * thread changes instance only through `provider.switched` (G16).
  */
 providerInstanceId?: ProviderInstanceId, runtimeMode?: RuntimeMode, followUpMode?: FollowUpMode,
 /**

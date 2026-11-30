@@ -65,7 +65,7 @@ impl LogLine {
     }
 }
 
-/// The 16 log events.
+/// The 17 log events.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(tag = "type")]
 pub enum LogEvent {
@@ -101,11 +101,13 @@ pub enum LogEvent {
     UserNotified(UserNotified),
     #[serde(rename = "checkpoint")]
     Checkpoint(Box<Checkpoint>),
+    #[serde(rename = "provider.switched")]
+    ProviderSwitched(Box<ProviderSwitched>),
 }
 
 impl LogEvent {
     /// Every wire `type` tag, in declaration order.
-    pub const TYPE_TAGS: [&'static str; 16] = [
+    pub const TYPE_TAGS: [&'static str; 17] = [
         "thread.created",
         "thread.changed",
         "input.accepted",
@@ -122,6 +124,7 @@ impl LogEvent {
         "child.reported",
         "user.notified",
         "checkpoint",
+        "provider.switched",
     ];
 
     /// The wire `type` tag.
@@ -143,6 +146,7 @@ impl LogEvent {
             Self::ChildReported(_) => "child.reported",
             Self::UserNotified(_) => "user.notified",
             Self::Checkpoint(_) => "checkpoint",
+            Self::ProviderSwitched(_) => "provider.switched",
         }
     }
 
@@ -264,7 +268,8 @@ pub struct ThreadChanged {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub model_selection: Option<ModelSelection>,
-    /// Host-written with modelSelection only while the thread has never started.
+    /// Host-written with modelSelection only while the thread has never started (G9). A started
+    /// thread changes instance only through `provider.switched` (G16).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub provider_instance_id: Option<ProviderInstanceId>,
@@ -547,6 +552,54 @@ pub struct InputSteering {
     pub input_id: InputId,
     /// The active run the steer goes into.
     pub run_id: RunId,
+}
+
+/// `provider.switched`: a started thread moves to another provider instance through a context
+/// handoff (G16; v1 `thread.provider-switched` and `ContextHandoffService.prepareProviderHandoff`
+/// @ 916b5ccc1b2). An added type: a build older than this contract skips the line and keeps the
+/// thread on its old instance and engine ref. A thread that never started changes instance through
+/// `thread.changed` (G9) and never through this event.
+///
+/// Host rules: write it only when both drivers report `supportsProviderSwitchingViaHandoff`.
+/// Store validation (lane A, refused as an invalid event otherwise): the thread has started (an
+/// input or a run); `providerInstanceId` differs from the card's and comes with its
+/// `modelSelection`; nothing is in flight (no active run, pending steer, starting input, open
+/// steer or resend hold, or other pending handoff). Queued inputs stay queued and go to the new
+/// instance.
+///
+/// Fold: `card.engine.providerInstanceId` and `modelSelection` follow the move, `card.engineRef`
+/// clears (the old native session never resumes; the next `run.started` records the new one), and
+/// [Fold::pending_handoff] holds the move until the handoff item settles (see there).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderSwitched {
+    pub context_handoff_id: crate::ids::ContextHandoffId,
+    /// The instance the thread moves to.
+    pub provider_instance_id: ProviderInstanceId,
+    /// Its model selection from this move on.
+    pub model_selection: ModelSelection,
+    pub from_provider_instance_id: ProviderInstanceId,
+    pub from_model_selection: ModelSelection,
+    pub strategy: crate::turn_item::HandoffStrategy,
+}
+
+/// A provider move whose handoff has not settled (G16). Set by `provider.switched`; cleared by
+/// an `item.completed` whose body is a `handoff` with the same `contextHandoffId` and
+/// `handoffStatus` `ready` or `failed` (a handoff item with another id only updates its own
+/// item). A failed
+/// handoff does not undo the move. It survives a restart as durable intent: the store never
+/// settles it; the host finds it through [crate::ThreadCard::handoff_pending] and delivers it with
+/// the next run on the new instance (or writes the item `failed` in that run).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingHandoff {
+    pub context_handoff_id: crate::ids::ContextHandoffId,
+    pub from_provider_instance_id: ProviderInstanceId,
+    pub from_model_selection: ModelSelection,
+    pub to_provider_instance_id: ProviderInstanceId,
+    pub strategy: crate::turn_item::HandoffStrategy,
+    /// The `provider.switched` line's `at`.
+    pub at: String,
 }
 
 /// `run.started`: written to disk before anything is sent to the engine (send boundary).
@@ -910,6 +963,16 @@ pub struct Fold {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(optional, as = "Option<Vec<QueuedInput>>")]
     pub pending_steers: Vec<QueuedInput>,
+    /// The provider move waiting for its handoff item (see [PendingHandoff]). Absent when none;
+    /// null is invalid; checkpoints written before this field read as none.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "PendingHandoff")]
+    pub pending_handoff: Option<PendingHandoff>,
     /// Queued inputs the host admitted to start the next run right away (`input.accepted`
     /// `startsRun`), in acceptance order. Invariant: always a subset of `queuedInputs`; an id
     /// leaves this list with `input.changed` `startsRun: false` or `cancelled`, the `run.started`

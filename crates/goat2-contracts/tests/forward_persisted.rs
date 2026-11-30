@@ -75,6 +75,8 @@ fn persisted_string_enums_preserve_future_values() {
         RequestSecretStatus,
         McpAppRequestErrorReason,
         ScreenCellActionKind,
-        ScreenCellImageMime
+        ScreenCellImageMime,
+        HandoffStrategy,
+        HandoffStatus
     );
 }

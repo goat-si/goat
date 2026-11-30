@@ -11,10 +11,15 @@ import type { CheckpointId } from "./CheckpointId.ts";
 import type { CheckpointScopeId } from "./CheckpointScopeId.ts";
 import type { CommandAction } from "./CommandAction.ts";
 import type { CompactToolOutput } from "./CompactToolOutput.ts";
+import type { ContextHandoffId } from "./ContextHandoffId.ts";
+import type { CoveredRunOrdinals } from "./CoveredRunOrdinals.ts";
 import type { CreationSource } from "./CreationSource.ts";
 import type { FileChangeDetail } from "./FileChangeDetail.ts";
 import type { FileSearchResult } from "./FileSearchResult.ts";
+import type { HandoffStatus } from "./HandoffStatus.ts";
+import type { HandoffStrategy } from "./HandoffStrategy.ts";
 import type { MessageId } from "./MessageId.ts";
+import type { ModelSelection } from "./ModelSelection.ts";
 import type { NoticeSeverity } from "./NoticeSeverity.ts";
 import type { PlanId } from "./PlanId.ts";
 import type { PlanStep } from "./PlanStep.ts";
@@ -62,7 +67,28 @@ toolSummary?: string,
  * Absent or an object of at most 8192 bytes as compact JSON (serde, on read and write; JSON
  * Schema cannot count bytes, so the schema does not carry that bound).
  */
-outputMeta?: CompactToolOutput, } | { "type": "compaction", driver: string | null, summary?: string, beforeTokenCount?: number, afterTokenCount?: number, } | { "type": "system_notice", message: string, severity?: NoticeSeverity, } | { "type": "error", failure: ProviderFailure, retry?: ProviderRetry, } | { "type": "subagent", subagentId: string, origin: SubagentOrigin, driver: string, providerInstanceId: string, childThreadId: ThreadId | null, prompt: string, progress?: string, result: string | null, } | { "type": "screen_cell",
+outputMeta?: CompactToolOutput, } | { "type": "compaction", driver: string | null, summary?: string, beforeTokenCount?: number, afterTokenCount?: number, } | { "type": "handoff", contextHandoffId: ContextHandoffId,
+/**
+ * The instances the context came from (the host writes one).
+ */
+fromProviderInstanceIds: Array<ProviderInstanceId>, toProviderInstanceId: ProviderInstanceId, fromModelSelections?: Array<ModelSelection>, toModel?: string, strategy: HandoffStrategy,
+/**
+ * The runs the context covers; absent when it covers none (`manual_context`). Absent
+ * only; null is invalid.
+ */
+coveredRunOrdinals?: CoveredRunOrdinals,
+/**
+ * The context the new instance was given, when the strategy made one. The host builds it
+ * from the log and passes it through the same redaction as every other item (the
+ * session-token and private-home rule and the credential ruleset, P3-V's secret values):
+ * it never carries a raw secret from the old session.
+ */
+summary?: string,
+/**
+ * Named apart from the item's own `status`, which shares the flattened object (as
+ * `screen_cell`'s `cellStatus`).
+ */
+handoffStatus: HandoffStatus, } | { "type": "system_notice", message: string, severity?: NoticeSeverity, } | { "type": "error", failure: ProviderFailure, retry?: ProviderRetry, } | { "type": "subagent", subagentId: string, origin: SubagentOrigin, driver: string, providerInstanceId: string, childThreadId: ThreadId | null, prompt: string, progress?: string, result: string | null, } | { "type": "screen_cell",
 /**
  * The cell's outcome. Named apart from the item's own `status`, which shares the object.
  */

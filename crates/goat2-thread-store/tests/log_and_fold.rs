@@ -140,7 +140,9 @@ fn every_event_type_is_written_and_reencodes_byte_for_byte() {
     }
     store.append(&p, vec![renamed("renamed")]).unwrap();
     tags.insert("thread.changed");
-    assert_eq!(tags.len(), LogEvent::TYPE_TAGS.len(), "{tags:?}");
+    // provider.switched (C5-24) is refused on append until lane A's G16 fold lands
+    // (c524_provider_switch_append.rs); add it here with the fold.
+    assert_eq!(tags.len(), LogEvent::TYPE_TAGS.len() - 1, "{tags:?}");
 }
 
 #[test]

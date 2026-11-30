@@ -645,6 +645,7 @@ async fn providers(
                 HostFrame::Providers {
                     sub_id: sub_id.clone(),
                     providers,
+                    provider_handoff: false,
                 },
             );
         }

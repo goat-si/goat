@@ -406,6 +406,13 @@ pub struct ThreadFence {
     pub reason: FenceReason,
 }
 
+/// [ThreadCard::handoff_pending]: the pending move's handoff id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HandoffPending {
+    pub context_handoff_id: crate::ids::ContextHandoffId,
+}
+
 /// One row per thread. Every text field is bounded.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -458,6 +465,17 @@ pub struct ThreadCard {
     #[ts(optional)]
     #[schemars(with = "ThreadFence")]
     pub fenced: Option<ThreadFence>,
+    /// A provider move whose handoff has not settled (G16): derived from `Fold.pendingHandoff`,
+    /// persisted with the card so the host finds every pending handoff at start without reading
+    /// folds. Absent when none; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "HandoffPending")]
+    pub handoff_pending: Option<HandoffPending>,
     pub id: ThreadId,
     pub kind: ThreadKind,
     /// At most [CARD_TITLE_MAX_CHARS] characters.

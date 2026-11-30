@@ -21,6 +21,8 @@ fn item(item: &TurnItem) -> Option<&'static str> {
     }
     match &item.body {
         TurnItemBody::Unknown(_) => return Some("item.type"),
+        // G16 (C5-24): refused on append until lane A's fold settles Fold.pendingHandoff from it.
+        TurnItemBody::Handoff { .. } => return Some("item.type"),
         TurnItemBody::WorkspacePreparation {
             reason: Some(reason),
             ..
@@ -231,6 +233,8 @@ pub(crate) fn event(e: &LogEvent) -> Option<&'static str> {
             }
         }
         LogEvent::Checkpoint(e) => return checkpoint(e),
+        // G16 (C5-24): refused on append until lane A builds its validation and fold.
+        LogEvent::ProviderSwitched(_) => return Some("type"),
         _ => {}
     }
     None

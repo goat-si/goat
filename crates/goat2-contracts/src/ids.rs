@@ -94,3 +94,8 @@ string_id!(
     /// The scope a checkpoint chain belongs to (v1 `CheckpointScopeId`).
     CheckpointScopeId
 );
+string_id!(
+    /// One move of a started thread to another provider instance (v1 `ContextHandoffId`). Host
+    /// made, 1..=256 UTF-16 units; the store refuses an empty or longer one on append.
+    ContextHandoffId
+);

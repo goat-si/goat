@@ -1,0 +1,14 @@
+{
+  "at": "2026-11-28T10:00:00Z",
+  "contextHandoffId": "handoff-1",
+  "fromModelSelection": {
+    "instanceId": "codex",
+    "model": "gpt-5"
+  },
+  "fromProviderInstanceId": "codex",
+  "providerInstanceId": "claude",
+  "seq": 7,
+  "strategy": "full_thread_summary",
+  "type": "provider.switched",
+  "v": 1
+}

@@ -37,4 +37,4 @@ export const WORKSPACE_FILE_CONTENTS_MAX_BYTES = 1048576;
 export const WORKSPACE_FILE_VERSION_MAX_BYTES = 128;
 export const WORKSPACE_GIT_STATUS_MAX_ENTRIES = 5000;
 export const WORKSPACE_GIT_STATUS_MAX_PATH_BYTES = 1048576;
-export const LOG_EVENT_TYPES = ["thread.created", "thread.changed", "input.accepted", "input.changed", "input.delivered", "input.steering", "run.started", "run.accepted", "item.completed", "request.opened", "request.resolved", "run.finished", "child.started", "child.reported", "user.notified", "checkpoint"] as const;
+export const LOG_EVENT_TYPES = ["thread.created", "thread.changed", "input.accepted", "input.changed", "input.delivered", "input.steering", "run.started", "run.accepted", "item.completed", "request.opened", "request.resolved", "run.finished", "child.started", "child.reported", "user.notified", "checkpoint", "provider.switched"] as const;

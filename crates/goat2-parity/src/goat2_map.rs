@@ -157,6 +157,7 @@ fn map_log_event(thread: &str, event: &LogEvent) -> Result<Vec<TraceEvent>, Mapp
         | LogEvent::ItemCompleted(_)
         | LogEvent::UserNotified(_)
         | LogEvent::InputSteering(_)
+        | LogEvent::ProviderSwitched(_)
         | LogEvent::Checkpoint(_) => {}
     }
     Ok(out)

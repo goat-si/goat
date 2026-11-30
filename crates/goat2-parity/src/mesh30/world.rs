@@ -188,6 +188,7 @@ impl World {
                     options: None,
                 };
                 cards.push(ThreadCard {
+                    handoff_pending: None,
                     id: thread_id(m, n),
                     kind: ThreadKind::User,
                     title: title.clone(),

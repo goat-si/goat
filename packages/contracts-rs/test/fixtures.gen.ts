@@ -187,6 +187,70 @@ export const card_file__native_agents = {
   "v": 1
 } satisfies CardFile;
 
+export const card_file__pending_handoff = {
+  "card": {
+    "appliedSeq": 1,
+    "archivedAt": null,
+    "botId": null,
+    "cardSeq": 1,
+    "children": {
+      "running": 1,
+      "total": 1
+    },
+    "engine": {
+      "cwd": "example",
+      "modelSelection": {
+        "instanceId": "claude",
+        "model": "claude-opus"
+      },
+      "providerInstanceId": "claude",
+      "runtimeMode": "auto"
+    },
+    "engineRef": null,
+    "epoch": "example",
+    "followUpMode": "steer",
+    "handoffPending": {
+      "contextHandoffId": "handoff-1"
+    },
+    "id": "example",
+    "kind": "bot",
+    "latestAnswerExcerpt": "example",
+    "needsYou": null,
+    "parent": null,
+    "projectId": null,
+    "status": "idle",
+    "title": "example",
+    "updatedAt": "2026-11-28T10:00:00Z"
+  },
+  "fold": {
+    "activeRunId": null,
+    "activeRunInputIds": [],
+    "activeRunReachedEngine": true,
+    "counters": {
+      "inputs": 1,
+      "items": 1,
+      "runs": 1
+    },
+    "heldInputs": [],
+    "lastRunOutcome": null,
+    "openRequests": [],
+    "pendingHandoff": {
+      "at": "2026-11-28T10:00:00Z",
+      "contextHandoffId": "handoff-1",
+      "fromModelSelection": {
+        "instanceId": "codex",
+        "model": "gpt-5"
+      },
+      "fromProviderInstanceId": "codex",
+      "strategy": "full_thread_summary",
+      "toProviderInstanceId": "claude"
+    },
+    "queuedInputs": [],
+    "runningChildIds": []
+  },
+  "v": 1
+} satisfies CardFile;
+
 export const card_file__pending_steers = {
   "card": {
     "appliedSeq": 1,
@@ -2878,6 +2942,191 @@ export const host_frame__providers = {
   "type": "providers"
 } satisfies HostFrame;
 
+export const host_frame__providers_handoff = {
+  "providerHandoff": true,
+  "providers": [
+    {
+      "capabilities": {
+        "approvals": {
+          "approvalCallbacksAreLiveOnly": true,
+          "approvalsCanOriginateFromSubagents": true,
+          "approvalsHaveNativeRequestIds": true,
+          "supportsApplyPatchApproval": true,
+          "supportsCommandApproval": true,
+          "supportsFileChangeApproval": true,
+          "supportsFileReadApproval": false
+        },
+        "checkpointing": {
+          "appCanCheckpointFilesystem": true,
+          "providerCanReadConversationSnapshot": true,
+          "providerCanRollbackConversation": true,
+          "providerRollbackReturnsSnapshot": false,
+          "supportsNestedCheckpointScopes": false
+        },
+        "context": {
+          "acceptsDeveloperContext": true,
+          "acceptsSyntheticUserContext": true,
+          "acceptsSystemContext": false,
+          "canConsumeHandoffSummaries": true,
+          "canGenerateSummaries": true,
+          "maxRecommendedHandoffChars": null,
+          "supportsDeltaHandoff": true,
+          "supportsFullThreadHandoff": true
+        },
+        "identity": {
+          "nativeItemIds": "strong",
+          "nativeRequestIds": "strong",
+          "nativeThreadIds": "strong",
+          "nativeTurnIds": "strong"
+        },
+        "memory": {
+          "generateMemorySummary": true,
+          "mcp": true,
+          "resolveMemoryConflict": true,
+          "snapshot": true
+        },
+        "planning": {
+          "emitsPlanUpdated": true,
+          "emitsProposedPlan": true,
+          "emitsTodoList": true,
+          "planDeltasHaveItemIds": true,
+          "supportsStructuredQuestions": true
+        },
+        "runtimePolicy": {
+          "enforcement": "client-boundary"
+        },
+        "sessions": {
+          "executionLocation": "local",
+          "followUp": {
+            "reason": "available",
+            "supported": true
+          },
+          "ownsProcess": true,
+          "pendingRequestsSurviveRestart": false,
+          "sourceRestriction": "published-ref",
+          "supportsModelSwitchInSession": true,
+          "supportsMultipleProviderThreadsPerSession": false,
+          "supportsProviderSwitchingViaHandoff": false,
+          "supportsRuntimeModeSwitchInSession": true
+        },
+        "streaming": {
+          "emitsMessageCompleted": true,
+          "streamsAssistantText": true,
+          "streamsPlanText": true,
+          "streamsReasoning": true,
+          "streamsToolOutput": true
+        },
+        "subagents": {
+          "canCloseSubagents": true,
+          "canForkSubagentThread": false,
+          "canWaitForSubagents": true,
+          "emitsSubagentLifecycle": true,
+          "exposesSubagentThreadIds": true,
+          "supportsSubagents": true
+        },
+        "threads": {
+          "canCreateEmptyThread": true,
+          "canForkFromSubagentThread": false,
+          "canForkFromTurn": false,
+          "canForkThread": true,
+          "canForkWhileSourceRunning": true,
+          "canReadThreadSnapshot": true,
+          "canRollbackThread": true,
+          "exposesNativeThreadId": true,
+          "forkHonorsTargetCwd": true
+        },
+        "tools": {
+          "emitsToolCompleted": true,
+          "emitsToolOutput": true,
+          "emitsToolStarted": true,
+          "exposesToolItemIds": true,
+          "supportsDynamicToolCallbacks": true,
+          "supportsMcpTools": true
+        },
+        "turns": {
+          "activeSteeringAcceptsAttachments": true,
+          "activeSteeringDuringCompaction": true,
+          "activeSteeringInterruptsTools": true,
+          "emitsTurnCompleted": true,
+          "emitsTurnStarted": true,
+          "exposesNativeTurnId": true,
+          "supportsActiveSteering": true,
+          "supportsInterrupt": true,
+          "supportsNativeGoals": true,
+          "supportsNativeResume": true,
+          "supportsQueuedMessages": true,
+          "supportsSteeringByInterruptRestart": true,
+          "terminalStatusQuality": "strong"
+        }
+      },
+      "driver": "codex",
+      "enabled": true,
+      "instanceId": "codex",
+      "probe": {
+        "auth": {
+          "canLogout": true,
+          "email": "user@example.com",
+          "label": "Claude Max",
+          "status": "authenticated",
+          "type": "subscription"
+        },
+        "binaryPath": "/opt/homebrew/bin/claude",
+        "checkedAt": "2026-11-28T13:00:00Z",
+        "cli": "present",
+        "installed": true,
+        "models": [
+          {
+            "capabilities": {
+              "optionDescriptors": [
+                {
+                  "currentValue": "high",
+                  "id": "effort",
+                  "label": "Effort",
+                  "options": [
+                    {
+                      "id": "high",
+                      "isDefault": true,
+                      "label": "High"
+                    },
+                    {
+                      "id": "max",
+                      "label": "Max"
+                    }
+                  ],
+                  "role": "reasoning",
+                  "type": "select"
+                },
+                {
+                  "currentValue": false,
+                  "id": "fastMode",
+                  "label": "Fast mode",
+                  "type": "boolean"
+                }
+              ]
+            },
+            "isCustom": false,
+            "isDefault": true,
+            "name": "Claude Opus 5.5",
+            "shortName": "Opus 5.5",
+            "slug": "claude-opus-5-5"
+          },
+          {
+            "badge": "new",
+            "capabilities": null,
+            "isCustom": false,
+            "name": "Claude Sonnet 5",
+            "slug": "claude-sonnet-5"
+          }
+        ],
+        "status": "ready",
+        "version": "2.1.4"
+      }
+    }
+  ],
+  "subId": "s",
+  "type": "providers"
+} satisfies HostFrame;
+
 export const host_frame__settings = {
   "settings": {
     "goatBotAlerts": "needs_you",
@@ -3935,6 +4184,76 @@ export const log_event__item_file_search = {
   "type": "item.completed"
 } satisfies LogEvent;
 
+export const log_event__item_handoff = {
+  "engineLocator": null,
+  "item": {
+    "completedAt": null,
+    "contextHandoffId": "handoff-1",
+    "coveredRunOrdinals": {
+      "from": 1,
+      "to": 3
+    },
+    "fromModelSelections": [
+      {
+        "instanceId": "codex",
+        "model": "gpt-5"
+      }
+    ],
+    "fromProviderInstanceIds": [
+      "codex"
+    ],
+    "handoffStatus": "ready",
+    "id": "example",
+    "nativeItemRef": null,
+    "ordinal": 1,
+    "parentItemId": null,
+    "providerThreadId": null,
+    "providerTurnId": null,
+    "runId": null,
+    "startedAt": null,
+    "status": "completed",
+    "strategy": "full_thread_summary",
+    "summary": "The thread fixed the login bug and added two tests.",
+    "threadId": "example",
+    "title": null,
+    "toModel": "claude-opus",
+    "toProviderInstanceId": "claude",
+    "type": "handoff",
+    "updatedAt": "2026-11-28T10:00:00Z"
+  },
+  "runId": "example",
+  "type": "item.completed"
+} satisfies LogEvent;
+
+export const log_event__item_handoff_failed = {
+  "engineLocator": null,
+  "item": {
+    "completedAt": null,
+    "contextHandoffId": "handoff-1",
+    "fromProviderInstanceIds": [
+      "codex"
+    ],
+    "handoffStatus": "failed",
+    "id": "example",
+    "nativeItemRef": null,
+    "ordinal": 1,
+    "parentItemId": null,
+    "providerThreadId": null,
+    "providerTurnId": null,
+    "runId": null,
+    "startedAt": null,
+    "status": "completed",
+    "strategy": "manual_context",
+    "threadId": "example",
+    "title": null,
+    "toProviderInstanceId": "claude",
+    "type": "handoff",
+    "updatedAt": "2026-11-28T10:00:00Z"
+  },
+  "runId": "example",
+  "type": "item.completed"
+} satisfies LogEvent;
+
 export const log_event__item_proposed_plan = {
   "engineLocator": null,
   "item": {
@@ -4219,6 +4538,22 @@ export const log_event__item_workspace_preparation = {
   },
   "runId": "example",
   "type": "item.completed"
+} satisfies LogEvent;
+
+export const log_event__provider_switched = {
+  "contextHandoffId": "handoff-1",
+  "fromModelSelection": {
+    "instanceId": "codex",
+    "model": "gpt-5"
+  },
+  "fromProviderInstanceId": "codex",
+  "modelSelection": {
+    "instanceId": "claude",
+    "model": "claude-opus"
+  },
+  "providerInstanceId": "claude",
+  "strategy": "full_thread_summary",
+  "type": "provider.switched"
 } satisfies LogEvent;
 
 export const log_event__request_opened = {
@@ -5380,6 +5715,82 @@ export const log_line__item_file_search = {
   "v": 1
 } satisfies LogLine;
 
+export const log_line__item_handoff = {
+  "at": "2026-11-28T10:00:00Z",
+  "engineLocator": null,
+  "item": {
+    "completedAt": null,
+    "contextHandoffId": "handoff-1",
+    "coveredRunOrdinals": {
+      "from": 1,
+      "to": 3
+    },
+    "fromModelSelections": [
+      {
+        "instanceId": "codex",
+        "model": "gpt-5"
+      }
+    ],
+    "fromProviderInstanceIds": [
+      "codex"
+    ],
+    "handoffStatus": "ready",
+    "id": "example",
+    "nativeItemRef": null,
+    "ordinal": 1,
+    "parentItemId": null,
+    "providerThreadId": null,
+    "providerTurnId": null,
+    "runId": null,
+    "startedAt": null,
+    "status": "completed",
+    "strategy": "full_thread_summary",
+    "summary": "The thread fixed the login bug and added two tests.",
+    "threadId": "example",
+    "title": null,
+    "toModel": "claude-opus",
+    "toProviderInstanceId": "claude",
+    "type": "handoff",
+    "updatedAt": "2026-11-28T10:00:00Z"
+  },
+  "runId": "example",
+  "seq": 1,
+  "type": "item.completed",
+  "v": 1
+} satisfies LogLine;
+
+export const log_line__item_handoff_failed = {
+  "at": "2026-11-28T10:00:00Z",
+  "engineLocator": null,
+  "item": {
+    "completedAt": null,
+    "contextHandoffId": "handoff-1",
+    "fromProviderInstanceIds": [
+      "codex"
+    ],
+    "handoffStatus": "failed",
+    "id": "example",
+    "nativeItemRef": null,
+    "ordinal": 1,
+    "parentItemId": null,
+    "providerThreadId": null,
+    "providerTurnId": null,
+    "runId": null,
+    "startedAt": null,
+    "status": "completed",
+    "strategy": "manual_context",
+    "threadId": "example",
+    "title": null,
+    "toProviderInstanceId": "claude",
+    "type": "handoff",
+    "updatedAt": "2026-11-28T10:00:00Z"
+  },
+  "runId": "example",
+  "seq": 1,
+  "type": "item.completed",
+  "v": 1
+} satisfies LogLine;
+
 export const log_line__item_proposed_plan = {
   "at": "2026-11-28T10:00:00Z",
   "engineLocator": null,
@@ -5696,6 +6107,25 @@ export const log_line__item_workspace_preparation = {
   "runId": "example",
   "seq": 1,
   "type": "item.completed",
+  "v": 1
+} satisfies LogLine;
+
+export const log_line__provider_switched = {
+  "at": "2026-11-28T10:00:00Z",
+  "contextHandoffId": "handoff-1",
+  "fromModelSelection": {
+    "instanceId": "codex",
+    "model": "gpt-5"
+  },
+  "fromProviderInstanceId": "codex",
+  "modelSelection": {
+    "instanceId": "claude",
+    "model": "claude-opus"
+  },
+  "providerInstanceId": "claude",
+  "seq": 7,
+  "strategy": "full_thread_summary",
+  "type": "provider.switched",
   "v": 1
 } satisfies LogLine;
 
@@ -8381,6 +8811,41 @@ export const thread_card__full_resend = {
   "updatedAt": "2026-11-28T10:00:00Z"
 } satisfies ThreadCard;
 
+export const thread_card__handoff_pending = {
+  "appliedSeq": 1,
+  "archivedAt": null,
+  "botId": null,
+  "cardSeq": 1,
+  "children": {
+    "running": 1,
+    "total": 1
+  },
+  "engine": {
+    "cwd": "example",
+    "modelSelection": {
+      "instanceId": "codex",
+      "model": "example"
+    },
+    "providerInstanceId": "codex",
+    "runtimeMode": "auto"
+  },
+  "engineRef": null,
+  "epoch": "example",
+  "followUpMode": "steer",
+  "handoffPending": {
+    "contextHandoffId": "handoff-1"
+  },
+  "id": "example",
+  "kind": "bot",
+  "latestAnswerExcerpt": "example",
+  "needsYou": null,
+  "parent": null,
+  "projectId": null,
+  "status": "idle",
+  "title": "example",
+  "updatedAt": "2026-11-28T10:00:00Z"
+} satisfies ThreadCard;
+
 export const thread_card__latest_run_outcome = {
   "appliedSeq": 1,
   "archivedAt": null,
@@ -8972,6 +9437,66 @@ export const turn_item__item_file_search = {
   "updatedAt": "2026-11-28T10:00:00Z"
 } satisfies TurnItem;
 
+export const turn_item__item_handoff = {
+  "completedAt": null,
+  "contextHandoffId": "handoff-1",
+  "coveredRunOrdinals": {
+    "from": 1,
+    "to": 3
+  },
+  "fromModelSelections": [
+    {
+      "instanceId": "codex",
+      "model": "gpt-5"
+    }
+  ],
+  "fromProviderInstanceIds": [
+    "codex"
+  ],
+  "handoffStatus": "ready",
+  "id": "example",
+  "nativeItemRef": null,
+  "ordinal": 1,
+  "parentItemId": null,
+  "providerThreadId": null,
+  "providerTurnId": null,
+  "runId": null,
+  "startedAt": null,
+  "status": "completed",
+  "strategy": "full_thread_summary",
+  "summary": "The thread fixed the login bug and added two tests.",
+  "threadId": "example",
+  "title": null,
+  "toModel": "claude-opus",
+  "toProviderInstanceId": "claude",
+  "type": "handoff",
+  "updatedAt": "2026-11-28T10:00:00Z"
+} satisfies TurnItem;
+
+export const turn_item__item_handoff_failed = {
+  "completedAt": null,
+  "contextHandoffId": "handoff-1",
+  "fromProviderInstanceIds": [
+    "codex"
+  ],
+  "handoffStatus": "failed",
+  "id": "example",
+  "nativeItemRef": null,
+  "ordinal": 1,
+  "parentItemId": null,
+  "providerThreadId": null,
+  "providerTurnId": null,
+  "runId": null,
+  "startedAt": null,
+  "status": "completed",
+  "strategy": "manual_context",
+  "threadId": "example",
+  "title": null,
+  "toProviderInstanceId": "claude",
+  "type": "handoff",
+  "updatedAt": "2026-11-28T10:00:00Z"
+} satisfies TurnItem;
+
 export const turn_item__item_proposed_plan = {
   "completedAt": null,
   "id": "example",
@@ -9380,6 +9905,40 @@ export const turn_item_body__item_file_search = {
     }
   ],
   "type": "file_search"
+} satisfies TurnItemBody;
+
+export const turn_item_body__item_handoff = {
+  "contextHandoffId": "handoff-1",
+  "coveredRunOrdinals": {
+    "from": 1,
+    "to": 3
+  },
+  "fromModelSelections": [
+    {
+      "instanceId": "codex",
+      "model": "gpt-5"
+    }
+  ],
+  "fromProviderInstanceIds": [
+    "codex"
+  ],
+  "handoffStatus": "ready",
+  "strategy": "full_thread_summary",
+  "summary": "The thread fixed the login bug and added two tests.",
+  "toModel": "claude-opus",
+  "toProviderInstanceId": "claude",
+  "type": "handoff"
+} satisfies TurnItemBody;
+
+export const turn_item_body__item_handoff_failed = {
+  "contextHandoffId": "handoff-1",
+  "fromProviderInstanceIds": [
+    "codex"
+  ],
+  "handoffStatus": "failed",
+  "strategy": "manual_context",
+  "toProviderInstanceId": "claude",
+  "type": "handoff"
 } satisfies TurnItemBody;
 
 export const turn_item_body__item_proposed_plan = {
