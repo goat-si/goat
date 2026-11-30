@@ -2681,7 +2681,10 @@ impl EngineSession for AcpSession {
 }
 
 /// Merge the flavor's command with the host's `SessionSpec.launch` overrides.
-fn launch_for(flavor: &dyn AcpFlavor, spec: &SessionSpec) -> Result<Launch, EngineError> {
+pub(crate) fn launch_for(
+    flavor: &dyn AcpFlavor,
+    spec: &SessionSpec,
+) -> Result<Launch, EngineError> {
     let mut command = flavor.launch(spec)?;
     if let Some(over) = spec.launch() {
         if let Some(binary) = &over.binary {
@@ -2983,6 +2986,18 @@ impl EngineFactory for AcpEngineFactory {
 
     fn capabilities(&self) -> ProviderCapabilities {
         self.flavor.capabilities()
+    }
+
+    /// The flavor's interactive CLI ([AcpFlavor::terminal_resume]) with the instance's launch
+    /// program and environment (crate::terminal).
+    fn terminal_resume(
+        &self,
+        target: &goat2_engine_api::ProviderTarget,
+        session: &goat2_contracts::EngineRef,
+        engine: &goat2_contracts::EngineConfig,
+    ) -> Result<goat2_engine_api::TerminalLaunch, EngineError> {
+        let factory = self.for_target(Some(target))?;
+        crate::terminal::launch(factory.flavor.as_ref(), target, session, engine)
     }
 
     /// v1's status check for the flavor's driver kind (see [crate::probe::probe_provider]): Grok

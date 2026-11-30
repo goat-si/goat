@@ -69,6 +69,16 @@ impl LaunchCommand {
     }
 }
 
+/// The interactive CLI's arguments that reopen a session in a terminal
+/// ([AcpFlavor::terminal_resume]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalResume {
+    /// Everything after the program: runtime-mode flags, then the resume flag and the id.
+    pub args: Vec<String>,
+    /// What a terminal listing shows after the program: the resume flag and the id only.
+    pub display_args: Vec<String>,
+}
+
 /// How and when to authenticate (v1 `authMethodId`, `authenticateEagerly`, `authenticateOnAuthRequired`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthPolicy {
@@ -508,6 +518,12 @@ pub trait AcpFlavor: Send + Sync + 'static {
     /// merged in. Grok fills a blank merged `XAI_API_KEY` from the stored key here (v1
     /// `applyStoredGrokApiKey` on the merged environment, provider-grok auth.ts:57-64).
     fn finish_launch(&self, _command: &mut LaunchCommand) {}
+    /// The interactive CLI's arguments that reopen `session_id` in a terminal, with the
+    /// thread's runtime mode where the CLI has flags for it; the program and environment are the
+    /// session's launch (crate::terminal). None: the agent has no checked terminal resume.
+    fn terminal_resume(&self, _session_id: &str, _mode: &RuntimeMode) -> Option<TerminalResume> {
+        None
+    }
     /// `initialize._meta` (Grok `clientType: extension`).
     fn initialize_meta(&self) -> Option<Map<String, Value>> {
         None

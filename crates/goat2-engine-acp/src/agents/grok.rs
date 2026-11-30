@@ -15,7 +15,7 @@ use crate::{
     capabilities::acp_base_capabilities,
     flavor::{
         AcpFlavor, AuthPolicy, BackgroundMutation, ExtRequest, FlavorEvent, LaunchCommand,
-        ModelWrite, PromptContext, SubagentEndNotice, SubagentUpdate,
+        ModelWrite, PromptContext, SubagentEndNotice, SubagentUpdate, TerminalResume,
     },
     items::ToolState,
     policy::{Disposition, PermissionChoice, RuntimePolicy, select_permission_option_id},
@@ -248,6 +248,21 @@ impl AcpFlavor for Grok {
     }
     fn grok_auth(&self) -> Option<Arc<GrokAuth>> {
         self.auth.clone()
+    }
+    /// `grok <mode flags> --resume <id>`: the ACP session id is the id of Grok's own session
+    /// (`~/.grok/sessions/<cwd>/<id>`), which the interactive CLI reopens. The mode flags are
+    /// [grok_spawn_args] without `agent stdio`: the same Grok global options.
+    fn terminal_resume(&self, session_id: &str, mode: &RuntimeMode) -> Option<TerminalResume> {
+        let mut args: Vec<String> = grok_spawn_args(mode.clone())
+            .into_iter()
+            .filter(|arg| !matches!(*arg, "agent" | "stdio"))
+            .map(str::to_owned)
+            .collect();
+        args.extend(["--resume".to_owned(), session_id.to_owned()]);
+        Some(TerminalResume {
+            args,
+            display_args: vec!["--resume".into(), session_id.into()],
+        })
     }
     fn with_target(
         &self,
