@@ -381,13 +381,15 @@ pub fn tool_output_text(state: &ToolState) -> Option<String> {
     (!out.trim().is_empty()).then_some(out)
 }
 
-/// Most bytes of a finished tool's output an item carries (owner 2026-12-01 data rule, PART1.md
-/// "Tools: ... PLUS the tool's final output ... capped at 256 KiB"; structure/20_data.md
-/// `blobs/<itemId>-<rand>.txt`). Counted after redaction.
-pub const TOOL_OUTPUT_MAX_BYTES: usize = 256 * 1024;
-/// What starts an output cut to its tail (v1 TOOL_CALL_CONTENT_TRUNCATION_MARKER,
-/// toolOutputText.ts:88 @916b5ccc1b2).
-pub const TOOL_OUTPUT_TRUNCATION_MARKER: &str = "[Earlier output truncated]\n\n";
+/// The largest final output of a tool an item carries (owner and lane E 2026-12-01, P2-B): up to
+/// it the output passes whole and uncut, a command's and a dynamic (MCP or other non-command)
+/// tool's alike, and the store makes the one cut (a command's end, a tool's start; v1
+/// CommandOutputHub.ts persistedCommandOutput :85-101 and WireProjection.ts truncateDetail
+/// @916b5ccc1b2); over it nothing is kept (`output` None, `outputOmitted: true`), never a cut.
+/// Counted after redaction, which reads the whole text: a command's output in UTF-8 bytes, a
+/// dynamic tool's value by the bytes of its strings and keys ([value_text_within], the store's
+/// definition).
+pub use goat2_contracts::limits::TOOL_OUTPUT_READ_MAX_BYTES;
 
 /// v1 textFromUnknown (toolOutputText.ts:17-63 @916b5ccc1b2): the text of a `rawOutput` of any
 /// shape (string, byte array, list, or the first text-bearing key of a record).
@@ -460,17 +462,28 @@ pub fn final_output_text(state: &ToolState) -> Option<String> {
     }
 }
 
-/// A redacted output cut to [TOOL_OUTPUT_MAX_BYTES]: the marker and the tail (the end of a
-/// command's output is where it failed; v1 retainedToolCallOutputTail keeps the tail too).
-pub fn cap_tool_output(text: String) -> String {
-    if text.len() <= TOOL_OUTPUT_MAX_BYTES {
-        return text;
+/// Whether a value's strings and keys hold at most `left` bytes (`left` keeps what is left):
+/// the store's count for a dynamic tool's output, restated (goat2-thread-store src/blob.rs
+/// `text_within` @f523012c5ed, private to that crate). Numbers, literals and JSON punctuation do
+/// not count; a value of exactly `left` bytes fits.
+pub fn value_text_within(value: &Value, left: &mut usize) -> bool {
+    fn take(left: &mut usize, n: usize) -> bool {
+        match left.checked_sub(n) {
+            Some(rest) => {
+                *left = rest;
+                true
+            }
+            None => false,
+        }
     }
-    let mut start = text.len() - (TOOL_OUTPUT_MAX_BYTES - TOOL_OUTPUT_TRUNCATION_MARKER.len());
-    while !text.is_char_boundary(start) {
-        start += 1;
+    match value {
+        Value::String(s) => take(left, s.len()),
+        Value::Array(items) => items.iter().all(|item| value_text_within(item, left)),
+        Value::Object(map) => map
+            .iter()
+            .all(|(key, v)| take(left, key.len()) && value_text_within(v, left)),
+        _ => true,
     }
-    format!("{TOOL_OUTPUT_TRUNCATION_MARKER}{}", &text[start..])
 }
 
 /// Most line pairs [line_counts] compares after the common start and end are set aside.
@@ -514,8 +527,8 @@ fn line_counts(old: &str, new: &str) -> Option<(u32, u32)> {
 }
 
 /// The finished body for a tool call. It carries the tool's final output as reported (owner
-/// 2026-12-01: the store keeps it in a blob); [TurnProjector] redacts and caps it before it leaves
-/// the driver.
+/// 2026-12-01: the store keeps it in a blob); [TurnProjector] redacts it and keeps it whole or omits it
+/// ([TOOL_OUTPUT_READ_MAX_BYTES]) before it leaves the driver.
 pub fn tool_body(state: &ToolState) -> TurnItemBody {
     if state.is_screen {
         return TurnItemBody::DynamicTool {
@@ -1000,6 +1013,8 @@ pub struct TurnProjector {
     tool_ordinals: HashMap<String, u32>,
     /// The session's GOAT MCP token and private home, kept out of MCP rows.
     redaction: Arc<crate::tool_redaction::ToolRedaction>,
+    /// [TOOL_OUTPUT_READ_MAX_BYTES]; tests set a smaller one to keep their memory small.
+    output_read_max_bytes: usize,
 }
 
 impl TurnProjector {
@@ -1034,7 +1049,15 @@ impl TurnProjector {
             chunk_paths_overflow: false,
             tool_ordinals: HashMap::new(),
             redaction: Arc::default(),
+            output_read_max_bytes: TOOL_OUTPUT_READ_MAX_BYTES,
         }
+    }
+
+    /// The output bound under test (memory: the real bound is 64 MiB).
+    #[cfg(test)]
+    pub(crate) fn with_output_read_max_bytes(mut self, bound: usize) -> Self {
+        self.output_read_max_bytes = bound;
+        self
     }
 
     /// The secrets MCP rows must not show (the credential ruleset applies without them too).
@@ -1044,8 +1067,8 @@ impl TurnProjector {
     }
 
     /// A tool's body with an MCP row's kept parts and any tool's output through
-    /// [crate::tool_redaction]; an output over [TOOL_OUTPUT_MAX_BYTES] (a value by its JSON text)
-    /// becomes the text of its tail.
+    /// [crate::tool_redaction] (the whole text), then kept whole up to the projector's output bound
+    /// ([TOOL_OUTPUT_READ_MAX_BYTES]) or, over it, omitted (`outputOmitted: true`), never cut.
     fn scrubbed_body(&self, state: &ToolState, body: TurnItemBody) -> TurnItemBody {
         let mut body = body;
         if matches!(body, TurnItemBody::DynamicTool { .. })
@@ -1053,26 +1076,35 @@ impl TurnProjector {
         {
             self.redaction.scrub_mcp_body(&mut body);
         }
+        let bound = self.output_read_max_bytes;
         match &mut body {
-            TurnItemBody::CommandExecution { output, .. } => {
+            TurnItemBody::CommandExecution {
+                output,
+                output_omitted,
+                ..
+            } => {
                 if let Some(text) = output.take() {
-                    *output = Some(cap_tool_output(self.redaction.scrub_output_text(&text)));
+                    let text = self.redaction.scrub_output_text(&text);
+                    if text.len() <= bound {
+                        *output = Some(text);
+                    } else {
+                        *output_omitted = Some(true);
+                    }
                 }
             }
-            TurnItemBody::DynamicTool { output, .. } => {
+            TurnItemBody::DynamicTool {
+                output,
+                output_omitted,
+                ..
+            } => {
                 if let Some(mut value) = output.take() {
                     self.redaction.scrub_output_value(&mut value);
-                    *output = Some(match value {
-                        Value::String(text) => Value::String(cap_tool_output(text)),
-                        other => {
-                            let text = other.to_string();
-                            if text.len() <= TOOL_OUTPUT_MAX_BYTES {
-                                other
-                            } else {
-                                Value::String(cap_tool_output(text))
-                            }
-                        }
-                    });
+                    let mut left = bound;
+                    if value_text_within(&value, &mut left) {
+                        *output = Some(value);
+                    } else {
+                        *output_omitted = Some(true);
+                    }
                 }
             }
             _ => {}
@@ -2727,37 +2759,128 @@ mod tests {
         }
     }
 
-    /// Output over 256 KiB (after redaction) keeps the marker and its tail, within the cap.
-    #[test]
-    fn oversized_tool_output_is_capped_to_its_tail() {
-        let big = format!("HEAD_CANARY{}é TAIL_END", "x".repeat(300 * 1024));
+    /// The body of one completed tool call, through a projector whose output bound is `bound`
+    /// (None: the real [TOOL_OUTPUT_READ_MAX_BYTES]).
+    fn completed_body(update: Value, bound: Option<usize>) -> TurnItemBody {
         let mut p = projector();
-        let mut out = Vec::new();
-        p.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "kind": "execute", "status": "completed", "rawInput": {"command": "cat"},
-            "rawOutput": {"stdout": big}}), &mut out);
-        p.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "d1", "title": "dump", "status": "completed",
-            "rawOutput": {"rows": vec!["y".repeat(1024); 300], "end": "TAIL_END"}}), &mut out);
-        let (_, completed) = started_and_completed(&out);
-        let texts: Vec<String> = completed
-            .iter()
-            .map(|item| match &item.body {
-                TurnItemBody::CommandExecution {
-                    output: Some(o), ..
-                } => o.clone(),
-                TurnItemBody::DynamicTool {
-                    output: Some(Value::String(o)),
-                    ..
-                } => o.clone(),
-                other => panic!("{other:?}"),
-            })
-            .collect();
-        assert_eq!(texts.len(), 2);
-        for text in texts {
-            assert!(text.len() <= TOOL_OUTPUT_MAX_BYTES, "{}", text.len());
-            assert!(text.starts_with(TOOL_OUTPUT_TRUNCATION_MARKER));
-            assert!(!text.contains("HEAD_CANARY"));
-            assert!(text.contains("TAIL_END"));
+        if let Some(bound) = bound {
+            p = p.with_output_read_max_bytes(bound);
         }
+        let mut out = Vec::new();
+        p.apply(&update, &mut out);
+        let (_, completed) = started_and_completed(&out);
+        completed[0].body.clone()
+    }
+
+    fn command_update(output: &str) -> Value {
+        json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "kind": "execute",
+            "status": "completed", "rawInput": {"command": "cat"}, "rawOutput": {"stdout": output}})
+    }
+
+    fn dynamic_update(raw_output: Value) -> Value {
+        json!({"sessionUpdate": "tool_call", "toolCallId": "d1", "title": "dump",
+            "status": "completed", "rawOutput": raw_output})
+    }
+
+    /// (output, outputOmitted) of a completed command.
+    fn command_output(output: &str, bound: Option<usize>) -> (Option<String>, Option<bool>) {
+        match completed_body(command_update(output), bound) {
+            TurnItemBody::CommandExecution {
+                output,
+                output_omitted,
+                ..
+            } => (output, output_omitted),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// (output, outputOmitted) of a completed dynamic tool.
+    fn dynamic_output(raw_output: Value, bound: Option<usize>) -> (Option<Value>, Option<bool>) {
+        match completed_body(dynamic_update(raw_output), bound) {
+            TurnItemBody::DynamicTool {
+                output,
+                output_omitted,
+                ..
+            } => (output, output_omitted),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Under the real 64 MiB bound a command's output over 256 KiB passes whole and uncut: the
+    /// store makes the one cut (its end).
+    #[test]
+    fn command_output_over_256_kib_passes_whole() {
+        let text = format!("HEAD_CANARY{}é TAIL_END", "x".repeat(300 * 1024));
+        assert_eq!(command_output(&text, None), (Some(text), None));
+    }
+
+    /// Under the real 64 MiB bound a dynamic tool's output over 8 MiB passes whole and uncut, a
+    /// string and any other value alike (a value stays a value): the store makes the one cut
+    /// (its start).
+    #[test]
+    fn dynamic_output_over_8_mib_passes_whole() {
+        let text = format!("a{}é TAIL_END", "é".repeat(4 * 1024 * 1024 + 8));
+        assert!(text.len() > 8 * 1024 * 1024);
+        assert_eq!(dynamic_output(json!(text), None), (Some(json!(text)), None));
+        let rows = json!({"rows": vec!["y".repeat(1024); 8 * 1024 + 8], "end": "TAIL_END"});
+        assert!(rows.to_string().len() > 8 * 1024 * 1024);
+        assert_eq!(dynamic_output(rows.clone(), None), (Some(rows), None));
+    }
+
+    /// Over the bound an output is never cut: it is omitted (no output, outputOmitted true). At
+    /// the bound it passes whole. A dynamic tool's value counts its strings and keys (the
+    /// store's definition), so one more key byte tips it over.
+    #[test]
+    fn output_over_the_bound_is_omitted_never_cut() {
+        const BOUND: usize = 64 * 1024;
+        let at = "x".repeat(BOUND);
+        let over = "x".repeat(BOUND + 1);
+        assert_eq!(command_output(&at, Some(BOUND)), (Some(at.clone()), None));
+        assert_eq!(command_output(&over, Some(BOUND)), (None, Some(true)));
+
+        assert_eq!(
+            dynamic_output(json!(at), Some(BOUND)),
+            (Some(json!(at)), None)
+        );
+        assert_eq!(dynamic_output(json!(over), Some(BOUND)), (None, Some(true)));
+        // Keys count, numbers and the JSON punctuation do not.
+        let rest = "y".repeat(BOUND - 1 - 3);
+        let fits = json!({"k": [rest, 12345, null, true], "abc": 1});
+        assert_eq!(
+            dynamic_output(fits.clone(), Some(BOUND)),
+            (Some(fits), None)
+        );
+        let rest = "y".repeat(BOUND - 1 - 3);
+        let tips = json!({"kk": [rest, 12345, null, true], "abc": 1});
+        assert_eq!(dynamic_output(tips, Some(BOUND)), (None, Some(true)));
+    }
+
+    /// Redaction reads the whole text before the bound is checked, and the bound counts the
+    /// redacted text: a secret at the start of a command's output over 256 KiB and at the end of
+    /// a tool's output is redacted, and output that only fits once redacted is kept whole.
+    #[test]
+    fn redaction_runs_on_the_whole_text_before_the_bound() {
+        let secret = format!("ghp_{}", "A".repeat(40));
+        let pad = "z".repeat(300 * 1024);
+        let raw = format!("{secret} {pad}");
+        let redacted = format!("[REDACTED] {pad}");
+        // Over the bound as reported, within it once redacted.
+        let bound = redacted.len();
+        assert!(raw.len() > bound);
+        assert_eq!(
+            command_output(&raw, Some(bound)),
+            (Some(redacted.clone()), None)
+        );
+        assert_eq!(command_output(&raw, Some(bound - 1)), (None, Some(true)));
+
+        let raw = json!({"note": format!("{pad} {secret} end")});
+        let redacted = json!({"note": format!("{pad} [REDACTED] end")});
+        let bound = 4 + pad.len() + " [REDACTED] end".len();
+        assert_eq!(
+            dynamic_output(raw.clone(), Some(bound)),
+            (Some(redacted), None)
+        );
+        assert_eq!(dynamic_output(raw, Some(bound - 1)), (None, Some(true)));
     }
 
     /// v1 kept a monitor's hydrated output as its output (setToolOutputText); here the output the

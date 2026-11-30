@@ -334,4 +334,119 @@ mod tests {
             "step 1 in production leaked [redacted]"
         );
     }
+
+    /// A token-shaped key goes through the credential text rules too, and two keys redacted
+    /// alike stay apart, each with its value.
+    #[test]
+    fn a_token_shaped_key_is_redacted_and_kept_apart() {
+        let (a, b) = (
+            format!("ghp_{}", "A".repeat(36)),
+            format!("ghp_{}", "B".repeat(36)),
+        );
+        let mut value = json!({ a.clone(): 1, b.clone(): 2, "plain": 3 });
+        ToolRedaction::new("tok-0123456789", None).scrub_output_value(&mut value);
+        let text = value.to_string();
+        assert!(
+            !text.contains(&a) && !text.contains(&b) && !text.contains("ghp_"),
+            "{text}"
+        );
+        let map = value.as_object().unwrap();
+        let mut values = vec![&map["[REDACTED]"], &map["[REDACTED] 2"]];
+        values.sort_by_key(|v| v.as_i64());
+        assert_eq!(values, [&json!(1), &json!(2)]);
+        assert_eq!(map["plain"], json!(3));
+    }
+
+    /// The store's re-redaction of a dynamic tool value (goat2-thread-store src/blob.rs
+    /// `redact_value` @f523012c5ed) without the read budget, restated: this crate does not depend
+    /// on the store. goat2-host tests/acp_output_seal.rs runs the real seal over the same output.
+    fn store_reseal(value: &mut Value) {
+        match value {
+            Value::String(s) => *s = goat2_secret_redaction::redact_text(s),
+            Value::Array(items) => items.iter_mut().for_each(store_reseal),
+            Value::Object(map) => {
+                for (key, mut v) in std::mem::take(map) {
+                    if goat2_secret_redaction::is_secret_name(&key) && !v.is_null() {
+                        v = Value::from(goat2_secret_redaction::replacement());
+                    } else {
+                        store_reseal(&mut v);
+                    }
+                    insert_apart(map, goat2_secret_redaction::redact_text(&key), v);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A dynamic tool value the engine scrubbed comes out of the store's re-redaction byte for
+    /// byte: a credential-named value reads the shared replacement, a session secret under one too.
+    #[test]
+    fn scrubbed_output_value_is_unchanged_by_the_store_reseal() {
+        let home = std::path::Path::new("/data/provider-homes/grok-2");
+        let redaction = ToolRedaction::new("tok-0123456789", Some(home))
+            .with_extra_secrets(["mcp-secret-value-42"]);
+        let mut value = json!({
+            "apiKey": "tok-0123456789",
+            "password": {"nested": "mcp-secret-value-42"},
+            "token": null,
+            "Authorization": "Bearer abcdefgh12345678",
+            "note": "uses tok-0123456789 and mcp-secret-value-42 at /data/provider-homes/grok-2/x",
+            "rows": [{"secret": "x"}, "Authorization: Bearer abcdefgh12345678", "?token=tok-0123456789"],
+            "tok-0123456789": "key is the token",
+            "text": "{\"apiKey\": \"tok-0123456789\"}\npassword: tok-0123456789",
+        });
+        redaction.scrub_output_value(&mut value);
+        let scrubbed = value.to_string();
+        for leak in [
+            "tok-0123456789",
+            "mcp-secret-value-42",
+            "abcdefgh12345678",
+            "/data/provider-homes",
+        ] {
+            assert!(!scrubbed.contains(leak), "{leak} in {scrubbed}");
+        }
+        let replacement = goat2_secret_redaction::replacement();
+        for key in ["apiKey", "password", "Authorization"] {
+            assert_eq!(value[key], json!(replacement), "{key}");
+        }
+        store_reseal(&mut value);
+        assert_eq!(value.to_string(), scrubbed);
+    }
+
+    /// The session's MCP token reads one form wherever it appears in an output, the Codex
+    /// driver's REDACTED_CREDENTIAL (goat2-engine-codex src/output.rs:18, pinned by its
+    /// tests/engine.rs `GOAT_TOKEN=[redacted]`): in a plain string, in an assignment and as a
+    /// key, text and value alike; the store's re-redaction leaves that form unchanged.
+    #[test]
+    fn the_session_token_reads_one_form_that_the_store_reseal_keeps() {
+        let token = "goat-mcp-TOKEN-0123456789";
+        let redaction = ToolRedaction::new(token, None);
+        let text = format!("said {token}\napiKey={token}\n{{\"{token}\": 1}}");
+        let scrubbed = redaction.scrub_output_text(&text);
+        assert_eq!(
+            scrubbed,
+            format!(
+                "said {REDACTED_CREDENTIAL}\napiKey={REDACTED_CREDENTIAL}\n{{\"{REDACTED_CREDENTIAL}\": 1}}"
+            )
+        );
+        assert_eq!(goat2_secret_redaction::redact_text(&scrubbed), scrubbed);
+
+        let mut value = json!({
+            "plain": format!("said {token}"),
+            "assignment": format!("apiKey={token}"),
+            token: "key is the token",
+        });
+        redaction.scrub_output_value(&mut value);
+        assert_eq!(
+            value,
+            json!({
+                "plain": format!("said {REDACTED_CREDENTIAL}"),
+                "assignment": format!("apiKey={REDACTED_CREDENTIAL}"),
+                REDACTED_CREDENTIAL: "key is the token",
+            })
+        );
+        let before = value.to_string();
+        store_reseal(&mut value);
+        assert_eq!(value.to_string(), before);
+    }
 }
