@@ -728,6 +728,12 @@ async fn start_launched(
     };
     let mut actor = actor;
     actor.arm_idle();
+    read_usage(
+        actor.conn.clone(),
+        actor.internal.clone(),
+        actor.usage.generation(),
+    )
+    .await;
     tokio::spawn(actor.run());
     Ok(EngineHandle {
         session: Box::new(CodexSession {
@@ -1121,6 +1127,30 @@ impl EngineSession for CodexSession {
     }
 }
 
+/// The account's limits once, as the session opens (src/usage.rs), so the composer ring has a
+/// value before the first turn. The request is written before this returns, so it comes before
+/// anything the actor sends (a fixed place in the session's frames); its answer arrives as
+/// [Internal::UsageRead], off the start path.
+async fn read_usage(conn: Connection, internal: mpsc::UnboundedSender<Internal>, generation: u64) {
+    let mut read = Box::pin(async move {
+        let read = conn
+            .request::<_, crate::usage::RateLimitsRead>(
+                methods::ACCOUNT_RATE_LIMITS_READ,
+                &Value::Null,
+            )
+            .await
+            .ok();
+        let _ = internal.send(Internal::UsageRead { generation, read });
+    });
+    // One poll runs the call up to its wait for the answer: the request is written by then.
+    std::future::poll_fn(|cx| {
+        let _ = read.as_mut().poll(cx);
+        std::task::Poll::Ready(())
+    })
+    .await;
+    tokio::spawn(read);
+}
+
 enum Internal {
     /// `status_gen` when the list was asked for: a status change since then makes it stale.
     TurnsListed {
@@ -1141,6 +1171,11 @@ enum Internal {
     SteerAnswered {
         steer: u64,
         result: Result<Value, CallError>,
+    },
+    /// The session's account/rateLimits/read, sent at `generation`; None when it failed.
+    UsageRead {
+        generation: u64,
+        read: Option<crate::usage::RateLimitsRead>,
     },
 }
 
@@ -2140,10 +2175,7 @@ impl Actor {
             Notification::RateLimitsUpdated(update) => {
                 self.usage.on_update(update);
                 let instance = goat2_contracts::ProviderInstanceId::new(self.instance.clone());
-                if let Some(usage) = self
-                    .usage
-                    .changed(&instance, crate::items::rfc3339_ms(now_ms()))
-                {
+                if let Some(usage) = self.usage.changed(&instance, now_ms()) {
                     self.emit(EngineEvent::ProviderUsage { usage });
                 }
             }
@@ -2586,6 +2618,16 @@ impl Actor {
                     return;
                 }
                 self.send_configured_turn_start(attempt, summary);
+            }
+            Internal::UsageRead { generation, read } => {
+                // A failed or timed-out read changes nothing (no status field yet, lane C C5-17).
+                if let Some(read) = read {
+                    self.usage.on_read(generation, read);
+                    let instance = goat2_contracts::ProviderInstanceId::new(self.instance.clone());
+                    if let Some(usage) = self.usage.changed(&instance, now_ms()) {
+                        self.emit(EngineEvent::ProviderUsage { usage });
+                    }
+                }
             }
             Internal::SteerAnswered { steer, result } => {
                 let Some(mut waiting) = self.steers.remove(&steer) else {

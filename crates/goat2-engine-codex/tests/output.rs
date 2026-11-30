@@ -234,3 +234,28 @@ fn a_credential_shaped_key_is_redacted_and_keys_never_merge() {
     numbers.sort();
     assert_eq!(numbers, [1, 2]);
 }
+/// The live rule replaces secrets in keys too, and two keys it makes alike stay apart: the
+/// session token as one key and its marker as another keep both values (pen-cc-01 and the
+/// final review of 13b).
+#[test]
+fn keys_the_live_rule_makes_alike_keep_both_values() {
+    use goat2_engine_codex::output::OutputRedaction;
+    let token = "session-token-0123456789";
+    let redaction = OutputRedaction::new(token, &["/Users/someone/private".to_string()]);
+    let mut value = serde_json::json!({"outer": {
+        token: 1,
+        "[redacted]": 2,
+        "/Users/someone/private": 3,
+        "plain": 4
+    }});
+    redaction.value_in_place(&mut value);
+    let outer = value["outer"].as_object().unwrap();
+    assert_eq!(outer.len(), 4, "{value}");
+    assert!(
+        !value.to_string().contains(token) && !value.to_string().contains("someone"),
+        "{value}"
+    );
+    let mut values: Vec<i64> = outer.values().map(|v| v.as_i64().unwrap()).collect();
+    values.sort();
+    assert_eq!(values, [1, 2, 3, 4]);
+}

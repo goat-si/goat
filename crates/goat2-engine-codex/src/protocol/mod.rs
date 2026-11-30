@@ -195,6 +195,7 @@ pub mod methods {
     pub const ACCOUNT_LOGIN_COMPLETED: &str = "account/login/completed";
     /// The account's rate limits changed (sparse, see crate::usage).
     pub const ACCOUNT_RATE_LIMITS_UPDATED: &str = "account/rateLimits/updated";
+    pub const ACCOUNT_RATE_LIMITS_READ: &str = "account/rateLimits/read";
 
     pub const COMMAND_APPROVAL: &str = "item/commandExecution/requestApproval";
     pub const FILE_CHANGE_APPROVAL: &str = "item/fileChange/requestApproval";

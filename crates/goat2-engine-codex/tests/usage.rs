@@ -44,6 +44,62 @@ fn free_and_go_plans_have_a_monthly_primary() {
         ids(&s),
         [("primary".to_string(), UsageWindowKind::Monthly, 100.0)]
     );
+    let go = snap(json!({"planType": "go", "primary": {"usedPercent": -5}}));
+    assert_eq!(
+        ids(&go),
+        [("primary".to_string(), UsageWindowKind::Monthly, 0.0)]
+    );
+}
+
+#[test]
+fn odd_but_schema_valid_frames_decode_and_map_like_v1() {
+    // Unknown plan, fractional percent, extra fields: decoded, not dropped.
+    let s = snap(
+        json!({"limitId": "", "planType": "plus_2027", "limitName": "x", "credits": null,
+        "primary": {"usedPercent": 12.5, "windowDurationMins": 0, "extra": true},
+        "secondary": {"usedPercent": 3, "windowDurationMins": -60}}),
+    );
+    let w = windows(&s);
+    // An empty limitId is the main allowance (v1 truthiness); 0 and negative lengths are taken
+    // as given, so both windows read as session windows.
+    assert_eq!(w.len(), 2);
+    assert_eq!(w[0].used_percent, 12.5);
+    assert_eq!(w[0].window_duration_mins, Some(0));
+    assert_eq!(w[1].kind, UsageWindowKind::Session);
+    assert_eq!(
+        w[1].window_duration_mins, None,
+        "negative has no u64 length"
+    );
+    // A length beyond the wire's safe integer is left out rather than failing the frame.
+    let huge =
+        snap(json!({"primary": {"usedPercent": 1, "windowDurationMins": 9007199254740992_i64}}));
+    assert_eq!(windows(&huge)[0].window_duration_mins, None);
+    assert_eq!(windows(&huge)[0].kind, UsageWindowKind::Monthly);
+    // An empty-limitId update merges into the main allowance.
+    let merged = merge(
+        Some(snap(json!({"primary": {"usedPercent": 1}}))),
+        snap(json!({"limitId": "", "primary": {"usedPercent": 2}})),
+    );
+    assert_eq!(ids(&merged.unwrap())[0].2, 2.0);
+}
+
+#[test]
+fn clearing_the_last_window_reaches_the_host_and_restoring_it_does_too() {
+    let instance = ProviderInstanceId::new("codex");
+    let mut usage = AccountUsage::default();
+    usage.on_update(snap(json!({"primary": {"usedPercent": 10}})));
+    assert_eq!(usage.changed(&instance, 1_000).unwrap().windows.len(), 1);
+    usage.on_update(snap(json!({"primary": null})));
+    let cleared = usage.changed(&instance, 2_000).expect("the clear goes out");
+    assert!(cleared.windows.is_empty());
+    assert!(usage.changed(&instance, 3_000).is_none(), "once");
+    usage.on_update(snap(json!({"primary": {"usedPercent": 10}})));
+    assert_eq!(usage.changed(&instance, 4_000).unwrap().windows.len(), 1);
+    // A repeat after a change is still quiet; a new value is not.
+    usage.on_update(snap(json!({"primary": {"usedPercent": 10}})));
+    assert!(usage.changed(&instance, 5_000).is_none());
+    usage.on_update(snap(json!({"primary": {"usedPercent": 11}})));
+    assert!(usage.changed(&instance, 6_000).is_some());
 }
 
 #[test]
@@ -92,20 +148,20 @@ fn the_host_gets_a_snapshot_only_when_windows_change() {
     let instance = ProviderInstanceId::new("codex");
     let mut usage = AccountUsage::default();
     assert!(
-        usage.changed(&instance, "t0".into()).is_none(),
+        usage.changed(&instance, 0_000).is_none(),
         "nothing known yet"
     );
     usage.on_update(snap(json!({"primary": {"usedPercent": 10}})));
-    let first = usage.changed(&instance, "t1".into()).unwrap();
+    let first = usage.changed(&instance, 1_000).unwrap();
     assert_eq!(first.provider_instance_id, instance);
-    assert_eq!(first.checked_at, "t1");
+    assert_eq!(first.checked_at, "1970-01-01T00:00:01.000Z");
     assert_eq!(first.windows.len(), 1);
     // A token tick repeating the same limits: nothing new.
     usage.on_update(snap(json!({"primary": {"usedPercent": 10}})));
-    assert!(usage.changed(&instance, "t2".into()).is_none());
+    assert!(usage.changed(&instance, 2_000).is_none());
     usage.on_update(snap(json!({"primary": {"usedPercent": 12}})));
     assert_eq!(
-        usage.changed(&instance, "t3".into()).unwrap().windows[0].used_percent,
+        usage.changed(&instance, 3_000).unwrap().windows[0].used_percent,
         12.0
     );
 }
@@ -124,7 +180,7 @@ fn a_read_answered_after_a_notification_does_not_overwrite_it() {
     let sent = usage.generation();
     usage.on_update(snap(json!({"primary": {"usedPercent": 55}})));
     usage.on_read(sent, read.clone());
-    let s = usage.changed(&instance, "t".into()).unwrap();
+    let s = usage.changed(&instance, 0).unwrap();
     assert_eq!(s.windows[0].used_percent, 55.0);
     assert_eq!(s.account_id.as_deref(), Some("acct-1"));
     // Answered with nothing newer: the codex entry of rateLimitsByLimitId wins over rateLimits.
@@ -132,7 +188,43 @@ fn a_read_answered_after_a_notification_does_not_overwrite_it() {
     let sent = fresh.generation();
     fresh.on_read(sent, read);
     assert_eq!(
-        fresh.changed(&instance, "t".into()).unwrap().windows[0].used_percent,
+        fresh.changed(&instance, 0).unwrap().windows[0].used_percent,
         30.0
     );
+}
+
+/// The same windows go out again once a minute has passed, so checkedAt says when they were
+/// last verified (lane E2's usage freshness; REVERIFY_MS); changed windows go out at once.
+#[test]
+fn unchanged_windows_are_verified_again_after_a_minute() {
+    use goat2_engine_codex::usage::REVERIFY_MS;
+    let instance = ProviderInstanceId::new("codex");
+    let mut usage = AccountUsage::default();
+    usage.on_update(snap(json!({"primary": {"usedPercent": 10}})));
+    let t0 = 1_795_900_000_000_i64;
+    let first = usage.changed(&instance, t0).unwrap();
+    usage.on_update(snap(json!({"primary": {"usedPercent": 10}})));
+    assert!(
+        usage.changed(&instance, t0 + REVERIFY_MS - 1).is_none(),
+        "within a minute"
+    );
+    let again = usage
+        .changed(&instance, t0 + REVERIFY_MS)
+        .expect("verified again");
+    assert_eq!(again.windows, first.windows);
+    assert!(
+        again.checked_at > first.checked_at,
+        "{} vs {}",
+        again.checked_at,
+        first.checked_at
+    );
+    // The minute counts from the last one handed over.
+    assert!(usage.changed(&instance, t0 + REVERIFY_MS + 1).is_none());
+    usage.on_update(snap(json!({"primary": {"usedPercent": 11}})));
+    assert!(
+        usage.changed(&instance, t0 + REVERIFY_MS + 2).is_some(),
+        "a change goes out at once"
+    );
+    // A clock that went back never re-sends early.
+    assert!(usage.changed(&instance, t0).is_none());
 }

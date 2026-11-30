@@ -82,7 +82,7 @@ impl OutputRedaction {
                 let entries = std::mem::take(map);
                 for (key, mut v) in entries {
                     self.value_in_place(&mut v);
-                    map.insert(self.replace_all(&key), v);
+                    insert_apart(map, self.replace_all(&key), v);
                 }
             }
             _ => {}
@@ -163,21 +163,31 @@ pub fn redact_credentials(value: &mut serde_json::Value) {
                 } else {
                     redact_credentials(&mut v);
                 }
-                // A key can be a credential too (pen-cc-02): it passes the text rules, and two
-                // keys redacted alike stay apart (the later one is numbered), so no value is lost.
-                let mut key = goat2_secret_redaction::redact_text(&key);
-                if map.contains_key(&key) {
-                    let mut n = 2;
-                    while map.contains_key(&format!("{key} {n}")) {
-                        n += 1;
-                    }
-                    key = format!("{key} {n}");
-                }
-                map.insert(key, v);
+                // A key can be a credential too (pen-cc-02): it passes the text rules.
+                insert_apart(map, goat2_secret_redaction::redact_text(&key), v);
             }
         }
         _ => {}
     }
+}
+
+/// Inserts under `key`, or under the first free "<key> 2", "<key> 3", ... when a key redacted
+/// alike is already there, so redaction never merges two entries and loses a value (pen-cc-01
+/// and the final review of 13b).
+fn insert_apart(
+    map: &mut serde_json::Map<String, serde_json::Value>,
+    key: String,
+    value: serde_json::Value,
+) {
+    let key = if map.contains_key(&key) {
+        (2..)
+            .map(|n| format!("{key} {n}"))
+            .find(|k| !map.contains_key(k))
+            .expect("a free key")
+    } else {
+        key
+    };
+    map.insert(key, value);
 }
 
 /// The parts of a tool call the log keeps (a goat_call's target and the compact output metadata)

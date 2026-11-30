@@ -2704,3 +2704,26 @@ async fn a_tool_calls_kept_target_and_metadata_never_show_the_session_token() {
     assert_eq!(items[1]["input"], json!({"path": "html.render"}));
     finish(h).await;
 }
+
+/// The session reads the account's limits once as it opens, so the composer ring has a value
+/// before the first turn (lane E2's usage freshness). The read is written before anything the
+/// actor sends; its answer reaches the host as a session-level ProviderUsage.
+#[tokio::test]
+async fn a_session_reads_its_accounts_limits_as_it_opens() {
+    let t = load("codex-0.167.0/basic.json");
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("thread/started"));
+    entries.push(expect(
+        json!({"id": 99, "method": "account/rateLimits/read"}),
+    ));
+    entries.push(emit(json!({"id": 99, "result": {"rateLimits": {
+        "limitId": "codex", "primary": {"usedPercent": 42, "windowDurationMins": 300, "resetsAt": 1_795_960_000}}}})));
+    let t = synthetic("usage-read", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    let events = until(&mut h, |e| matches!(e, EngineEvent::ProviderUsage { .. })).await;
+    let Some(EngineEvent::ProviderUsage { usage }) = events.last() else {
+        panic!("{events:#?}");
+    };
+    assert_eq!(usage.windows.len(), 1, "{usage:?}");
+    assert_eq!(usage.windows[0].used_percent, 42.0);
+    finish(h).await;
+}
