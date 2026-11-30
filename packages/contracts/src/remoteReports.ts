@@ -8,7 +8,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
-import { OrchestrationV2RunStatus } from "./orchestrationV2.ts";
+import { OrchestrationV2RunStatus, WorkspacePreparationAttempt } from "./orchestrationV2.ts";
 import { ThreadResultAttachments, ThreadResultOutcome } from "./threadResult.ts";
 import { TurnCapability } from "./composerContext.ts";
 import { ChannelWorkerObservation } from "./channelWorkerObservation.ts";
@@ -126,6 +126,7 @@ export type RemoteReportedOutcome = typeof RemoteReportedOutcome.Type;
 export const RemoteObservedRun = Schema.Struct({
   runId: RunId,
   status: OrchestrationV2RunStatus,
+  preparation: Schema.optional(WorkspacePreparationAttempt),
   summary: Schema.NullOr(Summary),
   /** Pending user-input questions on this run. An older GOAT omits it. */
   pendingRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
@@ -145,6 +146,7 @@ export type RemoteObservedRun = typeof RemoteObservedRun.Type;
 export const RemoteKnownRun = Schema.Struct({
   runId: RunId,
   status: Schema.String,
+  preparationGeneration: Schema.optional(NonNegativeInt),
   pendingRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
   holds: Schema.optional(RemoteRunHolds),
   observation: Schema.optional(ChannelWorkerObservation),

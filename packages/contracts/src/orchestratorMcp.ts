@@ -67,6 +67,7 @@ import {
   OrchestrationV2CreationSource,
   OrchestrationV2ProviderFailureClass,
   OrchestrationV2RunStatus,
+  WorkspacePreparationAttempt,
 } from "./orchestrationV2.ts";
 import { ProviderOptionSelection, ProviderOptionSelectionValue } from "./model.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
@@ -828,6 +829,7 @@ export const OrchestratorMcpThreadWaitResult = Schema.Struct({
   status: OrchestratorMcpThreadStatus,
   timedOut: Schema.Boolean,
   pendingRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
+  preparation: Schema.optional(WorkspacePreparationAttempt),
   /** When the waited run ended; absent while it runs, and from hosts that predate it. */
   completedAt: Schema.optional(IsoDateTime),
   /** The waited run's structured result, once that run has ended. */
