@@ -26,7 +26,6 @@ use std::{
 use tokio::sync::{Mutex, watch};
 
 mod catalog;
-#[allow(dead_code)] // Integration with workspace MCP handlers is pending.
 pub(crate) mod workspace_path;
 fn registry() -> &'static Vec<Value> {
     static VALUE: OnceLock<Vec<Value>> = OnceLock::new();
@@ -401,6 +400,14 @@ async fn dispatch(
             host.thread_send(caller, decode!(args, e, api::ThreadSendArgs))
                 .await
         }
+        "workspace.list" => {
+            host.workspace_list(caller, decode!(args, e, api::WorkspaceListArgs))
+                .await
+        }
+        "workspace.read" => {
+            host.workspace_read(caller, decode!(args, e, api::WorkspaceReadArgs))
+                .await
+        }
         "project.list" => {
             host.project_list(caller, decode!(args, e, goat2_contracts::ProjectListInput))
                 .await
@@ -547,6 +554,12 @@ impl Service {
             "thread.send" => {
                 serde_json::from_value::<api::ThreadSendArgs>(args.clone()).map(|_| ())
             }
+            "workspace.list" => {
+                serde_json::from_value::<api::WorkspaceListArgs>(args.clone()).map(|_| ())
+            }
+            "workspace.read" => {
+                serde_json::from_value::<api::WorkspaceReadArgs>(args.clone()).map(|_| ())
+            }
             // GOAT 2 reads projects on this machine only until Part 4 opens host routing.
             "project.list" | "project.read" if args.get("host").is_some() => {
                 return invalid(
@@ -597,6 +610,27 @@ impl Service {
         };
         if let Err(err) = valid {
             return invalid(e, err.to_string());
+        }
+        if path == "workspace.read" {
+            let a: api::WorkspaceReadArgs = serde_json::from_value(args.clone()).expect("decoded");
+            if a.path.len() > 4096
+                || a.path.trim().is_empty()
+                || !workspace_path::valid_agent_relative_path(&a.path, false)
+                || a.max_bytes.is_some_and(|n| !(1..=32768).contains(&n))
+                || a.offset.is_some_and(|n| n > 9_007_199_254_740_991)
+            {
+                return invalid(e, "Invalid workspace path or page range".into());
+            }
+        }
+        if path == "workspace.list" {
+            let a: api::WorkspaceListArgs = serde_json::from_value(args.clone()).expect("decoded");
+            if a.path.as_ref().is_some_and(|p| {
+                p.len() > 4096 || !workspace_path::valid_agent_relative_path(p, true)
+            }) || a.limit.is_some_and(|n| !(1..=200).contains(&n))
+                || a.cursor.as_ref().is_some_and(|c| c.len() > 8192)
+            {
+                return invalid(e, "Invalid workspace path or page range".into());
+            }
         }
         // v1's Schema length and integer checks, before any key is reserved.
         if path == "html.render"

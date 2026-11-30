@@ -21,6 +21,15 @@ struct Fake {
 }
 #[async_trait]
 impl McpHost for Fake {
+    async fn workspace_list(&self, _: &api::Caller, _: api::WorkspaceListArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("workspace.list");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn workspace_read(&self, _: &api::Caller, _: api::WorkspaceReadArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("workspace.read");
+        SurfaceResult::ok(json!({}))
+    }
+
     async fn project_list(
         &self,
         _: &api::Caller,
@@ -393,6 +402,8 @@ fn registry_examples_decode() {
             let decoded: Result<(), _> = match e["path"].as_str().unwrap() {
                 "thread.start" => serde_json::from_value::<api::ThreadStartArgs>(a).map(|_| ()),
                 "thread.send" => serde_json::from_value::<api::ThreadSendArgs>(a).map(|_| ()),
+                "workspace.list" => serde_json::from_value::<api::WorkspaceListArgs>(a).map(|_| ()),
+                "workspace.read" => serde_json::from_value::<api::WorkspaceReadArgs>(a).map(|_| ()),
                 "project.list" => {
                     serde_json::from_value::<goat2_contracts::ProjectListInput>(a).map(|_| ())
                 }
@@ -529,6 +540,8 @@ fn registry_schema_fields_match_structs() {
         match e["path"].as_str().unwrap() {
             "thread.start" => fields::<api::ThreadStartArgs>(e),
             "thread.send" => fields::<api::ThreadSendArgs>(e),
+            "workspace.list" => fields::<api::WorkspaceListArgs>(e),
+            "workspace.read" => fields::<api::WorkspaceReadArgs>(e),
             "project.list" => fields::<goat2_contracts::ProjectListInput>(e),
             "project.read" => fields::<goat2_contracts::ProjectReadInput>(e),
             "thread.read" => fields::<api::ThreadReadArgs>(e),
@@ -599,7 +612,9 @@ async fn every_canonical_example_reaches_a_handler() {
                     );
                     assert_eq!(&recorded[before..], &["thread.start"]);
                 }
-                "project.list"
+                "workspace.list"
+                | "workspace.read"
+                | "project.list"
                 | "project.read"
                 | "thread.send"
                 | "thread.read"
@@ -981,4 +996,29 @@ async fn an_uncertain_failure_replays_as_unknown_in_memory_too() {
     let r = call(&url, "good", "goat_call", uncertain).await;
     assert_eq!(r["error"]["reason"], "outcome_unknown", "{r}");
     assert_eq!(host.calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn workspace_bad_args_never_reach_host() {
+    let (url, host) = serve().await;
+    for args in [
+        json!({"path":"a", "maxBytes":0}),
+        json!({"path":"a", "maxBytes":32769}),
+        json!({"path":"/etc/passwd"}),
+        json!({"path":"../a"}),
+        json!({"path":".git/config"}),
+        json!({"path":"a", "unknown":true}),
+        json!({"path":"a", "host":"remote"}),
+    ] {
+        let before = host.routes.lock().unwrap().len();
+        let result = call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path":"workspace.read", "args":args}),
+        )
+        .await;
+        assert_eq!(result["error"]["reason"], "invalid_params", "{result}");
+        assert_eq!(host.routes.lock().unwrap().len(), before);
+    }
 }
