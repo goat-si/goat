@@ -1,3 +1,4 @@
+import { countStatusEntries, parseWorktreeRecords } from "./worktreePorcelain.ts";
 import {
   OrchestratorMcpFailure,
   type OrchestrationV2ThreadShell,
@@ -147,44 +148,6 @@ export function worktreeThreadBusy(thread: OrchestrationV2ThreadShell, nowMs: nu
   );
 }
 
-interface WorktreeRecord {
-  readonly path: string;
-  readonly head: string | null;
-  readonly branch: string | null;
-  readonly bare: boolean;
-  readonly prunable: boolean;
-}
-
-/** Parses `git worktree list --porcelain -z`: one record per worktree, each ended by an empty field. */
-function parseWorktreeRecords(stdout: string): ReadonlyArray<WorktreeRecord> {
-  return stdout.split("\0\0").flatMap((record) => {
-    const fields = record.split("\0");
-    const worktree = fields.find((field) => field.startsWith("worktree "));
-    if (worktree === undefined) return [];
-    const branch = fields.find((field) => field.startsWith("branch "))?.slice("branch ".length);
-    return [
-      {
-        path: worktree.slice("worktree ".length),
-        head: fields.find((field) => field.startsWith("HEAD "))?.slice("HEAD ".length) ?? null,
-        branch: branch?.startsWith("refs/heads/") ? branch.slice("refs/heads/".length) : null,
-        bare: fields.includes("bare"),
-        prunable: fields.some((field) => field.startsWith("prunable")),
-      },
-    ];
-  });
-}
-
-/** Counts `git status --porcelain=v1 -z` entries; a rename or copy carries its source as an extra field. */
-function countStatusEntries(stdout: string): number {
-  const records = stdout.split("\0").filter(Boolean);
-  let count = 0;
-  for (let index = 0; index < records.length; index++) {
-    count++;
-    if (/^[RC]|^.[RC]/.test(records[index]!)) index++;
-  }
-  return count;
-}
-
 interface WorktreeFacts {
   readonly entry: WorktreeMcpInventoryEntry;
   readonly head: string | null;
@@ -314,7 +277,7 @@ const make = Effect.gen(function* () {
   });
 
   /** Every worktree of the repository at `cwd`, or null when it is not a repository. */
-  const scanRepository = Effect.fn("WorktreeInventory.scanRepository")(function* (
+  const listRepository = Effect.fn("WorktreeInventory.listRepository")(function* (
     cwd: string,
     context: ScanContext,
   ) {
@@ -325,77 +288,83 @@ const make = Effect.gen(function* () {
     const first = records[0];
     if (first === undefined) return null;
     const repository = path.resolve(cwd, first.path);
-    return yield* Effect.forEach(
-      records.filter((record) => !record.bare),
-      (record) =>
-        Effect.gen(function* () {
-          const worktreePath = path.resolve(cwd, record.path);
-          const key = yield* real(worktreePath);
-          const shells = threadsWithin(context, key);
-          const missing =
-            record.prunable ||
-            !(yield* fs.exists(worktreePath).pipe(Effect.orElseSucceed(() => false)));
-          const status = missing
-            ? null
-            : yield* gitRead(worktreePath, [
-                "status",
-                "--porcelain=v1",
-                "-z",
-                "--untracked-files=normal",
-                "--ignore-submodules=none",
-              ]);
-          const ahead =
-            record.head === null
+    return records
+      .filter((record) => !record.bare)
+      .map((record) => {
+        const worktreePath = path.resolve(cwd, record.path);
+        return {
+          path: worktreePath,
+          repository,
+          main: record === first,
+          inspect: Effect.gen(function* () {
+            const key = yield* real(worktreePath);
+            const shells = threadsWithin(context, key);
+            const missing =
+              record.prunable ||
+              !(yield* fs.exists(worktreePath).pipe(Effect.orElseSucceed(() => false)));
+            const status = missing
               ? null
-              : yield* gitRead(repository, [
-                  "rev-list",
-                  "--count",
-                  record.head,
-                  "--not",
-                  "--remotes",
+              : yield* gitRead(worktreePath, [
+                  "status",
+                  "--porcelain=v1",
+                  "-z",
+                  "--untracked-files=normal",
+                  "--ignore-submodules=none",
                 ]);
-          const aheadCount = ahead === null ? null : Number.parseInt(ahead.stdout.trim(), 10);
-          const entry: WorktreeMcpInventoryEntry = {
-            path: worktreePath,
-            repository,
-            branch: record.branch,
-            main: record === first,
-            missing,
-            managed: context.managedRoots.some((root) =>
-              isManagedWorktreeLocation(root, key, path),
-            ),
-            threads: shells.map((thread) => ({
-              threadId: thread.id,
-              title: thread.title,
-              status: thread.status,
-              archived: context.archivedIds.has(thread.id),
-              busy: worktreeThreadBusy(thread, context.nowMs),
-            })),
-            dirtyCount:
-              status === null || status.stdoutTruncated ? null : countStatusEntries(status.stdout),
-            aheadCount: aheadCount === null || Number.isNaN(aheadCount) ? null : aheadCount,
-          };
-          return {
-            entry,
-            head: record.head,
-            holdsProject: context.projectRoots.some((root) => within(key, root)),
-            leaseKeys: [
-              ...new Set([
-                worktreePath,
-                ...shells.map((thread) => path.resolve(thread.worktreePath!)),
-              ]),
-            ].toSorted(),
-            threadCheckouts: new Map(
-              shells.flatMap((thread) =>
-                thread.worktreePath === null
-                  ? []
-                  : [[thread.id, { path: thread.worktreePath, branch: thread.branch }] as const],
+            const ahead =
+              record.head === null
+                ? null
+                : yield* gitRead(repository, [
+                    "rev-list",
+                    "--count",
+                    record.head,
+                    "--not",
+                    "--remotes",
+                  ]);
+            const aheadCount = ahead === null ? null : Number.parseInt(ahead.stdout.trim(), 10);
+            const entry: WorktreeMcpInventoryEntry = {
+              path: worktreePath,
+              repository,
+              branch: record.branch,
+              main: record === first,
+              missing,
+              managed: context.managedRoots.some((root) =>
+                isManagedWorktreeLocation(root, key, path),
               ),
-            ),
-          } satisfies WorktreeFacts;
-        }),
-      { concurrency: 8 },
-    );
+              threads: shells.map((thread) => ({
+                threadId: thread.id,
+                title: thread.title,
+                status: thread.status,
+                archived: context.archivedIds.has(thread.id),
+                busy: worktreeThreadBusy(thread, context.nowMs),
+              })),
+              dirtyCount:
+                status === null || status.stdoutTruncated
+                  ? null
+                  : countStatusEntries(status.stdout),
+              aheadCount: aheadCount === null || Number.isNaN(aheadCount) ? null : aheadCount,
+            };
+            return {
+              entry,
+              head: record.head,
+              holdsProject: context.projectRoots.some((root) => within(key, root)),
+              leaseKeys: [
+                ...new Set([
+                  worktreePath,
+                  ...shells.map((thread) => path.resolve(thread.worktreePath!)),
+                ]),
+              ].toSorted(),
+              threadCheckouts: new Map(
+                shells.flatMap((thread) =>
+                  thread.worktreePath === null
+                    ? []
+                    : [[thread.id, { path: thread.worktreePath, branch: thread.branch }] as const],
+                ),
+              ),
+            } satisfies WorktreeFacts;
+          }),
+        };
+      });
   });
 
   /** The main checkout of the repository at `cwd`, canonical, or null when it is none. */
@@ -414,7 +383,7 @@ const make = Effect.gen(function* () {
    * Only registered projects' repositories count: these tools must never reach
    * a checkout GOAT does not manage.
    */
-  const scan = Effect.fn("WorktreeInventory.scan")(function* (repo: string | undefined) {
+  const list = Effect.fn("WorktreeInventory.list")(function* (repo: string | undefined) {
     const { context, repositories } = yield* loadContext;
     if (repo !== undefined) {
       if (!path.isAbsolute(repo))
@@ -429,20 +398,32 @@ const make = Effect.gen(function* () {
           repo +
             ` is not a repository of a GOAT project. ${goatCallText("project.list")} lists them.`,
         );
-      return (yield* scanRepository(repo, context)) ?? [];
+      return (yield* listRepository(repo, context)) ?? [];
     }
     const seen = new Set<string>();
-    const facts: Array<WorktreeFacts> = [];
+    const entries: Array<{
+      path: string;
+      repository: string;
+      main: boolean;
+      inspect: Effect.Effect<WorktreeFacts>;
+    }> = [];
     for (const root of repositories) {
-      const scanned = yield* scanRepository(root, context);
+      const scanned = yield* listRepository(root, context);
       if (scanned === null) continue;
-      const repository = scanned[0]?.entry.repository;
+      const repository = scanned[0]?.repository;
       if (repository === undefined || seen.has(repository)) continue;
       seen.add(repository);
-      facts.push(...scanned);
+      entries.push(...scanned);
     }
-    return facts;
+    return entries;
   });
+
+  const scan = (repo: string | undefined) =>
+    list(repo).pipe(
+      Effect.flatMap((entries) =>
+        Effect.forEach(entries, (entry) => entry.inspect, { concurrency: 8 }),
+      ),
+    );
 
   /**
    * Why the worktree's commits survive its removal, or null when some exist
@@ -532,8 +513,9 @@ const make = Effect.gen(function* () {
   const reread = (repository: string, key: string) =>
     Effect.gen(function* () {
       const { context } = yield* loadContext;
-      const scanned = (yield* scanRepository(repository, context)) ?? [];
-      for (const facts of scanned) if ((yield* real(facts.entry.path)) === key) return facts;
+      const entries = (yield* listRepository(repository, context)) ?? [];
+      for (const entry of entries)
+        if ((yield* real(entry.path)) === key) return yield* entry.inspect;
       return null;
     });
 
@@ -638,6 +620,7 @@ const make = Effect.gen(function* () {
       readonly deleteBranch: boolean;
       readonly deleteUnsavedBranch: boolean;
     },
+    blocker = hardBlocker,
   ) {
     const key = yield* real(target.entry.path);
     // Holding the worktree whole keeps out threads bound inside it, here and in other GOAT servers.
@@ -652,7 +635,7 @@ const make = Effect.gen(function* () {
           );
         const refuse = (reason: string) =>
           failure("invalid_request", "Refused to remove " + facts.entry.path + ": " + reason + ".");
-        const hard = hardBlocker(facts);
+        const hard = blocker(facts);
         if (hard !== null) return yield* refuse(hard);
         const work = yield* unsavedWork(facts);
         if (work.blocker !== null && !options.force)
@@ -840,13 +823,14 @@ const make = Effect.gen(function* () {
     waited: boolean,
   ) {
     const dryRun = input.dryRun !== false;
-    const facts = yield* scan(input.repo);
+    const entries = dryRun
+      ? (yield* scan(input.repo)).map((fact) => ({ ...fact.entry, inspect: Effect.succeed(fact) }))
+      : yield* list(input.repo);
     if (!dryRun) {
-      scope.listed = facts.filter((fact) => !fact.entry.main).map((fact) => fact.entry.path);
-      facts.sort((a, b) => {
-        const order =
-          (scope.lastStart.get(a.entry.path) ?? 0) - (scope.lastStart.get(b.entry.path) ?? 0);
-        return order || a.entry.path.localeCompare(b.entry.path);
+      scope.listed = entries.filter((entry) => !entry.main).map((entry) => entry.path);
+      entries.sort((a, b) => {
+        const order = (scope.lastStart.get(a.path) ?? 0) - (scope.lastStart.get(b.path) ?? 0);
+        return order || a.path.localeCompare(b.path);
       });
     }
     const removed: Array<WorktreeMcpCleanupEntry> = [];
@@ -855,21 +839,22 @@ const make = Effect.gen(function* () {
     let checked = waited;
     // A worktree counts as decided only once its check finished, so an interrupted call leaves it.
     let deciding: string | null = null;
-    for (const fact of facts) {
+    for (const candidate of entries) {
       if (deciding !== null) scope.decided.add(deciding);
       deciding = null;
-      if (fact.entry.main) continue;
+      if (candidate.main) continue;
       // A call that did not wait checks at least one worktree, so a slow scan cannot stall repeats;
       // one that waited follows a sweep that made progress.
       if (!dryRun && checked && (yield* Clock.currentTimeMillis) >= deadline) {
-        if (!scope.decided.has(fact.entry.path)) remaining++;
+        if (!scope.decided.has(candidate.path)) remaining++;
         continue;
       }
       checked = true;
       if (!dryRun) {
-        scope.lastStart.set(fact.entry.path, ++checkSequence);
-        deciding = fact.entry.path;
+        scope.lastStart.set(candidate.path, ++checkSequence);
+        deciding = candidate.path;
       }
+      const fact = yield* candidate.inspect;
       const entry = { path: fact.entry.path, branch: fact.entry.branch };
       const blocker = sweepBlocker(fact);
       if (blocker !== null) {
@@ -886,11 +871,15 @@ const make = Effect.gen(function* () {
         removed.push({ ...entry, reason });
         continue;
       }
-      yield* removeChecked(fact, {
-        force: false,
-        deleteBranch: false,
-        deleteUnsavedBranch: false,
-      }).pipe(
+      yield* removeChecked(
+        fact,
+        {
+          force: false,
+          deleteBranch: false,
+          deleteUnsavedBranch: false,
+        },
+        sweepBlocker,
+      ).pipe(
         Effect.match({
           onFailure: (error) => kept.push({ ...entry, reason: error.message }),
           onSuccess: () => removed.push({ ...entry, reason }),
