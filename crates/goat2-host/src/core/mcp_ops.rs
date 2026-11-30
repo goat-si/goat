@@ -413,15 +413,16 @@ impl McpHost for Host {
             let Ok(root_real) = std::fs::canonicalize(&root) else {
                 return agent_path_refusal(AgentPathError::Invalid);
             };
-            // A content search reads files before its results can be checked, and its walk does
-            // not skip the host data folder; in a workspace that contains that folder, a file
-            // swapped between the read and the check could leak private text (review r6 round 2
-            // P1). Refused there until the search walk excludes the data folder itself.
-            if args.kind.as_deref() == Some("content") && private.inside(&root_real) {
+            // The search walk does not skip the host data folder: it would read and count files
+            // there before any result can be checked, so even filtered answers (matches, the
+            // truncated flag) could reveal what the folder holds (pre-merge review rounds 2-3).
+            // A workspace that contains the data folder, or sits in its private part, cannot be
+            // searched until the walk excludes that folder itself.
+            if private.inside(&root_real) || private.contains(&root_real, &root_real) {
                 return err(
                     ErrorCode::FailedPrecondition,
                     "workspace_contains_host_data",
-                    "Content search is not available in a workspace that contains GOAT's data folder; search by name or pick a narrower workspace",
+                    "Search is not available in a workspace that contains GOAT's data folder; pick a narrower workspace",
                 );
             }
             // Paths in the host data folder never appear, even when the workspace contains it:
