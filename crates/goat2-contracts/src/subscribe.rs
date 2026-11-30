@@ -2047,8 +2047,11 @@ pub enum ClientFrame {
     /// phone's key leaves the Pen client list in one change and its open streams close at once. A lost phone's revoke
     /// is this command, and it never fails toward keeping access: the phones are dropped and their streams closed even
     /// when the list cannot be saved, and the save failure is reported after (code `internal`, reason
-    /// `phones_not_saved`). Ids not listed are ignored (removing is idempotent). Local UI socket only. Success:
-    /// command_result with an empty value; deduplicated by clientRequestId.
+    /// `phones_not_saved`). When the Pen node does not take the smaller list (unreachable or refused), the phones are
+    /// still dropped here and refused by this host's phone router, the host keeps sending the list until the node takes
+    /// it, and the command answers code `unavailable`, reason `phones_not_revoked_at_node`, retryable, passing (a
+    /// resend runs again and reports the node's state then). Ids not listed are ignored (removing is idempotent).
+    /// Local UI socket only. Success: command_result with an empty value; deduplicated by clientRequestId.
     #[serde(deserialize_with = "closed_remove_phones")]
     #[schemars(extend("additionalProperties" = false))]
     RemovePhones {

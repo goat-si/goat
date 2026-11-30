@@ -1,0 +1,454 @@
+use super::*;
+use goat2_mesh::pen::{ServiceKey, register_on};
+use std::sync::atomic::{AtomicBool, Ordering};
+use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+
+const KEY_A: &str = "ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY";
+const KEY_B: &str = "iIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIg";
+const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+fn phone(id: &str, key: &str) -> StoredPhone {
+    StoredPhone {
+        id: id.into(),
+        noise_pub: key.into(),
+        name: "Pixel".into(),
+        platform: "android".into(),
+        paired_at: "2026-11-30T09:00:00Z".into(),
+        last_seen_at: None,
+    }
+}
+
+fn seed(dir: &Path, phones: &[StoredPhone]) {
+    std::fs::create_dir_all(dir.join("mesh")).unwrap();
+    std::fs::write(
+        dir.join("mesh/phones.json"),
+        serde_json::to_vec(&serde_json::json!({ "phones": phones })).unwrap(),
+    )
+    .unwrap();
+}
+
+/// A Pen node stand-in: registers, then answers every service.clients with its gen and records the lines.
+async fn node() -> (
+    Arc<Registration>,
+    tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+) {
+    let (reg, lines, _) = node_ctl().await;
+    (reg, lines)
+}
+
+/// The same stand-in, whose service.clients answers turn to refusals while the flag is set; it answers
+/// service.invite with the invite's id.
+async fn node_ctl() -> (
+    Arc<Registration>,
+    tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+    Arc<AtomicBool>,
+) {
+    let refuse = Arc::new(AtomicBool::new(false));
+    let refusing = refuse.clone();
+    let (a, b) = tokio::io::duplex(1 << 16);
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut r = BufReader::new(b);
+        let mut line = String::new();
+        r.read_line(&mut line).await.unwrap();
+        r.get_mut()
+            .write_all(b"{\"t\":\"registered\",\"id\":\"r1\",\"name\":\"goat2\",\"port\":1}\n")
+            .await
+            .unwrap();
+        loop {
+            let mut op = String::new();
+            if r.read_line(&mut op).await.unwrap_or(0) == 0 {
+                return;
+            }
+            let v: serde_json::Value = serde_json::from_str(&op).unwrap();
+            let answer = if v["op"] == "service.invite" {
+                serde_json::json!({"t": "invite", "id": v["id"]})
+            } else if refusing.load(Ordering::SeqCst) {
+                serde_json::json!({"t": "refused", "op": "service.clients", "reason": "no"})
+            } else {
+                serde_json::json!({"t": "clients", "gen": v["gen"]})
+            };
+            let _ = tx.send(v);
+            r.get_mut()
+                .write_all(format!("{answer}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+    });
+    let reg = register_on(a, "goat2", 1, &ServiceKey::random())
+        .await
+        .unwrap();
+    (Arc::new(reg), rx, refuse)
+}
+
+fn ids(line: &serde_json::Value) -> Vec<String> {
+    line["clients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// The list survives a restart; a file that does not parse is moved aside and the store starts empty.
+#[test]
+fn the_list_is_kept_on_disk_and_an_unparsable_file_is_moved_aside() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path(), &[phone(B, KEY_B), phone(A, KEY_A)]);
+    let phones = Arc::new(Phones::load(dir.path()));
+    let rows = phones.rows();
+    assert_eq!(
+        rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+        [A, B],
+        "sorted by id"
+    );
+    std::fs::write(dir.path().join("mesh/phones.json"), b"{not json").unwrap();
+    let phones = Arc::new(Phones::load(dir.path()));
+    assert!(phones.rows().is_empty());
+    let aside = std::fs::read_dir(dir.path().join("mesh"))
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("phones.json.unreadable-")
+        })
+        .count();
+    assert_eq!(aside, 1);
+    assert!(
+        matches!(phones.store, Store::File { .. }),
+        "a moved-aside file leaves the store writable"
+    );
+}
+
+/// A new registration gets the whole list at once; removing sends the smaller list with a larger gen (kept on disk,
+/// never below the time) and updates the feed; ids not listed are ignored.
+#[tokio::test]
+async fn attach_sends_the_list_and_remove_revokes_at_the_node_first() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path(), &[phone(A, KEY_A), phone(B, KEY_B)]);
+    let phones = Arc::new(Phones::load(dir.path()));
+    let mut feed = phones.subscribe();
+    let (reg, mut lines) = node().await;
+    let before = now_ms();
+    phones.attach(reg).await;
+    let first = lines.recv().await.unwrap();
+    assert_eq!(first["op"], "service.clients");
+    assert_eq!(ids(&first), [A, B]);
+    assert_eq!(first["clients"][0]["noisePub"], KEY_A);
+    let gen1 = first["gen"].as_u64().unwrap();
+    assert!(gen1 >= before, "never below the time in ms");
+    phones
+        .remove(&[A.into(), "cccccccccccccccccccccccccc".into()])
+        .await
+        .unwrap();
+    let second = lines.recv().await.unwrap();
+    assert_eq!(ids(&second), [B]);
+    assert!(second["gen"].as_u64().unwrap() > gen1);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("mesh/phones.gen")).unwrap(),
+        second["gen"].to_string()
+    );
+    feed.changed().await.unwrap();
+    assert_eq!(
+        feed.borrow()
+            .iter()
+            .map(|r| r.id.as_str())
+            .collect::<Vec<_>>(),
+        [B]
+    );
+    // saved: a restart reads the smaller list
+    assert_eq!(Phones::load(dir.path()).rows().len(), 1);
+    // nothing listed: nothing to send
+    phones
+        .remove(&["cccccccccccccccccccccccccc".into()])
+        .await
+        .unwrap();
+    assert!(lines.try_recv().is_err());
+}
+
+/// Lane E: removing fails toward revoking. With a list that cannot be saved, the phone still leaves memory and the
+/// node's list, and the failure is reported after.
+#[tokio::test]
+async fn a_removal_that_cannot_be_saved_still_revokes() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path(), &[phone(A, KEY_A)]);
+    let phones = Arc::new(Phones::load(dir.path()));
+    let (reg, mut lines) = node().await;
+    phones.attach(reg).await;
+    lines.recv().await.unwrap();
+    // the folder becomes a file: the save fails
+    std::fs::remove_dir_all(dir.path().join("mesh")).unwrap();
+    std::fs::write(dir.path().join("mesh"), b"x").unwrap();
+    assert_eq!(phones.remove(&[A.into()]).await, Err(RemoveError::NotSaved));
+    assert!(
+        ids(&lines.recv().await.unwrap()).is_empty(),
+        "revoked at the node anyway"
+    );
+    assert!(phones.rows().is_empty());
+}
+
+const RELAY: &str = "https://goat2-pen-relay.pos090001.workers.dev";
+const NODE: &str = "cc5gqlek2e2rhfy6rnliqgvlrm";
+
+fn node_info(relays: &[&str]) -> NodeInfo {
+    NodeInfo {
+        channel: PenChannel::Release,
+        node_id: NODE.into(),
+        noise_pub: [7; 32],
+        relays: relays.iter().map(|r| (*r).to_owned()).collect(),
+    }
+}
+
+fn file_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir.join("mesh"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// R-A's parser rules for pen/internal/relays (TestParseSkipsCommentsAndBlankLines).
+#[test]
+fn relay_lists_parse_like_pen() {
+    assert_eq!(
+        parse_relays("# head\n\n https://a.example  # trailing\r\nhttps://b.example\n"),
+        ["https://a.example", "https://b.example"]
+    );
+    assert_eq!(allowed_relays(PenChannel::Release), [RELAY]);
+}
+
+/// cc-03 on 9942f1b53cc (P3): an entry the node would refuse makes the file unreadable (moved aside), and the two
+/// files never share a temp name.
+#[tokio::test]
+async fn a_bad_stored_entry_moves_the_file_aside_and_writes_use_their_own_temp_names() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path(), &[phone(A, "not-a-key")]);
+    let phones = Arc::new(Phones::load(dir.path()));
+    assert!(phones.rows().is_empty());
+    assert!(
+        file_names(dir.path())
+            .iter()
+            .any(|n| n.starts_with("phones.json.unreadable-"))
+    );
+    let (reg, mut lines) = node().await;
+    phones.attach(reg).await;
+    lines.recv().await.unwrap();
+    phones.set_node(Some(node_info(&[RELAY])));
+    phones.create_invite().await.unwrap();
+    assert!(
+        !file_names(dir.path()).iter().any(|n| n.ends_with(".tmp")),
+        "{:?}",
+        file_names(dir.path())
+    );
+}
+
+/// Lane E and cc-03 on 9942f1b53cc: a removal the node does not take is reported (and stays reported on a repeat
+/// until the node takes the list), the Pen service is asked for a new registration, and the host stops listing the
+/// phone at once. The next registration gets the smaller list.
+#[tokio::test(start_paused = true)]
+async fn a_list_the_node_does_not_take_is_reported_and_registers_again() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path(), &[phone(A, KEY_A), phone(B, KEY_B)]);
+    let phones = Arc::new(Phones::load(dir.path()));
+    let (reg, mut lines, refuse) = node_ctl().await;
+    phones.attach(reg).await;
+    lines.recv().await.unwrap();
+    refuse.store(true, Ordering::SeqCst);
+    assert_eq!(
+        phones.remove(&[A.into()]).await,
+        Err(RemoveError::NotRevokedAtNode)
+    );
+    assert_eq!(ids(&lines.recv().await.unwrap()), [B]);
+    assert!(!phones.lists(A, KEY_A), "the host refuses it itself");
+    tokio::time::timeout(std::time::Duration::from_secs(1), phones.rejoin_wanted())
+        .await
+        .expect("a new registration is asked for");
+    assert_eq!(
+        phones.remove(&[A.into()]).await,
+        Err(RemoveError::NotRevokedAtNode),
+        "a repeat reports the node's state"
+    );
+    // the run ends and a new registration starts
+    phones.detach();
+    let (reg, mut lines, _) = node_ctl().await;
+    phones.attach(reg).await;
+    assert_eq!(ids(&lines.recv().await.unwrap()), [B]);
+    for _ in 0..120 {
+        if !phones.resending.load(Ordering::SeqCst) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    assert_eq!(phones.remove(&[A.into()]).await, Ok(()));
+}
+
+/// An invite needs a registration, a node and a relay a phone may dial; it names only allowed relays, never shows its
+/// QR in Debug, and a pairing on it is listed once accepted (durably, sent to the node, answered once).
+#[tokio::test]
+async fn an_invite_names_allowed_relays_and_an_accepted_pairing_is_listed_once() {
+    use base64::Engine as _;
+    let dir = tempfile::tempdir().unwrap();
+    let phones = Arc::new(Phones::load(dir.path()));
+    assert!(matches!(
+        phones.create_invite().await,
+        Err(InviteError::NotAvailable)
+    ));
+    let (reg, mut lines) = node().await;
+    phones.attach(reg).await;
+    lines.recv().await.unwrap();
+    phones.set_node(Some(node_info(&["https://other.example"])));
+    assert!(matches!(
+        phones.create_invite().await,
+        Err(InviteError::NoRelay)
+    ));
+    phones.set_node(Some(node_info(&["https://other.example", RELAY])));
+    let invite = phones.create_invite().await.unwrap();
+    let op = lines.recv().await.unwrap();
+    assert_eq!(op["op"], "service.invite");
+    assert_eq!(op["id"], invite.invite_id.as_str());
+    let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(invite.qr.strip_prefix("goat://pair?pen=").unwrap())
+        .unwrap();
+    let text = String::from_utf8_lossy(&payload);
+    assert!(text.contains("goat2-pen-relay.pos090001.workers.dev"));
+    assert!(!text.contains("other.example"));
+    assert!(!format!("{invite:?}").contains(&invite.qr));
+
+    let mut events = phones.pairing_events();
+    assert!(
+        phones
+            .start_pairing(
+                "AAAAAAAAAAAAAAAA",
+                KEY_A,
+                "1".into(),
+                "x".into(),
+                "y".into(),
+                None
+            )
+            .is_none(),
+        "only on the live invite"
+    );
+    let (pairing, decided) = phones
+        .start_pairing(
+            &invite.invite_id,
+            KEY_A,
+            "123456".into(),
+            "Pixel".into(),
+            "android".into(),
+            None,
+        )
+        .unwrap();
+    assert!(matches!(events.recv().await.unwrap(), PairingEvent::Started(v) if v.code == "123456"));
+    assert_eq!(phones.waiting().len(), 1);
+    phones.answer(&pairing, true).await.unwrap();
+    let clients = lines.recv().await.unwrap();
+    assert_eq!(clients["clients"][0]["noisePub"], KEY_A);
+    let Some(Decision::Accepted { device_id }) = decided.borrow().clone() else {
+        panic!("accepted")
+    };
+    assert!(phones.lists(&device_id, KEY_A));
+    assert_eq!(Phones::load(dir.path()).rows()[0].id, device_id, "saved");
+    assert_eq!(
+        events.recv().await.unwrap(),
+        PairingEvent::Ended {
+            pairing_id: pairing.clone(),
+            outcome: PhonePairingOutcome::Accepted
+        }
+    );
+    assert!(phones.waiting().is_empty());
+    assert_eq!(
+        phones.answer(&pairing, true).await,
+        Err(AnswerError::AlreadyAnswered)
+    );
+    assert_eq!(
+        phones.answer("cccccccccccccccccccccccccc", true).await,
+        Err(AnswerError::NotFound)
+    );
+}
+
+/// A new invite ends the old one's pairings as expired; a decline refuses and lists nothing; an accept that cannot
+/// be saved lists nothing and the pairing keeps waiting; a full list makes no invite.
+#[tokio::test]
+async fn replaced_declined_unsaved_and_full() {
+    let dir = tempfile::tempdir().unwrap();
+    let phones = Arc::new(Phones::load(dir.path()));
+    let (reg, mut lines) = node().await;
+    phones.attach(reg).await;
+    lines.recv().await.unwrap();
+    phones.set_node(Some(node_info(&[RELAY])));
+    let first = phones.create_invite().await.unwrap();
+    lines.recv().await.unwrap();
+    let (old, old_decided) = phones
+        .start_pairing(
+            &first.invite_id,
+            KEY_A,
+            "1".into(),
+            "a".into(),
+            "ios".into(),
+            None,
+        )
+        .unwrap();
+    let second = phones.create_invite().await.unwrap();
+    lines.recv().await.unwrap();
+    assert_eq!(*old_decided.borrow(), Some(Decision::Refused("expired")));
+    assert_eq!(
+        phones.answer(&old, true).await,
+        Err(AnswerError::AlreadyAnswered)
+    );
+
+    let (declined, decided) = phones
+        .start_pairing(
+            &second.invite_id,
+            KEY_A,
+            "2".into(),
+            "a".into(),
+            "ios".into(),
+            None,
+        )
+        .unwrap();
+    phones.answer(&declined, false).await.unwrap();
+    assert_eq!(*decided.borrow(), Some(Decision::Refused("declined")));
+    assert!(phones.rows().is_empty());
+    assert!(lines.try_recv().is_err(), "nothing sent to the node");
+
+    let (unsaved, decided) = phones
+        .start_pairing(
+            &second.invite_id,
+            KEY_B,
+            "3".into(),
+            "b".into(),
+            "ios".into(),
+            None,
+        )
+        .unwrap();
+    std::fs::remove_dir_all(dir.path().join("mesh")).unwrap();
+    std::fs::write(dir.path().join("mesh"), b"x").unwrap();
+    assert_eq!(
+        phones.answer(&unsaved, true).await,
+        Err(AnswerError::NotSaved)
+    );
+    assert!(phones.rows().is_empty());
+    assert!(decided.borrow().is_none(), "still waiting");
+    assert_eq!(phones.waiting().len(), 1);
+
+    let full = tempfile::tempdir().unwrap();
+    let eight: Vec<StoredPhone> = (0..8u8)
+        .map(|i| {
+            phone(
+                &((b'a' + i) as char).to_string().repeat(26),
+                &goat2_mesh::pen::encode_key32(&[i + 1; 32]),
+            )
+        })
+        .collect();
+    seed(full.path(), &eight);
+    let phones = Arc::new(Phones::load(full.path()));
+    assert_eq!(phones.rows().len(), 8);
+    assert!(matches!(
+        phones.create_invite().await,
+        Err(InviteError::Full)
+    ));
+}

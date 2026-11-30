@@ -333,6 +333,28 @@ fn remember(
     reply
 }
 
+/// create_phone_invite's refusals: fixed text, never the QR; nothing was made, so a resend runs again.
+fn invite_refusal(e: crate::phones::InviteError) -> Refused {
+    use crate::phones::InviteError;
+    match e {
+        InviteError::Full => Refused::passing(
+            Reason::PhonesFull,
+            "this machine lists the most phones it can",
+        ),
+        InviteError::NotAvailable => Refused::passing(
+            Reason::NotAvailable,
+            "this machine's Pen service is not running",
+        ),
+        InviteError::NoRelay => Refused::passing(
+            Reason::NotAvailable,
+            "none of this machine's relays is one a phone may dial",
+        ),
+        InviteError::Node => {
+            Refused::passing(Reason::NotAvailable, "the Pen node did not take the invite")
+        }
+    }
+}
+
 fn store_error(e: StoreError) -> crate::api::CommandError {
     match e {
         StoreError::ThreadMissing(id) => {
@@ -797,6 +819,49 @@ pub(crate) async fn handle_merge_back_for(
     // A take over is state-free and repeatable (lane P3-V stage 0): the key is reserved with its
     // arguments for conflict checks, but the reply is never replayed, so each call checks the
     // request again (a repeat after it closed says so).
+    // create_phone_invite keeps no secret for a replay (lane C P1 on bf038bb): the key is reserved with the fixed
+    // invite_already_created refusal BEFORE the invite is made, so a repeat, concurrent or later, gets that refusal
+    // and never the QR; only this first call answers the QR. A refusal from making the invite replaces the
+    // reservation (passing ones rerun).
+    if let (Command::CreatePhoneInvite { .. }, Some(phones)) =
+        (&frame, host.inner.phones.get().cloned())
+    {
+        host.inner.dedupe.lock().expect("dedupe").insert(
+            key.clone(),
+            DedupeEntry {
+                args: Some(args.clone()),
+                rebuilt: None,
+                reply: Err(command_error(
+                    Reason::InviteAlreadyCreated,
+                    "an invite was already made for this request",
+                )),
+                rerun: false,
+            },
+        );
+        drop(guard);
+        let refused = match phones.create_invite().await {
+            Ok(invite) => {
+                tracing::info!(invite = %invite.invite_id, "phone invite made for the local UI");
+                return Ok(CommandValue {
+                    phone_invite: Some(invite),
+                    ..CommandValue::default()
+                });
+            }
+            Err(e) => invite_refusal(e),
+        };
+        let _guard = host.inner.command_lock.lock().await;
+        let reply: CommandReply = Err(refused.error.clone());
+        host.inner.dedupe.lock().expect("dedupe").insert(
+            key,
+            DedupeEntry {
+                args: Some(args),
+                rebuilt: None,
+                reply: reply.clone(),
+                rerun: refused.passing,
+            },
+        );
+        return reply;
+    }
     if let Command::HandoffTakeOver {
         thread_id,
         request_id,
@@ -1544,13 +1609,75 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             Reason::NotAvailable,
             "remote machines are not available yet",
         )),
-        // R-D phones: passing until this host serves phones (slices 3-4), so a resend runs again then
-        Command::CreatePhoneInvite { .. }
-        | Command::AnswerPhonePairing { .. }
-        | Command::RemovePhones { .. } => Err(Refused::passing(
+        // R-D phones: reached only on a host that serves no phones (with phones the command path above makes it)
+        Command::CreatePhoneInvite { .. } => Err(Refused::passing(
             Reason::NotAvailable,
-            "phones are not available on this host yet",
+            "phones are not available on this host",
         )),
+        Command::AnswerPhonePairing {
+            pairing_id, accept, ..
+        } => match host.inner.phones.get() {
+            None => Err(Refused::passing(
+                Reason::NotAvailable,
+                "phones are not available on this host",
+            )),
+            Some(phones) => {
+                use crate::phones::AnswerError;
+                // the phone's 200 names this machine: no accept before its identity is known
+                let answered = if accept && crate::api::WsHost::this_machine(host).is_none() {
+                    Err(AnswerError::NotAvailable)
+                } else {
+                    phones.answer(&pairing_id, accept).await
+                };
+                match answered {
+                    Ok(()) => Ok(CommandValue::default()),
+                    Err(AnswerError::NotFound) => Err(command_error(
+                        Reason::PairingNotFound,
+                        "no such phone pairing waits",
+                    )
+                    .into()),
+                    Err(AnswerError::AlreadyAnswered) => Err(command_error(
+                        Reason::AlreadyAnswered,
+                        "the phone pairing was answered already",
+                    )
+                    .into()),
+                    Err(AnswerError::Full) => Err(command_error(
+                        Reason::PhonesFull,
+                        "this machine lists the most phones it can",
+                    )
+                    .into()),
+                    // nothing changed and the pairing still waits: a resend tries again
+                    Err(AnswerError::NotSaved) => Err(Refused::passing(
+                        Reason::PhonesNotSaved,
+                        "the phone could not be saved; the pairing still waits",
+                    )),
+                    Err(AnswerError::NotAvailable) => Err(Refused::passing(
+                        Reason::NotAvailable,
+                        "this machine's identity is not known yet",
+                    )),
+                }
+            }
+        },
+        // R-D phones slice 3b: fails toward revoking; the save failure is reported after
+        Command::RemovePhones { phone_ids, .. } => match host.inner.phones.get() {
+            None => Err(Refused::passing(
+                Reason::NotAvailable,
+                "phones are not available on this host",
+            )),
+            Some(phones) => match phones.remove(&phone_ids).await {
+                Ok(()) => Ok(CommandValue::default()),
+                Err(crate::phones::RemoveError::NotSaved) => Err(command_error(
+                    Reason::PhonesNotSaved,
+                    "the phones were removed, but the list could not be saved",
+                )
+                .into()),
+                // passing: a resend asks again and gets the node's state then
+                Err(crate::phones::RemoveError::NotRevokedAtNode) => Err(Refused::passing(
+                    Reason::PhonesNotRevokedAtNode,
+                    "the phones were removed here, but the Pen node has not taken the change yet",
+                )),
+            },
+        },
         // C5-23: served by P3-F's files module on the connection (files/ws.rs, before this command
         // path); a caller that reaches here without one gets a passing refusal.
         Command::BrowseDirectory { .. } => Err(Refused::passing(
@@ -3471,6 +3598,10 @@ impl WsHost for Host {
 
     fn overflow_trigger(&self) -> Option<Arc<crate::ws::OverflowTrigger>> {
         self.inner.overflow_trigger.get().cloned()
+    }
+
+    fn phones(&self) -> Option<Arc<crate::phones::Phones>> {
+        self.inner.phones.get().cloned()
     }
 
     fn fleet(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {

@@ -992,6 +992,12 @@ pub async fn start_with_engine(
             .get_or_init(|| Arc::new(crate::ws::OverflowTrigger::default()))
             .clone()
     });
+    // This machine's paired phones (R-D phones slice 3b), sent to the node on every registration.
+    let phones = host
+        .inner
+        .phones
+        .get_or_init(|| Arc::new(crate::phones::Phones::load(&data_dir)))
+        .clone();
     // This host's Pen service goat2 (R-D S14): other machines of its mesh read its cards over Pen.
     let _ = host.inner.pen_service.set(crate::pen_service::spawn(
         Arc::new(host.clone()),
@@ -1002,6 +1008,7 @@ pub async fn start_with_engine(
             bindings: Arc::new(crate::pen_links::Bindings::load(&data_dir)),
             alerts: host.inner.identity_alerts.clone(),
             current: host.inner.pen_links.clone(),
+            phones,
         },
     ));
 

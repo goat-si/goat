@@ -592,7 +592,16 @@ async fn connection(socket: WebSocket, app: App) {
                                 }
                             }
                             // R-D phones: the feed exists once this host serves phones (slices 3-4)
-                            ClientFrame::SubscribePhones { sub_id } => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
+                            ClientFrame::SubscribePhones { sub_id } => {
+                                if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
+                                match app.host.phones() {
+                                    Some(phones) => {
+                                        let tx=tx.clone(); let id=sub_id.clone();
+                                        let handle=tokio::spawn(async move { phones_feed(phones,tx,id).await }); subs.insert(sub_id,(handle,None));
+                                    }
+                                    None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
+                                }
+                            }
                             _ => error(&tx,None,None,"bad_frame","unsupported frame"),
                         }
                     }
@@ -1081,6 +1090,85 @@ async fn host_status(
         }
         if rx.changed().await.is_err() {
             return;
+        }
+    }
+}
+
+/// This machine's phones (R-D phones slice 3b): the whole list on subscribe and on every change, then a
+/// phone_pairing for every pairing still waiting (so a reconnect mid-pairing shows it again, R-E), then each
+/// pairing as it starts and ends. Local UI socket only (the peer router refuses the frame; the phone router never
+/// allows it).
+async fn phones_feed(phones: Arc<crate::phones::Phones>, tx: Tx, sub_id: String) {
+    use crate::phones::{PairingEvent, PairingView};
+    let pairing = |v: PairingView| HostFrame::PhonePairing {
+        sub_id: sub_id.clone(),
+        pairing_id: v.pairing_id,
+        invite_id: v.invite_id,
+        code: v.code,
+        name: v.name,
+        platform: v.platform,
+        expires_at: v.expires_at,
+    };
+    let mut rx = phones.subscribe();
+    // before the snapshot of the waiting pairings, so none starts or ends unseen in between
+    let mut events = phones.pairing_events();
+    let mut shown = std::collections::BTreeSet::new();
+    let rows = rx.borrow_and_update().clone();
+    send(
+        &tx,
+        HostFrame::Phones {
+            sub_id: sub_id.clone(),
+            phones: rows,
+        },
+    );
+    for view in phones.waiting() {
+        shown.insert(view.pairing_id.clone());
+        send(&tx, pairing(view));
+    }
+    loop {
+        tokio::select! {
+            changed = rx.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+                let rows = rx.borrow_and_update().clone();
+                send(&tx, HostFrame::Phones { sub_id: sub_id.clone(), phones: rows });
+            }
+            event = events.recv() => match event {
+                Ok(PairingEvent::Started(view)) => {
+                    if shown.insert(view.pairing_id.clone()) {
+                        send(&tx, pairing(view));
+                    }
+                }
+                Ok(PairingEvent::Ended { pairing_id, outcome }) => {
+                    shown.remove(&pairing_id);
+                    send(&tx, HostFrame::PhonePairingEnded { sub_id: sub_id.clone(), pairing_id, outcome });
+                }
+                // fell behind: show what waits now; one shown that no longer waits has ended (how is not known
+                // any more, and the list feed shows an accepted phone)
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    let waiting = phones.waiting();
+                    let gone: Vec<String> = shown
+                        .iter()
+                        .filter(|id| !waiting.iter().any(|v| &v.pairing_id == *id))
+                        .cloned()
+                        .collect();
+                    for pairing_id in gone {
+                        shown.remove(&pairing_id);
+                        send(&tx, HostFrame::PhonePairingEnded {
+                            sub_id: sub_id.clone(),
+                            pairing_id,
+                            outcome: goat2_contracts::PhonePairingOutcome::Expired,
+                        });
+                    }
+                    for view in waiting {
+                        if shown.insert(view.pairing_id.clone()) {
+                            send(&tx, pairing(view));
+                        }
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            },
         }
     }
 }
@@ -2725,6 +2813,9 @@ mod tests {
     }
     mod peer_router {
         include!("peer_tests.rs");
+    }
+    mod phones_feed {
+        include!("phones_feed_tests.rs");
     }
     use super::*;
 

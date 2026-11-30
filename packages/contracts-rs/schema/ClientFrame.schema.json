@@ -4548,7 +4548,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "Remove phones from this machine (R-D; R-E's row \"Remove\" and \"Revoke all others\" send one frame): each listed\nphone's key leaves the Pen client list in one change and its open streams close at once. A lost phone's revoke\nis this command, and it never fails toward keeping access: the phones are dropped and their streams closed even\nwhen the list cannot be saved, and the save failure is reported after (code `internal`, reason\n`phones_not_saved`). Ids not listed are ignored (removing is idempotent). Local UI socket only. Success:\ncommand_result with an empty value; deduplicated by clientRequestId.",
+      "description": "Remove phones from this machine (R-D; R-E's row \"Remove\" and \"Revoke all others\" send one frame): each listed\nphone's key leaves the Pen client list in one change and its open streams close at once. A lost phone's revoke\nis this command, and it never fails toward keeping access: the phones are dropped and their streams closed even\nwhen the list cannot be saved, and the save failure is reported after (code `internal`, reason\n`phones_not_saved`). When the Pen node does not take the smaller list (unreachable or refused), the phones are\nstill dropped here and refused by this host's phone router, the host keeps sending the list until the node takes\nit, and the command answers code `unavailable`, reason `phones_not_revoked_at_node`, retryable, passing (a\nresend runs again and reports the node's state then). Ids not listed are ignored (removing is idempotent).\nLocal UI socket only. Success: command_result with an empty value; deduplicated by clientRequestId.",
       "properties": {
         "clientRequestId": {
           "maxLength": 256,

@@ -29,8 +29,8 @@ fn valid_code(s: &str) -> bool {
     s.len() == 6 && s.bytes().all(|c| c.is_ascii_digit())
 }
 /// 1 to 64 characters, trimmed, no control or line-separator characters: the name a phone gave itself
-/// (display only: nothing is keyed on it).
-fn valid_name(s: &str) -> bool {
+/// (display only: nothing is keyed on it). Public so a host checks a pairing request by the frame's own rule.
+pub fn valid_name(s: &str) -> bool {
     let n = s.chars().count();
     (1..=64).contains(&n)
         && s.trim() == s
@@ -39,7 +39,7 @@ fn valid_name(s: &str) -> bool {
             .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
 }
 /// 1 to 32 of a-z 0-9 . _ -, starting with a letter or digit: the phone's platform ("ios", "android").
-fn valid_platform(s: &str) -> bool {
+pub fn valid_platform(s: &str) -> bool {
     let b = s.as_bytes();
     (1..=32).contains(&b.len())
         && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())

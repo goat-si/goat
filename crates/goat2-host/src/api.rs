@@ -317,6 +317,10 @@ pub trait WsHost: Send + Sync + 'static {
     fn remote_cards(&self) -> Option<Arc<goat2_mesh::remote::RemoteCards>> {
         None
     }
+    /// This machine's paired phones (R-D): the subscribe_phones feed. None = this host serves no phones.
+    fn phones(&self) -> Option<Arc<crate::phones::Phones>> {
+        None
+    }
     /// This host's test-only overflow trigger (the mesh test switch, debug builds only); None everywhere else.
     fn overflow_trigger(&self) -> Option<Arc<crate::ws::OverflowTrigger>> {
         None

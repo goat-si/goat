@@ -1,0 +1,223 @@
+//! The pairing handler (R-D phones slice 3b, docs/design/mesh-phones.md item 4): what a phone reaches over a Pen
+//! pairing delivery (a service-pair session on this machine's live invite). HTTP/1.1 as v1's phone expects
+//! (packages/v1/pen-protocol/src/client/pairingFlow.ts:63-90 @ 916b5ccc1b2, PairResponse):
+//!
+//! - POST /api/pen/pair {name, platform, appVersion, replacesDeviceId?} answers 202 at once and raises a pairing for
+//!   the person at this machine's desktop (phone_pairing, with the six-digit code from the session's sas; the same
+//!   function the phone uses). 409 {reason: "expired"} when the invite is no longer this machine's live one.
+//! - GET /api/pen/pair/result is held at most 25 s: 200 {deviceId, environmentId, label} once the person accepted,
+//!   409 {reason} ("declined", "expired" or "full") once it ended otherwise, 204 when nothing was decided yet.
+//!
+//! The phone's name and platform are display only (never keyed on). environmentId and label are this machine's
+//! device id and name from [phone_machine], the same values the phone router's first frame carries. A separate axum
+//! Router fed only pairing deliveries ([serve_pairings]), never mounted on a TCP listener and never reading a token:
+//! the Noise session Pen proved is the authority. Nothing here lists a phone: only answer_phone_pairing on the local
+//! UI does.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::{ConnectInfo, DefaultBodyLimit, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use goat2_mesh::pen::ServicePairing;
+use serde::Deserialize;
+use tokio::sync::{mpsc, watch};
+
+use crate::api::WsHost;
+use crate::phones::{Decision, Phones};
+use crate::ws::peer::PeerIo;
+
+pub const PAIR_PATH: &str = "/api/pen/pair";
+pub const PAIR_RESULT_PATH: &str = "/api/pen/pair/result";
+/// How long GET /api/pen/pair/result is held (v1 pairingFlow: "held at most 25 s by the server").
+pub const RESULT_HOLD: Duration = Duration::from_secs(25);
+/// A pair request is a few short strings.
+const BODY_CAP: usize = 4096;
+
+/// This machine as a phone names it: (environmentId = this machine's device id, label = its name). One function for
+/// the pairing 200 and the phone router's first frame, so the two always agree (M-A).
+pub fn phone_machine(host: &dyn WsHost) -> Option<(String, String)> {
+    host.this_machine().map(|m| (m.node_id, m.name))
+}
+
+/// One pairing stream: the identity Pen proved and the pairing its POST raised.
+#[derive(Debug)]
+struct PairingConn {
+    pairing: ServicePairing,
+    started: tokio::sync::Mutex<Option<watch::Receiver<Option<Decision>>>>,
+}
+
+#[derive(Debug, Clone)]
+struct PairingAddr(Arc<PairingConn>);
+
+struct PairingListener {
+    rx: mpsc::Receiver<(PeerIo, ServicePairing)>,
+}
+
+impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, PairingListener>>
+    for PairingAddr
+{
+    fn connect_info(stream: axum::serve::IncomingStream<'_, PairingListener>) -> Self {
+        stream.remote_addr().clone()
+    }
+}
+
+impl axum::serve::Listener for PairingListener {
+    type Io = PeerIo;
+    type Addr = PairingAddr;
+
+    async fn accept(&mut self) -> (PeerIo, PairingAddr) {
+        match self.rx.recv().await {
+            Some((io, pairing)) => (
+                io,
+                PairingAddr(Arc::new(PairingConn {
+                    pairing,
+                    started: tokio::sync::Mutex::new(None),
+                })),
+            ),
+            None => std::future::pending().await,
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<PairingAddr> {
+        Ok(PairingAddr(Arc::new(PairingConn {
+            pairing: ServicePairing {
+                invite: String::new(),
+                noise_pub: String::new(),
+                sas: String::new(),
+            },
+            started: tokio::sync::Mutex::new(None),
+        })))
+    }
+}
+
+#[derive(Clone)]
+struct PairingApp {
+    machine: MachineFn,
+    phones: Arc<Phones>,
+}
+
+/// Who this machine is for a phone, asked at answer time ([phone_machine] on the host).
+pub type MachineFn = Arc<dyn Fn() -> Option<(String, String)> + Send + Sync>;
+
+/// The pairing router (only ever served by [serve_pairings]).
+pub fn pairing_router(machine: MachineFn, phones: Arc<Phones>) -> Router {
+    Router::new()
+        .route(PAIR_PATH, axum::routing::post(pair))
+        .route(PAIR_RESULT_PATH, axum::routing::get(result))
+        .layer(DefaultBodyLimit::max(BODY_CAP))
+        .with_state(PairingApp { machine, phones })
+}
+
+/// Serves pairing streams (Pen pairing deliveries) with [pairing_router] until dropped.
+pub async fn serve_pairings(streams: mpsc::Receiver<(PeerIo, ServicePairing)>, router: Router) {
+    let _ = axum::serve(
+        PairingListener { rx: streams },
+        router.into_make_service_with_connect_info::<PairingAddr>(),
+    )
+    .await;
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PairBody {
+    name: String,
+    platform: String,
+    #[allow(dead_code)]
+    app_version: String,
+    #[serde(default)]
+    replaces_device_id: Option<String>,
+}
+
+fn refused(reason: &'static str) -> Response {
+    (
+        StatusCode::CONFLICT,
+        axum::Json(serde_json::json!({ "reason": reason })),
+    )
+        .into_response()
+}
+
+fn is_phone_id(s: &str) -> bool {
+    s.len() == 26
+        && s.bytes()
+            .all(|c| c.is_ascii_lowercase() || (b'2'..=b'7').contains(&c))
+}
+
+async fn pair(
+    State(app): State<PairingApp>,
+    ConnectInfo(PairingAddr(conn)): ConnectInfo<PairingAddr>,
+    body: Bytes,
+) -> Response {
+    let Ok(body) = serde_json::from_slice::<PairBody>(&body) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    // the rules of the phone_pairing frame that shows them (a value it refuses would never reach the desktop)
+    let name = body.name.trim();
+    let platform = body.platform.trim().to_ascii_lowercase();
+    if !goat2_contracts::phone::valid_name(name)
+        || !goat2_contracts::phone::valid_platform(&platform)
+    {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    // a replaced phone only by a well formed id; anything else replaces nothing
+    let replaces = body.replaces_device_id.filter(|id| is_phone_id(id));
+    let mut started = conn.started.lock().await;
+    if started.is_some() {
+        // one pairing per stream; a repeat of the request answers the same
+        return StatusCode::ACCEPTED.into_response();
+    }
+    let Some(code) = goat2_mesh::pen::pair_code_from_sas(&conn.pairing.sas) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    match app.phones.start_pairing(
+        &conn.pairing.invite,
+        &conn.pairing.noise_pub,
+        code,
+        name.to_owned(),
+        platform,
+        replaces,
+    ) {
+        Some((_, decided)) => {
+            tracing::info!("phone pairing waits for the person");
+            *started = Some(decided);
+            StatusCode::ACCEPTED.into_response()
+        }
+        None => refused("expired"),
+    }
+}
+
+async fn result(
+    State(app): State<PairingApp>,
+    ConnectInfo(PairingAddr(conn)): ConnectInfo<PairingAddr>,
+) -> Response {
+    let Some(mut decided) = conn.started.lock().await.clone() else {
+        return refused("expired");
+    };
+    let decision = match tokio::time::timeout(RESULT_HOLD, decided.wait_for(Option::is_some)).await
+    {
+        Err(_) => return StatusCode::NO_CONTENT.into_response(),
+        // the pairing went without an answer (cannot happen: every end sends one)
+        Ok(Err(_)) => return refused("expired"),
+        Ok(Ok(d)) => d.clone().expect("checked"),
+    };
+    match decision {
+        Decision::Refused(reason) => refused(reason),
+        Decision::Accepted { device_id } => match (app.machine)() {
+            Some((environment_id, label)) => axum::Json(serde_json::json!({
+                "deviceId": device_id,
+                "environmentId": environment_id,
+                "label": label,
+            }))
+            .into_response(),
+            // answer_phone_pairing refuses an accept while this machine's identity is unknown
+            None => refused("expired"),
+        },
+    }
+}
+
+#[cfg(test)]
+#[path = "phone_pairing_tests.rs"]
+mod tests;

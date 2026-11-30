@@ -62,6 +62,8 @@ pub struct MeshParts {
     pub alerts: Arc<crate::pen_links::IdentityAlerts>,
     /// Where the current run's member links live (forget_machine reads it).
     pub current: Arc<std::sync::Mutex<Option<Arc<crate::pen_links::PenLinks>>>>,
+    /// This machine's phones: every registration gets their list (service.clients), R-D phones slice 3b.
+    pub phones: Arc<crate::phones::Phones>,
 }
 
 /// Runs the service until the returned task is aborted (host shutdown).
@@ -119,6 +121,12 @@ async fn session(
     let mut registration: Registration = register(node, SERVICE, listener.port, &key)
         .await
         .map_err(|e| e.to_string())?;
+    // the events stay with this run; the registration is shared with the phone list, which sends its ops on it
+    let mut events = std::mem::replace(&mut registration.events, mpsc::channel(1).1);
+    let registration = Arc::new(registration);
+    mesh.phones.set_node(node_info(node, &first));
+    mesh.phones.attach(registration.clone()).await;
+    let _phones = DetachOnDrop(mesh.phones.clone());
     tracing::info!(mesh = %first.mesh, node = %first.self_id, "pen service goat2 registered");
     let (peers, peer_rx) = mpsc::channel(128);
     let server = tokio::spawn(serve_peers(
@@ -126,6 +134,17 @@ async fn session(
         peer_router(host.clone(), access.clone(), options),
     ));
     let _server = AbortOnDrop(server);
+    // a phone's pairing streams (service-pair on this machine's invite): the pairing handler, never the peer router
+    let (pairings, pairing_rx) = mpsc::channel(16);
+    let machine_host = host.clone();
+    let pairing_server = tokio::spawn(crate::phone_pairing::serve_pairings(
+        pairing_rx,
+        crate::phone_pairing::pairing_router(
+            Arc::new(move || crate::phone_pairing::phone_machine(machine_host.as_ref())),
+            mesh.phones.clone(),
+        ),
+    ));
+    let _pairing_server = AbortOnDrop(pairing_server);
     // the other members' cards: one link per member through Pen (no Pen binary: this run serves but does not dial)
     let pen_links = crate::pen_links::pen_binary(node.channel).map(|binary| {
         crate::pen_links::PenLinks::new(
@@ -146,6 +165,13 @@ async fn session(
         tokio::select! {
             delivery = listener.deliveries.recv() => {
                 let Some(delivery) = delivery else { return Ok(()) };
+                if let goat2_mesh::pen::ServiceFrom::Pairing(pairing) = &delivery.identity.from {
+                    let pairing = pairing.clone();
+                    tracing::info!("phone pairing stream accepted");
+                    // a full queue closes the stream (the phone sees the stream break and tries again)
+                    let _ = pairings.try_send((crate::ws::peer::peer_io(delivery.rest, delivery.stream), pairing));
+                    continue;
+                }
                 if let Some(peer) = accept_delivery(&access, delivery) {
                     // the router's queue is as deep as the listener's live places: a full one closes the stream
                     let _ = peers.try_send(peer);
@@ -158,19 +184,39 @@ async fn session(
                     return Ok(());
                 }
                 access.set_members(member_ids(&snapshot));
+                mesh.phones.set_node(node_info(node, &snapshot));
                 if let Some(links) = &pen_links {
                     links.sync(&snapshot.members);
                 }
             }
-            event = registration.events.recv() => match event {
-                // this host makes no service invite yet (R-D phones slice 3b), so invite events cannot come
+            event = events.recv() => match event {
+                // an invite that is used up or burned ends at the node; its waiting pairings end at expiry or answer
                 Some(RegistrationEvent::Line(_))
                 | Some(RegistrationEvent::InviteExhausted { .. })
                 | Some(RegistrationEvent::InviteBurned { .. }) => {}
                 Some(RegistrationEvent::Replaced { .. }) | Some(RegistrationEvent::Closed) | None => return Ok(()),
             },
+            // the node did not take the phone list: a broken registration stays broken, so register again
+            () = mesh.phones.rejoin_wanted() => return Ok(()),
         }
     }
+}
+
+/// What the phone invites need from a snapshot: this node's id and Noise key and its relays.
+fn node_info(
+    node: &PenNode,
+    snapshot: &goat2_mesh::pen::Snapshot,
+) -> Option<crate::phones::NodeInfo> {
+    let me = snapshot
+        .members
+        .iter()
+        .find(|m| m.node_id == snapshot.self_id)?;
+    Some(crate::phones::NodeInfo {
+        channel: node.channel,
+        node_id: snapshot.self_id.clone(),
+        noise_pub: goat2_mesh::pen::decode_key32(&me.noise_pub)?,
+        relays: snapshot.relays.iter().map(|r| r.url.clone()).collect(),
+    })
 }
 
 fn member_ids(snapshot: &goat2_mesh::pen::Snapshot) -> BTreeSet<String> {
@@ -182,6 +228,14 @@ struct ClearOnDrop(Arc<std::sync::Mutex<Option<Arc<crate::pen_links::PenLinks>>>
 impl Drop for ClearOnDrop {
     fn drop(&mut self) {
         self.0.lock().unwrap_or_else(|p| p.into_inner()).take();
+    }
+}
+
+struct DetachOnDrop(Arc<crate::phones::Phones>);
+
+impl Drop for DetachOnDrop {
+    fn drop(&mut self) {
+        self.0.detach();
     }
 }
 
