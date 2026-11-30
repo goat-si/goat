@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { PermissionsSettingsMain, grantLabel, notificationLabel } from "./PermissionsPage.tsx";
+import { PermissionsSettingsMain, grantLabel, notificationLabel, watchVisiblePermissions } from "./PermissionsPage.tsx";
 import { readComputerUsePermissions, PermissionsCapabilityFeed } from "../host/computerUsePermissions.ts";
 
 const { command, watch, client } = vi.hoisted(() => { const command = vi.fn(); const watch = vi.fn(); return { command, watch, client: { command, watchPermissionsCapability: watch } }; });
@@ -10,6 +10,20 @@ vi.mock("../host/HostProvider.tsx", () => ({ useClient: () => client }));
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
 describe("permissions", () => {
+  it("polls only when visible and focused and refreshes when focus or visibility returns", () => {
+    vi.useFakeTimers();
+    let focused = true, visible = true;
+    vi.spyOn(document, "hasFocus").mockImplementation(() => focused);
+    vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visible ? "visible" : "hidden");
+    const refresh = vi.fn();
+    const stop = watchVisiblePermissions(refresh, window, document);
+    vi.advanceTimersByTime(1500); expect(refresh).toHaveBeenCalledTimes(2);
+    focused = false; vi.advanceTimersByTime(3000); expect(refresh).toHaveBeenCalledTimes(2);
+    focused = true; window.dispatchEvent(new Event("focus")); expect(refresh).toHaveBeenCalledTimes(3);
+    visible = false; vi.advanceTimersByTime(1500); expect(refresh).toHaveBeenCalledTimes(3);
+    visible = true; document.dispatchEvent(new Event("visibilitychange")); expect(refresh).toHaveBeenCalledTimes(4);
+    stop(); vi.advanceTimersByTime(1500); expect(refresh).toHaveBeenCalledTimes(4);
+  });
   it("does not treat unknown grants as granted", () => {
     expect(grantLabel("unknown")).toBe("Not checked yet");
     expect(grantLabel(undefined)).toBe("Not checked yet");

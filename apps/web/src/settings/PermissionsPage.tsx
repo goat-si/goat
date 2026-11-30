@@ -18,7 +18,7 @@ export function notificationLabel(value: NotificationPermission | undefined): st
 
 /** Timer and event listeners live only while the page is mounted. */
 export function watchVisiblePermissions(refresh: () => void, win: Window, doc: Document): () => void {
-  const check = () => { if (doc.visibilityState !== "hidden") refresh(); };
+  const check = () => { if (doc.visibilityState !== "hidden" && doc.hasFocus()) refresh(); };
   check();
   const timer = win.setInterval(check, 1500);
   win.addEventListener("focus", check);

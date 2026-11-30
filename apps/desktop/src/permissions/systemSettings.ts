@@ -12,3 +12,10 @@ export function systemSettingsUrl(pane: unknown): string | null {
   return typeof pane === "string" && Object.hasOwn(SYSTEM_SETTINGS_URLS, pane)
     ? SYSTEM_SETTINGS_URLS[pane as keyof typeof SYSTEM_SETTINGS_URLS] : null;
 }
+export async function openSystemSettings<E>(event: E, pane: unknown, deps: { trustedInvoke(event: E): boolean; platform: string; openExternal(url: string): Promise<void> }): Promise<boolean> {
+  if (!deps.trustedInvoke(event)) return false;
+  const url = systemSettingsUrl(pane);
+  if (deps.platform !== "darwin" || url === null) return false;
+  await deps.openExternal(url);
+  return true;
+}
