@@ -243,6 +243,8 @@ Two facts the PRD does not settle. (1) v1's phone shows only server-browser tabs
 v1 `ServerBrowser*.ts`), never the desktop webview tabs; GOAT 2's equivalent is P3-B's `apps/browser-helper`,
 which is not built yet, while engines.md section 7 has the phone watch the desktop's own tabs through
 `SharedScreencast.ts`. (2) Every row above needs a host frame or route owned by lane C / P3-B / P3-S first.
+Owner decision 2026-11-30: follow GOAT 1, the phone shows browser-helper server tabs first; desktop tabs through
+`SharedScreencast` are a deliberate later slice. Proposals for (b): `docs/lanes/P3M-proposals.md`.
 Slice order: (a) this map; (b) contracts for the tab list + stream (lane C, P3-B); (c) a mobile `preview` source
 behind `state/preview.ts` on those frames, with the views untouched; (d) the new agent band, mirror and
 "Do this on the Mac" pieces. (c) and (d) can only be verified in a real phone run after M-A and M-B land.
