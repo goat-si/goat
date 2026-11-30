@@ -2846,6 +2846,10 @@ impl WsHost for Host {
         Some(self.watch_admission())
     }
 
+    fn remote_cards(&self) -> Option<Arc<goat2_mesh::remote::RemoteCards>> {
+        self.inner.remote_links.get().map(|links| links.hub())
+    }
+
     fn fleet(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {
         let machine = match self.inner.machine.get()? {
             Ok(machine) => machine.clone(),

@@ -2,8 +2,8 @@
 //! reconnect resumes from the projection's cursor and never re-snapshots the whole remote).
 //!
 //! The link owns the machine's [Feed] for as long as the machine is in the mesh. Each attempt waits its jittered
-//! delay (v1 retryDelayMs, [crate::connect::retry_delay]), takes a slot of the shared [DialGate] (at most 4 setups
-//! at once), opens the machine's card stream from [MachineCards::resume_from] (none: a full replay, after
+//! delay (v1 retryDelayMs, [crate::connect::retry_delay]), takes a slot of the shared [DialGate] (v1's 4 slots, each
+//! held at most 5 s, so a slow open does not hold the queue), opens the machine's card stream from [MachineCards::resume_from] (none: a full replay, after
 //! [MachineCards::begin_replay]) and gives the slot back once connected. Frames are applied in windows: the first
 //! frame opens a window of [BATCH_WINDOW], everything that arrives in it is applied under ONE hub lock and published
 //! as ONE event. The transport is the caller's ([CardSource]): goat2-host speaks the wire to the remote host.
@@ -125,6 +125,8 @@ pub async fn run_link<S: CardSource>(
     rank: DialRank,
     stats: Arc<Mutex<LinkStats>>,
 ) {
+    // An aborted link (the machine left) settles its last dial and its connected flag (review of de97d66fbab, P2 2).
+    let _settle = Settle(stats.clone());
     let mut failures = 0u32;
     let mut established = false;
     let mut first = true;
@@ -196,6 +198,21 @@ pub async fn run_link<S: CardSource>(
     }
 }
 
+struct Settle(Arc<Mutex<LinkStats>>);
+
+impl Drop for Settle {
+    fn drop(&mut self) {
+        let mut s = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        s.connected = false;
+        if let Some(last) = s.history.last_mut()
+            && last.connected_ms.is_none()
+            && last.failed_ms.is_none()
+        {
+            last.failed_ms = Some(now_ms());
+        }
+    }
+}
+
 /// Applies the connection's frames in windows until it ends, or until the projection wants a full replay (the
 /// link then reconnects without a cursor).
 async fn pump<C: CardConn>(feed: &mut Feed, conn: &mut C) {
@@ -206,7 +223,9 @@ async fn pump<C: CardConn>(feed: &mut Feed, conn: &mut C) {
         let mut batch = vec![first];
         let until = tokio::time::Instant::now() + BATCH_WINDOW;
         let mut ended = false;
-        while batch.len() < BATCH_MAX_FRAMES {
+        // the deadline is checked before every read: an always-ready stream cannot stretch the window (review of
+        // de97d66fbab, P2 3)
+        while batch.len() < BATCH_MAX_FRAMES && tokio::time::Instant::now() < until {
             match tokio::time::timeout_at(until, conn.next()).await {
                 Ok(Some(frame)) => batch.push(frame),
                 Ok(None) => {

@@ -972,6 +972,22 @@ pub async fn start_with_engine(
     host.start(&settled)
         .await
         .map_err(|e| format!("startup: {e}"))?;
+    // Test remotes and the mesh debug routes (debug builds only, logged; R-D S10). Real remotes come from the mesh
+    // in a later slice.
+    let test_remotes = crate::remote_links::test_remotes_from_env()?;
+    let mesh_test = crate::remote_links::test_switch();
+    if !test_remotes.is_empty() || mesh_test {
+        let links = crate::remote_links::RemoteLinks::new();
+        for (machine, source) in test_remotes {
+            links
+                .add(machine, source, goat2_mesh::connect::DialRank::Direct)
+                .map_err(|e| format!("{}: {e}", crate::remote_links::TEST_REMOTES_ENV))?;
+        }
+        let _ = host.inner.remote_links.set(links);
+    }
+    if mesh_test {
+        crate::ws::debug_overflow::enable();
+    }
 
     let lifecycle = crate::lifecycle::Lifecycle::new(snapshots.clone(), cfg.owner);
     let health = json!({
@@ -1003,6 +1019,13 @@ pub async fn start_with_engine(
         .merge(crate::mcp::router(Arc::new(host.clone())))
         .merge(crate::lifecycle::router(host.clone(), lifecycle.clone()))
         .merge(crate::assets::router(host.inner.assets.clone()));
+    let app = match host.inner.remote_links.get() {
+        Some(links) if mesh_test => app.merge(crate::remote_links::debug_router(
+            links.clone(),
+            crate::api::WsHost::ui_token(&host),
+        )),
+        _ => app,
+    };
     let server = tokio::spawn(async move {
         if let Err(err) = axum::serve(listener, app).await {
             tracing::error!(%err, "server stopped");

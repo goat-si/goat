@@ -367,6 +367,8 @@ pub(crate) struct Inner {
     fleet_work: Mutex<Option<goat2_fleet::work::WorkCounter>>,
     /// This machine for the fleet feed: its MachineRef, or why the feed is off (device id unreadable).
     machine: OnceLock<Result<goat2_contracts::MachineRef, String>>,
+    /// Remote machines' card links (R-D); unset = this host holds no remote cards.
+    pub remote_links: OnceLock<Arc<crate::remote_links::RemoteLinks>>,
     pub stall: StallRecorder,
     pub mcp_url: OnceLock<String>,
     pub cards_tx: broadcast::Sender<CardUpdate>,
@@ -565,6 +567,7 @@ impl Host {
                 .0,
                 fleet_reading: Mutex::new(None),
                 fleet_work: Mutex::new(None),
+                remote_links: OnceLock::new(),
                 machine: OnceLock::new(),
                 opts,
                 store,

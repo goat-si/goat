@@ -381,3 +381,20 @@ async fn a_machine_that_leaves_and_rejoins_before_the_first_caught_up_gets_no_st
     change(&mut a, "y", 2);
     assert_eq!(short(&[read(&mut ws).await]), ["+a/y@2"], "no reset for the old generation came first");
 }
+
+/// The test-only overflow trigger (R-D S10, lane D mesh-30): a marked subscription drops its next frame and catches
+/// up in place from its cursor, with no reset.
+#[tokio::test]
+async fn the_debug_overflow_trigger_makes_a_subscription_catch_up_in_place() {
+    debug_overflow::enable();
+    let (_dir, host, url) = setup().await;
+    let hub = hub(&host);
+    let mut a = hub.attach(machine("a")).unwrap();
+    sync(&mut a, &[("x", 1)], 1);
+    let mut ws = connect(&url).await;
+    write(&mut ws, json!({"type":"subscribe_cards","subId":"c","includeRemote":true})).await;
+    until_caught_up(&mut ws).await;
+    assert!(debug_overflow::trigger() >= 1);
+    change(&mut a, "x", 2);
+    assert_eq!(short(&until_caught_up(&mut ws).await), ["+a/x@2", "cards_caught_up"]);
+}

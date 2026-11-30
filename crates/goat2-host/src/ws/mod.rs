@@ -373,6 +373,7 @@ async fn connection(socket: WebSocket, app: App) {
                             ClientFrame::SubscribeCards { include_remote, sub_id, after } => {
                                 if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
                                 let host=app.host.clone(); let tx=tx.for_subscription(); let id=sub_id.clone(); let remote=include_remote==Some(true);
+                                debug_overflow::register(&tx);
                                 let handle=tokio::spawn(async move { cards(host,tx,id,after,remote).await }); subs.insert(sub_id,(handle,None));
                             }
                             ClientFrame::SubscribeThread { sub_id, thread_id, after } => {
@@ -1270,6 +1271,47 @@ fn send_machine_reset(
             epoch,
         },
     );
+}
+
+/// The test-only overflow trigger (R-D S10; lane D's mesh-30 phase 2 cannot make a browser stop reading a socket).
+/// Off unless the host's mesh test switch is on (a debug build with `GOAT2_MESH_TEST=1`); then every cards
+/// subscription registers its drop flag, and [trigger] marks each live one behind, as a full queue would: its frames
+/// drop until the client has read the queue down, then it catches up in place from its cursor (taking effect at the
+/// subscription's next card change).
+pub mod debug_overflow {
+    use std::sync::{
+        Mutex, Weak,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    static ON: AtomicBool = AtomicBool::new(false);
+    static SUBS: Mutex<Vec<Weak<AtomicBool>>> = Mutex::new(Vec::new());
+
+    /// Turn the trigger on (the mesh test switch only).
+    pub fn enable() {
+        ON.store(true, Ordering::SeqCst);
+    }
+
+    pub(super) fn register(tx: &super::Tx) {
+        if !ON.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Some(flag) = &tx.dropped {
+            let mut subs = SUBS.lock().unwrap_or_else(|p| p.into_inner());
+            subs.retain(|w| w.strong_count() > 0);
+            subs.push(std::sync::Arc::downgrade(flag));
+        }
+    }
+
+    /// Mark every live cards subscription behind; returns how many.
+    pub fn trigger() -> usize {
+        let mut subs = SUBS.lock().unwrap_or_else(|p| p.into_inner());
+        subs.retain(|w| w.strong_count() > 0);
+        subs.iter()
+            .filter_map(Weak::upgrade)
+            .map(|flag| flag.store(true, Ordering::SeqCst))
+            .count()
+    }
 }
 
 /// What a cards subscription has told its client, as far as a later answer needs it.

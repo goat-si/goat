@@ -1,0 +1,227 @@
+use super::*;
+use goat2_contracts::{ThreadCard, ThreadId};
+use goat2_mesh::remote::RemoteEvent;
+use std::time::Duration;
+use tokio::net::TcpListener;
+use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+
+const CARD: &str = include_str!("../../goat2-contracts/tests/fixtures/thread_card/example.json");
+
+fn card(id: &str, seq: u64) -> ThreadCard {
+    let mut c: ThreadCard = serde_json::from_str(CARD).unwrap();
+    c.id = ThreadId::from(id);
+    c.card_seq = seq;
+    c
+}
+
+fn machine(node: &str) -> MachineRef {
+    serde_json::from_value(serde_json::json!({"nodeId": node, "name": node})).unwrap()
+}
+
+#[test]
+fn the_test_remotes_file_takes_only_valid_machines_and_ws_urls() {
+    let ok = r#"[{"nodeId":"mesh30-machine-01","name":"Machine 01","url":"ws://127.0.0.1:4100/ws","token":"t"}]"#;
+    let remotes = parse_test_remotes(ok).unwrap();
+    assert_eq!(
+        remotes[0].0,
+        machine_named("mesh30-machine-01", "Machine 01")
+    );
+    for bad in [
+        r#"[{"nodeId":"m","name":"M","url":"wss://example.com/ws","token":"t"}]"#,
+        r#"[{"nodeId":"m","name":"M","url":"http://127.0.0.1/ws","token":"t"}]"#,
+        r#"[{"nodeId":"m","name":"M","url":"ws:///ws","token":"t"}]"#,
+        r#"[{"nodeId":"-bad","name":"M","url":"ws://127.0.0.1/ws","token":"t"}]"#,
+        r#"[{"nodeId":"m","name":"M","url":"ws://127.0.0.1/ws","token":"t","extra":1}]"#,
+        r#"{"nodeId":"m"}"#,
+    ] {
+        assert!(parse_test_remotes(bad).is_err(), "{bad}");
+    }
+    let many: Vec<_> = (0..257)
+        .map(|i| serde_json::json!({"nodeId": format!("m{i}"), "name": "M", "url": "ws://127.0.0.1/ws", "token": "t"}))
+        .collect();
+    assert!(parse_test_remotes(&serde_json::to_string(&many).unwrap()).is_err());
+}
+
+fn machine_named(node: &str, name: &str) -> MachineRef {
+    serde_json::from_value(serde_json::json!({"nodeId": node, "name": name})).unwrap()
+}
+
+/// What the fake remote saw on one connection: the bearer token and the subscribe frame.
+type Seen = (Option<String>, serde_json::Value);
+
+/// A remote goat2-host stand-in speaking the wire: per connection it reports what it saw, sends one card and a
+/// caught_up at seq 7 (epoch "r1"), pings, and expects a pong before it closes the connection.
+// the handshake callback's error type is tungstenite's own
+#[allow(clippy::result_large_err)]
+async fn fake_remote() -> (String, tokio::sync::mpsc::UnboundedReceiver<Seen>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+    let (seen_tx, seen) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let seen_tx = seen_tx.clone();
+            tokio::spawn(async move {
+                let mut auth = None;
+                let mut ws = tokio_tungstenite::accept_hdr_async(
+                    stream,
+                    |req: &Request, res: Response| -> Result<Response, ErrorResponse> {
+                        auth = req
+                            .headers()
+                            .get("authorization")
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_owned);
+                        Ok(res)
+                    },
+                )
+                .await
+                .unwrap();
+                let Some(Ok(Message::Text(sub))) = ws.next().await else {
+                    return;
+                };
+                let sub: serde_json::Value = serde_json::from_str(&sub).unwrap();
+                let sub_id = sub["subId"].as_str().unwrap().to_owned();
+                let _ = seen_tx.send((auth, sub));
+                let frames = [
+                    serde_json::to_string(&HostFrame::CardChanged {
+                        sub_id: sub_id.clone(),
+                        card: Box::new(card("x", 7)),
+                    })
+                    .unwrap(),
+                    serde_json::to_string(&HostFrame::CardsCaughtUp {
+                        sub_id: sub_id.clone(),
+                        cursor: CardCursor::local(Epoch::new("r1"), 7),
+                        remotes_truncated: Vec::new(),
+                    })
+                    .unwrap(),
+                    serde_json::to_string(&HostFrame::Ping {
+                        at: "2026-11-30T00:00:00Z".into(),
+                    })
+                    .unwrap(),
+                ];
+                for f in frames {
+                    ws.send(Message::Text(f.into())).await.unwrap();
+                }
+                // the pong, then drop the connection: the link must come back resuming from 7
+                while let Some(Ok(msg)) = ws.next().await {
+                    if let Message::Text(t) = msg
+                        && t.contains("\"pong\"")
+                    {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    (url, seen)
+}
+
+/// A link over the real WebSocket transport: bearer token, the remote's own cards (no includeRemote), the card in
+/// the hub tagged with its machine, pings answered, and a dropped connection resumed from the caught_up cursor.
+#[tokio::test]
+async fn a_ws_link_subscribes_answers_pings_and_resumes_from_its_cursor() {
+    let (url, mut seen) = fake_remote().await;
+    let links = RemoteLinks::new();
+    let mut rx = links.hub().subscribe();
+    links
+        .add(
+            machine("m"),
+            WsCardSource::new(&url, "secret").unwrap(),
+            DialRank::Direct,
+        )
+        .unwrap();
+    let (auth, sub) = tokio::time::timeout(Duration::from_secs(10), seen.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(auth.as_deref(), Some("Bearer secret"));
+    assert_eq!(sub["type"], "subscribe_cards");
+    assert!(
+        sub.get("includeRemote").is_none() && sub["after"].is_null(),
+        "{sub}"
+    );
+    loop {
+        if let RemoteEvent::Changes {
+            synced: true,
+            changes,
+            ..
+        } = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            assert_eq!(changes.len(), 1);
+            break;
+        }
+    }
+    // the remote closes after the pong; the link resumes from the remote's caught_up cursor
+    let (_, sub) = tokio::time::timeout(Duration::from_secs(10), seen.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        sub["after"],
+        serde_json::json!({"epoch": "r1", "cardSeq": 7})
+    );
+    let stats = links.stats();
+    assert_eq!(stats[0].1.dials, 2);
+    assert_eq!(
+        links.hub().counters()[0].held,
+        1,
+        "the resume re-sent nothing new"
+    );
+    assert!(links.remove("m"));
+    assert!(!links.remove("m"));
+}
+
+/// The debug routes: behind the UI token, /debug/mesh lists each link with its dials and the gate's peak, and
+/// /debug/mesh/remove drops one remote at run time (404 for an unknown one).
+#[tokio::test]
+async fn the_mesh_debug_routes_report_links_and_remove_one() {
+    let (url, mut seen) = fake_remote().await;
+    let links = RemoteLinks::new();
+    links
+        .add(
+            machine("m"),
+            WsCardSource::new(&url, "secret").unwrap(),
+            DialRank::Direct,
+        )
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), seen.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let router = debug_router(links.clone(), "ui".into());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let http = reqwest::Client::new();
+    let denied = http.get(format!("{base}/debug/mesh")).send().await.unwrap();
+    assert_eq!(denied.status(), 401);
+    let mesh: serde_json::Value = http
+        .get(format!("{base}/debug/mesh"))
+        .bearer_auth("ui")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(mesh["machines"][0]["nodeId"], "m");
+    assert!(mesh["machines"][0]["dials"].as_u64().unwrap() >= 1);
+    assert!(
+        mesh["machines"][0]["history"][0]["startedMs"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    assert!(mesh["maxDialsInFlight"].as_u64().unwrap() <= 4);
+    let remove = |node: &'static str| {
+        http.post(format!("{base}/debug/mesh/remove"))
+            .bearer_auth("ui")
+            .body(serde_json::json!({ "nodeId": node }).to_string())
+            .send()
+    };
+    assert_eq!(remove("m").await.unwrap().status(), 200);
+    assert_eq!(remove("m").await.unwrap().status(), 404);
+}

@@ -191,6 +191,56 @@ async fn unreachable_remotes_dial_four_at_a_time_and_back_off() {
     assert!(hub.counters().iter().all(|c| !c.reachable));
 }
 
+/// A flood closes a window at BATCH_MAX_FRAMES: 5000 ready frames are two events (4096, then the rest).
+#[tokio::test(start_paused = true)]
+async fn a_flood_is_cut_into_batches_of_at_most_4096() {
+    let hub = RemoteCards::new(NonZeroUsize::new(10_000).unwrap());
+    let mut rx = hub.subscribe();
+    let (source, mut opened) = fake(false, Duration::ZERO);
+    let (_task, _) = start(&hub, "m", source, &DialGate::default());
+    let (_, tx) = opened.recv().await.unwrap();
+    // synced first (an empty replay), so the flood is live and not staged
+    tx.send(SourceFrame::CaughtUp {
+        epoch: Epoch::new("e"),
+        card_seq: 0,
+    })
+    .unwrap();
+    while !matches!(
+        rx.recv().await.unwrap(),
+        RemoteEvent::Changes { synced: true, .. }
+    ) {}
+    for i in 1..=5000u64 {
+        tx.send(SourceFrame::Changed(Box::new(card(&format!("t{i}"), i, T))))
+            .unwrap();
+    }
+    let mut sizes = Vec::new();
+    while sizes.iter().sum::<usize>() < 5000 {
+        if let RemoteEvent::Changes { changes, .. } = rx.recv().await.unwrap() {
+            sizes.push(changes.len());
+        }
+    }
+    assert_eq!(sizes, [BATCH_MAX_FRAMES, 5000 - BATCH_MAX_FRAMES]);
+}
+
+/// A link stopped while its dial is still open (the machine left) settles that dial and clears connected.
+#[tokio::test(start_paused = true)]
+async fn a_link_stopped_mid_dial_settles_its_stats() {
+    let hub = RemoteCards::new(NonZeroUsize::new(10).unwrap());
+    let (source, _opened) = fake(false, Duration::from_secs(20));
+    let live = source.live.clone();
+    let (task, stats) = start(&hub, "m", source, &DialGate::default());
+    while live.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+        // paused time advances only while the runtime idles: sleep, never spin
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    let s = stats.lock().unwrap().clone();
+    assert!(!s.connected);
+    assert!(s.history[0].failed_ms.is_some(), "{s:?}");
+    assert!(hub.counters().is_empty(), "the machine left with the link");
+}
+
 /// A capped machine that removes a held card while cards are left out wants a full replay: the link reconnects
 /// without a cursor.
 #[tokio::test(start_paused = true)]
