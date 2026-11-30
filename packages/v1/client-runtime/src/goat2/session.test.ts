@@ -8,7 +8,7 @@ import { makeGoat2RpcSession } from "./session.ts";
 it("treats malformed hello as transient", async () => {
   const target = new Goat2PenConnectionTarget({ environmentId: EnvironmentId.make("machine"), label: "Machine", connectionId: "pen", nodeId: "node", noisePub: "key", relays: [], phoneKeyRef: "ref" });
   const prepared = { environmentId: target.environmentId, label: target.label, target, httpBaseUrl: "http://pen.invalid", socketUrl: "ws://pen.invalid/ws", httpAuthorization: null };
-  for (const hello of [{ type: "ping" }, { type: "phone_hello", environmentId: "machine", label: "Machine", phoneId: "phone", hello: { protocolVersion: 2, minProtocolVersion: 3, capabilities: [], hostVersion: "test" } }]) {
+  for (const hello of [{ type: "ping" }, { type: "phone_hello", environmentId: "machine", label: "Machine", phoneId: "abcdefghijklmnopqrstuvwxyz", hello: { protocolVersion: 2, minProtocolVersion: 3, capabilities: [], hostVersion: "test" } }]) {
     const error = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
       const session = yield* makeGoat2RpcSession(prepared, makeHostDouble({ hello }).socket);
       return yield* Effect.flip(session.ready);
@@ -138,7 +138,7 @@ it("records the accepted phone identity without blocking readiness", async () =>
       }),
     ),
   );
-  expect(calls).toEqual([["note", "node", "ref", "phone"]]);
+  expect(calls).toEqual([["note", "node", "ref", "abcdefghijklmnopqrstuvwxyz"]]);
 });
 
 it("fails unsupported unary and stream RPCs without sending frames", async () => {
@@ -269,7 +269,7 @@ it("waits for hello before becoming ready", async () => {
           },
           environmentId: "machine",
           label: "Machine",
-          phoneId: "phone",
+          phoneId: "abcdefghijklmnopqrstuvwxyz",
         });
         yield* Fiber.join(fiber);
         expect(ready).toBe(true);
@@ -326,7 +326,7 @@ it("completes a missing identity and retries a busy store", async () => {
   expect(attempts).toBe(2);
   expect(calls).toEqual([
     ["complete", "node", { environmentId: "machine", label: "Machine" }],
-    ["note", "node", "ref", "phone"],
+    ["note", "node", "ref", "abcdefghijklmnopqrstuvwxyz"],
   ]);
 });
 
@@ -354,7 +354,7 @@ it("blocks unsupported phone protocol and fails a probe after disconnect", async
       hello: { protocolVersion: 2, minProtocolVersion: 2, capabilities: [], hostVersion: "test" },
       environmentId: "machine",
       label: "Machine",
-      phoneId: "phone",
+      phoneId: "abcdefghijklmnopqrstuvwxyz",
     },
   });
   const error = await Effect.runPromise(

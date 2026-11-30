@@ -28,11 +28,11 @@ describe("Hermes without TextEncoder", () => {
         const tooBig = yield* Effect.flip(wire.send({ type: "terminal_input", terminalId: "x", data: "한".repeat(MiB8 / 3 + 1) } as never));
         return { hello, tooBig };
       })));
-      expect(hello.hello.phoneId).toBe("phone");
+      expect(hello.hello.phoneId).toBe("abcdefghijklmnopqrstuvwxyz");
       expect(hello.tooBig).toBeInstanceOf(Goat2WireError);
-      const big = makeHostDouble({ hello: { type: "phone_hello", environmentId: "e", label: "한".repeat(MiB8 / 3 + 1), phoneId: "p", hello: { protocolVersion: 1, minProtocolVersion: 1, capabilities: [], hostVersion: "v" } } });
+      const big = makeHostDouble({ hello: { type: "phone_hello", environmentId: "e", label: "한".repeat(MiB8 / 3 + 1), phoneId: "abcdefghijklmnopqrstuvwxyz", hello: { protocolVersion: 1, minProtocolVersion: 1, capabilities: [], hostVersion: "v" } } });
       await expect(readPhoneHello(big.socket, { timeoutMs: 2000 })).rejects.toThrow("exceeds");
-      await expect(readPhoneHello(makeHostDouble().socket, { timeoutMs: 2000 })).resolves.toMatchObject({ phoneId: "phone" });
+      await expect(readPhoneHello(makeHostDouble().socket, { timeoutMs: 2000 })).resolves.toMatchObject({ phoneId: "abcdefghijklmnopqrstuvwxyz" });
     } finally {
       globalThis.TextEncoder = saved;
     }

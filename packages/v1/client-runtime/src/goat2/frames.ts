@@ -1,6 +1,6 @@
 // Narrow the generated unions as apps/web/src/host/wire.ts does.
 export type { ClientFrame, HostFrame, CommandError, CommandValue, CardCursor, ThreadCursor } from "@goat2/contracts-rs";
-import type { ClientFrame, MeshHello } from "@goat2/contracts-rs";
+import type { ClientFrame, HostFrame } from "@goat2/contracts-rs";
 export type FrameOf<U, T extends string> = Extract<U, { type: T }>;
 export type CommandFrame = Extract<ClientFrame, { clientRequestId: string }>;
 export type CommandBody = CommandFrame extends infer F ? F extends CommandFrame ? Omit<F, "reqId" | "clientRequestId"> : never : never;
@@ -9,14 +9,38 @@ export type ReadBody = ReadFrame extends infer F ? F extends ReadFrame ? Omit<F,
 export type SubscribeFrame = Extract<ClientFrame, { type: `subscribe_${string}` }>;
 export type SubscribeBody = SubscribeFrame extends infer F ? F extends SubscribeFrame ? Omit<F, "subId"> : never : never;
 
-// pending lane C contract; replace with the generated HostFrame variant
-export type PhoneHello = { type: "phone_hello"; hello: MeshHello; environmentId: string; label: string; phoneId: string };
+
+// The generated HostFrame variant (lane C, goat2 b50a725e173; crates/goat2-contracts/src/subscribe.rs PhoneHello).
+export type PhoneHello = FrameOf<HostFrame, "phone_hello">;
+
+// The host's serde rules, which the JSON Schema only approximates (lane C): machine::valid_id for environmentId,
+// machine::clean for label (trimmed of ECMAScript whitespace, then 1..=256 UTF-16 units, no Cc control, no
+// U+2028/2029), phone::read_phone_id for phoneId, and minProtocolVersion <= protocolVersion.
+const MACHINE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const PHONE_ID = /^[a-z2-7]{26}$/;
+const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+const cleanText = (value: unknown): string | undefined => {
+  if (typeof value !== "string") return undefined;
+  const text = value.trim();
+  return text.length === 0 || text.length > 256 || CONTROL.test(text) ? undefined : text;
+};
+const u32 = (value: unknown): value is number => Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 0xffffffff;
 export function decodePhoneHello(value: unknown): PhoneHello | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const v = value as Record<string, unknown>;
-  const valid = (s: unknown): s is string => typeof s === "string" && s.trim().length > 0 && s.length <= 256;
-  if (v.type !== "phone_hello" || !valid(v.environmentId) || !valid(v.label) || !valid(v.phoneId) || !v.hello || typeof v.hello !== "object" || Array.isArray(v.hello)) return undefined;
-  const h = v.hello as Record<string, unknown>;
-  if (!Number.isSafeInteger(h.protocolVersion) || !Number.isSafeInteger(h.minProtocolVersion) || (h.protocolVersion as number) < 1 || (h.minProtocolVersion as number) < 1 || (h.minProtocolVersion as number) > (h.protocolVersion as number) || !valid(h.hostVersion) || !Array.isArray(h.capabilities) || !h.capabilities.every(valid)) return undefined;
-  return { type: "phone_hello", environmentId: v.environmentId, label: v.label, phoneId: v.phoneId, hello: h as MeshHello };
+  if (v.type !== "phone_hello") return undefined;
+  if (typeof v.environmentId !== "string" || v.environmentId.length > 256 || !MACHINE_ID.test(v.environmentId)) return undefined;
+  if (typeof v.phoneId !== "string" || !PHONE_ID.test(v.phoneId)) return undefined;
+  const label = cleanText(v.label);
+  if (label === undefined) return undefined;
+  const h = v.hello;
+  if (!h || typeof h !== "object" || Array.isArray(h)) return undefined;
+  const hello = h as Record<string, unknown>;
+  const hostVersion = cleanText(hello.hostVersion);
+  if (!u32(hello.protocolVersion) || !u32(hello.minProtocolVersion) || hello.minProtocolVersion > hello.protocolVersion || hostVersion === undefined) return undefined;
+  if (!Array.isArray(hello.capabilities) || !hello.capabilities.every((c) => typeof c === "string")) return undefined;
+  return {
+    type: "phone_hello", environmentId: v.environmentId, label, phoneId: v.phoneId,
+    hello: { protocolVersion: hello.protocolVersion, minProtocolVersion: hello.minProtocolVersion, capabilities: hello.capabilities as string[], hostVersion },
+  };
 }

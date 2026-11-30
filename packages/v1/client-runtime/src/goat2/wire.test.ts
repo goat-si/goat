@@ -33,8 +33,8 @@ describe("phone wire", () => {
     expect(host.sent.filter(frame => frame.type === "pong")).toHaveLength(3);
   });
   it("accepts hello and rejects a bad first frame or unsupported version", async () => {
-    expect((await run(scoped((_h, w) => w.hello))).phoneId).toBe("phone");
-    for (const hello of [{ type: "ping", at: "now" }, { type: "phone_hello", environmentId: "e", label: "l", phoneId: "p", hello: { protocolVersion: 2, minProtocolVersion: 2, capabilities: [], hostVersion: "v" } }]) {
+    expect((await run(scoped((_h, w) => w.hello))).phoneId).toBe("abcdefghijklmnopqrstuvwxyz");
+    for (const hello of [{ type: "ping", at: "now" }, { type: "phone_hello", environmentId: "e", label: "l", phoneId: "abcdefghijklmnopqrstuvwxyz", hello: { protocolVersion: 2, minProtocolVersion: 2, capabilities: [], hostVersion: "v" } }]) {
       const e = await run(scoped((_h, w) => Effect.flip(w.hello), makeHostDouble({ hello })));
       expect(e).toBeInstanceOf(Goat2WireError);
     }

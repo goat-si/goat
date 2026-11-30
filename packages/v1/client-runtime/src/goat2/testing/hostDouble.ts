@@ -13,7 +13,7 @@ const canonical = (value: unknown): string => JSON.stringify(value, (_key, v: un
   if (!v || typeof v !== "object" || Array.isArray(v)) return v;
   return Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b)));
 });
-const defaultHello: PhoneHello = { type: "phone_hello", hello: { protocolVersion: 1, minProtocolVersion: 1, capabilities: [], hostVersion: "test" }, environmentId: "machine", label: "Machine", phoneId: "phone" };
+const defaultHello: PhoneHello = { type: "phone_hello", hello: { protocolVersion: 1, minProtocolVersion: 1, capabilities: [], hostVersion: "test" }, environmentId: "machine", label: "Machine", phoneId: "abcdefghijklmnopqrstuvwxyz" };
 export function makeHostDouble(options: Options = {}) {
   const listeners = new Map<string, Set<(event: Socket.WebSocketEvent) => void>>();
   const sent: ClientFrame[] = [];
