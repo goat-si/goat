@@ -2680,3 +2680,17 @@ Sources read from GOAT v1 (`goat-si/goat` `@916b5ccc1b2`, MIT). `structure/00_ma
 | `crates/goat2-host/src/mcp_servers/mod.rs` | `packages/contracts/src/mcpServers.ts:4-59`; P3-V `crates/goat2-host/src/secrets/store.rs` | new in GOAT 2: WHATWG `url` 2 validation (`https:` or loopback `http:`, no userinfo/query/fragment/control chars/surrounding whitespace), reserved `"goat"` rejection, cross-platform safe `FileSecretStore` keys using `_` delimiters (`mcp_server_<name>_{env,header}_{b64,sha256}_<encoded>`), sentinel preservation (`SECRET_REDACTED`), pre-validated `Keep` + atomic rollback on any write/`settings.json` failure, and stale secret cleanup scoped strictly to one server |
 | `crates/goat2-host/src/core/{mod,commands}.rs`, `ws/mod.rs`, `api/commands.rs` | none | new in GOAT 2: wires `GlobalSkills` and `McpServerStore` on `Host` `Inner`, digests `UpsertMcpServer` in command dedupe cache (`dedupe_args`), emits `externalMcpInjectionEnabled: false` in `settings_feed` (Slice 1 honesty), and adds WS end-to-end tests |
 | `apps/web/src/v1/seam/goat2/{SkillsMcpSettingsScreen.tsx,skillsMcpHost.ts,skillsMcpLogic.ts}`, `settings/{SettingsMode,SettingsNav}.tsx`, `App.tsx`, `host/{client,fakeHost,wire}.ts` | `apps/web/src/components/settings/IntegrationsSettings.tsx:1-30`, `AgentToolsSettings.tsx:1-353`, `McpServersSettings.tsx:1-399`, `McpServersSettings.logic.ts:1-85`, `GlobalSkillsSettings.tsx:1-233` | adapted: mounts `/settings/integrations` (`Settings › Skills & MCP`) inside `<V1Boundary>` + `<SettingsPageContainer>` with live host CRUD for external MCP servers, Global Skills rescan/toggle/remove, Agent Tools host settings, calm Slice-1 engine-injection notices (`e6d7a30`), and `FakeHost` secret redaction |
+
+### M-A S1: Pen native bridge (new)
+
+`apps/mobile/modules/goat-pen/` is new: Go Pen/WebSocket and pairing HTTP bridge, Expo native adapters, TypeScript wrapper, tests and build script. Expo module layout follows the existing GOAT 1 module conventions in `apps/mobile/modules/goat-terminal/GoatTerminalNative.podspec` and `expo-module.config.json` at `916b5ccc1b2` (not a copy of a Pen client). The pairing HTTP endpoints follow `packages/pen-protocol/src/client/pairingFlow.ts:62-90` at `916b5ccc1b2` (lifted as `packages/v1/pen-protocol`); cryptography stays in Pen 2.
+
+New files (all paths relative to `apps/mobile/modules/goat-pen/`; v1 source: **new**, except the layout/pattern references above):
+
+- `go/go.mod`, `go/go.sum`: Go module and dependency pins.
+- `go/identity.go`, `go/pairing.go`, `go/socket.go`: identity boundary and stream transports.
+- `go/pairing_test.go`, `go/socket_test.go`: in-memory transport tests.
+- `ios/GoatPenModule.swift`, `android/src/main/java/expo/modules/goatpen/GoatPenModule.kt`: platform bindings.
+- `android/src/main/AndroidManifest.xml`, `android/build.gradle`, `GoatPenNative.podspec`, `expo-module.config.json`, `package.json`: native build and autolinking metadata.
+- `index.ts`, `index.test.ts`: typed JS bridge and tests.
+- `scripts/build-pen-mobile.sh`, `.gitignore`, `README.md`: artifact build, exclusions, and builder instructions.

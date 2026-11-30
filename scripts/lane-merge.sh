@@ -58,12 +58,19 @@ pen_gate() {
 # pnpm -r typecheck below already covers them; this adds the mobile unit tests (vite-plus, ~1 min) when the
 # candidate changes them or the shared pnpm manifests (M-0, 2026-11-30). Native iOS/Android builds stay in
 # the mobile lanes and EAS, not here.
+# apps/mobile/modules/goat-pen/go (M-A, the phone's Pen + WebSocket bridge, its own go.mod over pen/mobile):
+# gofmt + vet + test when it changes. Capped like the other mobile runs (owner 2026-11-30, macbookpro2 load).
+goat_pen_gate() {
+  grep -q '^apps/mobile/modules/goat-pen/go/' <<<"$(git diff --name-only "${BASE:-HEAD~1}" HEAD)" || return 0
+  command -v go >/dev/null || { echo "apps/mobile/modules/goat-pen/go changed but go is not installed on this machine"; return 1; }
+  ( cd apps/mobile/modules/goat-pen/go && [ -z "$(gofmt -l .)" ] && go vet ./... && go test -p 4 -parallel 4 ./... )
+}
 mobile_gate() {
   # Inputs the mobile tests read besides the two trees (pen-cc-01 r1 finding 5): node-runtime.ts (vitest globalSetup) and
   # the other scripts/lib helpers, root package.json (engines.node), the tsconfig bases, license and brand inputs.
   grep -Eq '^(apps/mobile/|packages/v1/|pnpm-lock\.yaml|pnpm-workspace\.yaml|patches/|scripts/lib/|package\.json$|tsconfig\.base\.json$|packages/tsconfig\.base\.json$|third-party-licenses|assets/(dev|nightly|prod)/)' <<<"$(git diff --name-only "${BASE:-HEAD~1}" HEAD)" || return 0
   [ -d apps/mobile ] || return 0
-  pnpm --filter @goat/mobile test
+  pnpm --filter @goat/mobile test --maxWorkers=6
 }
 # Affected scope (owner 2026-11-30 "too slow"): test only the crates the squash touches plus every workspace crate
 # that depends on them. Root Cargo.toml/Cargo.lock/rust-toolchain.toml -> whole workspace. TS-only / docs-only -> no
@@ -118,7 +125,7 @@ gates() {
   if grep -Eq '^(apps/|packages/|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|tsconfig)' <<<"$changed" || [ "$scope" = FULL ]; then
     pnpm -r typecheck || return 1
   fi
-  pen_gate && mobile_gate && markers
+  pen_gate && goat_pen_gate && mobile_gate && markers
 }
 lock() {
   until mkdir "$L" 2>/dev/null; do sleep 3; done; echo "$ME" > "$L/owner"

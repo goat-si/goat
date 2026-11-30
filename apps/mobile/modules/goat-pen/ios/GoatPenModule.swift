@@ -1,0 +1,115 @@
+import ExpoModulesCore
+import Foundation
+import GoatPen
+
+private func decodeKey(_ value: String) throws -> Data {
+  let base = value.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+  guard let data = Data(base64Encoded: base + String(repeating: "=", count: (4 - base.count % 4) % 4)) else {
+    throw NSError(domain: "GoatPen", code: 1, userInfo: [NSLocalizedDescriptionKey: "invalid base64url"])
+  }
+  return data
+}
+private func encodeKey(_ value: Data) -> String {
+  value.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+}
+private func makeIdentity(_ secret: Data? = nil) throws -> MobileIdentity {
+  var error: NSError?
+  guard let id = PenbridgeMakeIdentity(secret, &error) else { throw error ?? failed() }
+  return id
+}
+private func failed() -> NSError { NSError(domain: "GoatPen", code: 1, userInfo: [NSLocalizedDescriptionKey: "invalid native Pen result"]) }
+
+public class GoatPenModule: Module {
+  private let lock = NSLock()
+  private var sockets: [String: PenbridgeSocket] = [:]
+  private var pairings: [String: PenbridgePairing] = [:]
+  private var destroyed = false
+
+  private func node(_ options: [String: Any]) throws -> (MobileIdentity, MobileNode, String, Int) {
+    guard let secret = options["secret"] as? String, let nodeId = options["nodeId"] as? String,
+      let noise = options["noisePub"] as? String, let relays = options["relays"] as? [String],
+      let service = options["service"] as? String, let timeout = options["timeoutMs"] as? Int else { throw failed() }
+    let identity = try makeIdentity(decodeKey(secret))
+    var error: NSError?
+    guard let target = MobileNewNode(nodeId, noise, relays.joined(separator: "\n"), &error) else { throw error ?? failed() }
+    return (identity, target, service, timeout)
+  }
+
+  public func definition() -> ModuleDefinition {
+    Name("GoatPen")
+    Events("onSocketMessage", "onSocketClose")
+    AsyncFunction("newIdentity") { () throws -> [String: String] in
+      let id = try makeIdentity()
+      guard let secret = id.secret() else { throw failed() }
+      return ["secret": encodeKey(secret), "noisePub": id.noisePub()]
+    }
+    AsyncFunction("noisePubFromSecret") { (secret: String) throws -> String in
+      let id = try makeIdentity(decodeKey(secret))
+      return id.noisePub()
+    }
+    AsyncFunction("pair") { (options: [String: Any]) throws -> [String: String] in
+      let (identity, target, service, timeout) = try self.node(options)
+      guard let invite = options["inviteSecret"] as? String else { throw failed() }
+      var error: NSError?
+      guard let stream = PenbridgeOpenPairing(identity, target, service, try decodeKey(invite), timeout, &error) else { throw error ?? failed() }
+      let id = UUID().uuidString
+      self.lock.lock(); let dead = self.destroyed; if !dead { self.pairings[id] = stream }; self.lock.unlock()
+      if dead { try? stream.close(); throw failed() }
+      return ["pairingId": id, "code": stream.code(), "sas": stream.sas()]
+    }
+    AsyncFunction("pairRequest") { (id: String, method: String, path: String, body: String, timeout: Int) throws -> [String: Any] in
+      self.lock.lock(); let pairing = self.pairings[id]; self.lock.unlock()
+      guard let pairing else { throw failed() }
+      let response = try pairing.request(method, path: path, jsonBody: body, timeoutMs: timeout)
+      return ["status": response.status(), "body": response.body()]
+    }
+    AsyncFunction("closePairing") { (id: String) throws in
+      self.lock.lock(); let stream = self.pairings.removeValue(forKey: id); self.lock.unlock()
+      if let stream { try stream.close() }
+    }
+    AsyncFunction("openSocket") { (options: [String: Any]) throws -> String in
+      let (identity, target, service, timeout) = try self.node(options)
+      guard let path = options["path"] as? String else { throw failed() }
+      var error: NSError?
+      guard let socket = PenbridgeOpenSocket(identity, target, service, path, timeout, &error) else { throw error ?? failed() }
+      let id = UUID().uuidString
+      self.lock.lock(); let dead = self.destroyed; if !dead { self.sockets[id] = socket }; self.lock.unlock()
+      if dead { try? socket.close(1000, reason: "destroyed"); throw failed() }
+      DispatchQueue.global(qos: .utility).async { self.read(socket, id: id) }
+      return id
+    }
+    AsyncFunction("sendText") { (id: String, text: String) throws in
+      self.lock.lock(); let socket = self.sockets[id]; self.lock.unlock()
+      guard let socket else { throw failed() }; try socket.sendText(text)
+    }
+    AsyncFunction("closeSocket") { (id: String, code: Int, reason: String) throws in
+      self.lock.lock(); let socket = self.sockets[id]; self.lock.unlock()
+      if let socket { try socket.close(code, reason: reason) }
+    }
+    OnDestroy {
+      self.lock.lock(); self.destroyed = true; let sockets = Array(self.sockets.values); let pairings = Array(self.pairings.values); self.sockets.removeAll(); self.pairings.removeAll(); self.lock.unlock()
+      DispatchQueue.global(qos: .utility).async {
+        for socket in sockets { try? socket.close(1001, reason: "module destroyed") }
+        for stream in pairings { try? stream.close() }
+      }
+    }
+  }
+  private func read(_ socket: PenbridgeSocket, id: String) {
+    do {
+      while true {
+        var error: NSError?
+        let text = socket.recvText(&error)
+        if let error { throw error }
+        sendEvent("onSocketMessage", ["socketId": id, "text": text])
+      }
+    } catch {
+      let message = error.localizedDescription
+      let fields = message.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
+      let clean = fields.count == 3 && fields[0] == "closed" && Int(fields[1]) != nil
+      var event: [String: Any] = ["socketId": id, "code": clean ? Int(fields[1])! : 1006, "reason": clean ? String(fields[2]) : "", "clean": clean]
+      if !clean { event["error"] = message }
+      lock.lock(); sockets.removeValue(forKey: id); let dead = destroyed; lock.unlock()
+      if !dead { sendEvent("onSocketClose", event) }
+    }
+  }
+}

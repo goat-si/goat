@@ -1,0 +1,16 @@
+apply plugin: 'com.android.library'
+apply plugin: 'org.jetbrains.kotlin.android'
+
+group = 'expo.modules.goatpen'
+version = '0.0.0'
+android {
+  namespace 'expo.modules.goatpen'
+  compileSdk rootProject.ext.compileSdkVersion
+  defaultConfig { minSdkVersion rootProject.ext.minSdkVersion; targetSdkVersion rootProject.ext.targetSdkVersion }
+}
+dependencies {
+  implementation project(':expo-modules-core')
+  compileOnly files('libs/goatpen.aar')
+}
+// Android libraries cannot bundle local AAR dependencies; the app packages it.
+rootProject.project(':app').dependencies.add('implementation', files('libs/goatpen.aar'))

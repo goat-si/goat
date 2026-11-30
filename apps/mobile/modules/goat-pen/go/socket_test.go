@@ -1,0 +1,207 @@
+package penbridge
+
+import (
+	"context"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/coder/websocket"
+)
+
+type pipeListener struct {
+	conn net.Conn
+	done chan struct{}
+	once sync.Once
+}
+
+func (l *pipeListener) Accept() (net.Conn, error) {
+	var c net.Conn
+	l.once.Do(func() { c = l.conn })
+	if c != nil {
+		return c, nil
+	}
+	<-l.done
+	return nil, net.ErrClosed
+}
+func (l *pipeListener) Close() error {
+	select {
+	case <-l.done:
+	default:
+		close(l.done)
+	}
+	return nil
+}
+func (l *pipeListener) Addr() net.Addr { return dummyAddr("server") }
+
+func pair(t *testing.T) (*Socket, *websocket.Conn, net.Conn) {
+	t.Helper()
+	client, server := net.Pipe()
+	listener := &pipeListener{conn: server, done: make(chan struct{})}
+	accepted := make(chan *websocket.Conn, 1)
+	failures := make(chan error, 1)
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != "node-id" || r.URL.RequestURI() != "/ws?x=1" {
+			failures <- io.ErrUnexpectedEOF
+			return
+		}
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			failures <- err
+			return
+		}
+		accepted <- c
+	})}
+	go srv.Serve(listener)
+	sock, err := openSocket(context.Background(), client, "node-id", "/ws?x=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var peer *websocket.Conn
+	select {
+	case peer = <-accepted:
+	case err = <-failures:
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { client.Close(); server.Close(); listener.Close(); srv.Close() })
+	return sock, peer, server
+}
+func TestRoundTrip(t *testing.T) {
+	s, p, _ := pair(t)
+	result := make(chan error, 1)
+	go func() { result <- s.SendText("hello") }()
+	typ, b, err := p.Read(context.Background())
+	if err != nil || typ != websocket.MessageText || string(b) != "hello" {
+		t.Fatalf("read: %v %q %v", typ, b, err)
+	}
+	if err = <-result; err != nil {
+		t.Fatal(err)
+	}
+	go func() { result <- p.Write(context.Background(), websocket.MessageText, []byte("world")) }()
+	text, err := s.RecvText()
+	if err != nil || text != "world" {
+		t.Fatalf("recv %q %v", text, err)
+	}
+	if err = <-result; err != nil {
+		t.Fatal(err)
+	}
+}
+func TestLimits(t *testing.T) {
+	s, p, _ := pair(t)
+	p.SetReadLimit(maxMessageBytes + 1)
+	result := make(chan error, 1)
+	msg := strings.Repeat("a", maxMessageBytes)
+	go func() { result <- s.SendText(msg) }()
+	_, b, err := p.Read(context.Background())
+	if err != nil || len(b) != len(msg) {
+		t.Fatalf("limit: %d %v", len(b), err)
+	}
+	if err = <-result; err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SendText(msg + "x"); err == nil {
+		t.Fatal("oversized outgoing message accepted")
+	}
+}
+func TestCleanClose(t *testing.T) {
+	s, p, _ := pair(t)
+	result := make(chan error, 1)
+	go func() { result <- p.Close(websocket.StatusNormalClosure, "done") }()
+	_, err := s.RecvText()
+	if err == nil || err.Error() != "closed:1000:done" {
+		t.Fatalf("close: %v", err)
+	}
+	if err = <-result; err != nil {
+		t.Fatal(err)
+	}
+}
+func TestBrokenEOF(t *testing.T) {
+	s, _, raw := pair(t)
+	raw.Close()
+	_, err := s.RecvText()
+	if err == nil || !strings.HasPrefix(err.Error(), "broken:") {
+		t.Fatalf("unexpected: %v", err)
+	}
+}
+func TestBinaryRefused(t *testing.T) {
+	s, p, _ := pair(t)
+	go p.Write(context.Background(), websocket.MessageBinary, []byte("bad"))
+	go p.Read(context.Background())
+	_, err := s.RecvText()
+	if err == nil || !strings.Contains(err.Error(), "binary") {
+		t.Fatalf("unexpected: %v", err)
+	}
+}
+func TestConcurrentSend(t *testing.T) {
+	s, p, _ := pair(t)
+	const n = 20
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); errs <- s.SendText("message") }()
+	}
+	for i := 0; i < n; i++ {
+		_, b, err := p.Read(context.Background())
+		if err != nil || string(b) != "message" {
+			t.Fatalf("read %q %v", b, err)
+		}
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+func TestCloseIdempotent(t *testing.T) {
+	s, p, _ := pair(t)
+	go p.Read(context.Background())
+	if err := s.Close(1000, "done"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(1000, "done"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPeerEOFMidFrame(t *testing.T) {
+	s, _, raw := pair(t)
+	go func() { _, _ = raw.Write([]byte{0x81, 0x05, 'x'}); _ = raw.Close() }()
+	_, err := s.RecvText()
+	if err == nil || !strings.HasPrefix(err.Error(), "broken:") {
+		t.Fatalf("unexpected: %v", err)
+	}
+}
+
+// The phone takes host frames up to maxReceiveBytes (v1's 128 MiB), well above the 8 MiB it may send: a read_page of
+// 500 lines can be ~32 MB (cc-01 review r1 finding 1). One byte more is refused.
+func TestIncomingLimit(t *testing.T) {
+	s, p, _ := pair(t)
+	p.SetReadLimit(maxReceiveBytes + 1)
+	result := make(chan error, 1)
+	const page = 32 * 1024 * 1024
+	go func() {
+		result <- p.Write(context.Background(), websocket.MessageText, []byte(strings.Repeat("a", page)))
+	}()
+	text, err := s.RecvText()
+	if err != nil || len(text) != page {
+		t.Fatalf("32 MB host frame: %d %v", len(text), err)
+	}
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		result <- p.Write(context.Background(), websocket.MessageText, []byte(strings.Repeat("b", maxReceiveBytes+1)))
+	}()
+	go p.Read(context.Background())
+	_, err = s.RecvText()
+	if err == nil {
+		t.Fatal("oversized incoming message accepted")
+	}
+	<-result
+}
