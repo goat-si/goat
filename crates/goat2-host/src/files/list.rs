@@ -117,6 +117,7 @@ pub(crate) fn folder(cwd: &str, directory_path: &str) -> Result<Folder, FilesErr
 fn symlink_kind(
     folder: &Folder,
     link: &Path,
+    held: Option<&HeldRoot>,
     visited: &mut Option<Vec<PathBuf>>,
 ) -> Option<WorkspaceEntryKind> {
     let resolved = std::fs::canonicalize(link).ok()?;
@@ -125,12 +126,8 @@ fn symlink_kind(
     {
         return None;
     }
-    let meta = std::fs::metadata(&resolved).ok()?;
-    if meta.is_file() {
+    if target_kind(&folder.real_root, &resolved, held)? == Kind::File {
         return Some(WorkspaceEntryKind::File);
-    }
-    if !meta.is_dir() {
-        return None;
     }
     // Reject canonical ancestors so "Expand all folders" cannot follow a cycle (:471-479).
     let folders = visited.get_or_insert_with(|| {
@@ -146,6 +143,36 @@ fn symlink_kind(
     });
     (!folders.iter().any(|f| is_same_or_inside(&resolved, f)))
         .then_some(WorkspaceEntryKind::Directory)
+}
+
+/// The kind of a link's checked target (canonical, inside the root). On Unix it is looked up from the
+/// held root one name at a time without following links, so a folder on the way swapped for an
+/// outside link since the check cannot lend the listing an outside entry's kind (review on
+/// 05762a37d); only folders and files count.
+fn target_kind(real_root: &Path, resolved: &Path, held: Option<&HeldRoot>) -> Option<Kind> {
+    #[cfg(unix)]
+    if let Some((_, root_fd)) = held {
+        use super::anchored::{EntryKind, kind_at, open_dir_in};
+        let relative = resolved.strip_prefix(real_root).ok()?;
+        let Some(name) = relative.file_name() else {
+            return Some(Kind::Directory);
+        };
+        let parent = open_dir_in(root_fd, relative.parent().unwrap_or(Path::new(""))).ok()?;
+        return match kind_at(&parent, name).ok()? {
+            EntryKind::Directory => Some(Kind::Directory),
+            EntryKind::File => Some(Kind::File),
+            _ => None,
+        };
+    }
+    let _ = (real_root, held);
+    let meta = std::fs::metadata(resolved).ok()?;
+    if meta.is_file() {
+        Some(Kind::File)
+    } else if meta.is_dir() {
+        Some(Kind::Directory)
+    } else {
+        None
+    }
 }
 
 /// A workspace root held open (Unix): its canonical path and descriptor (see
@@ -200,11 +227,15 @@ fn children(
             .directory
             .strip_prefix(&folder.real_root)
             .map_err(|_| changed())?;
+        #[cfg(test)]
+        list_hook::run(&folder.directory, list_hook::Stage::Open);
         let dir = open_dir_in(root_fd, relative).map_err(|e| match e.raw_os_error() {
             Some(libc::ELOOP | libc::ENOTDIR) => changed(),
             _ => io_error(&folder.root, directory_path, e),
         })?;
         let entries = read_dir_in(&dir).map_err(|e| io_error(&folder.root, directory_path, e))?;
+        #[cfg(test)]
+        list_hook::run(&folder.directory, list_hook::Stage::Recheck);
         // Links are classified by path ([symlink_kind]): the path must still name this folder.
         let again = std::fs::canonicalize(folder.root.join(&folder.relative))
             .map_err(|e| io_error(&folder.root, directory_path, e))?;
@@ -269,6 +300,18 @@ pub(crate) fn list_held(
     held: Option<&HeldRoot>,
 ) -> Result<WorkspaceListing, FilesError> {
     let folder = folder(cwd, directory_path)?;
+    // One held root for the folder read and the link kinds (Unix).
+    #[cfg(unix)]
+    let own;
+    #[cfg(unix)]
+    let held = Some(match held {
+        Some(held) => held,
+        None => {
+            own = super::anchored::hold_root(&folder.root)
+                .map_err(|e| io_error(&folder.root, directory_path, e))?;
+            &own
+        }
+    });
     let mut children = children(&folder, directory_path, held)?;
     children.sort_by(|a, b| a.0.cmp(&b.0));
     let mut visited = None;
@@ -282,7 +325,7 @@ pub(crate) fn list_held(
         let kind = match child_kind {
             Kind::Directory => Some(WorkspaceEntryKind::Directory),
             Kind::File => Some(WorkspaceEntryKind::File),
-            Kind::Symlink => symlink_kind(&folder, &folder.directory.join(raw), &mut visited),
+            Kind::Symlink => symlink_kind(&folder, &folder.directory.join(raw), held, &mut visited),
             Kind::Other => None,
         };
         let Some(kind) = kind else { continue };
@@ -398,4 +441,39 @@ fn ignore_labels(
         })
         .collect();
     git_check_ignore(&repo.workdir, &paths).unwrap_or_else(none)
+}
+
+/// Test seam: steps run just before a folder is opened and just before it is checked again, keyed
+/// by the folder's canonical path so parallel tests do not see each other's.
+#[cfg(test)]
+pub(crate) mod list_hook {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum Stage {
+        Open,
+        Recheck,
+    }
+
+    type Hook = (PathBuf, Stage, Box<dyn FnOnce() + Send>);
+    static HOOKS: Mutex<Vec<Hook>> = Mutex::new(Vec::new());
+
+    pub fn set(folder: PathBuf, stage: Stage, step: impl FnOnce() + Send + 'static) {
+        HOOKS.lock().unwrap().push((folder, stage, Box::new(step)));
+    }
+
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub(super) fn run(folder: &Path, stage: Stage) {
+        let step = {
+            let mut hooks = HOOKS.lock().unwrap();
+            let at = hooks
+                .iter()
+                .position(|(f, s, _)| f == folder && *s == stage);
+            at.map(|at| hooks.remove(at).2)
+        };
+        if let Some(step) = step {
+            step();
+        }
+    }
 }

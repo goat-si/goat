@@ -2069,6 +2069,12 @@ mod file_io_tests {
             file_io::read_anchored(&root.join("missing"), "a", None, None, B).unwrap_err(),
             FileFailure::DeletedOnDisk
         );
+        // Review on 05762a37d: a configured data folder that cannot be resolved refuses the read.
+        assert_eq!(
+            file_io::read_anchored(root, "src.old/a.rs", None, Some(&root.join("gone")), B)
+                .unwrap_err(),
+            FileFailure::OperationFailed
+        );
     }
 
     /// Review on f90cd1e04: the data folder stays unreadable except the managed worktrees GOAT keeps
@@ -2196,5 +2202,68 @@ mod anchored_list_tests {
             "a fresh listing names what is there now"
         );
         let _ = Path::new(cwd);
+    }
+
+    /// Review on 05762a37d: a parent swapped for a link to an outside tree just before the folder is
+    /// opened, and put back before it is checked again, is refused; a listing by path would have
+    /// returned the outside folder's names and passed the recheck.
+    #[test]
+    fn a_parent_swapped_and_restored_around_the_read_is_refused() {
+        let base = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(base.path()).unwrap();
+        let root = base.join("ws");
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
+        std::fs::write(root.join("a/b/mine.txt"), "").unwrap();
+        std::fs::create_dir_all(base.join("out/b")).unwrap();
+        std::fs::write(base.join("out/b/secret.txt"), "").unwrap();
+        let (a, kept, out) = (root.join("a"), base.join("a.kept"), base.join("out"));
+        let restore = {
+            let (a, kept) = (a.clone(), kept.clone());
+            move || {
+                if std::fs::symlink_metadata(&a).is_ok_and(|m| m.file_type().is_symlink()) {
+                    std::fs::remove_file(&a).unwrap();
+                    std::fs::rename(&kept, &a).unwrap();
+                }
+            }
+        };
+        list::list_hook::set(root.join("a/b"), list::list_hook::Stage::Open, move || {
+            std::fs::rename(&a, &kept).unwrap();
+            std::os::unix::fs::symlink(&out, &a).unwrap();
+        });
+        list::list_hook::set(
+            root.join("a/b"),
+            list::list_hook::Stage::Recheck,
+            restore.clone(),
+        );
+        let cache = IgnoreCache::default();
+        let cwd = root.to_str().unwrap();
+        let listed = list::list(&cache, cwd, "a/b");
+        assert!(listed.is_err(), "{listed:?}");
+        restore();
+        let names: Vec<_> = list::list(&cache, cwd, "a/b")
+            .unwrap()
+            .entries
+            .into_iter()
+            .map(|e| e.path)
+            .collect();
+        assert_eq!(names, vec!["a/b/mine.txt"]);
+    }
+
+    /// Names that are not UTF-8 are read as they are (where the filesystem allows them).
+    #[test]
+    fn read_dir_in_keeps_names_that_are_not_utf8() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let odd = std::ffi::OsStr::from_bytes(b"caf\xe9.txt");
+        // APFS refuses names that are not UTF-8 (EILSEQ), so no macOS listing can hold one.
+        if let Err(e) = std::fs::write(dir.path().join(odd), "") {
+            assert_eq!(e.raw_os_error(), Some(libc::EILSEQ), "{e}");
+            return;
+        }
+        let held = anchored::open_root(&std::fs::canonicalize(dir.path()).unwrap()).unwrap();
+        assert_eq!(
+            anchored::read_dir_in(&held).unwrap(),
+            vec![(odd.to_owned(), anchored::EntryKind::File)]
+        );
     }
 }

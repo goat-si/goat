@@ -121,6 +121,12 @@ fn internal_hit(internal: &Path, path: &Path) -> bool {
     inside(internal, path) && !inside(&internal.join(MANAGED_WORKTREES), path)
 }
 
+/// The canonical data folder, when one is configured. A configured folder that cannot be resolved
+/// refuses the read instead of skipping the check (review on 05762a37d).
+fn internal_dir(internal: Option<&Path>) -> Outcome<Option<PathBuf>> {
+    internal.map(fs::canonicalize).transpose().or_else(failed)
+}
+
 fn inside(root: &Path, path: &Path) -> bool {
     path.starts_with(root)
 }
@@ -289,7 +295,7 @@ pub(crate) fn resolve_asset_file(
 ) -> Outcome<PathBuf> {
     let (_, target) = resolve_read_target(cwd, requested, false)?;
     let target = target.ok_or(FileFailure::DeletedOnDisk)?;
-    if let Some(internal) = internal.and_then(|d| fs::canonicalize(d).ok())
+    if let Some(internal) = internal_dir(internal)?
         && internal_hit(&internal, &target)
     {
         return Err(FileFailure::WorkspacePathOutsideRoot);
@@ -316,7 +322,7 @@ pub fn read(
     let Some(target) = target else {
         return Ok(absent(relative));
     };
-    if let Some(internal) = internal.and_then(|d| fs::canonicalize(d).ok())
+    if let Some(internal) = internal_dir(internal)?
         && internal_hit(&internal, &target)
     {
         return Err(FileFailure::WorkspacePathOutsideRoot);
@@ -364,7 +370,7 @@ pub fn read_anchored(
     {
         return Err(FileFailure::WorkspacePathOutsideRoot);
     }
-    let internal = internal.and_then(|d| fs::canonicalize(d).ok());
+    let internal = internal_dir(internal)?;
     // Unix: the host data folder is refused by identity (device and inode), never by spelling: a
     // case- or normalization-insensitive volume opens it under another spelling of its name (review
     // on c9ac0aeee). Every folder opened on the way, the held root included, is compared with it.

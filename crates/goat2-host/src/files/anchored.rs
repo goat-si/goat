@@ -333,9 +333,12 @@ pub fn read_dir_in(dir: &OwnedFd) -> io::Result<Vec<(std::ffi::OsString, EntryKi
             libc::DT_DIR => EntryKind::Directory,
             libc::DT_REG => EntryKind::File,
             libc::DT_LNK => EntryKind::Symlink,
+            // Gone since readdir: not listed. Any other failure fails the listing rather than
+            // leaving the entry out silently (review on 05762a37d).
             libc::DT_UNKNOWN => match kind_at(dir, &name) {
                 Ok(kind) => kind,
-                Err(_) => continue,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => break Err(e),
             },
             _ => EntryKind::Other,
         };
@@ -347,7 +350,7 @@ pub fn read_dir_in(dir: &OwnedFd) -> io::Result<Vec<(std::ffi::OsString, EntryKi
 }
 
 /// The kind of `segment` inside `dir`, not following a link.
-fn kind_at(dir: &OwnedFd, segment: &OsStr) -> io::Result<EntryKind> {
+pub fn kind_at(dir: &OwnedFd, segment: &OsStr) -> io::Result<EntryKind> {
     let segment = name(segment)?;
     // SAFETY: zeroed `stat` is a valid out-parameter; descriptor and name are valid.
     let mut stat: libc::stat = unsafe { std::mem::zeroed() };
