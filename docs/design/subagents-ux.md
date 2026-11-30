@@ -1,5 +1,16 @@
 # Subagents UX (서브에이전트 화면 설계)
 
+> **Owner amendment 2026-11-30 (Jun: "GOAT 1의 스펙을 어느정도 따라가라"). This overrides the sections below where they conflict.**
+> GOAT 1 is the base; ChatGPT / Antigravity patterns are only added where GOAT 1 has nothing. Source: goat_v1_ref @916b5ccc1b2.
+> 1. **Opening a subagent = the normal thread view, not a side-panel tab.** Clicking an agent opens its thread in the main chat column with the same timeline (v1 behaviour). The side-panel tab-per-agent idea (§3) is dropped.
+> 2. **Sidebar:** subagents get no sidebar rows; the open one shows beneath its owner row and disappears when you navigate away, with a hover Stop (v1 `sidebar/SidebarOpenSubagent.tsx`, `subagentIndex.ts`).
+> 3. **Bottom bar of a provider-native subagent:** v1 `chat/ProviderSubagentBar.tsx` exactly: provider icon + model + effort, live status ticker, "Runs on its own", **Open parent** button. GOAT worker child threads (MCP thread.start) keep the normal composer, because v1 lets you message them.
+> 4. **Added from ChatGPT/AG (v1 lacks it):** for a provider-native subagent whose engine supports steering, show a "Message <name>" composer above the bar; otherwise the bar alone, with the one-line reason. `canMessage` + `messageBlockedReason` stay as specced.
+> 5. **Parent timeline entry:** v1 `chat/agentSpawnSummary.ts` wording and grouping, hover card = v1 `chat/SubagentTooltipContent.tsx`; child approvals inline in the parent = v1 `chat/ChildThreadApprovals.tsx`. The stacked-icons look from §2 is allowed on top of the v1 wording.
+> 6. **Agents list:** v1 mobile `ThreadAgentsSheet.tsx` / `threadAgentsPresentation.ts` / `SubagentRow.tsx` / `SubagentStatusDot.tsx` / `SubagentStopButton.tsx` define the row and grouping; desktop renders the same presentation as a popover/panel list. Working/Completed headings (ChatGPT) are fine if v1 grouping has none.
+> 7. Fleet view of subagents stays v1 `fleet/FleetSubagents.tsx`.
+
+
 Status: owner spec, 2026-11-30. Implementer: lane P3-A, after its 6 bug-fix slices, in small slices (light check + screenshot each).
 Scope: the parent thread timeline, the right panel, the agent view, stop controls. Data model stays `apps/web/src/agents/model.ts` (`AgentEntry`).
 
