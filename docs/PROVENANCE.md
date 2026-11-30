@@ -3051,3 +3051,10 @@ Verbatim lift of GOAT 1 `@916b5ccc1b2` diagnostic display/formatting primitives 
 | `apps/desktop/src/updates/updateInstallRecord.ts`, `UpdateStoragePort.ts`, `FakeUpdateStorage.ts` | `apps/desktop/src/updates/updateInstallRecord.ts:1-49`, `updateTransfer.ts:55-145`, `updatesTestHarness.ts` @ `916b5ccc1b2` | Adapted install record and injected pending-update/file storage boundary; fake is for tests. |
 | `apps/desktop/src/updates/semver.ts` | `packages/shared/src/semver.ts:1-147` @ `916b5ccc1b2` | Adapted semver parsing and ordering excerpt. |
 | `apps/desktop/src/updates/updateInstallation.ts`, `updateInstallation.test.ts` | same paths @ `916b5ccc1b2` | Adapted installation classification, messages, and node:test cases; environment inspection remains for wiring. |
+
+## R-L2 S5: headless installers (@916b5ccc1b2)
+
+| GOAT 2 | GOAT 1 | Treatment |
+|---|---|---|
+| `scripts/install-goat2-server.sh` | `scripts/install-goat-server.sh:1-20,64-179`, `scripts/install.sh:197-368` | Adapted options, platform selection, verified release download, staged versions and launcher switch. GOAT 2 refuses unverified archives and preserves immutable version directories and running hosts. |
+| `scripts/install-goat2-server.ps1` | `scripts/install-goat-server.sh:1-20,64-179`, `scripts/install.sh:197-368` | Adapted the same flow for Windows; immutable executables and atomic command shims avoid live executable replacement. |

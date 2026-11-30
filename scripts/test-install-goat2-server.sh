@@ -1,0 +1,114 @@
+#!/bin/sh
+set -eu
+root=$(CDPATH= cd "$(dirname "$0")/.." && pwd)
+scratch=${HOME}/.cache/goat2/scratch/rl2/install-test
+# This test owns this fixed scratch folder.
+rm -rf "$scratch"; mkdir -p "$scratch/fixture" "$scratch/home"
+trap '[ "$?" -eq 0 ] || { cat "$scratch/out" >&2 2>/dev/null || :; cat "$scratch/home/service.log" >&2 2>/dev/null || :; }; rm -rf "$scratch"' EXIT
+trap 'exit 1' HUP INT TERM
+export HOME=$scratch/home
+unset GOAT2_SERVICE_MUTATE || :
+cat > "$scratch/fixture/goat2-host" <<'STUB'
+#!/bin/sh
+case $1 in
+ version) printf '%s\n' '{"version":"test"}';;
+ status)
+  printf '%s\n' "$*" >> "$HOME/host.log"
+  if [ "${FAKE_BAD_STATUS:-0}" = 1 ]; then printf '%s\n' 'not JSON'; exit 1; fi
+  if [ "${FAKE_RUNNING:-0}" = 1 ]; then printf '%s\n' '{"running":true,"owner":"app"}'; exit 0; fi
+  printf '%s\n' '{"running":false}'; exit 1;;
+ service)
+  printf '%s preview=%s\n' "$*" "${GOAT2_SERVICE_MUTATE:-unset}" >> "$HOME/service.log"
+  if [ "${FAKE_UNSUPPORTED:-0}" = 1 ]; then echo 'not supported on this OS yet' >&2; exit 2; fi
+  if [ "${FAKE_GATE:-0}" = 1 ] && [ "${GOAT2_SERVICE_MUTATE:-}" != 1 ]; then echo 'not enabled in this build yet (status works)' >&2; exit 2; fi
+  case $2 in
+   install) case " $* " in *' --no-start '*) ;; *) : > "$HOME/started";; esac;;
+   status) if [ -f "$HOME/started" ]; then printf '%s\n' '{"running":true,"server":{"owner":"service"}}'; else printf '%s\n' '{"running":false}'; fi;;
+  esac;;
+ *) exit 1;;
+esac
+STUB
+chmod +x "$scratch/fixture/goat2-host"
+tar -czf "$scratch/host.tar.gz" -C "$scratch/fixture" goat2-host
+if command -v sha256sum >/dev/null 2>&1; then (cd "$scratch" && sha256sum host.tar.gz > SHA256SUMS)
+else (cd "$scratch" && shasum -a 256 host.tar.gz > SHA256SUMS); fi
+install() { sh "$root/scripts/install-goat2-server.sh" "$@" >"$scratch/out" 2>&1; }
+install --archive "$scratch/host.tar.gz" --version v1 --no-service
+[ -x "$HOME/.local/bin/goat2-host" ] && [ ! -f "$HOME/service.log" ]
+install --archive "$scratch/host.tar.gz" --version v1 --no-service
+[ -x "$HOME/.local/bin/goat2" ]
+# A GOAT 1 pen must never be called, even if it is the only pen on PATH.
+mkdir "$scratch/bin"
+cat > "$scratch/bin/pen" <<'PEN'
+#!/bin/sh
+printf '%s\n' "$*" >> "$HOME/v1-pen.log"
+PEN
+chmod +x "$scratch/bin/pen"
+PATH="$scratch/bin:$PATH"; export PATH
+install --archive "$scratch/host.tar.gz" --version v1 --no-service --join test-code
+[ ! -e "$HOME/v1-pen.log" ]
+grep -q 'Join skipped:.*This machine is not joined' "$scratch/out"
+grep -q 'goat2-pen join <code>' "$scratch/out"
+# An unverified goat2-pen cannot receive a join code.
+cat > "$scratch/bin/goat2-pen" <<'PEN'
+#!/bin/sh
+printf '%s\n' "$*" >> "$HOME/pen.log"
+exit 2
+PEN
+chmod +x "$scratch/bin/goat2-pen"
+install --archive "$scratch/host.tar.gz" --version v1 --no-service --join test-code
+grep -q 'Join skipped:' "$scratch/out"
+! grep -q '^join ' "$HOME/pen.log"
+# Identity usage is the actual Pen 2 probe; a verified binary gets the join.
+cat > "$scratch/bin/goat2-pen" <<'PEN'
+#!/bin/sh
+printf '%s\n' "$*" >> "$HOME/pen.log"
+if [ "$1" = identity ]; then echo 'usage: goat2-pen identity [--json]' >&2; exit 2; fi
+[ "$1" = join ] && [ "$2" = test-code ]
+PEN
+install --archive "$scratch/host.tar.gz" --version v1 --no-service --join test-code
+grep -q '^join test-code$' "$HOME/pen.log"
+[ ! -e "$HOME/v1-pen.log" ]
+# Service starts only when status proves no host is running.
+install --archive "$scratch/host.tar.gz" --version v1
+grep -q '^service install --no-start .*preview=unset$' "$HOME/service.log"
+grep -q '^service install --data-dir .*preview=unset$' "$HOME/service.log"
+grep -q 'Service status confirms a running service-owned host' "$scratch/out"
+grep -q '^status --data-dir ' "$HOME/host.log"
+rm "$HOME/service.log" "$HOME/started"
+FAKE_RUNNING=1; export FAKE_RUNNING
+install --archive "$scratch/host.tar.gz" --version v1
+grep -q '^service install --no-start ' "$HOME/service.log"
+[ "$(wc -l < "$HOME/service.log" | tr -d ' ')" = 1 ]
+grep -q 'not started because a host is already running' "$scratch/out"
+grep -q 'goat2-host stop --data-dir' "$scratch/out"
+unset FAKE_RUNNING
+rm "$HOME/service.log"
+FAKE_BAD_STATUS=1; export FAKE_BAD_STATUS
+if install --archive "$scratch/host.tar.gz" --version v1; then echo 'invalid status accepted' >&2; exit 1; fi
+grep -q 'cannot determine host status' "$scratch/out"
+[ "$(wc -l < "$HOME/service.log" | tr -d ' ')" = 1 ]
+unset FAKE_BAD_STATUS
+FAKE_GATE=1; export FAKE_GATE
+install --archive "$scratch/host.tar.gz" --version v1
+grep -q 'not enabled in this build yet' "$scratch/out"
+grep -q 'Manual start:' "$scratch/out"
+install --archive "$scratch/host.tar.gz" --version v1 --enable-service-preview
+grep -q '^service install --no-start .*preview=1$' "$HOME/service.log"
+grep -q 'Service status confirms a running service-owned host' "$scratch/out"
+unset FAKE_GATE
+FAKE_UNSUPPORTED=1; export FAKE_UNSUPPORTED
+install --archive "$scratch/host.tar.gz" --version v1
+grep -q 'not supported on this OS yet' "$scratch/out"
+unset FAKE_UNSUPPORTED
+rm "$HOME/.local/bin/goat2-host" "$HOME/.local/bin/goat2"
+printf '%064d  host.tar.gz\n' 0 > "$scratch/SHA256SUMS"
+if install --archive "$scratch/host.tar.gz" --version bad; then echo 'bad checksum accepted' >&2; exit 1; fi
+grep -q 'checksum mismatch' "$scratch/out"; [ ! -e "$HOME/.local/share/goat2-host/versions/bad" ]
+rm "$scratch/SHA256SUMS"
+if install --archive "$scratch/host.tar.gz" --version missing; then echo 'missing sums accepted' >&2; exit 1; fi
+grep -q 'SHA256SUMS or --sha256 is required' "$scratch/out"; [ ! -e "$HOME/.local/share/goat2-host/versions/missing" ]
+unset GOAT2_RELEASE_BASE_URL || :
+if install; then echo 'missing base URL accepted' >&2; exit 1; fi
+grep -q 'provide --archive' "$scratch/out"
+echo 'installer tests passed'

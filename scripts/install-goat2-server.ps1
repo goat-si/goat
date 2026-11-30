@@ -1,0 +1,143 @@
+# Headless GOAT 2 installer, adapted from v1 scripts/install-goat-server.sh:1-20,64-179
+# and scripts/install.sh:197-368 @ 916b5ccc1b2, and pen/install/install.ps1.
+# A running host or task is left running; stop it with goat2-host stop --data-dir D,
+# then use goat2-host service restart --data-dir D when Windows service support is available.
+param(
+  [string]$Archive = '', [string]$Binary = '', [string]$Sha256 = '',
+  [string]$BaseUrl = $env:GOAT2_RELEASE_BASE_URL, [string]$Version = 'latest',
+  [string]$DataDir = (Join-Path $env:USERPROFILE '.goat2'),
+  [string]$Prefix = (Join-Path $env:LOCALAPPDATA 'goat2-host'),
+  [switch]$NoService, [switch]$AllowUnverified, [switch]$EnableServicePreview, [switch]$SelfCheckShim, [string]$Join = '', [switch]$Yes
+)
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+function Fail([string]$message) { throw "goat2 install: $message" }
+# Run after installing with a non-ASCII -Prefix: -SelfCheckShim -Prefix <dir> -Version <v>.
+# This exercises cmd.exe's actual relative-path resolution and compares the host's version output.
+function Test-InstalledShim([string]$dir, [string]$v) {
+  if ($v -notmatch '^[A-Za-z0-9_+.-]+$' -or $v -in @('.', '..')) { Fail 'invalid version' }
+  $exe = Join-Path $dir "versions\$v\goat2-host.exe"
+  foreach ($name in @('goat2-host', 'goat2')) {
+    $shim = Join-Path $dir "bin\$name.cmd"
+    if (-not (Test-Path -LiteralPath $shim) -or -not (Test-Path -LiteralPath $exe)) { Fail 'shim or version executable is missing' }
+    $expected = & $exe version
+    if ($LASTEXITCODE -ne 0) { Fail 'version executable failed' }
+    $actual = & $shim version
+    if ($LASTEXITCODE -ne 0 -or (($actual | Out-String) -cne ($expected | Out-String))) { Fail "$name shim did not run the expected executable" }
+  }
+  Write-Host 'Both shims ran the selected host successfully.'
+}
+if ($SelfCheckShim) { Test-InstalledShim $Prefix $Version; return }
+if ($Archive -and $Binary) { Fail 'choose either -Archive or -Binary' }
+if (-not ($Archive -or $Binary -or $BaseUrl)) { Fail 'provide -Archive, -Binary, -BaseUrl, or GOAT2_RELEASE_BASE_URL' }
+$cpu = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+switch ($cpu) { 'AMD64' { $arch = 'x64' } 'ARM64' { $arch = 'arm64' } default { Fail "unsupported CPU $cpu" } }
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+$versions = Join-Path $Prefix 'versions'
+New-Item -ItemType Directory -Force -Path $versions | Out-Null
+$work = Join-Path $versions ('.install-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $work | Out-Null
+try {
+  if (-not ($Archive -or $Binary)) {
+    $base = $BaseUrl.TrimEnd('/')
+    if ($Version -eq 'latest') { $Version = (Invoke-WebRequest -UseBasicParsing -Uri "$base/latest").Content.Trim() }
+    if ($Version -notmatch '^[A-Za-z0-9_+.-]+$' -or $Version -in @('.', '..')) { Fail 'invalid version' }
+    $asset = "goat2-host-windows-$arch.zip"
+    $Archive = Join-Path $work $asset
+    Invoke-WebRequest -UseBasicParsing -Uri "$base/$Version/$asset" -OutFile $Archive
+    Invoke-WebRequest -UseBasicParsing -Uri "$base/$Version/SHA256SUMS" -OutFile (Join-Path $work 'SHA256SUMS')
+  }
+  if ($Version -notmatch '^[A-Za-z0-9_+.-]+$' -or $Version -in @('.', '..')) { Fail 'invalid version' }
+  $file = if ($Archive) { $Archive } else { $Binary }
+  $file = (Resolve-Path -LiteralPath $file).Path
+  $sums = Join-Path (Split-Path $file -Parent) 'SHA256SUMS'
+  if (-not $Sha256 -and (Test-Path -LiteralPath $sums)) {
+    $name = [regex]::Escape((Split-Path $file -Leaf))
+    $lines = @(Get-Content -LiteralPath $sums | Where-Object { $_ -match "^([0-9a-fA-F]{64})\s+\*?$name\s*$" })
+    if ($lines.Count -ne 1) { Fail 'missing or duplicate checksum' }
+    $Sha256 = ($lines[0] -split '\s+')[0]
+  }
+  if (-not $Sha256) {
+    if (-not ($Binary -and $AllowUnverified)) { Fail 'SHA256SUMS or -Sha256 is required' }
+    Write-Warning 'Installing an unverified binary.'
+  } elseif ($Sha256 -notmatch '^[0-9a-fA-F]{64}$' -or (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $Sha256) { Fail 'checksum mismatch or invalid SHA256' }
+  $stage = Join-Path $work 'stage'; New-Item -ItemType Directory -Path $stage | Out-Null
+  if ($Archive) {
+    # Reject traversal and links before extraction; PS 5.1's Expand-Archive is not a trust boundary.
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [IO.Compression.ZipFile]::OpenRead($file)
+    try {
+      foreach ($entry in $zip.Entries) {
+        $name = $entry.FullName.Replace('\','/')
+        if ($name.StartsWith('/') -or $name -match '(^|/)\.\.(/|$)' -or $name -match '^[A-Za-z]:' -or (($entry.ExternalAttributes -shr 16) -band 61440) -eq 40960) { Fail 'unsafe zip entry' }
+      }
+    } finally { $zip.Dispose() }
+    $unpack = Join-Path $work 'unpacked'; Expand-Archive -LiteralPath $file -DestinationPath $unpack
+    $found = @(Get-ChildItem -Path $unpack -Recurse -File -Filter 'goat2-host.exe')
+    if ($found.Count -ne 1) { Fail 'archive must contain one goat2-host.exe' }
+    $built = $found[0].FullName
+  } else { $built = $file }
+  & $built version | Out-Null
+  if ($LASTEXITCODE -ne 0) { Fail 'host binary does not run' }
+  Copy-Item -LiteralPath $built -Destination (Join-Path $stage 'goat2-host.exe')
+  $target = Join-Path $versions $Version
+  if (Test-Path -LiteralPath $target) {
+    $existing = Join-Path $target 'goat2-host.exe'
+    if (-not (Test-Path -LiteralPath $existing) -or (Get-FileHash $existing).Hash -ne (Get-FileHash $built).Hash) { Fail "version $Version already exists with different contents; choose a new version" }
+  } else { Move-Item -LiteralPath $stage -Destination $target }
+  $hostExe = Join-Path $target 'goat2-host.exe'
+  $bin = Join-Path $Prefix 'bin'; New-Item -ItemType Directory -Force -Path $bin | Out-Null
+  # A cmd shim is replaced as a file, not an executable held open by a running host.
+  # File.Replace is atomic when a previous launcher exists. No task is ended or restarted.
+  foreach ($name in @('goat2-host', 'goat2')) {
+    $shim = Join-Path $bin "$name.cmd"; $new = Join-Path $bin ('.' + $name + '-' + [Guid]::NewGuid().ToString('N') + '.cmd')
+    # The validated version is ASCII, while %~dp0 expands the Unicode prefix at runtime.
+    [IO.File]::WriteAllText($new, "@echo off`r`n`"%~dp0..\versions\$Version\goat2-host.exe`" %*`r`n", [Text.Encoding]::ASCII)
+    if (Test-Path -LiteralPath $shim) { [IO.File]::Replace($new, $shim, $null) } else { [IO.File]::Move($new, $shim) }
+  }
+  $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+  if (($userPath -split ';') -notcontains $bin) { [Environment]::SetEnvironmentVariable('Path', (($userPath, $bin | Where-Object { $_ }) -join ';'), 'User') }
+  Write-Host "Installed $Version at $target; $bin added to user PATH."
+  if (-not $NoService) {
+    $previousPreview = $env:GOAT2_SERVICE_MUTATE
+    try {
+      if ($EnableServicePreview) { $env:GOAT2_SERVICE_MUTATE = '1' }
+      & $hostExe service install --no-start --data-dir $DataDir
+      $code = $LASTEXITCODE
+    } finally { $env:GOAT2_SERVICE_MUTATE = $previousPreview }
+    if ($code -eq 2) { Write-Host 'Service is not supported on this OS yet or is not enabled in this build.' }
+    elseif ($code -ne 0) { Fail "service install failed (exit $code); binary is installed" }
+    else {
+      $status = & $hostExe service status 2>$null
+      if ($LASTEXITCODE -eq 0) {
+        try { $statusObject = ($status | Out-String) | ConvertFrom-Json } catch { $statusObject = $null }
+        if ($statusObject -and $statusObject.running -eq $true) { Write-Host 'Service status reports running; use goat2-host service restart to use the new version.' }
+      }
+    }
+  } else { Write-Host 'Service installation skipped.' }
+  Write-Host "A running host or task is left running. To switch later, run goat2-host stop --data-dir `"$DataDir`", then goat2-host service restart --data-dir `"$DataDir`" when supported."
+  Write-Host "Manual start: `"$hostExe`" serve --data-dir `"$DataDir`""
+  if ($Join) {
+    $pen = Get-Command goat2-pen.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    $verified = $false
+    if ($pen) {
+      # A surplus positional identity argument prints usage before opening or creating state.
+      # Redirect to a file because native stderr is an error record in Windows PowerShell 5.1.
+      $probeFile = Join-Path $work 'pen-probe.txt'
+      $oldErrorPreference = $ErrorActionPreference
+      try {
+        $ErrorActionPreference = 'Continue'
+        & $pen.Source identity --json goat2-installer-probe 2> $probeFile | Out-Null
+        $probeCode = $LASTEXITCODE
+      } finally { $ErrorActionPreference = $oldErrorPreference }
+      $probe = [string](Get-Content -LiteralPath $probeFile -Raw)
+      $probe = $probe.Trim()
+      $verified = $probeCode -eq 2 -and $probe -ceq 'usage: goat2-pen identity [--json]'
+    }
+    if ($verified) { & $pen.Source join $Join; if ($LASTEXITCODE -ne 0) { Fail 'Pen join failed; host is installed' } }
+    else {
+      Write-Host 'Join skipped: verified Pen 2 (goat2-pen) is absent or could not be identified. This machine is not joined.'
+      Write-Host 'After installing Pen 2, run: goat2-pen join <code>'
+    }
+  }
+} finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
