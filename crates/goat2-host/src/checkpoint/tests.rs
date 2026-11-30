@@ -561,7 +561,8 @@ async fn a_finished_run_reads_as_waiting_until_its_capture_is_done() {
     let held = fx.svc.lock_for(&fx.repo).lock_owned().await;
     let started = std::time::Instant::now();
     fx.svc.after_run(&fx.thread, fx.cwd(), &RunId::new("run-2"));
-    assert!(started.elapsed() < std::time::Duration::from_millis(50));
+    // Waiting for the held lock would never return; the bound only allows for a loaded machine.
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
     for asked in [None, Some(RunId::new("run-2"))] {
         let list = fx
             .svc
@@ -594,7 +595,7 @@ async fn a_baseline_behind_a_busy_folder_gives_up_within_its_budget() {
     svc.before_run(&fx.thread, fx.cwd(), &RunId::new("run-2"))
         .await;
     assert!(
-        started.elapsed() < std::time::Duration::from_secs(2),
+        started.elapsed() < std::time::Duration::from_secs(10),
         "{:?}",
         started.elapsed()
     );
@@ -674,7 +675,7 @@ async fn an_unborn_branch_keeps_a_force_staged_ignored_file() {
 #[tokio::test]
 async fn a_seal_still_running_at_the_next_start_is_cancelled_not_fed_the_next_runs_edits() {
     let fx = Fixture::new();
-    // run-1's baseline (turn 0) must succeed: v1's budget, also on a loaded machine.
+    // run-1's baseline (turn 0) must succeed: the long test budget, also on a loaded machine.
     let svc = CheckpointService::new(&fx.data);
     svc.before_run(&fx.thread, fx.cwd(), &RunId::new("run-1"))
         .await;
@@ -1478,8 +1479,8 @@ async fn after_repeated_baseline_timeouts_a_run_still_starts_from_the_previous_r
     svc.before_run(&fx.thread, fx.cwd(), &RunId::new("t2"))
         .await;
     drop(held);
-    // The runs that follow must find their start: v1's budget, also on a loaded machine.
-    svc.set_baseline_budget(super::BASELINE_CAPTURE_BUDGET);
+    // The runs that follow must find their start: the long test budget, also on a loaded machine.
+    svc.set_baseline_budget(super::INITIAL_BASELINE_BUDGET);
     let fx = Fixture { svc, ..fx };
     for (run, file) in [
         ("run-3", "three.txt"),

@@ -42,6 +42,14 @@ use git::{Git, GitError};
 
 /// v1 `CheckpointService.ts:36` (`BASELINE_CAPTURE_BUDGET`).
 pub const BASELINE_CAPTURE_BUDGET: Duration = Duration::from_secs(5);
+/// The baseline budget a new service starts with. Test builds start with a long one, so a start
+/// that must succeed never times out on a loaded machine (a Mac gate at load 80-117 timed out
+/// git past 5 s, 2026-11-30); a test that wants a timeout sets a short budget and holds a lock,
+/// so its start times out every time.
+#[cfg(not(test))]
+const INITIAL_BASELINE_BUDGET: Duration = BASELINE_CAPTURE_BUDGET;
+#[cfg(test)]
+const INITIAL_BASELINE_BUDGET: Duration = Duration::from_secs(60);
 /// v1 `CheckpointService.ts:351-356`: baselines are skipped after this many timeouts in a row.
 const BASELINE_TIMEOUTS_BEFORE_SKIP: u32 = 2;
 /// The index keeps a turn's whole file list up to this many files, else totals only (v1 sends a
@@ -229,7 +237,7 @@ impl CheckpointService {
             not_repositories: Mutex::new(std::collections::HashSet::new()),
             issued: Mutex::new(HashMap::new()),
             patch_permits: tokio::sync::Semaphore::new(4),
-            baseline_budget: std::sync::Mutex::new(BASELINE_CAPTURE_BUDGET),
+            baseline_budget: std::sync::Mutex::new(INITIAL_BASELINE_BUDGET),
         })
     }
 
@@ -241,7 +249,7 @@ impl CheckpointService {
     }
 
     /// Tests: a start the test holds up (a held lock) times out after 'budget'; a start that must
-    /// succeed keeps v1's 5 s, so a loaded machine never turns it into a timeout.
+    /// succeed keeps the long test budget (INITIAL_BASELINE_BUDGET), so load never times it out.
     #[cfg(test)]
     fn set_baseline_budget(&self, budget: Duration) {
         *self.baseline_budget.lock().unwrap() = budget;
