@@ -433,10 +433,13 @@ async fn connection(socket: WebSocket, app: App) {
                                 let rx=app.host.watch_providers(); let tx=tx.for_subscription(); let id=sub_id.clone();
                                 let handle=tokio::spawn(async move { providers(rx,tx,id,flush_rx).await }); subs.insert(sub_id,(handle,None));
                             }
-                            ClientFrame::SubscribeInbox { sub_id, .. } => {
+                            ClientFrame::SubscribeInbox { sub_id, accept_parts } => {
                                 if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
                                 match app.host.watch_inbox() {
-                                    Some(rx) => { let tx=tx.for_subscription(); let id=sub_id.clone(); let handle=tokio::spawn(async move { inbox(rx,tx,id).await }); subs.insert(sub_id,(handle,None)); }
+                                    Some(rx) => {
+                                        let tx=tx.for_subscription(); let id=sub_id.clone(); let accept = accept_parts == Some(true);
+                                        let handle=tokio::spawn(async move { inbox(rx,tx,id,accept).await }); subs.insert(sub_id,(handle,None));
+                                    }
                                     None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
                                 }
                             }
@@ -532,30 +535,64 @@ async fn settings_feed(
     }
 }
 
-/// Largest inbox frame sent: the largest WebSocket message a client of this host is held to.
+/// Largest inbox frame sent whole: the largest WebSocket message a client of this host is held to.
 const INBOX_FRAME_MAX_BYTES: usize = limits::WS_MAX_CLIENT_MESSAGE_BYTES;
 
-/// `subscribe_inbox` (structure/71 I-1, v1 DecisionFeed): every open item at once, then the
-/// whole list again after each change the host publishes ([crate::core::inbox_feed]).
+/// Partition `items` into non-empty chunks whose serialized `items` JSON array is at most
+/// `max_items_bytes` bytes (C5-20). Never cuts a single item: an item whose JSON alone exceeds
+/// `max_items_bytes` travels alone in its own chunk.
+fn split_inbox_chunks(
+    items: &[goat2_contracts::DecisionItem],
+    max_items_bytes: usize,
+) -> Result<Vec<Vec<goat2_contracts::DecisionItem>>, serde_json::Error> {
+    if items.is_empty() {
+        return Ok(vec![Vec::new()]);
+    }
+    let mut chunks: Vec<Vec<goat2_contracts::DecisionItem>> = Vec::new();
+    let mut current: Vec<goat2_contracts::DecisionItem> = Vec::new();
+    // JSON array brackets `[]` take 2 bytes.
+    let mut current_bytes: usize = 2;
+    for item in items {
+        let item_bytes = serde_json::to_string(item)?.len();
+        let added = if current.is_empty() {
+            item_bytes
+        } else {
+            // Leading comma `,` between array elements.
+            1 + item_bytes
+        };
+        if !current.is_empty() && current_bytes + added > max_items_bytes {
+            chunks.push(std::mem::take(&mut current));
+            current_bytes = 2 + item_bytes;
+            current.push(item.clone());
+        } else {
+            current_bytes += added;
+            current.push(item.clone());
+        }
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    Ok(chunks)
+}
+
+/// `subscribe_inbox` (structure/71 I-1, v1 DecisionFeed; C5-20 `acceptParts`): every open item at
+/// once, then the whole list again after each change the host publishes ([crate::core::inbox_feed]).
 ///
-/// Each frame is the whole list, so a client that reads slowly needs no catch-up: while the
-/// connection's queue is over half its cap this task waits for it to drain, then sends only the
-/// newest list (the lists published meanwhile are skipped). A list goes out whole once there is
-/// room, like the providers list and a replay (one frame never splits), and counts as a burst,
-/// so a large inbox does not push the connection's other subscriptions over the cap. The queue
-/// thus holds at most half the cap plus one inbox frame for this feed.
-///
-/// A list whose frame is larger than a WebSocket message may be ([INBOX_FRAME_MAX_BYTES]) is
-/// never sent (the client could not read it) and never cut: the subscription gets not_available
-/// "the inbox is too large to send in one frame" once, until a list fits again (lane E decision
-/// until lane C's chunked inbox contract), and the host logs it once per subscription.
+/// Without `accept_parts`: each frame is the whole list; a list larger than
+/// [INBOX_FRAME_MAX_BYTES] is refused once with `not_available` until a list fits again.
+/// With `accept_parts`: lists larger than [limits::INBOX_PART_MAX_BYTES] are split back-to-back
+/// into `inbox` frames carrying `part: { snapshotId, index, last }` bounded at
+/// [limits::INBOX_PART_MAX_BYTES] bytes of `items` JSON per part (single oversized items travel
+/// alone without being cut).
 async fn inbox(
     mut rx: tokio::sync::watch::Receiver<crate::core::inbox_feed::InboxItems>,
     tx: Tx,
     sub_id: String,
+    accept_parts: bool,
 ) {
     let full = tx.unbounded();
     let mut last: Option<crate::core::inbox_feed::InboxItems> = None;
+    let mut snapshot_seq: u64 = 0;
     // The client was told the current list is too large (until one fits); the host logged it.
     let (mut refused, mut warned) = (false, false);
     loop {
@@ -572,7 +609,79 @@ async fn inbox(
                 items: items.as_ref().clone(),
                 part: None,
             };
+            let single_limit = if accept_parts {
+                limits::INBOX_PART_MAX_BYTES
+            } else {
+                INBOX_FRAME_MAX_BYTES
+            };
             match serde_json::to_string(&frame) {
+                Ok(text) if text.len() > single_limit && accept_parts => {
+                    match split_inbox_chunks(items.as_ref(), limits::INBOX_PART_MAX_BYTES) {
+                        Ok(chunks) => {
+                            snapshot_seq += 1;
+                            let snapshot_id = format!("s-{snapshot_seq}");
+                            let total = chunks.len();
+                            let mut serialized = Vec::with_capacity(total);
+                            let mut oversized_bytes: Option<usize> = None;
+                            let mut ok = true;
+                            for (idx, chunk) in chunks.into_iter().enumerate() {
+                                let part_frame = HostFrame::Inbox {
+                                    sub_id: sub_id.clone(),
+                                    items: chunk,
+                                    part: Some(goat2_contracts::InboxPart {
+                                        snapshot_id: snapshot_id.clone(),
+                                        index: u32::try_from(idx).unwrap_or(u32::MAX),
+                                        last: idx + 1 == total,
+                                    }),
+                                };
+                                match serde_json::to_string(&part_frame) {
+                                    Ok(part_text) if part_text.len() > INBOX_FRAME_MAX_BYTES => {
+                                        oversized_bytes = Some(part_text.len());
+                                        ok = false;
+                                        break;
+                                    }
+                                    Ok(part_text) => serialized.push(part_text),
+                                    Err(_) => {
+                                        tracing::error!(
+                                            "a chunked inbox frame failed to serialize and was not sent"
+                                        );
+                                        ok = false;
+                                        break;
+                                    }
+                                }
+                            }
+                            if let Some(bytes) = oversized_bytes {
+                                if !warned {
+                                    tracing::warn!(
+                                        items = items.len(),
+                                        bytes,
+                                        "a chunked inbox part is larger than a WebSocket message; not sent"
+                                    );
+                                    warned = true;
+                                }
+                                if !refused {
+                                    error(
+                                        &full,
+                                        Some(sub_id.clone()),
+                                        None,
+                                        "not_available",
+                                        "the inbox is too large to send in one frame",
+                                    );
+                                    refused = true;
+                                }
+                            } else if ok {
+                                for part_text in serialized {
+                                    send_text(&full, part_text);
+                                }
+                                tx.burst_done();
+                                refused = false;
+                            }
+                        }
+                        Err(_) => {
+                            tracing::error!("an inbox frame failed to split and was not sent")
+                        }
+                    }
+                }
                 Ok(text) if text.len() > INBOX_FRAME_MAX_BYTES => {
                     if !warned {
                         tracing::warn!(
@@ -6298,6 +6407,109 @@ mod tests {
         let back = read(&mut ws).await;
         assert_eq!(back["type"], "inbox");
         assert_eq!(inbox_ids(&back), ["small"]);
+    }
+
+    /// C5-20: `subscribe_inbox` with `acceptParts: true` splits snapshots exceeding 1 MiB into
+    /// back-to-back `part` frames at `INBOX_PART_MAX_BYTES`, preserves exact item order across
+    /// snapshots with distinct `snapshotId`s, and never cuts a single oversized item.
+    #[tokio::test]
+    async fn subscribe_inbox_with_accept_parts_chunks_large_snapshots_at_one_mib() {
+        let (_dir, host, url) = setup().await;
+        host.serves_inbox
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"subscribe_inbox","subId":"in","acceptParts":true}),
+        )
+        .await;
+        let first = read(&mut ws).await;
+        assert_eq!(first["type"], "inbox");
+        assert!(first.get("part").is_none());
+        assert!(inbox_ids(&first).is_empty());
+
+        // 1. 600 items of 16 KB (~9.6 MB, over the 8 MiB single-frame limit) chunked at 1 MiB.
+        let pad = "x".repeat(16 * 1024);
+        let huge: Vec<_> = (0..600).map(|n| decision(&format!("h{n}"), &pad)).collect();
+        host.inbox.send_replace(Arc::new(huge));
+
+        let mut parts = Vec::new();
+        loop {
+            let frame = read(&mut ws).await;
+            assert_eq!(frame["type"], "inbox", "{frame}");
+            assert_eq!(frame["subId"], "in");
+            let last = frame["part"]["last"].as_bool().expect("part.last");
+            parts.push(frame);
+            if last {
+                break;
+            }
+        }
+        assert!(parts.len() >= 9, "expected >= 9 parts, got {}", parts.len());
+        let snap1 = parts[0]["part"]["snapshotId"].as_str().unwrap().to_owned();
+        let mut collected = Vec::new();
+        for (idx, frame) in parts.iter().enumerate() {
+            assert_eq!(frame["part"]["snapshotId"], snap1);
+            assert_eq!(frame["part"]["index"].as_u64(), Some(idx as u64));
+            assert_eq!(
+                frame["part"]["last"].as_bool(),
+                Some(idx + 1 == parts.len())
+            );
+            let items_bytes = serde_json::to_string(&frame["items"]).unwrap().len();
+            assert!(
+                items_bytes <= limits::INBOX_PART_MAX_BYTES,
+                "part {idx} items exceeded 1 MiB: {items_bytes}"
+            );
+            let ids = inbox_ids(frame);
+            assert!(!ids.is_empty(), "non-empty list must not emit empty part");
+            collected.extend(ids);
+        }
+        let expected: Vec<String> = (0..600).map(|n| format!("h{n}")).collect();
+        assert_eq!(collected, expected);
+
+        // 2. A single item larger than 1 MiB travels alone in its own part (never cut), with a
+        // fresh snapshotId never reused from snapshot 1.
+        let giant_pad = "z".repeat(limits::INBOX_PART_MAX_BYTES + 1024);
+        host.inbox.send_replace(Arc::new(vec![
+            decision("before", "a"),
+            decision("giant", &giant_pad),
+            decision("after", "b"),
+        ]));
+        let mut giant_parts = Vec::new();
+        loop {
+            let frame = read(&mut ws).await;
+            assert_eq!(frame["type"], "inbox");
+            let last = frame["part"]["last"].as_bool().expect("part.last");
+            giant_parts.push(frame);
+            if last {
+                break;
+            }
+        }
+        assert_eq!(giant_parts.len(), 3);
+        let snap2 = giant_parts[0]["part"]["snapshotId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_ne!(snap1, snap2, "snapshotId must never repeat");
+        assert_eq!(inbox_ids(&giant_parts[0]), ["before"]);
+        assert_eq!(inbox_ids(&giant_parts[1]), ["giant"]);
+        assert_eq!(inbox_ids(&giant_parts[2]), ["after"]);
+
+        // 3. P2-3: A single item whose frame exceeds INBOX_FRAME_MAX_BYTES (8 MiB) is refused
+        // cleanly without emitting a partial snapshot, and a later fitting list recovers.
+        let too_big_pad = "q".repeat(INBOX_FRAME_MAX_BYTES + 1024);
+        host.inbox.send_replace(Arc::new(vec![
+            decision("before_huge", "a"),
+            decision("over_8mib", &too_big_pad),
+        ]));
+        let refused = read(&mut ws).await;
+        assert_eq!(refused["type"], "error", "{refused}");
+        assert_eq!(refused["subId"], "in");
+        assert_eq!(refused["code"], "not_available");
+        host.inbox
+            .send_replace(Arc::new(vec![decision("recovered", "ok")]));
+        let recovered = read(&mut ws).await;
+        assert_eq!(recovered["type"], "inbox");
+        assert_eq!(inbox_ids(&recovered), ["recovered"]);
     }
 
     fn attention_event(sequence: u64, pad: &str) -> goat2_contracts::ChannelAttentionEvent {

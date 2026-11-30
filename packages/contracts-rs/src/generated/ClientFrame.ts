@@ -111,7 +111,7 @@ config?: ProviderConfigPatch,
  * v1 `EnvironmentPatch`: variables set or removed by name. Values are secrets: never
  * log or persist this frame (goat.jsonl, tracing), never echo the values.
  */
-environment?: Array<ProviderEnvironmentPatch>, } | { "type": "subscribe_cards", subId: string, after: CardCursor | null,
+environment?: Array<ProviderEnvironmentPatch>, } | { "type": "delete_provider_instance", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, } | { "type": "subscribe_cards", subId: string, after: CardCursor | null,
 /**
  * `true`: also send remote machines' cards (R-D; absent-only, null is invalid). Absent or `false`: local
  * cards only, as before; such a subscription never sees a remote card or a machine-scoped reset, and

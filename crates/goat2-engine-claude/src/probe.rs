@@ -165,11 +165,11 @@ pub fn parse_auth_status(text: &str) -> ServerProviderAuth {
         None => ServerProviderAuthStatus::Unknown,
     };
     let mut result = auth(status);
-    result.auth_type = value
+    let method = value
         .get("authMethod")
         .and_then(Value::as_str)
-        .filter(|method| *method != "none")
-        .map(str::to_owned);
+        .filter(|method| *method != "none");
+    result.auth_type = method.map(str::to_owned);
     result.email = value
         .get("email")
         .and_then(Value::as_str)
@@ -179,7 +179,71 @@ pub fn parse_auth_status(text: &str) -> ServerProviderAuth {
         .or_else(|| value.get("orgName"))
         .and_then(Value::as_str)
         .map(str::to_owned);
+    let first_party_provider = value
+        .get("apiProvider")
+        .and_then(Value::as_str)
+        .is_none_or(|p| {
+            p.eq_ignore_ascii_case("firstparty") || p.eq_ignore_ascii_case("first_party")
+        });
+    let external_key_source = value
+        .get("apiKeySource")
+        .and_then(Value::as_str)
+        .is_some_and(|s| {
+            matches!(
+                s.to_ascii_lowercase().as_str(),
+                "env"
+                    | "env_var"
+                    | "anthropic_api_key"
+                    | "anthropic_auth_token"
+                    | "apikeyhelper"
+                    | "api_key_helper"
+            )
+        });
+    // Allowlist of stored OAuth methods that `claude auth logout` can actually sign out.
+    // Excludes third_party/bedrock/vertex/foundry, oauth_token (CLAUDE_CODE_OAUTH_TOKEN),
+    // apiKeyHelper, and env API key overrides.
+    let logoutable_method = method.is_some_and(|m| {
+        matches!(
+            m.to_ascii_lowercase().as_str(),
+            "claude.ai" | "claude_ai" | "oauth"
+        )
+    });
+    result.can_logout = match result.status {
+        ServerProviderAuthStatus::Authenticated => {
+            Some(logoutable_method && first_party_provider && !external_key_source)
+        }
+        ServerProviderAuthStatus::Unauthenticated => Some(false),
+        ServerProviderAuthStatus::Unknown => None,
+    };
     result
+}
+
+/// Whether the launch environment supplies `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, or
+/// `CLAUDE_CODE_OAUTH_TOKEN` (env credentials that `claude auth logout` cannot clear).
+fn has_env_anthropic_override(options: &LaunchOptions) -> bool {
+    let (removed, set) = cli_env(options);
+    for key in [
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+    ] {
+        if let Some((_, val)) = set.iter().rev().find(|(k, _)| k == key) {
+            if !val.trim().is_empty() {
+                return true;
+            }
+            continue;
+        }
+        if removed.iter().any(|k| k == key) {
+            continue;
+        }
+        if std::env::var(key)
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty())
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Probe the CLI.
@@ -205,10 +269,16 @@ pub async fn probe(options: &LaunchOptions) -> ProviderProbeResult {
             };
         }
     };
-    let auth = match run(options, &["auth", "status"]).await {
+    let mut auth = match run(options, &["auth", "status"]).await {
         Ok((_, stdout)) => parse_auth_status(&stdout),
         Err(_) => auth(ServerProviderAuthStatus::Unknown),
     };
+    if auth.status == ServerProviderAuthStatus::Authenticated
+        && auth.can_logout == Some(true)
+        && has_env_anthropic_override(options)
+    {
+        auth.can_logout = Some(false);
+    }
     let (status, message) = match auth.status {
         ServerProviderAuthStatus::Authenticated => (ServerProviderState::Ready, None),
         ServerProviderAuthStatus::Unauthenticated => (
@@ -234,5 +304,50 @@ pub async fn probe(options: &LaunchOptions) -> ProviderProbeResult {
         auth,
         checked_at,
         message,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_auth_status_populates_can_logout() {
+        let oauth = parse_auth_status(
+            r#"{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","email":"a@b.com","subscriptionType":"max"}"#,
+        );
+        assert_eq!(oauth.status, ServerProviderAuthStatus::Authenticated);
+        assert_eq!(oauth.can_logout, Some(true));
+
+        let oauth_generic = parse_auth_status(r#"{"loggedIn":true,"authMethod":"oauth"}"#);
+        assert_eq!(oauth_generic.can_logout, Some(true));
+
+        for non_logoutable in [
+            r#"{"loggedIn":true,"authMethod":"api_key","apiKeySource":"ANTHROPIC_API_KEY"}"#,
+            r#"{"loggedIn":true,"authMethod":"oauth_token"}"#,
+            r#"{"loggedIn":true,"authMethod":"third_party","apiProvider":"bedrock"}"#,
+            r#"{"loggedIn":true,"authMethod":"bedrock"}"#,
+            r#"{"loggedIn":true,"authMethod":"vertex"}"#,
+            r#"{"loggedIn":true,"authMethod":"foundry"}"#,
+            r#"{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"vertex"}"#,
+            r#"{"loggedIn":true,"authMethod":"claude.ai","apiKeySource":"apiKeyHelper"}"#,
+            r#"{"loggedIn":true,"authMethod":"apiKeyHelper"}"#,
+        ] {
+            let parsed = parse_auth_status(non_logoutable);
+            assert_eq!(
+                parsed.status,
+                ServerProviderAuthStatus::Authenticated,
+                "{non_logoutable}"
+            );
+            assert_eq!(parsed.can_logout, Some(false), "{non_logoutable}");
+        }
+
+        let signed_out = parse_auth_status(r#"{"loggedIn":false,"authMethod":"none"}"#);
+        assert_eq!(signed_out.status, ServerProviderAuthStatus::Unauthenticated);
+        assert_eq!(signed_out.can_logout, Some(false));
+
+        let unknown = parse_auth_status(r#"{"authMethod":"claude.ai"}"#);
+        assert_eq!(unknown.status, ServerProviderAuthStatus::Unknown);
+        assert_eq!(unknown.can_logout, None);
     }
 }

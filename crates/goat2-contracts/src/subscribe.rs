@@ -870,6 +870,17 @@ pub enum ClientFrame {
         #[schemars(with = "Vec<ProviderEnvironmentPatch>", length(max = 32))]
         environment: Vec<ProviderEnvironmentPatch>,
     },
+    /// Remove a user-added provider instance (extra account or ACP agent), its stored settings
+    /// and its per-instance credentials. Refused for built-in default instances.
+    DeleteProviderInstance {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        instance_id: ProviderInstanceId,
+    },
 
     /// Start `subscribeCards`. No cursor means "from the start".
     SubscribeCards {
@@ -2131,6 +2142,9 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::SetProviderInstance {
+                client_request_id, ..
+            }
+            | Self::DeleteProviderInstance {
                 client_request_id, ..
             } => Some(client_request_id),
             _ => None,

@@ -1064,7 +1064,10 @@ export class HostClient {
   }
 
   /** A provider command (docs/part2/provider-wire.md); resolves with its command_result like command(). */
-  providerCommand(body: ProviderCommandBody, clientRequestId = newId()): Promise<CommandResult> {
+  providerCommand(
+    body: ProviderCommandBody | CommandBody<"delete_provider_instance">,
+    clientRequestId = newId(),
+  ): Promise<CommandResult> {
     return this.command(body as CommandBody, clientRequestId);
   }
 

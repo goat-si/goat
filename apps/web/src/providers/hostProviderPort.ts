@@ -2,8 +2,14 @@
 // with the approved provider frames (docs/part2/provider-wire.md) on a HostClient, real host or fake host alike.
 // v1 methods GOAT 2 does not serve in Part 2 are refused with a plain sentence instead of pretending to work.
 import type { HostClient, ProviderFeedState } from "../host/client.ts";
+import type { ClientFrame } from "@goat2/contracts-rs";
 import type { ProviderPortMethod, ProviderPortShape, ProviderPortStream } from "@v1/surfaces";
 import type { ProviderAuthState, ProviderCommandBody, ProviderCommandValue, ProviderInstallState, ServerProviderEntry } from "./wire.ts";
+
+export type HostProviderMethod = ProviderPortMethod | "goat2.deleteProviderInstance";
+export type HostProviderCommandBody =
+  | ProviderCommandBody
+  | Omit<Extract<ClientFrame, { type: "delete_provider_instance" }>, "reqId" | "clientRequestId">;
 
 /** Methods without a GOAT 2 command, and why (shown to the person if a screen ever calls one). */
 export const UNSERVED: Partial<Record<ProviderPortMethod, string>> = {
@@ -17,7 +23,7 @@ type Obj = Record<string, unknown>;
 const str = (o: Obj, k: string): string | undefined => (typeof o[k] === "string" ? (o[k] as string) : undefined);
 
 /** v1 payload -> provider command, or null for an unserved method. */
-export function toCommand(method: ProviderPortMethod, payload: unknown): ProviderCommandBody | null {
+export function toCommand(method: HostProviderMethod, payload: unknown): HostProviderCommandBody | null {
   const p = (payload ?? {}) as Obj;
   const instanceId = str(p, "instanceId") ?? "";
   switch (method) {
@@ -39,6 +45,8 @@ export function toCommand(method: ProviderPortMethod, payload: unknown): Provide
         ...(p.config && typeof p.config === "object" ? { config: p.config as Record<string, string | null> } : {}),
         ...(Array.isArray(p.environment) ? { environment: p.environment as Array<{ name: string; value: string | null; sensitive?: boolean }> } : {}),
       };
+    case "goat2.deleteProviderInstance":
+      return { type: "delete_provider_instance", instanceId };
     case "providerInstall.start": return { type: "provider_install_start", instanceId };
     case "providerInstall.cancel": return { type: "provider_install_cancel", instanceId, operationId: str(p, "operationId") ?? "" };
     case "providerAuth.start": return { type: "provider_auth_start", instanceId, ...(str(p, "methodId") ? { methodId: str(p, "methodId")! } : {}) };
@@ -70,7 +78,8 @@ export const idleAuth = (instanceId: string): ProviderAuthState =>
 export const idleInstall = (driver: string): ProviderInstallState =>
   ({ driver, operationId: null, phase: "idle", downloadedBytes: 0, totalBytes: null, version: null, installedVersion: null, canRemove: false, message: null });
 
-export interface HostProviderPort extends ProviderPortShape {
+export interface HostProviderPort extends Omit<ProviderPortShape, "call"> {
+  call: (method: HostProviderMethod, payload: unknown) => Promise<unknown>;
   /** The host refused the providers subscription (no providers module in this build): the reason. A listener added
    * later gets the current refusal; a list received after it clears it. */
   onRefused(listener: (message: string) => void): () => void;
@@ -116,7 +125,7 @@ export function hostProviderPort(client: HostClient): HostProviderPort {
     return () => { listeners.delete(listener); };
   };
   /** The command's result, or a rejection as soon as the port is disposed. */
-  const send = (body: ProviderCommandBody) => new Promise<Awaited<ReturnType<HostClient["providerCommand"]>>>((resolve, reject) => {
+  const send = (body: HostProviderCommandBody) => new Promise<Awaited<ReturnType<HostClient["providerCommand"]>>>((resolve, reject) => {
     const abort = (error: Error) => { inFlight.delete(abort); reject(error); };
     inFlight.add(abort);
     client.providerCommand(body).then(
@@ -150,7 +159,7 @@ export function hostProviderPort(client: HostClient): HostProviderPort {
     subscribe: (listener) => listen(listener),
     call: async (method, payload) => {
       if (disposed) throw new Error(CLOSED);
-      const unserved = UNSERVED[method];
+      const unserved = method !== "goat2.deleteProviderInstance" ? UNSERVED[method] : undefined;
       if (unserved) throw new Error(unserved);
       const body = toCommand(method, payload);
       if (!body) throw new Error(`GOAT does not serve ${method}.`);
@@ -161,6 +170,7 @@ export function hostProviderPort(client: HostClient): HostProviderPort {
         if (frames === before || !latest) throw new Error("The host did not send its provider list for the refresh.");
         return { providers: latest };
       }
+      if (method === "goat2.deleteProviderInstance") return undefined;
       return toResult(method, r.value ?? {});
     },
     watch: (method: ProviderPortStream, payload, listener) => {

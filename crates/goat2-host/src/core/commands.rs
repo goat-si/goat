@@ -504,9 +504,18 @@ fn dedupe_args(frame: &Command) -> Value {
         Command::ProviderAuthRespond { .. } => true,
         // A file save (lane P3-F): the cache never keeps the file's contents, only a digest.
         Command::WorkspaceWriteFile { .. } => true,
-        // Environment values are write-only secrets too.
-        Command::SetProviderInstance { environment, .. } => {
+        // Environment values and secret config keys (e.g. Antigravity apiKey) are write-only secrets.
+        Command::SetProviderInstance {
+            environment,
+            config,
+            ..
+        } => {
             environment.iter().any(|e| e.value.is_some())
+                || config
+                    .0
+                    .get(crate::providers::settings::API_KEY)
+                    .and_then(Option::as_deref)
+                    .is_some()
         }
         _ => false,
     };
@@ -2058,6 +2067,13 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                 });
                 host.track(&task);
             }
+            Ok(CommandValue::default())
+        }
+        Command::DeleteProviderInstance { instance_id, .. } => {
+            host.inner
+                .providers
+                .delete_instance(host, instance_id.as_str())
+                .map_err(provider_refusal)?;
             Ok(CommandValue::default())
         }
         Command::UpdateBot {
@@ -3654,6 +3670,33 @@ mod dedupe_tests {
         assert!(!kept.to_string().contains("tok-SECRET-1"));
         assert_ne!(kept, dedupe_args(&frame(Some("tok-SECRET-2"))));
         // A removal carries no value: kept as is.
+        assert!(dedupe_args(&frame(None)).is_object());
+    }
+
+    #[test]
+    fn antigravity_config_api_key_is_kept_only_as_a_keyed_digest() {
+        let frame = |api_key: Option<&str>| Command::SetProviderInstance {
+            req_id: "r".into(),
+            client_request_id: "k".into(),
+            instance_id: "antigravity".into(),
+            driver: "antigravity".into(),
+            acp_agent_id: None,
+            enabled: true,
+            display_name: None,
+            config: goat2_contracts::ProviderConfigPatch(
+                [(
+                    crate::providers::settings::API_KEY.to_owned(),
+                    api_key.map(str::to_owned),
+                )]
+                .into(),
+            ),
+            environment: Vec::new(),
+        };
+        let kept = dedupe_args(&frame(Some("AIza-SECRET-1")));
+        assert!(kept.is_string(), "expected keyed digest, got {kept}");
+        assert!(!kept.to_string().contains("AIza-SECRET-1"));
+        assert_ne!(kept, dedupe_args(&frame(Some("AIza-SECRET-2"))));
+        // Clearing apiKey carries no secret value: kept as object.
         assert!(dedupe_args(&frame(None)).is_object());
     }
 

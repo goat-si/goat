@@ -282,7 +282,13 @@ async fn probe_layout(
             )
             .await
         }
-        Ok(Ok(snapshot)) => from_snapshot(snapshot, login_hint, checked_at, binary_path),
+        Ok(Ok(snapshot)) => from_snapshot(
+            snapshot,
+            login_hint,
+            checked_at,
+            binary_path,
+            has_env_openai_api_key(options),
+        ),
     }
 }
 
@@ -788,9 +794,11 @@ fn from_snapshot(
     login_hint: LoginHint,
     checked_at: String,
     binary_path: Option<String>,
+    env_api_key: bool,
 ) -> ProviderProbeResult {
     let effective = snapshot.effective_base_url.as_deref();
-    let (status, mut auth, message) = account_status(&snapshot.account, effective, login_hint);
+    let (status, mut auth, message) =
+        account_status(&snapshot.account, effective, login_hint, env_api_key);
     let config = snapshot.config.as_ref();
     auth.endpoint = codex_endpoint(config, effective);
     let models = snapshot.models.as_ref().map(|models| {
@@ -825,11 +833,28 @@ fn from_snapshot(
     }
 }
 
+/// Whether `OPENAI_API_KEY` is non-empty in the launch environment (overrides stored credentials,
+/// so `account/logout` cannot clear it).
+fn has_env_openai_api_key(options: &CodexEngineOptions) -> bool {
+    if let Some((_, val)) = options
+        .env_set
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "OPENAI_API_KEY")
+    {
+        return !val.to_string_lossy().trim().is_empty();
+    }
+    std::env::var("OPENAI_API_KEY")
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty())
+}
+
 /// v1 `accountProbeStatus` (CodexProviderAccount.ts:133-170).
 fn account_status(
     account: &AccountResponse,
     effective_base_url: Option<&str>,
     login_hint: LoginHint,
+    env_api_key: bool,
 ) -> (ServerProviderState, ServerProviderAuth, Option<String>) {
     if account.account.is_none()
         && account.requires_openai_auth
@@ -843,11 +868,9 @@ fn account_status(
                 serde_json::to_string(&home).unwrap_or(home)
             ),
         };
-        return (
-            ServerProviderState::Error,
-            auth(ServerProviderAuthStatus::Unauthenticated),
-            Some(message),
-        );
+        let mut unauthenticated = auth(ServerProviderAuthStatus::Unauthenticated);
+        unauthenticated.can_logout = Some(false);
+        return (ServerProviderState::Error, unauthenticated, Some(message));
     }
     let mut auth = auth(if account.account.is_some() {
         ServerProviderAuthStatus::Authenticated
@@ -873,6 +896,13 @@ fn account_status(
                 .filter(|e| !e.is_empty())
                 .map(str::to_string);
         }
+        auth.can_logout = Some(match kind {
+            Some("chatgpt") => true,
+            Some("apiKey") => !env_api_key,
+            _ => false,
+        });
+    } else {
+        auth.can_logout = Some(false);
     }
     (ServerProviderState::Ready, auth, None)
 }
@@ -1945,10 +1975,70 @@ mod tests {
                 json!({"account": {"type": "chatgpt", "email": e, "planType": "pro"}, "requiresOpenaiAuth": true}),
             )
             .unwrap();
-            account_status(&a, None, LoginHint::Home(None)).1.email
+            account_status(&a, None, LoginHint::Home(None), false)
+                .1
+                .email
         };
         assert_eq!(email(json!("")), None);
         assert_eq!(email(json!("a@b.c")).as_deref(), Some("a@b.c"));
+    }
+
+    #[test]
+    fn codex_account_status_sets_can_logout_for_authenticated_stored_sessions() {
+        let parse = |v: Value| serde_json::from_value::<AccountResponse>(v).unwrap();
+        let chatgpt = parse(
+            json!({"account": {"type": "chatgpt", "email": "a@b.c", "planType": "pro"}, "requiresOpenaiAuth": true}),
+        );
+        assert_eq!(
+            account_status(&chatgpt, None, LoginHint::Home(None), false)
+                .1
+                .can_logout,
+            Some(true)
+        );
+        let api_key = parse(json!({"account": {"type": "apiKey"}, "requiresOpenaiAuth": true}));
+        assert_eq!(
+            account_status(&api_key, None, LoginHint::Home(None), false)
+                .1
+                .can_logout,
+            Some(true)
+        );
+        assert_eq!(
+            account_status(&api_key, None, LoginHint::Home(None), true)
+                .1
+                .can_logout,
+            Some(false)
+        );
+        let bedrock = parse(
+            json!({"account": {"type": "amazonBedrock", "usesCodexManagedCredentials": true}, "requiresOpenaiAuth": true}),
+        );
+        assert_eq!(
+            account_status(&bedrock, None, LoginHint::Home(None), false)
+                .1
+                .can_logout,
+            Some(false)
+        );
+        let gcp = parse(json!({"account": {"type": "gcp"}, "requiresOpenaiAuth": true}));
+        assert_eq!(
+            account_status(&gcp, None, LoginHint::Home(None), false)
+                .1
+                .can_logout,
+            Some(false)
+        );
+        let external =
+            parse(json!({"account": {"type": "customExternal"}, "requiresOpenaiAuth": true}));
+        assert_eq!(
+            account_status(&external, None, LoginHint::Home(None), false)
+                .1
+                .can_logout,
+            Some(false)
+        );
+        let signed_out = parse(json!({"account": null, "requiresOpenaiAuth": true}));
+        assert_eq!(
+            account_status(&signed_out, None, LoginHint::Home(None), false)
+                .1
+                .can_logout,
+            Some(false)
+        );
     }
 
     /// Final review r3: v1 decodes `daybreak` and `features.api_key_cyber_access_programs` together

@@ -2,7 +2,7 @@
 // dot and next step, the catalog's sections and actions, the first-run list.
 import { describe, expect, it } from "vitest";
 import { DEMO_REGISTRY, demoProviderEntries, firstRunProviderEntries } from "../host/fakeProviders.ts";
-import { SEPARATE_ACCOUNT_DRIVERS, addedProviders, catalog, detected, enableBody, nextInstanceId, providerState, readyNote, registryInstanceId, rowLine, unchecked } from "./view.ts";
+import { SEPARATE_ACCOUNT_DRIVERS, addedProviders, catalog, customAcpInstanceId, detected, enableBody, nextInstanceId, providerState, readyNote, registryInstanceId, rowLine, unchecked } from "./view.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 
 const AT = "2026-11-29T00:00:00.000Z";
@@ -69,7 +69,9 @@ describe("catalog", () => {
     expect(mac.find((i) => i.key === "codex")).toMatchObject({ badge: "Added", blurb: "Already added: 2 accounts." });
     const more = items.filter((i) => i.section === "more");
     expect(more.find((i) => i.key === "muse")).toMatchObject({ badge: "1-click install", action: { kind: "install", instanceId: "muse" } });
-    expect(more.find((i) => i.key === "preset:omp")).toMatchObject({ action: { kind: "copy", text: "curl -fsSL https://omp.sh/install | sh" } });
+    expect(more.find((i) => i.key === "preset:omp")).toMatchObject({ badge: "Local preset", action: { kind: "localPreset", presetId: "omp", text: "curl -fsSL https://omp.sh/install | sh" } });
+    expect(more.find((i) => i.key === "preset:minimax-code")).toMatchObject({ badge: "Local preset", action: { kind: "localPreset", presetId: "minimax-code" } });
+    expect(customAcpInstanceId(demo(), "My Custom Agent")).toBe("acpRegistry_my_custom_agent");
     expect(more.find((i) => i.key === "acp:kiro")).toMatchObject({ action: { kind: "registry", agentId: "kiro" } });
     expect(items.find((i) => i.key === "acp:kimi-code")).toMatchObject({ badge: "Added", section: "mac" });
     // Cloud: platforms under All, counterparts only under the Cloud filter (principle 9); never addable in Part 2.
@@ -114,11 +116,11 @@ describe("first run and accounts", () => {
     expect(nextInstanceId(demo(), "antigravity")).toBe("antigravity-2");
   });
 
-  it("unlocks multi-account UI only for drivers with isolated per-instance homes", () => {
-    for (const driver of ["codex", "claudeAgent", "antigravity"]) {
+  it("unlocks multi-account UI only for drivers with isolated per-instance credentials", () => {
+    for (const driver of ["codex", "claudeAgent", "antigravity", "grok", "cursor"]) {
       expect(SEPARATE_ACCOUNT_DRIVERS.has(driver)).toBe(true);
     }
-    for (const driver of ["grok", "fx", "cursor", "opencode", "muse", "pi", "omo", "acpRegistry"]) {
+    for (const driver of ["fx", "opencode", "muse", "pi", "omo", "acpRegistry"]) {
       expect(SEPARATE_ACCOUNT_DRIVERS.has(driver)).toBe(false);
     }
   });

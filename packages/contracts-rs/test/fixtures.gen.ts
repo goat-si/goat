@@ -487,6 +487,13 @@ export const client_frame__delete_project = {
   "type": "delete_project"
 } satisfies ClientFrame;
 
+export const client_frame__delete_provider_instance = {
+  "clientRequestId": "c",
+  "instanceId": "codex-2",
+  "reqId": "r",
+  "type": "delete_provider_instance"
+} satisfies ClientFrame;
+
 export const client_frame__delete_thread = {
   "clientRequestId": "example",
   "reqId": "example",

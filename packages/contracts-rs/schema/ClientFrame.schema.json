@@ -2479,6 +2479,35 @@
       "type": "object"
     },
     {
+      "description": "Remove a user-added provider instance (extra account or ACP agent), its stored settings\nand its per-instance credentials. Refused for built-in default instances.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "instanceId": {
+          "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "delete_provider_instance",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "instanceId"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Start `subscribeCards`. No cursor means \"from the start\".",
       "properties": {
         "after": {

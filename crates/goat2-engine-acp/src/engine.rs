@@ -3739,7 +3739,12 @@ impl AcpEngineFactory {
                 .then(|| preamble_parts.join("\n\n"));
             opened
         };
-        flavor.session_started(&opened, resume_id.is_some(), init.agent_version.as_deref());
+        flavor.session_started_with_logout(
+            &opened,
+            resume_id.is_some(),
+            init.agent_version.as_deref(),
+            init.auth_logout,
+        );
         let settings = TurnSettings {
             run_id: None,
             model_selection: spec.engine.model_selection.clone(),

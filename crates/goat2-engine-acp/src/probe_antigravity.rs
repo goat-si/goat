@@ -627,12 +627,17 @@ pub fn check_antigravity_provider_with(
     let observed = factory.flavor().observed_account();
     match observed {
         // v1 onSessionStarted + applyCheck: ready, no message.
-        Some(ObservedAccount::SignedIn { models, version }) => ProviderProbeResult {
+        Some(ObservedAccount::SignedIn {
+            models,
+            version,
+            can_logout,
+        }) => ProviderProbeResult {
             version: version.or(known_version),
             models,
             auth: ServerProviderAuth {
                 auth_type: Some(method.clone()),
                 label: Some(label.into()),
+                can_logout: Some(can_logout && !uses_credentials),
                 ..auth_status(ServerProviderAuthStatus::Authenticated)
             },
             message: None,
@@ -644,6 +649,7 @@ pub fn check_antigravity_provider_with(
             auth: ServerProviderAuth {
                 auth_type: uses_credentials.then(|| method.clone()),
                 label: uses_credentials.then(|| label.into()),
+                can_logout: Some(false),
                 ..auth_status(ServerProviderAuthStatus::Unauthenticated)
             },
             ..result(
@@ -1009,5 +1015,79 @@ mod tests {
         );
         assert_eq!(started(), 2, "one agy for the sign-in, one for the refresh");
         assert!(starts.try_recv().is_err() && ended.try_recv().is_err());
+    }
+
+    #[test]
+    fn antigravity_probe_sets_can_logout_from_agent_capability_and_auth_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let agy = dir.path().join("agy");
+        std::fs::write(&agy, "#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let profile_dir = dir.path().join("profile");
+        let build = |auth: crate::agents::antigravity_auth::AntigravityAuthConfig,
+                     can_logout: bool| {
+            let flavor = crate::agents::antigravity::Antigravity {
+                auth,
+                launch: Some(crate::agents::antigravity::AntigravityLaunch {
+                    installation: crate::agents::antigravity::AntigravityInstallation::external(
+                        agy.clone(),
+                    ),
+                    profile: crate::agents::antigravity_auth::AntigravityProfile::new(
+                        &profile_dir,
+                        String::new(),
+                    ),
+                    runtime_temp_directory: None,
+                    base_env: None,
+                }),
+                ..crate::agents::antigravity::Antigravity::default()
+            };
+            flavor.accounts.session_started_with_logout(
+                &profile_dir,
+                &crate::wire::SessionSetup::default(),
+                false,
+                Some("1.6.0"),
+                can_logout,
+            );
+            let factory = AcpEngineFactory::new(std::sync::Arc::new(flavor));
+            let config = ProbeConfig {
+                launch: Some(goat2_engine_api::LaunchSpec {
+                    binary: Some(agy.clone()),
+                    args: Vec::new(),
+                    env: std::collections::BTreeMap::new(),
+                }),
+                ..ProbeConfig::default()
+            };
+            check_antigravity_provider(&factory, &config)
+        };
+
+        let oauth_logout = build(
+            crate::agents::antigravity_auth::AntigravityAuthConfig::default(),
+            true,
+        );
+        assert_eq!(
+            oauth_logout.auth.status,
+            ServerProviderAuthStatus::Authenticated
+        );
+        assert_eq!(oauth_logout.auth.can_logout, Some(true));
+
+        let oauth_no_logout = build(
+            crate::agents::antigravity_auth::AntigravityAuthConfig::default(),
+            false,
+        );
+        assert_eq!(oauth_no_logout.auth.can_logout, Some(false));
+
+        let api_key_mode = build(
+            crate::agents::antigravity_auth::AntigravityAuthConfig {
+                auth_method: crate::agents::antigravity_auth::AntigravityAuthMethod::GeminiApiKey,
+                api_key: "test-key".into(),
+                ..Default::default()
+            },
+            true,
+        );
+        assert_eq!(api_key_mode.auth.can_logout, Some(false));
     }
 }
