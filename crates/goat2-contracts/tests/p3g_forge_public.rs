@@ -92,6 +92,8 @@ fn write_frames_are_closed_bounded_and_fixed_error() {
         for item in [
             reference.clone(),
             json!("https://github.com/example/repo/pull/42"),
+            // Exactly 2048 code points (4096 UTF-8 bytes): the schema and serde both accept it.
+            json!("é".repeat(2048)),
         ] {
             let mut frame = json!({"type":kind,"reqId":"r","clientRequestId":"c","threadId":"t"});
             frame[key] = if many { json!([item]) } else { item };
@@ -106,6 +108,7 @@ fn write_frames_are_closed_bounded_and_fixed_error() {
                 json!({"host":"x","repository":"a/b","number":0}),
                 json!({"host":"x","repository":"a/b","number":1,"SECRET_SENTINEL":true}),
                 json!("x".repeat(2049)),
+                json!("é".repeat(2049)),
             ] {
                 let mut bad = frame.clone();
                 bad[key] = if many { json!([input]) } else { input };
@@ -133,5 +136,21 @@ fn write_frames_are_closed_bounded_and_fixed_error() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn a_batch_of_exactly_thirty_two_distinct_pull_requests_is_accepted() {
+    use goat2_contracts::{ClientFrame, codegen};
+    use serde_json::json;
+    let schema = codegen::schema_value::<ClientFrame>();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let refs: Vec<_> = (1..=32)
+        .map(|n| json!({"host":"github.com","repository":"example/repo","number":n}))
+        .collect();
+    for kind in ["pr_link_many", "pr_unlink_many"] {
+        let frame = json!({"type":kind,"reqId":"r","clientRequestId":"c","threadId":"t","pullRequests":refs});
+        assert!(validator.is_valid(&frame), "{kind}");
+        serde_json::from_value::<ClientFrame>(frame).unwrap();
     }
 }

@@ -3699,7 +3699,8 @@ macro_rules! closed_frame {
 }
 
 /// An input identity. URL parsing and canonicalization belong to the host forge route.
-/// URLs are limited to 2048 UTF-8 bytes; JSON Schema maxLength counts code points.
+/// URLs are limited to 2048 Unicode code points (JSON Schema maxLength semantics, so the schema
+/// and the host agree), at most 8192 UTF-8 bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(untagged)]
 pub enum PullRequestInput {
@@ -3716,7 +3717,7 @@ enum ClosedPullRequestInput {
 impl ClosedPullRequestInput {
     fn checked(self) -> Option<PullRequestInput> {
         match self {
-            Self::Url(url) if !url.is_empty() && url.len() <= 2048 => {
+            Self::Url(url) if !url.is_empty() && url.chars().count() <= 2048 => {
                 Some(PullRequestInput::Url(url))
             }
             Self::Ref(r) if !r.host.is_empty() && !r.repository.is_empty() => {

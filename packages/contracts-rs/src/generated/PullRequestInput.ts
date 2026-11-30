@@ -3,6 +3,7 @@ import type { PullRequestRef } from "./PullRequestRef.ts";
 
 /**
  * An input identity. URL parsing and canonicalization belong to the host forge route.
- * URLs are limited to 2048 UTF-8 bytes; JSON Schema maxLength counts code points.
+ * URLs are limited to 2048 Unicode code points (JSON Schema maxLength semantics, so the schema
+ * and the host agree), at most 8192 UTF-8 bytes.
  */
 export type PullRequestInput = string | PullRequestRef;

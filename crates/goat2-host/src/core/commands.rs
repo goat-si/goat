@@ -3814,6 +3814,36 @@ mod dedupe_tests {
             let error = host.command(command).await.unwrap_err();
             assert_eq!(error.reason, "not_available");
         }
+        // Refusals leave no dedupe state behind.
+        assert!(host.inner.dedupe.lock().expect("dedupe").is_empty());
+        // A key another command already holds (different arguments) still meets the fixed
+        // refusal, never idempotency_conflict, and the held entry is left as it was.
+        host.inner.dedupe.lock().expect("dedupe").insert(
+            "held".into(),
+            DedupeEntry {
+                args: Some(serde_json::json!({"other":"command"})),
+                rebuilt: None,
+                reply: Ok(CommandValue::default()),
+                rerun: false,
+            },
+        );
+        for value in [
+            serde_json::json!({"type":"pr_link","reqId":"r","clientRequestId":"held","threadId":"t","pullRequest":"https://github.com/a/b/pull/1"}),
+            serde_json::json!({"type":"pr_unlink","reqId":"r","clientRequestId":"held","threadId":"t","pullRequest":{"host":"github.com","repository":"a/b","number":2}}),
+            serde_json::json!({"type":"pr_link_many","reqId":"r","clientRequestId":"held","threadId":"t","pullRequests":["https://github.com/a/b/pull/3"]}),
+            serde_json::json!({"type":"pr_unlink_many","reqId":"r","clientRequestId":"held","threadId":"t","pullRequests":[{"host":"github.com","repository":"a/b","number":4}]}),
+            serde_json::json!({"type":"pr_get","reqId":"r","clientRequestId":"held","threadId":"t","pullRequest":{"host":"github.com","repository":"a/b","number":5}}),
+        ] {
+            let command = serde_json::from_value(value).unwrap();
+            let error = host.command(command).await.unwrap_err();
+            assert_eq!(error.reason, "not_available");
+        }
+        let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
+        assert_eq!(dedupe.len(), 1);
+        assert_eq!(
+            dedupe.get("held").unwrap().args,
+            Some(serde_json::json!({"other":"command"}))
+        );
     }
 
     #[tokio::test]
