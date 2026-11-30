@@ -2164,7 +2164,10 @@ pub enum HostFrame {
     /// new one; a client that resubscribes before it sends none for that machine); the local cards, the local
     /// cursor and the client's caught-up state are untouched. `epoch` is then the new generation of the host's
     /// projection of that machine. Sent only to a subscription with `includeRemote`, and only when that
-    /// machine's entry cannot be served (another generation, ahead, or older than the host keeps). A client
+    /// machine's entry cannot be served (another generation, ahead, or older than the host keeps), when a
+    /// subscription that sent a cursor has no entry for that machine (for example it resubscribed before that
+    /// machine's replay ended: it then gets this reset, then all of that machine's current cards), or when the
+    /// machine left the mesh. A client
     /// that sets `includeRemote` must apply it to that machine only; a client that treats every `cards_reset`
     /// as a full reset must not set `includeRemote`. Order: never before the first `cards_caught_up` of a
     /// cursorless subscription; a subscription that sent a cursor gets, for each unservable machine, this reset
@@ -2173,6 +2176,11 @@ pub enum HostFrame {
     /// reset with no cards after it, and the next fleet frame no longer lists it; one that leaves before the
     /// first `cards_caught_up` of a cursorless subscription is simply left out. A machine's own store changing
     /// epoch is never a reset: the host sends the differences as card_changed / card_removed.
+    ///
+    /// Every machine-scoped reset, live or on resume or for a machine that left, is followed by that machine's
+    /// fresh cards (possibly none) and then a `cards_caught_up` carrying the whole cursor (for a machine that
+    /// left, without an entry for it). So a client ends that machine's replay at the next `cards_caught_up`:
+    /// a card of that machine it held before the reset and did not get again is gone.
     CardsReset {
         sub_id: String,
         reason: ResetReason,
