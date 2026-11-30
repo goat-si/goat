@@ -61,7 +61,7 @@ func dialAs(ctx context.Context, rs *relaytest.Server, id *ident.Identity, n *no
 	return openMember(ctx, []string{rs.URL}, id, n.d.NodeID(), n.id.NoisePub, p)
 }
 
-func goatService() session.Payload { return session.Payload{V: 1, Stream: "service", Name: "goat"} }
+func goatService() session.Payload { return session.Payload{V: 1, Stream: "service", Name: "goat2"} }
 
 // echo sends one DATA record on an open service stream and reads the echoed one.
 func echo(ctx context.Context, sec *session.Secure, msg string) error {
@@ -112,9 +112,9 @@ func newClientFixture(t *testing.T) *clientFixture {
 	ended := make(chan string, 16)
 	a := hookedFounder(t, ctx, rs, func(o *Options) { o.ServiceEnded = func(id string) { ended <- id } })
 	key := newKey(t)
-	prog := newProgram(t, "goat", key)
+	prog := newProgram(t, "goat2", key)
 	prog.serve()
-	h := register(t, a, "goat", prog.port(), key)
+	h := register(t, a, "goat2", prog.port(), key)
 	return &clientFixture{ctx: ctx, rs: rs, a: a, prog: prog, h: h, ended: ended}
 }
 
@@ -144,7 +144,7 @@ func TestAListedClientKeyOpensTheGoatServiceAndTheProgramReadsItsClientLine(t *t
 		t.Fatalf("echo: %v", err)
 	}
 	want := `{"v":1,"mesh":"` + f.a.ls(t).MeshID + `","self":"` + f.a.d.NodeID() + `","client":{"id":"` + clientID(0) +
-		`","noisePub":"` + noiseText(p) + `"},"stream":"goat"}`
+		`","noisePub":"` + noiseText(p) + `"},"stream":"goat2"}`
 	if j := <-f.prog.identities; string(j) != want {
 		t.Fatalf("identity line\n got %s\nwant %s", j, want)
 	}
@@ -351,7 +351,7 @@ func TestTheEndOfARegistrationClosesItsClientSessions4401AndForgetsItsList(t *te
 	if code := closedWith(f.ctx, sec); code != wire.CodeNotAdmitted {
 		t.Fatalf("a client session of an ended registration closed %d, want 4401", code)
 	}
-	register(t, f.a, "goat", f.prog.port(), f.prog.key)
+	register(t, f.a, "goat2", f.prog.port(), f.prog.key)
 	if _, err := dialAs(f.ctx, f.rs, p, f.a, goatService()); relay.CodeOf(err) != wire.CodeNotAdmitted {
 		t.Fatalf("the old list admitted %v under a new registration", err)
 	}

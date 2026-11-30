@@ -27,8 +27,8 @@ const (
 	clientsOpName   = "service.clients"
 	inviteOpName    = "service.invite"
 	cancelOpName    = "service.invite.cancel"
-	clientsService  = "goat"
-	refusedNotGoat  = "only the goat registration holds clients and invites"
+	clientsService  = "goat2"
+	refusedNotGoat  = "only the goat2 registration holds clients and invites"
 	refusedReplaced = "the registration ended"
 )
 

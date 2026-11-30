@@ -76,9 +76,9 @@ func setupUnconfirmed(t *testing.T) (context.Context, *node, chan string, *holde
 	t.Helper()
 	ctx, rs, a, events := orderedNode(t)
 	key := newKey(t)
-	prog := newProgram(t, "goat", key)
+	prog := newProgram(t, "goat2", key)
 	prog.serve()
-	h := register(t, a, "goat", prog.port(), key)
+	h := register(t, a, "goat2", prog.port(), key)
 	k := phone(t)
 	h.setList(t, 1, k)
 	client := unconfirmed(t, ctx, rs, a, k, session.KindSession, nil, goatService())
@@ -104,7 +104,7 @@ func TestTheEndOfARegistrationClosesItsUnconfirmedHandshakesAndReturnsTheirSlots
 func TestAReplacementClosesTheOldUnconfirmedHandshakesBeforeTheOldRegistrationEnds(t *testing.T) {
 	ctx, a, events, h, client, pairing, prog := setupUnconfirmed(t)
 	id := h.reply["id"].(string)
-	register(t, a, "goat", prog.port(), prog.key)
+	register(t, a, "goat2", prog.port(), prog.key)
 	if got := slotsBefore(t, events, "ended:"+id); got != "slots:0" {
 		t.Fatalf("the replaced registration ended with %q; want its unconfirmed handshakes closed first", got)
 	}
@@ -132,9 +132,9 @@ func TestAListDropClosesTheDroppedKeysUnconfirmedHandshakesBeforeItsAnswer(t *te
 		}
 	})
 	key := newKey(t)
-	prog := newProgram(t, "goat", key)
+	prog := newProgram(t, "goat2", key)
 	prog.serve()
-	h := register(t, a, "goat", prog.port(), key)
+	h := register(t, a, "goat2", prog.port(), key)
 	k := phone(t)
 	h.setList(t, 1, k)
 	<-waiting // the first list dropped nothing

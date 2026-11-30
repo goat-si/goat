@@ -605,7 +605,7 @@ mesh is unbound, or bound to an older login key, offers to bind it again (same q
 ## Services (v1.2)
 
 A node can hand a member's session to a local program that registered a name with it, and tell that program, with
-proof, which member is calling. GOAT is the first such program (name `goat`). Nothing here changes `tcp`, `mesh`,
+proof, which member is calling. GOAT is the first such program (name `goat` in GOAT 1, `goat2` in GOAT 2). Nothing here changes `tcp`, `mesh`,
 `join` or `account`: v1.2 adds no record type and no sync message, and leaves the version nodes announce in the sync
 hello as it was (`"pen":"1.1"`, or `"2.0"` in a mesh of the shared epoch or while holding no records yet). Until
 a program registers, a node refuses every service stream.
@@ -796,7 +796,8 @@ A listed client key reaches only the service stream of the name whose registrati
 admits pairing handshakes for one pairing. Nothing here changes members, records, sync, `tcp`, `mesh` or `join`;
 `account` changes only in that kind 0x04 refuses a key any registration lists ("Admission of client keys"); and the version nodes announce in the sync hello is unchanged (`"pen":"1.1"`, or `"2.0"` in a mesh of the shared
 epoch or while holding no records yet). In v1.3 only a registration of the name `goat` may hold a client
-list or an invite. Until its holder sends a list no client key is admitted, and until it sends an invite no
+list or an invite; from v1.4 (Pen 2) only one of the name `goat2` may, and a `goat` registration is refused like any
+other name. Until its holder sends a list no client key is admitted, and until it sends an invite no
 `service-pair` handshake is.
 
 ### Ops on the registration
@@ -1201,3 +1202,5 @@ v1.2 member-only reader refuses both valid new forms.
   default; a relay that does not meter ignores the member.
 - v1.4 (2026-11-30, Pen 2): "Direct listener": a node may serve its own client path on a TCP port with the relay's caps
   for one node; its sessions count under the path `direct`. Additive: relays, clients and every stream are unchanged.
+- v1.4 (2026-11-30, Pen 2): "Services": only the `goat2` registration holds a client list and a service invite (GOAT 2
+  hosts and phones use the service `goat2`); a `goat` registration's client and invite ops are refused.

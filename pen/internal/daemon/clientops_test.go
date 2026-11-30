@@ -110,10 +110,10 @@ func TestTheClientListGenerationMustRiseWithinARegistrationAndAnyValueStartsANew
 	rs := relaytest.New()
 	defer rs.Close()
 	a := founder(t, ctx, rs, "a", nil)
-	answersAre(t, opsOnce(t, a, "goat", listOp(5), listOp(5), listOp(4), listOp(6)),
+	answersAre(t, opsOnce(t, a, "goat2", listOp(5), listOp(5), listOp(4), listOp(6)),
 		clientsAnswer(5), refusedAnswer("service.clients", "gen", 5.0), refusedAnswer("service.clients", "gen", 4.0), clientsAnswer(6))
-	answersAre(t, opsOnce(t, a, "goat", listOp(1)), clientsAnswer(1))
-	answersAre(t, opsOnce(t, a, "goat", listOp(9007199254740991), listOp(2)),
+	answersAre(t, opsOnce(t, a, "goat2", listOp(1)), clientsAnswer(1))
+	answersAre(t, opsOnce(t, a, "goat2", listOp(9007199254740991), listOp(2)),
 		clientsAnswer(9007199254740991), refusedAnswer("service.clients", "gen", 2.0))
 }
 
@@ -138,7 +138,7 @@ func TestClientListOpsAreParsedExactlyAndARefusalCarriesOnlyTheFieldsItCanTrust(
 		nine = append(nine, entry(clientID(i), fresh(t)))
 	}
 	cl := "service.clients"
-	answersAre(t, opsOnce(t, a, "goat",
+	answersAre(t, opsOnce(t, a, "goat2",
 		"not json",
 		`{"op":"service.clients","gen":1,"clients":[],"extra":1}`,
 		`{"op":"service.clients","gen":1,"gen":2,"clients":[]}`,
@@ -196,7 +196,7 @@ func TestServiceInviteOpsHoldOneInviteAndSayWhatACancelFound(t *testing.T) {
 	i1, i2, i3 := "AAAAAAAAAAAAAAAA", "BBBBBBBBBBBBBBBB", "CCCCCCCCCCCCCCCC"
 	inv, can := "service.invite", "service.invite.cancel"
 	in5 := now + 5*60*1000
-	answersAre(t, opsOnce(t, a, "goat",
+	answersAre(t, opsOnce(t, a, "goat2",
 		inviteOp("AAAAAAAAAAAAAAA", psk, in5),
 		inviteOp("AAAAAAAAAAAAAAA+", psk, in5),
 		inviteOp(i1, flipKey(psk), in5),
@@ -237,7 +237,7 @@ func TestAnInviteThatExpiredIsAbsentToACancel(t *testing.T) {
 	a := founder(t, ctx, rs, "a", clk)
 	id := "AAAAAAAAAAAAAAAA"
 	key := newKey(t)
-	h := register(t, a, "goat", 1, key)
+	h := register(t, a, "goat2", 1, key)
 	op := func(line string) map[string]any {
 		t.Helper()
 		if _, err := h.c.Write([]byte(line + "\n")); err != nil {
@@ -264,9 +264,12 @@ func TestARegistrationOfAnotherNameRefusesEveryClientAndInviteOp(t *testing.T) {
 	rs := relaytest.New()
 	defer rs.Close()
 	a := founder(t, ctx, rs, "a", nil)
-	answersAre(t, opsOnce(t, a, "other", listOp(1), inviteOp("AAAAAAAAAAAAAAAA", fresh(t), time.Now().UnixMilli()+60_000), cancelOp("AAAAAAAAAAAAAAAA")),
-		refusedAnswer("service.clients", "gen", 1.0), refusedAnswer("service.invite", "id", "AAAAAAAAAAAAAAAA"),
-		refusedAnswer("service.invite.cancel", "id", "AAAAAAAAAAAAAAAA"))
+	// "goat" is GOAT 1's name: on Pen 2 only the goat2 registration holds clients and invites.
+	for _, name := range []string{"other", "goat"} {
+		answersAre(t, opsOnce(t, a, name, listOp(1), inviteOp("AAAAAAAAAAAAAAAA", fresh(t), time.Now().UnixMilli()+60_000), cancelOp("AAAAAAAAAAAAAAAA")),
+			refusedAnswer("service.clients", "gen", 1.0), refusedAnswer("service.invite", "id", "AAAAAAAAAAAAAAAA"),
+			refusedAnswer("service.invite.cancel", "id", "AAAAAAAAAAAAAAAA"))
+	}
 }
 
 func TestAnOpLineOf4096BytesIsReadAndALongerOneEndsTheRegistration(t *testing.T) {
@@ -278,7 +281,7 @@ func TestAnOpLineOf4096BytesIsReadAndALongerOneEndsTheRegistration(t *testing.T)
 	pad := func(op string, total int) string { // total bytes with the LF
 		return op[:len(op)-1] + strings.Repeat(" ", total-1-len(op)) + "}"
 	}
-	answersAre(t, opsOnce(t, a, "goat", pad(listOp(1), 4096), pad(listOp(2), 4097), listOp(3)), clientsAnswer(1))
+	answersAre(t, opsOnce(t, a, "goat2", pad(listOp(1), 4096), pad(listOp(2), 4097), listOp(3)), clientsAnswer(1))
 }
 
 func TestMoreThan64KiBOfOpsOnOneRegistrationAreAllAnswered(t *testing.T) {
@@ -300,5 +303,5 @@ func TestMoreThan64KiBOfOpsOnOneRegistrationAreAllAnswered(t *testing.T) {
 		ops = append(ops, op)
 		want = append(want, clientsAnswer(float64(g)))
 	}
-	answersAre(t, opsOnce(t, a, "goat", ops...), want...)
+	answersAre(t, opsOnce(t, a, "goat2", ops...), want...)
 }

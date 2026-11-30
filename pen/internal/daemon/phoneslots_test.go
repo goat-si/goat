@@ -48,9 +48,9 @@ func newSlotNode(t *testing.T, progKey []byte) *slotNode {
 	if progKey == nil {
 		progKey = key
 	}
-	prog := newProgram(t, "goat", progKey)
+	prog := newProgram(t, "goat2", progKey)
 	prog.serve()
-	return &slotNode{ctx: ctx, a: ra, b: rb, n: n, counts: counts, h: register(t, n, "goat", prog.port(), key), prog: prog}
+	return &slotNode{ctx: ctx, a: ra, b: rb, n: n, counts: counts, h: register(t, n, "goat2", prog.port(), key), prog: prog}
 }
 
 // pending sends message 1 for id on relay rs and returns the handshake once message 2 verified.

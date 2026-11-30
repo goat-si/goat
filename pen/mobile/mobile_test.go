@@ -17,7 +17,7 @@ import (
 	"github.com/goat-si/goat/apps/pen/internal/wire"
 )
 
-// fakeNode answers on a test relay as a node whose program "goat" echoes: a service-pair handshake with the invite's
+// fakeNode answers on a test relay as a node whose program "goat2" echoes: a service-pair handshake with the invite's
 // psk, and afterwards plain sessions from the paired key only. It reports each pairing's handshake hash.
 func fakeNode(t *testing.T, ctx context.Context, rs *relaytest.Server, secret []byte) (*ident.Identity, chan []byte) {
 	t.Helper()
@@ -30,7 +30,7 @@ func fakeNode(t *testing.T, ctx context.Context, rs *relaytest.Server, secret []
 	if err := rs.WaitOnline(ctx, node.NodeID()); err != nil {
 		t.Fatal(err)
 	}
-	psk, err := session.ServicePSK(secret, node.NodeID(), node.NoisePub, "goat")
+	psk, err := session.ServicePSK(secret, node.NodeID(), node.NoisePub, "goat2")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func fakeNode(t *testing.T, ctx context.Context, rs *relaytest.Server, secret []
 			go func() {
 				sec, err := session.Respond(ctx, conn, node, node.NodeID(), func(kind byte, remote []byte, p session.Payload) ([]byte, error) {
 					switch {
-					case kind == session.KindJoin && p.Stream == "service-pair" && p.Invite == inviteID && p.Name == "goat":
+					case kind == session.KindJoin && p.Stream == "service-pair" && p.Invite == inviteID && p.Name == "goat2":
 						paired = append([]byte(nil), remote...)
 						return psk, nil
 					case kind == session.KindSession && p.Stream == "service" && bytes.Equal(remote, paired):
@@ -125,7 +125,7 @@ func TestPairThenDial(t *testing.T) {
 	if phone, err = IdentityFromSecret(phone.Secret()); err != nil {
 		t.Fatal(err)
 	}
-	s, err := Pair(phone, node, "goat", secret, 10000)
+	s, err := Pair(phone, node, "goat2", secret, 10000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func TestPairThenDial(t *testing.T) {
 	roundTrip(t, s, "paired")
 	s.Close()
 
-	d, err := Dial(phone, node, "goat", 10000)
+	d, err := Dial(phone, node, "goat2", 10000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,10 +147,10 @@ func TestPairThenDial(t *testing.T) {
 	d.Close()
 
 	stranger, _ := NewIdentity()
-	if _, err := Dial(stranger, node, "goat", 10000); err == nil {
+	if _, err := Dial(stranger, node, "goat2", 10000); err == nil {
 		t.Fatal("an unpaired key was let in")
 	}
-	if _, err := Pair(phone, node, "goat", make([]byte, 32), 10000); err == nil {
+	if _, err := Pair(phone, node, "goat2", make([]byte, 32), 10000); err == nil {
 		t.Fatal("a wrong invite secret paired")
 	}
 }
@@ -177,7 +177,7 @@ func pairedPhone(t *testing.T, ctx context.Context) (*Identity, *Node) {
 		t.Fatal(err)
 	}
 	phone, _ := NewIdentity()
-	s, err := Pair(phone, node, "goat", secret, 10000)
+	s, err := Pair(phone, node, "goat2", secret, 10000)
 	if err != nil {
 		t.Fatal(err)
 	}

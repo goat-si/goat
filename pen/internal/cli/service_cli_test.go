@@ -276,7 +276,7 @@ func TestPipeServiceWritesTheReadyLineBeforeItReadsStdin(t *testing.T) {
 	a, b := meshOfTwo(t, ctx, rs)
 	key := make([]byte, 32)
 	rand.Read(key)
-	registerRaw(t, a, "goat", echoProgram(t, "goat", key), key)
+	registerRaw(t, a, "goat2", echoProgram(t, "goat2", key), key)
 	am := memberOf(t, b, "a")
 	t.Setenv("GOAT2_PEN_HOME", b.Dir)
 	t.Setenv("GOAT2_PEN_TRACE", "1") // the exact form ignores it, so nothing precedes the ready line
@@ -284,7 +284,7 @@ func TestPipeServiceWritesTheReadyLineBeforeItReadsStdin(t *testing.T) {
 	var atRead, outAtRead string
 	Stdin = &firstRead{at: func() { atRead, outAtRead = errOut.String(), out.String() }, r: strings.NewReader("hello")}
 	defer func() { Stdin = os.Stdin }()
-	if code := RunPipe([]string{"--node", am.NodeID, "--noise", am.NoisePub, "@goat"}, out, errOut); code != 0 {
+	if code := RunPipe([]string{"--node", am.NodeID, "--noise", am.NoisePub, "@goat2"}, out, errOut); code != 0 {
 		t.Fatalf("exit %d: %s", code, errOut.String())
 	}
 	if want := "pen-ready v1 " + am.NodeID + " " + am.NoisePub + "\n"; atRead != want || outAtRead != "" {
@@ -335,12 +335,12 @@ func TestServiceRegisterTakesTheKeyOnlyFromStdinAndExitsByHowTheRegistrationEnds
 	a, b := meshOfTwo(t, ctx, rs)
 	key := make([]byte, 32)
 	rand.Read(key)
-	port := echoProgram(t, "goat", key)
+	port := echoProgram(t, "goat2", key)
 	t.Setenv("GOAT2_PEN_HOME", a.Dir)
 
 	// A key given as an argument is refused before anything is registered.
 	var out0, err0 bytes.Buffer
-	if code := RunService([]string{"register", "goat", "--port", strconv.Itoa(port), b64.EncodeToString(key)}, &out0, &err0); code != 2 {
+	if code := RunService([]string{"register", "goat2", "--port", strconv.Itoa(port), b64.EncodeToString(key)}, &out0, &err0); code != 2 {
 		t.Fatalf("a key in argv: exit %d, stderr %q; want 2", code, err0.String())
 	}
 
@@ -349,25 +349,25 @@ func TestServiceRegisterTakesTheKeyOnlyFromStdinAndExitsByHowTheRegistrationEnds
 	defer func() { Stdin = os.Stdin }()
 	out, errOut := newLockedBuffer(), newLockedBuffer()
 	code := make(chan int, 1)
-	go func() { code <- RunService([]string{"register", "goat", "--port", strconv.Itoa(port)}, out, errOut) }()
+	go func() { code <- RunService([]string{"register", "goat2", "--port", strconv.Itoa(port)}, out, errOut) }()
 	var line string
 	select {
 	case line = <-out.lines:
 	case rc := <-code:
 		t.Fatalf("exit %d before registering, stderr %q", rc, errOut.String())
 	}
-	if !strings.HasPrefix(line, "pen-service v1 registered goat ") || len(strings.Fields(line)) != 5 {
+	if !strings.HasPrefix(line, "pen-service v1 registered goat2 ") || len(strings.Fields(line)) != 5 {
 		t.Fatalf("stdout %q", line)
 	}
 	am := memberOf(t, b, "a")
 	var pout, perr bytes.Buffer
 	Stdin = strings.NewReader("ping")
-	if rc := RunPipe([]string{"--home", b.Dir, "--node", am.NodeID, "--noise", am.NoisePub, "@goat"}, &pout, &perr); rc != 0 || pout.String() != "ping" {
+	if rc := RunPipe([]string{"--home", b.Dir, "--node", am.NodeID, "--noise", am.NoisePub, "@goat2"}, &pout, &perr); rc != 0 || pout.String() != "ping" {
 		t.Fatalf("delivery through the child's registration: exit %d stdout %q stderr %q", rc, pout.String(), perr.String())
 	}
 	other := make([]byte, 32)
 	rand.Read(other)
-	registerRaw(t, a, "goat", port, other)
+	registerRaw(t, a, "goat2", port, other)
 	if rc := <-code; rc != 3 || !strings.Contains(errOut.String(), "replaced") {
 		t.Fatalf("replaced: exit %d, stderr %q; want 3", rc, errOut.String())
 	}
@@ -497,17 +497,17 @@ func TestServiceRegisterForwardsOpsAndPrintsEachAnswerBeforeItExitsAtTheEndOfStd
 	a, _ := meshOfTwo(t, ctx, rs)
 	key := make([]byte, 32)
 	rand.Read(key)
-	port := echoProgram(t, "goat", key)
+	port := echoProgram(t, "goat2", key)
 	t.Setenv("GOAT2_PEN_HOME", a.Dir)
 	ops := `{"op":"service.clients","gen":1,"clients":[]}` + "\n" + `{"op":"service.clients","gen":1,"clients":[]}` + "\n"
 	Stdin = strings.NewReader(b64.EncodeToString(key) + "\n" + ops + `{"op":"partial"`)
 	defer func() { Stdin = os.Stdin }()
 	var out, errOut bytes.Buffer
-	if rc := RunService([]string{"register", "goat", "--port", strconv.Itoa(port)}, &out, &errOut); rc != 0 {
+	if rc := RunService([]string{"register", "goat2", "--port", strconv.Itoa(port)}, &out, &errOut); rc != 0 {
 		t.Fatalf("exit %d, stderr %q", rc, errOut.String())
 	}
 	lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
-	if len(lines) != 3 || !strings.HasPrefix(lines[0], "pen-service v1 registered goat ") ||
+	if len(lines) != 3 || !strings.HasPrefix(lines[0], "pen-service v1 registered goat2 ") ||
 		lines[1] != `{"gen":1,"t":"clients"}` || !strings.Contains(lines[2], `"t":"refused"`) {
 		t.Fatalf("stdout %q: want the registered line, then one answer per forwarded op and nothing for the partial line", out.String())
 	}
@@ -521,13 +521,13 @@ func TestServiceRegisterRefusesToForwardAnOpLineOver4096Bytes(t *testing.T) {
 	a, _ := meshOfTwo(t, ctx, rs)
 	key := make([]byte, 32)
 	rand.Read(key)
-	port := echoProgram(t, "goat", key)
+	port := echoProgram(t, "goat2", key)
 	t.Setenv("GOAT2_PEN_HOME", a.Dir)
 	long := `{"op":"service.clients","gen":1,"clients":[]` + strings.Repeat(" ", 4096) + "}\n"
 	Stdin = strings.NewReader(b64.EncodeToString(key) + "\n" + long)
 	defer func() { Stdin = os.Stdin }()
 	var out, errOut bytes.Buffer
-	if rc := RunService([]string{"register", "goat", "--port", strconv.Itoa(port)}, &out, &errOut); rc != 2 {
+	if rc := RunService([]string{"register", "goat2", "--port", strconv.Itoa(port)}, &out, &errOut); rc != 2 {
 		t.Fatalf("exit %d, stdout %q, stderr %q; want 2", rc, out.String(), errOut.String())
 	}
 	if strings.Count(out.String(), "\n") != 1 {
@@ -569,7 +569,7 @@ func TestServiceRegisterFailsWhenTheNodeClosesBeforeAnsweringEveryForwardedOp(t 
 		}
 		r := bufio.NewReader(c)
 		r.ReadBytes('\n')
-		c.Write([]byte(`{"t":"registered","id":"r","name":"goat","port":1}` + "\n"))
+		c.Write([]byte(`{"t":"registered","id":"r","name":"goat2","port":1}` + "\n"))
 		r.ReadBytes('\n')
 		<-halfClosed
 		c.Close()
@@ -581,7 +581,7 @@ func TestServiceRegisterFailsWhenTheNodeClosesBeforeAnsweringEveryForwardedOp(t 
 	Stdin = strings.NewReader(b64.EncodeToString(key) + "\n" + `{"op":"service.clients","gen":1,"clients":[]}` + "\n")
 	defer func() { Stdin = os.Stdin }()
 	var out, errOut bytes.Buffer
-	if rc := RunService([]string{"register", "goat", "--port", "1"}, &out, &errOut); rc != 1 || !strings.Contains(errOut.String(), want) {
+	if rc := RunService([]string{"register", "goat2", "--port", "1"}, &out, &errOut); rc != 1 || !strings.Contains(errOut.String(), want) {
 		t.Fatalf("exit %d, stderr %q; want 1 and %q", rc, errOut.String(), want)
 	}
 }
@@ -661,7 +661,7 @@ func fakeNodeThatMissesTheEnd(t *testing.T, answer bool) {
 		defer c.Close()
 		r := bufio.NewReader(c)
 		r.ReadBytes('\n')
-		c.Write([]byte(`{"t":"registered","id":"r","name":"goat","port":1}` + "\n"))
+		c.Write([]byte(`{"t":"registered","id":"r","name":"goat2","port":1}` + "\n"))
 		r.ReadBytes('\n')
 		if answer {
 			c.Write([]byte(`{"t":"clients","gen":1}` + "\n"))
@@ -720,7 +720,7 @@ func TestServiceRegisterEndsAtTheGraceWhenTheNodeMissesItsHalfClose(t *testing.T
 				close(grace)
 			}()
 			var errOut bytes.Buffer
-			rc := RunService([]string{"register", "goat", "--port", "1"}, out, &errOut)
+			rc := RunService([]string{"register", "goat2", "--port", "1"}, out, &errOut)
 			if rc != c.rc || !strings.Contains(errOut.String(), c.stderr) {
 				t.Fatalf("exit %d, stderr %q; want %d and %q", rc, errOut.String(), c.rc, c.stderr)
 			}
