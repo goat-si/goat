@@ -143,7 +143,7 @@ describe("resolveConversationLink & extractConversationSubagents", () => {
     expect(res).toEqual({ kind: "thread", threadId: UUID_LOWER, title: "Worker 38" });
   });
 
-  it("matches subagents by exact priority (childThreadId -> childSessionId -> subagentId -> key) then metadata", () => {
+  it("matches subagents ONLY by exact childThreadId -> childSessionId -> subagentId", () => {
     const entries: ConversationSubagentCandidate[] = [
       { key: "native:mention", origin: "provider_native", progress: `inspecting ${UUID_LOWER}`, title: "Mention" },
       { key: "native:exact-session", origin: "provider_native", childSessionId: UUID_UPPER, title: "Phase 2 Child" },
@@ -181,6 +181,48 @@ describe("resolveConversationLink & extractConversationSubagents", () => {
       agentKey: "native:ag:1",
       title: "Antigravity Worker",
     });
+  });
+
+  it("never matches quoted UUIDs in task/title/progress/summary or partial IDs (falls through to Agents panel or toast)", () => {
+    const quotedEntries: ConversationSubagentCandidate[] = [
+      {
+        key: `native:t-parent:codex:sa-quoted-1`,
+        origin: "provider_native",
+        subagentId: `prefix-${UUID_LOWER}-suffix`,
+        childSessionId: `session:${UUID_LOWER}`,
+        childThreadId: `thread-${UUID_LOWER}`,
+        title: `Review ${UUID_LOWER}`,
+        task: `Inspect previous agent conversation://${UUID_LOWER} and compare diffs`,
+        progress: `quoting ${UUID_UPPER} in status`,
+        summary: `referenced ${UUID_LOWER}`,
+      },
+      {
+        key: UUID_LOWER,
+        origin: "provider_native",
+        subagentId: "sa-other",
+        title: "Key-only candidate without exact id match",
+      },
+    ];
+
+    expect(matchConversationSubagent(UUID_LOWER, quotedEntries)).toBeNull();
+
+    expect(
+      resolveConversationLink({
+        conversationId: UUID_LOWER,
+        cards: {},
+        subagents: quotedEntries,
+        canOpenAgentsPanel: true,
+      }),
+    ).toEqual({ kind: "agents_panel" });
+
+    expect(
+      resolveConversationLink({
+        conversationId: UUID_LOWER,
+        cards: {},
+        subagents: quotedEntries,
+        canOpenAgentsPanel: false,
+      }),
+    ).toEqual({ kind: "unlinked" });
   });
 
   it("enriches provided subagent entries with progress and Phase 2 child_session_id from raw timeline items", () => {

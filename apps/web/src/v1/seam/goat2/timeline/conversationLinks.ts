@@ -46,11 +46,6 @@ function normalizedEquals(value: string | null | undefined, target: string): boo
   return cleaned !== null && cleaned.toLowerCase() === target;
 }
 
-function normalizedIncludes(value: string | null | undefined, target: string): boolean {
-  const cleaned = nonEmptyString(value);
-  return cleaned !== null && cleaned.toLowerCase().includes(target);
-}
-
 function findCardById(
   cards: Readonly<Record<string, ThreadCard>>,
   targetLower: string,
@@ -66,32 +61,15 @@ function findCardById(
 }
 
 /**
- * Strips the `native:<parentThreadId>:` prefix from P3-A canonical keys (`native:<parentThreadId>:<driver>:<subagentId>`)
- * before substring matching so a parent thread's UUID never false-matches its native child entries.
- */
-function matchableKeyForSubstring(entry: ConversationSubagentCandidate): string | null {
-  const key = nonEmptyString(entry.key);
-  if (!key) return null;
-  if (key.startsWith("native:")) {
-    const rest = key.slice("native:".length);
-    const parentId = nonEmptyString(entry.parentThreadId);
-    if (parentId && rest.toLowerCase().startsWith(`${parentId.toLowerCase()}:`)) {
-      return nonEmptyString(rest.slice(parentId.length + 1));
-    }
-    const firstColon = rest.indexOf(":");
-    if (firstColon !== -1) {
-      return nonEmptyString(rest.slice(firstColon + 1));
-    }
-  }
-  return key;
-}
-
-/**
  * Matches a normalized lowercase conversation UUID against the thread's subagent candidates.
- * Priority:
- * 1. Exact match on `childThreadId` -> `childSessionId` -> `subagentId` -> `key`.
- * 2. Case-insensitive substring match on identifier fields (`childThreadId`, `childSessionId`, `subagentId`, `key` minus `native:<parentThreadId>:` prefix).
- * 3. Case-insensitive substring match on descriptive fields (`progress`, `title`, `summary`, `task`).
+ * Matches ONLY on an exact (case-insensitive) match of:
+ * 1. `childThreadId`
+ * 2. `childSessionId` (or snake_case `child_session_id`)
+ * 3. `subagentId`
+ *
+ * Never performs substring matching on `task`/`title`/`progress`/`summary` or partial IDs so a
+ * prompt or progress string quoting another agent's UUID cannot open the wrong agent; unmatched
+ * links fall through to the Agents panel or the unlinked toast.
  */
 export function matchConversationSubagent(
   conversationId: string,
@@ -108,31 +86,6 @@ export function matchConversationSubagent(
   }
   for (const entry of subagents) {
     if (normalizedEquals(entry.subagentId, target)) return entry;
-  }
-  for (const entry of subagents) {
-    if (normalizedEquals(entry.key, target)) return entry;
-  }
-
-  for (const entry of subagents) {
-    if (
-      normalizedIncludes(entry.childThreadId, target) ||
-      normalizedIncludes(readChildSessionId(entry), target) ||
-      normalizedIncludes(entry.subagentId, target) ||
-      normalizedIncludes(matchableKeyForSubstring(entry), target)
-    ) {
-      return entry;
-    }
-  }
-
-  for (const entry of subagents) {
-    if (
-      normalizedIncludes(entry.progress, target) ||
-      normalizedIncludes(entry.title, target) ||
-      normalizedIncludes(entry.summary, target) ||
-      normalizedIncludes(entry.task, target)
-    ) {
-      return entry;
-    }
   }
 
   return null;
