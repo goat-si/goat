@@ -1,0 +1,149 @@
+// The peer router (R-D S13; owner and lane E conditions, 2026-11-30).
+use super::*;
+use crate::ws::peer::{Peer, PeerAccess, PeerCapability, PEER_CARDS_PATH, peer_io, peer_router, serve_peers};
+use std::collections::BTreeSet;
+use std::num::NonZeroUsize;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+type PeerSocket = WebSocketStream<tokio::io::DuplexStream>;
+
+fn members(nodes: &[&str]) -> BTreeSet<String> {
+    nodes.iter().map(|n| (*n).to_owned()).collect()
+}
+
+/// A peer router serving this fake host, fed streams through the returned sender (as Pen deliveries would be).
+fn serve(host: &Arc<Fake>, access: &Arc<PeerAccess>) -> mpsc::Sender<(crate::ws::peer::PeerIo, Peer)> {
+    let (tx, rx) = mpsc::channel(8);
+    let router = peer_router(host.clone(), access.clone(), WsOptions::default());
+    tokio::spawn(serve_peers(rx, router));
+    tx
+}
+
+/// Connect as `node` over an in-memory stream to `path`.
+async fn dial(
+    streams: &mpsc::Sender<(crate::ws::peer::PeerIo, Peer)>,
+    node: &str,
+    path: &str,
+) -> Result<PeerSocket, tokio_tungstenite::tungstenite::Error> {
+    let (client, server) = tokio::io::duplex(1 << 16);
+    streams
+        .send((peer_io(Vec::new(), server), Peer { node_id: node.into(), name: node.into() }))
+        .await
+        .unwrap();
+    tokio_tungstenite::client_async(format!("ws://peer{path}"), client)
+        .await
+        .map(|(ws, _)| ws)
+}
+
+async fn next_frame(ws: &mut PeerSocket) -> Option<Value> {
+    let msg = tokio::time::timeout(Duration::from_secs(5), ws.next())
+        .await
+        .expect("a frame within 5 s")?;
+    match msg {
+        Ok(ClientMessage::Text(t)) => Some(serde_json::from_str(&t).unwrap()),
+        _ => None,
+    }
+}
+
+/// A member reads this host's own cards; includeRemote is forced off, so remote cards never travel two hops.
+#[tokio::test]
+async fn a_member_reads_this_hosts_own_cards_only() {
+    let (_dir, host, url) = setup().await;
+    let _ = url;
+    let hub = goat2_mesh::remote::RemoteCards::new(NonZeroUsize::new(10).unwrap());
+    *host.remote.lock().unwrap() = Some(hub.clone());
+    let mut m = hub.attach(serde_json::from_value(json!({"nodeId":"other","name":"other"})).unwrap()).unwrap();
+    m.apply(|p| {
+        let mut c: ThreadCard = serde_json::from_str(include_str!("../../../goat2-contracts/tests/fixtures/thread_card/example.json")).unwrap();
+        c.id = ThreadId::from("remote");
+        let mut out = p.changed(c);
+        out.extend(p.caught_up(Epoch::new("e"), 1));
+        (out, ())
+    });
+    let access = PeerAccess::new("self");
+    access.set_members(members(&["self", "p"]));
+    let streams = serve(&host, &access);
+    let mut ws = dial(&streams, "p", PEER_CARDS_PATH).await.unwrap();
+    ws.send(ClientMessage::Text(json!({"type":"subscribe_cards","subId":"c","includeRemote":true}).to_string().into()))
+        .await
+        .unwrap();
+    let card = next_frame(&mut ws).await.unwrap();
+    assert_eq!((card["type"].as_str(), card["card"]["id"].as_str()), (Some("card_changed"), Some("t")));
+    assert!(card["card"].get("machine").is_none());
+    let caught_up = next_frame(&mut ws).await.unwrap();
+    assert_eq!(caught_up["type"], "cards_caught_up");
+    assert!(caught_up["cursor"].get("remotes").is_none(), "{caught_up}");
+}
+
+/// The peer router refuses every UI frame (commands, thread streams, terminals...) and has no /ws.
+#[tokio::test]
+async fn the_peer_router_refuses_ui_frames_and_has_no_ui_route() {
+    let (_dir, host, _url) = setup().await;
+    let access = PeerAccess::new("self");
+    access.set_members(members(&["p"]));
+    let streams = serve(&host, &access);
+    assert!(dial(&streams, "p", "/ws").await.is_err(), "no UI route on the peer router");
+    let mut ws = dial(&streams, "p", PEER_CARDS_PATH).await.unwrap();
+    for frame in [
+        json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
+        json!({"type":"stop_thread","reqId":"1","threadId":"t"}),
+        json!({"type":"read_page","reqId":"2","threadId":"t","before":10,"limit":5}),
+        json!({"type":"subscribe_fleet","subId":"f"}),
+    ] {
+        ws.send(ClientMessage::Text(frame.to_string().into())).await.unwrap();
+        let answer = next_frame(&mut ws).await.unwrap();
+        assert_eq!(
+            (answer["type"].as_str(), answer["code"].as_str()),
+            (Some("error"), Some("bad_frame")),
+            "{frame} -> {answer}"
+        );
+    }
+}
+
+/// The UI listener has no peer route.
+#[tokio::test]
+async fn the_ui_listener_has_no_peer_route() {
+    let (_dir, _host, url) = setup().await;
+    let http = url.replace("ws://", "http://").replace("/ws", PEER_CARDS_PATH);
+    let status = reqwest::Client::new()
+        .get(http)
+        .bearer_auth("secret")
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(status, 404);
+}
+
+/// This host itself and a node that is not a member are refused; a member that leaves loses its open stream.
+#[tokio::test]
+async fn only_current_members_are_served_and_a_leaver_is_cut_off() {
+    let (_dir, host, _url) = setup().await;
+    let access = PeerAccess::new("self");
+    access.set_members(members(&["self", "p"]));
+    assert!(!access.peer_may("self", PeerCapability::ReadCards));
+    assert!(!access.peer_may("stranger", PeerCapability::ReadCards));
+    let streams = serve(&host, &access);
+    assert!(dial(&streams, "self", PEER_CARDS_PATH).await.is_err());
+    assert!(dial(&streams, "stranger", PEER_CARDS_PATH).await.is_err());
+    let mut ws = dial(&streams, "p", PEER_CARDS_PATH).await.unwrap();
+    ws.send(ClientMessage::Text(json!({"type":"subscribe_cards","subId":"c"}).to_string().into()))
+        .await
+        .unwrap();
+    assert_eq!(next_frame(&mut ws).await.unwrap()["type"], "card_changed");
+    assert_eq!(next_frame(&mut ws).await.unwrap()["type"], "cards_caught_up");
+    access.set_members(members(&["self"]));
+    assert_eq!(next_frame(&mut ws).await, None, "the stream closes when its node leaves");
+}
+
+/// The bytes the proof read past line 3 come first, then the stream.
+#[tokio::test]
+async fn a_peer_stream_reads_the_proofs_leftover_bytes_first() {
+    let (mut a, b) = tokio::io::duplex(64);
+    let mut io = peer_io(b"GET ".to_vec(), b);
+    a.write_all(b"/x").await.unwrap();
+    drop(a);
+    let mut got = String::new();
+    io.read_to_string(&mut got).await.unwrap();
+    assert_eq!(got, "GET /x");
+}

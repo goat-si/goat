@@ -1,4 +1,6 @@
 //! Authenticated WebSocket subscriptions for the UI.
+
+pub mod peer;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::{
@@ -2296,6 +2298,9 @@ fn text_matches_at(buffer: &str, offset: u64, text: &str) -> bool {
 mod tests {
     mod remote_cards {
         include!("remote_cards_tests.rs");
+    }
+    mod peer_router {
+        include!("peer_tests.rs");
     }
     use super::*;
 
