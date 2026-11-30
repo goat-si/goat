@@ -1,7 +1,8 @@
 //! The parts of an MCP tool call the log keeps (a goat_call target and the compact output
-//! metadata) are agent and tool text: before the item leaves the driver they pass the session's
-//! GOAT MCP token, the instance's private home and the shared credential ruleset
-//! (goat2-secret-redaction, packages/secret-redaction/rules.json).
+//! metadata) and every tool's final output (owner 2026-12-01: kept in a blob) are agent and tool
+//! text: before the item leaves the driver they pass the session's GOAT MCP token, the instance's
+//! private home and the shared credential ruleset (goat2-secret-redaction,
+//! packages/secret-redaction/rules.json).
 //!
 //! Ported minimally from the Codex driver's tool-call scrub (goat2-engine-codex src/output.rs
 //! OutputRedaction::value_in_place, insert_apart, redact_credentials, scrub_tool_call and
@@ -160,6 +161,23 @@ impl ToolRedaction {
         self.value_in_place(value);
         redact_credentials(value);
         *value != before
+    }
+
+    /// A tool's output text through the token, home and credential text rules.
+    pub fn scrub_output_text(&self, text: &str) -> String {
+        let text = if self.needles.iter().any(|(n, _)| text.contains(n.as_str())) {
+            self.replace_all(text)
+        } else {
+            text.to_owned()
+        };
+        goat2_secret_redaction::redact_text(&text)
+    }
+
+    /// A tool's output value through the rules: every string and key, and the whole value of every
+    /// credential-named key.
+    pub fn scrub_output_value(&self, value: &mut Value) {
+        self.value_in_place(value);
+        redact_credentials(value);
     }
 }
 

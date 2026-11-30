@@ -1905,9 +1905,10 @@ async fn repeated_in_progress_updates_start_a_tool_once() {
     assert!(matches!(
         done.body,
         TurnItemBody::DynamicTool {
-            output_omitted: Some(true),
+            output: Some(Value::String(ref o)),
+            output_omitted: None,
             ..
-        }
+        } if o == "all"
     ));
 }
 
@@ -2002,13 +2003,22 @@ async fn a_finished_mcp_html_render_keeps_its_page_as_output_meta() {
     assert_eq!(r2["outputMeta"], serde_json::json!({"htmlRender": page}));
     assert_eq!(r2["input"], serde_json::json!({"path": "html.render"}));
     for item in [&r1, &r2] {
-        assert_eq!(item["outputOmitted"], true);
-        assert!(item.get("output").is_none());
-        let text = item.to_string();
+        // Owner 2026-12-01: the MCP result is kept (the store moves it to a blob); the call's
+        // arguments still never reach the row.
+        let mut item = item.clone();
+        let output = item
+            .as_object_mut()
+            .unwrap()
+            .remove("output")
+            .expect("output");
+        assert!(item.get("outputOmitted").is_none(), "{item}");
         assert!(
-            !text.contains("private page body")
-                && !text.contains("secret-value")
-                && !text.contains("Rendered privately"),
+            output.to_string().contains("Rendered privately"),
+            "{output}"
+        );
+        let text = format!("{item}{output}");
+        assert!(
+            !text.contains("private page body") && !text.contains("secret-value"),
             "{text}"
         );
     }
@@ -2195,6 +2205,10 @@ async fn an_html_render_goat_call_logs_its_title_and_height() {
     for id in ["args", "arguments", "input", "leading"] {
         let item = completed_value(&events, &turn_id, id);
         assert!(item.get("outputMeta").is_none(), "{id}: {item}");
+        // Owner 2026-12-01: the result text is kept; the arguments still never reach the row.
+        assert_eq!(item["output"], "Summary of published", "{id}: {item}");
+        let mut item = item.clone();
+        item.as_object_mut().unwrap().remove("output");
         let text = item.to_string();
         assert!(
             !text.contains("private")
