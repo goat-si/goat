@@ -214,8 +214,13 @@ if [ -n "$FAST" ] && [ -z "$SKIP" ]; then
     tail -n 20 "$1"
   }
   POST_RED=""
+  # The fast path pushed onto a newer goat2 than the gate installed for: refresh node_modules first, or a
+  # file: package (apps/mobile/modules/*, copied by pnpm) changed by the commits in between reads as stale
+  # and the typecheck goes falsely red (lane C, cfd4cba0d6c after M-A's 641a9e2364a). Fast with the store.
+  if ! pnpm install --frozen-lockfile > "$POSTLOG.install.log" 2>&1; then
+    post_red "$POSTLOG.install.log" -m 20 -i 'err'; POST_RED=1
   # tee keeps the live output; pipefail (set at the top) makes the pipeline fail when the check does.
-  if [ -n "$post_scope" ] && ! cargo check --workspace --all-targets 2>&1 | tee "$POSTLOG.cargo.log"; then
+  elif [ -n "$post_scope" ] && ! cargo check --workspace --all-targets 2>&1 | tee "$POSTLOG.cargo.log"; then
     post_red "$POSTLOG.cargo.log" -m 20 -A 8 '^error'; POST_RED=1
   elif ! pnpm -r typecheck 2>&1 | tee "$POSTLOG.typecheck.log"; then
     post_red "$POSTLOG.typecheck.log" -m 40 'error TS'; POST_RED=1
