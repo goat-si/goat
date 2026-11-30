@@ -447,18 +447,23 @@ impl Engine {
         })));
         let ctx = Context::full(&rt)?;
         let trusted = Context::full(&rt)?;
-        let (guest_object, guest_array, guest_state) = ctx.with(|ctx| -> rquickjs::Result<_> {
-            let object: rquickjs::Object = ctx.globals().get("Object")?;
-            let array: rquickjs::Object = ctx.globals().get("Array")?;
-            let object: Value = object.get("prototype")?;
-            let array: Value = array.get("prototype")?;
-            let state: Value = ctx.eval("({})")?;
-            Ok((
-                Persistent::save(&ctx, object),
-                Persistent::save(&ctx, array),
-                Persistent::save(&ctx, state),
-            ))
-        })?;
+        let (guest_object, guest_array, guest_state, guest_promise, guest_error) =
+            ctx.with(|ctx| -> rquickjs::Result<_> {
+                let object: rquickjs::Object = ctx.globals().get("Object")?;
+                let array: rquickjs::Object = ctx.globals().get("Array")?;
+                let object: Value = object.get("prototype")?;
+                let array: Value = array.get("prototype")?;
+                let state: Value = ctx.eval("({})")?;
+                let promise: Value = ctx.globals().get("Promise")?;
+                let error: Value = ctx.globals().get("Error")?;
+                Ok((
+                    Persistent::save(&ctx, object),
+                    Persistent::save(&ctx, array),
+                    Persistent::save(&ctx, state),
+                    Persistent::save(&ctx, promise),
+                    Persistent::save(&ctx, error),
+                ))
+            })?;
         let bridge = Rc::new(RefCell::new(Bridge {
             run: String::new(),
             turn: String::new(),
@@ -517,8 +522,8 @@ impl Engine {
                 true
             })?;
             let bytes = Function::new(ctx.clone(), |text: String| text.len())?;
-            let guest = Array::new(ctx.clone())?; guest.set(0, guest_object.restore(&ctx)?)?; guest.set(1, guest_array.restore(&ctx)?)?; guest.set(2, guest_state.restore(&ctx)?)?;
-            let install:Function=ctx.eval(format!("(__native,__log,__hostGroup,__platform,__bytes,__guest) => {{ const __guestObjectPrototype = __guest[0], __guestArrayPrototype = __guest[1], __guestState = __guest[2]; const pending = new Map(); const receipts = new WeakMap(); const __rememberReceipt = Function.prototype.call.bind(WeakMap.prototype.set, receipts); const __readReceipt = Function.prototype.call.bind(WeakMap.prototype.get, receipts); const __host = (method,args,key) => {{ const id=__native(method,args,key); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; {NOTES}\n{PRELUDE}\n return [(id,ok,payload,bindingKey) => {{ const pair=pending.get(id); if(pair) {{ pending.delete(id); if (ok) pair[0]({{payload,bindingKey}}); else pair[1](payload); }} }}, __readReceipt]; }}"))?; let platform = if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS }; let functions: Array=install.call((host,log,group,platform,bytes,guest))?; let dispatch: Function=functions.get(0)?; let receipt: Function=functions.get(1)?;
+            let guest = Array::new(ctx.clone())?; guest.set(0, guest_object.restore(&ctx)?)?; guest.set(1, guest_array.restore(&ctx)?)?; guest.set(2, guest_state.restore(&ctx)?)?; guest.set(3, guest_promise.restore(&ctx)?)?; guest.set(4, guest_error.restore(&ctx)?)?;
+            let install:Function=ctx.eval(format!("(__native,__log,__hostGroup,__platform,__bytes,__guest) => {{ const __guestObjectPrototype = __guest[0], __guestArrayPrototype = __guest[1], __guestState = __guest[2], __guestPromise = __guest[3], __guestError = __guest[4]; const pending = new Map(); const receipts = new WeakMap(); const __rememberReceipt = Function.prototype.call.bind(WeakMap.prototype.set, receipts); const __readReceipt = Function.prototype.call.bind(WeakMap.prototype.get, receipts); const __host = (method,args,key) => {{ const id=__native(method,args,key); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; {NOTES}\n{PRELUDE}\n return [(id,ok,payload,bindingKey) => {{ const pair=pending.get(id); if(pair) {{ pending.delete(id); if (ok) pair[0]({{payload,bindingKey}}); else pair[1](payload); }} }}, __readReceipt]; }}"))?; let platform = if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS }; let functions: Array=install.call((host,log,group,platform,bytes,guest))?; let dispatch: Function=functions.get(0)?; let receipt: Function=functions.get(1)?;
             let screen: Value = ctx.globals().get("screen")?;
             let console: Value = ctx.globals().get("console")?;
             ctx.eval::<(), _>(include_str!("freeze_intrinsics.js"))?;
@@ -626,6 +631,18 @@ fn host_error_may_have_landed(error: &Json) -> bool {
         }
         Some(_) => true,
     }
+}
+
+fn cell_deadline(
+    absolute_ms: u64,
+    wall_ms: u64,
+    rebuild: impl FnOnce() -> io::Result<()>,
+    clock: impl FnOnce() -> (u64, Instant),
+) -> io::Result<Option<Instant>> {
+    rebuild()?;
+    let (now, instant) = clock();
+    let remaining = absolute_ms.saturating_sub(now).min(wall_ms);
+    Ok((remaining > 0).then(|| instant + Duration::from_millis(remaining)))
 }
 
 fn evaluate(
@@ -979,24 +996,26 @@ pub fn run() -> io::Result<()> {
                 continue;
             }
         };
-        let remaining = frame["deadlineMs"]
-            .as_u64()
-            .unwrap()
-            .saturating_sub(now_ms())
-            .min(limits.wall);
-        let end = Instant::now() + Duration::from_millis(remaining);
-        if remaining == 0 {
+        let end = cell_deadline(
+            frame["deadlineMs"].as_u64().unwrap(),
+            limits.wall,
+            || {
+                if frame["reset"] == true {
+                    let next = engine.bridge.borrow().next_id;
+                    engine = Engine::new(next).map_err(io::Error::other)?;
+                }
+                Ok(())
+            },
+            || (now_ms(), Instant::now()),
+        )?;
+        let Some(end) = end else {
             send(&failure(
                 id,
                 "deadline",
                 "Cell deadline expired before execution.",
             ))?;
             continue;
-        }
-        if frame["reset"] == true {
-            let next = engine.bridge.borrow().next_id;
-            engine = Engine::new(next).map_err(io::Error::other)?;
-        }
+        };
         let result = evaluate(&mut engine, &mut input, &frame, limits, end);
         if engine.bridge.borrow().output_failed {
             return Err(io::Error::new(
@@ -1017,6 +1036,35 @@ pub fn run() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reset_rebuild_precedes_cell_budget_and_host_expiry() {
+        let time = Cell::new(1000);
+        let start = Instant::now();
+        let end = cell_deadline(
+            10_000,
+            500,
+            || {
+                time.set(2000);
+                Ok(())
+            },
+            || (time.get(), start + Duration::from_millis(time.get() - 1000)),
+        )
+        .unwrap();
+        assert_eq!(end, Some(start + Duration::from_millis(1500)));
+        time.set(1000);
+        let end = cell_deadline(
+            1500,
+            500,
+            || {
+                time.set(2000);
+                Ok(())
+            },
+            || (time.get(), start + Duration::from_millis(time.get() - 1000)),
+        )
+        .unwrap();
+        assert!(end.is_none());
+    }
 
     #[test]
     fn app_notes_match_name_and_bundle_on_macos() {

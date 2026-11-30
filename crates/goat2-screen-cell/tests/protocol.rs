@@ -181,11 +181,10 @@ fn deadlines_memory_and_large_output() {
     );
     let out = p.next();
     assert_eq!(out["status"], "deadline", "{out}");
-    p.cell(
-        "caught-timeout",
-        "try { await screen.listTabs() } catch (_) {} while (true) {}",
-        true,
-        deadline(500),
+    p.send(
+        json!({"t":"cell", "runId":"run", "turnId":"turn", "cellId":"caught-timeout",
+        "code":"try { await screen.listTabs() } catch (_) {} while (true) {}",
+        "reset":false, "limits":{"cellWallMs":500}, "deadlineMs":deadline(5000)}),
     );
     let call = p.next();
     let safe = json!({"code":"permission_denied", "message":"nothing sent", "nextStep":"retry", "effectStarted":false});
@@ -566,6 +565,54 @@ fn target_reference_is_forwarded_with_call_arguments() {
     p.reply("target", call["callId"].as_u64().unwrap());
     let out = p.next();
     assert_eq!(out["status"], "completed", "{out}");
+}
+
+#[test]
+fn low_level_binding_references_are_usable_but_copies_are_refused() {
+    for method in ["bind_app", "select_tab"] {
+        let mut p = Process::new();
+        let code = format!(
+            "const b = await screen.{method}({{}}); let refused = 0; for (const targetRef of [{{...b.targetRef}}, {{id:'fake',generation:1}}]) {{ try {{ await screen.get_window_state({{targetRef}}) }} catch (_) {{ refused++ }} }} await screen.get_window_state({{targetRef:b.targetRef}}); refused"
+        );
+        p.cell("low", &code, false, deadline(5000));
+        let bind = p.next();
+        assert_eq!(bind["method"], method, "{bind}");
+        let reference = json!({"id":"original", "kind":"app", "environmentId":"env", "runId":"run", "turnId":"turn", "generation":1});
+        p.send(json!({"t":"reply", "cellId":"low", "callId":bind["callId"], "result":{"v":{"targetRef":reference}}}));
+        let call = p.next();
+        assert_eq!(call["method"], "get_window_state", "{call}");
+        assert_eq!(call["targetRef"], reference, "{call}");
+        p.reply("low", call["callId"].as_u64().unwrap());
+        let out = p.next();
+        assert_eq!(out["value"], 2, "{out}");
+    }
+}
+
+#[test]
+fn host_results_and_errors_have_guest_prototypes() {
+    let mut p = Process::new();
+    p.cell("realm", "const promise = screen.listTabs(); const a = await promise; let error; try { await screen.listTabs() } catch (e) { error = e } [promise instanceof Promise, a instanceof Array, a[0] instanceof Object, a.map(x => x.id).join(',') === 'tab', error instanceof Error, error.name, error.message, error.code, error.detail instanceof Object, error.detail.items instanceof Array]", false, deadline(5000));
+    let call = p.next();
+    p.send(json!({"t":"reply", "cellId":"realm", "callId":call["callId"], "result":{"v":[{"id":"tab"}]}}));
+    let call = p.next();
+    p.send(json!({"t":"reply", "cellId":"realm", "callId":call["callId"], "error":{"code":"denied", "message":"no access", "effectStarted":false,"detail":{"items":[1]}}}));
+    let out = p.next();
+    assert_eq!(
+        out["value"],
+        json!([
+            true,
+            true,
+            true,
+            true,
+            true,
+            "ScreenError",
+            "no access",
+            "denied",
+            true,
+            true
+        ]),
+        "{out}"
+    );
 }
 
 #[test]

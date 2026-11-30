@@ -176,7 +176,8 @@ fn guest_intrinsic_overrides_cannot_redirect_target_or_change_args() {
     assert_eq!(call["targetRef"], reference, "{call}");
     assert_eq!(call["args"], json!([{"targetRef":reference}]), "{call}");
     p.send(json!({"t":"reply","cellId":"target","callId":call["callId"],"result":{"v":{}}}));
-    assert_eq!(p.next_work()["status"], "completed");
+    let result = p.next_work();
+    assert_eq!(result["status"], "completed", "{result}");
 }
 
 #[test]

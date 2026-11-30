@@ -73,17 +73,20 @@ const __values = new Proxy(__screenValues, {
     return __defineProperty(target, key, { ...descriptor, value: __valueSnapshot(descriptor.value) });
   }
 });
-class ScreenError extends Error {
+class ScreenError extends __guestError {
   constructor(code, message, nothingSent, host) {
     super(message);
     Object.defineProperty(this, 'name', { value: 'ScreenError', writable: true, configurable: true });
-    this.code = code;
-    this.nothingSent = nothingSent;
+    Object.defineProperty(this, 'code', { value: code, enumerable: true, writable: true, configurable: true });
+    Object.defineProperty(this, 'nothingSent', { value: nothingSent, enumerable: true, writable: true, configurable: true });
     if (host)
       for (const key of ['callId', 'effectStarted', 'nextStep', 'safety', 'refused', 'detail', 'evidence', 'receipts', 'limit'])
-        if (host[key] !== undefined) this[key] = host[key];
+        if (host[key] !== undefined)
+          Object.defineProperty(this, key, { value: __guestValue(host[key]), enumerable: true, writable: true, configurable: true });
   }
 }
+Object.freeze(ScreenError.prototype);
+Object.freeze(ScreenError);
 const __error = (raw) => {
   if (raw instanceof ScreenError) return raw;
   let host;
@@ -119,8 +122,11 @@ const __sendJson = async (method, json, bindingKey) => {
   try { out = await __host(method, json, bindingKey); }
   catch (raw) { throw __error(raw); }
   const reply = __jsonParse(out.payload);
-  if (out.bindingKey !== null && out.bindingKey !== undefined && reply.v !== null && typeof reply.v === 'object')
+  if (out.bindingKey !== null && out.bindingKey !== undefined && reply.v !== null && typeof reply.v === 'object') {
     __bindingKeys.set(reply.v, out.bindingKey);
+    const ref = reply.v.targetRef ?? reply.v;
+    if (ref !== null && typeof ref === 'object') __referenceKeys.set(ref, out.bindingKey);
+  }
   return reply;
 };
 const __send = async (method, args, bindingKey) => __sendJson(method, __safeStringify(args), bindingKey);
@@ -221,6 +227,30 @@ const __call = async (method, arg) => {
   const bindingKey = reply.v !== null && typeof reply.v === 'object' ? __bindingKeys.get(reply.v) : undefined;
   if (bindingKey !== undefined && value !== null && typeof value === 'object') __bindingKeys.set(value, bindingKey);
   return value;
+};
+// Convert only at the public boundary: internal validation keeps private prototypes.
+const __surfaces = new WeakSet();
+const __guestThen = __guestPromise.prototype.then;
+const __guestValue = (value) => {
+  if (value === null || typeof value !== 'object' || __surfaces.has(value) || __handles.has(value)) return value;
+  const array = Array.isArray(value);
+  const copy = array ? [] : Object.create(__guestObjectPrototype);
+  if (array) Object.setPrototypeOf(copy, __guestArrayPrototype);
+  for (const key of Object.keys(value))
+    Object.defineProperty(copy, key, {value: __guestValue(value[key]), enumerable: true, writable: true, configurable: true});
+  const binding = __referenceKeys.get(value);
+  if (binding !== undefined) __referenceKeys.set(copy, binding);
+  return copy;
+};
+const __publicResult = (value) => {
+  if (!(value instanceof Promise)) return __guestValue(value);
+  const result = new __guestPromise((resolve, reject) => {
+    Promise.prototype.then.call(value, result => {
+      try { resolve(__guestValue(result)); } catch (error) { reject(error); }
+    }, reject);
+  });
+  Object.defineProperty(result, 'then', { value: __guestThen, configurable: true, writable: true });
+  return result;
 };
 const __checked = async (method, arg, queued = false) => {
   try { return await (queued ? __enqueue(method, arg) : __reply(method, [arg])); }
@@ -841,7 +871,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
         return copy;
       });
       __checkArgs(plain, slots);
-      return method(...plain);
+      return __publicResult(method(...plain));
     };
   }
   Object.defineProperties(surface, {
@@ -850,6 +880,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
     note: { get: () => currentNote, enumerable: true },
     ...(!tab ? { windowId: { get: () => currentWindowId, enumerable: true } } : {}),
   });
+  __surfaces.add(surface);
   return Object.freeze(surface);
 };
 const __tab = (bound) => __target(bound, bound.siteNote ?? undefined, bound.tab ? bound.tab.owner : undefined);
@@ -994,8 +1025,7 @@ const __launch = async (query = {}) => {
   __remember({ call: 'launch', verdict: __verdict(reply) });
   return reply.v;
 };
-globalThis.ScreenError = ScreenError;
-globalThis.screen = Object.freeze({ values: __values, state: __guestState,
+const __screen = { values: __values, state: __guestState,
   get debug() { return __debug; }, set debug(value) { __debug = value === true; },
   discover: async () => {
     const result = { apps: [], windows: [], tabs: [], unavailable: {} };
@@ -1025,5 +1055,13 @@ globalThis.screen = Object.freeze({ values: __values, state: __guestState,
     'tab_logs', 'tab_evaluate', 'tab_dialog', 'tab_upload', 'tab_fill_secret', 'tab_fill_login',
     'tab_fill_card', 'tab_fill_one_time_code',
   ].map(method => [method, async (...args) => __plain((await __reply(method, args)).v)])),
-});
+};
+for (const key of Object.keys(__screen)) {
+  const descriptor = Object.getOwnPropertyDescriptor(__screen, key);
+  if (typeof descriptor.value === 'function') {
+    const fn = descriptor.value;
+    __screen[key] = (...args) => __publicResult(fn(...args));
+  }
+}
+globalThis.screen = Object.freeze(__screen);
 globalThis.console = Object.freeze({ log: (...args) => __log(args.map(String).join(' ')) });
