@@ -14,7 +14,7 @@ fn sh(script: &str) -> Launch {
 async fn first_line(child: &mut ChildProcess) -> String {
     let stdout = child.take_stdout().unwrap();
     let mut lines = BufReader::new(stdout).lines();
-    tokio::time::timeout(Duration::from_secs(5), lines.next_line())
+    tokio::time::timeout(Duration::from_secs(15), lines.next_line())
         .await
         .unwrap()
         .unwrap()
@@ -44,20 +44,27 @@ async fn wait_gone(pid: i32) -> bool {
 
 #[tokio::test]
 async fn child_leads_its_own_group_at_lower_priority() {
-    let mut child = ChildProcess::spawn(&sh("sleep 60 & echo $!; wait")).unwrap();
+    let host = priority_of(0);
+    let lowered = (host + 10).min(19);
+    // The host lowers the child's priority right after spawn, which is not atomic (src/process.rs
+    // module doc): a descendant forked before it keeps the host's. The child first proves it was
+    // lowered (bounded, 10 s), then forks, so the descendant must inherit it (AGENTS.md fake-child
+    // rule; a fixed order flaked under load on lidge, R-L2).
+    let mut child = ChildProcess::spawn(&sh(&format!(
+        "i=0; while [ \"$(ps -o nice= -p $$ | tr -d ' ')\" != {lowered} ]; do \
+           i=$((i+1)); [ $i -gt 1000 ] && {{ echo never-lowered; exit 1; }}; sleep 0.01; \
+         done; sleep 60 & echo $!; wait"
+    )))
+    .unwrap();
     let pid = child.pid() as i32;
-    let grandchild: i32 = first_line(&mut child).await.trim().parse().unwrap();
+    let line = first_line(&mut child).await;
+    let grandchild: i32 = line.trim().parse().unwrap_or_else(|_| panic!("{line}"));
     // SAFETY: plain syscalls.
     let (pgid, grand_pgid) = unsafe { (libc::getpgid(pid), libc::getpgid(grandchild)) };
     assert_eq!(pgid, pid, "child is its own group leader");
     assert_eq!(grand_pgid, pid, "descendants stay in the group");
-    let host = priority_of(0);
-    assert_eq!(priority_of(pid), (host + 10).min(19));
-    assert_eq!(
-        priority_of(grandchild),
-        (host + 10).min(19),
-        "descendants inherit nice"
-    );
+    assert_eq!(priority_of(pid), lowered);
+    assert_eq!(priority_of(grandchild), lowered, "descendants inherit nice");
 
     let rss = child.group_rss_bytes().unwrap();
     assert!(rss > 0, "group memory is measured");
