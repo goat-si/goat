@@ -310,7 +310,7 @@ impl ChildProcess {
         goat2_engine_api::node_inspector::remove_inspector_node_options(command.as_std_mut(), true);
         #[cfg(unix)]
         command.process_group(0);
-        let mut child = command.spawn()?;
+        let mut child = spawn_retrying_text_busy(&mut command)?;
         let pid = child
             .id()
             .ok_or_else(|| io::Error::other("child exited before its pid was read"))?;
@@ -626,10 +626,173 @@ mod stderr_tail_tests {
     }
 }
 
+/// Pauses before each retry of a spawn that failed with ETXTBSY. [retry_text_busy] makes at most
+/// `TEXT_BUSY_PAUSES.len() + 1` attempts.
+const TEXT_BUSY_PAUSES: [Duration; 2] = [Duration::ZERO, Duration::from_millis(5)];
+
+/// Linux `ETXTBSY` ("Text file busy") can occur when tests or installs and wrappers write
+/// an executable in the host process. Even after the writer closes its handle, a child forked
+/// by another host thread while the file was open can retain the write fd until it execs.
+/// The race cannot be closed in-process without a lock taken by every spawner (tokio, std,
+/// and other crates). Retry after a yield and then a short pause; return other errors at once.
+/// Only Linux refuses exec of a file open for writing; elsewhere the first result is final.
+pub(crate) fn retry_text_busy<T>(
+    mut attempt: impl FnMut() -> io::Result<T>,
+    mut pause: impl FnMut(Duration),
+) -> io::Result<T> {
+    for wait in TEXT_BUSY_PAUSES {
+        match attempt() {
+            Err(error) if is_text_busy(&error) => pause(wait),
+            done => return done,
+        }
+    }
+    attempt()
+}
+
+fn pause_for_text_busy(wait: Duration) {
+    if wait.is_zero() {
+        std::thread::yield_now();
+    } else {
+        std::thread::sleep(wait);
+    }
+}
+
+/// Spawn `command` with [retry_text_busy].
+pub(crate) fn spawn_retrying_text_busy(command: &mut Command) -> io::Result<Child> {
+    retry_text_busy(|| spawn_once(command), pause_for_text_busy)
+}
+
+/// One spawn attempt. Tests can make it fail with ETXTBSY ([text_busy_seam]) without a real
+/// fork race.
+fn spawn_once(command: &mut Command) -> io::Result<Child> {
+    #[cfg(all(test, unix))]
+    if text_busy_seam::take() {
+        return Err(io::Error::from_raw_os_error(libc::ETXTBSY));
+    }
+    command.spawn()
+}
+
+/// Test seam: the next `count` spawn attempts on this thread ([spawn_once]) fail with ETXTBSY.
+#[cfg(all(test, unix))]
+pub(crate) mod text_busy_seam {
+    use std::cell::Cell;
+
+    thread_local! {
+        static REMAINING: Cell<u32> = const { Cell::new(0) };
+        static ATTEMPTS: Cell<u32> = const { Cell::new(0) };
+    }
+
+    /// Fail the next `count` attempts (`u32::MAX`: every one) and reset the attempt count.
+    pub(crate) fn fail_next(count: u32) {
+        REMAINING.with(|r| r.set(count));
+        ATTEMPTS.with(|a| a.set(0));
+    }
+
+    /// Spawn attempts made on this thread since [fail_next].
+    pub(crate) fn attempts() -> u32 {
+        ATTEMPTS.with(Cell::get)
+    }
+
+    pub(super) fn take() -> bool {
+        ATTEMPTS.with(|a| a.set(a.get() + 1));
+        REMAINING.with(|r| {
+            let left = r.get();
+            if left == 0 {
+                return false;
+            }
+            if left != u32::MAX {
+                r.set(left - 1);
+            }
+            true
+        })
+    }
+}
+
+#[cfg(unix)]
+fn is_text_busy(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(libc::ETXTBSY)
+}
+
+#[cfg(not(unix))]
+fn is_text_busy(_: &io::Error) -> bool {
+    false
+}
+
 #[cfg(all(test, unix))]
 mod spawn_safety_tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    fn text_busy() -> io::Error {
+        io::Error::from_raw_os_error(libc::ETXTBSY)
+    }
+
+    /// The seam replaces both the spawn and the pause, so no real fork races here.
+    #[test]
+    fn a_spawn_refused_with_text_busy_is_retried_a_bounded_number_of_times() {
+        // Busy twice, then the exec goes through: the third attempt succeeds.
+        let mut attempts = 0;
+        let mut pauses = Vec::new();
+        let result = retry_text_busy(
+            || {
+                attempts += 1;
+                if attempts <= 2 {
+                    Err(text_busy())
+                } else {
+                    Ok(attempts)
+                }
+            },
+            |wait| pauses.push(wait),
+        );
+        assert_eq!(result.unwrap(), 3);
+        assert_eq!(pauses, TEXT_BUSY_PAUSES);
+
+        // Still busy after every retry: the ETXTBSY error comes back, no further attempt.
+        let mut attempts = 0;
+        let error = retry_text_busy(
+            || -> io::Result<()> {
+                attempts += 1;
+                Err(text_busy())
+            },
+            |_| {},
+        )
+        .unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::ETXTBSY));
+        assert_eq!(attempts, TEXT_BUSY_PAUSES.len() + 1);
+
+        // Any other error is final at once.
+        let mut attempts = 0;
+        let error = retry_text_busy(
+            || -> io::Result<()> {
+                attempts += 1;
+                Err(io::Error::from(io::ErrorKind::NotFound))
+            },
+            |_| panic!("no pause for a missing program"),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert_eq!(attempts, 1);
+    }
+
+    #[tokio::test]
+    async fn child_spawn_retries_text_busy() {
+        let launch = Launch::new("/bin/sh").arg("-c").arg("exit 0");
+        text_busy_seam::fail_next(2);
+        let mut child = ChildProcess::spawn(&launch).expect("third attempt succeeds");
+        assert_eq!(text_busy_seam::attempts(), 3);
+        child.shutdown().await;
+        text_busy_seam::fail_next(u32::MAX);
+        let error = match ChildProcess::spawn(&launch) {
+            Ok(mut child) => {
+                child.shutdown().await;
+                panic!("expected ETXTBSY");
+            }
+            Err(error) => error,
+        };
+        assert_eq!(error.raw_os_error(), Some(libc::ETXTBSY));
+        assert_eq!(text_busy_seam::attempts(), 3);
+        text_busy_seam::fail_next(0);
+    }
 
     #[test]
     fn resolve_relative_cwd_and_program() {
