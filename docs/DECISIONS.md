@@ -205,3 +205,9 @@ Newest at the bottom.
   compact 1-line pill of 6d750f0a139): row 1 the editor (placeholder line), a gap, row 2 v1's controls row (+, runtime
   mode, model chip, context ring, send) in v1's arrangement. Resting editor height = one line, grows with content to the
   max. No single-row pill mode; expanded state = v1. No visible stash/bookmark button (42a33f90694). Threads and bots.
+
+- **One search entry per place; the account icon is always at the rail bottom** (Jun 2026-12-01 03:17, UX ruling by the
+  owner): the rail has no Search icon (it duplicated the sidebar's). Global search is Cmd+K (v1 command palette). The thread
+  sidebar's "Search" field is GOAT 1's inline thread search (v1 SidebarThreadHeader "Search threads" + SidebarSearchResultRow),
+  not a second palette button. The account icon sits pinned to the bottom of the rail on every screen (home/bots, threads,
+  inbox, fleet, settings), never in the middle of the icon list.
