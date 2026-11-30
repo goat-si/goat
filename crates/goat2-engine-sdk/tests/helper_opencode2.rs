@@ -10,6 +10,8 @@ use goat2_engine_api::{
 use goat2_engine_sdk::{HelperFactory, HelperLaunch};
 use std::{path::PathBuf, time::Duration};
 
+mod support;
+
 fn spec(model: &ModelSelection, launch: Option<LaunchSpec>) -> SessionSpec {
     SessionSpec {
         thread_id: ThreadId::from("opencode2-test"),
@@ -40,6 +42,7 @@ fn spec(model: &ModelSelection, launch: Option<LaunchSpec>) -> SessionSpec {
 #[tokio::test]
 async fn v2_probe_capabilities_and_turn_cross_the_helper() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    support::helper_dependencies();
     let launch = HelperLaunch::new("node", root.join("apps/engine-helper/src/main.ts"))
         .with_env(
             "GOAT2_ENGINE_HELPER_SDK_OPENCODE2",
@@ -161,6 +164,7 @@ async fn v2_probe_capabilities_and_turn_cross_the_helper() {
 #[tokio::test]
 async fn instance_probe_uses_its_launch_environment() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    support::helper_dependencies();
     let factory = HelperFactory::new(
         EngineDriver::Opencode,
         HelperLaunch::new("node", root.join("apps/engine-helper/src/main.ts")),

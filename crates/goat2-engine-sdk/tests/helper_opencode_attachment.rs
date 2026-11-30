@@ -11,9 +11,12 @@ use goat2_engine_api::{
 };
 use goat2_engine_sdk::{HelperFactory, HelperLaunch};
 
+mod support;
+
 #[tokio::test]
 async fn resolved_and_missing_attachment_paths_reach_opencode() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    support::helper_dependencies();
     let launch = HelperLaunch::new("node", root.join("apps/engine-helper/src/main.ts")).with_env(
         "GOAT2_ENGINE_HELPER_SDK_OPENCODE",
         root.join("apps/engine-helper/test/fakes/opencode-sdk.ts"),

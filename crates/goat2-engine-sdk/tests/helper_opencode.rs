@@ -10,9 +10,12 @@ use goat2_engine_api::{
 use goat2_engine_sdk::{HelperFactory, HelperLaunch};
 use std::{path::PathBuf, time::Duration};
 
+mod support;
+
 #[tokio::test]
 async fn opencode_turn_projects_valid_items() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    support::helper_dependencies();
     let launch = HelperLaunch::new("node", root.join("apps/engine-helper/src/main.ts")).with_env(
         "GOAT2_ENGINE_HELPER_SDK_OPENCODE",
         root.join("apps/engine-helper/test/fakes/opencode-sdk.ts")
@@ -153,6 +156,7 @@ async fn opencode_turn_projects_valid_items() {
 #[tokio::test]
 async fn compaction_item_crosses_helper_before_turn_completion() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    support::helper_dependencies();
     let launch = HelperLaunch::new("node", root.join("apps/engine-helper/src/main.ts")).with_env(
         "GOAT2_ENGINE_HELPER_SDK_OPENCODE",
         root.join("apps/engine-helper/test/fakes/opencode-sdk.ts"),
