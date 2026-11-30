@@ -2432,6 +2432,160 @@ Sources read from GOAT v1 (`goat-si/goat` at `/Users/jun/Developer/goat`, `@916b
 | `e2e/add-project.spec.ts`, `seam/goat2/addProject.test.ts` | none | written new: new folder -> project + new thread in its folder, existing project -> its latest open thread, cancel sends nothing, the sidebar's Add project, no desktop picker / host refusal toasts. |
 
 
+## Mobile lift (M-0)
+
+Source: `goat-si/goat@916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4`.
+
+| GOAT 2 path | v1 source | How |
+|---|---|---|
+| `apps/mobile/assets/` | `apps/mobile/assets/` | verbatim |
+| `apps/mobile/deps/` | `apps/mobile/deps/` | verbatim |
+| `apps/mobile/modules/goat-agent-notifications/` | `apps/mobile/modules/goat-agent-notifications/` | verbatim |
+| `apps/mobile/modules/goat-composer-editor/` | `apps/mobile/modules/goat-composer-editor/` | verbatim |
+| `apps/mobile/modules/goat-highlights/` | `apps/mobile/modules/goat-highlights/` | verbatim |
+| `apps/mobile/modules/goat-native-controls/` | `apps/mobile/modules/goat-native-controls/` | verbatim |
+| `apps/mobile/modules/goat-review-diff/` | `apps/mobile/modules/goat-review-diff/` | verbatim |
+| `apps/mobile/modules/goat-source-text/` | `apps/mobile/modules/goat-source-text/` | verbatim |
+| `apps/mobile/modules/goat-subscription-widget/` | `apps/mobile/modules/goat-subscription-widget/` | verbatim |
+| `apps/mobile/modules/goat-terminal/` | `apps/mobile/modules/goat-terminal/` | verbatim |
+| `apps/mobile/modules/goat-websocket/` | `apps/mobile/modules/goat-websocket/` | verbatim |
+| `apps/mobile/modules/goat-widget-expiry/` | `apps/mobile/modules/goat-widget-expiry/` | verbatim |
+| `apps/mobile/plugins/` | `apps/mobile/plugins/` | verbatim |
+| `apps/mobile/scripts/` | `apps/mobile/scripts/` | verbatim |
+| `apps/mobile/src/components/` | `apps/mobile/src/components/` | verbatim |
+| `apps/mobile/src/connection/` | `apps/mobile/src/connection/` | verbatim |
+| `apps/mobile/src/features/` | `apps/mobile/src/features/` | adapted: fixture and workspace import paths |
+| `apps/mobile/src/i18n/` | `apps/mobile/src/i18n/` | verbatim |
+| `apps/mobile/src/lib/` | `apps/mobile/src/lib/` | verbatim |
+| `apps/mobile/src/native/` | `apps/mobile/src/native/` | adapted: fixture and workspace import paths |
+| `apps/mobile/src/persistence/` | `apps/mobile/src/persistence/` | verbatim |
+| `apps/mobile/src/state/` | `apps/mobile/src/state/` | adapted: fixture and workspace import paths |
+| `apps/mobile/src/testing/` | `apps/mobile/src/testing/` | adapted: fixture and workspace import paths |
+| `apps/mobile/src/types/` | `apps/mobile/src/types/` | verbatim |
+| `apps/mobile/src/widgets/` | `apps/mobile/src/widgets/` | verbatim |
+| `packages/v1/client-runtime/` | `packages/client-runtime/` | adapted: package toolchain manifest |
+| `packages/v1/contracts/` | `packages/contracts/` | adapted: package toolchain manifest |
+| `packages/v1/effect-acp/` | `packages/effect-acp/` | adapted: package toolchain manifest |
+| `packages/v1/pen-protocol/` | `packages/pen-protocol/` | adapted: package toolchain manifest |
+| `packages/v1/provider-acp/` | `packages/provider-acp/` | adapted: package toolchain manifest |
+| `packages/v1/provider-acp-registry/` | `packages/provider-acp-registry/` | adapted: package toolchain manifest |
+| `packages/v1/provider-claude-cloud/` | `packages/provider-claude-cloud/` | adapted: package toolchain manifest |
+| `packages/v1/provider-core/` | `packages/provider-core/` | adapted: package toolchain manifest |
+| `packages/v1/provider-cursor/` | `packages/provider-cursor/` | adapted: package toolchain manifest |
+| `packages/v1/provider-devin-cloud/` | `packages/provider-devin-cloud/` | adapted: package toolchain manifest |
+| `packages/v1/provider-fx/` | `packages/provider-fx/` | adapted: package toolchain manifest |
+| `packages/v1/provider-grok/` | `packages/provider-grok/` | adapted: package toolchain manifest |
+| `packages/v1/provider-muse/` | `packages/provider-muse/` | adapted: package toolchain manifest |
+| `packages/v1/provider-opencode/` | `packages/provider-opencode/` | adapted: package toolchain manifest |
+| `packages/v1/provider-pi/` | `packages/provider-pi/` | adapted: package toolchain manifest |
+| `packages/v1/provider-testing/` | `packages/provider-testing/` | adapted: package toolchain manifest |
+| `packages/v1/shared/` | `packages/shared/` | adapted: package toolchain manifest |
+| `packages/v1/source-control-azure-devops/` | `packages/source-control-azure-devops/` | adapted: package toolchain manifest |
+| `packages/v1/source-control-bitbucket/` | `packages/source-control-bitbucket/` | adapted: package toolchain manifest |
+| `packages/v1/source-control-core/` | `packages/source-control-core/` | adapted: package toolchain manifest |
+| `packages/v1/source-control-cursor-origin/` | `packages/source-control-cursor-origin/` | adapted: package toolchain manifest |
+| `packages/v1/source-control-definitions/` | `packages/source-control-definitions/` | adapted: package toolchain manifest |
+| `packages/v1/source-control-forgejo/` | `packages/source-control-forgejo/` | adapted: package toolchain manifest |
+| `packages/v1/source-control-gitcafe/` | `packages/source-control-gitcafe/` | adapted: package toolchain manifest |
+| `packages/v1/source-control-github/` | `packages/source-control-github/` | adapted: package toolchain manifest |
+| `packages/v1/source-control-gitlab/` | `packages/source-control-gitlab/` | adapted: package toolchain manifest |
+| `packages/v1/source-control-testing/` | `packages/source-control-testing/` | adapted: package toolchain manifest |
+| `apps/mobile` root files | `apps/mobile` root files | adapted: package manifest and Vite setup paths |
+| `scripts/lib/node-runtime.ts` | `scripts/lib/node-runtime.ts` | verbatim |
+
+Additional v1 support files used by this lift:
+
+| GOAT 2 path | v1 source @ `916b5ccc1b2` | How |
+|---|---|---|
+| `apps/mobile/src/testing/memorySuggestionsFixture.ts` | `apps/web/src/test/memorySuggestionsFixture.ts` | verbatim, relocated |
+| `packages/v1/client-runtime/src/testing/lifted/stallRelay.fixture.ts` | `packages/ssh/src/stallRelay.fixture.ts` | verbatim, relocated |
+| `packages/v1/client-runtime/src/testing/lifted/settledLaunchShelf.ts` | `apps/web/src/components/sidebar/settledLaunchShelf.ts` | verbatim, relocated |
+| `packages/v1/provider-acp/test-support/server/` | `apps/server/` matching paths | verbatim, relocated test fixtures and mock scripts |
+| `scripts/lib/brand-assets.ts`, `scripts/lib/third-party-licenses.ts` | same paths | verbatim |
+| `scripts/lib/public-config.ts` | same path | adapted: contracts import points at lifted package |
+| `third-party-licenses/`, `third-party-licenses.config.json` | same paths | verbatim |
+| `apps/web/src/i18n/GENERALTRANSLATION-ICU-NOTICES` | same path | verbatim |
+| `assets/{dev,nightly,prod}/` | same paths | verbatim, only the six assets referenced by mobile config |
+
+| `apps/server/src/device/deviceToolVersions.json` | same path | verbatim; third-party license generator input |
+| `native/libghostty-vt/` (LICENSE, VERSION, `include/ghostty/**`, 34 files) | same path | verbatim; LICENSE is the mobile third-party notice, the headers are what `apps/mobile/modules/goat-terminal/android/src/main/cpp/CMakeLists.txt:16` compiles against |
+
+Mobile's `features/notes` and `features/pull-requests` remain present. Part 9 keeps Pulls as a pushed screen; Notes is a later removal boundary.
+
+Pin exception (docs/lanes/PART1.md:21, v1 PR #4028): these client-runtime files come from v1 `502ef3875c5028cdcdacfe1491b498f99cded29a`, not `916b5ccc1b2`; verbatim at that commit unless noted:
+
+| GOAT 2 path | v1 source @ `502ef3875c5` | How |
+|---|---|---|
+| `packages/v1/client-runtime/src/connection/wakeups.ts` | `packages/client-runtime/src/connection/wakeups.ts` | verbatim |
+| `packages/v1/client-runtime/src/state/remoteLauncherFamilies.ts` | same path in `packages/client-runtime` | verbatim |
+| `packages/v1/client-runtime/src/state/shell.ts` | same path | verbatim |
+| `packages/v1/client-runtime/src/state/threadFamilies.ts` | same path | verbatim |
+| `packages/v1/client-runtime/src/state/threadShell.ts` | same path | verbatim |
+| `packages/v1/client-runtime/src/state/shell-sync.savedResume.test.ts` | same path | verbatim |
+| `packages/v1/client-runtime/src/state/threadFamilies.batch.test.ts` | same path (new in #4028) | verbatim |
+| `packages/v1/client-runtime/src/state/threadFamilies.test.ts` | same path | adapted: `settledLaunchShelf` import points at `../testing/lifted/settledLaunchShelf.ts` |
+
+The v1 `platform.ts`, `desktopWakeups.ts` and `RemoteLauncherReads.tsx` named by the pin exception are `apps/web` files; the mobile lift has none of them (mobile's own `src/connection/platform.ts` is unchanged between the two commits).
+
+- `packages/v1/provider-opencode/tsconfig.json`: adapted, excludes `src/server/driver.memory.test.ts` and `src/server/mcpRouting.test.ts` from typecheck; both import v1 `apps/server` (not lifted). NOT RUN, listed in docs/lanes/PART9.md.
+
+Adapted files in the mobile lift (all other original archive files remain byte-identical):
+
+- `packages/v1/vite.config.ts`: package test settings adapted from v1 `vite.config.ts:233-372` for relocated paths; resolves the pen-protocol runner identity; excludes the two provider-opencode tests that need unlifted v1 `apps/server` files; leaves out by name one provider-cursor and one provider-muse test that check v1's SDK patches, which goat2 does not apply.
+- `packages/v1/client-runtime/vite.config.ts`: correct relocated node runtime setup path.
+
+- `apps/mobile/app.config.ts`: workspace location or relocated test support path.
+- `apps/mobile/metro.config.js`: workspace location or relocated test support path.
+- `apps/mobile/package.json`: package-local toolchain (`typescript` = `npm:@tsc-rs/typescript@0.8.0`, `vite-plus` 1.4.0, v1's catalog values) and `@tabler/icons-react-native` pinned to 3.44.0 (the version v1's lock resolved). `expo` stays at v1's 58.0.14: every later 58.0.x needs `expo-modules-core` > 58.0.22, which carries v1's patch (owner's 58.0.x bump deferred, docs/lanes/PART9.md). The lock is regenerated, not lifted: mobile's direct dependencies match v1's pnpm-lock.yaml @916b5ccc through pnpm-workspace.yaml overrides, except `@types/react` 19.3.3 (goat2 catalog), `@babel/core` 7.29.16, `jsdom` 30.1.3 and `@lezer/common` 1.5.7 (caret ranges, newer patch).
+- `apps/mobile/src/features/goat-bot/goatBotHomeThreadHiding.test.tsx`: workspace location or relocated test support path.
+- `apps/mobile/src/features/pull-requests/usePullRequestList.pending.test.tsx`: workspace location or relocated test support path.
+- `apps/mobile/src/features/settings/MemoryRouteFixtures.ts`: workspace location or relocated test support path.
+- `apps/mobile/src/features/voice-input/voiceInputSession.test.ts`: workspace location or relocated test support path.
+- `apps/mobile/src/native/voiceTranscription.test.ts`: workspace location or relocated test support path.
+- `apps/mobile/src/state/composer-model-pending.test.ts`: workspace location or relocated test support path.
+- `apps/mobile/src/state/thread-detail-shell.test.ts`: workspace location or relocated test support path.
+- `apps/mobile/src/state/thread-task-permissions.test.ts`: workspace location or relocated test support path.
+- `apps/mobile/src/state/threads.test.ts`: workspace location or relocated test support path.
+- `apps/mobile/src/testing/composerDraftModelReconciliation.ts`: workspace location or relocated test support path.
+- `apps/mobile/vite.config.ts`: workspace location or relocated test support path.
+- `packages/v1/client-runtime/package.json`: package-local v1 TypeScript/Vite+ tooling, and `@effect/platform-node` (devDependency) for the relocated `src/testing/lifted/stallRelay.fixture.ts`.
+- `packages/v1/client-runtime/src/rpc/stalledTransport.test.ts`: workspace location or relocated test support path.
+- `packages/v1/client-runtime/src/state/threadFamilies.test.ts`: workspace location or relocated test support path.
+- `packages/v1/contracts/package.json`: package-local v1 TypeScript/Vite+ tooling and relocated test config path.
+- `packages/v1/effect-acp/package.json`: package-local v1 TypeScript/Vite+ tooling and relocated test config path.
+- `packages/v1/pen-protocol/package.json`: package-local v1 TypeScript/Vite+ tooling and relocated test config path.
+- `packages/v1/provider-acp-registry/package.json`: package-local v1 TypeScript/Vite+ tooling and relocated test config path.
+- `packages/v1/provider-acp-registry/src/server/adapter.environment.test.ts`: workspace location or relocated test support path.
+- `packages/v1/provider-acp-registry/src/server/driver.cache.test.ts`: workspace location or relocated test support path.
+- `packages/v1/provider-acp-registry/src/server/kimiAcp.integration.test.ts`: workspace location or relocated test support path.
+- `packages/v1/provider-acp-registry/src/server/omp.live.test.ts`: workspace location or relocated test support path.
+- `packages/v1/provider-acp/package.json`: package-local v1 TypeScript/Vite+ tooling, relocated test config path, and `@goat/provider-testing` (devDependency) for the relocated `test-support/server` testkits.
+- `packages/tsconfig.base.json` (new): shim so `packages/v1/*/tsconfig.json`'s `../../tsconfig.base.json` reaches goat2's root `tsconfig.base.json`. That file equals v1's except v1's `@effect/language-service` plugin block (about 640 lines of Effect diagnostics, editor/plugin only, `tsc` does not run it), so lanes editing `packages/v1` do not see v1's Effect diagnostics.
+- `pnpm-workspace.yaml`: v1 catalog entries, overrides and patches that act on the mobile tree. Not copied: v1's `@cursor/sdk@1.2.0` and `@muse-code/sdk@1.4.6` patches (pnpm would apply them to goat2's `apps/engine-helper` copies too; the two lifted tests that check them are left out by name, see PART9), the `@exodus/bytes>@noble/hashes` override, overrides for packages outside the mobile tree (alchemy, electron, Clerk web/backend, dbus-next, node-pty, Claude SDK binaries), overrides that force a catalog version workspace-wide (`vite`, `effect`, `@types/node`, ...), and `@pierre/diffs>@shikijs/transformers` (resolves nothing in either lock).
+- `packages/v1/provider-acp/src/server/adapter.environment.test.ts`: workspace location or relocated test support path.
+- `packages/v1/provider-claude-cloud/package.json`: package-local v1 TypeScript/Vite+ tooling and relocated test config path.
+- `packages/v1/provider-core/package.json`: package-local v1 TypeScript/Vite+ tooling and relocated test config path.
+- `packages/v1/provider-cursor/package.json`: package-local v1 TypeScript/Vite+ tooling and relocated test config path.
+- `packages/v1/provider-devin-cloud/package.json`: package-local v1 TypeScript/Vite+ tooling and relocated test config path.
+- `packages/v1/provider-fx/package.json`: package-local v1 TypeScript/Vite+ tooling and relocated test config path.
+- `packages/v1/provider-fx/src/server/adapter.environment.test.ts`: workspace location or relocated test support path.
+- `packages/v1/provider-grok/package.json`: package-local v1 TypeScript/Vite+ tooling and relocated test config path.
+- `packages/v1/provider-grok/src/server/adapter.environment.test.ts`: workspace location or relocated test support path.
+- `packages/v1/provider-muse/package.json`: package-local v1 TypeScript/Vite+ tooling and relocated test config path.
+- `packages/v1/provider-opencode/package.json`: package-local v1 TypeScript/Vite+ tooling and relocated test config path.
+- `packages/v1/provider-pi/package.json`: package-local v1 TypeScript/Vite+ tooling and relocated test config path.
+- `packages/v1/provider-testing/package.json`: package-local v1 TypeScript/Vite+ tooling.
+- `packages/v1/shared/package.json`: package-local v1 TypeScript/Vite+ tooling and relocated test config path.
+- `packages/v1/source-control-azure-devops/package.json`: package-local v1 TypeScript/Vite+ tooling and relocated test config path.
+- `packages/v1/source-control-bitbucket/package.json`: package-local v1 TypeScript/Vite+ tooling and relocated test config path.
+- `packages/v1/source-control-core/package.json`: package-local v1 TypeScript/Vite+ tooling and relocated test config path.
+- `packages/v1/source-control-cursor-origin/package.json`: package-local v1 TypeScript/Vite+ tooling and relocated test config path.
+- `packages/v1/source-control-definitions/package.json`: package-local v1 TypeScript/Vite+ tooling.
+- `packages/v1/source-control-forgejo/package.json`: package-local v1 TypeScript/Vite+ tooling and relocated test config path.
+- `packages/v1/source-control-gitcafe/package.json`: package-local v1 TypeScript/Vite+ tooling and relocated test config path.
+- `packages/v1/source-control-github/package.json`: package-local v1 TypeScript/Vite+ tooling and relocated test config path.
+- `packages/v1/source-control-gitlab/package.json`: package-local v1 TypeScript/Vite+ tooling and relocated test config path.
+- `packages/v1/source-control-testing/package.json`: package-local v1 TypeScript/Vite+ tooling.
 | MCP `project.update` | `packages/contracts/src/agentSurface/entries/project.ts:70-90`, `apps/server/src/mcp/toolkits/project/handlers.ts:208-218` @ `916b5ccc1b2` | Bots only (owner decision `b738f810`; the Part 5 MCP PRD §2 keeps workers read-only for projects); requires `clientRequestId`, local only, and namespaces the downstream key by caller thread and path. Capability is metadata only (owner decision `5617f10d`). All seven settings listed in the Part 5 MCP PRD §3 are supported by the person-facing update frame. The guide is GOAT 2 text: it states the 24-hour retention of completed keys (v1: at least 24 hours) and reconciliation through `project.read`; after expiry a repeat with the same key is a new request. |
 ## General settings parity: HostSettings, Composer & Snooze (Neon Worker 10 `goat2_neon_w3_projects_sidebar_bots_ui`, Wave 3-2, 2026-11-30)
 

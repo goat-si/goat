@@ -1,0 +1,251 @@
+import type { BotProfile } from "@goat/contracts";
+import { botProfileChanges, type BotProfileValues } from "@goat/client-runtime/state/channels";
+import { useRef, useState, type ReactNode } from "react";
+import { SymbolView } from "../../components/ui/AppSymbol";
+import { MobileBotColorField } from "./MobileBotColorField";
+import { MobileSheetSafeArea } from "./MobileSheetSafeArea";
+import {
+  Modal,
+  Pressable,
+  ScrollView,
+  Text,
+  TextInput,
+  type TextInputInstance,
+  View,
+} from "react-native";
+
+const INPUT = "rounded-lg border border-border-subtle px-3 py-2 text-base text-foreground";
+
+/** Name, avatar and purpose of a GOAT Bot; `onSubmit` resolves to an error to show, or null. */
+export function MobileBotProfileSheet(props: {
+  readonly mode: "edit" | "create";
+  readonly initial: BotProfileValues;
+  readonly canSubmit: boolean;
+  readonly onSubmit: (changes: Partial<BotProfileValues>) => Promise<string | null>;
+  readonly onClose: () => void;
+  /** More fields after the profile, such as a new bot's model. */
+  readonly children?: ReactNode;
+  /** One of those fields changed, so a save goes through with no profile change. */
+  readonly extraChanged?: boolean;
+  /** The server stores a member's colour; absent or false shows no swatches and sends none. */
+  readonly colorEditable?: boolean | undefined;
+  readonly instructionsEditable?: boolean;
+  readonly tools?: BotProfile["tools"] | null;
+  /** Starts the name field from words typed elsewhere; changes still count against `initial`. */
+  readonly draftName?: string | undefined;
+  /** Why `canSubmit` is false, shown by Save while it is off for that reason. */
+  readonly unavailableReason?: string | undefined;
+}) {
+  const [name, setName] = useState(props.draftName ?? props.initial.name);
+  const [avatar, setAvatar] = useState(props.initial.avatar ?? "");
+  const [purpose, setPurpose] = useState(props.initial.purpose);
+  const [instructions, setInstructions] = useState(props.initial.instructions ?? "");
+  const [color, setColor] = useState<string | null>(props.initial.color ?? null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // A new bot needs only a name and a look; what it is for and its model can come later.
+  const [moreOpen, setMoreOpen] = useState(props.mode === "edit");
+  const create = props.mode === "create";
+  const blankName = name.trim() === "";
+  // A missing name is pointed out once the person leaves the field or saves, not while they start.
+  const [nameChecked, setNameChecked] = useState(false);
+  const [nameTyped, setNameTyped] = useState(false);
+  const nameMissing = blankName && nameChecked;
+  const nameRef = useRef<TextInputInstance>(null);
+  const saveDisabled = busy || !props.canSubmit;
+  const saveLabel = create ? (busy ? "Creating…" : "Create") : busy ? "Saving…" : "Save";
+  const unavailable = !busy && !props.canSubmit ? props.unavailableReason : undefined;
+
+  const save = async () => {
+    if (saveDisabled) return;
+    if (blankName) {
+      setNameChecked(true);
+      nameRef.current?.focus();
+      return;
+    }
+    const changes = botProfileChanges(props.mode, props.initial, {
+      name,
+      avatar,
+      purpose,
+      ...(!create && props.instructionsEditable === true ? { instructions } : {}),
+      // Without the swatches the form never carries a colour, so an older server gets no key.
+      ...(props.colorEditable === true ? { color } : {}),
+    });
+    if (Object.keys(changes).length === 0 && props.extraChanged !== true) return props.onClose();
+    setBusy(true);
+    setError(null);
+    const failure = await props.onSubmit(changes);
+    setBusy(false);
+    if (failure === null) props.onClose();
+    else setError(failure);
+  };
+
+  return (
+    <Modal
+      visible
+      animationType="slide"
+      presentationStyle="pageSheet"
+      onRequestClose={() => {
+        if (!busy) props.onClose();
+      }}
+    >
+      <MobileSheetSafeArea>
+        <View className="flex-1 bg-screen px-4 pt-4">
+          <View className="flex-row items-center justify-between">
+            <Pressable
+              accessibilityRole="button"
+              disabled={busy}
+              onPress={props.onClose}
+              className="min-h-[44px] justify-center px-2"
+            >
+              <Text className="text-foreground">Cancel</Text>
+            </Pressable>
+            <Text accessibilityRole="header" className="text-base font-semibold text-foreground">
+              {props.mode === "create" ? "New bot" : "Edit bot"}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={saveLabel}
+              // A value, not a hint: hints can be turned off, and this is why Save is off.
+              accessibilityValue={unavailable === undefined ? undefined : { text: unavailable }}
+              accessibilityState={{ disabled: saveDisabled }}
+              disabled={saveDisabled}
+              onPress={() => void save()}
+              className="min-h-[44px] justify-center px-2"
+            >
+              <Text className={saveDisabled ? "text-foreground-muted" : "text-foreground"}>
+                {saveLabel}
+              </Text>
+            </Pressable>
+          </View>
+          {unavailable ? (
+            // Save says it; this line is skipped so a screen reader says it once, at Save.
+            <Text
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+              className="text-right text-foreground-muted"
+            >
+              {unavailable}
+            </Text>
+          ) : null}
+          <ScrollView keyboardShouldPersistTaps="handled" contentContainerClassName="gap-3 py-4">
+            <Text className="text-foreground-muted">
+              {props.mode === "create"
+                ? "The bot gets its own conversation."
+                : "Changes reach the bot when it starts its next conversation session."}
+            </Text>
+            <Text className="text-foreground">Name</Text>
+            <TextInput
+              ref={nameRef}
+              accessibilityLabel="Name"
+              accessibilityHint={nameMissing ? "The bot needs a name." : undefined}
+              value={name}
+              maxLength={64}
+              editable={!busy}
+              onChangeText={(next) => {
+                setName(next);
+                setNameTyped(true);
+              }}
+              // Leaving a name the person never typed in, say to open More, is not a mistake yet; one
+              // typed and cleared again is.
+              onBlur={() => {
+                if (nameTyped) setNameChecked(true);
+              }}
+              className={INPUT}
+            />
+            {nameMissing ? (
+              <Text accessibilityLiveRegion="polite" className="text-foreground-muted">
+                The bot needs a name.
+              </Text>
+            ) : null}
+            <Text className="text-foreground">Avatar</Text>
+            <TextInput
+              accessibilityLabel="Avatar"
+              value={avatar}
+              maxLength={16}
+              editable={!busy}
+              placeholder="An emoji, or empty for the default face"
+              placeholderTextColorClassName="accent-placeholder"
+              onChangeText={setAvatar}
+              className={INPUT}
+            />
+            {props.colorEditable === true ? (
+              <MobileBotColorField value={color} onChange={setColor} disabled={busy} />
+            ) : null}
+            {create ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="More"
+                accessibilityState={{ expanded: moreOpen }}
+                onPress={() => setMoreOpen((open) => !open)}
+                className="min-h-[44px] flex-row items-center gap-1 self-start"
+              >
+                <SymbolView
+                  name={moreOpen ? "chevron.down" : "chevron.right"}
+                  size={12}
+                  tintColorClassName="accent-icon-muted"
+                />
+                <Text className="text-foreground-muted">More</Text>
+              </Pressable>
+            ) : null}
+            {moreOpen ? (
+              <>
+                <Text className="text-foreground">Purpose</Text>
+                <TextInput
+                  accessibilityLabel="Purpose"
+                  value={purpose}
+                  maxLength={4000}
+                  editable={!busy}
+                  multiline
+                  placeholder="What should this bot help with?"
+                  placeholderTextColorClassName="accent-placeholder"
+                  onChangeText={setPurpose}
+                  className={INPUT + " min-h-[120px]"}
+                />
+                {props.children}
+              </>
+            ) : null}
+            {error ? (
+              <Text accessibilityRole="alert" className="text-danger-foreground">
+                {error}
+              </Text>
+            ) : null}
+            {!create && props.tools !== undefined ? (
+              <View className="gap-1">
+                <Text className="text-foreground">Tools</Text>
+                <Text className="text-foreground-muted">
+                  MCP servers · {toolNames(props.tools?.mcpServers)}
+                </Text>
+                <Text className="text-foreground-muted">
+                  Skills · {toolNames(props.tools?.skills)}
+                </Text>
+              </View>
+            ) : null}
+            {!create && props.instructionsEditable === true ? (
+              <>
+                <Text className="text-foreground">Instructions</Text>
+                <TextInput
+                  accessibilityLabel="Instructions"
+                  value={instructions}
+                  maxLength={16 * 1024}
+                  editable={!busy}
+                  multiline
+                  numberOfLines={4}
+                  placeholder="What should this bot do every time?"
+                  placeholderTextColorClassName="accent-placeholder"
+                  onChangeText={setInstructions}
+                  className={INPUT}
+                />
+              </>
+            ) : null}
+          </ScrollView>
+        </View>
+      </MobileSheetSafeArea>
+    </Modal>
+  );
+}
+
+function toolNames(value: "all" | readonly string[] | undefined) {
+  if (value === undefined || value === "all") return "All";
+  return value.length === 0 ? "None" : value.join(", ");
+}

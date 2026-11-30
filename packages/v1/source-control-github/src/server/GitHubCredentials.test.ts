@@ -1,0 +1,243 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { afterEach, beforeEach, describe, expect, it, vi } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Redacted from "effect/Redacted";
+import { ChildProcessSpawner } from "effect/process";
+
+import { DEFAULT_SERVER_SETTINGS, ServerSettingsError } from "@goat/contracts";
+import type * as SourceControlHost from "@goat/source-control-core/server/SourceControlHost";
+import { applyServerSettingsPatch } from "@goat/shared/serverSettings";
+import * as TestSourceControlHost from "@goat/source-control-testing/TestSourceControlHost";
+import * as GitHubCredentials from "./GitHubCredentials.ts";
+
+const TOKEN_VARIABLES = [
+  "GH_TOKEN",
+  "GITHUB_TOKEN",
+  "GH_ENTERPRISE_TOKEN",
+  "GITHUB_ENTERPRISE_TOKEN",
+] as const;
+
+const ENTERPRISE_TOKEN_VARIABLES = ["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"] as const;
+
+const hostSettings = (
+  hosts: Record<string, { readonly account?: string; readonly enabled?: boolean }>,
+) =>
+  Object.fromEntries(
+    Object.entries(hosts).map(([host, choice]) => [host, { enabled: true, ...choice }]),
+  );
+
+function harness(
+  hosts: Record<string, { readonly account?: string; readonly enabled?: boolean }> = {},
+  signedOut: ReadonlyArray<string> = [],
+  tokens: Record<string, string> = {},
+) {
+  const calls: Array<ReadonlyArray<string>> = [];
+  const run: SourceControlHost.SourceControlHost["Service"]["process"]["run"] = (input) =>
+    Effect.sync(() => {
+      calls.push(input.args);
+      const user = input.args[input.args.indexOf("--user") + 1];
+      if (input.args.includes("--user") && user !== undefined && signedOut.includes(user)) {
+        return {
+          exitCode: ChildProcessSpawner.ExitCode(0),
+          stdout: "",
+          stderr: "",
+          stdoutTruncated: false,
+          stderrTruncated: false,
+        };
+      }
+      // gh hands the enterprise variables to every host but github.com.
+      const fromEnterpriseEnv = input.args.includes("github.com")
+        ? undefined
+        : ENTERPRISE_TOKEN_VARIABLES.map(
+            (name) =>
+              (input.env !== undefined && name in input.env ? input.env : process.env)[name],
+          ).find(Boolean);
+      if (fromEnterpriseEnv !== undefined) {
+        return {
+          exitCode: ChildProcessSpawner.ExitCode(0),
+          stdout: `${fromEnterpriseEnv}\n`,
+          stderr: "",
+          stdoutTruncated: false,
+          stderrTruncated: false,
+        };
+      }
+      return {
+        exitCode: ChildProcessSpawner.ExitCode(0),
+        stdout: input.args.includes("--user") ? `token-for-${user}\n` : "active-token\n",
+        stderr: "",
+        stdoutTruncated: false,
+        stderrTruncated: false,
+      };
+    });
+  const layer = GitHubCredentials.layer.pipe(
+    Layer.provideMerge(
+      TestSourceControlHost.layer({
+        settings: applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+          sourceControlHosts: { github: { hosts: hostSettings(hosts), tokens } },
+        }),
+        process: { run },
+      }),
+    ),
+    Layer.provide(NodeCrypto.layer),
+    Layer.provide(FileSystem.layerNoop({})),
+  );
+  return { layer, calls };
+}
+
+describe("GitHubCredentials", () => {
+  beforeEach(() => {
+    for (const name of TOKEN_VARIABLES) vi.stubEnv(name, "");
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it.effect("uses only the selected host's resolved settings token", () => {
+    const calls: Array<string | undefined> = [];
+    const layer = GitHubCredentials.layer.pipe(
+      Layer.provide(
+        TestSourceControlHost.layer({
+          resolveSettings: (settings, kind, host) => {
+            calls.push(`${kind}:${host}`);
+            return Effect.succeed({
+              ...settings,
+              sourceControlHosts: { github: { tokens: { "github.com": "resolved-token" } } },
+            });
+          },
+        }),
+      ),
+      Layer.provide(NodeCrypto.layer),
+      Layer.provide(FileSystem.layerNoop({})),
+    );
+    return Effect.gen(function* () {
+      const credentials = yield* GitHubCredentials.GitHubCredentials;
+      expect(Redacted.value((yield* credentials.get("github.com")).token)).toBe("resolved-token");
+      expect(calls).toEqual(["github:github.com"]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("does not fall back to gh when a saved reference cannot be read", () => {
+    const layer = GitHubCredentials.layer.pipe(
+      Layer.provide(
+        TestSourceControlHost.layer({
+          resolveSettings: () =>
+            Effect.fail(
+              new ServerSettingsError({ settingsPath: "fixture", operation: "read-secret" }),
+            ),
+        }),
+      ),
+      Layer.provide(NodeCrypto.layer),
+      Layer.provide(FileSystem.layerNoop({})),
+    );
+    return Effect.gen(function* () {
+      const credentials = yield* GitHubCredentials.GitHubCredentials;
+      expect((yield* Effect.flip(credentials.get("github.com")))._tag).toBe("GitHubCliFailedError");
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("lets an environment token win over a pinned account, as gh does", () => {
+    vi.stubEnv("GH_TOKEN", "from-env");
+    const { layer, calls } = harness({ "github.com": { account: "work" } });
+    return Effect.gen(function* () {
+      const credentials = yield* GitHubCredentials.GitHubCredentials;
+      const credential = yield* credentials.get("github.com");
+      expect(Redacted.value(credential.token)).toBe("from-env");
+      expect(credential.source).toBe("env");
+      expect(calls).toEqual([]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("picks up a changed account on the next request without a restart", () => {
+    const { layer, calls } = harness();
+    return Effect.gen(function* () {
+      const credentials = yield* GitHubCredentials.GitHubCredentials;
+      const settings = yield* TestSourceControlHost.TestSourceControlHostSettings;
+      expect(Redacted.value((yield* credentials.get("github.com")).token)).toBe("active-token");
+
+      yield* settings.update({
+        sourceControlHosts: {
+          github: { hosts: { "github.com": { account: "work", enabled: true } } },
+        },
+      });
+      expect(Redacted.value((yield* credentials.get("github.com")).token)).toBe("token-for-work");
+
+      yield* settings.update({
+        sourceControlHosts: { github: { hosts: { "github.com": { enabled: false } } } },
+      });
+      expect((yield* Effect.flip(credentials.get("github.com")))._tag).toBe(
+        "GitHubHostDisabledError",
+      );
+
+      yield* settings.update({ sourceControlHosts: { github: { hosts: {} } } });
+      expect(Redacted.value((yield* credentials.get("github.com")).token)).toBe("active-token");
+      expect(calls).toHaveLength(2);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("falls back to the active login when the pinned one is no longer signed in", () => {
+    const { layer, calls } = harness({ "github.com": { account: "gone" } }, ["gone"]);
+    return Effect.gen(function* () {
+      const credentials = yield* GitHubCredentials.GitHubCredentials;
+      expect(Redacted.value((yield* credentials.get("github.com")).token)).toBe("active-token");
+      expect(calls).toEqual([
+        ["auth", "token", "--hostname", "github.com", "--user", "gone"],
+        ["auth", "token", "--hostname", "github.com"],
+      ]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("uses a token saved in Settings before GH_TOKEN and gh", () => {
+    vi.stubEnv("GH_TOKEN", "env-token");
+    const { layer, calls } = harness({}, [], { "github.com": "saved-token" });
+    return Effect.gen(function* () {
+      const credentials = yield* GitHubCredentials.GitHubCredentials;
+      const credential = yield* credentials.get("github.com");
+      expect(Redacted.value(credential.token)).toBe("saved-token");
+      expect(credential.source).toBe("settings");
+      expect(calls).toEqual([]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("keeps a host turned off even with a token saved in Settings", () => {
+    const { layer } = harness({ "github.com": { enabled: false } }, [], {
+      "github.com": "saved-token",
+    });
+    return Effect.gen(function* () {
+      const credentials = yield* GitHubCredentials.GitHubCredentials;
+      expect((yield* Effect.flip(credentials.get("github.com")))._tag).toBe(
+        "GitHubHostDisabledError",
+      );
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect.each(ENTERPRISE_TOKEN_VARIABLES)(
+    "keeps %s away from a host other than GH_HOST",
+    (name) => {
+      vi.stubEnv("GH_HOST", "ghe.corp.example");
+      vi.stubEnv(name, "enterprise-secret");
+      const { layer } = harness();
+      return Effect.gen(function* () {
+        const credentials = yield* GitHubCredentials.GitHubCredentials;
+        const other = yield* credentials.get("git.other.example");
+        expect(Redacted.value(other.token)).toBe("active-token");
+        const own = yield* credentials.get("ghe.corp.example");
+        expect(Redacted.value(own.token)).toBe("enterprise-secret");
+      }).pipe(Effect.provide(layer));
+    },
+  );
+
+  it.effect("never hands a token to a host that is not a plain hostname", () => {
+    vi.stubEnv("GH_TOKEN", "env-token");
+    const { layer, calls } = harness();
+    return Effect.gen(function* () {
+      const credentials = yield* GitHubCredentials.GitHubCredentials;
+      for (const host of ["evil.com#.ghe.com", "evil.com/.ghe.com", "user@x.ghe.com"]) {
+        expect(GitHubCredentials.environmentToken(host, { GH_TOKEN: "env-token" })).toBeNull();
+        expect((yield* Effect.flip(credentials.get(host)))._tag).toBe("GitHubNotSignedInError");
+      }
+      expect(calls).toEqual([]);
+    }).pipe(Effect.provide(layer));
+  });
+});

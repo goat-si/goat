@@ -1,0 +1,455 @@
+import { describe, expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Redacted from "effect/Redacted";
+import * as TestClock from "effect/testing/TestClock";
+import { HttpClient, HttpClientResponse } from "effect/http";
+
+import * as GitHubCredentials from "./GitHubCredentials.ts";
+import * as GitHubMediaFetch from "./gitHubMediaFetch.ts";
+import * as GitHubRest from "./GitHubRest.ts";
+
+const PR_REPOSITORY = "enterprise/private";
+
+const rawFile = (repositoryPath: string) =>
+  `https://raw.githubusercontent.com/${repositoryPath}/main/shot.png`;
+
+/** A signed-in account whose private files answer only a request that carries its token. */
+const layerPrivateFiles = (
+  seen: Array<{ url: string; authorization?: string }>,
+  redirects: Readonly<Record<string, string>> = {},
+) =>
+  Layer.mergeAll(
+    Layer.mock(GitHubRest.GitHubRest)({}),
+    Layer.mock(GitHubCredentials.GitHubCredentials)({
+      get: (host) =>
+        Effect.succeed({
+          host,
+          token: Redacted.make("signed-in"),
+          source: "gh" as const,
+          fingerprint: "fingerprint",
+        }),
+    }),
+    Layer.succeed(
+      HttpClient.HttpClient,
+      HttpClient.make((request) =>
+        Effect.sync(() => {
+          const authorization = request.headers.authorization;
+          seen.push({ url: request.url, ...(authorization ? { authorization } : {}) });
+          const location = redirects[request.url];
+          return HttpClientResponse.fromWeb(
+            request,
+            location === undefined
+              ? new Response(null, {
+                  status: authorization ? 200 : 404,
+                  headers: { "content-type": "image/png" },
+                })
+              : new Response(null, { status: 302, headers: { location } }),
+          );
+        }),
+      ),
+    ),
+  );
+
+/** An SSO organization: the upload URL answers with a sign-in page, a rendered signed URL with bytes. */
+const makeSsoFixture = (uploadUrl: string) => {
+  const state = { account: "account-a", expired: new Set<string>() };
+  const rendered: Array<GitHubRest.GitHubRestInput> = [];
+  const signedUrls: Array<string> = [];
+  const requests: Array<{ url: string; authorization?: string; range?: string }> = [];
+  const credential = (host: string) =>
+    Effect.sync(() => ({
+      host,
+      token: Redacted.make(state.account),
+      fingerprint: state.account,
+      source: "gh" as const,
+    }));
+  const layer = Layer.mergeAll(
+    Layer.mock(GitHubCredentials.GitHubCredentials)({ get: credential }),
+    Layer.mock(GitHubRest.GitHubRest)({
+      rest: (input) =>
+        Effect.sync(() => {
+          rendered.push(input);
+          const signed = `https://private-user-images.githubusercontent.com/1/upload.mp4?jwt=${state.account}-${rendered.length}&x=1`;
+          const inRepository =
+            (input.body as { readonly context?: string } | undefined)?.context === PR_REPOSITORY;
+          if (inRepository) signedUrls.push(signed);
+          return {
+            status: 200,
+            headers: {},
+            body: `<p><img src="${inRepository ? signed.replaceAll("&", "&amp;") : uploadUrl}" alt=""></p>`,
+            truncated: false,
+            invalidUtf8: false,
+          };
+        }),
+    }),
+    Layer.succeed(
+      HttpClient.HttpClient,
+      HttpClient.make((request) =>
+        Effect.sync(() => {
+          requests.push({
+            url: request.url,
+            ...(request.headers.authorization
+              ? { authorization: request.headers.authorization }
+              : {}),
+            ...(request.headers.range ? { range: request.headers.range } : {}),
+          });
+          if (request.url === uploadUrl) {
+            return HttpClientResponse.fromWeb(
+              request,
+              new Response("<html>Sign in with SSO</html>", {
+                headers: { "content-type": "text/html; charset=utf-8" },
+              }),
+            );
+          }
+          expect(signedUrls).toContain(request.url);
+          const status = state.expired.has(request.url) ? 403 : request.headers.range ? 206 : 200;
+          return HttpClientResponse.fromWeb(
+            request,
+            new Response(null, { status, headers: { "content-type": "video/mp4" } }),
+          );
+        }),
+      ),
+    ),
+  );
+  return { layer, state, rendered, signedUrls, requests };
+};
+
+describe("GitHubMediaFetch", () => {
+  it.effect("does not try an LFS host after a denied raw response", () => {
+    const seen: string[] = [];
+    return Effect.gen(function* () {
+      const fetchMedia = yield* GitHubMediaFetch.make;
+      const url = rawFile("owner/repo");
+      const response = yield* fetchMedia({ url, headers: {}, repository: "owner/repo" });
+      expect(response?.status).toBe(403);
+      expect(seen).toEqual([url]);
+    }).pipe(
+      Effect.provide(
+        Layer.merge(
+          Layer.mock(GitHubRest.GitHubRest)({}),
+          Layer.mock(GitHubCredentials.GitHubCredentials)({
+            get: (host) =>
+              Effect.succeed({
+                host,
+                token: Redacted.make("signed-in"),
+                source: "gh" as const,
+                fingerprint: "fingerprint",
+              }),
+          }),
+        ),
+      ),
+      Effect.provideService(
+        HttpClient.HttpClient,
+        HttpClient.make((request) => {
+          seen.push(request.url);
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              new Response("denied", { status: 403, headers: { "content-type": "text/plain" } }),
+            ),
+          );
+        }),
+      ),
+      Effect.scoped,
+    );
+  });
+  it.effect("never forwards the token to a different host after a redirect", () => {
+    const seen: Array<{ url: string; authorization?: string }> = [];
+    const raw = rawFile("owner/repo");
+    const lfs = "https://media.githubusercontent.com/media/owner/repo/main/clip.mp4";
+    return Effect.gen(function* () {
+      const fetchMedia = yield* GitHubMediaFetch.make;
+      yield* fetchMedia({ url: raw, headers: {}, repository: "owner/repo" });
+      expect(seen).toEqual([{ url: raw, authorization: "Bearer signed-in" }, { url: lfs }]);
+    }).pipe(Effect.provide(layerPrivateFiles(seen, { [raw]: lfs })), Effect.scoped);
+  });
+  it.effect("loads private media immediately after login with the GitHub credential", () => {
+    let lookups = 0;
+    const authorizations: Array<string | undefined> = [];
+    return Effect.gen(function* () {
+      const fetchMedia = yield* GitHubMediaFetch.make;
+      const request = {
+        url: "https://raw.githubusercontent.com/owner/repo/main/shot.png",
+        headers: {},
+        repository: "owner/repo",
+      };
+      expect((yield* fetchMedia(request))?.status).toBe(404);
+      expect((yield* fetchMedia(request))?.status).toBe(200);
+      expect((yield* fetchMedia(request))?.status).toBe(200);
+      expect(lookups).toBe(3);
+      expect(authorizations).toEqual([undefined, "Bearer signed-in", "Bearer signed-in"]);
+    }).pipe(
+      Effect.provide(
+        Layer.merge(
+          Layer.mock(GitHubRest.GitHubRest)({}),
+          Layer.mock(GitHubCredentials.GitHubCredentials)({
+            get: (host) =>
+              ++lookups === 1
+                ? Effect.fail(new GitHubCredentials.GitHubNotSignedInError({ host }))
+                : Effect.succeed({
+                    host,
+                    token: Redacted.make("signed-in"),
+                    source: "gh" as const,
+                    fingerprint: "fingerprint",
+                  }),
+          }),
+        ),
+      ),
+      Effect.provideService(
+        HttpClient.HttpClient,
+        HttpClient.make((request) => {
+          authorizations.push(request.headers.authorization);
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              new Response(null, {
+                status: request.headers.authorization ? 200 : 404,
+                headers: { "content-type": "image/png" },
+              }),
+            ),
+          );
+        }),
+      ),
+      Effect.scoped,
+    );
+  });
+
+  it.effect("serves a Git LFS file's object, not the pointer a raw read returns", () => {
+    const object = "\x89PNG real object bytes";
+    const oid = "5a8f16132efe3eb67a8dea335571beac2745147010dabcedde78dbe708e6bccd";
+    const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${oid}\nsize ${object.length}\n`;
+    return Effect.gen(function* () {
+      const fetchMedia = yield* GitHubMediaFetch.make;
+      const response = yield* fetchMedia({
+        url: "https://raw.githubusercontent.com/owner/repo/HEAD/art/background.png",
+        headers: {},
+      });
+      expect(response?.status).toBe(200);
+      expect(yield* response!.text).toBe(object);
+    }).pipe(
+      Effect.provide(
+        Layer.merge(
+          Layer.mock(GitHubRest.GitHubRest)({}),
+          Layer.mock(GitHubCredentials.GitHubCredentials)({
+            get: (host) =>
+              Effect.succeed({
+                host,
+                token: Redacted.make("signed-in"),
+                source: "gh" as const,
+                fingerprint: "fingerprint",
+              }),
+          }),
+        ),
+      ),
+      // GitHub's two routes to the object: the LFS media host and the Git LFS batch API.
+      Effect.provideService(
+        HttpClient.HttpClient,
+        HttpClient.make((request) => {
+          const url = new URL(request.url);
+          const respond = (body: string | null, init: ResponseInit) =>
+            Effect.succeed(HttpClientResponse.fromWeb(request, new Response(body, init)));
+          if (url.hostname === "raw.githubusercontent.com") {
+            return respond(pointer, { headers: { "content-type": "text/plain; charset=utf-8" } });
+          }
+          if (
+            url.hostname === "media.githubusercontent.com" ||
+            url.hostname === "lfs.example.com"
+          ) {
+            return respond(object, { headers: { "content-type": "image/png" } });
+          }
+          if (url.pathname.endsWith(".git/info/lfs/objects/batch")) {
+            return respond(
+              JSON.stringify({
+                objects: [
+                  {
+                    oid,
+                    size: object.length,
+                    actions: { download: { href: `https://lfs.example.com/${oid}` } },
+                  },
+                ],
+              }),
+              { headers: { "content-type": "application/vnd.git-lfs+json" } },
+            );
+          }
+          return respond(null, { status: 404 });
+        }),
+      ),
+      Effect.scoped,
+    );
+  });
+
+  it.effect("keeps the credential off the object store a redirect hands the media to", () => {
+    const authorizations: Array<[string, string | undefined]> = [];
+    return Effect.gen(function* () {
+      const fetchMedia = yield* GitHubMediaFetch.make;
+      const response = yield* fetchMedia({
+        url: "https://github.com/user-attachments/assets/1a1842fb",
+        headers: { range: "bytes=0-1" },
+      });
+      expect(response?.status).toBe(200);
+      expect(authorizations).toEqual([
+        ["github.com", "Bearer signed-in"],
+        ["objects.example.com", undefined],
+      ]);
+    }).pipe(
+      Effect.provide(
+        Layer.merge(
+          Layer.mock(GitHubRest.GitHubRest)({}),
+          Layer.mock(GitHubCredentials.GitHubCredentials)({
+            get: (host) =>
+              Effect.succeed({
+                host,
+                token: Redacted.make("signed-in"),
+                source: "gh" as const,
+                fingerprint: "fingerprint",
+              }),
+          }),
+        ),
+      ),
+      Effect.provideService(
+        HttpClient.HttpClient,
+        HttpClient.make((request) => {
+          const url = new URL(request.url);
+          authorizations.push([url.hostname, request.headers.authorization]);
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              url.hostname === "github.com"
+                ? new Response(null, {
+                    status: 302,
+                    headers: { location: "https://objects.example.com/signed" },
+                  })
+                : new Response(null, { status: 200 }),
+            ),
+          );
+        }),
+      ),
+      Effect.scoped,
+    );
+  });
+
+  it.effect(
+    "renders SSO uploads in the PR repository and reuses the signed URL for a range",
+    () => {
+      const url = "https://github.com/user-attachments/assets/explicit-pr-context";
+      const fixture = makeSsoFixture(url);
+      return Effect.gen(function* () {
+        const fetchMedia = yield* GitHubMediaFetch.make;
+        const request = { url, headers: {}, repository: PR_REPOSITORY };
+        expect((yield* fetchMedia(request))?.status).toBe(200);
+        expect((yield* fetchMedia({ ...request, headers: { range: "bytes=2-5" } }))?.status).toBe(
+          206,
+        );
+        expect(fixture.rendered).toHaveLength(1);
+        expect(fixture.rendered[0]).toMatchObject({
+          host: "github.com",
+          method: "POST",
+          path: "markdown",
+          accept: "text/html",
+          body: { text: `![](${url})`, mode: "gfm", context: PR_REPOSITORY },
+        });
+        expect(fixture.requests).toEqual([
+          { url, authorization: "Bearer account-a" },
+          { url: fixture.signedUrls[0] },
+          { url: fixture.signedUrls[0], range: "bytes=2-5" },
+        ]);
+      }).pipe(Effect.provide(fixture.layer), Effect.scoped);
+    },
+  );
+
+  it.effect("renders a legacy upload in the repository its path names", () => {
+    const url = `https://github.com/${PR_REPOSITORY}/assets/123/legacy`;
+    const fixture = makeSsoFixture(url);
+    return Effect.gen(function* () {
+      const fetchMedia = yield* GitHubMediaFetch.make;
+      const response = yield* fetchMedia({ url, headers: {}, repository: "personal/unrelated" });
+      expect(response?.status).toBe(200);
+      expect(fixture.rendered.map((input) => input.body)).toEqual([
+        { text: `![](${url})`, mode: "gfm", context: PR_REPOSITORY },
+      ]);
+    }).pipe(Effect.provide(fixture.layer), Effect.scoped);
+  });
+
+  it.effect("renders a fresh signed URL after an account switch, early expiry, or its TTL", () => {
+    const url = "https://github.com/user-attachments/assets/cache-lifecycle";
+    const fixture = makeSsoFixture(url);
+    const request = { url, headers: {}, repository: PR_REPOSITORY };
+    return Effect.gen(function* () {
+      const fetchMedia = yield* GitHubMediaFetch.make;
+      yield* fetchMedia(request);
+      fixture.state.account = "account-b";
+      yield* fetchMedia(request);
+      expect(fixture.rendered).toHaveLength(2);
+
+      fixture.state.expired.add(fixture.signedUrls.at(-1)!);
+      expect((yield* fetchMedia(request))?.status).toBe(200);
+      expect(fixture.rendered).toHaveLength(3);
+
+      yield* TestClock.adjust("6 minutes");
+      yield* fetchMedia(request);
+      expect(fixture.rendered).toHaveLength(4);
+      expect(fixture.requests.at(-1)?.url).toBe(fixture.signedUrls.at(-1));
+    }).pipe(Effect.provide(fixture.layer), Effect.scoped);
+  });
+
+  it.effect("sends the GitHub credential only with a file of the request's own repository", () => {
+    const seen: Array<{ url: string; authorization?: string }> = [];
+    const lfs = (repositoryPath: string) =>
+      `https://media.githubusercontent.com/media/${repositoryPath}/main/clip.mp4`;
+    const cases: ReadonlyArray<readonly [string, string, string | undefined]> = [
+      ["own repository", rawFile("owner/repo"), "owner/repo"],
+      ["own repository in other letter case", rawFile("Owner/REPO"), "owner/repo"],
+      ["own repository's LFS file", lfs("owner/repo"), "owner/repo"],
+      ["the same file asked for under another repository", rawFile("owner/repo"), "someone/else"],
+      ["the same file with no repository", rawFile("owner/repo"), undefined],
+      ["another repository", rawFile("owner/other"), "owner/repo"],
+      ["another owner's repository of the same name", rawFile("other/repo"), "owner/repo"],
+      ["another repository's LFS file", lfs("owner/other"), "owner/repo"],
+      ["dot segments", rawFile("owner/repo/../../other/secret"), "owner/repo"],
+      ["encoded dot segments", rawFile("owner/repo/%2e%2e/%2E%2E/other/secret"), "owner/repo"],
+      ["an encoded separator", rawFile("owner/repo%2F..%2F..%2Fother%2Fsecret"), "owner/repo"],
+    ];
+    return Effect.gen(function* () {
+      const fetchMedia = yield* GitHubMediaFetch.make;
+      const outcomes = yield* Effect.forEach(cases, ([name, url, repository]) =>
+        fetchMedia({ url, headers: {}, ...(repository === undefined ? {} : { repository }) }).pipe(
+          Effect.map((response) => ({
+            name,
+            credential: seen.at(-1)?.authorization ?? null,
+            status: response?.status,
+          })),
+        ),
+      );
+      expect(outcomes).toEqual(
+        cases.map(([name], index) =>
+          index < 3
+            ? { name, credential: "Bearer signed-in", status: 200 }
+            : { name, credential: null, status: 404 },
+        ),
+      );
+    }).pipe(Effect.provide(layerPrivateFiles(seen)), Effect.scoped);
+  });
+
+  it.effect("a redirect away from the request's own repository drops the credential", () => {
+    const seen: Array<{ url: string; authorization?: string }> = [];
+    const redirects = {
+      [rawFile("owner/repo")]: rawFile("other/secret"),
+      [rawFile("owner/moved")]: "https://objects.example.com/signed",
+    };
+    return Effect.gen(function* () {
+      const fetchMedia = yield* GitHubMediaFetch.make;
+      const repository = "owner/repo";
+      expect(
+        (yield* fetchMedia({ url: rawFile("owner/repo"), headers: {}, repository }))?.status,
+      ).toBe(404);
+      yield* fetchMedia({ url: rawFile("owner/moved"), headers: {}, repository: "owner/moved" });
+      expect(seen).toEqual([
+        { url: rawFile("owner/repo"), authorization: "Bearer signed-in" },
+        { url: rawFile("other/secret") },
+        { url: rawFile("owner/moved"), authorization: "Bearer signed-in" },
+        { url: "https://objects.example.com/signed" },
+      ]);
+    }).pipe(Effect.provide(layerPrivateFiles(seen, redirects)), Effect.scoped);
+  });
+});
