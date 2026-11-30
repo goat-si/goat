@@ -5,6 +5,15 @@
       "pattern": "^(?:/|[A-Za-z]:[/\\\\]|\\\\\\\\)[^\\x00]*$",
       "type": "string"
     },
+    "AgentToolListing": {
+      "description": "What `tools/list` shows agents (v1 `AgentToolListing`, `agentSurface/listing.ts:7-8`).",
+      "enum": [
+        "core",
+        "full",
+        "core_eval"
+      ],
+      "type": "string"
+    },
     "BlobRef": {
       "description": "Where a large body or attachment lives inside the thread folder.",
       "properties": {
@@ -553,6 +562,129 @@
           "required": [
             "op",
             "conversationThreadId"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "McpSecretInput": {
+      "description": "Write-only secret value submitted in `UpsertMcpServer`.\n\n`Debug` is redacted and deserialization errors are fixed strings so secret material is never\nprinted or echoed.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Preserve the existing stored secret for this key.",
+          "properties": {
+            "kind": {
+              "const": "keep",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Write a new secret value (or preserve existing when equal to [SECRET_REDACTED]).",
+          "properties": {
+            "kind": {
+              "const": "value",
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Store a P3-V [crate::SecretReference] (e.g. `op://...`) for this key.",
+          "properties": {
+            "kind": {
+              "const": "reference",
+              "type": "string"
+            },
+            "reference": {
+              "$ref": "#/$defs/SecretReference"
+            }
+          },
+          "required": [
+            "kind",
+            "reference"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "McpServerInput": {
+      "description": "Write-only external MCP server payload submitted in `ClientFrame::UpsertMcpServer`.\n\n`Debug` redacts all `env` and `headers` values; deserialization failures return a fixed error\nstring so secret inputs are never echoed.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "args": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "command": {
+              "type": "string"
+            },
+            "enabled": {
+              "default": true,
+              "type": "boolean"
+            },
+            "env": {
+              "additionalProperties": {
+                "$ref": "#/$defs/McpSecretInput"
+              },
+              "default": {},
+              "type": "object"
+            },
+            "transport": {
+              "const": "stdio",
+              "type": "string"
+            }
+          },
+          "required": [
+            "transport",
+            "command"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "default": true,
+              "type": "boolean"
+            },
+            "headers": {
+              "additionalProperties": {
+                "$ref": "#/$defs/McpSecretInput"
+              },
+              "default": {},
+              "type": "object"
+            },
+            "transport": {
+              "const": "http",
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "transport",
+            "url"
           ],
           "type": "object"
         }
@@ -1724,10 +1856,32 @@
     {
       "description": "Change host settings; absent fields stay as they are. Answered by `command_result`.",
       "properties": {
+        "agentToolListing": {
+          "$ref": "#/$defs/AgentToolListing",
+          "description": "Sets [crate::HostSettings::agent_tool_listing]. Absent leaves it as it is; null is invalid."
+        },
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "disabledBuiltInSkills": {
+          "description": "Sets [crate::HostSettings::disabled_built_in_skills]. Absent leaves it as it is; null is invalid.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "disabledGlobalSkills": {
+          "description": "Sets [crate::HostSettings::disabled_global_skills]. Absent leaves it as it is; null is invalid.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "enableAgentThemeWrites": {
+          "description": "Sets [crate::HostSettings::enable_agent_theme_writes]. Absent leaves it as it is; null is invalid.",
+          "type": "boolean"
         },
         "goatBotAlerts": {
           "anyOf": [
@@ -1766,6 +1920,122 @@
         "type",
         "reqId",
         "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Create or update an external MCP server (W4-3). Secret `env`/`headers` values are write-only,\npersisted in `FileSecretStore` only, digested in the command dedupe cache, and never stored in\n`settings.json` or echoed on `HostFrame::Settings`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "server": {
+          "$ref": "#/$defs/McpServerInput"
+        },
+        "type": {
+          "const": "upsert_mcp_server",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "name",
+        "server"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Remove an external MCP server and delete all of its stored secrets from `FileSecretStore`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "remove_mcp_server",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "name"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Rescan `<dataDir>/skills` and return the current global skills inventory.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "rescan_global_skills",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Remove a global skill (`goat:<folder>`) from `<dataDir>/skills` without following symlinks\nand return the updated inventory.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "remove_global_skill",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "name"
       ],
       "type": "object"
     },

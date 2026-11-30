@@ -527,6 +527,7 @@ async fn settings_feed(
             HostFrame::Settings {
                 sub_id: sub_id.clone(),
                 settings,
+                external_mcp_injection_enabled: Some(false),
             },
         );
         if rx.changed().await.is_err() {
@@ -7169,5 +7170,220 @@ mod tests {
                 && log.contains("missed=6"),
             "{log}"
         );
+    }
+
+    #[tokio::test]
+    async fn w4_3_skills_mcp_and_agent_tools_over_ws() {
+        let dir = tempfile::tempdir().unwrap();
+        let (lane_store, _) = crate::store::LaneAStore::open_unsynced(dir.path()).unwrap();
+        let store: Arc<dyn crate::store::ThreadStore> = Arc::new(lane_store);
+        let opts = crate::core::HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "secret".into(),
+            dir.path().to_string_lossy().into_owned(),
+        );
+        let host = Arc::new(
+            crate::core::Host::open_with_factories(
+                opts,
+                store,
+                std::collections::BTreeMap::new(),
+                crate::stall::StallRecorder::open(dir.path()).unwrap(),
+            )
+            .unwrap(),
+        );
+        let listener = super::test_listener();
+        let addr = listener.local_addr().unwrap();
+        let router = router(host.clone());
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let url = format!("ws://{addr}/ws");
+        let mut ws = connect(&url).await;
+
+        // 1. subscribe_settings reports defaults and externalMcpInjectionEnabled: false.
+        write(
+            &mut ws,
+            json!({"type": "subscribe_settings", "subId": "s1"}),
+        )
+        .await;
+        let initial = read(&mut ws).await;
+        assert_eq!(initial["type"], "settings");
+        assert_eq!(initial["externalMcpInjectionEnabled"], false);
+        assert_eq!(initial["settings"]["agentToolListing"], "core");
+        assert_eq!(initial["settings"]["enableAgentThemeWrites"], false);
+        assert_eq!(initial["settings"]["disabledBuiltInSkills"], json!([]));
+        assert_eq!(initial["settings"]["disabledGlobalSkills"], json!([]));
+        assert_eq!(initial["settings"]["mcpServers"], json!({}));
+
+        // 2. update_settings updates AgentTools & disabledGlobalSkills and broadcasts settings.
+        write(
+            &mut ws,
+            json!({
+                "type": "update_settings",
+                "reqId": "r-upd",
+                "clientRequestId": "c-upd",
+                "agentToolListing": "core_eval",
+                "enableAgentThemeWrites": true,
+                "disabledBuiltInSkills": ["goat-docs"],
+                "disabledGlobalSkills": ["goat:alpha"]
+            }),
+        )
+        .await;
+        let f1 = read(&mut ws).await;
+        let f2 = read(&mut ws).await;
+        let (cmd_res, settings_frame) = if f1["type"] == "command_result" {
+            (f1, f2)
+        } else {
+            (f2, f1)
+        };
+        assert_eq!(cmd_res["ok"], true);
+        assert_eq!(settings_frame["settings"]["agentToolListing"], "core_eval");
+        assert_eq!(settings_frame["settings"]["enableAgentThemeWrites"], true);
+        assert_eq!(
+            settings_frame["settings"]["disabledBuiltInSkills"],
+            json!(["goat-docs"])
+        );
+        assert_eq!(
+            settings_frame["settings"]["disabledGlobalSkills"],
+            json!(["goat:alpha"])
+        );
+
+        // 3. upsert_mcp_server rejects reserved "goat" (case-insensitive) with structured error.
+        for (idx, bad_name) in ["goat", "GOAT"].iter().enumerate() {
+            write(
+                &mut ws,
+                json!({
+                    "type": "upsert_mcp_server",
+                    "reqId": format!("r-res-{idx}"),
+                    "clientRequestId": format!("c-res-{idx}"),
+                    "name": bad_name,
+                    "server": {
+                        "transport": "stdio",
+                        "enabled": true,
+                        "command": "npx",
+                        "args": [],
+                        "env": {}
+                    }
+                }),
+            )
+            .await;
+            let res = read(&mut ws).await;
+            assert_eq!(res["type"], "command_result");
+            assert_eq!(res["ok"], false);
+            assert_eq!(res["error"]["reason"], "invalid_request");
+            assert_eq!(
+                res["error"]["message"],
+                goat2_contracts::RESERVED_MCP_SERVER_NAME_ERROR
+            );
+        }
+
+        // 4. upsert_mcp_server saves secret ONLY in FileSecretStore, NEVER on wire or settings.json.
+        let secret_canary = "Bearer ws-secret-canary-98765";
+        write(
+            &mut ws,
+            json!({
+                "type": "upsert_mcp_server",
+                "reqId": "r-mcp-1",
+                "clientRequestId": "c-mcp-1",
+                "name": "linear",
+                "server": {
+                    "transport": "http",
+                    "enabled": true,
+                    "url": "https://mcp.linear.app/sse",
+                    "headers": {
+                        "Authorization": { "kind": "value", "value": secret_canary }
+                    }
+                }
+            }),
+        )
+        .await;
+        let a = read(&mut ws).await;
+        let b = read(&mut ws).await;
+        let (mcp_res, mcp_settings) = if a["type"] == "command_result" {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        assert_eq!(mcp_res["ok"], true);
+        assert!(!mcp_res.to_string().contains(secret_canary));
+        assert!(!mcp_settings.to_string().contains(secret_canary));
+        assert_eq!(
+            mcp_settings["settings"]["mcpServers"]["linear"]["headers"]["Authorization"]["hasValue"],
+            true
+        );
+        let on_disk = std::fs::read_to_string(dir.path().join("settings.json")).unwrap();
+        assert!(!on_disk.contains(secret_canary));
+
+        // 5. Remove MCP server deletes config and secret file.
+        write(
+            &mut ws,
+            json!({
+                "type": "remove_mcp_server",
+                "reqId": "r-mcp-del",
+                "clientRequestId": "c-mcp-del",
+                "name": "linear"
+            }),
+        )
+        .await;
+        let a = read(&mut ws).await;
+        let b = read(&mut ws).await;
+        let (del_res, del_settings) = if a["type"] == "command_result" {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        assert_eq!(del_res["ok"], true);
+        assert_eq!(del_settings["settings"]["mcpServers"], json!({}));
+
+        // 6. Global skills rescan and remove over WS.
+        let skill_dir = dir.path().join("skills").join("alpha");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: Alpha Skill\ndescription: Does alpha things\n---\nBody",
+        )
+        .unwrap();
+
+        write(
+            &mut ws,
+            json!({
+                "type": "rescan_global_skills",
+                "reqId": "r-sk-1",
+                "clientRequestId": "c-sk-1"
+            }),
+        )
+        .await;
+        let sk_res = read(&mut ws).await;
+        assert_eq!(sk_res["ok"], true);
+        assert_eq!(
+            sk_res["value"]["globalSkills"]["skills"][0]["name"],
+            "goat:alpha"
+        );
+        assert_eq!(
+            sk_res["value"]["globalSkills"]["skills"][0]["enabled"],
+            false
+        );
+
+        write(
+            &mut ws,
+            json!({
+                "type": "remove_global_skill",
+                "reqId": "r-sk-del",
+                "clientRequestId": "c-sk-del",
+                "name": "goat:alpha"
+            }),
+        )
+        .await;
+        let a = read(&mut ws).await;
+        let b = read(&mut ws).await;
+        let (sk_del_res, _) = if a["type"] == "command_result" {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        assert_eq!(sk_del_res["ok"], true);
+        assert_eq!(sk_del_res["value"]["globalSkills"]["skills"], json!([]));
+        assert!(!skill_dir.exists());
+
+        host.shutdown().await;
     }
 }

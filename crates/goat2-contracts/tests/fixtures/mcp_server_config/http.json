@@ -1,0 +1,12 @@
+{
+  "transport": "http",
+  "enabled": false,
+  "url": "https://mcp.linear.app/sse",
+  "headers": {
+    "Authorization": {
+      "hasValue": true,
+      "source": "reference",
+      "referenceProvider": "1password"
+    }
+  }
+}

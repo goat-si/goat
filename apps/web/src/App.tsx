@@ -22,13 +22,13 @@ import { FaceGallery, type RenderFace } from "@goat2/bot-face";
 import { NewBotDialog } from "./bot-home/NewBot.tsx";
 import { ThreadMode } from "./threads/ThreadMode.tsx";
 import { WorkerPanel } from "./bot-home/WorkerPanel.tsx";
-import { SETTINGS_ARCHIVED_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_PROJECTS_PATH } from "./settings/SettingsMode.tsx";
+import { SETTINGS_ARCHIVED_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_INTEGRATIONS_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_PROJECTS_PATH } from "./settings/SettingsMode.tsx";
 import { ProjectsSettingsMain } from "./settings/ProjectsSettingsPage.tsx";
 import { SETTINGS_GROUPS, SettingsNav, settingsSection } from "./settings/SettingsNav.tsx";
 import { PlannedSettingsPage } from "./settings/PlannedSettingsPage.tsx";
 import { NotificationsSettingsMain, SETTINGS_NOTIFICATIONS_PATH } from "./settings/NotificationsPage.tsx";
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
-import { closeThreadRightPanelTab, GeneralSettingsScreen, Goat2BrowserHost, installProviderPort, isConfirmDialogActive, RailAccountMenu, setV1Location, setV1Navigator, toggleThreadDiffPanel, toggleThreadRightPanel, useV1InboxSummary, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1InboxScreen, V1ThreadTimeline } from "@v1/surfaces";
+import { closeThreadRightPanelTab, GeneralSettingsScreen, Goat2BrowserHost, installProviderPort, isConfirmDialogActive, RailAccountMenu, setV1Location, setV1Navigator, SkillsMcpSettingsScreen, toggleThreadDiffPanel, toggleThreadRightPanel, useV1InboxSummary, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1InboxScreen, V1ThreadTimeline } from "@v1/surfaces";
 import { ContextUsageRing } from "./threads/ContextUsageRing.tsx";
 import { deriveStatusBanners, StatusBanners } from "./threads/StatusBanners.tsx";
 import { useProviderUsage } from "./agents/useProviderUsage.ts";
@@ -344,6 +344,11 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
           ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={
               <V1Boundary data-settings-page="general" style={{ backgroundColor: "#FFFFFF", display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0, overflow: "auto", paddingBlock: 28 }}>
                 <GeneralSettingsScreen />
+              </V1Boundary>} />
+          : ui.settingsPath === SETTINGS_INTEGRATIONS_PATH
+          ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={
+              <V1Boundary data-settings-page="integrations" style={{ backgroundColor: "#FFFFFF", display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0, overflow: "auto", paddingBlock: 28 }}>
+                <SkillsMcpSettingsScreen />
               </V1Boundary>} />
           : ui.settingsPath === SETTINGS_NOTIFICATIONS_PATH
             ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<NotificationsSettingsMain />} />

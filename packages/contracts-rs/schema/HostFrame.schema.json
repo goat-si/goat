@@ -315,6 +315,15 @@
       ],
       "type": "string"
     },
+    "AgentToolListing": {
+      "description": "What `tools/list` shows agents (v1 `AgentToolListing`, `agentSurface/listing.ts:7-8`).",
+      "enum": [
+        "core",
+        "full",
+        "core_eval"
+      ],
+      "type": "string"
+    },
     "ApprovalCapabilities": {
       "description": "v1 `OrchestrationV2ApprovalCapabilities`.",
       "properties": {
@@ -1220,6 +1229,17 @@
             "null"
           ]
         },
+        "globalSkills": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GlobalSkillsInventory"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of `rescan_global_skills` and `remove_global_skill` (W4-3)."
+        },
         "inputId": {
           "anyOf": [
             {
@@ -1272,6 +1292,17 @@
             }
           ],
           "description": "`mcp_app_request` `read_resource`."
+        },
+        "mcpServer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpServerConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Redacted external MCP server config saved by `upsert_mcp_server` (W4-3)."
         },
         "mcpToolInfo": {
           "anyOf": [
@@ -2822,6 +2853,77 @@
       "pattern": "[^\\u0009-\\u000d\\u0020]",
       "type": "string"
     },
+    "GlobalSkillEntry": {
+      "description": "One discovered global skill in `<dataDir>/skills/<folder>/SKILL.md` (v1 `ServerProviderSkill`\nshape for global skills).",
+      "properties": {
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "displayName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "description": "`true` unless listed in `HostSettings.disabled_global_skills`.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Prefixed skill identifier (`goat:<folder>`).",
+          "type": "string"
+        },
+        "path": {
+          "description": "Absolute directory path (`<globalSkillsDir>/<folder>`).",
+          "type": "string"
+        },
+        "scope": {
+          "description": "Scope literal (`\"goat\"`).",
+          "type": "string"
+        },
+        "userInvocable": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "userInvocationOnly": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "path",
+        "scope",
+        "enabled"
+      ],
+      "type": "object"
+    },
+    "GlobalSkillsInventory": {
+      "description": "Result of `rescan_global_skills` and `remove_global_skill`.",
+      "properties": {
+        "globalSkillsDir": {
+          "type": "string"
+        },
+        "skills": {
+          "items": {
+            "$ref": "#/$defs/GlobalSkillEntry"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "globalSkillsDir",
+        "skills"
+      ],
+      "type": "object"
+    },
     "GoatBotAlerts": {
       "anyOf": [
         {
@@ -3195,10 +3297,44 @@
     "HostSettings": {
       "description": "Settings the host applies. Each field has a default, so a file written by an older build reads.",
       "properties": {
+        "agentToolListing": {
+          "$ref": "#/$defs/AgentToolListing",
+          "default": "core",
+          "description": "What `tools/list` exposes to agents: `core` (default), `full`, or `core_eval` (v1\n`agentToolListing`, `packages/contracts/src/agentSurface/listing.ts:7-14` @916b5ccc1b2)."
+        },
+        "disabledBuiltInSkills": {
+          "default": [],
+          "description": "Built-in skills switched off on this host (v1 `disabledBuiltInSkills`,\n`packages/contracts/src/computerUseSettings.ts:13-19` @916b5ccc1b2). Stored as open strings\nso a future built-in skill written by a newer build decodes cleanly without freezing settings.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "disabledGlobalSkills": {
+          "default": [],
+          "description": "Global skills (`goat:<folder>`) switched off on this host (v1 `disabledGlobalSkills`,\n`packages/contracts/src/globalSkills.ts:8-12` @916b5ccc1b2).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "enableAgentThemeWrites": {
+          "default": false,
+          "description": "Allow agents with settings access to publish environment themes (v1\n`enableAgentThemeWrites`, `packages/contracts/src/settings.ts:1293` @916b5ccc1b2).",
+          "type": "boolean"
+        },
         "goatBotAlerts": {
           "$ref": "#/$defs/GoatBotAlerts",
           "default": "needs_you",
           "description": "Which bot attention events reach the person (v1 `goatBotAlerts`,\ngoatBotSessionRouting.ts:8-10); default `needs_you` (owner O-5)."
+        },
+        "mcpServers": {
+          "additionalProperties": {
+            "$ref": "#/$defs/McpServerConfig"
+          },
+          "default": {},
+          "description": "Configured external MCP servers (W4-3). Carries metadata and redacted secret slots only;\nraw secret values live exclusively in `<dataDir>/secrets` via `FileSecretStore`.",
+          "type": "object"
         },
         "newWorktreesStartFromOrigin": {
           "default": true,
@@ -4119,6 +4255,110 @@
         "readOnly"
       ],
       "type": "object"
+    },
+    "McpSecretSlot": {
+      "description": "Redacted metadata for one external MCP server `env` or HTTP `header` secret.\n\nStructurally incapable of holding raw secret bytes: `settings.json` and `HostFrame::Settings`\ncarry this metadata only, while secret bytes live exclusively in `FileSecretStore`.",
+      "properties": {
+        "hasValue": {
+          "default": true,
+          "description": "Always `true` for a configured key whose value is persisted in `FileSecretStore`.",
+          "type": "boolean"
+        },
+        "referenceProvider": {
+          "description": "When `source` is `reference`, the non-secret provider slug (e.g. `\"1password\"`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/McpSecretSource",
+          "default": "stored",
+          "description": "Whether the stored secret is a raw value or a P3-V `SecretReference`."
+        }
+      },
+      "type": "object"
+    },
+    "McpSecretSource": {
+      "description": "Where an external MCP server's secret value is stored on the host.",
+      "oneOf": [
+        {
+          "const": "stored",
+          "description": "Stored directly in the host's owner-only `FileSecretStore`.",
+          "type": "string"
+        },
+        {
+          "const": "reference",
+          "description": "Backed by a P3-V `SecretReference` (e.g. 1Password `op://...`) persisted in `FileSecretStore`.",
+          "type": "string"
+        }
+      ]
+    },
+    "McpServerConfig": {
+      "description": "Persisted and wire representation of one external MCP server (`HostSettings.mcp_servers`).\n\nNever carries raw `env` or `headers` secret values — only [McpSecretSlot] metadata.",
+      "oneOf": [
+        {
+          "properties": {
+            "args": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "command": {
+              "type": "string"
+            },
+            "enabled": {
+              "default": true,
+              "type": "boolean"
+            },
+            "env": {
+              "additionalProperties": {
+                "$ref": "#/$defs/McpSecretSlot"
+              },
+              "default": {},
+              "type": "object"
+            },
+            "transport": {
+              "const": "stdio",
+              "type": "string"
+            }
+          },
+          "required": [
+            "transport",
+            "command"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "enabled": {
+              "default": true,
+              "type": "boolean"
+            },
+            "headers": {
+              "additionalProperties": {
+                "$ref": "#/$defs/McpSecretSlot"
+              },
+              "default": {},
+              "type": "object"
+            },
+            "transport": {
+              "const": "http",
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "transport",
+            "url"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "MemoryCapabilities": {
       "description": "v1 `MemoryProviderCapabilities`.",
@@ -10384,6 +10624,10 @@
     {
       "description": "The current host settings (answer for `subscribe_settings`).",
       "properties": {
+        "externalMcpInjectionEnabled": {
+          "description": "True when the host injects external MCP servers and `agentToolListing` into engine\nsessions (W4-3 Slice 2). Absent or `false` in Slice 1 so the UI shows an honest notice.",
+          "type": "boolean"
+        },
         "settings": {
           "$ref": "#/$defs/HostSettings"
         },

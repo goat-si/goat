@@ -1,0 +1,108 @@
+{
+  "$defs": {
+    "McpSecretSlot": {
+      "description": "Redacted metadata for one external MCP server `env` or HTTP `header` secret.\n\nStructurally incapable of holding raw secret bytes: `settings.json` and `HostFrame::Settings`\ncarry this metadata only, while secret bytes live exclusively in `FileSecretStore`.",
+      "properties": {
+        "hasValue": {
+          "default": true,
+          "description": "Always `true` for a configured key whose value is persisted in `FileSecretStore`.",
+          "type": "boolean"
+        },
+        "referenceProvider": {
+          "description": "When `source` is `reference`, the non-secret provider slug (e.g. `\"1password\"`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/McpSecretSource",
+          "default": "stored",
+          "description": "Whether the stored secret is a raw value or a P3-V `SecretReference`."
+        }
+      },
+      "type": "object"
+    },
+    "McpSecretSource": {
+      "description": "Where an external MCP server's secret value is stored on the host.",
+      "oneOf": [
+        {
+          "const": "stored",
+          "description": "Stored directly in the host's owner-only `FileSecretStore`.",
+          "type": "string"
+        },
+        {
+          "const": "reference",
+          "description": "Backed by a P3-V `SecretReference` (e.g. 1Password `op://...`) persisted in `FileSecretStore`.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Persisted and wire representation of one external MCP server (`HostSettings.mcp_servers`).\n\nNever carries raw `env` or `headers` secret values — only [McpSecretSlot] metadata.",
+  "oneOf": [
+    {
+      "properties": {
+        "args": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "command": {
+          "type": "string"
+        },
+        "enabled": {
+          "default": true,
+          "type": "boolean"
+        },
+        "env": {
+          "additionalProperties": {
+            "$ref": "#/$defs/McpSecretSlot"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "transport": {
+          "const": "stdio",
+          "type": "string"
+        }
+      },
+      "required": [
+        "transport",
+        "command"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "enabled": {
+          "default": true,
+          "type": "boolean"
+        },
+        "headers": {
+          "additionalProperties": {
+            "$ref": "#/$defs/McpSecretSlot"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "transport": {
+          "const": "http",
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "transport",
+        "url"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "McpServerConfig"
+}

@@ -1,12 +1,15 @@
 //! Host settings a person changes from the UI (structure/71 I-2), kept in
 //! `<dataDir>/settings.json` as [HostSettingsFile].
 
+use std::collections::BTreeMap;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::attention::GoatBotAlerts;
 use crate::model::{ModelSelection, ProviderOptionSelection, ProviderOptionSelectionValue};
+use crate::skills_mcp::{AgentToolListing, McpServerConfig};
 
 /// Most UTF-16 units [HostSettings::thread_title_instructions] may hold after trimming.
 pub const THREAD_TITLE_INSTRUCTIONS_MAX_UTF16: usize = 4096;
@@ -47,6 +50,27 @@ pub struct HostSettings {
     #[ts(as = "String")]
     #[schemars(with = "String", length(max = 4096))]
     pub thread_title_instructions: String,
+    /// Global skills (`goat:<folder>`) switched off on this host (v1 `disabledGlobalSkills`,
+    /// `packages/contracts/src/globalSkills.ts:8-12` @916b5ccc1b2).
+    #[serde(default)]
+    pub disabled_global_skills: Vec<String>,
+    /// What `tools/list` exposes to agents: `core` (default), `full`, or `core_eval` (v1
+    /// `agentToolListing`, `packages/contracts/src/agentSurface/listing.ts:7-14` @916b5ccc1b2).
+    #[serde(default)]
+    pub agent_tool_listing: AgentToolListing,
+    /// Allow agents with settings access to publish environment themes (v1
+    /// `enableAgentThemeWrites`, `packages/contracts/src/settings.ts:1293` @916b5ccc1b2).
+    #[serde(default)]
+    pub enable_agent_theme_writes: bool,
+    /// Built-in skills switched off on this host (v1 `disabledBuiltInSkills`,
+    /// `packages/contracts/src/computerUseSettings.ts:13-19` @916b5ccc1b2). Stored as open strings
+    /// so a future built-in skill written by a newer build decodes cleanly without freezing settings.
+    #[serde(default)]
+    pub disabled_built_in_skills: Vec<String>,
+    /// Configured external MCP servers (W4-3). Carries metadata and redacted secret slots only;
+    /// raw secret values live exclusively in `<dataDir>/secrets` via `FileSecretStore`.
+    #[serde(default)]
+    pub mcp_servers: BTreeMap<String, McpServerConfig>,
 }
 
 fn default_goat_bot_alerts() -> GoatBotAlerts {
@@ -101,6 +125,11 @@ impl Default for HostSettings {
             new_worktrees_start_from_origin: true,
             text_generation_model_selection: default_text_generation_model_selection(),
             thread_title_instructions: String::new(),
+            disabled_global_skills: Vec::new(),
+            agent_tool_listing: AgentToolListing::default(),
+            enable_agent_theme_writes: false,
+            disabled_built_in_skills: Vec::new(),
+            mcp_servers: BTreeMap::new(),
         }
     }
 }

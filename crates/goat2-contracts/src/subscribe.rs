@@ -662,6 +662,85 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "String", length(max = 4096))]
         thread_title_instructions: Option<String>,
+        /// Sets [crate::HostSettings::disabled_global_skills]. Absent leaves it as it is; null is invalid.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "Vec<String>")]
+        disabled_global_skills: Option<Vec<String>>,
+        /// Sets [crate::HostSettings::agent_tool_listing]. Absent leaves it as it is; null is invalid.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::skills_mcp::AgentToolListing")]
+        agent_tool_listing: Option<crate::skills_mcp::AgentToolListing>,
+        /// Sets [crate::HostSettings::enable_agent_theme_writes]. Absent leaves it as it is; null is invalid.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        enable_agent_theme_writes: Option<bool>,
+        /// Sets [crate::HostSettings::disabled_built_in_skills]. Absent leaves it as it is; null is invalid.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "Vec<String>")]
+        disabled_built_in_skills: Option<Vec<String>>,
+    },
+    /// Create or update an external MCP server (W4-3). Secret `env`/`headers` values are write-only,
+    /// persisted in `FileSecretStore` only, digested in the command dedupe cache, and never stored in
+    /// `settings.json` or echoed on `HostFrame::Settings`.
+    UpsertMcpServer {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        name: String,
+        server: crate::skills_mcp::McpServerInput,
+    },
+    /// Remove an external MCP server and delete all of its stored secrets from `FileSecretStore`.
+    RemoveMcpServer {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        name: String,
+    },
+    /// Rescan `<dataDir>/skills` and return the current global skills inventory.
+    RescanGlobalSkills {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+    },
+    /// Remove a global skill (`goat:<folder>`) from `<dataDir>/skills` without following symlinks
+    /// and return the updated inventory.
+    RemoveGlobalSkill {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        name: String,
     },
     /// The person's answer to a `secret` request (structure/71 I-3). The value is never logged,
     /// stored in goat.jsonl, kept in the dedupe cache or echoed; the host hands it to the asking
@@ -2037,6 +2116,18 @@ impl ClientFrame {
             | Self::UpdateSettings {
                 client_request_id, ..
             }
+            | Self::UpsertMcpServer {
+                client_request_id, ..
+            }
+            | Self::RemoveMcpServer {
+                client_request_id, ..
+            }
+            | Self::RescanGlobalSkills {
+                client_request_id, ..
+            }
+            | Self::RemoveGlobalSkill {
+                client_request_id, ..
+            }
             | Self::CreateProject {
                 client_request_id, ..
             }
@@ -2318,6 +2409,14 @@ pub struct CommandValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub mcp_call_tool: Option<crate::mcp_app::McpAppCallToolResult>,
+    /// Result of `rescan_global_skills` and `remove_global_skill` (W4-3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub global_skills: Option<crate::skills_mcp::GlobalSkillsInventory>,
+    /// Redacted external MCP server config saved by `upsert_mcp_server` (W4-3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mcp_server: Option<crate::skills_mcp::McpServerConfig>,
     /// `mcp_app_request` `tool_info`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -2556,6 +2655,16 @@ pub enum HostFrame {
     Settings {
         sub_id: String,
         settings: crate::settings::HostSettings,
+        /// True when the host injects external MCP servers and `agentToolListing` into engine
+        /// sessions (W4-3 Slice 2). Absent or `false` in Slice 1 so the UI shows an honest notice.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        external_mcp_injection_enabled: Option<bool>,
     },
     /// Drop every card held for this subscription; fresh cards follow. With `machine` (R-D): drop only that
     /// machine's cards and DROP that machine's `cursor.remotes` entry (the next `cards_caught_up` carries the

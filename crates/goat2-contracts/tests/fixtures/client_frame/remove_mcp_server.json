@@ -1,0 +1,6 @@
+{
+  "type": "remove_mcp_server",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "name": "linear"
+}

@@ -1,0 +1,75 @@
+{
+  "$defs": {
+    "GlobalSkillEntry": {
+      "description": "One discovered global skill in `<dataDir>/skills/<folder>/SKILL.md` (v1 `ServerProviderSkill`\nshape for global skills).",
+      "properties": {
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "displayName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "description": "`true` unless listed in `HostSettings.disabled_global_skills`.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Prefixed skill identifier (`goat:<folder>`).",
+          "type": "string"
+        },
+        "path": {
+          "description": "Absolute directory path (`<globalSkillsDir>/<folder>`).",
+          "type": "string"
+        },
+        "scope": {
+          "description": "Scope literal (`\"goat\"`).",
+          "type": "string"
+        },
+        "userInvocable": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "userInvocationOnly": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "path",
+        "scope",
+        "enabled"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Result of `rescan_global_skills` and `remove_global_skill`.",
+  "properties": {
+    "globalSkillsDir": {
+      "type": "string"
+    },
+    "skills": {
+      "items": {
+        "$ref": "#/$defs/GlobalSkillEntry"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "globalSkillsDir",
+    "skills"
+  ],
+  "title": "GlobalSkillsInventory",
+  "type": "object"
+}

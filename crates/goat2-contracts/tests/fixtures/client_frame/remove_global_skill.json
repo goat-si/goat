@@ -1,0 +1,6 @@
+{
+  "type": "remove_global_skill",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "name": "goat:code-review"
+}

@@ -1,0 +1,581 @@
+//! W4-3 Slice 1 contracts: Global Skills inventory, external MCP servers (redacted persisted/wire
+//! config + write-only secret input), and Agent Tools settings.
+//!
+//! Sources (GOAT v1 @ `916b5ccc1b2`):
+//! - `packages/contracts/src/mcpServers.ts` (`McpServerName`, `EnvKey`, `HeaderName`,
+//!   `McpServerUrl`, `GoatMcpServer`, `GOAT_MCP_SERVER_SUPPORT`)
+//! - `packages/contracts/src/globalSkills.ts` (`GOAT_SKILL_SCOPE`, `GOAT_SKILL_NAME_PREFIX`)
+//! - `packages/contracts/src/builtinSkills.ts` (`BuiltInSkillName`)
+//! - `packages/contracts/src/agentSurface/listing.ts` (`AgentToolListing`)
+//!
+//! Secret invariant:
+//! - Persisted/wire [McpServerConfig] stores ONLY [McpSecretSlot] metadata (never raw secret
+//!   values).
+//! - Write-only [McpServerInput] / [McpSecretInput] carry secrets from the UI to the host only;
+//!   their `Debug` output is redacted and deserialization errors are fixed strings that never echo
+//!   offending input.
+
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
+
+use regex::Regex;
+use schemars::JsonSchema;
+use serde::{Deserialize, Deserializer, Serialize};
+use ts_rs::TS;
+
+/// Redacted sentinel matching GOAT v1 `SECRET_REDACTED` (`"••••••"` — six U+2022 bullets).
+/// Resubmitting this sentinel on edit preserves the existing stored secret in `FileSecretStore`.
+pub const SECRET_REDACTED: &str = "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}";
+
+/// `GlobalSkillEntry.scope` for host-managed global skills (v1 `GOAT_SKILL_SCOPE`).
+pub const GOAT_SKILL_SCOPE: &str = "goat";
+
+/// Prefix for global skill names (`goat:<folder>`, v1 `GOAT_SKILL_NAME_PREFIX`).
+pub const GOAT_SKILL_NAME_PREFIX: &str = "goat:";
+
+/// Built-in MCP server name that external MCP servers may never claim (case-insensitive).
+pub const RESERVED_MCP_SERVER_NAME: &str = "goat";
+
+/// User-facing rejection message when an external MCP server claims the reserved `"goat"` name.
+pub const RESERVED_MCP_SERVER_NAME_ERROR: &str =
+    "The name 'goat' is reserved for GOAT's built-in MCP server.";
+
+/// What `tools/list` shows agents (v1 `AgentToolListing`, `agentSurface/listing.ts:7-8`).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentToolListing {
+    #[default]
+    Core,
+    Full,
+    CoreEval,
+}
+
+/// Built-in skills shipped with GOAT (v1 `BuiltInSkillName`, `builtinSkills.ts:10-16`).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS, JsonSchema,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum BuiltInSkillName {
+    ComputerUse,
+    Browser,
+    ScreenCode,
+    GoatDiscipline,
+    GoatDocs,
+}
+
+/// Where an external MCP server's secret value is stored on the host.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum McpSecretSource {
+    /// Stored directly in the host's owner-only `FileSecretStore`.
+    #[default]
+    Stored,
+    /// Backed by a P3-V `SecretReference` (e.g. 1Password `op://...`) persisted in `FileSecretStore`.
+    Reference,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Redacted metadata for one external MCP server `env` or HTTP `header` secret.
+///
+/// Structurally incapable of holding raw secret bytes: `settings.json` and `HostFrame::Settings`
+/// carry this metadata only, while secret bytes live exclusively in `FileSecretStore`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct McpSecretSlot {
+    /// Always `true` for a configured key whose value is persisted in `FileSecretStore`.
+    #[serde(default = "default_true")]
+    pub has_value: bool,
+    /// Whether the stored secret is a raw value or a P3-V `SecretReference`.
+    #[serde(default)]
+    pub source: McpSecretSource,
+    /// When `source` is `reference`, the non-secret provider slug (e.g. `"1password"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reference_provider: Option<String>,
+}
+
+impl Default for McpSecretSlot {
+    fn default() -> Self {
+        Self {
+            has_value: true,
+            source: McpSecretSource::Stored,
+            reference_provider: None,
+        }
+    }
+}
+
+/// Persisted and wire representation of one external MCP server (`HostSettings.mcp_servers`).
+///
+/// Never carries raw `env` or `headers` secret values — only [McpSecretSlot] metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(tag = "transport", rename_all = "snake_case")]
+pub enum McpServerConfig {
+    Stdio {
+        #[serde(default = "default_true")]
+        enabled: bool,
+        command: String,
+        #[serde(default)]
+        args: Vec<String>,
+        #[serde(default)]
+        env: BTreeMap<String, McpSecretSlot>,
+    },
+    Http {
+        #[serde(default = "default_true")]
+        enabled: bool,
+        url: String,
+        #[serde(default)]
+        headers: BTreeMap<String, McpSecretSlot>,
+    },
+}
+
+/// Write-only secret value submitted in `UpsertMcpServer`.
+///
+/// `Debug` is redacted and deserialization errors are fixed strings so secret material is never
+/// printed or echoed.
+#[derive(Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum McpSecretInput {
+    /// Preserve the existing stored secret for this key.
+    Keep,
+    /// Write a new secret value (or preserve existing when equal to [SECRET_REDACTED]).
+    Value { value: String },
+    /// Store a P3-V [crate::SecretReference] (e.g. `op://...`) for this key.
+    Reference { reference: crate::SecretReference },
+}
+
+impl std::fmt::Debug for McpSecretInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Keep => f.write_str("McpSecretInput::Keep"),
+            Self::Value { .. } => f.write_str("McpSecretInput::Value(<redacted>)"),
+            Self::Reference { reference } => {
+                write!(
+                    f,
+                    "McpSecretInput::Reference({}, <redacted>)",
+                    reference.provider
+                )
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum RawMcpSecretInput {
+    Keep,
+    Value { value: String },
+    Reference { reference: crate::SecretReference },
+}
+
+impl<'de> Deserialize<'de> for McpSecretInput {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = RawMcpSecretInput::deserialize(deserializer).map_err(|_| {
+            serde::de::Error::custom(
+                "invalid MCP secret input: expected kind keep, value, or reference",
+            )
+        })?;
+        Ok(match raw {
+            RawMcpSecretInput::Keep => Self::Keep,
+            RawMcpSecretInput::Value { value } => Self::Value { value },
+            RawMcpSecretInput::Reference { reference } => Self::Reference { reference },
+        })
+    }
+}
+
+/// Write-only external MCP server payload submitted in `ClientFrame::UpsertMcpServer`.
+///
+/// `Debug` redacts all `env` and `headers` values; deserialization failures return a fixed error
+/// string so secret inputs are never echoed.
+#[derive(Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
+#[serde(tag = "transport", rename_all = "snake_case", deny_unknown_fields)]
+pub enum McpServerInput {
+    Stdio {
+        #[serde(default = "default_true")]
+        enabled: bool,
+        command: String,
+        #[serde(default)]
+        args: Vec<String>,
+        #[serde(default)]
+        env: BTreeMap<String, McpSecretInput>,
+    },
+    Http {
+        #[serde(default = "default_true")]
+        enabled: bool,
+        url: String,
+        #[serde(default)]
+        headers: BTreeMap<String, McpSecretInput>,
+    },
+}
+
+impl std::fmt::Debug for McpServerInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Stdio {
+                enabled,
+                command,
+                args,
+                env,
+            } => {
+                let redacted_env: BTreeMap<&str, &str> = env
+                    .iter()
+                    .map(|(k, v)| {
+                        let tag = match v {
+                            McpSecretInput::Keep => "<keep>",
+                            McpSecretInput::Value { .. } => "<redacted>",
+                            McpSecretInput::Reference { .. } => "<reference:redacted>",
+                        };
+                        (k.as_str(), tag)
+                    })
+                    .collect();
+                f.debug_struct("McpServerInput::Stdio")
+                    .field("enabled", enabled)
+                    .field("command", command)
+                    .field("args", args)
+                    .field("env", &redacted_env)
+                    .finish()
+            }
+            Self::Http {
+                enabled,
+                url,
+                headers,
+            } => {
+                let redacted_headers: BTreeMap<&str, &str> = headers
+                    .iter()
+                    .map(|(k, v)| {
+                        let tag = match v {
+                            McpSecretInput::Keep => "<keep>",
+                            McpSecretInput::Value { .. } => "<redacted>",
+                            McpSecretInput::Reference { .. } => "<reference:redacted>",
+                        };
+                        (k.as_str(), tag)
+                    })
+                    .collect();
+                f.debug_struct("McpServerInput::Http")
+                    .field("enabled", enabled)
+                    .field("url", url)
+                    .field("headers", &redacted_headers)
+                    .finish()
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "transport", rename_all = "snake_case", deny_unknown_fields)]
+enum RawMcpServerInput {
+    Stdio {
+        #[serde(default = "default_true")]
+        enabled: bool,
+        command: String,
+        #[serde(default)]
+        args: Vec<String>,
+        #[serde(default)]
+        env: BTreeMap<String, McpSecretInput>,
+    },
+    Http {
+        #[serde(default = "default_true")]
+        enabled: bool,
+        url: String,
+        #[serde(default)]
+        headers: BTreeMap<String, McpSecretInput>,
+    },
+}
+
+impl<'de> Deserialize<'de> for McpServerInput {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = RawMcpServerInput::deserialize(deserializer).map_err(|_| {
+            serde::de::Error::custom(
+                "invalid MCP server input: expected stdio or http transport with valid fields",
+            )
+        })?;
+        Ok(match raw {
+            RawMcpServerInput::Stdio {
+                enabled,
+                command,
+                args,
+                env,
+            } => Self::Stdio {
+                enabled,
+                command,
+                args,
+                env,
+            },
+            RawMcpServerInput::Http {
+                enabled,
+                url,
+                headers,
+            } => Self::Http {
+                enabled,
+                url,
+                headers,
+            },
+        })
+    }
+}
+
+/// One discovered global skill in `<dataDir>/skills/<folder>/SKILL.md` (v1 `ServerProviderSkill`
+/// shape for global skills).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalSkillEntry {
+    /// Prefixed skill identifier (`goat:<folder>`).
+    pub name: String,
+    /// Absolute directory path (`<globalSkillsDir>/<folder>`).
+    pub path: String,
+    /// Scope literal (`"goat"`).
+    pub scope: String,
+    /// `true` unless listed in `HostSettings.disabled_global_skills`.
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub user_invocation_only: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub user_invocable: Option<bool>,
+}
+
+/// Result of `rescan_global_skills` and `remove_global_skill`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalSkillsInventory {
+    pub global_skills_dir: String,
+    pub skills: Vec<GlobalSkillEntry>,
+}
+
+/// True when `name` starts with `"goat:"`.
+pub fn is_goat_skill_name(name: &str) -> bool {
+    name.starts_with(GOAT_SKILL_NAME_PREFIX)
+}
+
+/// Matches v1 `GlobalSkills` folder regex `^[a-z0-9][a-z0-9-]{0,63}$`.
+pub fn is_valid_skill_folder_name(folder: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^[a-z0-9][a-z0-9-]{0,63}$").expect("skill folder regex"))
+        .is_match(folder)
+}
+
+/// True when `name` matches the reserved built-in MCP server name `"goat"` (case-insensitive).
+pub fn is_reserved_mcp_server_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case(RESERVED_MCP_SERVER_NAME)
+}
+
+/// Matches v1 `McpServerName` (`^[a-z0-9][a-z0-9-]{0,39}$`).
+pub fn is_valid_mcp_server_name(name: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^[a-z0-9][a-z0-9-]{0,39}$").expect("mcp server name regex"))
+        .is_match(name)
+}
+
+/// Validates an external MCP server name, rejecting reserved `"goat"` (case-insensitive) with
+/// [RESERVED_MCP_SERVER_NAME_ERROR].
+pub fn validate_mcp_server_name(name: &str) -> Result<(), String> {
+    if is_reserved_mcp_server_name(name) {
+        return Err(RESERVED_MCP_SERVER_NAME_ERROR.to_owned());
+    }
+    if !is_valid_mcp_server_name(name) {
+        return Err(
+            "Name must start with a lowercase letter or number and contain at most 40 lowercase letters, numbers, or hyphens."
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
+/// Maximum length (in bytes/ASCII chars) for an external MCP server environment variable name.
+pub const MCP_ENV_KEY_MAX_LEN: usize = 128;
+
+/// Matches v1 `EnvKey` (`^[A-Za-z_][A-Za-z0-9_]*$`), bounded to [MCP_ENV_KEY_MAX_LEN] chars.
+pub fn is_valid_env_key(key: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    key.len() <= MCP_ENV_KEY_MAX_LEN
+        && RE
+            .get_or_init(|| Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*$").expect("env key regex"))
+            .is_match(key)
+}
+
+/// True when `value` contains any Unicode/ASCII control character or leading/trailing whitespace.
+pub fn has_control_or_outer_whitespace(value: &str) -> bool {
+    value.trim() != value || value.chars().any(char::is_control)
+}
+
+/// Matches v1 `HeaderName` (`^[A-Za-z0-9-]{1,64}$`).
+pub fn is_valid_header_name(name: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^[A-Za-z0-9-]{1,64}$").expect("header name regex"))
+        .is_match(name)
+}
+
+/// Matches v1 `McpServerUrl` authority-userinfo guard (`^[a-z][a-z0-9+.-]*://[^/?#]*@` after
+/// trimming, stripping ASCII tab/CR/LF, and normalizing `\` to `/`).
+pub fn url_has_raw_userinfo_at(raw: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let normalized: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .map(|c| if c == '\\' { '/' } else { c })
+        .collect();
+    RE.get_or_init(|| Regex::new(r"(?i)^[a-z][a-z0-9+.-]*://[^/?#]*@").expect("userinfo regex"))
+        .is_match(&normalized)
+}
+
+/// True when `hostname` is a loopback host permitted for `http:` MCP URLs:
+/// `"localhost"`, `"[::1]"`, or `127.x.y.z` (matching v1 `McpServerUrl`).
+pub fn is_loopback_hostname(hostname: &str) -> bool {
+    if hostname.eq_ignore_ascii_case("localhost") || hostname == "[::1]" || hostname == "::1" {
+        return true;
+    }
+    let mut octets = hostname.split('.');
+    let Some("127") = octets.next() else {
+        return false;
+    };
+    let rest: Vec<&str> = octets.collect();
+    if rest.len() != 3 {
+        return false;
+    }
+    rest.into_iter()
+        .all(|part| !part.is_empty() && part.len() <= 3 && part.parse::<u8>().is_ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reserved_goat_name_is_rejected_case_insensitively() {
+        for name in ["goat", "GOAT", "GoAt", "gOaT"] {
+            let err = validate_mcp_server_name(name).unwrap_err();
+            assert_eq!(err, RESERVED_MCP_SERVER_NAME_ERROR);
+        }
+        assert!(validate_mcp_server_name("goat-docs").is_ok());
+        assert!(validate_mcp_server_name("linear").is_ok());
+        assert!(validate_mcp_server_name("a".repeat(40).as_str()).is_ok());
+        assert!(validate_mcp_server_name("a".repeat(41).as_str()).is_err());
+        assert!(validate_mcp_server_name("-bad").is_err());
+        assert!(validate_mcp_server_name("BadName").is_err());
+        assert!(validate_mcp_server_name("bad_name").is_err());
+    }
+
+    #[test]
+    fn env_key_and_header_name_validation_matches_v1() {
+        assert!(is_valid_env_key("API_KEY"));
+        assert!(is_valid_env_key("_TOKEN_1"));
+        assert!(is_valid_env_key(&"A".repeat(MCP_ENV_KEY_MAX_LEN)));
+        assert!(!is_valid_env_key(&"A".repeat(MCP_ENV_KEY_MAX_LEN + 1)));
+        assert!(!is_valid_env_key("1BAD"));
+        assert!(!is_valid_env_key("BAD-KEY"));
+        assert!(!is_valid_env_key(""));
+
+        assert!(!has_control_or_outer_whitespace("npx"));
+        assert!(has_control_or_outer_whitespace(" npx"));
+        assert!(has_control_or_outer_whitespace("npx "));
+        assert!(has_control_or_outer_whitespace("npx\n--flag"));
+        assert!(has_control_or_outer_whitespace("https://example.com/\x00"));
+
+        assert!(is_valid_header_name("Authorization"));
+        assert!(is_valid_header_name("X-Api-Key-2"));
+        assert!(is_valid_header_name(&"a".repeat(64)));
+        assert!(!is_valid_header_name(&"a".repeat(65)));
+        assert!(!is_valid_header_name("Bad_Header"));
+        assert!(!is_valid_header_name("Bad Header"));
+        assert!(!is_valid_header_name(""));
+    }
+
+    #[test]
+    fn debug_and_serde_errors_never_leak_mcp_secrets() {
+        let stdio = McpServerInput::Stdio {
+            enabled: true,
+            command: "npx".into(),
+            args: vec!["-y".into(), "server".into()],
+            env: BTreeMap::from([
+                (
+                    "API_TOKEN".into(),
+                    McpSecretInput::Value {
+                        value: "secret-stdio-marker".into(),
+                    },
+                ),
+                (
+                    "OP_TOKEN".into(),
+                    McpSecretInput::Reference {
+                        reference: crate::SecretReference {
+                            provider: "1password".into(),
+                            reference: "op://Vault/Item/secret-ref-marker".into(),
+                        },
+                    },
+                ),
+                ("KEPT".into(), McpSecretInput::Keep),
+            ]),
+        };
+        let http = McpServerInput::Http {
+            enabled: true,
+            url: "https://mcp.example.com/sse".into(),
+            headers: BTreeMap::from([(
+                "Authorization".into(),
+                McpSecretInput::Value {
+                    value: "Bearer secret-http-marker".into(),
+                },
+            )]),
+        };
+        let debug_text = format!("{stdio:?} {stdio:#?} {http:?} {http:#?}");
+        for marker in [
+            "secret-stdio-marker",
+            "secret-ref-marker",
+            "secret-http-marker",
+        ] {
+            assert!(!debug_text.contains(marker), "secret leaked: {debug_text}");
+        }
+        assert!(debug_text.contains("API_TOKEN"));
+        assert!(debug_text.contains("Authorization"));
+
+        // Deserialization failures must never echo secret values or unknown keys.
+        for (bad, marker) in [
+            (
+                json!({"transport": "stdio", "command": "npx", "env": {"API_KEY": {"kind": "value", "value": 987654321}}}),
+                "987654321",
+            ),
+            (
+                json!({"transport": "http", "url": "https://example.com", "headers": {"Authorization": {"kind": "bogus-marker", "value": "secret-val-marker"}}}),
+                "marker",
+            ),
+            (
+                json!({"transport": "stdio", "command": "npx", "secretFieldMarker": "leak-marker"}),
+                "marker",
+            ),
+        ] {
+            let err = serde_json::from_value::<McpServerInput>(bad)
+                .unwrap_err()
+                .to_string();
+            assert!(!err.contains(marker), "serde error echoed secret: {err}");
+        }
+    }
+
+    #[test]
+    fn url_helpers_match_v1_guards() {
+        assert!(is_loopback_hostname("localhost"));
+        assert!(is_loopback_hostname("127.0.0.1"));
+        assert!(is_loopback_hostname("127.0.0.42"));
+        assert!(is_loopback_hostname("[::1]"));
+        assert!(!is_loopback_hostname("127.0.0.256"));
+        assert!(!is_loopback_hostname("192.168.1.1"));
+        assert!(!is_loopback_hostname("example.com"));
+
+        assert!(url_has_raw_userinfo_at("https://user:pass@example.com/mcp"));
+        assert!(url_has_raw_userinfo_at("https://user@example.com/mcp"));
+        assert!(url_has_raw_userinfo_at("https:\\\\user@example.com/mcp"));
+        assert!(!url_has_raw_userinfo_at("https://example.com/@org/mcp"));
+    }
+}

@@ -19,7 +19,12 @@
           }
         ]
       },
-      "threadTitleInstructions": ""
+      "threadTitleInstructions": "",
+      "disabledGlobalSkills": [],
+      "agentToolListing": "core",
+      "enableAgentThemeWrites": false,
+      "disabledBuiltInSkills": [],
+      "mcpServers": {}
     }
   }
 }

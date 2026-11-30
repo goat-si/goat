@@ -23,6 +23,11 @@ export const DEFAULT_HOST_SETTINGS: HostSettings = {
   newWorktreesStartFromOrigin: true,
   textGenerationModelSelection: DEFAULT_TEXT_GENERATION_MODEL_SELECTION,
   threadTitleInstructions: "",
+  disabledGlobalSkills: [],
+  agentToolListing: "core",
+  enableAgentThemeWrites: false,
+  disabledBuiltInSkills: [],
+  mcpServers: {},
 };
 
 export type HostGeneralSettingsField =

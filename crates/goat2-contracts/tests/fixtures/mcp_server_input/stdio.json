@@ -1,0 +1,15 @@
+{
+  "transport": "stdio",
+  "enabled": true,
+  "command": "npx",
+  "args": ["-y", "@modelcontextprotocol/server-filesystem"],
+  "env": {
+    "API_KEY": {
+      "kind": "value",
+      "value": "not-a-secret"
+    },
+    "KEPT_TOKEN": {
+      "kind": "keep"
+    }
+  }
+}
