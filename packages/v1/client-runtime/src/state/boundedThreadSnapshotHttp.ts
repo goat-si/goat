@@ -78,6 +78,8 @@ export const layer: Layer.Layer<
         prepared: PreparedConnection,
         threadId: ThreadId,
       ) {
+        if (prepared.target._tag === "Goat2PenConnectionTarget")
+          return Effect.succeed({ _tag: "unavailable" } satisfies ThreadSnapshotLoader.ThreadSnapshotLoadResult);
         const loadFullFallback = ThreadSnapshotLoader.fetchEnvironmentThreadSnapshot({
           prepared,
           threadId,

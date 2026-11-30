@@ -165,7 +165,8 @@ function putRequest(s: ThreadFoldState, l: LogLine, raw: RequestOpened) {
   const inline = raw.item ? asItem(raw.item, raw.runId ?? `thread:${s.threadId}`) : null;
   const actualKind = inline?.type === "approval_request" ? inline.requestKind : kind;
   const request = decodeRequest({ id: raw.requestId, nodeId: n, providerTurnId: null, nativeRequestRef: null, kind: actualKind,
-    status: "pending", responseCapability: { type: "not_resumable", reason: "GOAT 2 response routing is not connected" },
+    // The synthetic session satisfies v1’s live gate; answers use resolve_request.
+    status: "pending", responseCapability: { type: "live", providerSessionId: `goat2-session:${s.threadId}` },
     createdAt: date(raw.openedAt ?? l.at), resolvedAt: null });
   s.requests.set(request.id, request); event(s, l, "runtime-request.updated", request);
   if (inline) putItem(s, l, inline);

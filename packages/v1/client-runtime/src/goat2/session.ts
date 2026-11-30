@@ -15,6 +15,8 @@ import {
   type PreparedConnection,
 } from "../connection/model.ts";
 import { registerGoat2Methods } from "./shellMethod.ts";
+import { registerGoat2ThreadMethods } from "./threadMethod.ts";
+import { registerGoat2CommandMethods } from "./commandMethod.ts";
 import { Goat2MachineIdentity } from "./machineIdentity.ts";
 import { makeGoat2Wire, Goat2WireError } from "./wire.ts";
 
@@ -22,7 +24,7 @@ type Wire = Effect.Success<ReturnType<typeof makeGoat2Wire>>;
 export const goat2Methods: Record<
   string,
   (wire: Wire, input: unknown) => Effect.Effect<unknown, unknown> | Stream.Stream<unknown, unknown>
-> = Object.assign(Object.create(null), registerGoat2Methods());
+> = Object.assign(Object.create(null), registerGoat2Methods(), registerGoat2ThreadMethods(), registerGoat2CommandMethods());
 
 export const makeGoat2RpcSession = (
   connection: PreparedConnection,
