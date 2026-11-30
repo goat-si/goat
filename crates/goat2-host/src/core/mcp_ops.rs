@@ -2289,6 +2289,19 @@ impl McpHost for Host {
         crate::bot::mcp::notes_change(self, caller, args).await
     }
 
+    async fn authorize_queued_run_start(
+        &self,
+        caller: &Caller,
+        args: &QueuedRunStartArgs,
+    ) -> Result<(), SurfaceError> {
+        self.own_child(caller, &args.thread_id)
+            .map(|_| ())
+            .map_err(|result| match *result {
+                SurfaceResult::Error { error } => error,
+                _ => unreachable!("ownership checks only return errors"),
+            })
+    }
+
     async fn queued_run_start(&self, caller: &Caller, args: QueuedRunStartArgs) -> SurfaceResult {
         let card = match self.own_child(caller, &args.thread_id) {
             Ok(c) => c,

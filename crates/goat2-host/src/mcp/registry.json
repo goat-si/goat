@@ -535,6 +535,36 @@
     }
   },
   {
+    "path": "queued_run.start",
+    "name": "goat_queued_run_start",
+    "summary": "Send a selected queued user message now.",
+    "description": "Start a selected queued user message while stopped. Stale selections are refused. Acceptance is not execution. Retry with the same clientRequestId.",
+    "guide": "Pass the queued input ID as queuedRunId. The target must be a direct child on this machine, and the input must still be queued while the thread is stopped. Refusals include restart_required, thread_running, not_queued, resend_held, not_allowed, not_available, thread_not_found, not_your_child, and no_active_run. Retry an identical request with the same key; use thread.read to inspect the thread after an uncertain response.",
+    "effect": "destructive",
+    "capability": "threads.launch",
+    "requires": "either",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "\\S" },
+        "queuedRunId": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "\\S" },
+        "clientRequestId": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "\\S" }
+      },
+      "required": ["threadId", "queuedRunId", "clientRequestId"],
+      "additionalProperties": false
+    },
+    "examples": [{ "title": "Start a selected queued user run", "args": { "threadId": "<threadId>", "queuedRunId": "<queuedRunId>", "clientRequestId": "start-1" } }],
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "thread.read",
+    "annotations": { "title": "Start a selected queued user run", "idempotentHint": false, "openWorldHint": true },
+    "parameters": {
+      "threadId": "The direct child thread whose queue contains the input.",
+      "queuedRunId": "The queued input ID.",
+      "clientRequestId": "Required key for idempotent retries."
+    }
+  },
+  {
     "path": "thread.interrupt",
     "name": "goat_thread_interrupt",
     "summary": "Interrupt a GOAT thread",

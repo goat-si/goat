@@ -898,5 +898,10 @@ pub trait McpHost: Send + Sync + 'static {
     /// `queued_run.start`: ok `{accepted: true, threadId, queuedRunId, runId}` (`runId` null
     /// while the run waits for a slot), or an error whose `reason` is the refusal. Keyed by
     /// `clientRequestId` once the path's catalog entry carries `idempotency: "key"`.
+    async fn authorize_queued_run_start(
+        &self,
+        caller: &Caller,
+        args: &QueuedRunStartArgs,
+    ) -> Result<(), SurfaceError>;
     async fn queued_run_start(&self, caller: &Caller, args: QueuedRunStartArgs) -> SurfaceResult;
 }

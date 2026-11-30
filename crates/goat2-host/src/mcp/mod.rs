@@ -32,26 +32,14 @@ fn registry() -> &'static Vec<Value> {
     VALUE.get_or_init(|| catalog::load(catalog::SOURCES).expect("valid embedded registry"))
 }
 fn entry(name: &str) -> Option<&'static Value> {
-    registry()
-        .iter()
-        .find(|e| {
-            e["path"] == name
-                || e["name"] == name
-                || e["aliases"]
-                    .as_array()
-                    .is_some_and(|a| a.iter().any(|v| v == name))
-        })
-        .or_else(|| unlisted(name))
+    registry().iter().find(|e| {
+        e["path"] == name
+            || e["name"] == name
+            || e["aliases"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|v| v == name))
+    })
 }
-/// Paths served before their catalog entry exists: none in a build (`queued_run.start` waits
-/// for P5-M's entry, which must carry `idempotency: "key"`); tests add that entry to prove the
-/// keyed path.
-#[cfg(not(test))]
-fn unlisted(_: &str) -> Option<&'static Value> {
-    None
-}
-#[cfg(test)]
-use tests::unlisted;
 fn version() -> String {
     catalog::fingerprint(catalog::SOURCES)
 }
@@ -913,6 +901,27 @@ impl Service {
             if let Err(error) = self
                 .host
                 .authorize_thread_merge_back(&caller, &decoded)
+                .await
+            {
+                return error.into();
+            }
+        }
+        if path == "queued_run.start" {
+            let decoded: api::QueuedRunStartArgs =
+                serde_json::from_value(args.clone()).expect("decoded");
+            let valid_id = |s: &str| !s.trim().is_empty() && s.encode_utf16().count() <= 256;
+            if !valid_id(decoded.thread_id.as_str())
+                || !valid_id(decoded.queued_run_id.as_str())
+                || decoded
+                    .client_request_id
+                    .as_deref()
+                    .is_none_or(|id| !valid_id(id))
+            {
+                return invalid(e, "invalid queued start arguments".into());
+            }
+            if let Err(error) = self
+                .host
+                .authorize_queued_run_start(&caller, &decoded)
                 .await
             {
                 return error.into();
