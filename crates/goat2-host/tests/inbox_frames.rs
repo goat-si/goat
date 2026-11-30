@@ -458,21 +458,11 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
             "cancel-same",
             json!({"type":"cancel_phone_invite","reqId":"cancel-same","clientRequestId":"rd-cancel","inviteId":"0Fh_z1uKAGoODu_-"}),
         ),
-        // C5-36: attachment uploads pass as not_available until lane E's host slice, also on a resend
-        (
-            "upload",
-            json!({"type":"create_attachment_upload_url","reqId":"upload","clientRequestId":"c536-upload","threadId":"t1",
-                "attachment":{"type":"file","name":"notes.txt","mimeType":"text/plain","sizeBytes":12}}),
-        ),
+        // C5-36: attachments on a new thread pass as not_available until lane E's draft-upload slice
         (
             "start-attached",
             json!({"type":"start_thread","reqId":"start-attached","clientRequestId":"c536-start","kind":"user",
                 "text":"see attached","attachments":[{"type":"file","id":"att-1","name":"notes.txt","mimeType":"text/plain","sizeBytes":12}]}),
-        ),
-        (
-            "upload-same",
-            json!({"type":"create_attachment_upload_url","reqId":"upload-same","clientRequestId":"c536-upload","threadId":"t1",
-                "attachment":{"type":"file","name":"notes.txt","mimeType":"text/plain","sizeBytes":12}}),
         ),
     ] {
         ws.send(Message::text(frame.to_string())).await.unwrap();
@@ -481,6 +471,18 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
         })
         .await;
         assert_eq!(res["error"]["reason"], "not_available", "{res}");
+    }
+    // C5-36: attachment uploads are served (tests/attachment_upload.rs); a thread this host does
+    // not hold is thread_not_found, the same on a resend
+    for req in ["upload", "upload-same"] {
+        let frame = json!({"type":"create_attachment_upload_url","reqId":req,"clientRequestId":"c536-upload","threadId":"t1",
+            "attachment":{"type":"file","name":"notes.txt","mimeType":"text/plain","sizeBytes":12}});
+        ws.send(Message::text(frame.to_string())).await.unwrap();
+        let res = until(&mut ws, &mut all, |f| {
+            f["type"] == "command_result" && f["reqId"] == req
+        })
+        .await;
+        assert_eq!(res["error"]["reason"], "thread_not_found", "{res}");
     }
     // R-D phones slice 3b: an answer for a pairing that does not wait is pairing_not_found, replayed on a resend
     for req in ["answer", "answer-same"] {

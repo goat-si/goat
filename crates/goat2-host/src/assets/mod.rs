@@ -12,6 +12,11 @@
 //! long-lived URL family re-mints before expiry). Every serve checks the claim again: the blob
 //! must still be the thread's, a workspace file must still resolve inside its workspace and never
 //! inside the host's data folder (files::file_io, the Files viewer's own read rules).
+//!
+//! [uploads]: attachment uploads (C5-36), PUT `/api/attachments/upload/{token}` on [upload_router]
+//! with the same CORS, published into the thread's blobs and this service's index.
+
+pub mod uploads;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -421,6 +426,74 @@ impl AssetService {
             .ok_or(AssetError::NotFound)
     }
 
+    /// An attachment upload's blob, already published into the thread's blobs (uploads.rs), kept
+    /// under its attachment id with [Self::put_thread_blob]'s rule: the same blob and bytes again
+    /// change nothing, anything else under that id is a conflict. Any type is kept; one outside
+    /// [THREAD_BLOB_TYPES] is served as a download-safe octet stream ([Self::read_thread_blob]).
+    pub(crate) fn adopt_thread_blob(
+        &self,
+        thread_id: &ThreadId,
+        attachment_id: &str,
+        mime: &str,
+        blob: &BlobRef,
+        sha256: &str,
+    ) -> Result<(), AssetError> {
+        if !valid_attachment_id(attachment_id) {
+            return Err(AssetError::InvalidId);
+        }
+        let mime = mime
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let path = self.index_path(thread_id)?;
+        let _guard = self.index_lock.lock().expect("asset index");
+        let mut index = Self::read_index(&path)?;
+        if let Some(entry) = index.attachments.get(attachment_id) {
+            return if entry.blob == *blob && entry.sha256 == sha256 && entry.mime == mime {
+                Ok(())
+            } else {
+                Err(AssetError::Conflict)
+            };
+        }
+        index.v = 1;
+        index.attachments.insert(
+            attachment_id.to_string(),
+            IndexEntry {
+                blob: blob.clone(),
+                mime,
+                sha256: sha256.to_string(),
+            },
+        );
+        Self::write_index(&path, &index)
+    }
+
+    /// Drop an attachment id's entry when it still names this blob (the upload sweep, before the
+    /// blob itself goes). Best effort: a missing thread or index has nothing to drop.
+    pub(crate) fn forget_thread_blob(
+        &self,
+        thread_id: &ThreadId,
+        attachment_id: &str,
+        blob: &BlobRef,
+    ) {
+        let Ok(path) = self.index_path(thread_id) else {
+            return;
+        };
+        let _guard = self.index_lock.lock().expect("asset index");
+        let Ok(mut index) = Self::read_index(&path) else {
+            return;
+        };
+        if index
+            .attachments
+            .get(attachment_id)
+            .is_some_and(|entry| entry.blob == *blob)
+        {
+            index.attachments.remove(attachment_id);
+            let _ = Self::write_index(&path, &index);
+        }
+    }
+
     /// The kept file and its type.
     pub fn read_thread_blob(
         &self,
@@ -629,19 +702,35 @@ pub fn response_headers(content_type: &str) -> Vec<(&'static str, String)> {
 /// viewer's fetch() of a workspace file (a Range request, reading Content-Range) is cross-origin to this
 /// port. No credentials are allowed, so the token stays the only capability; <img>/<iframe> loads are
 /// unaffected.
+fn with_cors(mut response: axum::response::Response) -> axum::response::Response {
+    use axum::http::HeaderValue;
+    let headers = response.headers_mut();
+    headers.insert("access-control-allow-origin", HeaderValue::from_static("*"));
+    headers.insert(
+        "access-control-expose-headers",
+        HeaderValue::from_static("content-range, accept-ranges, content-length"),
+    );
+    response
+}
+
+fn refusal(status: axum::http::StatusCode) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    with_cors(
+        (
+            status,
+            [
+                ("cache-control", "no-store"),
+                ("x-content-type-options", "nosniff"),
+            ],
+        )
+            .into_response(),
+    )
+}
+
 pub fn router(assets: Arc<AssetService>) -> axum::Router {
     use axum::extract::{Path as UrlPath, State};
     use axum::http::{HeaderName, HeaderValue, StatusCode};
     use axum::response::{IntoResponse, Response};
-    fn with_cors(mut response: Response) -> Response {
-        let headers = response.headers_mut();
-        headers.insert("access-control-allow-origin", HeaderValue::from_static("*"));
-        headers.insert(
-            "access-control-expose-headers",
-            HeaderValue::from_static("content-range, accept-ranges, content-length"),
-        );
-        response
-    }
     /// Preflight for a Range request Chromium does not treat as simple (several ranges, or a
     /// worker's explicit header set): GET with the Range header, cached 10 minutes as in v1.
     async fn preflight() -> Response {
@@ -657,18 +746,6 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
         );
         headers.insert("access-control-max-age", HeaderValue::from_static("600"));
         response
-    }
-    fn refusal(status: StatusCode) -> Response {
-        with_cors(
-            (
-                status,
-                [
-                    ("cache-control", "no-store"),
-                    ("x-content-type-options", "nosniff"),
-                ],
-            )
-                .into_response(),
-        )
     }
     async fn get(
         State(assets): State<Arc<AssetService>>,
@@ -729,4 +806,72 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
             axum::routing::get(get).options(preflight),
         )
         .with_state(assets)
+}
+
+/// PUT or POST /api/attachments/upload/{token} (C5-36, [uploads]; v1's web client POSTs,
+/// apps/web/src/lib/attachmentUploadQueue.ts:166, the contract names PUT: both behave the same).
+/// The Content-Type is not read (v1 http.ts:651-688 checks only Content-Length). The body is exactly the upload's
+/// `sizeBytes` raw bytes, streamed (the route reads the raw body, so axum's 2 MB default limit
+/// does not apply; the upload's own size is the limit). 200 answers the [goat2_contracts::ChatAttachment]
+/// JSON to name in send_input; 400, 404, 409, 413 and 503 (Retry-After: 1) as
+/// [uploads::UploadError::status]. CORS as `/api/assets` (no credentials: the token is the only
+/// capability), with a preflight for PUT, POST and a Content-Type.
+pub fn upload_router(uploads: Arc<uploads::AttachmentUploads>) -> axum::Router {
+    use axum::extract::{Path as UrlPath, State};
+    use axum::http::{HeaderValue, StatusCode};
+    use axum::response::{IntoResponse, Response};
+    async fn preflight() -> Response {
+        let mut response = with_cors(StatusCode::NO_CONTENT.into_response());
+        let headers = response.headers_mut();
+        headers.insert(
+            "access-control-allow-methods",
+            HeaderValue::from_static("PUT, POST, OPTIONS"),
+        );
+        headers.insert(
+            "access-control-allow-headers",
+            HeaderValue::from_static("content-type"),
+        );
+        headers.insert("access-control-max-age", HeaderValue::from_static("600"));
+        response
+    }
+    async fn put(
+        State(uploads): State<Arc<uploads::AttachmentUploads>>,
+        UrlPath(token): UrlPath<String>,
+        headers: axum::http::HeaderMap,
+        body: axum::body::Body,
+    ) -> Response {
+        let content_length = headers
+            .get(axum::http::header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<u64>().ok());
+        match uploads.put(token, content_length, body).await {
+            Ok(attachment) => with_cors(
+                (
+                    StatusCode::OK,
+                    [
+                        ("cache-control", "no-store"),
+                        ("x-content-type-options", "nosniff"),
+                    ],
+                    axum::Json(attachment),
+                )
+                    .into_response(),
+            ),
+            Err(e) => {
+                let status =
+                    StatusCode::from_u16(e.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                let mut r = refusal(status);
+                if e == uploads::UploadError::Busy {
+                    r.headers_mut()
+                        .insert("retry-after", HeaderValue::from_static("1"));
+                }
+                r
+            }
+        }
+    }
+    axum::Router::new()
+        .route(
+            "/api/attachments/upload/{token}",
+            axum::routing::put(put).post(put).options(preflight),
+        )
+        .with_state(uploads)
 }

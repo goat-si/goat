@@ -131,6 +131,8 @@ struct Shared {
     turn_starts_held_by_all: usize,
     calls: Vec<FakeCall>,
     turn_attempts: Vec<(ThreadId, Vec<String>)>,
+    /// The attachments of every input start_turn and steer were handed, in order.
+    input_attachments: Vec<(ThreadId, Vec<goat2_contracts::ChatAttachment>)>,
     turn_results: HashMap<ThreadId, VecDeque<TurnStartResult>>,
     /// Answers for the next turn starts of any thread with nothing queued for itself.
     next_turn_results: VecDeque<TurnStartResult>,
@@ -343,6 +345,12 @@ impl FakeEngine {
     /// Texts passed to start_turn, including calls the fake declines.
     pub fn turn_attempts(&self) -> Vec<(ThreadId, Vec<String>)> {
         self.shared.lock().expect("fake").turn_attempts.clone()
+    }
+
+    /// The attachments of each input start_turn and steer were handed (declined ones included),
+    /// as the engine got them.
+    pub fn input_attachments(&self) -> Vec<(ThreadId, Vec<goat2_contracts::ChatAttachment>)> {
+        self.shared.lock().expect("fake").input_attachments.clone()
     }
 
     /// The most concurrent process starts seen.
@@ -1161,6 +1169,11 @@ impl EngineSession for FakeSession {
                 self.thread_id.clone(),
                 inputs.iter().map(|input| input.text.clone()).collect(),
             ));
+            for input in &inputs {
+                shared
+                    .input_attachments
+                    .push((self.thread_id.clone(), input.attachments.clone()));
+            }
             let result = shared
                 .turn_results
                 .get_mut(&self.thread_id)
@@ -1314,6 +1327,11 @@ impl EngineSession for FakeSession {
 
     async fn steer(&self, turn_id: &str, inputs: Vec<EngineInput>) -> SteerResult {
         let mut shared = self.engine.shared.lock().expect("fake");
+        for input in &inputs {
+            shared
+                .input_attachments
+                .push((self.thread_id.clone(), input.attachments.clone()));
+        }
         let result = shared
             .steer_results
             .get_mut(&self.thread_id)

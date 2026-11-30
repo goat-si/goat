@@ -31,6 +31,8 @@ pub enum Reason {
     NoActiveRun,
     /// A thread file (asset service) that is missing or gone; create_asset_url (lane C).
     AttachmentNotFound,
+    /// send_input names an attachment with no finished upload on that thread (C5-36).
+    AttachmentNotUploaded,
     BotNotFound,
     NotAllowed,
     SteerRefused,
@@ -93,6 +95,7 @@ impl Reason {
             Self::RunNotFound => "run_not_found",
             Self::NoActiveRun => "no_active_run",
             Self::AttachmentNotFound => "attachment_not_found",
+            Self::AttachmentNotUploaded => "attachment_not_uploaded",
             Self::BotNotFound => "bot_not_found",
             Self::NotAllowed => "not_allowed",
             Self::SteerRefused => "steer_refused",
@@ -134,6 +137,7 @@ impl Reason {
             | Self::RequestNotFound
             | Self::BotNotFound
             | Self::AttachmentNotFound
+            | Self::AttachmentNotUploaded
             | Self::ProviderNotFound
             | Self::McpServerNotFound
             | Self::SkillNotFound

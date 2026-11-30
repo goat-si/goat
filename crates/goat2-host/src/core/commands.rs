@@ -67,7 +67,10 @@ impl DedupeEntry {
                 } => {
                     *thread_id == rebuilt.thread_id
                         && *text == rebuilt.text
-                        && attachments.as_deref().unwrap_or(&[]) == rebuilt.attachments.as_slice()
+                        && same_sent_attachments(
+                            attachments.as_deref().unwrap_or(&[]),
+                            &rebuilt.attachments,
+                        )
                 }
                 // C5-36: a resent start with other attachments is not this start (review P1)
                 Command::StartThread {
@@ -86,6 +89,20 @@ impl DedupeEntry {
         }
         true
     }
+}
+
+/// A resent send_input's attachments against the logged ones: the log holds the host's resolved
+/// attachment (C5-36), so one the client named without its `blob` matches the logged blob.
+fn same_sent_attachments(sent: &[ChatAttachment], logged: &[ChatAttachment]) -> bool {
+    sent.len() == logged.len()
+        && sent.iter().zip(logged).all(|(s, l)| {
+            s.kind == l.kind
+                && s.id == l.id
+                && s.name == l.name
+                && s.mime_type == l.mime_type
+                && s.size_bytes == l.size_bytes
+                && (s.blob.is_none() || s.blob == l.blob)
+        })
 }
 
 /// Bounded LRU dedupe cache: evicts only the least recently used entries past capacity instead of
@@ -367,6 +384,124 @@ fn store_error(e: StoreError) -> crate::api::CommandError {
         }
         other => command_error(Reason::Internal, other.to_string()),
     }
+}
+
+/// [create_attachment_upload] built in its own frame and boxed: built inline, its temporaries
+/// would sit in [execute]'s poll frame, which debug builds keep for every arm at once (a merge
+/// test overflowed its 2 MiB stack).
+#[inline(never)]
+fn create_attachment_upload_boxed(
+    host: &Host,
+    client_request_id: String,
+    thread_id: Option<ThreadId>,
+    attachment: goat2_contracts::AttachmentUploadRequest,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<CommandValue, Refused>> + Send + '_>>
+{
+    Box::pin(create_attachment_upload(
+        host,
+        client_request_id,
+        thread_id,
+        attachment,
+    ))
+}
+
+/// create_attachment_upload_url (C5-36). The thread's upload record keeps the answer, so the same
+/// key replays it after a restart or once the command cache let it go, also after the URL
+/// expired; other arguments under it are a conflict.
+async fn create_attachment_upload(
+    host: &Host,
+    client_request_id: String,
+    thread_id: Option<ThreadId>,
+    attachment: goat2_contracts::AttachmentUploadRequest,
+) -> Result<CommandValue, Refused> {
+    use crate::assets::uploads::CreateError;
+    // A new-thread draft upload (no thread yet) is lane E's next slice; until then it passes, so
+    // a resend runs again.
+    let Some(thread_id) = thread_id else {
+        return Err(Refused::passing(
+            Reason::NotAvailable,
+            "uploads for a new thread are not available on this host yet",
+        ));
+    };
+    if host.inner.store.card(&thread_id).is_none() {
+        return Err(command_error(Reason::ThreadNotFound, "thread not found").into());
+    }
+    let uploads = host.inner.uploads.clone();
+    let made = tokio::task::spawn_blocking(move || {
+        uploads.create(&thread_id, &client_request_id, attachment)
+    })
+    .await
+    .map_err(|_| command_error(Reason::Internal, "the upload could not be prepared"))?;
+    match made {
+        Ok(url) => Ok(CommandValue {
+            attachment_upload: Some(url),
+            ..Default::default()
+        }),
+        Err(CreateError::ThreadNotFound) => {
+            Err(command_error(Reason::ThreadNotFound, "thread not found").into())
+        }
+        Err(CreateError::Conflict) => Err(command_error(
+            Reason::IdempotencyConflict,
+            "clientRequestId was already used with different arguments",
+        )
+        .into()),
+        // Nothing was kept: a resend runs again.
+        Err(CreateError::Storage) => Err(Refused::passing(
+            Reason::Internal,
+            "the upload could not be prepared",
+        )),
+    }
+}
+
+/// send_input's attachments resolved from the host's upload record of the thread (C5-36,
+/// assets/uploads.rs): `invalid_request` for v1's per-send limits or an attachment other than
+/// its upload, `not_found` / `attachment_not_uploaded` for an id with no finished upload there.
+/// With `mark`, each is recorded as sent.
+/// [resolve_attachments] for send_input, marking them sent, in its own frame (\`#[inline(never)]\`,
+/// a boxed refusal): [execute]'s debug poll frame keeps every arm's temporaries, and a merge test
+/// runs it on a 2 MiB stack.
+#[inline(never)]
+fn resolve_attachments_in_place(
+    host: &Host,
+    thread_id: &ThreadId,
+    attachments: &mut Vec<ChatAttachment>,
+) -> Option<Box<Refused>> {
+    match resolve_attachments(host, thread_id, std::mem::take(attachments), true) {
+        Ok(resolved) => {
+            *attachments = resolved;
+            None
+        }
+        Err(refused) => Some(Box::new(refused)),
+    }
+}
+
+/// Synchronous, as this arm's other store reads are: one small record read and, with `mark`,
+/// one synced write. An await here grew [execute]'s debug future past a merge test's 2 MiB stack.
+#[allow(clippy::result_large_err)]
+fn resolve_attachments(
+    host: &Host,
+    thread_id: &ThreadId,
+    sent: Vec<ChatAttachment>,
+    mark: bool,
+) -> Result<Vec<ChatAttachment>, Refused> {
+    use crate::assets::uploads::ResolveError;
+    if sent.is_empty() {
+        return Ok(sent);
+    }
+    if host.inner.store.card(thread_id).is_none() {
+        return Err(command_error(Reason::ThreadNotFound, "thread not found").into());
+    }
+    let resolved = host.inner.uploads.resolve_for_send(thread_id, &sent, mark);
+    resolved.map_err(|e| match e {
+        ResolveError::NotUploaded => {
+            command_error(Reason::AttachmentNotUploaded, e.to_string()).into()
+        }
+        ResolveError::Storage => Refused::passing(Reason::Internal, e.to_string()),
+        ResolveError::TooMany
+        | ResolveError::ImagesTooLarge
+        | ResolveError::Duplicate
+        | ResolveError::Mismatch => command_error(Reason::InvalidRequest, e.to_string()).into(),
+    })
 }
 
 pub(super) fn admit_child(
@@ -1640,13 +1775,17 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             Reason::NotAvailable,
             "attachments on a new thread are not available on this host yet",
         )),
+        // C5-36: a URL to PUT one attachment's bytes to (assets/uploads.rs). The thread's upload
+        // record keeps the answer, so the same key replays it after a restart or once the command
+        // cache let it go, also after the URL expired; other arguments under it are a conflict.
+        Command::CreateAttachmentUploadUrl {
+            client_request_id,
+            thread_id,
+            attachment,
+            ..
+        } => create_attachment_upload_boxed(host, client_request_id, thread_id, attachment).await,
         // R-D phones: reached only on a host that serves no phones (with phones the command path above makes it)
         // slice 4's host part serves cancel_phone_invite; until then it passes, so a resend runs again then
-        // C5-36: lane E's host slice serves attachment uploads; until then it passes, so a resend runs again
-        Command::CreateAttachmentUploadUrl { .. } => Err(Refused::passing(
-            Reason::NotAvailable,
-            "attachment uploads are not available on this host yet",
-        )),
         Command::CreatePhoneInvite { .. } | Command::CancelPhoneInvite { .. } => {
             Err(Refused::passing(
                 Reason::NotAvailable,
@@ -1794,6 +1933,15 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                         .map_err(store_error)?;
                 }
             }
+            // C5-36: every attachment is a finished upload of this thread, sent as the host
+            // recorded it, and is recorded as sent before the input line is written, so the
+            // upload sweep never removes a blob a log line names. (A refusal here after the
+            // workspace was recorded is the case the same-strategy retry above covers.)
+            let mut attachments = attachments.unwrap_or_default();
+            if let Some(refused) = resolve_attachments_in_place(host, &thread_id, &mut attachments)
+            {
+                return Err(*refused);
+            }
             send_input(
                 host,
                 &thread_id,
@@ -1805,7 +1953,7 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                     request_hash: None,
                     target_boundary: None,
                     text,
-                    attachments: attachments.unwrap_or_default(),
+                    attachments,
                     mode: Some(mode),
                     client_request_id,
                 },

@@ -1126,7 +1126,8 @@ async fn start_inner(
         .merge(crate::ws::router(Arc::new(host.clone())))
         .merge(crate::mcp::router(Arc::new(host.clone())))
         .merge(crate::lifecycle::router(host.clone(), lifecycle.clone()))
-        .merge(crate::assets::router(host.inner.assets.clone()));
+        .merge(crate::assets::router(host.inner.assets.clone()))
+        .merge(crate::assets::upload_router(host.inner.uploads.clone()));
     let app = match (host.inner.remote_links.get(), overflow) {
         (Some(links), Some(overflow)) => app.merge(crate::remote_links::debug_router(
             links.clone(),

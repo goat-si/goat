@@ -120,6 +120,9 @@ pub struct HostOptions {
     pub secret_reader: Option<Arc<dyn crate::secrets::ReferenceReader>>,
     /// Optional platform computer-use engine for screen cells.
     pub app_engine: Option<Arc<dyn crate::screen::app_port::AppEngine>>,
+    /// The clock attachment uploads read (URL expiry, the 24 h sweep); None is the system clock.
+    /// Tests set one to move time without waiting.
+    pub upload_clock: Option<crate::assets::uploads::Clock>,
 }
 
 impl std::fmt::Debug for HostOptions {
@@ -202,6 +205,7 @@ impl HostOptions {
             bot_guards: crate::bot::guards::GuardOptions::default(),
             secret_reader: None,
             app_engine: None,
+            upload_clock: None,
         }
     }
 }
@@ -527,6 +531,8 @@ pub(crate) struct Inner {
     pub checkpoints: Arc<crate::checkpoint::CheckpointService>,
     /// Files a thread keeps for its frames and the URLs that serve them (P3-R).
     pub assets: Arc<crate::assets::AssetService>,
+    /// Attachment uploads (C5-36): upload records, the PUT and send_input's resolution.
+    pub uploads: Arc<crate::assets::uploads::AttachmentUploads>,
     /// html.render references kept per thread so a row whose engine lost the result still gets
     /// its page (html_render/recover.rs; v1 recordHtmlRender / takeHtmlRender).
     pub html_renders: crate::html_render::recover::Recorded,
@@ -725,6 +731,13 @@ impl Host {
             store.clone(),
             Some(opts.data_dir.clone()),
         ));
+        let uploads = Arc::new(crate::assets::uploads::AttachmentUploads::new(
+            opts.data_dir.join("threads"),
+            assets.clone(),
+            opts.upload_clock
+                .clone()
+                .unwrap_or_else(crate::assets::uploads::system_clock),
+        ));
         let held_queues = load_held_queues(&opts.data_dir);
         let host = Self {
             inner: Arc::new(Inner {
@@ -812,6 +825,7 @@ impl Host {
                 cursor_phases,
                 checkpoints,
                 assets,
+                uploads,
                 html_renders: Default::default(),
                 signin_links: Mutex::new((0, HashMap::new())),
                 providers,
@@ -972,6 +986,7 @@ impl Host {
         crate::thread_actions::timers::start(self);
         self.spawn_pressure_monitor();
         self.spawn_fleet_work();
+        self.spawn_upload_sweep();
         let host = self.clone();
         let cleanup = tokio::spawn(async move {
             crate::worktree::wiring::cleanup_orphan_forks(&host).await;
@@ -2317,6 +2332,41 @@ impl Host {
                 let store = host.inner.store.clone();
                 if let Ok(Err(err)) = tokio::task::spawn_blocking(move || store.flush()).await {
                     tracing::warn!(%err, "card flush failed");
+                }
+            }
+        });
+        self.track(&task);
+    }
+
+    /// The attachment uploads (C5-36).
+    pub fn attachment_uploads(&self) -> Arc<crate::assets::uploads::AttachmentUploads> {
+        self.inner.uploads.clone()
+    }
+
+    /// One pending upload sweep now (the periodic task runs the same).
+    pub async fn sweep_attachment_uploads(&self) -> crate::assets::uploads::SweepReport {
+        let uploads = self.inner.uploads.clone();
+        tokio::task::spawn_blocking(move || uploads.sweep())
+            .await
+            .unwrap_or_default()
+    }
+
+    /// The pending upload sweep: at startup, then every [crate::assets::uploads::SWEEP_INTERVAL]
+    /// (v1 PendingAttachmentSweep.ts).
+    fn spawn_upload_sweep(&self) {
+        let host = self.clone();
+        let task = tokio::spawn(async move {
+            let mut tick = tokio::time::interval(crate::assets::uploads::SWEEP_INTERVAL);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                let swept = host.sweep_attachment_uploads().await;
+                if swept != crate::assets::uploads::SweepReport::default() {
+                    tracing::info!(
+                        uploads = swept.uploads,
+                        parts = swept.parts,
+                        "pending attachment uploads removed"
+                    );
                 }
             }
         });
