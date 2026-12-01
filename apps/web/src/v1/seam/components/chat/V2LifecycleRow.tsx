@@ -3,7 +3,8 @@
 // handoff, fork, subagent, thread_created), EnvironmentSubagentAvatar, SubagentElapsed, and ModelSwitchRow
 // using GOAT 2's provider/settings atoms (seam/state/server.ts) and lifted v1 UI primitives.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { useEffect, useState, type ReactNode } from "react";
+import { useSyncExternalStore, type ReactNode } from "react";
+import { secondTick } from "../../packages/client-runtime/src/clock.ts";
 import { useAtomValue } from "@effect/atom-react";
 import * as DateTime from "effect/DateTime";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
@@ -278,6 +279,9 @@ export function V2LifecycleRow(props: {
   return null;
 }
 
+const NO_CLOCK_SUBSCRIBE = () => () => {};
+const STATIC_CLOCK_SNAPSHOT = () => 0;
+
 export function SubagentElapsed({
   agent,
 }: {
@@ -288,16 +292,13 @@ export function SubagentElapsed({
   };
 }) {
   const active = ACTIVE_SUBAGENT_STATUSES.has(agent.status) && agent.startedAt !== null;
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  const nowMs = useSyncExternalStore(
+    active ? secondTick.subscribe : NO_CLOCK_SUBSCRIBE,
+    active ? secondTick.getSnapshot : STATIC_CLOCK_SNAPSHOT,
+    STATIC_CLOCK_SNAPSHOT,
+  );
 
-  useEffect(() => {
-    if (!active) return;
-    setNowMs(Date.now());
-    const interval = setInterval(() => setNowMs(Date.now()), 1_000);
-    return () => clearInterval(interval);
-  }, [active]);
-
-  const elapsedMs = deriveSubagentElapsedMs(agent, nowMs);
+  const elapsedMs = deriveSubagentElapsedMs(agent, active ? nowMs : Date.now());
   if (elapsedMs === null) return null;
   return <span data-subagent-elapsed="">{formatDuration(elapsedMs)}</span>;
 }

@@ -1083,6 +1083,12 @@ pub trait EngineSession: Send + Sync {
     fn group_rss_bytes(&self) -> Option<u64> {
         None
     }
+    /// True when `group_rss_bytes()` reads the OS process table for `process_group_id()`.
+    /// Lets `Host::sample_memory()` resolve every live Unix engine session from one O(1)
+    /// process-table snapshot per tick instead of spawning `/bin/ps` once per session.
+    fn uses_os_group_rss(&self) -> bool {
+        false
+    }
     /// The engine's process group id, recorded in `host.json` so the next start can kill it
     /// if this host dies.
     fn process_group_id(&self) -> Option<i32> {

@@ -21,10 +21,38 @@ type Derived = ReturnType<typeof deriveThreadCached>;
 type InboxThread = { readonly open: Derived["openRequests"]; readonly items: Derived["requestItems"]; readonly caughtUp: boolean };
 // One entry per thread view, so an unchanged thread keeps its object (the seam caches v1's request lists by it).
 const entries = new WeakMap<ThreadView, InboxThread>();
+const EMPTY_CARDS: Readonly<Record<string, ThreadCard>> = {};
+const EMPTY_VIEWS: Readonly<Record<string, ThreadView | undefined>> = {};
+
+function shallowRecordEqual<T>(a: Readonly<Record<string, T>>, b: Readonly<Record<string, T>>): boolean {
+  if (a === b) return true;
+  const ka = Object.keys(a);
+  const kb = Object.keys(b);
+  if (ka.length !== kb.length) return false;
+  for (const k of ka) {
+    if (!Object.prototype.hasOwnProperty.call(b, k) || !Object.is(a[k], b[k])) return false;
+  }
+  return true;
+}
+
+/** Extracts only the waiting cards and their launcher parent chain, so unrelated card churn from 100 background
+ * machines never invalidates InboxBridge or triggers root Workspace re-renders. */
+function selectInboxCards(allCards: Readonly<Record<string, ThreadCard>>): Readonly<Record<string, ThreadCard>> {
+  let out: Record<string, ThreadCard> | null = null;
+  for (const card of Object.values(allCards)) {
+    if (!waitsOnPerson(card)) continue;
+    for (let at: ThreadCard | undefined = card; at; at = at.parent ? allCards[at.parent.threadId] : undefined) {
+      if (out === null) out = {};
+      if (out[at.id] !== undefined) break;
+      out[at.id] = at;
+    }
+  }
+  return out ?? EMPTY_CARDS;
+}
 
 export function InboxBridge(): null {
   const client = useClient();
-  const cards = useHostSelector((s) => s.state.cards, Object.is);
+  const cards = useHostSelector((s) => selectInboxCards(s.state.cards), shallowRecordEqual);
   const connected = useHostSelector((s) => s.connection === "open", Object.is);
   const waitingKey = useMemo(
     () => Object.values(cards).filter(waitsOnPerson).sort((a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.id.localeCompare(b.id)).slice(0, INBOX_WATCH_LIMIT).map((c) => c.id).join("\n"),
@@ -42,7 +70,15 @@ export function InboxBridge(): null {
     for (const stop of watches.current.values()) stop();
     watches.current.clear();
   }, [client]);
-  const views = useHostSelector((s) => Object.fromEntries(waiting.map((id) => [id, s.state.threads[id]])) as Record<string, ThreadView | undefined>);
+  const views = useHostSelector(
+    (s) => {
+      if (waiting.length === 0) return EMPTY_VIEWS;
+      const next: Record<string, ThreadView | undefined> = {};
+      for (const id of waiting) next[id] = s.state.threads[id];
+      return next;
+    },
+    shallowRecordEqual,
+  );
   useEffect(() => {
     const threads: Record<string, InboxThread> = {};
     for (const id of waiting) {

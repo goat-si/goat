@@ -90,15 +90,31 @@ const RUN_STATUS: Record<string, OrchestrationV2RunStatus> = {
   unknown: "interrupted",
 };
 
+const latestRunCache = new WeakMap<ReadonlyArray<Goat2RunSummary>, TimelineLatestRun | null>();
+
 function latestRunOf(runs: ReadonlyArray<Goat2RunSummary>): TimelineLatestRun | null {
+  if (latestRunCache.has(runs)) return latestRunCache.get(runs) ?? null;
   const run = runs.at(-1);
-  if (!run) return null;
-  return {
-    runId: RunId.make(run.runId),
-    status: run.finishedAt === null ? "running" : (RUN_STATUS[run.outcome ?? "unknown"] ?? "interrupted"),
-    startedAt: run.startedAt,
-    completedAt: run.finishedAt,
-  };
+  const result = run
+    ? {
+        runId: RunId.make(run.runId),
+        status: run.finishedAt === null ? "running" as const : (RUN_STATUS[run.outcome ?? "unknown"] ?? "interrupted" as const),
+        startedAt: run.startedAt,
+        completedAt: run.finishedAt,
+      }
+    : null;
+  latestRunCache.set(runs, result);
+  return result;
+}
+
+const screenCellImagesCache = new WeakMap<Goat2ThreadInput["lines"], ReturnType<typeof screenCellImagesByToolItem>>();
+
+function cachedScreenCellImagesByToolItem(lines: Goat2ThreadInput["lines"]): ReturnType<typeof screenCellImagesByToolItem> {
+  const cached = screenCellImagesCache.get(lines);
+  if (cached) return cached;
+  const computed = screenCellImagesByToolItem(lines);
+  screenCellImagesCache.set(lines, computed);
+  return computed;
 }
 
 const noop = () => {};
@@ -205,7 +221,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   // Lines project once per new line; a streamed delta only decodes the streaming items (perf budget: 5k tokens at
   // 60fps, no task over 50 ms).
   const projectedLines = useMemo(() => projectGoat2Lines(threadId, lines, childCards), [threadId, lines, childCards]);
-  const screenCellImages = screenCellImagesByToolItem(lines);
+  const screenCellImages = cachedScreenCellImagesByToolItem(lines);
   const projected = useMemo(
     () => withStreaming(projectedLines, { threadId, streaming, ...(streamKinds ? { streamKinds } : {}), ...(running ? { running } : {}) }),
     [projectedLines, threadId, streaming, streamKinds, running],
@@ -265,7 +281,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   const latestRun = latestRunOf(projected.runs);
   const isWorking = !stopped && (projected.activeRunId !== null || starting);
   const historyControls: MessagesTimelineHistoryControls | undefined = history
-    ? { hasMoreHistory: history.hasOlder, loading: history.loading, error: history.error ?? null, onLoadEarlier: () => history.onLoadOlder() }
+    ? { hasMoreHistory: history.hasOlder, loading: history.loading, error: history.error ?? null, onLoadEarlier: history.onLoadOlder }
     : undefined;
   const undecodable = projected.undecodable.length;
 
@@ -315,7 +331,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
             // v1 MessagesTimeline.tsx:1119-1132 @ 916b5ccc1b2 renders the parent divider.
             parentThreadLink={parentThreadLink ? { threadId: ThreadId.make(parentThreadLink.threadId), title: parentThreadLink.title } : null}
             routeThreadKey={threadKey}
-            onOpenThread={(id) => onOpenThread(id)}
+            onOpenThread={onOpenThread}
             onRollbackCheckpoint={noop}
             supportsConversationRollback={false}
             onRevertToTurnCount={noop}

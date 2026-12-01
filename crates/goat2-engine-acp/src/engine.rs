@@ -3096,6 +3096,10 @@ impl EngineSession for AcpSession {
         crate::process::group_rss_bytes_of(pgid as u32).ok()
     }
 
+    fn uses_os_group_rss(&self) -> bool {
+        cfg!(unix)
+    }
+
     fn process_group_id(&self) -> Option<i32> {
         self.shared.pgid.get().copied()
     }
@@ -3396,6 +3400,10 @@ impl EngineSession for SigninPending {
 
     fn group_rss_bytes(&self) -> Option<u64> {
         self.live().and_then(|live| live.group_rss_bytes())
+    }
+
+    fn uses_os_group_rss(&self) -> bool {
+        self.live().is_some_and(|live| live.uses_os_group_rss())
     }
 
     fn process_group_id(&self) -> Option<i32> {

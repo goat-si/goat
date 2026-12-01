@@ -5,7 +5,7 @@
 import { type EnvironmentId, type ProjectId, type ProviderInstanceId, type RepositoryIdentity, type ScopedProjectRef, type ScopedThreadRef, type ServerConfig, ThreadId } from "@goat/contracts";
 import type { EnvironmentProject, EnvironmentThread, EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import { GOAT2_SCRATCH_ROOT, listedProjects, useListedProjects } from "../goat2/newThreadDraft";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { parseScopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
 import { useContext, useMemo, useSyncExternalStore } from "react";
 import { useHostSelector, useOptionalHostClient } from "../../../host/HostProvider.tsx";
 import type { ThreadCard } from "@goat2/contracts-rs";
@@ -15,9 +15,36 @@ import { InThreadSidebar } from "../goat2/sidebar/inThreadSidebar";
 import { usePalettePort } from "../goat2/palette/palettePort";
 import { readThreadOpensVersion, subscribeThreadOpens } from "./threadOpens";
 
+const EMPTY_KEYS: ReadonlyArray<string> = [];
+const EMPTY_SHELLS: ReadonlyArray<EnvironmentThreadShell> = [];
+
+function stringArrayEqual(a: ReadonlyArray<string>, b: ReadonlyArray<string>): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
 export function useThreadRefs(): ReadonlyArray<ScopedThreadRef> {
   const cards = useHostSelector((snapshot) => snapshot.state.cards, Object.is);
   return useMemo(() => Object.keys(cards).map((id) => scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(id))), [cards]);
+}
+
+/** Checks only the given scoped thread keys against HostState.cards (`O(candidateKeys.length)` instead of scanning
+ * all 500-1,000 cards on every card_changed). Returns a stable empty array when no candidates exist. */
+export function useExistingServerThreadKeys(candidateKeys: ReadonlyArray<string>): ReadonlyArray<string> {
+  return useHostSelector((snapshot) => {
+    if (candidateKeys.length === 0) return EMPTY_KEYS;
+    const cards = snapshot.state.cards;
+    const existing: string[] = [];
+    for (const key of candidateKeys) {
+      const ref = parseScopedThreadKey(key);
+      if (ref && ref.environmentId === GOAT2_ENVIRONMENT_ID && cards[ref.threadId] !== undefined) {
+        existing.push(key);
+      }
+    }
+    return existing.length === 0 ? EMPTY_KEYS : existing;
+  }, stringArrayEqual);
 }
 
 export interface Goat2ProjectShell {
@@ -49,22 +76,24 @@ const NO_SUBSCRIBE = () => () => {};
 const READ_EMPTY_CARDS = () => EMPTY_CARDS;
 
 /** G20: All non-bot thread shells from HostState.cards (or installed PaletteHostPort in standalone tests),
- * mapped through cardShell so lifted CommandPaletteThreadItems & CommandPaletteLookups search all local threads. */
-export function useThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
+ * mapped through cardShell so lifted CommandPaletteThreadItems & CommandPaletteLookups search all local threads.
+ * Pass `enabled = false` to skip subscribing to cards when a caller does not need thread shells. */
+export function useThreadShells(enabled = true): ReadonlyArray<EnvironmentThreadShell> {
   const client = useOptionalHostClient();
   const palettePort = usePalettePort();
   const hostCards = useSyncExternalStore(
-    client ? client.subscribe : NO_SUBSCRIBE,
-    client ? () => client.getSnapshot().state.cards : READ_EMPTY_CARDS,
+    enabled && client ? client.subscribe : NO_SUBSCRIBE,
+    enabled && client ? () => client.getSnapshot().state.cards : READ_EMPTY_CARDS,
     READ_EMPTY_CARDS,
   );
   const opensVersion = useSyncExternalStore(
-    subscribeThreadOpens,
+    enabled ? subscribeThreadOpens : NO_SUBSCRIBE,
     readThreadOpensVersion,
     readThreadOpensVersion,
   );
-  const cards = client ? hostCards : (palettePort?.cards() ?? EMPTY_CARDS);
+  const cards = enabled ? (client ? hostCards : (palettePort?.cards() ?? EMPTY_CARDS)) : EMPTY_CARDS;
   return useMemo(() => {
+    if (!enabled) return EMPTY_SHELLS;
     void opensVersion;
     const out: EnvironmentThreadShell[] = [];
     for (const card of Object.values(cards)) {
@@ -73,7 +102,7 @@ export function useThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
       if (shell !== null) out.push(shell);
     }
     return out;
-  }, [cards, opensVersion]);
+  }, [enabled, cards, opensVersion]);
 }
 
 export async function waitForProject(

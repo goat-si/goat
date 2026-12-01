@@ -9,7 +9,7 @@ import { useShallow } from "zustand/react/shallow";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import type { TerminalContextSelection } from "../../lib/terminalContext";
 import { usePanelAnimationSettings, usePanelPresence } from "../../panelAnimations";
-import { useThreadRefs } from "../../state/entities";
+import { useExistingServerThreadKeys } from "../../state/entities";
 import { useTerminalUiStateStore } from "../../terminalUiStateStore";
 import {
   MAX_HIDDEN_MOUNTED_TERMINAL_THREADS,
@@ -48,8 +48,7 @@ export function ChatTerminalDrawers(props: ChatTerminalDrawersProps) {
       ),
     ),
   );
-  const serverThreadRefs = useThreadRefs();
-  const serverThreadKeys = serverThreadRefs.map(scopedThreadKey);
+  const serverThreadKeys = useExistingServerThreadKeys(openTerminalThreadKeys);
   const draftThreadsByThreadKey = useComposerDraftStore((store) => store.draftThreadsByThreadKey);
   const draftThreadKeys = Object.values(draftThreadsByThreadKey).map((draftThread) =>
     scopedThreadKey(scopeThreadRef(draftThread.environmentId, draftThread.threadId)),

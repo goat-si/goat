@@ -91,10 +91,59 @@ interface CardWatcher {
   timer: ReturnType<typeof setTimeout> | null;
 }
 
-export const localStorageCache = (key = "goat2.cards.v1"): CacheStorage => ({
-  load() { try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : null; } catch { return null; } },
-  save(s) { try { localStorage.setItem(key, JSON.stringify(s)); } catch { /* ignore */ } },
-});
+/** Trailing debounce window for synchronous localStorage cache writes (avoids main-thread stalls on reconnect bursts). */
+export const LOCAL_STORAGE_CACHE_DEBOUNCE_MS = 2_000;
+/** Maximum cards persisted to localStorage cache (keeps waiting, pinned, bot, and most recently updated cards). */
+export const CACHE_CARDS_MAX = 200;
+/** Maximum thread transcripts persisted to localStorage cache (never serializes up-to-200 InboxBridge watches). */
+export const CACHE_THREADS_MAX = 8;
+
+export const localStorageCache = (key = "goat2.cards.v1", debounceMs = LOCAL_STORAGE_CACHE_DEBOUNCE_MS): CacheStorage => {
+  let pending: Parameters<CacheStorage["save"]>[0] | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let idleId: number | null = null;
+  let flushBound = false;
+
+  const writeNow = () => {
+    if (timer !== null) { clearTimeout(timer); timer = null; }
+    if (idleId !== null && typeof cancelIdleCallback === "function") { cancelIdleCallback(idleId); idleId = null; }
+    if (pending === null) return;
+    const payload = pending;
+    pending = null;
+    try { localStorage.setItem(key, JSON.stringify(payload)); } catch { /* ignore */ }
+  };
+
+  const bindFlush = () => {
+    if (flushBound || typeof window === "undefined") return;
+    flushBound = true;
+    window.addEventListener("pagehide", writeNow);
+  };
+
+  return {
+    load() { try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : null; } catch { return null; } },
+    save(s) {
+      pending = s;
+      if (debounceMs <= 0) {
+        writeNow();
+        return;
+      }
+      bindFlush();
+      if (timer !== null) clearTimeout(timer);
+      if (idleId !== null && typeof cancelIdleCallback === "function") { cancelIdleCallback(idleId); idleId = null; }
+      timer = setTimeout(() => {
+        timer = null;
+        if (typeof requestIdleCallback === "function") {
+          idleId = requestIdleCallback(() => {
+            idleId = null;
+            writeNow();
+          }, { timeout: 1_000 });
+        } else {
+          writeNow();
+        }
+      }, debounceMs);
+    },
+  };
+};
 
 export interface HostSnapshot {
   state: HostState;
@@ -747,15 +796,45 @@ export class HostClient {
 
   private saveCache() {
     if (!this.cache) return;
+    const allCards = this.snapshot.state.cards;
+    const cardList = Object.values(allCards);
+    let cards: Record<string, ThreadCard>;
+    if (cardList.length <= CACHE_CARDS_MAX) {
+      cards = allCards;
+      this.cardsShared = true;
+    } else {
+      const priority: ThreadCard[] = [];
+      const rest: ThreadCard[] = [];
+      for (const c of cardList) {
+        if (c.kind === "bot" || Boolean(c.pinnedAt) || c.status === "needs_you" || (c.openAsks ?? 0) > 0 || (c.openResends ?? 0) > 0) {
+          priority.push(c);
+        } else {
+          rest.push(c);
+        }
+      }
+      const byRecent = (a: ThreadCard, b: ThreadCard) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id);
+      priority.sort(byRecent);
+      rest.sort(byRecent);
+      const selected = priority.length >= CACHE_CARDS_MAX
+        ? priority.slice(0, CACHE_CARDS_MAX)
+        : [...priority, ...rest.slice(0, CACHE_CARDS_MAX - priority.length)];
+      cards = Object.fromEntries(selected.map((c) => [c.id, c]));
+    }
     const lines: Record<string, LogLine[]> = {};
     const replayRules: Record<string, number> = {};
-    for (const t of Object.values(this.snapshot.state.threads)) {
-      if (!t.lines.length) continue;
+    const threadEntries = Object.values(this.snapshot.state.threads)
+      .filter((t) => t.lines.length > 0)
+      .sort((a, b) => {
+        const ua = allCards[a.threadId]?.updatedAt ?? "";
+        const ub = allCards[b.threadId]?.updatedAt ?? "";
+        return ub.localeCompare(ua) || b.threadId.localeCompare(a.threadId);
+      })
+      .slice(0, CACHE_THREADS_MAX);
+    for (const t of threadEntries) {
       lines[t.threadId] = t.lines.slice(-CACHE_LINES);
       if (t.replayRule !== undefined) replayRules[t.threadId] = t.replayRule;
     }
-    this.cardsShared = true;
-    this.cache.save({ cards: this.snapshot.state.cards, bots: this.snapshot.state.bots, lines, replayRules });
+    this.cache.save({ cards, bots: this.snapshot.state.bots, lines, replayRules });
   }
 
   /** Send subscribe_thread for this view: from its cursor, or without one when its kept lines cannot be trusted. A

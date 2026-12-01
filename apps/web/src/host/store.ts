@@ -5,6 +5,7 @@ import type {
   ThreadCursor, TurnItem, ContentStreamKind, ThreadTokenUsageSnapshot, NativeAgentSummary,
 } from "./wire.ts";
 import { askAnswer } from "./askAnswer.ts";
+import { trimLiveLines } from "./liveLineWindow.ts";
 import { COMMAND_OUTPUT_TAIL_UTF16, isKnownTurnItem } from "@goat2/contracts-rs";
 
 export interface ThreadView {
@@ -17,6 +18,8 @@ export interface ThreadView {
   lines: LogLine[];
   /** True when lines before the first one exist (replay started at a checkpoint). */
   hasOlder: boolean;
+  /** True once older history pages were explicitly loaded into this view (pauses live checkpoint trimming so scroll-back is never undone). */
+  loadedOlder?: boolean;
   /** reqId of the read_page in flight, if any; other page answers are stale. */
   pageReqId: string | null;
   pageError?: string | null;
@@ -311,7 +314,9 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       // cursor entry start over; local cards, bots and the caught-up state stay (contracts subscribe.rs CardsReset).
       if (frame.machine) {
         const nodeId = frame.machine.nodeId;
-        const cards = Object.fromEntries(Object.entries(state.cards).filter(([, card]) => card.machine?.nodeId !== nodeId));
+        // Keep the same cards object when the machine had none, so card subscribers do not re-render (100-machine fan-out).
+        const kept = Object.entries(state.cards).filter(([, card]) => card.machine?.nodeId !== nodeId);
+        const cards = kept.length === Object.keys(state.cards).length ? state.cards : Object.fromEntries(kept);
         const remotes = state.cardCursor?.remotes?.filter((r) => r.nodeId !== nodeId);
         const cardCursor = state.cardCursor === null ? null : { epoch: state.cardCursor.epoch, cardSeq: state.cardCursor.cardSeq, ...(remotes && remotes.length > 0 ? { remotes } : {}) };
         const machinesReplaying = [...(state.machinesReplaying ?? []).filter((id) => id !== nodeId), nodeId];
@@ -360,8 +365,9 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       const updated = withThread(state, frame.threadId, (v) => {
         // In order (the live stream and a replay): append; only an out-of-order line pays for the merge and sort.
         const last = v.lines[v.lines.length - 1];
-        const lines = !last || line.seq > last.seq ? [...v.lines, line] : mergeLines(v.lines, [line]);
-        const next: ThreadView = { ...v, lines };
+        const appended = !last || line.seq > last.seq ? [...v.lines, line] : mergeLines(v.lines, [line]);
+        const windowed = v.loadedOlder || v.pageReqId !== null ? { lines: appended, trimmed: false } : trimLiveLines(appended);
+        const next: ThreadView = { ...v, lines: windowed.lines, ...(windowed.trimmed ? { hasOlder: true } : {}) };
         if (line.type === "checkpoint") {
           // Replay after a reset starts here; earlier lines are only reachable by read_page.
           if (v.lines.length === 0) next.hasOlder = line.seq > 1;
@@ -419,7 +425,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       const t = state.threads[frame.threadId];
       if (!t || t.pageReqId !== frame.reqId) return none(state);
       return none(withThread(state, frame.threadId, (v) => ({
-        ...v, lines: mergeLines(frame.lines, v.lines), hasOlder: frame.hasMore, pageReqId: null, pageError: null,
+        ...v, lines: mergeLines(frame.lines, v.lines), hasOlder: frame.hasMore, loadedOlder: true, pageReqId: null, pageError: null,
       })));
     }
     case "item_started": {

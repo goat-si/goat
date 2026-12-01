@@ -1855,6 +1855,9 @@ impl EngineSession for PiSession {
     fn group_rss_bytes(&self) -> Option<u64> {
         group_rss_bytes_of(self.pgid).ok()
     }
+    fn uses_os_group_rss(&self) -> bool {
+        cfg!(unix)
+    }
     fn process_group_id(&self) -> Option<i32> {
         i32::try_from(self.pgid).ok()
     }

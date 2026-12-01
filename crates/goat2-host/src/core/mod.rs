@@ -2805,13 +2805,45 @@ impl Host {
     }
 
     fn spawn_memory_sampler(&self) {
+        struct CancelOnDrop(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for CancelOnDrop {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
         let host = self.clone();
         let task = tokio::spawn(async move {
             let mut tick = tokio::time::interval(host.inner.opts.memory_sample);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             tick.tick().await;
+            // Run on the blocking pool so `/bin/ps` never stalls a Tokio async worker thread,
+            // and never start a second sample while a slow one is still running.
+            let mut stuck: Option<tokio::task::JoinHandle<()>> = None;
             loop {
                 tick.tick().await;
-                host.sample_memory();
+                if stuck.as_ref().is_some_and(|handle| !handle.is_finished()) {
+                    continue;
+                }
+                let sampler = host.clone();
+                let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let guard = CancelOnDrop(cancelled.clone());
+                let sample_cancelled = cancelled.clone();
+                let mut read = tokio::task::spawn_blocking(move || {
+                    sampler
+                        .sample_memory_inner(read_os_group_rss_snapshot, Some(&sample_cancelled));
+                });
+                match tokio::time::timeout(Duration::from_secs(10), &mut read).await {
+                    Ok(_) => {
+                        drop(guard);
+                        stuck = None;
+                    }
+                    Err(_) => {
+                        // Drop guard marks `cancelled = true` so the late blocking read cannot
+                        // act on >10 s old RSS data once it finishes.
+                        drop(guard);
+                        stuck = Some(read);
+                    }
+                }
             }
         });
         self.track(&task);
@@ -3096,6 +3128,30 @@ impl Host {
 
     /// Sample every live engine group once (idle-stopped processes have no session).
     pub fn sample_memory(&self) {
+        self.sample_memory_with_snapshot(read_os_group_rss_snapshot);
+    }
+
+    /// Like [Self::sample_memory], taking a caller-supplied O(1) process-table snapshot function
+    /// (maps Unix `pgid -> total RSS bytes`) for sessions with `uses_os_group_rss() == true`.
+    pub fn sample_memory_with_snapshot<F>(&self, snapshot_os: F)
+    where
+        F: FnOnce() -> Option<HashMap<u32, u64>>,
+    {
+        self.sample_memory_inner(snapshot_os, None);
+    }
+
+    fn sample_memory_inner<F>(
+        &self,
+        snapshot_os: F,
+        cancelled: Option<&std::sync::atomic::AtomicBool>,
+    ) where
+        F: FnOnce() -> Option<HashMap<u32, u64>>,
+    {
+        let is_cancelled =
+            || cancelled.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire));
+        if is_cancelled() {
+            return;
+        }
         let limit = self.inner.opts.memory_limit_bytes;
         let sessions: Vec<_> = self
             .inner
@@ -3105,13 +3161,49 @@ impl Host {
             .iter()
             .map(|(id, (pgen, s))| (id.clone(), *pgen, s.clone()))
             .collect();
+        if sessions.is_empty() {
+            return;
+        }
+        let needs_os_snapshot = sessions.iter().any(|(_, _, s)| {
+            s.uses_os_group_rss() && s.process_group_id().is_some_and(|pgid| pgid > 0)
+        });
+        let os_snapshot = if needs_os_snapshot {
+            snapshot_os()
+        } else {
+            None
+        };
+        if is_cancelled() {
+            return;
+        }
         for (id, pgen, session) in sessions {
-            let Some(bytes) = session.group_rss_bytes() else {
-                continue;
+            if is_cancelled() {
+                return;
+            }
+            let bytes = if session.uses_os_group_rss() {
+                let Some(pgid) = session
+                    .process_group_id()
+                    .and_then(|g| u32::try_from(g).ok())
+                    .filter(|&g| g > 0)
+                else {
+                    continue;
+                };
+                let Some(ref table) = os_snapshot else {
+                    continue;
+                };
+                table.get(&pgid).copied().unwrap_or(0)
+            } else {
+                let Some(bytes) = session.group_rss_bytes() else {
+                    continue;
+                };
+                bytes
             };
+            if is_cancelled() {
+                return;
+            }
             if bytes > limit {
                 self.send(&id, Msg::MemoryLimit { pgen, bytes });
-            } else if bytes * 100 >= limit * u64::from(ENGINE_MEMORY_WARN_PERCENT)
+            } else if bytes.saturating_mul(100)
+                >= limit.saturating_mul(u64::from(ENGINE_MEMORY_WARN_PERCENT))
                 && self
                     .inner
                     .memory_warned
@@ -3126,6 +3218,40 @@ impl Host {
             }
         }
     }
+}
+
+/// Read resident set size (bytes) summed by process group id in one O(1) `/bin/ps` invocation.
+#[cfg(unix)]
+fn read_os_group_rss_snapshot() -> Option<HashMap<u32, u64>> {
+    let output = std::process::Command::new("/bin/ps")
+        .args(["-A", "-o", "pgid=,rss="])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut totals: HashMap<u32, u64> = HashMap::new();
+    for line in text.lines() {
+        let mut fields = line.split_whitespace();
+        let (Some(group), Some(rss)) = (fields.next(), fields.next()) else {
+            continue;
+        };
+        let (Ok(pgid), Ok(rss_kib)) = (group.parse::<u32>(), rss.parse::<u64>()) else {
+            continue;
+        };
+        if pgid == 0 {
+            continue;
+        }
+        let entry = totals.entry(pgid).or_insert(0);
+        *entry = entry.saturating_add(rss_kib.saturating_mul(1024));
+    }
+    Some(totals)
+}
+
+#[cfg(not(unix))]
+fn read_os_group_rss_snapshot() -> Option<HashMap<u32, u64>> {
+    None
 }
 
 /// A reserved child slot; see [Host::reserve_child].

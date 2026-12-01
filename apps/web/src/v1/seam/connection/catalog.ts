@@ -6,11 +6,20 @@ import { timelineHostAtom } from "../goat2/timeline/hostItems";
 export const environmentCatalog = {
   stateAtom: Atom.family((environmentId: EnvironmentId) => Atom.make((get) => {
     const client = get(timelineHostAtom);
-    const connected = environmentId === GOAT2_ENVIRONMENT_ID && client?.getSnapshot().connection === "open";
+    const readPhase = () =>
+      environmentId === GOAT2_ENVIRONMENT_ID && client?.getSnapshot().connection === "open"
+        ? "connected" as const
+        : "offline" as const;
+    let phase = readPhase();
     if (client) {
-      const unsubscribe = client.subscribe(() => get.setSelf(AsyncResult.success({ phase: client.getSnapshot().connection === "open" ? "connected" : "offline" })));
+      const unsubscribe = client.subscribe(() => {
+        const nextPhase = readPhase();
+        if (nextPhase === phase) return;
+        phase = nextPhase;
+        get.setSelf(AsyncResult.success({ phase }));
+      });
       get.addFinalizer(unsubscribe);
     }
-    return AsyncResult.success({ phase: connected ? "connected" : "offline" });
+    return AsyncResult.success({ phase });
   })),
 };

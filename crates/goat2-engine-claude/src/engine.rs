@@ -4061,6 +4061,10 @@ impl EngineSession for ClaudeSession {
         group_rss_bytes_of(pgid).ok()
     }
 
+    fn uses_os_group_rss(&self) -> bool {
+        cfg!(unix)
+    }
+
     fn process_group_id(&self) -> Option<i32> {
         let pgid = self.inner.pgid.load(Ordering::SeqCst);
         (pgid != 0).then_some(pgid as i32)

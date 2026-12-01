@@ -32,7 +32,9 @@ native/libghostty-vt/include/ghostty/vt/key/event.h
 # P3-T wp3: the real drawer, state, shortcuts, and unit tests.
 apps/web/src/components/ThreadTerminalDrawer.tsx
 apps/web/src/components/ThreadTerminalDrawer.test.ts
-apps/web/src/components/chat/ChatTerminalDrawers.tsx
+# GOAT 2 adaptation (100-machine scale perf): server thread keys come from useExistingServerThreadKeys(open keys) instead of
+# mapping every thread ref, so the drawer does not re-render on unrelated thread churn; one import + one line.
+adapted:apps/web/src/components/chat/ChatTerminalDrawers.tsx dff3b7b4d0f9b0142a965dd9c7ead90f7544ac5773b04f69e922e10d0387ed15
 apps/web/src/terminalUiStateStore.ts
 apps/web/src/terminalUiStateStore.test.ts
 apps/web/src/state/terminalSessions.ts

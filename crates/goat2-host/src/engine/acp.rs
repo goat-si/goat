@@ -1779,6 +1779,9 @@ impl EngineSession for OnLaunch {
     fn group_rss_bytes(&self) -> Option<u64> {
         self.session.group_rss_bytes()
     }
+    fn uses_os_group_rss(&self) -> bool {
+        self.session.uses_os_group_rss()
+    }
     fn process_group_id(&self) -> Option<i32> {
         self.session.process_group_id()
     }
