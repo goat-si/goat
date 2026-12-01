@@ -735,8 +735,22 @@ impl Host {
         // possible effect, or one that caught the refusal and finished, keeps its result and names
         // the request there.
         if cell_actions.lock().unwrap().permission_pending {
-            let request =
-                crate::cua::desk::permission_request_id(&caller.thread_id, &caller.run_id);
+            // The attempt the engine has open now (a re-ask in the same run opens <base>_<n>,
+            // G36 review P2), else the run's base id.
+            let request = self
+                .inner
+                .store
+                .fold(&caller.thread_id)
+                .and_then(|fold| {
+                    crate::cua::desk::open_permission_request(
+                        fold.open_requests.iter().map(|r| &r.request_id),
+                        &caller.thread_id,
+                        &caller.run_id,
+                    )
+                })
+                .unwrap_or_else(|| {
+                    crate::cua::desk::permission_request_id(&caller.thread_id, &caller.run_id)
+                });
             if possibly_landed.is_empty() && status != goat2_contracts::ScreenRunStatus::Completed {
                 return SurfaceResult::NeedsHuman {
                     handoff: crate::api::Handoff {
@@ -3966,6 +3980,71 @@ mod handoff_tests {
         };
         assert_eq!(value["status"], "failed", "{value}");
         assert!(value.get("permissionRequestId").is_none(), "{value}");
+    }
+
+    /// G36 review P2: after a grant, a revoke and a re-ask in the same run the engine has
+    /// <base>_1 open, and needs_human names that attempt, not the closed base request.
+    #[tokio::test]
+    async fn needs_human_names_the_permission_attempt_that_is_open() {
+        use crate::screen::app_port::{AppMethod, Effect, fake::FakeApp};
+        use goat2_contracts::{RequestKind, RequestOpened, RequestOrigin, RequestResolved};
+        crate::screen::test_support::ensure_helper();
+        let app = Arc::new(FakeApp::new());
+        app.fail(
+            AppMethod::ListApps,
+            "computer_use_permission_pending",
+            Effect::NotSent,
+        );
+        let (_dir, host, thread, caller) = test_host_with_app(Some(app.clone()));
+        let base = crate::cua::desk::permission_request_id(&thread, &caller.run_id);
+        let attempt = RequestId::new(format!("{base}_1"));
+        let opened = |id: &RequestId| {
+            LogEvent::RequestOpened(RequestOpened {
+                opened_at: None,
+                request_id: id.clone(),
+                run_id: Some(caller.run_id.clone()),
+                item_id: None,
+                kind: RequestKind::Approval,
+                summary: "Allow computer use".into(),
+                context: None,
+                options: None,
+                recommended: None,
+                item: None,
+                origin: Some(RequestOrigin::Engine),
+                expires_at: None,
+                secret: None,
+                handoff: None,
+            })
+        };
+        host.append(
+            &thread,
+            vec![
+                opened(&base),
+                LogEvent::RequestResolved(RequestResolved {
+                    request_id: base.clone(),
+                    outcome: goat2_contracts::RequestOutcome::Withdrawn,
+                    option_id: None,
+                    text: None,
+                    answers: None,
+                }),
+                opened(&attempt),
+            ],
+        )
+        .unwrap();
+        let pending = host
+            .screen_run(
+                &caller,
+                serde_json::from_value(
+                    serde_json::json!({"code":"return await screen.list_apps()"}),
+                )
+                .unwrap(),
+                true,
+            )
+            .await;
+        let SurfaceResult::NeedsHuman { handoff, .. } = &pending else {
+            panic!("{pending:?}")
+        };
+        assert_eq!(handoff.handoff_id, attempt.to_string());
     }
 
     #[tokio::test]
