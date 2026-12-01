@@ -1,7 +1,10 @@
 //! Codex rate limits as the host's usage snapshot (src/usage.rs; v1 codexUsageLimits.ts).
 
 use goat2_contracts::{ProviderInstanceId, UsageWindowKind};
-use goat2_engine_codex::usage::{AccountUsage, RateLimitSnapshot, RateLimitsRead, merge, windows};
+use goat2_engine_codex::usage::{
+    AccountUsage, RateLimitSnapshot, RateLimitsRead, merge, read_has_main_limit,
+    snapshot_from_read, windows,
+};
 use serde_json::{Value, json};
 
 fn snap(v: Value) -> RateLimitSnapshot {
@@ -276,4 +279,108 @@ fn token_usage_updated_payload_maps_to_thread_token_usage_snapshot() {
     .expect("valid without window");
     assert_eq!(no_window.used_tokens, 100);
     assert_eq!(no_window.max_tokens, None);
+}
+
+#[test]
+fn snapshot_from_read_maps_session_and_weekly_windows() {
+    let instance = ProviderInstanceId::new("codex");
+    let read: RateLimitsRead = serde_json::from_value(json!({
+        "accountId": "acct-pro-1",
+        "rateLimits": {
+            "limitId": "codex",
+            "planType": "pro",
+            "primary": {"usedPercent": 42, "resetsAt": 1795953600, "windowDurationMins": 300},
+            "secondary": {"usedPercent": 12, "resetsAt": 1796558400, "windowDurationMins": 10080}
+        }
+    }))
+    .unwrap();
+    assert!(read_has_main_limit(&read));
+    let snap = snapshot_from_read(&instance, read, 1_795_953_600_000);
+    assert_eq!(snap.provider_instance_id, instance);
+    assert_eq!(snap.account_id.as_deref(), Some("acct-pro-1"));
+    assert_eq!(snap.checked_at, "2026-11-29T12:00:00.000Z");
+    assert_eq!(snap.status, None);
+    assert_eq!(snap.windows.len(), 2);
+    assert_eq!(snap.windows[0].kind, UsageWindowKind::Session);
+    assert_eq!(snap.windows[0].label, "Session");
+    assert_eq!(snap.windows[0].used_percent, 42.0);
+    assert_eq!(snap.windows[0].window_duration_mins, Some(300));
+    assert_eq!(snap.windows[1].kind, UsageWindowKind::Weekly);
+    assert_eq!(snap.windows[1].label, "Weekly");
+    assert_eq!(snap.windows[1].used_percent, 12.0);
+    assert_eq!(snap.windows[1].window_duration_mins, Some(10080));
+}
+
+#[test]
+fn snapshot_from_read_handles_weekly_only_and_limit_id_selection() {
+    let instance = ProviderInstanceId::new("codex");
+
+    // Weekly-only (primary null).
+    let weekly_only: RateLimitsRead = serde_json::from_value(json!({
+        "accountId": "acct-weekly",
+        "rateLimits": {
+            "limitId": "codex",
+            "planType": "plus",
+            "primary": null,
+            "secondary": {"usedPercent": 25, "resetsAt": 1796558400}
+        }
+    }))
+    .unwrap();
+    assert!(read_has_main_limit(&weekly_only));
+    let snap = snapshot_from_read(&instance, weekly_only, 1_000);
+    assert_eq!(snap.account_id.as_deref(), Some("acct-weekly"));
+    assert_eq!(snap.status, None);
+    assert_eq!(snap.windows.len(), 1);
+    assert_eq!(snap.windows[0].kind, UsageWindowKind::Weekly);
+    assert_eq!(snap.windows[0].used_percent, 25.0);
+
+    // rateLimitsByLimitId["codex"] is preferred over a non-codex rateLimits entry.
+    let by_id_preferred: RateLimitsRead = serde_json::from_value(json!({
+        "accountId": "acct-2",
+        "rateLimits": {
+            "limitId": "gpt-5",
+            "primary": {"usedPercent": 99}
+        },
+        "rateLimitsByLimitId": {
+            "codex": {"limitId": "codex", "primary": {"usedPercent": 18}},
+            "gpt-5": {"limitId": "gpt-5", "primary": {"usedPercent": 99}}
+        }
+    }))
+    .unwrap();
+    assert!(read_has_main_limit(&by_id_preferred));
+    let snap = snapshot_from_read(&instance, by_id_preferred, 2_000);
+    assert_eq!(snap.windows.len(), 1);
+    assert_eq!(snap.windows[0].used_percent, 18.0);
+
+    // Non-codex-only limitId produces empty windows and read_has_main_limit == false.
+    let non_codex_only: RateLimitsRead = serde_json::from_value(json!({
+        "accountId": "acct-3",
+        "rateLimits": {
+            "limitId": "codex_other",
+            "primary": {"usedPercent": 77}
+        },
+        "rateLimitsByLimitId": {
+            "codex_other": {"limitId": "codex_other", "primary": {"usedPercent": 77}}
+        }
+    }))
+    .unwrap();
+    assert!(!read_has_main_limit(&non_codex_only));
+    let snap = snapshot_from_read(&instance, non_codex_only, 3_000);
+    assert!(snap.windows.is_empty());
+    assert_eq!(snap.status, None);
+
+    // A "codex" map entry whose internal limitId contradicts "codex" is rejected.
+    let contradictory: RateLimitsRead = serde_json::from_value(json!({
+        "rateLimits": {
+            "limitId": "codex",
+            "primary": {"usedPercent": 10}
+        },
+        "rateLimitsByLimitId": {
+            "codex": {"limitId": "other", "primary": {"usedPercent": 88}}
+        }
+    }))
+    .unwrap();
+    assert!(!read_has_main_limit(&contradictory));
+    let snap = snapshot_from_read(&instance, contradictory, 4_000);
+    assert!(snap.windows.is_empty());
 }

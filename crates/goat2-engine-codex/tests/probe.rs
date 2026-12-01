@@ -1106,3 +1106,607 @@ async fn an_instance_catalog_never_shows_its_home() {
     );
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+struct FreshCodexHome(std::path::PathBuf);
+
+impl FreshCodexHome {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "goat2-probe-limits-{}-{name}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("models_cache.json"),
+            json!({"fetched_at": "2100-01-01T00:00:00Z"}).to_string(),
+        )
+        .unwrap();
+        Self(dir)
+    }
+
+    fn as_str(&self) -> &str {
+        self.0.to_str().unwrap()
+    }
+}
+
+impl Drop for FreshCodexHome {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn default_target(instance_id: &str) -> goat2_engine_api::ProviderTarget {
+    goat2_engine_api::ProviderTarget {
+        instance_id: goat2_contracts::ProviderInstanceId::new(instance_id),
+        launch: None,
+        home: None,
+        shared_home: None,
+        server_url: None,
+        server_password: None,
+    }
+}
+
+/// The fake codex behind a wrapper that tees every outbound JSON-RPC line GOAT sends to `record`.
+#[cfg(unix)]
+fn stdin_recording_codex(name: &str, record: &std::path::Path) -> std::path::PathBuf {
+    script(
+        name,
+        &format!(
+            "#!/bin/sh\ntee '{}' | '{}' \"$@\"\n",
+            record.display(),
+            env!("CARGO_BIN_EXE_goat2-fake-codex")
+        ),
+    )
+}
+
+/// Start the real deadline only after the fake has received the named request.
+async fn probe_instance_full_after_ready(
+    mut f: CodexEngineFactory,
+    target: &goat2_engine_api::ProviderTarget,
+    method: &str,
+    budget: Duration,
+) -> (goat2_engine_api::ProbeOutcome, Duration) {
+    struct ReadyMarker(std::path::PathBuf);
+    impl Drop for ReadyMarker {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let marker = ReadyMarker(std::env::temp_dir().join(format!(
+        "goat2-probe-full-ready-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    )));
+    f.options
+        .env_set
+        .push(("GOAT2_FAKE_CODEX_READY_METHOD".into(), method.into()));
+    f.options.env_set.push((
+        "GOAT2_FAKE_CODEX_READY_PATH".into(),
+        marker.0.clone().into_os_string(),
+    ));
+    tokio::time::pause();
+    let probe = goat2_engine_codex::probe::probe_instance_full_with(&f.options, target, budget);
+    tokio::pin!(probe);
+    let ready_by = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        tokio::select! {
+            result = &mut probe => panic!("probe ended before {method}: {result:?}"),
+            _ = tokio::task::yield_now() => {}
+        }
+        if std::fs::read_to_string(&marker.0).is_ok_and(|s| s == "ready\n") {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < ready_by,
+            "fake never received {method}"
+        );
+    }
+    let started = std::time::Instant::now();
+    tokio::time::resume();
+    let result = probe.await;
+    (result, started.elapsed())
+}
+
+fn chatgpt_probe_entries(home: &str, rate_limits_reply: Option<Value>) -> Vec<Entry> {
+    let mut e = handshake(Some(home));
+    e.push(expect(
+        json!({"id": 2, "method": "account/read", "params": {}}),
+    ));
+    e.push(emit(json!({
+        "id": 2,
+        "result": {
+            "account": {"type": "chatgpt", "email": "person@example.com", "planType": "pro"},
+            "requiresOpenaiAuth": true
+        }
+    })));
+    e.push(expect(
+        json!({"id": 3, "method": "config/read", "params": {"includeLayers": false}}),
+    ));
+    e.push(emit(
+        json!({"id": 3, "result": {"config": {}, "origins": {}}}),
+    ));
+    e.push(expect(
+        json!({"id": 4, "method": "model/list", "params": {}}),
+    ));
+    e.push(emit(json!({
+        "id": 4,
+        "result": {"data": [model("gpt-6.1-terra", true, json!({}))]}
+    })));
+    e.push(expect(
+        json!({"id": 5, "method": "account/rateLimits/read"}),
+    ));
+    if let Some(reply) = rate_limits_reply {
+        e.push(emit(reply));
+    }
+    e.push(expect(
+        json!({"id": 6, "method": "model/list", "params": {}}),
+    ));
+    e.push(emit(json!({
+        "id": 6,
+        "result": {"data": [model("gpt-6.1-terra", true, json!({}))]}
+    })));
+    e
+}
+
+#[tokio::test]
+async fn chatgpt_probe_full_returns_session_and_weekly_rate_limits() {
+    use goat2_contracts::{ProviderInstanceId, UsageWindowKind};
+    use goat2_engine_api::{ProbeOptions, ProbeUsageUpdate};
+
+    let home = FreshCodexHome::new("chatgpt-limits");
+    let reply = json!({
+        "id": 5,
+        "result": {
+            "accountId": "acct-pro-1",
+            "rateLimits": {
+                "limitId": "codex",
+                "planType": "pro",
+                "primary": {"usedPercent": 42, "resetsAt": 1795953600, "windowDurationMins": 300},
+                "secondary": {"usedPercent": 15, "resetsAt": 1796558400, "windowDurationMins": 10080}
+            }
+        }
+    });
+    let outcome = factory(chatgpt_probe_entries(home.as_str(), Some(reply)))
+        .probe_instance_full(&default_target("codex"), &ProbeOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome.probe.status,
+        ServerProviderState::Ready,
+        "{:?}",
+        outcome.probe.message
+    );
+    assert_eq!(outcome.probe.models.len(), 1);
+    let ProbeUsageUpdate::Snapshot(snap) = outcome.usage else {
+        panic!("expected Snapshot, got {:?}", outcome.usage);
+    };
+    assert_eq!(snap.provider_instance_id, ProviderInstanceId::new("codex"));
+    assert_eq!(snap.account_id.as_deref(), Some("acct-pro-1"));
+    assert_eq!(snap.status, None);
+    assert!(!snap.checked_at.is_empty());
+    assert_eq!(snap.windows.len(), 2);
+    assert_eq!(snap.windows[0].kind, UsageWindowKind::Session);
+    assert_eq!(snap.windows[0].label, "Session");
+    assert_eq!(snap.windows[0].used_percent, 42.0);
+    assert_eq!(snap.windows[0].window_duration_mins, Some(300));
+    assert_eq!(snap.windows[1].kind, UsageWindowKind::Weekly);
+    assert_eq!(snap.windows[1].label, "Weekly");
+    assert_eq!(snap.windows[1].used_percent, 15.0);
+    assert_eq!(snap.windows[1].window_duration_mins, Some(10080));
+}
+
+#[tokio::test]
+async fn chatgpt_probe_full_returns_weekly_only_rate_limits() {
+    use goat2_contracts::UsageWindowKind;
+    use goat2_engine_api::{ProbeOptions, ProbeUsageUpdate};
+
+    let home = FreshCodexHome::new("chatgpt-weekly-only");
+    let reply = json!({
+        "id": 5,
+        "result": {
+            "accountId": "acct-weekly",
+            "rateLimits": {
+                "limitId": "codex",
+                "planType": "plus",
+                "primary": null,
+                "secondary": {"usedPercent": 28, "resetsAt": 1796558400, "windowDurationMins": 10080}
+            }
+        }
+    });
+    let outcome = factory(chatgpt_probe_entries(home.as_str(), Some(reply)))
+        .probe_instance_full(&default_target("codex"), &ProbeOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome.probe.status,
+        ServerProviderState::Ready,
+        "{:?}",
+        outcome.probe.message
+    );
+    let ProbeUsageUpdate::Snapshot(snap) = outcome.usage else {
+        panic!("expected Snapshot, got {:?}", outcome.usage);
+    };
+    assert_eq!(snap.account_id.as_deref(), Some("acct-weekly"));
+    assert_eq!(snap.status, None);
+    assert_eq!(snap.windows.len(), 1);
+    assert_eq!(snap.windows[0].kind, UsageWindowKind::Weekly);
+    assert_eq!(snap.windows[0].label, "Weekly");
+    assert_eq!(snap.windows[0].used_percent, 28.0);
+}
+
+#[tokio::test]
+async fn chatgpt_probe_full_marks_usage_unavailable_on_rate_limits_error() {
+    use goat2_contracts::{ProviderInstanceId, ProviderUsageStatus};
+    use goat2_engine_api::{ProbeOptions, ProbeUsageUpdate};
+
+    let home = FreshCodexHome::new("chatgpt-limits-err");
+    let reply = json!({
+        "id": 5,
+        "error": {"code": -32603, "message": "rate limits unavailable"}
+    });
+    let outcome = factory(chatgpt_probe_entries(home.as_str(), Some(reply)))
+        .probe_instance_full(&default_target("codex"), &ProbeOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome.probe.status,
+        ServerProviderState::Ready,
+        "{:?}",
+        outcome.probe.message
+    );
+    assert_eq!(outcome.probe.models.len(), 1);
+    let ProbeUsageUpdate::Snapshot(snap) = outcome.usage else {
+        panic!("expected Snapshot, got {:?}", outcome.usage);
+    };
+    assert_eq!(snap.provider_instance_id, ProviderInstanceId::new("codex"));
+    assert_eq!(snap.account_id, None);
+    assert!(snap.windows.is_empty());
+    assert_eq!(snap.status, Some(ProviderUsageStatus::Unavailable));
+    assert_eq!(snap.checked_at, outcome.probe.checked_at);
+}
+
+#[tokio::test]
+async fn chatgpt_probe_full_marks_usage_unavailable_on_rate_limits_timeout() {
+    use goat2_contracts::{ProviderInstanceId, ProviderUsageStatus};
+    use goat2_engine_api::ProbeUsageUpdate;
+
+    let home = FreshCodexHome::new("chatgpt-limits-timeout");
+    let target = default_target("codex");
+    let f = factory(chatgpt_probe_entries(home.as_str(), None));
+    let (outcome, elapsed) = probe_instance_full_after_ready(
+        f,
+        &target,
+        "account/rateLimits/read",
+        Duration::from_millis(800),
+    )
+    .await;
+    assert!(elapsed < Duration::from_secs(5), "elapsed: {elapsed:?}");
+    assert_eq!(
+        outcome.probe.status,
+        ServerProviderState::Ready,
+        "{:?}",
+        outcome.probe.message
+    );
+    assert_eq!(outcome.probe.models.len(), 1);
+    let ProbeUsageUpdate::Snapshot(snap) = outcome.usage else {
+        panic!("expected Snapshot, got {:?}", outcome.usage);
+    };
+    assert_eq!(snap.provider_instance_id, ProviderInstanceId::new("codex"));
+    assert_eq!(snap.account_id, None);
+    assert!(snap.windows.is_empty());
+    assert_eq!(snap.status, Some(ProviderUsageStatus::Unavailable));
+}
+
+#[tokio::test]
+async fn api_key_and_unauthenticated_probes_clear_usage_without_reading_rate_limits() {
+    use goat2_engine_api::{ProbeOptions, ProbeUsageUpdate};
+
+    // API-key account: Clear, and no account/rateLimits/read sent.
+    let page = json!({"data": [model("gpt-6.1-terra", true, json!({}))]});
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut f = factory(api_key_catalog(page));
+    #[cfg(unix)]
+    let api_root = fresh_dir("apikey-no-limits");
+    #[cfg(unix)]
+    let api_record = api_root.join("stdin.jsonl");
+    #[cfg(unix)]
+    {
+        f.options.program = stdin_recording_codex("apikey-no-limits", &api_record);
+    }
+    let outcome = f
+        .probe_instance_full(&default_target("codex"), &ProbeOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome.probe.status,
+        ServerProviderState::Ready,
+        "{:?}",
+        outcome.probe.message
+    );
+    assert_eq!(outcome.usage, ProbeUsageUpdate::Clear);
+    #[cfg(unix)]
+    {
+        let sent = std::fs::read_to_string(&api_record).unwrap();
+        assert!(sent.contains("\"account/read\""), "{sent}");
+        assert!(
+            !sent.contains("account/rateLimits/read"),
+            "unexpected rateLimits/read: {sent}"
+        );
+        std::fs::remove_dir_all(&api_root).unwrap();
+    }
+
+    // Unauthenticated account: Clear, and no account/rateLimits/read sent.
+    let mut e = handshake(None);
+    e.push(expect(
+        json!({"id": 2, "method": "account/read", "params": {}}),
+    ));
+    e.push(emit(
+        json!({"id": 2, "result": {"account": null, "requiresOpenaiAuth": true}}),
+    ));
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut f = factory(e);
+    #[cfg(unix)]
+    let unauth_root = fresh_dir("unauth-no-limits");
+    #[cfg(unix)]
+    let unauth_record = unauth_root.join("stdin.jsonl");
+    #[cfg(unix)]
+    {
+        f.options.program = stdin_recording_codex("unauth-no-limits", &unauth_record);
+    }
+    let outcome = f
+        .probe_instance_full(&default_target("codex"), &ProbeOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(outcome.probe.status, ServerProviderState::Error);
+    assert_eq!(
+        outcome.probe.auth.status,
+        ServerProviderAuthStatus::Unauthenticated
+    );
+    assert_eq!(outcome.usage, ProbeUsageUpdate::Clear);
+    #[cfg(unix)]
+    {
+        let sent = std::fs::read_to_string(&unauth_record).unwrap();
+        assert!(sent.contains("\"account/read\""), "{sent}");
+        assert!(
+            !sent.contains("account/rateLimits/read"),
+            "unexpected rateLimits/read: {sent}"
+        );
+        std::fs::remove_dir_all(&unauth_root).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn non_openai_route_probes_leave_usage_unchanged_without_reading_rate_limits() {
+    use goat2_engine_api::{ProbeOptions, ProbeUsageUpdate};
+
+    let cases = [
+        (
+            "proxy-base-url",
+            json!({"openai_base_url": "https://proxy.example/v1"}),
+        ),
+        ("custom-provider", json!({"model_provider": "ollama"})),
+    ];
+
+    for (name, route_config) in cases {
+        let home = FreshCodexHome::new(name);
+        let mut e = handshake_with_route(Some(home.as_str()), route_config.clone());
+        e.push(expect(
+            json!({"id": 2, "method": "account/read", "params": {}}),
+        ));
+        e.push(emit(json!({
+            "id": 2,
+            "result": {
+                "account": {"type": "chatgpt", "email": "person@example.com", "planType": "pro"},
+                "requiresOpenaiAuth": true
+            }
+        })));
+        e.push(expect(
+            json!({"id": 3, "method": "config/read", "params": {"includeLayers": false}}),
+        ));
+        e.push(emit(
+            json!({"id": 3, "result": {"config": route_config, "origins": {}}}),
+        ));
+        e.push(expect(
+            json!({"id": 4, "method": "model/list", "params": {}}),
+        ));
+        e.push(emit(json!({
+            "id": 4,
+            "result": {"data": [model("local-model", true, json!({}))]}
+        })));
+        e.push(expect(
+            json!({"id": 5, "method": "model/list", "params": {}}),
+        ));
+        e.push(emit(json!({
+            "id": 5,
+            "result": {"data": [model("local-model", true, json!({}))]}
+        })));
+
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut f = factory(e);
+        #[cfg(unix)]
+        let root = fresh_dir(name);
+        #[cfg(unix)]
+        let record = root.join("stdin.jsonl");
+        #[cfg(unix)]
+        {
+            f.options.program = stdin_recording_codex(name, &record);
+        }
+        let outcome = f
+            .probe_instance_full(&default_target("codex"), &ProbeOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            outcome.probe.status,
+            ServerProviderState::Ready,
+            "{name}: {:?}",
+            outcome.probe.message
+        );
+        assert_eq!(outcome.usage, ProbeUsageUpdate::Unchanged, "{name}");
+        #[cfg(unix)]
+        {
+            let sent = std::fs::read_to_string(&record).unwrap();
+            assert!(sent.contains("\"account/read\""), "{name}: {sent}");
+            assert!(
+                !sent.contains("account/rateLimits/read"),
+                "{name}: unexpected rateLimits/read: {sent}"
+            );
+            std::fs::remove_dir_all(&root).unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn chatgpt_probe_full_prefers_codex_limit_id_and_preserves_main_on_non_codex_only() {
+    use goat2_engine_api::{ProbeOptions, ProbeUsageUpdate};
+
+    // (a) rateLimits has non-codex limitId while rateLimitsByLimitId has "codex":
+    //     uses "codex" windows, not "gpt-5".
+    let home = FreshCodexHome::new("chatgpt-by-id-codex");
+    let reply = json!({
+        "id": 5,
+        "result": {
+            "accountId": "acct-codex",
+            "rateLimits": {
+                "limitId": "gpt-5",
+                "primary": {"usedPercent": 99, "windowDurationMins": 300}
+            },
+            "rateLimitsByLimitId": {
+                "codex": {
+                    "limitId": "codex",
+                    "primary": {"usedPercent": 18, "windowDurationMins": 300}
+                },
+                "gpt-5": {
+                    "limitId": "gpt-5",
+                    "primary": {"usedPercent": 99, "windowDurationMins": 300}
+                }
+            }
+        }
+    });
+    let outcome = factory(chatgpt_probe_entries(home.as_str(), Some(reply)))
+        .probe_instance_full(&default_target("codex"), &ProbeOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome.probe.status,
+        ServerProviderState::Ready,
+        "{:?}",
+        outcome.probe.message
+    );
+    let ProbeUsageUpdate::Snapshot(snap) = outcome.usage else {
+        panic!("expected Snapshot, got {:?}", outcome.usage);
+    };
+    assert_eq!(snap.windows.len(), 1);
+    assert_eq!(snap.windows[0].used_percent, 18.0);
+
+    // (b) rateLimits has only non-codex limitId and no "codex" entry:
+    //     returns Unchanged so an earlier main allowance is never clobbered.
+    let home = FreshCodexHome::new("chatgpt-non-codex-only");
+    let reply = json!({
+        "id": 5,
+        "result": {
+            "accountId": "acct-other",
+            "rateLimits": {
+                "limitId": "codex_other",
+                "primary": {"usedPercent": 77, "windowDurationMins": 300}
+            },
+            "rateLimitsByLimitId": {
+                "codex_other": {
+                    "limitId": "codex_other",
+                    "primary": {"usedPercent": 77, "windowDurationMins": 300}
+                }
+            }
+        }
+    });
+    let outcome = factory(chatgpt_probe_entries(home.as_str(), Some(reply)))
+        .probe_instance_full(&default_target("codex"), &ProbeOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome.probe.status,
+        ServerProviderState::Ready,
+        "{:?}",
+        outcome.probe.message
+    );
+    assert_eq!(outcome.usage, ProbeUsageUpdate::Unchanged);
+}
+
+#[tokio::test]
+async fn unreadable_config_or_no_openai_auth_skips_rate_limits_and_leaves_usage_unchanged() {
+    use goat2_engine_api::{ProbeOptions, ProbeUsageUpdate};
+
+    for (name, requires_openai_auth, config_reply) in [
+        (
+            "unreadable-config",
+            true,
+            json!({"id": 3, "error": {"code": -32000, "message": "config unavailable"}}),
+        ),
+        (
+            "no-openai-auth-required",
+            false,
+            json!({"id": 3, "result": {"config": {}, "origins": {}}}),
+        ),
+    ] {
+        let home = FreshCodexHome::new(name);
+        let mut e = handshake(Some(home.as_str()));
+        e.push(expect(
+            json!({"id": 2, "method": "account/read", "params": {}}),
+        ));
+        e.push(emit(json!({
+            "id": 2,
+            "result": {
+                "account": {"type": "chatgpt", "email": "person@example.com", "planType": "pro"},
+                "requiresOpenaiAuth": requires_openai_auth
+            }
+        })));
+        e.push(expect(
+            json!({"id": 3, "method": "config/read", "params": {"includeLayers": false}}),
+        ));
+        e.push(emit(config_reply));
+        e.push(expect(
+            json!({"id": 4, "method": "model/list", "params": {}}),
+        ));
+        e.push(emit(json!({
+            "id": 4,
+            "result": {"data": [model("gpt-6-astra", true, json!({}))], "nextCursor": null}
+        })));
+
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut f = factory(e);
+        #[cfg(unix)]
+        let root = fresh_dir(name);
+        #[cfg(unix)]
+        let record = root.join("stdin.jsonl");
+        #[cfg(unix)]
+        {
+            f.options.program = stdin_recording_codex(name, &record);
+        }
+        let outcome = f
+            .probe_instance_full(&default_target("codex"), &ProbeOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            outcome.probe.status,
+            ServerProviderState::Ready,
+            "{name}: {:?}",
+            outcome.probe.message
+        );
+        assert_eq!(outcome.usage, ProbeUsageUpdate::Unchanged, "{name}");
+        #[cfg(unix)]
+        {
+            let sent = std::fs::read_to_string(&record).unwrap();
+            assert!(sent.contains("\"account/read\""), "{name}: {sent}");
+            assert!(
+                !sent.contains("account/rateLimits/read"),
+                "{name}: unexpected rateLimits/read: {sent}"
+            );
+            std::fs::remove_dir_all(&root).unwrap();
+        }
+    }
+}

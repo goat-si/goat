@@ -15,8 +15,8 @@
 //! snapshot's checkedAt says when the windows were last verified.
 
 use goat2_contracts::{
-    ProviderInstanceId, ProviderUsageSnapshot, ProviderUsageWindow, ThreadTokenUsageSnapshot,
-    UsageWindowKind,
+    ProviderInstanceId, ProviderUsageSnapshot, ProviderUsageStatus, ProviderUsageWindow,
+    ThreadTokenUsageSnapshot, UsageWindowKind,
 };
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
@@ -224,6 +224,57 @@ pub fn windows(snapshot: &RateLimitSnapshot) -> Vec<ProviderUsageWindow> {
             .then_with(|| a.id.cmp(&b.id))
     });
     out
+}
+
+/// Whether `read` carries a main (`"codex"` or empty/absent `limitId`) rate-limit snapshot.
+///
+/// Mirrors [snapshot_from_read]'s selection: if `rateLimitsByLimitId` contains `"codex"`, that
+/// entry is checked; otherwise `rateLimits` is checked. A response with only model-specific
+/// limits returns `false` so callers preserve any earlier main allowance.
+pub fn read_has_main_limit(read: &RateLimitsRead) -> bool {
+    let selected = read
+        .rate_limits_by_limit_id
+        .as_ref()
+        .and_then(|by_id| by_id.get("codex"))
+        .unwrap_or(&read.rate_limits);
+    selected.is_main()
+}
+
+/// Build a [ProviderUsageSnapshot] directly from a one-shot `account/rateLimits/read` answer.
+pub fn snapshot_from_read(
+    instance: &ProviderInstanceId,
+    read: RateLimitsRead,
+    now_ms: i64,
+) -> ProviderUsageSnapshot {
+    let snapshot = read
+        .rate_limits_by_limit_id
+        .and_then(|mut by_id| by_id.remove("codex"))
+        .unwrap_or(read.rate_limits);
+    let windows = merge(None, snapshot)
+        .as_ref()
+        .map(windows)
+        .unwrap_or_default();
+    ProviderUsageSnapshot {
+        provider_instance_id: instance.clone(),
+        account_id: read.account_id,
+        checked_at: crate::items::rfc3339_ms(now_ms),
+        windows,
+        status: None,
+    }
+}
+
+/// Build an unavailable [ProviderUsageSnapshot] when a probe's rate-limits read fails or times out.
+pub(crate) fn unavailable_snapshot(
+    instance: &ProviderInstanceId,
+    checked_at: String,
+) -> ProviderUsageSnapshot {
+    ProviderUsageSnapshot {
+        provider_instance_id: instance.clone(),
+        account_id: None,
+        checked_at,
+        windows: Vec::new(),
+        status: Some(ProviderUsageStatus::Unavailable),
+    }
 }
 
 /// One session's view of its account's rate limits.

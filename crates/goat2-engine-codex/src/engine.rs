@@ -229,6 +229,23 @@ impl EngineFactory for CodexEngineFactory {
         Ok(result)
     }
 
+    async fn probe_instance_full(
+        &self,
+        target: &goat2_engine_api::ProviderTarget,
+        _options: &goat2_engine_api::ProbeOptions,
+    ) -> Result<goat2_engine_api::ProbeOutcome, EngineError> {
+        let mut outcome = crate::probe::probe_instance_full(&self.options, target).await;
+        if self.auth.rejected.contains(target.instance_id.as_str()) {
+            crate::probe::mark_rejected(&mut outcome.probe);
+            if outcome.probe.auth.status
+                == goat2_contracts::ServerProviderAuthStatus::Unauthenticated
+            {
+                outcome.usage = goat2_engine_api::ProbeUsageUpdate::Clear;
+            }
+        }
+        Ok(outcome)
+    }
+
     /// GOAT signs in to Codex through Codex's own login (src/auth.rs); install comes later.
     fn setup(&self) -> goat2_contracts::ProviderSetup {
         goat2_contracts::ProviderSetup {

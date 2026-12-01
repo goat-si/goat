@@ -11,16 +11,18 @@
 //!   `codexModelDefaults.ts`, `CodexModelOptionDefaults.ts`, `CodexProviderAccount.ts`,
 //!   `packages/shared/src/model.ts:387-393`, `packages/contracts/src/model.ts:129-134`.
 //!
-//! Not carried: usage limits, skills, slash commands and the OpenCodex route (GOAT 2's probe
-//! result has no field for them) and custom models (host settings).
+//! Usage limits are read via `account/rateLimits/read` during discovery for native-OpenAI ChatGPT
+//! accounts and returned alongside the probe result in [ProbeOutcome].
+//! Not carried: skills, slash commands and the OpenCodex route (GOAT 2's probe result has no field
+//! for them) and custom models (host settings).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use goat2_contracts::{
-    ModelCapabilities, ProviderOptionChoice, ProviderOptionDescriptor, ProviderProbeResult,
-    ServerProviderAuth, ServerProviderAuthStatus, ServerProviderCli, ServerProviderModel,
-    ServerProviderState,
+    ModelCapabilities, ProviderInstanceId, ProviderOptionChoice, ProviderOptionDescriptor,
+    ProviderProbeResult, ServerProviderAuth, ServerProviderAuthStatus, ServerProviderCli,
+    ServerProviderModel, ServerProviderState,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -35,7 +37,7 @@ use crate::process::{ChildProcess, Launch};
 use crate::protocol::client::InitializeParams;
 use crate::protocol::methods;
 use crate::transport::Connection;
-use goat2_engine_api::{ProviderTarget, now_ms};
+use goat2_engine_api::{ProbeOutcome, ProbeUsageUpdate, ProviderTarget, now_ms};
 
 /// v1 `CODEX_AUTH_PROBE_TIMEOUT_MS`: handshake plus account and models can exceed 10 s.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
@@ -58,15 +60,16 @@ const FORCE_KILL_AFTER: Duration = Duration::from_secs(2);
 
 /// [probe] with an explicit budget (tests).
 pub async fn probe_with(options: &CodexEngineOptions, budget: Duration) -> ProviderProbeResult {
-    let result = probe_layout(
+    let outcome = probe_layout_full(
         options,
+        None,
         None,
         LoginHint::Home(codex_home_setting(options)),
         budget,
         &Redactor::default(),
     )
     .await;
-    without_credentials(result)
+    without_credentials(outcome.probe)
 }
 
 /// What the sign-in message names (v1 `accountProbeStatus` names the CODEX_HOME setting).
@@ -95,6 +98,25 @@ pub async fn probe_instance_with(
     target: &ProviderTarget,
     budget: Duration,
 ) -> ProviderProbeResult {
+    probe_instance_full_with(options, target, budget)
+        .await
+        .probe
+}
+
+/// [probe_instance] returning both the probe status and any usage-limits update.
+pub async fn probe_instance_full(
+    options: &CodexEngineOptions,
+    target: &ProviderTarget,
+) -> ProbeOutcome {
+    probe_instance_full_with(options, target, PROBE_TIMEOUT).await
+}
+
+/// [probe_instance_full] with an explicit budget (tests).
+pub async fn probe_instance_full_with(
+    options: &CodexEngineOptions,
+    target: &ProviderTarget,
+    budget: Duration,
+) -> ProbeOutcome {
     // The shared home comes from the factory's own settings: an instance's environment
     // cannot move it.
     let layout = instance_layout(options, Some(target));
@@ -109,21 +131,35 @@ pub async fn probe_instance_with(
     let laid_out = layout.as_ref().map(materialize).transpose();
     // After the layout, so the home exists and its canonical spelling is known too.
     let redact = Redactor::for_layout(layout.as_ref());
-    let result = match laid_out {
+    let mut outcome = match laid_out {
         Err(message) => {
             let binary_path = resolve_binary(&options.program, &options);
-            failed(
-                rfc3339_now(),
-                binary_path.is_some(),
-                None,
-                None,
-                binary_path,
-                message,
-            )
+            ProbeOutcome {
+                probe: failed(
+                    rfc3339_now(),
+                    binary_path.is_some(),
+                    None,
+                    None,
+                    binary_path,
+                    message,
+                ),
+                usage: ProbeUsageUpdate::Unchanged,
+            }
         }
-        Ok(_) => probe_layout(&options, layout.as_ref(), hint, budget, &redact).await,
+        Ok(_) => {
+            probe_layout_full(
+                &options,
+                Some(&target.instance_id),
+                layout.as_ref(),
+                hint,
+                budget,
+                &redact,
+            )
+            .await
+        }
     };
-    without_credentials(without_private_home(result, &redact))
+    outcome.probe = without_credentials(without_private_home(outcome.probe, &redact));
+    outcome
 }
 
 /// The probe message can carry Codex's stderr or an RPC message: credential-shaped tokens are
@@ -192,13 +228,14 @@ fn without_private_home(mut result: ProviderProbeResult, redact: &Redactor) -> P
     result
 }
 
-async fn probe_layout(
+async fn probe_layout_full(
     options: &CodexEngineOptions,
+    instance_id: Option<&ProviderInstanceId>,
     layout: Option<&HomeLayout>,
     login_hint: LoginHint,
     budget: Duration,
     redact: &Redactor,
-) -> ProviderProbeResult {
+) -> ProbeOutcome {
     let checked_at = rfc3339_now();
     let program = options.program.clone();
     let binary_path = resolve_binary(&program, options);
@@ -210,38 +247,47 @@ async fn probe_layout(
     let mut child = match ChildProcess::spawn(&launch) {
         Ok(child) => child,
         Err(error) if command_missing(&error, binary_path.as_deref(), &cwd) => {
-            return failed(
-                checked_at,
-                false,
-                Some(ServerProviderCli::Missing),
-                None,
-                binary_path,
-                could_not_start(&program),
-            );
+            return ProbeOutcome {
+                probe: failed(
+                    checked_at,
+                    false,
+                    Some(ServerProviderCli::Missing),
+                    None,
+                    binary_path,
+                    could_not_start(&program),
+                ),
+                usage: ProbeUsageUpdate::Unchanged,
+            };
         }
         Err(error) => {
-            return failure_after_version(
+            return ProbeOutcome {
+                probe: failure_after_version(
+                    options,
+                    &program,
+                    &cwd,
+                    checked_at,
+                    binary_path,
+                    format!("Codex app-server provider probe failed: {error}."),
+                )
+                .await,
+                usage: ProbeUsageUpdate::Unchanged,
+            };
+        }
+    };
+    let (Some(stdin), Some(stdout)) = (child.take_stdin(), child.take_stdout()) else {
+        child.kill_group();
+        return ProbeOutcome {
+            probe: failure_after_version(
                 options,
                 &program,
                 &cwd,
                 checked_at,
                 binary_path,
-                format!("Codex app-server provider probe failed: {error}."),
+                "Codex app-server provider probe failed: no stdio.".into(),
             )
-            .await;
-        }
-    };
-    let (Some(stdin), Some(stdout)) = (child.take_stdin(), child.take_stdout()) else {
-        child.kill_group();
-        return failure_after_version(
-            options,
-            &program,
-            &cwd,
-            checked_at,
-            binary_path,
-            "Codex app-server provider probe failed: no stdio.".into(),
-        )
-        .await;
+            .await,
+            usage: ProbeUsageUpdate::Unchanged,
+        };
     };
     let (conn, mut inbound) =
         Connection::start_with(stdin, stdout, None, options.transport.clone());
@@ -263,16 +309,19 @@ async fn probe_layout(
     child.terminate_group().await;
     drain.abort();
     match outcome {
-        Err(_) => failed(
-            checked_at,
-            true,
-            None,
-            None,
-            binary_path,
-            "Timed out while checking Codex app-server provider status.".into(),
-        ),
-        Ok(Err(error)) => {
-            failure_after_version(
+        Err(_) => ProbeOutcome {
+            probe: failed(
+                checked_at,
+                true,
+                None,
+                None,
+                binary_path,
+                "Timed out while checking Codex app-server provider status.".into(),
+            ),
+            usage: ProbeUsageUpdate::Unchanged,
+        },
+        Ok(Err(error)) => ProbeOutcome {
+            probe: failure_after_version(
                 options,
                 &program,
                 &cwd,
@@ -280,15 +329,70 @@ async fn probe_layout(
                 binary_path,
                 format!("Codex app-server provider probe failed: {error}."),
             )
-            .await
+            .await,
+            usage: ProbeUsageUpdate::Unchanged,
+        },
+        Ok(Ok(mut snapshot)) => {
+            let usage = usage_from_snapshot(instance_id, &mut snapshot, &checked_at);
+            let probe = from_snapshot(
+                snapshot,
+                login_hint,
+                checked_at,
+                binary_path,
+                has_env_openai_api_key(options),
+            );
+            ProbeOutcome { probe, usage }
         }
-        Ok(Ok(snapshot)) => from_snapshot(
-            snapshot,
-            login_hint,
-            checked_at,
-            binary_path,
-            has_env_openai_api_key(options),
-        ),
+    }
+}
+
+fn usage_from_snapshot(
+    instance_id: Option<&ProviderInstanceId>,
+    snapshot: &mut Snapshot,
+    checked_at: &str,
+) -> ProbeUsageUpdate {
+    let Some(instance_id) = instance_id else {
+        return ProbeUsageUpdate::Unchanged;
+    };
+    let effective = snapshot.effective_base_url.as_deref();
+    if snapshot.non_openai_route
+        || routes_away_from_openai(effective)
+        || snapshot
+            .config
+            .as_ref()
+            .is_some_and(|c| !routes_to_native_openai(c))
+    {
+        return ProbeUsageUpdate::Unchanged;
+    }
+    if snapshot.account.account_type() == Some("chatgpt") {
+        // v1 codexRoutesSpendNativeQuota (CodexProviderAccount.ts:119-123): only record native
+        // quota when OpenAI auth is required and config was read cleanly.
+        if !snapshot.account.requires_openai_auth || snapshot.config.is_none() {
+            return ProbeUsageUpdate::Unchanged;
+        }
+        match snapshot.rate_limits.take() {
+            Some(Ok((read, read_at_ms))) => {
+                if !crate::usage::read_has_main_limit(&read) {
+                    ProbeUsageUpdate::Unchanged
+                } else {
+                    ProbeUsageUpdate::Snapshot(crate::usage::snapshot_from_read(
+                        instance_id,
+                        read,
+                        read_at_ms,
+                    ))
+                }
+            }
+            Some(Err(_)) | None => ProbeUsageUpdate::Snapshot(crate::usage::unavailable_snapshot(
+                instance_id,
+                checked_at.to_string(),
+            )),
+        }
+    } else if snapshot.account.account_type().is_some()
+        || (snapshot.account.account.is_none() && snapshot.account.requires_openai_auth)
+    {
+        ProbeUsageUpdate::Clear
+    } else {
+        ProbeUsageUpdate::Unchanged
     }
 }
 
@@ -304,10 +408,15 @@ struct Snapshot {
     account: AccountResponse,
     /// v1 `effectiveBaseUrl`: the endpoint the config Codex read for the cwd selects.
     effective_base_url: Option<String>,
+    /// Whether the cwd route config already selects a non-OpenAI endpoint/provider.
+    non_openai_route: bool,
     /// None when the catalog did not arrive within the discovery deadline.
     models: Option<Vec<ServerProviderModel>>,
     /// `config/read` `config` (no cwd); None when unread.
     config: Option<Value>,
+    /// `account/rateLimits/read` answer and answer timestamp (ms) for native-OpenAI ChatGPT
+    /// accounts; `None` when unread.
+    rate_limits: Option<Result<(crate::usage::RateLimitsRead, i64), String>>,
 }
 
 /// A JSON object decoded as `T`. serde lets a JSON array fill a struct by position (and an
@@ -510,6 +619,10 @@ async fn discover(
     let effective_base_url = route_config
         .as_ref()
         .and_then(|c| read_effective_base_url(c, openai_base_url_env(options).as_deref()));
+    let non_openai_route = routes_away_from_openai(effective_base_url.as_deref())
+        || route_config
+            .as_ref()
+            .is_some_and(|c| !routes_to_native_openai(c));
     let account_value = conn
         .request_value("account/read", &json!({}))
         .await
@@ -526,21 +639,46 @@ async fn discover(
             version,
             account,
             effective_base_url,
+            non_openai_route,
             models: Some(Vec::new()),
             config: None,
+            rate_limits: None,
         });
     }
     // v1 runs these together under the discovery deadline (CodexProvider.ts:535-600); the
-    // config read has its own 3 s cap.
-    let config_read = async {
-        timeout_at(
+    // config read has its own 3 s cap and gates account/rateLimits/read on a readable native
+    // OpenAI config with OpenAI auth required (v1 codexRoutesSpendNativeQuota).
+    let config_and_rate_limits = async {
+        let config = timeout_at(
             discovery_deadline.min(Instant::now() + CONFIG_TIMEOUT),
             conn.request_value(methods::CONFIG_READ, &json!({ "includeLayers": false })),
         )
         .await
         .ok()
         .and_then(Result::ok)
-        .and_then(read_config)
+        .and_then(read_config);
+        let native_quota = account.account_type() == Some("chatgpt")
+            && account.requires_openai_auth
+            && !non_openai_route
+            && config.as_ref().is_some_and(routes_to_native_openai);
+        let rate_limits = if native_quota {
+            match timeout_at(
+                discovery_deadline,
+                conn.request::<_, crate::usage::RateLimitsRead>(
+                    methods::ACCOUNT_RATE_LIMITS_READ,
+                    &Value::Null,
+                ),
+            )
+            .await
+            {
+                Ok(Ok(read)) => Some(Ok((read, now_ms()))),
+                Ok(Err(error)) => Some(Err(error.to_string())),
+                Err(_) => Some(Err("timed out".into())),
+            }
+        } else {
+            None
+        };
+        (config, rate_limits)
     };
     let model_list = async {
         if account.account_type() == Some("chatgpt") {
@@ -556,13 +694,15 @@ async fn discover(
             deadline_models(conn, discovery_deadline, redact).await
         }
     };
-    let (config, models) = tokio::join!(config_read, model_list);
+    let ((config, rate_limits), models) = tokio::join!(config_and_rate_limits, model_list);
     Ok(Snapshot {
         version,
         account,
         effective_base_url,
+        non_openai_route,
         models: models?,
         config,
+        rate_limits,
     })
 }
 

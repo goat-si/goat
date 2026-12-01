@@ -2700,6 +2700,7 @@ impl Inner {
             _ => {}
         }
         self.scrub_goat_target(&mut body);
+        self.scrub_file_change_patch(&mut body);
         let mut item = self.item(state, &turn_id, tool_id, Some(tool_id), status, body);
         item.title = Some(call.name.clone());
         if let Some((ordinal, started_at)) = call.started {
@@ -2736,6 +2737,13 @@ impl Inner {
         }
     }
 
+    /// Scrub session-scoped secrets (MCP bearer token and instance external-MCP needles) out of a
+    /// `FileChange` inline patch and re-check the 64 KiB cap, on running, completed, and turn-end
+    /// closed rows alike.
+    fn scrub_file_change_patch(&self, body: &mut TurnItemBody) {
+        items::scrub_file_change_patch(body, |text| self.tool_redaction.scrub_output_text(text));
+    }
+
     /// Whether a tool call shows as a running item while it runs (v1 ensureToolCallStarted from
     /// the root assistant frame, ClaudeAdapterV2.ts:7531-7573). Not the subagent launch (a
     /// subagent row), and not the calls projected as something else: the question and plan
@@ -2762,6 +2770,7 @@ impl Inner {
         }
         let mut body = items::tool_body(&call.name, &call.input, None, false);
         self.scrub_goat_target(&mut body);
+        self.scrub_file_change_patch(&mut body);
         let mut item = self.item(
             state,
             turn_id,
@@ -2798,6 +2807,7 @@ impl Inner {
             let failed = matches!(status, TurnItemStatus::Failed);
             let mut body = items::tool_body(&call.name, &call.input, None, failed);
             self.scrub_goat_target(&mut body);
+            self.scrub_file_change_patch(&mut body);
             let mut item = self.item(
                 state,
                 &turn.id,
@@ -5245,13 +5255,16 @@ for line in sys.stdin:
 mod tool_redaction_tests {
     use super::*;
 
-    fn test_inner(mcp_token: &str, extra_secrets: &[&str]) -> Inner {
+    fn test_inner_with_events(
+        mcp_token: &str,
+        extra_secrets: &[&str],
+    ) -> (Inner, mpsc::UnboundedReceiver<EngineEvent>) {
         let extra_secret_needles: Vec<String> =
             extra_secrets.iter().map(|s| (*s).to_owned()).collect();
         let tool_redaction = ToolRedaction::new(mcp_token, None)
             .with_extra_secrets(extra_secret_needles.iter().map(String::as_str));
-        let (events, _events_rx) = mpsc::unbounded_channel();
-        Inner {
+        let (events, events_rx) = mpsc::unbounded_channel();
+        let inner = Inner {
             options: ClaudeEngineOptions::default(),
             launch: LaunchOptions::default(),
             thread_id: ThreadId::from("thr-redaction-test"),
@@ -5310,7 +5323,12 @@ mod tool_redaction_tests {
             generation: AtomicU64::new(0),
             next_request: AtomicU64::new(0),
             pgid: AtomicU32::new(0),
-        }
+        };
+        (inner, events_rx)
+    }
+
+    fn test_inner(mcp_token: &str, extra_secrets: &[&str]) -> Inner {
+        test_inner_with_events(mcp_token, extra_secrets).0
     }
 
     fn goat_call_body(input: Value) -> TurnItemBody {
@@ -5414,6 +5432,130 @@ mod tool_redaction_tests {
         assert_eq!(
             cmd_out,
             "commit 0123456789abcdef0123456789abcdef01234567 with [redacted] and [REDACTED]"
+        );
+    }
+
+    #[test]
+    fn file_change_patch_scrubs_session_needles_across_start_complete_and_turn_end() {
+        let session_tok = "goat-session-tok-123";
+        let extra_secret = "q7Zx91LmPp44UnshapedNeedle";
+        let (inner, mut rx) = test_inner_with_events(session_tok, &[extra_secret]);
+        let edit_input = json!({
+            "file_path": "/repo/.env.local",
+            "old_string": format!("OLD_MCP={session_tok}\n"),
+            "new_string": format!("SVC_TOKEN={extra_secret}\n")
+        });
+
+        let mut turn = Turn {
+            id: "turn-1".into(),
+            confirmed: true,
+            interrupted: false,
+            steered: false,
+            steers: HashMap::new(),
+            tools: HashMap::from([
+                (
+                    "tool-complete".into(),
+                    ToolCall {
+                        name: "Edit".into(),
+                        input: edit_input.clone(),
+                        started: None,
+                    },
+                ),
+                (
+                    "tool-interrupted".into(),
+                    ToolCall {
+                        name: "Edit".into(),
+                        input: edit_input,
+                        started: None,
+                    },
+                ),
+            ]),
+            held_text: None,
+            blocks: HashMap::new(),
+            stream_message: None,
+            stream_usage: None,
+            last_usage: None,
+            auto_compact_window: None,
+            held_for_interrupt: None,
+            saw_text: false,
+            auth_failure: false,
+            usage_limit: false,
+            held_result: None,
+            absorbed_result: false,
+            prompt_uuid: None,
+            prompt_started: true,
+            run_id: None,
+            started_reported: true,
+        };
+
+        {
+            let mut state = inner.state.lock().unwrap();
+            state.turn = Some(turn);
+            inner.start_tool(&mut state, "turn-1", "tool-complete");
+            inner.start_tool(&mut state, "turn-1", "tool-interrupted");
+            inner.complete_tool(&mut state, "tool-complete", None, None, false);
+            turn = state.turn.take().unwrap();
+            inner.end_open_tools(&mut state, &mut turn, TurnItemStatus::Interrupted);
+        }
+
+        let mut patches = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                EngineEvent::ItemStarted { item, .. } | EngineEvent::ItemCompleted { item, .. } => {
+                    let TurnItemBody::FileChange {
+                        patch: Some(patch),
+                        patch_omitted: None,
+                        ..
+                    } = item.body
+                    else {
+                        panic!("expected redacted FileChange patch, got {:?}", item.body);
+                    };
+                    patches.push(patch);
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(patches.len(), 4, "expected 2 ItemStarted + 2 ItemCompleted");
+        for patch in &patches {
+            assert!(
+                !patch.contains(session_tok),
+                "session token leaked: {patch}"
+            );
+            assert!(
+                !patch.contains(extra_secret),
+                "extra needle leaked: {patch}"
+            );
+            assert!(patch.contains("-OLD_MCP=[redacted]"), "{patch}");
+            assert!(patch.contains("+SVC_TOKEN=[redacted]"), "{patch}");
+        }
+
+        // Re-check 64 KiB cap if session-needle replacement grows a patch past the limit.
+        let short_needle = "X";
+        let (cap_inner, _) = test_inner_with_events(session_tok, &[short_needle]);
+        let near_cap = format!(
+            "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -0,0 +1,1 @@\n+{}",
+            "X".repeat(items::FILE_CHANGE_PATCH_MAX_BYTES / 2)
+        );
+        let mut cap_body = TurnItemBody::FileChange {
+            file_name: "f".into(),
+            additions: Some(1),
+            deletions: Some(0),
+            diff_str: None,
+            patch: Some(near_cap),
+            patch_omitted: None,
+            changes: None,
+        };
+        cap_inner.scrub_file_change_patch(&mut cap_body);
+        assert!(
+            matches!(
+                cap_body,
+                TurnItemBody::FileChange {
+                    patch: None,
+                    patch_omitted: Some(true),
+                    ..
+                }
+            ),
+            "oversized post-session-redaction patch must be omitted: {cap_body:?}"
         );
     }
 }
