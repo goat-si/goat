@@ -767,6 +767,7 @@ async fn start_launched(
         early: Vec::new(),
         pending: HashMap::new(),
         allowance: SessionAllowance::default(),
+        subagent_allowances: HashMap::new(),
         file_change_kinds: HashMap::new(),
         steers: HashMap::new(),
         next_steer: 0,
@@ -1403,6 +1404,9 @@ struct Pending {
     /// allowance only into that same set, so A -> B -> A cannot revive it (v1 binds answers to
     /// the request's approval set, CodexAdapterV2.ts:1144-1170).
     allowance_epoch: u64,
+    /// The native subagent's Codex thread the request came from; its session allowance is its
+    /// own (v1 `sessionAllowance(payload.threadId, ...)`, CodexAdapterV2.ts:1160-1171).
+    subagent_thread: Option<String>,
 }
 
 const SETTLED_RING: usize = 64;
@@ -1453,6 +1457,9 @@ struct Actor {
     early: Vec<Inbound>,
     pending: HashMap<String, Pending>,
     allowance: SessionAllowance,
+    /// Session allowances of native subagents' threads, each its own (v1 sessionApprovals by
+    /// native thread id).
+    subagent_allowances: HashMap<String, SessionAllowance>,
     file_change_kinds: HashMap<String, Vec<(String, Value)>>,
     steers: HashMap<u64, WaitingSteer>,
     next_steer: u64,
@@ -1707,6 +1714,7 @@ impl Actor {
         // every session allowance, so A -> B -> A does not bring A's allowances back.
         if settings.runtime_mode != self.runtime_mode {
             self.allowance = SessionAllowance::default();
+            self.subagent_allowances.clear();
             self.allowance_epoch += 1;
         }
         self.runtime_mode = settings.runtime_mode.clone();
@@ -2086,7 +2094,10 @@ impl Actor {
             && approvals::records_session_allowance(outcome)
             && pending.allowance_epoch == self.allowance_epoch
         {
-            self.allowance.kinds_for(mode).insert(kind);
+            let thread = pending.subagent_thread.clone();
+            self.allowance_for(thread.as_deref())
+                .kinds_for(mode)
+                .insert(kind);
         }
         self.pending.remove(key);
         Ok(())
@@ -2783,17 +2794,39 @@ impl Actor {
         }
     }
 
+    /// The session allowance a request's answers record into: this thread's, or a native
+    /// subagent thread's own.
+    fn allowance_for(&mut self, subagent_thread: Option<&str>) -> &mut SessionAllowance {
+        match subagent_thread {
+            Some(thread) => self
+                .subagent_allowances
+                .entry(thread.to_string())
+                .or_default(),
+            None => &mut self.allowance,
+        }
+    }
+
     fn on_request(&mut self, id: RpcId, request: ServerRequest) {
         let turn = request.turn_id().map(str::to_string);
         let owned_turn = self.owned.as_ref().map(|o| o.turn_id.clone());
+        // v1 approvalOwnerCodexTurn (CodexAdapterV2.ts:485-498, 3590): a native subagent's request
+        // belongs to the GOAT turn its work runs under, which v1 reparents to the parent thread's
+        // active turn (CodexSubagents.reparent). With no GOAT turn running it is a session-level
+        // request (EngineEvent::SessionRequestOpened), so the host still shows it.
+        let subagent_thread = (request.thread_id() != self.codex_thread
+            && self.subagents.is_known(request.thread_id()))
+        .then(|| request.thread_id().to_string());
         // v1: requests are handled in the context of the active turn they name (elicitations
         // without a turn use the thread's active turn).
         let context = match (&turn, &owned_turn) {
-            (Some(t), Some(o)) if t == o => Some(o.clone()),
-            (None, Some(o)) if matches!(request, ServerRequest::Elicitation(_)) => Some(o.clone()),
+            _ if subagent_thread.is_some() => Some(owned_turn.clone()),
+            (Some(t), Some(o)) if t == o => Some(Some(o.clone())),
+            (None, Some(o)) if matches!(request, ServerRequest::Elicitation(_)) => {
+                Some(Some(o.clone()))
+            }
             _ => None,
         };
-        let Some(turn_id) = context else {
+        let Some(in_turn) = context else {
             match request {
                 ServerRequest::Elicitation(_) => {
                     let _ = self.conn.respond(&id, json!({ "action": "cancel" }));
@@ -2817,11 +2850,21 @@ impl Actor {
         };
         // A request for the turn GOAT started proves it runs: its TurnStarted comes first, also
         // when the request is answered here without reaching the host (full-access approval).
-        self.announce();
+        if in_turn.is_some() {
+            self.announce();
+        }
+        // The waiting item names the GOAT turn it shows in; a session-level one names the
+        // subagent's own turn.
+        let turn_id = in_turn.clone().or_else(|| turn.clone()).unwrap_or_default();
         let mode = self.runtime_mode.clone();
         let key = format!("codex:{}:{id}", self.process_generation);
         let request_id = RequestId::new(key.clone());
-        let ordinal = self.owned.as_ref().map(|o| o.ordinal).unwrap_or(0);
+        let ordinal = self
+            .owned
+            .as_ref()
+            .filter(|_| in_turn.is_some())
+            .map(|o| o.ordinal)
+            .unwrap_or(0);
         let now = now_ms();
         let (item, kind, pending_kind) = match request {
             ServerRequest::CommandApproval(p) => {
@@ -2830,7 +2873,7 @@ impl Actor {
                     return;
                 }
                 if self
-                    .allowance
+                    .allowance_for(subagent_thread.as_deref())
                     .kinds_for(mode)
                     .contains(&ProviderRequestKind::Command)
                 {
@@ -2860,7 +2903,7 @@ impl Actor {
             }
             ServerRequest::FileChangeApproval(p) => {
                 if self
-                    .allowance
+                    .allowance_for(subagent_thread.as_deref())
                     .kinds_for(mode)
                     .contains(&ProviderRequestKind::FileChange)
                 {
@@ -2973,7 +3016,9 @@ impl Actor {
                 )
             }
         };
-        if let Some(owned) = self.owned.as_mut() {
+        if in_turn.is_some()
+            && let Some(owned) = self.owned.as_mut()
+        {
             owned.ordinal += 1;
         }
         self.idle_deadline = None;
@@ -2983,16 +3028,26 @@ impl Actor {
                 rpc_id: id,
                 kind: pending_kind,
                 allowance_epoch: self.allowance_epoch,
+                subagent_thread,
             },
         );
         let summary = approvals::summary(&item);
-        self.emit(EngineEvent::RequestOpened {
-            turn_id,
-            key,
-            item_id: Some(item.id.clone()),
-            kind,
-            summary,
-            item: Some(Box::new(item)),
+        self.emit(match in_turn {
+            Some(turn_id) => EngineEvent::RequestOpened {
+                turn_id,
+                key,
+                item_id: Some(item.id.clone()),
+                kind,
+                summary,
+                item: Some(Box::new(item)),
+            },
+            None => EngineEvent::SessionRequestOpened {
+                key,
+                item_id: Some(item.id.clone()),
+                kind,
+                summary,
+                item: Some(Box::new(item)),
+            },
         });
     }
 

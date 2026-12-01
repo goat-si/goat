@@ -3225,3 +3225,120 @@ async fn a_finished_command_and_tool_carry_their_output_without_the_session_toke
     assert!(items[1].get("outputOmitted").is_none());
     finish(h).await;
 }
+
+/// v1 approvalOwnerCodexTurn (CodexAdapterV2.ts:485-498, 3590) @ 916b5ccc1b2: a native subagent's
+/// approval shows in the GOAT turn its work runs under, its session allowance is its own thread's
+/// (v1 sessionAllowance by native thread id, :1160-1171), and once no GOAT turn runs it is a
+/// session-level request instead of Codex's "no active turn context" error (audit #14).
+#[tokio::test]
+async fn a_subagents_approval_reaches_the_person_in_the_running_turn_or_the_session() {
+    let t = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&t);
+    let turn = recorded_turn(&t);
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("turn/started"));
+    entries.push(item_event(
+        "item/started",
+        &thread,
+        &turn,
+        spawn_call("spawn-1", "inProgress", &thread, &[], json!({})),
+    ));
+    entries.push(item_event(
+        "item/completed",
+        &thread,
+        &turn,
+        spawn_call("spawn-1", "completed", &thread, &["child-1"], json!({})),
+    ));
+    entries.push(child_turn_started("child-1", "ct-1"));
+    let approval = |id: u64, item: &str| {
+        emit(
+            json!({"id": id, "method": "item/commandExecution/requestApproval", "params": {
+            "threadId": "child-1", "turnId": "ct-1", "itemId": item, "startedAtMs": 1, "command": "ls"}}),
+        )
+    };
+    entries.push(approval(9, "c-9"));
+    entries.push(expect(
+        json!({"id": 9, "result": {"decision": "acceptForSession"}}),
+    ));
+    // The child's own session allowance answers its next command at once.
+    entries.push(approval(10, "c-10"));
+    entries.push(expect(
+        json!({"id": 10, "result": {"decision": "acceptForSession"}}),
+    ));
+    entries.push(thread_idle(&thread));
+    entries.push(turn_completed(&thread, &turn, "completed"));
+    // No GOAT turn runs now: the child's file change is a session-level request.
+    entries.push(emit(
+        json!({"id": 11, "method": "item/fileChange/requestApproval", "params": {
+        "threadId": "child-1", "turnId": "ct-1", "itemId": "fc-11"}}),
+    ));
+    entries.push(expect(json!({"id": 11, "result": {"decision": "decline"}})));
+    // Sent only once the fake saw that answer.
+    entries.push(emit(
+        json!({"method": "account/rateLimits/updated", "params": {"rateLimits": {
+        "limitId": "codex", "primary": {"usedPercent": 5, "windowDurationMins": 300}}}}),
+    ));
+    let t = synthetic("subagent-approvals", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    accepted(
+        h.session
+            .start_turn(
+                input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+                &settings(RuntimeMode::ApprovalRequired),
+            )
+            .await,
+    );
+    let opened = until(&mut h, |e| matches!(e, EngineEvent::RequestOpened { .. })).await;
+    let Some(EngineEvent::RequestOpened {
+        turn_id, key, kind, ..
+    }) = opened.last().cloned()
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        turn_id, turn,
+        "shown in the GOAT turn the subagent works under"
+    );
+    assert_eq!(kind, RequestKind::Approval);
+    let answer = |outcome| RequestAnswer {
+        outcome,
+        text: None,
+        answers: None,
+    };
+    h.session
+        .answer_request(&key, answer(RequestOutcome::AcceptForSession))
+        .await
+        .unwrap();
+    let rest = until(&mut h, |e| {
+        matches!(e, EngineEvent::SessionRequestOpened { .. })
+    })
+    .await;
+    assert!(
+        !rest
+            .iter()
+            .any(|e| matches!(e, EngineEvent::RequestOpened { .. })),
+        "the second command was answered by the child's allowance: {rest:#?}"
+    );
+    assert!(
+        rest.iter()
+            .any(|e| matches!(e, EngineEvent::TurnFinished { .. }))
+    );
+    let Some(EngineEvent::SessionRequestOpened {
+        key, kind, item, ..
+    }) = rest.last().cloned()
+    else {
+        unreachable!()
+    };
+    assert_eq!(kind, RequestKind::Approval);
+    assert!(item.is_some());
+    h.session
+        .answer_request(&key, answer(RequestOutcome::Decline))
+        .await
+        .unwrap();
+    until(&mut h, |e| matches!(e, EngineEvent::ProviderUsage { .. })).await;
+    // The working subagent ends with the process before Exited (src/subagents.rs end_all).
+    h.session.shutdown().await;
+    let end = until(&mut h, |e| matches!(e, EngineEvent::Exited { .. })).await;
+    assert!(
+        matches!(end.last(), Some(EngineEvent::Exited { reason }) if reason == "shut down by GOAT")
+    );
+}

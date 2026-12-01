@@ -488,6 +488,17 @@ impl ServerRequest {
         }
     }
 
+    /// The Codex thread the request comes from (this session's thread, or a native subagent's).
+    pub fn thread_id(&self) -> &str {
+        match self {
+            Self::CommandApproval(p) => &p.thread_id,
+            Self::FileChangeApproval(p) => &p.thread_id,
+            Self::PermissionsApproval(p) => &p.thread_id,
+            Self::UserInput(p) => &p.thread_id,
+            Self::Elicitation(p) => &p.thread_id,
+        }
+    }
+
     /// The turn the request belongs to. Elicitations may not name one.
     pub fn turn_id(&self) -> Option<&str> {
         match self {
