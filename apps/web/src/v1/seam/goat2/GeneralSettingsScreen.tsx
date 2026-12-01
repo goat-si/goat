@@ -5,10 +5,10 @@
 //   ToolCallVisibilityRow, timestampFormat, Composer preferences (showSkillsInSlashMenu, composerRichTextEnabled,
 //   sendShortcut, followUpBehavior), and thread Confirmations (confirmThreadUnpin, confirmThreadArchive,
 //   confirmThreadDelete) are live; confirmQuit (Quit shortcut behavior) is persisted locally awaiting desktop shell wiring.
-// - Persisted Snooze & Usage-limit preferences (generalSnoozePrefs.ts, adapted from GOAT 1
-//   SnoozeSettingsSections.tsx & SnoozePresetsSettings.tsx @916b5ccc1b2, MIT; docs/PROVENANCE.md):
-//   snoozePresets is live in both the sidebar snooze menu button and thread row context menu;
-//   usage-limit auto-resume/snooze toggles are stored locally until host usage-limit runtime lands.
+// - Host-backed Snooze & Usage-limit settings (generalSnoozePrefs.ts over HostSettings, C5-32; adapted from GOAT 1
+//   SnoozeSettingsSections.tsx & SnoozePresetsSettings.tsx @916b5ccc1b2, MIT; docs/PROVENANCE.md): snoozePresets drive
+//   the sidebar snooze menu button and the thread row menu; the two usage-limit switches are saved on the host (the
+//   worker that acts on them is a later host slice).
 import type { SnoozePresetSetting } from "@goat/contracts";
 import {
   DEFAULT_CLIENT_SETTINGS,
@@ -79,7 +79,7 @@ import {
   sortSnoozeRows,
   splitMinutes,
   updateSnoozeSettings,
-  useSnoozeSettings,
+  useSnoozeSettingsStore,
   withSnoozeWhen,
   type DurationUnit,
   type GeneralSnoozeSettings,
@@ -433,40 +433,44 @@ function LanguageRow() {
 
 /** Adapted from GOAT v1 SnoozeSettingsSections.tsx & SnoozePresetsSettings.tsx @916b5ccc1b2. */
 function SnoozeSettingsSections() {
-  const snooze = useSnoozeSettings();
+  // Host-backed (C5-32): the values are the host's; a save goes through update_settings.
+  const snoozeStore = useSnoozeSettingsStore();
+  const snooze = snoozeStore.settings;
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
+  const hostStatus =
+    snoozeStore.status === "loading" ? HOST_LOADING_MESSAGE : snoozeStore.status === "unavailable" ? HOST_UNAVAILABLE_MESSAGE : null;
 
   const persistSnoozePatch = (patch: Partial<GeneralSnoozeSettings>, description: string): boolean => {
-    const ok = updateSnoozeSettings(patch);
-    if (!ok) {
-      toastManager.add({
-        type: "error",
-        title: "Setting not saved",
-        description,
-      });
-    }
+    const refused = (message: string) => toastManager.add({ type: "error", title: "Setting not saved", description: message });
+    const ok = updateSnoozeSettings(patch, refused);
+    if (!ok) refused(hostStatus ?? description);
     return ok;
   };
 
   return (
     <>
       <SettingsSection id="snooze" title="Snooze">
+        {hostStatus ? <LocalOnlyNotice>{hostStatus}</LocalOnlyNotice> : null}
+        {snoozeStore.unknownPresetCount > 0 ? (
+          <LocalOnlyNotice>
+            {snoozeStore.unknownPresetCount === 1
+              ? "One snooze option was set by a newer version of GOAT and is not shown here. Changing the options below removes it."
+              : String(snoozeStore.unknownPresetCount) + " snooze options were set by a newer version of GOAT and are not shown here. Changing the options below removes them."}
+          </LocalOnlyNotice>
+        ) : null}
         <SnoozePresetsRow
           presets={snooze.snoozePresets}
           timestampFormat={timestampFormat}
           onChange={(nextPresets) =>
             persistSnoozePatch(
               { snoozePresets: nextPresets },
-              "Could not save snooze options on this device.",
+              "Could not save snooze options.",
             )
           }
         />
       </SettingsSection>
 
       <SettingsSection id="usage-limits" title="Usage limits">
-        <LocalOnlyNotice>
-          Saved locally on this device. Usage-limit auto-resume and snooze toggles are not yet wired to the host runtime.
-        </LocalOnlyNotice>
         <SettingsRow
           id="auto-resume-limited-threads"
           title="Resume after usage limits"
@@ -482,7 +486,7 @@ function SnoozeSettingsSections() {
                       autoResumeLimitedThreads:
                         DEFAULT_GENERAL_SNOOZE_SETTINGS.autoResumeLimitedThreads,
                     },
-                    "Could not save usage-limit resume preference on this device.",
+                    "Could not save the usage-limit resume setting.",
                   )
                 }
               />
@@ -494,7 +498,7 @@ function SnoozeSettingsSections() {
               onCheckedChange={(checked) =>
                 persistSnoozePatch(
                   { autoResumeLimitedThreads: Boolean(checked) },
-                  "Could not save usage-limit resume preference on this device.",
+                  "Could not save the usage-limit resume setting.",
                 )
               }
               aria-label="Resume after usage limits"
@@ -512,7 +516,7 @@ function SnoozeSettingsSections() {
                 onClick={() =>
                   persistSnoozePatch(
                     { snoozeLimitedThreads: DEFAULT_GENERAL_SNOOZE_SETTINGS.snoozeLimitedThreads },
-                    "Could not save usage-limit snooze preference on this device.",
+                    "Could not save the usage-limit snooze setting.",
                   )
                 }
               />
@@ -524,7 +528,7 @@ function SnoozeSettingsSections() {
               onCheckedChange={(checked) =>
                 persistSnoozePatch(
                   { snoozeLimitedThreads: Boolean(checked) },
-                  "Could not save usage-limit snooze preference on this device.",
+                  "Could not save the usage-limit snooze setting.",
                 )
               }
               aria-label="Snooze until limits reset"
@@ -622,7 +626,6 @@ function SnoozePresetsRow(props: {
       id="snooze-options"
       title="Snooze options"
       description="Choices in every snooze menu, listed soonest first. Weekdays mean the next one after today."
-      status="Saved locally on this device. Applied live to the sidebar snooze menu button and thread context menu."
       resetAction={
         snoozePresetsChanged(props.presets) ? (
           <SettingResetButton

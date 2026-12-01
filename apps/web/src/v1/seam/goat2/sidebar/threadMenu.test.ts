@@ -3,7 +3,8 @@ import { DEFAULT_CLIENT_SETTINGS, type ContextMenuItem } from "@goat/contracts";
 import { resolveSnoozePresets } from "@goat/client-runtime/state/thread-settled";
 import { formatShortTimestamp } from "../../../timestampFormat.ts";
 import { __setClientSettingsForTests } from "../../hooks/useSettings.ts";
-import { __resetSnoozeSettingsCacheForTests, updateSnoozeSettings } from "../generalSnoozePrefs.ts";
+import { __resetSnoozeSettingsCacheForTests,
+  __liveSnoozeHostForTests, updateSnoozeSettings } from "../generalSnoozePrefs.ts";
 import type { Goat2SidebarCard } from "./cardShell.ts";
 import { LATER_UPDATE, runThreadMenuPick, threadLinkMarkdown, threadMenuItems, type ThreadMenuActions } from "./threadMenu.ts";
 
@@ -35,6 +36,7 @@ const live = (items: ReadonlyArray<ContextMenuItem<string>>, id: string) => {
 describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)", () => {
   afterEach(() => {
     __resetSnoozeSettingsCacheForTests();
+    __liveSnoozeHostForTests();
   });
 
   it("reads snooze with the notifications' rule: a newer question woke the thread, so it offers Snooze, not Wake", () => {

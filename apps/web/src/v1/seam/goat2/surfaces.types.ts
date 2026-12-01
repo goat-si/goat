@@ -1064,6 +1064,8 @@ export interface CleanupPortShape {
   readonly respond: (input: { previewId: string; response: "seen" | "confirm" }) => Promise<void>;
 }
 export declare function installCleanupPort(port: CleanupPortShape | null): void;
+/** P5-U: feeds the snooze menu and Settings > General snooze rows from the host's settings (C5-32); returns the disconnect. */
+export declare function connectSnoozeSettings(client: import("../../../host/client.ts").HostClient): () => void;
 export declare function installStorageCleanupSettingsWrite(write: ((patch: import("../../../host/wire.ts").StorageCleanupSettingsPatch) => Promise<void>) | null): void;
 export declare function installWorkspaceRestorePort(port: {
   status(threadId: string): Promise<import("../../../host/wire.ts").CommandResult>;

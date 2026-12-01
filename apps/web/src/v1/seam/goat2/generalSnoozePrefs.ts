@@ -1,8 +1,11 @@
 // GOAT 2 seam: persisted Snooze & Usage-limit preferences for Settings > General.
 // Ported/adapted from GOAT v1 apps/web/src/components/settings/SnoozePresetsSettings.logic.ts and
 // apps/web/src/components/useSnoozePresetLabel.ts (@916b5ccc1b2, MIT; docs/PROVENANCE.md).
-// Persisted in localStorage until HostSettings carries snoozePresets / usage-limit snooze fields.
+// Host-backed (C5-32, goat2 c710ca5002b): the values are the host's HostSettings.snoozePresets /
+// snoozeLimitedThreads / autoResumeLimitedThreads, fed by connectSnoozeSettings (App.tsx) and saved with update_settings.
 import { useSyncExternalStore } from "react";
+import type { HostSettings, SnoozePreset as HostSnoozePreset, SnoozePresetInput } from "@goat2/contracts-rs";
+import type { HostClient } from "../../../host/client.ts";
 import {
   DEFAULT_SNOOZE_PRESETS,
   MAX_SNOOZE_PRESETS,
@@ -15,8 +18,6 @@ import { resolveSnoozePreset, snoozePresetId } from "@goat/client-runtime/state/
 import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-
-export const SNOOZE_SETTINGS_STORAGE_KEY = "goat2:snooze-settings:v1";
 
 export const UNIT_MINUTES = { minutes: 1, hours: 60, days: 24 * 60 } as const;
 export type DurationUnit = keyof typeof UNIT_MINUTES;
@@ -68,38 +69,85 @@ export const DEFAULT_GENERAL_SNOOZE_SETTINGS: GeneralSnoozeSettings = {
   snoozeLimitedThreads: false,
 };
 
-function readStoredSnoozeSettings(): GeneralSnoozeSettings {
-  if (typeof window === "undefined") return DEFAULT_GENERAL_SNOOZE_SETTINGS;
-  try {
-    const raw = window.localStorage.getItem(SNOOZE_SETTINGS_STORAGE_KEY);
-    if (!raw) return DEFAULT_GENERAL_SNOOZE_SETTINGS;
-    const parsed = JSON.parse(raw) as Partial<GeneralSnoozeSettings>;
-    const decodedPresets =
-      parsed.snoozePresets !== undefined ? decodeSnoozePresets(parsed.snoozePresets) : Option.none();
-    return {
-      snoozePresets: Option.isSome(decodedPresets)
-        ? decodedPresets.value
-        : DEFAULT_GENERAL_SNOOZE_SETTINGS.snoozePresets,
-      autoResumeLimitedThreads:
-        typeof parsed.autoResumeLimitedThreads === "boolean"
-          ? parsed.autoResumeLimitedThreads
-          : DEFAULT_GENERAL_SNOOZE_SETTINGS.autoResumeLimitedThreads,
-      snoozeLimitedThreads:
-        typeof parsed.snoozeLimitedThreads === "boolean"
-          ? parsed.snoozeLimitedThreads
-          : DEFAULT_GENERAL_SNOOZE_SETTINGS.snoozeLimitedThreads,
-    };
-  } catch {
-    return DEFAULT_GENERAL_SNOOZE_SETTINGS;
+/** The host's presets narrowed to v1's closed day union for the lifted UI. A preset with a day this build does not know
+ * (written by a newer host) is set aside: update_settings refuses unknown days, so it cannot be saved back; Settings says
+ * so (unknownPresetCount) before an edit replaces the list. */
+export function narrowHostSnoozePresets(presets: ReadonlyArray<HostSnoozePreset>): {
+  readonly known: ReadonlyArray<SnoozePresetSetting>;
+  readonly unknownCount: number;
+} {
+  const known: SnoozePresetSetting[] = [];
+  let unknownCount = 0;
+  for (const preset of presets) {
+    if (preset.kind === "after") known.push({ kind: "after", minutes: preset.minutes });
+    else if (isSnoozePresetDay(preset.day)) known.push({ kind: "at", day: preset.day, time: preset.time });
+    else unknownCount += 1;
   }
+  return { known, unknownCount };
 }
 
-let cached: GeneralSnoozeSettings | null = null;
+export type SnoozeSettingsStatus = "loading" | "live" | "unavailable";
+
+export interface SnoozeStore {
+  readonly settings: GeneralSnoozeSettings;
+  readonly status: SnoozeSettingsStatus;
+  /** Presets with a day this build does not know (kept on the host until an edit replaces the list). */
+  readonly unknownPresetCount: number;
+}
+
+const INITIAL_STORE: SnoozeStore = { settings: DEFAULT_GENERAL_SNOOZE_SETTINGS, status: "loading", unknownPresetCount: 0 };
+let store: SnoozeStore = INITIAL_STORE;
+/** The host's last value, restored when a save is refused. */
+let hostValue: SnoozeStore = INITIAL_STORE;
+let writer: Pick<HostClient, "command"> | null = null;
 const listeners = new Set<() => void>();
 
+function setStore(next: SnoozeStore) {
+  store = next;
+  for (const listener of listeners) listener();
+}
+
+function fromHost(settings: HostSettings): SnoozeStore {
+  const { known, unknownCount } = narrowHostSnoozePresets(settings.snoozePresets);
+  return {
+    settings: {
+      snoozePresets: known,
+      snoozeLimitedThreads: settings.snoozeLimitedThreads,
+      autoResumeLimitedThreads: settings.autoResumeLimitedThreads,
+    },
+    status: "live",
+    unknownPresetCount: unknownCount,
+  };
+}
+
+/** Feeds the store from the host's settings and saves through it; returns the disconnect. One caller (App.tsx). */
+export function connectSnoozeSettings(client: HostClient): () => void {
+  writer = client;
+  const stop = client.watchSettings((settings) => {
+    if (settings === null) {
+      // Unknown or refused: keep the last values; edits wait for the host.
+      if (store.status === "live") setStore({ ...store, status: "unavailable" });
+      return;
+    }
+    hostValue = fromHost(settings);
+    setStore(hostValue);
+  });
+  const stopConnection = client.subscribe(() => {
+    if (client.getSnapshot().connection !== "open" && store.status === "live") setStore({ ...store, status: "unavailable" });
+  });
+  return () => {
+    stop();
+    stopConnection();
+    if (writer === client) writer = null;
+  };
+}
+
 export function getSnoozeSettings(): GeneralSnoozeSettings {
-  cached ??= readStoredSnoozeSettings();
-  return cached;
+  return store.settings;
+}
+
+export function getSnoozeSettingsStore(): SnoozeStore {
+  return store;
 }
 
 export function subscribeSnoozeSettings(listener: () => void): () => void {
@@ -109,45 +157,74 @@ export function subscribeSnoozeSettings(listener: () => void): () => void {
   };
 }
 
-export function updateSnoozeSettings(patch: Partial<GeneralSnoozeSettings>): boolean {
-  const current = getSnoozeSettings();
-  let nextPresets = current.snoozePresets;
+/** Saves a change on the host (update_settings with only the changed fields). The new value shows at once; a refusal
+ * puts the host's value back and calls onRefused with the host's message. Returns false when nothing was sent (invalid
+ * presets, or the host's settings are not live). */
+export function updateSnoozeSettings(
+  patch: Partial<GeneralSnoozeSettings>,
+  onRefused?: (message: string) => void,
+): boolean {
+  if (writer === null || store.status !== "live") return false;
+  let nextPresets = store.settings.snoozePresets;
   if (patch.snoozePresets !== undefined) {
     const decoded = decodeSnoozePresets(patch.snoozePresets);
     if (Option.isNone(decoded)) return false;
     nextPresets = decoded.value;
   }
-  const next: GeneralSnoozeSettings = {
-    snoozePresets: nextPresets,
-    autoResumeLimitedThreads:
-      patch.autoResumeLimitedThreads ?? current.autoResumeLimitedThreads,
-    snoozeLimitedThreads: patch.snoozeLimitedThreads ?? current.snoozeLimitedThreads,
-  };
-  if (typeof window !== "undefined") {
-    try {
-      window.localStorage.setItem(SNOOZE_SETTINGS_STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      return false;
-    }
-  }
-  cached = next;
-  for (const listener of listeners) listener();
+  const body: { snoozePresets?: SnoozePresetInput[]; snoozeLimitedThreads?: boolean; autoResumeLimitedThreads?: boolean } = {};
+  if (patch.snoozePresets !== undefined) body.snoozePresets = nextPresets.map((preset) => ({ ...preset }));
+  if (patch.snoozeLimitedThreads !== undefined) body.snoozeLimitedThreads = patch.snoozeLimitedThreads;
+  if (patch.autoResumeLimitedThreads !== undefined) body.autoResumeLimitedThreads = patch.autoResumeLimitedThreads;
+  setStore({
+    ...store,
+    settings: {
+      snoozePresets: nextPresets,
+      snoozeLimitedThreads: patch.snoozeLimitedThreads ?? store.settings.snoozeLimitedThreads,
+      autoResumeLimitedThreads: patch.autoResumeLimitedThreads ?? store.settings.autoResumeLimitedThreads,
+    },
+    // An edited list replaces the host's, so presets with unknown days are gone once it is saved.
+    unknownPresetCount: patch.snoozePresets !== undefined ? 0 : store.unknownPresetCount,
+  });
+  void writer.command({ type: "update_settings", ...body }).then((result) => {
+    if (result.ok) return;
+    setStore(hostValue);
+    onRefused?.(result.error?.message || "The host did not save this setting.");
+  });
   return true;
 }
 
-/** Test helper: resets in-memory cache so tests can swap localStorage cleanly. */
+/** Test helper: back to the defaults with no host. */
 export function __resetSnoozeSettingsCacheForTests(): void {
-  cached = null;
+  store = INITIAL_STORE;
+  hostValue = INITIAL_STORE;
+  writer = null;
   for (const listener of listeners) listener();
 }
 
-export function useSnoozeSettings(): GeneralSnoozeSettings {
-  return useSyncExternalStore(
-    subscribeSnoozeSettings,
-    getSnoozeSettings,
-    () => DEFAULT_GENERAL_SNOOZE_SETTINGS,
-  );
+/** Test helper: a live host with v1's defaults; command answers saves (ok by default). */
+export function __liveSnoozeHostForTests(
+  command: Pick<HostClient, "command">["command"] = async () => ({ ok: true }) as Awaited<ReturnType<HostClient["command"]>>,
+): void {
+  writer = { command };
+  hostValue = { settings: DEFAULT_GENERAL_SNOOZE_SETTINGS, status: "live", unknownPresetCount: 0 };
+  setStore(hostValue);
 }
+
+/** Test helper: as if the host sent these settings over a live feed, with client as the save path. */
+export function __setHostSnoozeSettingsForTests(settings: HostSettings, client: Pick<HostClient, "command"> | null = null): void {
+  writer = client;
+  hostValue = fromHost(settings);
+  setStore(hostValue);
+}
+
+export function useSnoozeSettings(): GeneralSnoozeSettings {
+  return useSyncExternalStore(subscribeSnoozeSettings, getSnoozeSettings, () => DEFAULT_GENERAL_SNOOZE_SETTINGS);
+}
+
+export function useSnoozeSettingsStore(): SnoozeStore {
+  return useSyncExternalStore(subscribeSnoozeSettings, getSnoozeSettingsStore, () => INITIAL_STORE);
+}
+
 
 /** v1 SnoozePresetsSettings.logic.ts:9-11: whether a stored list differs from defaults (order counts). */
 export function snoozePresetsChanged(stored: ReadonlyArray<SnoozePresetSetting>): boolean {

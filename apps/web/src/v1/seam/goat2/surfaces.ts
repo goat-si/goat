@@ -254,6 +254,7 @@ export const setV1Navigator: typeof Api.setV1Navigator = (navigate) =>
 
 // v1 WorktreeCleanupNotice and WorktreeCleanupPreviewPanel @ 916b5ccc1b2.
 export { installCleanupPort, installStorageCleanupSettingsWrite } from "./worktreeCleanup";
+export { connectSnoozeSettings } from "./generalSnoozePrefs";
 export { installWorkspaceRestorePort } from "./workspaceRestore";
 export { WorkspaceRestoreBanner } from "./WorkspaceRestoreBanner";
 export { ThreadWorkspaceBanner } from "../../components/chat/ThreadWorkspaceBanner";

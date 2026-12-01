@@ -33,8 +33,11 @@ import {
 } from "./generalSettingsHost";
 import {
   DEFAULT_GENERAL_SNOOZE_SETTINGS,
-  SNOOZE_SETTINGS_STORAGE_KEY,
+  __setHostSnoozeSettingsForTests,
+  getSnoozeSettingsStore,
+  narrowHostSnoozePresets,
   __resetSnoozeSettingsCacheForTests,
+  __liveSnoozeHostForTests,
   formatSnoozePresetLabel,
   getSnoozeSettings,
   nextSnoozePresetCandidate,
@@ -57,6 +60,7 @@ beforeEach(() => {
   localStorage.clear();
   __resetFavoritesCacheForTests();
   __resetSnoozeSettingsCacheForTests();
+    __liveSnoozeHostForTests();
   disposeClientSettings = __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS });
   setGoat2Location({ pathname: "/settings/general", hash: "", search: {}, state: {} });
   if (typeof window.matchMedia !== "function") {
@@ -92,6 +96,7 @@ afterEach(() => {
   localStorage.clear();
   __resetFavoritesCacheForTests();
   __resetSnoozeSettingsCacheForTests();
+    __liveSnoozeHostForTests();
   document.body.innerHTML = "";
 });
 
@@ -588,50 +593,49 @@ describe("generalSettingsHost pure helpers and wire integration", () => {
 });
 
 describe("generalSnoozePrefs persistence and preset helpers", () => {
-  it("loads defaults, persists updates to localStorage, and rejects invalid preset lists", () => {
+  it("saves only the changed fields on the host, shows them at once, and rejects invalid preset lists", async () => {
+    const command = vi.fn(async () => ({ ok: true }) as never);
+    __liveSnoozeHostForTests(command);
     expect(getSnoozeSettings()).toEqual(DEFAULT_GENERAL_SNOOZE_SETTINGS);
-
     const nextPresets = [{ kind: "after" as const, minutes: 45 }];
-    expect(
-      updateSnoozeSettings({
-        snoozePresets: nextPresets,
-        autoResumeLimitedThreads: true,
-        snoozeLimitedThreads: true,
-      }),
-    ).toBe(true);
-
-    const stored = JSON.parse(localStorage.getItem(SNOOZE_SETTINGS_STORAGE_KEY) ?? "{}");
-    expect(stored.snoozePresets).toEqual(nextPresets);
-    expect(stored.autoResumeLimitedThreads).toBe(true);
-    expect(stored.snoozeLimitedThreads).toBe(true);
-
-    __resetSnoozeSettingsCacheForTests();
-    expect(getSnoozeSettings()).toEqual({
-      snoozePresets: nextPresets,
-      autoResumeLimitedThreads: true,
-      snoozeLimitedThreads: true,
-    });
-
-    // Rejects invalid minutes (0)
+    expect(updateSnoozeSettings({ snoozePresets: nextPresets, autoResumeLimitedThreads: true })).toBe(true);
+    expect(command).toHaveBeenCalledWith({ type: "update_settings", snoozePresets: nextPresets, autoResumeLimitedThreads: true });
+    expect(getSnoozeSettings()).toEqual({ snoozePresets: nextPresets, autoResumeLimitedThreads: true, snoozeLimitedThreads: false });
+    // Rejects invalid minutes (0) without sending.
     expect(updateSnoozeSettings({ snoozePresets: [{ kind: "after", minutes: 0 }] })).toBe(false);
+    expect(command).toHaveBeenCalledTimes(1);
     expect(getSnoozeSettings().snoozePresets).toEqual(nextPresets);
-
-    // Corrupt localStorage falls back cleanly to defaults
-    localStorage.setItem(SNOOZE_SETTINGS_STORAGE_KEY, "{not-valid-json");
-    __resetSnoozeSettingsCacheForTests();
-    expect(getSnoozeSettings()).toEqual(DEFAULT_GENERAL_SNOOZE_SETTINGS);
   });
 
-  it("P1-3: keeps in-memory cache unchanged when localStorage.setItem throws", () => {
+  it("a refused save puts the host's value back and reports the host's message; nothing is sent while the host is not live", async () => {
+    const refused = vi.fn();
+    __liveSnoozeHostForTests(async () => ({ ok: false, error: { code: "invalid_request", message: "denied" } }) as never);
     const before = getSnoozeSettings();
-    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
-      throw new DOMException("QuotaExceededError", "QuotaExceededError");
-    });
+    expect(updateSnoozeSettings({ snoozeLimitedThreads: true }, refused)).toBe(true);
+    expect(getSnoozeSettings().snoozeLimitedThreads).toBe(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(getSnoozeSettings()).toEqual(before);
+    expect(refused).toHaveBeenCalledWith("denied");
+    __resetSnoozeSettingsCacheForTests();
+    expect(getSnoozeSettingsStore().status).toBe("loading");
+    expect(updateSnoozeSettings({ snoozeLimitedThreads: true })).toBe(false);
+  });
 
-    expect(updateSnoozeSettings({ autoResumeLimitedThreads: true })).toBe(false);
-    expect(getSnoozeSettings()).toEqual(before);
-    expect(updateSnoozeSettings({ snoozePresets: [{ kind: "after", minutes: 15 }] })).toBe(false);
-    expect(getSnoozeSettings()).toEqual(before);
+  it("narrows host presets to v1's days and counts presets with a day this build does not know", () => {
+    const host = [
+      { kind: "after" as const, minutes: 30 },
+      { kind: "at" as const, day: "monday", time: "09:00" },
+      { kind: "at" as const, day: "weekend", time: "10:00" },
+    ];
+    expect(narrowHostSnoozePresets(host)).toEqual({
+      known: [{ kind: "after", minutes: 30 }, { kind: "at", day: "monday", time: "09:00" }],
+      unknownCount: 1,
+    });
+    __setHostSnoozeSettingsForTests({ ...DEFAULT_HOST_SETTINGS, snoozePresets: host, snoozeLimitedThreads: true });
+    expect(getSnoozeSettingsStore()).toMatchObject({ status: "live", unknownPresetCount: 1 });
+    expect(getSnoozeSettings().snoozeLimitedThreads).toBe(true);
+    expect(getSnoozeSettings().snoozePresets).toHaveLength(2);
   });
 
   it("sorts presets by soonest wake time, picks next unused candidate, and splits duration units", () => {
@@ -719,10 +723,9 @@ describe("GeneralSettingsScreen component integration", () => {
     expect(container.textContent).not.toContain("Collapse composer on scroll");
     // Schema/storage field stays intact for backwards compatibility with saved settings.
     expect(typeof getClientSettings().composerCollapseOnScroll).toBe("boolean");
-    expect(container.textContent).toContain(
-      "Applied live to the sidebar snooze menu button and thread context menu.",
-    );
-    expect(container.textContent).toContain("not yet wired to the host runtime");
+    // Snooze and usage-limit settings are the host's now (C5-32): no local-only notice.
+    expect(container.textContent).not.toContain("Saved locally on this device. Applied live");
+    expect(container.textContent).not.toContain("not yet wired to the host runtime");
     // Confirmations notice narrowed strictly to desktop quit shortcut behavior (unpin/archive/delete are live).
     expect(container.textContent).not.toContain("awaiting sidebar and desktop shell wiring");
     expect(container.textContent).toContain(
@@ -935,7 +938,7 @@ describe("GeneralSettingsScreen component integration", () => {
     client.close();
   }, 15_000);
 
-  it("persists Composer, Confirmations, and Snooze settings changes, and toasts on storage failure (P1-3)", async () => {
+  it("persists Composer, Confirmations, and Snooze settings changes, and toasts when the host refuses a save", async () => {
     const { client } = await createConnectedHost();
     const container = mountScreen(client);
     await flushMacrotasks();
@@ -985,11 +988,9 @@ describe("GeneralSettingsScreen component integration", () => {
     });
     expect(getSnoozeSettings().snoozePresets).toEqual(DEFAULT_SNOOZE_PRESETS);
 
-    // P1-3: Usage limits switches show error toast and leave state untouched when localStorage.setItem throws
+    // Usage limits switches: a host refusal shows the error toast and puts the host's value back.
     const toastSpy = vi.spyOn(toastManager, "add");
-    const setItemSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
-      throw new DOMException("QuotaExceededError", "QuotaExceededError");
-    });
+    __liveSnoozeHostForTests(async () => ({ ok: false, error: { code: "invalid_request", message: "denied" } }) as never);
 
     const autoResumeSwitch = container.querySelector<HTMLElement>(
       '[role="switch"][aria-label="Resume after usage limits"]',
@@ -1000,7 +1001,11 @@ describe("GeneralSettingsScreen component integration", () => {
 
     await act(async () => {
       autoResumeSwitch.click();
+      await Promise.resolve();
+      await Promise.resolve();
       snoozeLimitedSwitch.click();
+      await Promise.resolve();
+      await Promise.resolve();
     });
     expect(getSnoozeSettings().autoResumeLimitedThreads).toBe(false);
     expect(getSnoozeSettings().snoozeLimitedThreads).toBe(false);
@@ -1009,7 +1014,7 @@ describe("GeneralSettingsScreen component integration", () => {
     );
     expect(toastSpy).toHaveBeenCalledTimes(2);
 
-    setItemSpy.mockRestore();
+    __liveSnoozeHostForTests();
     await act(async () => {
       snoozeLimitedSwitch.click();
     });

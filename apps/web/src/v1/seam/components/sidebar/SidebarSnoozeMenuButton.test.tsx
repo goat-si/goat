@@ -8,6 +8,7 @@ import { CustomSnoozeDialogHost } from "../../../components/CustomSnoozeDialog";
 import { formatShortTimestamp } from "../../../timestampFormat";
 import {
   __resetSnoozeSettingsCacheForTests,
+  __liveSnoozeHostForTests,
   updateSnoozeSettings,
 } from "../../goat2/generalSnoozePrefs";
 import { V1I18n } from "../../goat2/i18n";
@@ -24,6 +25,7 @@ let cleanup: (() => void) | null = null;
 beforeEach(() => {
   localStorage.clear();
   __resetSnoozeSettingsCacheForTests();
+    __liveSnoozeHostForTests();
   setGoat2Navigator(() => {});
   if (typeof window.matchMedia !== "function") {
     Object.defineProperty(window, "matchMedia", {
@@ -56,6 +58,7 @@ afterEach(() => {
   cleanup = null;
   localStorage.clear();
   __resetSnoozeSettingsCacheForTests();
+    __liveSnoozeHostForTests();
   setGoat2Navigator(() => {});
   document.body.innerHTML = "";
 });
