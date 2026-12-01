@@ -384,7 +384,40 @@ async fn three_node_cluster_formation_over_raft_transport_and_failover_health() 
     assert_eq!(h3.voters, 3);
     assert_eq!(h3.leader_node_id, Some(1));
 
+    // Failover: shut down leader node 1 and verify one of the two remaining voters takes over
+    // and commits a new proposal under a higher term.
     node1.shutdown().await;
+
+    let failover_deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let new_leader = loop {
+        let mut elected = None;
+        for (id, handle) in [(2u64, &node2), (3u64, &node3)] {
+            let h = handle.health_snapshot().await;
+            if h.is_leader && h.leader_node_id == Some(id) && h.term > h1.term {
+                elected = Some(handle.clone());
+                break;
+            }
+        }
+        if let Some(leader) = elected {
+            break leader;
+        }
+        assert!(
+            tokio::time::Instant::now() < failover_deadline,
+            "remaining voters did not elect a new leader after node 1 shutdown"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+
+    let (_, post_failover) = new_leader
+        .propose(Command::LeaseAcquire {
+            key: "bot:after-failover".into(),
+            holder: "machine-failover".into(),
+            ttl_ms: 60_000,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(post_failover, Response::LeaseGranted { .. }));
+
     node2.shutdown().await;
     node3.shutdown().await;
 }
@@ -506,12 +539,65 @@ async fn standalone_host_server_defaults_safely_with_zero_regression() {
         .await
         .unwrap();
     assert_eq!(response.status().as_u16(), 200);
+    let body: serde_json::Value = response.json().await.unwrap();
+    assert_eq!(body["ok"], true);
+    if std::env::var_os(goat2_host::control_plane::CONTROL_PLANE_ENV).is_none() {
+        assert_eq!(body["controlPlane"]["state"], "disabled");
+        // Control plane is opt-in by default: no control/cluster.json is created on a fresh host.
+        assert!(
+            !dir.path().join("control").join("cluster.json").exists(),
+            "default host start must not create control/cluster.json"
+        );
+    }
 
-    // Control plane is opt-in by default: no control/cluster.json is created on a fresh host.
+    running.shutdown().await;
+}
+
+#[tokio::test]
+async fn corrupt_control_plane_degrades_to_failed_without_blocking_host_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    let control_dir = dir.path().join("control");
+    std::fs::create_dir_all(&control_dir).unwrap();
+    // Corrupt cluster.json triggers a startup parse error when resuming the control plane.
+    std::fs::write(control_dir.join("cluster.json"), b"{not valid json").unwrap();
+
+    let cfg = HostConfig {
+        data_dir: dir.path().to_path_buf(),
+        port: 0,
+        ui_token: Some("test-ui-token".into()),
+        engine: EngineChoice::Fake,
+        codex_bin: None,
+        claude_bin: None,
+        grok_bin: None,
+        fx_bin: None,
+        antigravity_bin: None,
+        exit_on_stdin_close: false,
+        owner: Default::default(),
+        owner_id: None,
+    };
+
+    let running = goat2_host::server::start(cfg)
+        .await
+        .expect("corrupt control/cluster.json must not prevent host startup");
+    let port = running.ready.port;
+
+    let body: serde_json::Value = reqwest::Client::new()
+        .get(format!("http://127.0.0.1:{port}/health"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(body["ok"], true);
+    assert_eq!(body["controlPlane"]["state"], "failed");
     assert!(
-        !dir.path().join("control").join("cluster.json").exists(),
-        "default host start must not create control/cluster.json"
+        body["controlPlane"]["error"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()),
+        "failed controlPlane health must include error detail: {body}"
     );
+    assert!(!running.host.control_plane().is_active());
 
     running.shutdown().await;
 }

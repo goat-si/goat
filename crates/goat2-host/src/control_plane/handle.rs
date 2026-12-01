@@ -160,6 +160,7 @@ struct RuntimeState {
     state: ControlPlaneState,
     cluster: Option<ClusterInfo>,
     superseded_by: Option<LineageId>,
+    error: Option<String>,
     node: Option<Arc<ControlNode>>,
     superseded_watcher: Option<tokio::task::AbortHandle>,
     membership_watcher: Option<tokio::task::AbortHandle>,
@@ -185,6 +186,29 @@ impl ControlPlaneHandle {
                 state: ControlPlaneState::Disabled,
                 cluster: None,
                 superseded_by: None,
+                error: None,
+                node: None,
+                superseded_watcher: None,
+                membership_watcher: None,
+            }),
+            dialer: SwappableRaftDialer::new(),
+            peers: PeerDirectory::new(),
+            bindings: RwLock::new(None),
+            membership_by_machine: RwLock::new(HashMap::new()),
+            shutdown_tx,
+        })
+    }
+
+    /// Returns a fail-closed handle recording a startup error so the host can continue serving
+    /// local work while `/health` exposes the control-plane failure.
+    pub fn failed(reason: String) -> Arc<Self> {
+        let (shutdown_tx, _) = watch::channel(true);
+        Arc::new(Self {
+            runtime: RwLock::new(RuntimeState {
+                state: ControlPlaneState::Failed,
+                cluster: None,
+                superseded_by: None,
+                error: Some(reason),
                 node: None,
                 superseded_watcher: None,
                 membership_watcher: None,
@@ -234,6 +258,7 @@ impl ControlPlaneHandle {
                             state: ControlPlaneState::Superseded,
                             cluster: Some(existing),
                             superseded_by: Some(newer),
+                            error: None,
                             node: None,
                             superseded_watcher: None,
                             membership_watcher: None,
@@ -251,6 +276,21 @@ impl ControlPlaneHandle {
                         configured = %config.machine_id,
                         node_id = existing.node_id,
                         "control plane cluster.json machine id differs from host config; keeping persisted identity"
+                    );
+                }
+                if let ControlPlaneMode::ClusterMember {
+                    node_id,
+                    cluster_id,
+                    ..
+                } = &config.mode
+                    && (*node_id != existing.node_id || *cluster_id != existing.cluster_id)
+                {
+                    tracing::warn!(
+                        persisted_node_id = existing.node_id,
+                        configured_node_id = *node_id,
+                        persisted_cluster_id = %existing.cluster_id,
+                        configured_cluster_id = %cluster_id,
+                        "control plane cluster.json identity differs from ClusterMember config; keeping persisted identity"
                     );
                 }
                 existing
@@ -337,6 +377,7 @@ impl ControlPlaneHandle {
                 state: ControlPlaneState::Active,
                 cluster: Some(info),
                 superseded_by: None,
+                error: None,
                 node: Some(node.clone()),
                 superseded_watcher: None,
                 membership_watcher: None,
@@ -406,7 +447,12 @@ impl ControlPlaneHandle {
                 rt.superseded_watcher = Some(watcher);
                 rt.membership_watcher = Some(membership_watcher);
             } else {
-                watcher.abort();
+                // Only abort the superseded watcher if shutdown won; if `on_superseded` inside
+                // `watcher` itself moved `state` to `Superseded`, let it finish saving and
+                // clearing the dialer/shutdown watch.
+                if rt.state == ControlPlaneState::Stopped {
+                    watcher.abort();
+                }
                 membership_watcher.abort();
             }
         }
@@ -534,6 +580,7 @@ impl ControlPlaneHandle {
                 rt.superseded_by.clone().unwrap_or_else(LineageId::first),
             )),
             ControlPlaneState::Disabled => Err(ControlPlaneError::Inactive("disabled")),
+            ControlPlaneState::Failed => Err(ControlPlaneError::Inactive("failed")),
             ControlPlaneState::Stopped => Err(ControlPlaneError::Inactive("stopped")),
         }
     }
@@ -579,12 +626,13 @@ impl ControlPlaneHandle {
     }
 
     pub async fn health_snapshot(&self) -> ControlPlaneHealth {
-        let (state, cluster, superseded_by, node) = {
+        let (state, cluster, superseded_by, error, node) = {
             let rt = self.runtime.read().unwrap_or_else(|p| p.into_inner());
             (
                 rt.state,
                 rt.cluster.clone(),
                 rt.superseded_by.clone(),
+                rt.error.clone(),
                 rt.node.clone(),
             )
         };
@@ -592,6 +640,9 @@ impl ControlPlaneHandle {
         match state {
             ControlPlaneState::Disabled => ControlPlaneHealth::disabled(),
             ControlPlaneState::Stopped => ControlPlaneHealth::stopped(),
+            ControlPlaneState::Failed => ControlPlaneHealth::failed(
+                error.unwrap_or_else(|| "control plane startup failed".to_owned()),
+            ),
             ControlPlaneState::Superseded => {
                 let newer = superseded_by.unwrap_or_else(LineageId::first);
                 match cluster {
@@ -660,6 +711,7 @@ impl ControlPlaneHandle {
                     learners,
                     members,
                     last_applied_index,
+                    error: None,
                     control_status,
                 }
             }
@@ -667,22 +719,39 @@ impl ControlPlaneHandle {
     }
 
     pub fn resolve_caller_node_id(&self, pen_node_id: &str) -> Option<NodeId> {
-        if !self.is_active() {
-            return None;
-        }
+        let (self_node_id, self_machine_id) = {
+            let rt = self.runtime.read().unwrap_or_else(|p| p.into_inner());
+            if rt.state != ControlPlaneState::Active {
+                return None;
+            }
+            (
+                rt.node.as_ref().map(|n| n.id())?,
+                rt.cluster.as_ref().map(|c| c.machine.clone()),
+            )
+        };
         let bindings = self
             .bindings
             .read()
             .unwrap_or_else(|p| p.into_inner())
             .clone();
-        self.peers
-            .resolve_sender_node_id(pen_node_id, bindings.as_deref(), |machine_id| {
-                self.membership_by_machine
-                    .read()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .get(machine_id)
-                    .copied()
-            })
+        let resolved =
+            self.peers
+                .resolve_sender_node_id(pen_node_id, bindings.as_deref(), |machine_id| {
+                    // Never allow a peer whose TOFU binding claims this host's own device id to
+                    // resolve to this host's Raft node id (review P2-1).
+                    if self_machine_id.as_deref() == Some(machine_id) {
+                        return None;
+                    }
+                    self.membership_by_machine
+                        .read()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .get(machine_id)
+                        .copied()
+                })?;
+        if resolved == self_node_id {
+            return None;
+        }
+        Some(resolved)
     }
 
     /// Serves one verified incoming `goat2-raft` stream until EOF, sender spoofing, peer
@@ -715,7 +784,7 @@ impl ControlPlaneHandle {
                     None => {
                         tracing::warn!(
                             caller_pen_node_id = %caller_pen_node_id,
-                            "refusing incoming raft stream: caller Pen node id did not resolve to a Raft node id"
+                            "refusing incoming raft stream: caller Pen node id did not resolve to a remote Raft node id"
                         );
                         drop(stream);
                         return;
@@ -723,6 +792,15 @@ impl ControlPlaneHandle {
                 }
             }
         };
+        if expected_node_id == node.id() {
+            tracing::warn!(
+                caller_pen_node_id = %caller_pen_node_id,
+                self_node_id = node.id(),
+                "refusing incoming raft stream: resolved sender matches local Raft node id"
+            );
+            drop(stream);
+            return;
+        }
 
         let mut shutdown_rx = self.shutdown_tx.subscribe();
         if *shutdown_rx.borrow() {

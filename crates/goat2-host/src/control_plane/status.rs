@@ -11,6 +11,7 @@ pub enum ControlPlaneState {
     Disabled,
     Active,
     Superseded,
+    Failed,
     Stopped,
 }
 
@@ -53,6 +54,8 @@ pub struct ControlPlaneHealth {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_applied_index: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control_status: Option<goat2_control::status::ControlStatus>,
 }
 
@@ -73,6 +76,7 @@ impl ControlPlaneHealth {
             learners: 0,
             members: Vec::new(),
             last_applied_index: None,
+            error: None,
             control_status: None,
         }
     }
@@ -93,6 +97,28 @@ impl ControlPlaneHealth {
             learners: 0,
             members: Vec::new(),
             last_applied_index: None,
+            error: None,
+            control_status: None,
+        }
+    }
+
+    pub fn failed(reason: String) -> Self {
+        Self {
+            state: ControlPlaneState::Failed,
+            cluster_id: None,
+            node_id: None,
+            machine_id: None,
+            lineage: None,
+            superseded_by: None,
+            term: None,
+            leader_node_id: None,
+            leader_machine: None,
+            is_leader: false,
+            voters: 0,
+            learners: 0,
+            members: Vec::new(),
+            last_applied_index: None,
+            error: Some(reason),
             control_status: None,
         }
     }
@@ -119,6 +145,7 @@ impl ControlPlaneHealth {
             learners: 0,
             members: Vec::new(),
             last_applied_index: None,
+            error: None,
             control_status: None,
         }
     }

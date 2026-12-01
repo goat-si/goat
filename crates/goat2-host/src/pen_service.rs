@@ -329,17 +329,26 @@ async fn session(
             Some(r) => (Some(&mut r.listener), Some(&mut r.events)),
             None => (None, None),
         };
+        let mut drop_raft = false;
         tokio::select! {
             delivery = listener.deliveries.recv() => {
                 let Some(delivery) = delivery else { return Ok("the delivery listener closed".into()) };
                 dispatch_delivery(delivery, &access, &mesh.phones, &pairings, &phone_streams, &peers);
             }
             delivery = recv_delivery(&mut raft_listener) => {
-                let Some(delivery) = delivery else {
-                    return Ok("the goat2-raft delivery listener closed".into());
-                };
-                if let Some(cp) = &active_cp {
-                    dispatch_raft_delivery(delivery, &access, cp);
+                match delivery {
+                    Some(delivery) => {
+                        if let Some(cp) = &active_cp {
+                            dispatch_raft_delivery(delivery, &access, cp);
+                        }
+                    }
+                    None => {
+                        tracing::warn!(
+                            service = RAFT_SERVICE,
+                            "pen service goat2-raft delivery listener closed; continuing with goat2 only"
+                        );
+                        drop_raft = true;
+                    }
                 }
             }
             snapshot = snapshots.snapshots.recv() => {
@@ -388,10 +397,19 @@ async fn session(
                 | Some(RegistrationEvent::InviteBurned { .. }) => {}
                 Some(RegistrationEvent::Replaced { .. })
                 | Some(RegistrationEvent::Closed)
-                | None => return Ok("the goat2-raft registration ended".into()),
+                | None => {
+                    tracing::warn!(
+                        service = RAFT_SERVICE,
+                        "pen service goat2-raft registration ended; continuing with goat2 only"
+                    );
+                    drop_raft = true;
+                }
             },
             // the node did not take the phone list: a broken registration stays broken, so register again
             () = mesh.phones.rejoin_wanted() => return Ok("the node did not take the phone list".into()),
+        }
+        if drop_raft {
+            raft_reg = None;
         }
     }
 }

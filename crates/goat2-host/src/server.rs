@@ -1110,15 +1110,25 @@ async fn start_inner(
         .get_or_init(|| Arc::new(crate::phones::Phones::load(&data_dir)))
         .clone();
     // This host's embedded Raft control plane (`goat2-control`): opt-in / resume-if-present so
-    // standalone local hosts start with zero overhead and fail closed if superseded.
+    // standalone local hosts start with zero overhead, fail closed if superseded, and degrade to
+    // `Failed` on startup error without blocking local host startup (review P2-2).
     let control_machine_id =
         goat2_fleet::identity::device_id(&data_dir, || uuid::Uuid::new_v4().to_string())
             .unwrap_or_else(|_| "local".to_owned());
-    let control_plane = Box::pin(crate::control_plane::ControlPlaneHandle::start(
+    let control_plane = match Box::pin(crate::control_plane::ControlPlaneHandle::start(
         crate::control_plane::ControlPlaneConfig::from_env(data_dir.clone(), control_machine_id),
     ))
     .await
-    .map_err(|e| format!("control plane: {e}"))?;
+    {
+        Ok(cp) => cp,
+        Err(err) => {
+            tracing::error!(
+                %err,
+                "control plane failed to start; continuing host with fail-closed control-plane state"
+            );
+            crate::control_plane::ControlPlaneHandle::failed(err.to_string())
+        }
+    };
     let _ = host.inner.control_plane.set(control_plane.clone());
     // This host's Pen service goat2 (R-D S14): other machines of its mesh read its cards over Pen.
     let sched_touch = host.inner.sched.clone();
@@ -1167,7 +1177,18 @@ async fn start_inner(
                     } else {
                         HostOwner::App
                     });
-                    health["controlPlane"] = json!(health_control_plane.health_snapshot().await);
+                    let cp_health = match tokio::time::timeout(
+                        std::time::Duration::from_millis(500),
+                        health_control_plane.health_snapshot(),
+                    )
+                    .await
+                    {
+                        Ok(snapshot) => snapshot,
+                        Err(_) => crate::control_plane::ControlPlaneHealth::failed(
+                            "health snapshot timed out".to_owned(),
+                        ),
+                    };
+                    health["controlPlane"] = json!(cp_health);
                     axum::Json(health)
                 }
             }),

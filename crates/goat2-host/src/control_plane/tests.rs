@@ -566,3 +566,67 @@ async fn shutdown_is_idempotent_and_transitions_to_stopped() {
     handle.shutdown().await;
     assert_eq!(handle.state(), ControlPlaneState::Stopped);
 }
+
+#[tokio::test]
+async fn peer_bound_to_local_device_id_is_refused_and_cannot_spoof_self_node() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cfg = ControlPlaneConfig::standalone(tmp.path().to_path_buf(), "local-dev-1".into());
+    cfg.timings = fast_timings();
+    let handle = ControlPlaneHandle::start(cfg).await.unwrap();
+    handle
+        .wait_for_leader(Duration::from_secs(5))
+        .await
+        .expect("leader elected");
+
+    // Simulate a compromised mesh member claiming this host's own device id in TOFU Bindings
+    // (review P2-1). Resolution must refuse self-machine/self-node bindings and drop the stream.
+    let rogue_pen = "dddddddddddddddddddddddddd";
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings
+        .check_and_bind("local-dev-1", rogue_pen, "2026-12-01T00:00:00Z")
+        .unwrap();
+    handle.set_bindings(Some(bindings));
+
+    assert_eq!(
+        handle.resolve_caller_node_id(rogue_pen),
+        None,
+        "peer bound to local device id must never resolve to local Raft node id"
+    );
+
+    let (mut client, server) = tokio::io::duplex(4096);
+    let serve_task = {
+        let handle = handle.clone();
+        tokio::spawn(async move {
+            handle
+                .serve_verified_stream(rogue_pen.into(), server, std::future::pending())
+                .await;
+        })
+    };
+
+    let _ = write_wire_request(&mut client, 1, &sample_prevote_request(1)).await;
+    let mut reply = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(2), client.read_to_end(&mut reply))
+        .await
+        .expect("rogue stream closes promptly")
+        .unwrap();
+    assert_eq!(read, 0, "rogue peer posing as self node must get no reply");
+    tokio::time::timeout(Duration::from_secs(2), serve_task)
+        .await
+        .expect("serve task ends")
+        .unwrap();
+
+    // Even an explicit PeerEndpoint matching local node_id must be refused.
+    handle.peers().upsert_peer(PeerEndpoint {
+        node_id: 1,
+        machine_id: "other-machine".into(),
+        pen_node_id: rogue_pen.into(),
+        noise_pub: None,
+    });
+    assert_eq!(
+        handle.resolve_caller_node_id(rogue_pen),
+        None,
+        "explicit endpoint claiming local Raft node id must be refused"
+    );
+
+    handle.shutdown().await;
+}
