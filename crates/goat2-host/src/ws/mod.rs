@@ -2482,6 +2482,58 @@ fn native_agents_at(
         from: fold.native_agents_from,
     }
 }
+/// How far back [turn_checkpoint] reads: a turn longer than this (items, inputs and requests, not
+/// text deltas) opens at its run-end checkpoint as before. Far above a cursor replay's bound
+/// ([limits::REPLAY_MAX_EVENTS]), since a fresh replay already sends a running turn whole.
+const TURN_SCAN_MAX_LINES: usize = 8192;
+
+/// Where a fresh replay starts so the latest turn is whole (G28): the newest checkpoint older than
+/// the latest `run.started` and every `input.accepted` that run took. `Some(Some(seq))` is that
+/// checkpoint, `Some(None)` the start of the log (no such checkpoint), and `None` when the
+/// answer lies more than [TURN_SCAN_MAX_LINES] lines back (the caller keeps the latest
+/// checkpoint). A thread that never ran starts at the log's start, which holds its waiting
+/// inputs. Reads backwards a page at a time from the head.
+fn turn_checkpoint(
+    store: &dyn ThreadStore,
+    id: &ThreadId,
+) -> Result<Option<Option<u64>>, StoreError> {
+    const TURN_PAGE: usize = 256;
+    let Some(head) = store.last_seq(id) else {
+        return Err(StoreError::ThreadMissing(id.to_string()));
+    };
+    let mut before = head.saturating_add(1);
+    let mut scanned = 0usize;
+    // The latest run's inputs not yet met; None until its run.started is met.
+    let mut waiting: Option<HashSet<goat2_contracts::InputId>> = None;
+    loop {
+        let (lines, more, first) = store.read_page_cursor(id, before, TURN_PAGE)?;
+        for line in lines.iter().rev() {
+            match (&mut waiting, &line.event) {
+                (None, goat2_contracts::LogEvent::RunStarted(started)) => {
+                    waiting = Some(started.input_ids.iter().cloned().collect());
+                }
+                (Some(left), goat2_contracts::LogEvent::InputAccepted(accepted)) => {
+                    left.remove(&accepted.input_id);
+                }
+                (Some(left), goat2_contracts::LogEvent::Checkpoint(_)) if left.is_empty() => {
+                    return Ok(Some(Some(line.seq)));
+                }
+                _ => {}
+            }
+        }
+        scanned += lines.len();
+        match first {
+            Some(first) if more && first < before => {
+                if scanned > TURN_SCAN_MAX_LINES {
+                    return Ok(None);
+                }
+                before = first;
+            }
+            _ => return Ok(Some(None)),
+        }
+    }
+}
+
 fn replay(
     store: &dyn ThreadStore,
     id: &ThreadId,
@@ -2564,7 +2616,23 @@ fn replay_once(
     }
     let from = match start {
         Some(v) => v,
-        None => checkpoint.unwrap_or(1).saturating_sub(1),
+        // A fresh replay starts at the checkpoint before the latest turn, so a reopened thread
+        // shows that turn (its input.accepted, run and late items) with older turns behind
+        // read_page (G28; v1 apps/web/src/components/chat/TimelineHistoryControl.tsx:4-20
+        // @ 916b5ccc1b2 opens with the latest turns visible). The latest checkpoint alone sits at
+        // the run's end, which left a finished thread showing almost nothing. When the turn's
+        // start is further back than the scan bound, the latest checkpoint stays the start.
+        None => {
+            let turn = turn_checkpoint(store, id)?;
+            let base = match (turn, checkpoint) {
+                // The earlier of the two: a run started after the checkpoint read above has its
+                // own turn checkpoint at or past it.
+                (Some(turn), Some(latest)) => turn.map_or(0, |c| c.min(latest)),
+                (Some(turn), None) => turn.unwrap_or(0),
+                (None, latest) => latest.unwrap_or(0),
+            };
+            base.saturating_sub(1)
+        }
     };
     let lines = store.read_after(id, from)?;
     let upto = lines.last().map_or(last, |line| line.seq.max(last));
@@ -4481,6 +4549,156 @@ mod tests {
         );
     }
 
+    /// G28: reopening a finished thread shows its latest turn. The run-end checkpoint and late
+    /// items after it are not enough: the fresh replay starts at the checkpoint before the latest
+    /// turn's first input, also when that input was queued during the run before
+    /// (v1 TimelineHistoryControl.tsx:4-20 @ 916b5ccc1b2: the latest turns open visible).
+    #[tokio::test]
+    async fn a_reopened_finished_thread_replays_its_latest_turn() {
+        let (_dir, host, url) = setup().await;
+        let ev = |v: serde_json::Value| serde_json::from_value::<LogEvent>(v).unwrap();
+        let input = |id: &str| {
+            ev(
+                json!({"type": "input.accepted", "inputId": id, "from": {"kind": "user"},
+                "mode": "followup", "text": format!("question {id}"), "attachments": [],
+                "clientRequestId": format!("cr-{id}"), "startsRun": false}),
+            )
+        };
+        let started = |run: &str, inputs: &[&str]| {
+            ev(
+                json!({"type": "run.started", "runId": run, "inputIds": inputs, "generation": 1,
+                "engineRef": {"driver": "codex", "id": "codex-thread-1"}}),
+            )
+        };
+        let finished =
+            |run: &str| ev(json!({"type": "run.finished", "runId": run, "outcome": "completed"}));
+        let item = |run: &str, item_id: &str| {
+            ev(json!({"type": "item.completed", "runId": run, "item": {
+                "id": item_id, "threadId": "t", "runId": run, "providerThreadId": null,
+                "providerTurnId": "turn-1", "nativeItemRef": null, "parentItemId": null,
+                "ordinal": 1, "status": "completed", "title": null,
+                "startedAt": null, "completedAt": "2026-11-30T00:00:00Z",
+                "updatedAt": "2026-11-30T00:00:00Z",
+                "type": "subagent", "subagentId": item_id, "origin": "provider_native",
+                "driver": "codex", "providerInstanceId": "codex", "childThreadId": null,
+                "prompt": "task", "result": null,
+            }, "engineLocator": {"turnId": "turn-1", "itemId": item_id}}))
+        };
+        // The replayed lines of a fresh subscribe, up to thread_caught_up.
+        let fresh = |thread: &'static str| {
+            let url = url.clone();
+            async move {
+                let mut ws = connect(&url).await;
+                write(
+                    &mut ws,
+                    json!({"type":"subscribe_thread","subId":"s","threadId":thread}),
+                )
+                .await;
+                let mut lines = Vec::new();
+                loop {
+                    let v = read(&mut ws).await;
+                    match v["type"].as_str() {
+                        Some("thread_event") => lines.push(v["line"].clone()),
+                        Some("thread_caught_up") => break lines,
+                        _ => {}
+                    }
+                }
+            }
+        };
+        let kinds = |lines: &[serde_json::Value]| {
+            lines
+                .iter()
+                .map(|l| {
+                    let k = l["type"].as_str().unwrap().to_owned();
+                    match l["inputId"].as_str().or(l["runId"].as_str()) {
+                        Some(of) if k != "checkpoint" => format!("{k}:{of}"),
+                        _ => k,
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        // Two finished turns, then late items of the second after its checkpoint.
+        let simple = ThreadId::from("t");
+        host.store
+            .append(
+                &simple,
+                vec![
+                    input("i1"),
+                    started("r1", &["i1"]),
+                    item("r1", "a1"),
+                    finished("r1"),
+                ],
+            )
+            .unwrap();
+        host.store
+            .append(
+                &simple,
+                vec![
+                    input("i2"),
+                    started("r2", &["i2"]),
+                    item("r2", "a2"),
+                    finished("r2"),
+                ],
+            )
+            .unwrap();
+        host.store
+            .append(&simple, vec![item("r2", "late-1"), item("r2", "late-2")])
+            .unwrap();
+        let lines = fresh("t").await;
+        assert_eq!(
+            kinds(&lines),
+            vec![
+                "checkpoint",
+                "input.accepted:i2",
+                "run.started:r2",
+                "item.completed:r2",
+                "run.finished:r2",
+                "checkpoint",
+                "item.completed:r2",
+                "item.completed:r2",
+            ],
+            "the latest turn from the checkpoint before it, then the late items"
+        );
+        // The second turn's input was queued during the first run: the replay reaches back to
+        // the checkpoint before it, so the question shows.
+        let queued = ThreadId::from("q");
+        host.store.create(&queued, created()).unwrap();
+        host.store
+            .append(
+                &queued,
+                vec![input("j0"), started("s0", &["j0"]), finished("s0")],
+            )
+            .unwrap();
+        host.store
+            .append(
+                &queued,
+                vec![
+                    input("j1"),
+                    started("s1", &["j1"]),
+                    input("j2"),
+                    finished("s1"),
+                ],
+            )
+            .unwrap();
+        host.store
+            .append(
+                &queued,
+                vec![started("s2", &["j2"]), item("s2", "b2"), finished("s2")],
+            )
+            .unwrap();
+        host.store
+            .append(&queued, vec![item("s2", "late-b")])
+            .unwrap();
+        let lines = fresh("q").await;
+        let shown = kinds(&lines);
+        assert_eq!(shown.first().map(String::as_str), Some("checkpoint"));
+        assert!(shown.contains(&"input.accepted:j2".to_owned()), "{shown:?}");
+        assert!(
+            !shown.contains(&"input.accepted:j0".to_owned()),
+            "{shown:?}"
+        );
+        assert_eq!(shown.last().map(String::as_str), Some("item.completed:s2"));
+    }
     /// The native agent history rides on thread_caught_up from the fold the snapshot stands for:
     /// an agent finished before the latest checkpoint (whose line the replay does not resend)
     /// is still listed, on a fresh subscribe and on a resume from a cursor (lane C C5-8).
@@ -4826,10 +5044,34 @@ mod tests {
                 })],
             )
             .unwrap();
+        // The replay starts at the checkpoint before the latest turn (G28): run_1's, once a
+        // second run has finished after it.
+        let checkpoint = host.store.latest_checkpoint_seq(&id).unwrap().unwrap();
+        let second: goat2_contracts::RunId = "run_2".into();
+        host.store
+            .append(
+                &id,
+                vec![
+                    LogEvent::RunStarted(goat2_contracts::RunStarted {
+                        run_id: second.clone(),
+                        input_ids: vec![],
+                        generation: 1,
+                        engine_ref: None,
+                    }),
+                    LogEvent::RunFinished(goat2_contracts::RunFinished {
+                        stopped_by: None,
+                        run_id: second,
+                        outcome: goat2_contracts::RunOutcome::Completed,
+                        reason: None,
+                        token_usage: None,
+                    }),
+                ],
+            )
+            .unwrap();
         host.store
             .append(&id, vec![LogEvent::ThreadChanged(Box::default())])
             .unwrap();
-        let checkpoint = host.store.latest_checkpoint_seq(&id).unwrap().unwrap();
+        let head = host.store.last_seq(&id).unwrap();
         let mut ws = connect(&url).await;
         write(
             &mut ws,
@@ -4839,8 +5081,16 @@ mod tests {
         let first = read(&mut ws).await;
         assert_eq!(first["line"]["seq"], checkpoint);
         assert_eq!(first["line"]["type"], "checkpoint");
-        assert_eq!(read(&mut ws).await["line"]["seq"], checkpoint + 1);
-        assert_eq!(read(&mut ws).await["type"], "thread_caught_up");
+        let mut seq = checkpoint;
+        loop {
+            let v = read(&mut ws).await;
+            if v["type"] == "thread_caught_up" {
+                break;
+            }
+            seq += 1;
+            assert_eq!(v["line"]["seq"], seq, "every line after it, in order");
+        }
+        assert_eq!(seq, head);
     }
     #[tokio::test]
     async fn bearer_header_authorizes_upgrade() {
