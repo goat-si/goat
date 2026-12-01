@@ -193,6 +193,11 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "entitlement_snapshot" => roundtrip::<EntitlementSnapshot>(value),
         "connect_status" => roundtrip::<ConnectStatus>(value),
         "connect_invite" => roundtrip::<ConnectInvite>(value),
+        "guest_share_record" => roundtrip::<GuestShareRecord>(value),
+        "guest_share_create_input" => roundtrip::<GuestShareCreateInput>(value),
+        "guest_share_snapshot_view" => roundtrip::<GuestShareSnapshotView>(value),
+        "webhook_ingress_config" => roundtrip::<WebhookIngressConfig>(value),
+        "webhook_ingress_decision" => roundtrip::<WebhookIngressDecision>(value),
         _ => panic!("unknown root {root}"),
     }
 }
@@ -379,6 +384,11 @@ fn schema(root: &str) -> Value {
         "entitlement_snapshot" => s!(EntitlementSnapshot),
         "connect_status" => s!(ConnectStatus),
         "connect_invite" => s!(ConnectInvite),
+        "guest_share_record" => s!(GuestShareRecord),
+        "guest_share_create_input" => s!(GuestShareCreateInput),
+        "guest_share_snapshot_view" => s!(GuestShareSnapshotView),
+        "webhook_ingress_config" => s!(WebhookIngressConfig),
+        "webhook_ingress_decision" => s!(WebhookIngressDecision),
         _ => panic!("unknown root {root}"),
     }
 }

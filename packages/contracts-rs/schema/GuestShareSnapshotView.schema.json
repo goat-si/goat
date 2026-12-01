@@ -1,0 +1,112 @@
+{
+  "$defs": {
+    "GuestShareMessage": {
+      "description": "Single redacted message projected into a read-only guest share view.",
+      "properties": {
+        "createdAtMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "seq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "role",
+        "text",
+        "seq",
+        "createdAtMs"
+      ],
+      "type": "object"
+    },
+    "GuestShareScope": {
+      "description": "Access scope granted by a guest share link.",
+      "enum": [
+        "thread_snapshot",
+        "thread_read_only"
+      ],
+      "type": "string"
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Redacted, read-only thread view rendered for a verified guest share token.",
+  "properties": {
+    "createdAtMs": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "expiresAtMs": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "items": {
+      "items": {
+        "$ref": "#/$defs/GuestShareMessage"
+      },
+      "type": "array"
+    },
+    "readOnly": {
+      "type": "boolean"
+    },
+    "redacted": {
+      "type": "boolean"
+    },
+    "scope": {
+      "$ref": "#/$defs/GuestShareScope"
+    },
+    "shareId": {
+      "type": "string"
+    },
+    "snapshotSeq": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "threadId": {
+      "$ref": "#/$defs/ThreadId"
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "shareId",
+    "threadId",
+    "scope",
+    "title",
+    "createdAtMs",
+    "expiresAtMs",
+    "redacted",
+    "readOnly",
+    "items"
+  ],
+  "title": "GuestShareSnapshotView",
+  "type": "object"
+}

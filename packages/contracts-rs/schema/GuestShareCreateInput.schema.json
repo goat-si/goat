@@ -1,0 +1,55 @@
+{
+  "$defs": {
+    "GuestShareScope": {
+      "description": "Access scope granted by a guest share link.",
+      "enum": [
+        "thread_snapshot",
+        "thread_read_only"
+      ],
+      "type": "string"
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Request payload to mint a signed, time-bounded, read-only guest share link.",
+  "properties": {
+    "label": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "scope": {
+      "$ref": "#/$defs/GuestShareScope"
+    },
+    "snapshotSeq": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "threadId": {
+      "$ref": "#/$defs/ThreadId"
+    },
+    "ttlSeconds": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "threadId",
+    "scope",
+    "ttlSeconds"
+  ],
+  "title": "GuestShareCreateInput",
+  "type": "object"
+}

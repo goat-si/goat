@@ -1,0 +1,11 @@
+{
+  "webhookId": "wh-ci-events",
+  "signatureHeader": "X-Hub-Signature-256",
+  "timestampHeader": "X-Webhook-Timestamp",
+  "signaturePrefix": "sha256=",
+  "encoding": "hex",
+  "replayWindowSecs": 300,
+  "maxPayloadBytes": 262144,
+  "rateLimitPerMinute": 60,
+  "held": false
+}

@@ -1,0 +1,11 @@
+{
+  "shareId": "sh_0123456789abcdef0123456789abcdef",
+  "threadId": "thr-demo-1",
+  "scope": "thread_snapshot",
+  "snapshotSeq": 42,
+  "status": "active",
+  "createdAtMs": 1764624000000,
+  "expiresAtMs": 1764627600000,
+  "redacted": true,
+  "label": "Release review snapshot"
+}

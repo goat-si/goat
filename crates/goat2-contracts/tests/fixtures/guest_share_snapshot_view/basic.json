@@ -1,0 +1,27 @@
+{
+  "shareId": "sh_0123456789abcdef0123456789abcdef",
+  "threadId": "thr-demo-1",
+  "scope": "thread_snapshot",
+  "title": "Release checklist",
+  "createdAtMs": 1764624000000,
+  "expiresAtMs": 1764627600000,
+  "snapshotSeq": 42,
+  "redacted": true,
+  "readOnly": true,
+  "items": [
+    {
+      "id": "msg-1",
+      "role": "user",
+      "text": "Summarize the release verification status.",
+      "seq": 1,
+      "createdAtMs": 1764624001000
+    },
+    {
+      "id": "msg-2",
+      "role": "assistant",
+      "text": "All release checks passed with redacted credentials.",
+      "seq": 2,
+      "createdAtMs": 1764624002000
+    }
+  ]
+}

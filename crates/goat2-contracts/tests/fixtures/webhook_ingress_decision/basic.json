@@ -1,0 +1,7 @@
+{
+  "verdict": "accepted",
+  "webhookId": "wh-ci-events",
+  "deliveryId": "dlv-001",
+  "verifiedAtMs": 1764624005000,
+  "reason": "webhook delivery verified"
+}

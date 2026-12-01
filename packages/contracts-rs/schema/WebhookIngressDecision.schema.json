@@ -1,0 +1,60 @@
+{
+  "$defs": {
+    "WebhookIngressVerdict": {
+      "description": "Fail-closed verification outcome for an inbound webhook delivery.",
+      "enum": [
+        "accepted",
+        "rejected_hold",
+        "rejected_rate_limited",
+        "rejected_payload_too_large",
+        "rejected_timestamp_out_of_window",
+        "rejected_missing_signature",
+        "rejected_invalid_signature",
+        "rejected_replay"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Decision returned by the webhook ingress verifier for one inbound delivery attempt.",
+  "properties": {
+    "deliveryId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "reason": {
+      "type": "string"
+    },
+    "retryAfterSecs": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "verdict": {
+      "$ref": "#/$defs/WebhookIngressVerdict"
+    },
+    "verifiedAtMs": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "webhookId": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "verdict",
+    "webhookId",
+    "verifiedAtMs",
+    "reason"
+  ],
+  "title": "WebhookIngressDecision",
+  "type": "object"
+}

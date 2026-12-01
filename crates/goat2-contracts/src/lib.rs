@@ -26,6 +26,7 @@ pub mod cursor;
 pub mod decision;
 pub mod desktop_apps;
 pub mod forge;
+pub mod gateway;
 pub mod handoff_request;
 pub mod host_status;
 pub mod ids;
@@ -99,6 +100,7 @@ pub use desktop_apps::{
     MAX_DESKTOP_APP_WINDOWS, MAX_DESKTOP_APPS,
 };
 pub use forge::*;
+pub use gateway::*;
 pub use handoff_request::*;
 pub use host_status::*;
 pub use ids::*;

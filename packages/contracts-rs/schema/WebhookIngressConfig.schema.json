@@ -1,0 +1,67 @@
+{
+  "$defs": {
+    "WebhookSignatureEncoding": {
+      "description": "Digest encoding used in an inbound webhook signature header.",
+      "enum": [
+        "hex",
+        "base64"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Wire-safe configuration for an inbound webhook endpoint (never carries signing secrets).",
+  "properties": {
+    "encoding": {
+      "$ref": "#/$defs/WebhookSignatureEncoding"
+    },
+    "held": {
+      "type": "boolean"
+    },
+    "maxPayloadBytes": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "rateLimitPerMinute": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "replayWindowSecs": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "signatureHeader": {
+      "type": "string"
+    },
+    "signaturePrefix": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "timestampHeader": {
+      "type": "string"
+    },
+    "webhookId": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "webhookId",
+    "signatureHeader",
+    "timestampHeader",
+    "encoding",
+    "replayWindowSecs",
+    "maxPayloadBytes",
+    "rateLimitPerMinute",
+    "held"
+  ],
+  "title": "WebhookIngressConfig",
+  "type": "object"
+}

@@ -12,7 +12,9 @@
 //! this module yet; the canary covers each when it is.
 
 pub mod authenticator;
+pub mod blocked_hosts;
 pub mod one_password;
+pub mod passkeys;
 /// The single redaction ruleset (crates/goat2-secret-redaction over packages/secret-redaction).
 pub use goat2_secret_redaction as redact;
 pub mod approval_values;
@@ -22,7 +24,21 @@ pub mod store;
 #[cfg(test)]
 mod tests;
 
+pub use blocked_hosts::{
+    BLOCKED_HOST_CODE, BlockedActionKind, BlockedHostCategory, BlockedHostRule, HostAccessDecision,
+    HostMatchScope, HumanHandoffSignal, IDENTITY_PROVIDER_HOSTS, NEEDS_HUMAN_STATUS,
+    PAYMENT_CHECKOUT_HOSTS, PAYMENT_HOST_COUNT, enforce_url_allowed, evaluate_passkey_rp_id,
+    evaluate_url, is_blocked_host,
+};
 pub use one_password::OnePasswordReader;
+pub use passkeys::{
+    AttestationConveyance, MAC_PASSKEY_BRIDGE_VERSION, MacPasskeyBridge, MacPasskeyBridgeRequest,
+    MacPasskeyBridgeResponse, PasskeyAssertionRequest, PasskeyAssertionResponse, PasskeyBackend,
+    PasskeyBackendMac, PasskeyBackendStatus, PasskeyError, PasskeyPlatform,
+    PasskeyRegistrationRequest, PasskeyRegistrationResponse, ResidentKeyRequirement,
+    UnsupportedPasskeyBackend, UserVerificationRequirement, default_passkey_backend,
+    validate_assertion_request, validate_registration_request,
+};
 pub use requests::{
     Clock, FillTarget, LedgerError, LedgerRequest, LoginDelivery, LoginItem, ReferenceReader,
     SECRET_REF_TTL_MS, SecretRef, SecretRequestError, SecretRequestLedger, SecretRequests,

@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 174] = [
+pub const ROOTS: [&str; 179] = [
     "OwnerProfile",
     "AccountState",
     "EntitlementSnapshot",
@@ -203,6 +203,11 @@ pub const ROOTS: [&str; 174] = [
     "SlackLeaseState",
     "SlackOutboxEntry",
     "SlackOutboxStatus",
+    "GuestShareRecord",
+    "GuestShareCreateInput",
+    "GuestShareSnapshotView",
+    "WebhookIngressConfig",
+    "WebhookIngressDecision",
 ];
 
 const HEADER: &str =
@@ -467,6 +472,11 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ConnectLoginStart>(&cfg)?;
         export::<ConnectRevokeResult>(&cfg)?;
         export::<ConnectActionResult>(&cfg)?;
+        export::<GuestShareRecord>(&cfg)?;
+        export::<GuestShareCreateInput>(&cfg)?;
+        export::<GuestShareSnapshotView>(&cfg)?;
+        export::<WebhookIngressConfig>(&cfg)?;
+        export::<WebhookIngressDecision>(&cfg)?;
         let mut types = Files::new();
         read_tree(&dir, &dir, &mut types)?;
         Ok::<_, String>(types)
@@ -842,6 +852,11 @@ pub fn render_json_schemas() -> Files {
     schema_file::<EntitlementSnapshot>(&mut files, "EntitlementSnapshot");
     schema_file::<ConnectStatus>(&mut files, "ConnectStatus");
     schema_file::<ConnectInvite>(&mut files, "ConnectInvite");
+    schema_file::<GuestShareRecord>(&mut files, "GuestShareRecord");
+    schema_file::<GuestShareCreateInput>(&mut files, "GuestShareCreateInput");
+    schema_file::<GuestShareSnapshotView>(&mut files, "GuestShareSnapshotView");
+    schema_file::<WebhookIngressConfig>(&mut files, "WebhookIngressConfig");
+    schema_file::<WebhookIngressDecision>(&mut files, "WebhookIngressDecision");
     files
 }
 
@@ -1062,6 +1077,11 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "entitlement_snapshot",
         "connect_status",
         "connect_invite",
+        "guest_share_record",
+        "guest_share_create_input",
+        "guest_share_snapshot_view",
+        "webhook_ingress_config",
+        "webhook_ingress_decision",
     ] {
         read_tree(&base, &base.join(root), &mut files)?;
     }

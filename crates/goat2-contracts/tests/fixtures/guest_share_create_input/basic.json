@@ -1,0 +1,7 @@
+{
+  "threadId": "thr-demo-1",
+  "scope": "thread_snapshot",
+  "ttlSeconds": 3600,
+  "snapshotSeq": 42,
+  "label": "Release review snapshot"
+}
