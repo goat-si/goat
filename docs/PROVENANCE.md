@@ -3401,7 +3401,7 @@ The palette create-and-add path follows v1 `apps/web/src/components/CommandPalet
 | apps/desktop/src/permissions/MacSettingsWindow.ts | apps/desktop/src/permissions/MacSettingsWindow.ts:1-143 | adapted (plain TS decoding) |
 | apps/desktop/src/mac-permission-preload.cts | apps/desktop/src/mac-permission-preload.ts:1-24 | adapted (sandbox literal channel) |
 | apps/desktop/src/permissions/showPermissionGuide.ts | apps/desktop/src/permissions/MacPermissions.ts:24-50 | adapted (caller-specific own/helper bundle authorization and ID) |
-| apps/desktop/src/permissions/guideController.ts | apps/desktop/src/permissions/MacPermissions.ts:24-50 | adapted (caller-specific authorization, ID and result) |
+| apps/desktop/src/permissions/guideController.ts | apps/desktop/src/permissions/MacPermissions.ts:24-50; apps/desktop/src/ipc/methods/cua.ts:54-55 @ 916b5ccc1b2 | adapted (caller-specific authorization, ID and result; open settings before the host guide) |
 | apps/desktop/src/permissions/MacPermissionHelper.test.ts; MacSettingsWindow.test.ts | apps/desktop/src/permissions/MacPermissionHelper.test.ts; MacSettingsWindow.test.ts | adapted to node:test and injected native boundaries |
 | apps/desktop/src/permissions/systemSettings.ts | apps/desktop/src/ipc/methods/window.ts:330-346 | adapted |
 | apps/web/src/settings/PermissionsPage.tsx; apps/desktop/src/preload.cts | apps/web/src/components/settings/CuaGrantSteps.tsx:119-139, 192-224; apps/desktop/src/ipc/methods/cua.ts:42-64 | adapted (guide actions and trusted IPC) |

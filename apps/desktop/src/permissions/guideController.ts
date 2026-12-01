@@ -1,4 +1,4 @@
-// Adapted from GOAT 1 apps/desktop/src/permissions/MacPermissions.ts:24-50 @ 916b5ccc1b2.
+// Adapted from GOAT 1 apps/desktop/src/permissions/MacPermissions.ts:24-50 and ipc/methods/cua.ts:54-55 @ 916b5ccc1b2.
 import { realpathSync, statSync } from "node:fs";
 import { join, sep } from "node:path";
 import type { BrowserWindow } from "electron";
@@ -24,7 +24,7 @@ export function resolveTrustedGuideTarget(bundlePath: string, source: "host" | "
 export function isTrustedGuideTarget(bundlePath: string, source: "host" | "local", executable = process.execPath): boolean {
   return resolveTrustedGuideTarget(bundlePath, source, executable) !== null;
 }
-export function createGuideController(deps: { helper: Helper; platform: string; packaged: boolean; executable: string; preload: string; icons: readonly string[]; granted(permission: Permission): boolean | Promise<boolean>; resolveTarget?(path: string, source: "host" | "local"): string | null; targetAvailable?(path: string): boolean }) {
+export function createGuideController(deps: { helper: Helper; platform: string; packaged: boolean; executable: string; preload: string; icons: readonly string[]; granted(permission: Permission): boolean | Promise<boolean>; openSettings?(permission: Permission): Promise<void>; resolveTarget?(path: string, source: "host" | "local"): string | null; targetAvailable?(path: string): boolean }) {
   let current: { id: string; generation: number } | undefined;
   let generation = 0;
   function closePermissionGuide(id: string) {
@@ -56,6 +56,12 @@ export function createGuideController(deps: { helper: Helper; platform: string; 
     }
     let shown: boolean;
     try {
+      if (source === "host") {
+        if (opts.expired?.()) return { refused: true, reason: "expired" };
+        await deps.openSettings?.(permission);
+        if (opts.expired?.()) return { refused: true, reason: "expired" };
+        if (current?.generation !== mine) return { refused: true, reason: "unavailable" };
+      }
       shown = await deps.helper.show(permission, deps.preload, opts.owner ?? null, deps.icons, granted, opts.target && { ...opts.target, bundlePath: resolved }, opts.expired);
     } catch (error) {
       console.error("Failed to show permission guide:", error);

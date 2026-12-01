@@ -4,6 +4,32 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
 import { createGuideController, isTrustedGuideTarget, ownGuideBundle } from "./guideController.ts";
+import { systemSettingsUrl } from "./systemSettings.ts";
+
+it("opens the matching settings pane before each host guide", async () => {
+  const events: string[] = [];
+  const c = createGuideController({ helper: { close() {}, async show() { events.push("show"); return true; } }, platform: "darwin", packaged: true,
+    executable: "/Applications/GOAT.app/Contents/MacOS/GOAT", preload: "", icons: [], granted: () => false,
+    resolveTarget: (path: string) => path, targetAvailable: () => true,
+    openSettings: async (permission: "accessibility" | "screen-recording") => { events.push(systemSettingsUrl(permission)!); } });
+  for (const permission of ["accessibility", "screen-recording"] as const) {
+    events.length = 0;
+    assert.deepEqual(await c.showPermissionGuide(permission, permission, "host", { target: { bundlePath: "/Helper.app", name: "Helper" } }), { shown: true });
+    assert.deepEqual(events, [systemSettingsUrl(permission), "show"]);
+  }
+});
+
+it("does not open settings for unauthorized, unavailable, or expired targets", async () => {
+  let opens = 0;
+  const base = { helper: { close() {}, async show() { return true; } }, platform: "darwin", packaged: true,
+    executable: "/Applications/GOAT.app/Contents/MacOS/GOAT", preload: "", icons: [], granted: () => false,
+    openSettings: async () => { opens++; }, targetAvailable: () => true };
+  const target = { bundlePath: "/Helper.app", name: "Helper" };
+  assert.deepEqual(await createGuideController({ ...base, resolveTarget: () => null }).showPermissionGuide("a", "accessibility", "host", { target }), { refused: true, reason: "not_authorized" });
+  assert.deepEqual(await createGuideController({ ...base, resolveTarget: p => p, targetAvailable: () => false }).showPermissionGuide("b", "accessibility", "host", { target }), { refused: true, reason: "unavailable" });
+  assert.deepEqual(await createGuideController({ ...base, resolveTarget: p => p }).showPermissionGuide("c", "accessibility", "host", { target, expired: () => true }), { refused: true, reason: "expired" });
+  assert.equal(opens, 0);
+});
 
 it("authorizes only an existing helper within the app, or the app for local requests", () => {
   const root = join(homedir(), ".cache/goat2/scratch/desktop_permguide", `guide-test-${process.pid}`);
