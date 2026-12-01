@@ -438,6 +438,9 @@ pub(crate) struct Inner {
     pub opts: HostOptions,
     /// The latest storage cleanup report (P5-W, C5-37; worktree/storage.rs).
     pub storage_cleanup: crate::worktree::storage::StorageCleanup,
+    /// The worktree snapshot ledger (worktree/snapshot.rs): one per host, so its lock covers every
+    /// writer of `<data dir>/worktree-snapshots.json`.
+    pub worktree_snapshots: crate::worktree::snapshot::SnapshotStore,
     pub store: Arc<dyn ThreadStore>,
     /// Title generations at once (thread_actions/title.rs): one, apart from the run start slots
     /// so a slow title never holds up a thread's start.
@@ -744,6 +747,7 @@ impl Host {
         let host = Self {
             inner: Arc::new(Inner {
                 storage_cleanup: Default::default(),
+                worktree_snapshots: crate::worktree::snapshot::SnapshotStore::new(&opts.data_dir),
                 title_jobs: Arc::new(tokio::sync::Semaphore::new(1)),
                 title_running: Mutex::new(Default::default()),
                 sched: Scheduler::new(opts.max_runs, opts.max_starts),

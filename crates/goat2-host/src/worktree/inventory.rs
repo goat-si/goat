@@ -580,3 +580,174 @@ pub async fn host_cleanup_preview(
     let ctx = host_context(host)?;
     cleanup_preview(&Git::default(), &ctx, repo).await
 }
+
+/// `list_worktrees` (C5-39) for this host: every worktree of `repo` (or of every project) as UI
+/// rows, plus the snapshot ledger. A path that the row type cannot carry unchanged (over 4096 UTF-16
+/// units, or with leading/trailing whitespace that ProjectText would trim) is left out and
+/// `truncated` is set, as are rows past the list caps or past the 4 MiB inventory budget; the host
+/// never shortens a path. `sizeBytes`, `lastUsedAt` and `cleanup` come with the cleanup run (A2b).
+pub async fn host_list_worktrees(
+    host: &crate::core::Host,
+    repo: Option<&Path>,
+) -> Result<goat2_contracts::WorktreeInventory, InventoryError> {
+    use goat2_contracts::{
+        InventoryTitle, IsoDateTime, McpThreadStatus, ProjectText, SafeInteger, ThreadId,
+        WorktreeInventory, WorktreeInventoryRow, WorktreeInventoryThread, WorktreeSnapshotRow,
+        limits::WORKTREE_INVENTORY_MAX_BYTES,
+    };
+    const MAX_ROWS: usize = 1000;
+    const MAX_THREADS: usize = 200;
+    const MAX_PATH: usize = 4096;
+    let ctx = host_context(host)?;
+    let facts = scan(&Git::default(), &ctx, repo).await?;
+    let projects: Vec<(PathBuf, goat2_contracts::ProjectId)> = match &host.inner.projects {
+        Ok(projects) => projects
+            .list(false)
+            .into_iter()
+            .map(|p| (real(Path::new(p.workspace_root.as_str())), p.id))
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    let exact = |p: &Path| -> Option<ProjectText> {
+        let s = p.to_string_lossy();
+        if s.encode_utf16().count() > MAX_PATH {
+            return None;
+        }
+        ProjectText::parse(&s).ok().filter(|t| t.as_str() == s)
+    };
+    let title = |raw: &str, id: &str| -> InventoryTitle {
+        let trimmed = raw.trim();
+        let base = if trimmed.is_empty() { id } else { trimmed };
+        let mut out = String::new();
+        let mut units = 0;
+        for c in base.chars() {
+            let n = c.len_utf16();
+            if units + n > 255 {
+                out = out.trim_end().to_string();
+                out.push('…');
+                return InventoryTitle(out);
+            }
+            units += n;
+            out.push(c);
+        }
+        InventoryTitle(out)
+    };
+    let status = |raw: &str| -> McpThreadStatus {
+        // The card says needs_you where v1's shell said waiting.
+        let wire = if raw == "needs_you" { "waiting" } else { raw };
+        serde_json::from_value(serde_json::Value::String(wire.to_string()))
+            .unwrap_or(McpThreadStatus::Unknown(wire.to_string()))
+    };
+    let mut truncated = false;
+    let mut budget = WORKTREE_INVENTORY_MAX_BYTES.saturating_sub(64 * 1024);
+    let mut worktrees = Vec::new();
+    for fact in &facts {
+        let e = &fact.entry;
+        let (Some(path), Some(repository)) = (exact(&e.path), exact(&e.repository)) else {
+            truncated = true;
+            continue;
+        };
+        if worktrees.len() >= MAX_ROWS {
+            truncated = true;
+            break;
+        }
+        let repo_real = real(&e.repository);
+        let row = WorktreeInventoryRow {
+            path,
+            repository,
+            branch: e.branch.as_deref().and_then(|b| ProjectText::parse(b).ok()),
+            main: e.main,
+            missing: e.missing,
+            managed: e.managed,
+            threads: {
+                truncated |= e.threads.len() > MAX_THREADS;
+                e.threads
+                    .iter()
+                    .take(MAX_THREADS)
+                    .map(|t| WorktreeInventoryThread {
+                        thread_id: ThreadId::from(t.thread_id.as_str()),
+                        title: title(&t.title, &t.thread_id),
+                        status: status(&t.status),
+                        archived: t.archived,
+                        busy: t.busy,
+                    })
+                    .collect()
+            },
+            dirty_count: e.dirty_count.map(SafeInteger),
+            ahead_count: e.ahead_count.map(SafeInteger),
+            project_id: projects
+                .iter()
+                .find(|(root, _)| *root == repo_real)
+                .map(|(_, id)| id.clone()),
+            size_bytes: None,
+            last_used_at: None,
+            cleanup: None,
+        };
+        let size = serde_json::to_vec(&row)
+            .map(|v| v.len())
+            .unwrap_or(usize::MAX);
+        if size > budget {
+            truncated = true;
+            break;
+        }
+        budget -= size;
+        worktrees.push(row);
+    }
+    let mut snapshots = Vec::new();
+    let ledger = host
+        .inner
+        .worktree_snapshots
+        .rows()
+        .map_err(InventoryError::Unavailable)?;
+    for row in ledger.iter().rev() {
+        if snapshots.len() >= MAX_ROWS {
+            truncated = true;
+            break;
+        }
+        let path = row.worktree_path.to_string_lossy().into_owned();
+        if path.encode_utf16().count() > MAX_PATH {
+            truncated = true;
+            continue;
+        }
+        let snapshot: Result<goat2_contracts::WorktreeSnapshot, _> =
+            serde_json::from_value(serde_json::json!({
+                "threadId": row.thread_id,
+                "worktreePath": path,
+                "branch": row.branch,
+                "baseRef": row.base_ref,
+                "headSha": row.head_sha,
+                "snapshotRef": row.snapshot_ref,
+                "snapshotSha": row.snapshot_sha,
+                "createdAt": iso(row.created_at),
+                "reason": row.reason,
+            }));
+        let Ok(snapshot) = snapshot else {
+            truncated = true;
+            continue;
+        };
+        let item = WorktreeSnapshotRow {
+            snapshot,
+            restored_at: row.restored_at.map(|ms| IsoDateTime(iso(ms))),
+        };
+        let size = serde_json::to_vec(&item)
+            .map(|v| v.len())
+            .unwrap_or(usize::MAX);
+        if size > budget {
+            truncated = true;
+            break;
+        }
+        budget -= size;
+        snapshots.push(item);
+    }
+    Ok(WorktreeInventory {
+        worktrees,
+        snapshots,
+        truncated,
+    })
+}
+
+fn iso(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .unwrap_or_default()
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}

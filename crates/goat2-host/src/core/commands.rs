@@ -890,10 +890,25 @@ async fn handle_merge_back_inner(
     }
     // A status lookup is a read: its key is reserved with its arguments like the files reads (another
     // command or other arguments under it conflict), and each identical use asks again (review P1).
-    if matches!(
-        frame,
-        Command::GetThreadWorkspaceStatus { .. } | Command::ListWorktrees { .. }
-    ) {
+    // C5-39 list_worktrees: a read like the status lookup below (key reserved with its arguments,
+    // every identical use scans again).
+    if let Command::ListWorktrees { repo, .. } = &frame {
+        crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
+        let repo = repo.as_ref().map(|r| std::path::PathBuf::from(r.as_str()));
+        return match crate::worktree::inventory::host_list_worktrees(host, repo.as_deref()).await {
+            Ok(inventory) => Ok(CommandValue {
+                worktree_inventory: Some(Box::new(inventory)),
+                ..CommandValue::default()
+            }),
+            Err(crate::worktree::inventory::InventoryError::InvalidRequest(message)) => {
+                Err(command_error(Reason::InvalidRequest, message))
+            }
+            Err(crate::worktree::inventory::InventoryError::Unavailable(message)) => {
+                Err(command_error(Reason::NotAvailable, message))
+            }
+        };
+    }
+    if matches!(frame, Command::GetThreadWorkspaceStatus { .. }) {
         crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
         return Err(command_error(
             Reason::NotAvailable,
@@ -4431,7 +4446,14 @@ mod dedupe_tests {
             "type":"list_worktrees", "reqId":"r", "clientRequestId":"inventory-key"
         }))
         .unwrap();
-        assert!(host.command(frame).await.is_err());
+        // P5-W: the read answers now (no project: an empty inventory); its key is still only
+        // reserved, never a cached reply.
+        let answer = host.command(frame).await.unwrap();
+        assert!(
+            answer
+                .worktree_inventory
+                .is_some_and(|i| i.worktrees.is_empty())
+        );
         let entry = host
             .inner
             .dedupe
