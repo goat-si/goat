@@ -3,6 +3,10 @@
 // and inline chip / slash-command acceptance for GOAT 2's ThreadColumn composer.
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { GlobalSkillEntry, ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
+import type {
+  ServerProviderSkill,
+  ServerProviderSlashCommand,
+} from "../../../packages/contracts/src/server.ts";
 import {
   createMentionChipAttrs,
   createModelChipAttrs,
@@ -37,6 +41,14 @@ export interface UseComposerTriggersInput {
   readonly editorRef: { readonly current: ComposerEditorHandle | null };
   readonly onOpenModelPicker?: (() => void) | undefined;
   readonly onForkThread?: (() => void) | undefined;
+  /** Optional interaction-mode switch handler; `/plan` and `/default` appear only when both `planModeUiEnabled` and this handler are set. */
+  readonly planModeUiEnabled?: boolean | undefined;
+  readonly onSwitchInteractionMode?: ((mode: "plan" | "default") => void) | undefined;
+  /** Optional provider driver & skills/slash commands (Web-S2, forward-compatible before Lane C/E wires probe payloads). */
+  readonly providerDriver?: string | null | undefined;
+  readonly providerSkills?: ReadonlyArray<ServerProviderSkill> | null | undefined;
+  readonly providerSlashCommands?: ReadonlyArray<ServerProviderSlashCommand> | null | undefined;
+  readonly deliveredBuiltInSkills?: ReadonlyArray<string> | null | undefined;
   /** Optional pluggable ports / overrides for testing or future WS sources. */
   readonly pathSearchPort?: WorkspacePathSearchPort | undefined;
   readonly pullRequests?: ReadonlyArray<ComposerPullRequestSuggestion> | null | undefined;
@@ -72,6 +84,12 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     editorRef,
     onOpenModelPicker,
     onForkThread,
+    planModeUiEnabled = false,
+    onSwitchInteractionMode,
+    providerDriver,
+    providerSkills,
+    providerSlashCommands,
+    deliveredBuiltInSkills,
     pathSearchPort,
     pullRequests,
     cardsOverride,
@@ -85,6 +103,8 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
   const activeTrigger = suspended ? null : triggerState.trigger;
   const open = activeTrigger !== null;
 
+  const effectivePlanModeUiEnabled = Boolean(planModeUiEnabled && onSwitchInteractionMode);
+
   const { items, isLoading, emptyMessage } = useComposerTriggerSources({
     trigger: activeTrigger,
     cwd,
@@ -92,6 +112,11 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     providers,
     sideChatAvailable,
     canFork,
+    planModeUiEnabled: effectivePlanModeUiEnabled,
+    ...(providerDriver !== undefined ? { providerDriver } : {}),
+    ...(providerSkills !== undefined ? { providerSkills } : {}),
+    ...(providerSlashCommands !== undefined ? { providerSlashCommands } : {}),
+    ...(deliveredBuiltInSkills !== undefined ? { deliveredBuiltInSkills } : {}),
     ...(pathSearchPort ? { pathSearchPort } : {}),
     ...(pullRequests !== undefined ? { pullRequests } : {}),
     ...(cardsOverride !== undefined ? { cardsOverride } : {}),
@@ -133,6 +158,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     highlightedIndex,
     onOpenModelPicker,
     onForkThread,
+    onSwitchInteractionMode,
   });
   stateRef.current = {
     suspended,
@@ -142,6 +168,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     highlightedIndex,
     onOpenModelPicker,
     onForkThread,
+    onSwitchInteractionMode,
   };
 
   const selectItem = useCallback(
@@ -160,7 +187,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
         case "skill":
           editor?.replaceTriggerWithChip(current, {
             type: "composer-skill",
-            attrs: createSkillChipAttrs(item.name, item.label),
+            attrs: createSkillChipAttrs(item.name, item.displayName),
           });
           break;
         case "model":
@@ -187,6 +214,9 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
             attrs: createTabChipAttrs(`pr-${item.number}`, `#${item.number} ${item.title}`, item.url),
           });
           break;
+        case "provider-slash-command":
+          editor?.replaceTriggerWithText(current, `/${item.command.name}`, { appendSpace: true });
+          break;
         case "slash-command":
           if (item.command === "side") {
             editor?.replaceTriggerWithText(current, "/side", { appendSpace: true });
@@ -196,6 +226,9 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
           } else if (item.command === "fork") {
             editor?.clearTrigger(current);
             stateRef.current.onForkThread?.();
+          } else if (item.command === "plan" || item.command === "default") {
+            editor?.clearTrigger(current);
+            stateRef.current.onSwitchInteractionMode?.(item.command);
           }
           break;
       }

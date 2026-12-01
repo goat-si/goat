@@ -449,6 +449,9 @@
       "@goat/shared/image": [
         "./src/v1/packages/shared/src/image.ts"
       ],
+      "@goat/shared/inlineSkills": [
+        "./src/v1/packages/shared/src/inlineSkills.ts"
+      ],
       "@goat/shared/keybindings": [
         "./src/v1/packages/shared/src/keybindings.ts"
       ],

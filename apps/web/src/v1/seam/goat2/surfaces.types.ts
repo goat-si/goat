@@ -727,14 +727,46 @@ export type V1ComposerChipInsertion =
   | { readonly type: "composer-tab"; readonly attrs: { readonly tabId: string; readonly title: string; readonly url: string; readonly source: string } }
   | { readonly type: "composer-thread"; readonly attrs: { readonly threadId: string; readonly title: string; readonly source: string } };
 
-/** Suggestion item rendered by V1ComposerTriggerMenu (W5-S2). */
+/** 8-kind provider skill source classification (matches GOAT 1 ProviderSkillSourceKind). */
+export type V1ProviderSkillSourceKind =
+  | "builtin"
+  | "goat"
+  | "app"
+  | "repo"
+  | "project"
+  | "personal"
+  | "system"
+  | "other";
+
+/** Provider-discovered skill entry (structurally matches GOAT 1 ServerProviderSkill). */
+export interface V1ProviderSkill {
+  readonly name: string;
+  readonly description?: string | undefined;
+  readonly path: string;
+  readonly scope?: string | undefined;
+  readonly enabled: boolean;
+  readonly displayName?: string | undefined;
+  readonly shortDescription?: string | undefined;
+  readonly userInvocationOnly?: boolean | undefined;
+  readonly userInvocable?: boolean | undefined;
+}
+
+/** Provider-discovered slash command entry (structurally matches GOAT 1 ServerProviderSlashCommand). */
+export interface V1ProviderSlashCommand {
+  readonly name: string;
+  readonly description?: string | undefined;
+  readonly input?: { readonly hint: string } | undefined;
+}
+
+/** Suggestion item rendered by V1ComposerTriggerMenu (W5-S2 + Web-S2/S3). */
 export type V1ComposerTriggerItem =
   | { readonly id: string; readonly kind: "path"; readonly category: "Files & folders"; readonly path: string; readonly pathKind: "file" | "directory"; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "tab"; readonly category: "Open tabs"; readonly tabId: string; readonly title: string; readonly url: string; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "thread"; readonly category: "Threads"; readonly threadId: string; readonly title: string; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "model"; readonly category: "Models"; readonly instanceId: string; readonly model: string; readonly driver: string; readonly label: string; readonly description: string }
-  | { readonly id: string; readonly kind: "skill"; readonly category: "Global skills" | "Built-in skills"; readonly name: string; readonly sourceKind: "global" | "builtin"; readonly label: string; readonly description: string }
-  | { readonly id: string; readonly kind: "slash-command"; readonly category: "Commands"; readonly command: "side" | "model" | "fork"; readonly label: string; readonly description: string }
+  | { readonly id: string; readonly kind: "skill"; readonly category: "Global skills" | "Provider skills" | "Built-in skills"; readonly name: string; readonly displayName: string; readonly sourceKind: V1ProviderSkillSourceKind; readonly label: string; readonly description: string }
+  | { readonly id: string; readonly kind: "slash-command"; readonly category: "Commands"; readonly command: "side" | "model" | "fork" | "plan" | "default"; readonly label: string; readonly description: string }
+  | { readonly id: string; readonly kind: "provider-slash-command"; readonly category: "Commands"; readonly command: V1ProviderSlashCommand; readonly provider: string; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "pull-request"; readonly category: "Pull requests"; readonly number: number; readonly title: string; readonly url: string; readonly state?: "open" | "draft" | "merged" | "closed"; readonly label: string; readonly description: string };
 
 /** Imperative handle exposed by V1ComposerEditor (TipTap rich composer core, W5-S1/W5-S2). */
@@ -788,7 +820,7 @@ export declare const V1ComposerTriggerMenu: ComponentType<{
   readonly anchorElement?: HTMLElement | null;
 }>;
 
-/** Unified composer trigger orchestration hook (@ / # / $ / /, W5-S2). */
+/** Unified composer trigger orchestration hook (@ / # / $ / /, W5-S2 + Web-S2/S3). */
 export declare function useV1ComposerTriggers(input: {
   readonly cwd: string | null;
   readonly threadId: string | null;
@@ -799,6 +831,12 @@ export declare function useV1ComposerTriggers(input: {
   readonly editorRef: { readonly current: V1ComposerEditorHandle | null };
   readonly onOpenModelPicker?: () => void;
   readonly onForkThread?: () => void;
+  readonly planModeUiEnabled?: boolean;
+  readonly onSwitchInteractionMode?: (mode: "plan" | "default") => void;
+  readonly providerDriver?: string | null;
+  readonly providerSkills?: ReadonlyArray<V1ProviderSkill> | null;
+  readonly providerSlashCommands?: ReadonlyArray<V1ProviderSlashCommand> | null;
+  readonly deliveredBuiltInSkills?: ReadonlyArray<string> | null;
 }): {
   readonly open: boolean;
   readonly trigger: V1ComposerTriggerMatch | null;

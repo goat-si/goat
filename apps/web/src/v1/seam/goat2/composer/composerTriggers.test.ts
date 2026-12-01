@@ -616,8 +616,8 @@ describe("useComposerTriggerSources — BFS file search, models, threads, tabs, 
       ["Commands", "slash:side"],
       ["Global skills", "skill:global:goat:style-lint"],
       ["Global skills", "skill:global:goat:deploy-app"],
-      ["Built-in skills", "skill:builtin:goat-discipline"],
       ["Built-in skills", "skill:builtin:goat-docs"],
+      ["Built-in skills", "skill:builtin:goat-discipline"],
     ]);
 
     // showSkillsInSlashMenu = false -> only slash commands
