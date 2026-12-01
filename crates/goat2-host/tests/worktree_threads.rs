@@ -1499,3 +1499,146 @@ async fn list_worktrees_answers_the_project_worktrees_with_their_threads() {
         .unwrap();
     assert_eq!(row.dirty_count.as_ref().map(|n| n.0), Some(1));
 }
+
+// C5-39 remove_worktree: v1 removeChecked refusals on fresh facts, the owner's snapshot +
+// rename-to-trash removal, passing refusals that rerun on the same key, and branch deletion.
+#[tokio::test]
+async fn remove_worktree_refuses_what_v1_refuses_and_removes_with_a_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let root = project(dir.path()).canonicalize().unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(
+        data.join("projects.json"),
+        serde_json::json!({"version": 1, "projects": [{
+            "id": "p-rm", "title": "p-rm", "workspaceRoot": root.to_string_lossy(),
+            "defaultModelSelection": null, "scripts": [],
+            "createdAt": "2026-11-30T00:00:00.000Z", "updatedAt": "2026-11-30T00:00:00.000Z",
+            "archivedAt": null, "deletedAt": null
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    let t = open(&data).await;
+    let wt_dir = data.join("worktrees").join("project");
+    std::fs::create_dir_all(&wt_dir).unwrap();
+    let add = |name: &str| {
+        let path = wt_dir.join(name);
+        git(
+            &root,
+            &["worktree", "add", "-q", "-b", name, &path.to_string_lossy()],
+        );
+        path.canonicalize().unwrap()
+    };
+    let clean = add("rm-clean");
+    let dirty = add("rm-dirty");
+    std::fs::write(dirty.join("notes.txt"), "draft").unwrap();
+    let remove =
+        |key: &str, path: &Path, force: bool, delete_branch: bool| ClientFrame::RemoveWorktree {
+            req_id: format!("r-{key}"),
+            client_request_id: key.into(),
+            path: Some(goat2_contracts::ProjectText::parse(&path.to_string_lossy()).unwrap()),
+            thread_id: None,
+            force: force.then_some(true),
+            delete_branch: delete_branch.then_some(true),
+            delete_unsaved_branch: None,
+        };
+
+    // The main checkout and a folder that is no worktree are refused.
+    let e = t
+        .host
+        .command(remove("rm-main", &root, true, false))
+        .await
+        .unwrap_err();
+    assert_eq!(e.reason, "main_checkout", "{e:?}");
+    let e = t
+        .host
+        .command(remove(
+            "rm-none",
+            &dir.path().join("elsewhere"),
+            false,
+            false,
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(e.reason, "not_a_worktree", "{e:?}");
+
+    // Unsaved work is refused without force; the refusal passes, so the same key runs again once
+    // the work is saved.
+    let e = t
+        .host
+        .command(remove("rm-dirty", &dirty, false, false))
+        .await
+        .unwrap_err();
+    assert_eq!(e.reason, "unsaved_work", "{e:?}");
+    assert!(dirty.join("notes.txt").exists());
+    git(&dirty, &["add", "notes.txt"]);
+    git(
+        &dirty,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "-m",
+            "keep",
+        ],
+    );
+    git(&root, &["branch", "-q", "keep-copy", "rm-dirty"]);
+    let done = t
+        .host
+        .command(remove("rm-dirty", &dirty, false, false))
+        .await
+        .unwrap();
+    let removal = done.worktree_removal.expect("a removal");
+    assert!(removal.removed && !removal.branch_deleted);
+    assert!(!dirty.exists());
+    assert_eq!(
+        git(&root, &["branch", "--list", "rm-dirty"]).trim(),
+        "rm-dirty"
+    );
+
+    // A clean worktree with its branch deleted (its commits are on main).
+    let done = t
+        .host
+        .command(remove("rm-clean", &clean, false, true))
+        .await
+        .unwrap();
+    let removal = done.worktree_removal.unwrap();
+    assert!(removal.removed && removal.branch_deleted, "{removal:?}");
+    assert!(
+        removal.notes.iter().any(|n| n.0.contains("snapshot")),
+        "{removal:?}"
+    );
+    assert!(!clean.exists());
+    assert_eq!(git(&root, &["branch", "--list", "rm-clean"]).trim(), "");
+    assert!(!git(&root, &["worktree", "list"]).contains("rm-clean"));
+
+    // A forced removal of unsaved work keeps it in a snapshot.
+    let forced = add("rm-forced");
+    std::fs::write(forced.join("draft.txt"), "unsaved").unwrap();
+    let done = t
+        .host
+        .command(remove("rm-forced", &forced, true, false))
+        .await
+        .unwrap();
+    let removal = done.worktree_removal.unwrap();
+    assert!(
+        removal.notes.iter().any(|n| n.0.starts_with("Forced past")),
+        "{removal:?}"
+    );
+    let snapshot = removal
+        .notes
+        .iter()
+        .find_map(|n| {
+            n.0.strip_prefix("A snapshot was saved as ")
+                .map(|r| r.trim_end_matches('.').to_string())
+        })
+        .expect("snapshot note");
+    assert_eq!(
+        git(&root, &["show", &format!("{snapshot}:draft.txt")]).trim(),
+        "unsaved"
+    );
+}

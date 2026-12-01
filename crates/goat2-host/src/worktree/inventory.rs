@@ -444,7 +444,7 @@ pub fn hard_blocker(facts: &WorktreeFacts) -> Option<String> {
 }
 
 /// `unsavedWork`: the refusal `force` overrides, or `Ok` with what holds the commits.
-async fn unsaved_work(git: &Git, facts: &WorktreeFacts) -> Result<String, String> {
+pub(crate) async fn unsaved_work(git: &Git, facts: &WorktreeFacts) -> Result<String, String> {
     let entry = &facts.entry;
     if !entry.missing {
         match entry.dirty_count {

@@ -523,7 +523,6 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
             json!({"previewId":"p","response":"seen"}),
         ),
         ("get_thread_workspace_status", json!({"threadId":"t"})),
-        ("remove_worktree", json!({"path":"/repo/worktree"})),
         (
             "restore_thread_workspace",
             json!({"threadId":"t","mode":"restore"}),
@@ -563,6 +562,17 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
             json!({"worktrees": [], "snapshots": [], "truncated": false}),
             "{response}"
         );
+    }
+    // remove_worktree answers (P5-W): a path that is no worktree is refused not_a_worktree, a
+    // passing refusal, so the same key is refused again rather than replayed as cached.
+    for attempt in 0..2 {
+        let req = format!("remove-{attempt}");
+        ws.send(Message::text(json!({"type":"remove_worktree","reqId":req,"clientRequestId":"remove_worktree","path":"/repo/worktree"}).to_string())).await.unwrap();
+        let response = until(&mut ws, &mut all, |f| {
+            f["type"] == "command_result" && f["reqId"] == req
+        })
+        .await;
+        assert_eq!(response["error"]["reason"], "not_a_worktree", "{response}");
     }
     ws.send(Message::text(json!({"type":"remove_worktree","reqId":"list-as-remove","clientRequestId":"list_worktrees","path":"/repo/worktree"}).to_string())).await.unwrap();
     let as_remove = until(&mut ws, &mut all, |f| {
