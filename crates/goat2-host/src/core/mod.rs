@@ -2973,7 +2973,7 @@ mod shutdown_tests {
         use crate::api::WsHost;
         use crate::worktree::wiring::{
             ForkAdmission, StoredLaunch,
-            test_hooks::{CLAIM_PAUSES, CLAIM_WAIT_READY, Pause},
+            test_hooks::{CLAIM_PAUSES, CLAIM_WAIT_READY, GIT_DEADLINES, Pause},
         };
         use sha2::{Digest, Sha256};
         let dir = tempfile::tempdir().unwrap();
@@ -3051,14 +3051,14 @@ mod shutdown_tests {
             &StoredLaunch {
                 strategy,
                 extras: crate::worktree::prepare::PrepareExtras {
-                    carry_snapshot: Some(reference),
+                    carry_snapshot: Some(reference.clone()),
                     carry_snapshot_oid: Some(oid.clone()),
                 },
                 planned_branch: None,
                 created: None,
                 fork_admission: Some(ForkAdmission {
                     created: orphan_created,
-                    source_root: repo,
+                    source_root: repo.clone(),
                     snapshot_oid: Some(oid),
                 }),
             },
@@ -3092,6 +3092,10 @@ mod shutdown_tests {
             .lock()
             .unwrap()
             .insert(dir.path().to_path_buf(), pause.clone());
+        GIT_DEADLINES
+            .lock()
+            .unwrap()
+            .insert(dir.path().to_path_buf(), Duration::from_secs(120));
         host.start(&[]).await.unwrap();
         tokio::time::timeout(PAUSED_BOUND, pause.ready.notified())
             .await
@@ -3115,6 +3119,24 @@ mod shutdown_tests {
             .expect("same-key fork waits for cleanup");
         assert!(!fork.is_finished());
         pause.release.notify_one();
+        tokio::time::timeout(PAUSED_BOUND, async {
+            loop {
+                if !launch_path.exists() {
+                    let status = tokio::process::Command::new("git")
+                        .current_dir(&repo)
+                        .args(["rev-parse", "--verify", "--end-of-options", &reference])
+                        .output()
+                        .await
+                        .expect("inspect snapshot ref");
+                    if !status.status.success() {
+                        break;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("orphan launch and snapshot ref removed");
         let reply = tokio::time::timeout(PAUSED_BOUND, fork)
             .await
             .expect("same-key fork is released")
@@ -3122,6 +3144,7 @@ mod shutdown_tests {
         assert_eq!(reply.unwrap_err().reason, "not_available");
         assert!(host.inner.fork_cleanup_claims.lock().unwrap().is_empty());
         host.shutdown().await;
+        GIT_DEADLINES.lock().unwrap().remove(dir.path());
     }
 
     #[tokio::test]

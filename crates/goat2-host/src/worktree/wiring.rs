@@ -187,6 +187,17 @@ pub(crate) fn register_snapshot_repository(data_dir: &Path, root: &Path) -> std:
     result
 }
 
+const ORPHAN_GIT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+
+fn orphan_git_deadline(data_dir: &Path) -> std::time::Duration {
+    #[cfg(test)]
+    if let Some(deadline) = test_hooks::GIT_DEADLINES.lock().unwrap().get(data_dir) {
+        return *deadline;
+    }
+    let _ = data_dir;
+    ORPHAN_GIT_DEADLINE
+}
+
 /// Keep interrupted admissions available for retry for a day. Startup removes only expired,
 /// cardless fork admissions whose snapshot still has the object the admission published.
 pub(crate) async fn cleanup_orphan_forks(host: &crate::core::Host) {
@@ -330,13 +341,21 @@ pub(crate) async fn cleanup_orphan_forks(host: &crate::core::Host) {
                         &admission.source_root,
                         &inspect_args,
                         super::git::GitOptions {
-                            timeout: Some(std::time::Duration::from_secs(10)),
+                            timeout: Some(orphan_git_deadline(&host.inner.opts.data_dir)),
                             ..Default::default()
                         },
                     )
                     .await;
-                if !matches!(actual, Ok(ref output) if output.stdout.trim() == oid) {
-                    continue;
+                match actual {
+                    Err(_) => {
+                        tracing::warn!("skipping orphan fork cleanup: snapshot inspection failed");
+                        continue;
+                    }
+                    Ok(output) if output.stdout.trim() != oid => {
+                        tracing::warn!("skipping orphan fork cleanup: snapshot oid mismatch");
+                        continue;
+                    }
+                    Ok(_) => {}
                 }
                 if let Err(e) = std::fs::remove_file(entry.path()) {
                     tracing::warn!("cannot remove orphan fork launch: {e}");
@@ -352,7 +371,7 @@ pub(crate) async fn cleanup_orphan_forks(host: &crate::core::Host) {
                         &admission.source_root,
                         &delete_args,
                         super::git::GitOptions {
-                            timeout: Some(std::time::Duration::from_secs(10)),
+                            timeout: Some(orphan_git_deadline(&host.inner.opts.data_dir)),
                             ..Default::default()
                         },
                     )
@@ -495,7 +514,7 @@ async fn cleanup_unreferenced_refs(host: &crate::core::Host) -> (usize, usize) {
                 &root,
                 &scan_args,
                 super::git::GitOptions {
-                    timeout: Some(std::time::Duration::from_secs(10)),
+                    timeout: Some(orphan_git_deadline(&host.inner.opts.data_dir)),
                     ..Default::default()
                 },
             )
@@ -558,7 +577,7 @@ async fn cleanup_unreferenced_refs(host: &crate::core::Host) -> (usize, usize) {
                     &root,
                     &delete_args,
                     super::git::GitOptions {
-                        timeout: Some(std::time::Duration::from_secs(10)),
+                        timeout: Some(orphan_git_deadline(&host.inner.opts.data_dir)),
                         ..Default::default()
                     },
                 )
@@ -831,6 +850,8 @@ pub(crate) mod test_hooks {
     pub(crate) static PAUSES: LazyLock<Mutex<HashMap<PathBuf, Arc<Pause>>>> =
         LazyLock::new(Default::default);
     pub(crate) static CLAIM_PAUSES: LazyLock<Mutex<HashMap<PathBuf, Arc<Pause>>>> =
+        LazyLock::new(Default::default);
+    pub(crate) static GIT_DEADLINES: LazyLock<Mutex<HashMap<PathBuf, std::time::Duration>>> =
         LazyLock::new(Default::default);
     pub(crate) static CLAIM_WAIT_READY: LazyLock<
         Mutex<HashMap<PathBuf, Arc<tokio::sync::Notify>>>,
