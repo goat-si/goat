@@ -719,8 +719,14 @@ async fn run_setup(
     };
     // The setup script uses the checkout: a cleanup removing it holds it exclusively (lane E P2 on
     // the removal ordering), so the script never runs in a folder that is being moved.
-    let hold = super::lease::try_share(worktree)
-        .map_err(|reason| fail(log, PreparationFailureReason::Add, true, reason.to_string()))?;
+    let hold = super::lease::try_share(worktree).map_err(|reason| {
+        fail(
+            log,
+            PreparationFailureReason::SetupScript,
+            true,
+            reason.to_string(),
+        )
+    })?;
     log.note(&format!(
         "Running setup script \"{}\": {}",
         script.name, script.command

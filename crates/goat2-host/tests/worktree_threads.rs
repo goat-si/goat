@@ -1887,3 +1887,98 @@ async fn a_preparation_waits_while_a_cleanup_holds_its_checkout() {
         "prepared\n"
     );
 }
+
+// cc-02 P3 on a0189149ff7: list_worktrees' snapshot rows (after a removal) and its truncation of a
+// path the row type cannot carry unchanged (a trailing space).
+#[tokio::test]
+async fn list_worktrees_shows_snapshots_and_flags_what_it_leaves_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let root = project(dir.path()).canonicalize().unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(
+        data.join("projects.json"),
+        serde_json::json!({"version": 1, "projects": [{
+            "id": "p-ls", "title": "p-ls", "workspaceRoot": root.to_string_lossy(),
+            "defaultModelSelection": null, "scripts": [],
+            "createdAt": "2026-11-30T00:00:00.000Z", "updatedAt": "2026-11-30T00:00:00.000Z",
+            "archivedAt": null, "deletedAt": null
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    let t = open(&data).await;
+    let wt_dir = data.join("worktrees").join("project");
+    std::fs::create_dir_all(&wt_dir).unwrap();
+    let gone = wt_dir.join("ls-gone");
+    git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "ls-gone",
+            &gone.to_string_lossy(),
+        ],
+    );
+    let gone = gone.canonicalize().unwrap();
+    std::fs::write(gone.join("draft.txt"), "unsaved").unwrap();
+    let removed = t
+        .host
+        .command(ClientFrame::RemoveWorktree {
+            req_id: "r-ls".into(),
+            client_request_id: "ls-remove".into(),
+            path: Some(goat2_contracts::ProjectText::parse(&gone.to_string_lossy()).unwrap()),
+            thread_id: None,
+            force: Some(true),
+            delete_branch: None,
+            delete_unsaved_branch: None,
+        })
+        .await
+        .unwrap();
+    assert!(removed.worktree_removal.unwrap().removed);
+    let spaced = wt_dir.join("ls-spaced ");
+    git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "ls-spaced",
+            &spaced.to_string_lossy(),
+        ],
+    );
+    let list = t
+        .host
+        .command(ClientFrame::ListWorktrees {
+            req_id: "l".into(),
+            client_request_id: "ls-list".into(),
+            repo: None,
+        })
+        .await
+        .unwrap()
+        .worktree_inventory
+        .unwrap();
+    assert!(list.truncated, "the spaced path is left out and said so");
+    assert!(
+        !list
+            .worktrees
+            .iter()
+            .any(|r| r.path.as_str().contains("ls-spaced"))
+    );
+    let snapshot = list
+        .snapshots
+        .iter()
+        .find(|s| s.snapshot.worktree_path.0 == gone.to_string_lossy())
+        .expect("the removed worktree's snapshot is listed");
+    assert!(
+        snapshot
+            .snapshot
+            .snapshot_ref
+            .0
+            .starts_with("refs/goat/snapshots/")
+    );
+    assert!(snapshot.restored_at.is_none());
+}

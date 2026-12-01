@@ -606,7 +606,10 @@ pub async fn host_list_worktrees(
             .into_iter()
             .map(|p| (real(Path::new(p.workspace_root.as_str())), p.id))
             .collect(),
-        Err(_) => Vec::new(),
+        Err(e) => {
+            tracing::debug!(error = %e, "projects unavailable: worktree rows carry no projectId");
+            Vec::new()
+        }
     };
     let exact = |p: &Path| -> Option<ProjectText> {
         let s = p.to_string_lossy();
@@ -655,7 +658,18 @@ pub async fn host_list_worktrees(
         let row = WorktreeInventoryRow {
             path,
             repository,
-            branch: e.branch.as_deref().and_then(|b| ProjectText::parse(b).ok()),
+            // A branch the row type cannot carry unchanged is left out like a path (cc-02 P3), never
+            // shown as "no branch" without saying so.
+            branch: match e.branch.as_deref() {
+                None => None,
+                Some(b) => match ProjectText::parse(b).ok().filter(|t| t.as_str() == b) {
+                    Some(t) => Some(t),
+                    None => {
+                        truncated = true;
+                        None
+                    }
+                },
+            },
             main: e.main,
             missing: e.missing,
             managed: e.managed,
