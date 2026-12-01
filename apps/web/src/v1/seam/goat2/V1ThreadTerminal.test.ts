@@ -197,7 +197,7 @@ describe("V1ThreadTerminal live keybindings (terminal.toggle)", () => {
     expect(shouldToggleThreadTerminalOnKeyDown(cmdJ, opts)).toBe(true);
   });
 
-  it("does not treat RightPanelSheet (open or keepMounted hidden) or Base UI toast notifications as blocking overlays", () => {
+  it("does not treat RightPanelSheet (open or keepMounted hidden), Base UI toast notifications or a closing dialog as blocking overlays", () => {
     const cmdJ = keyEvent("j", { metaKey: true, code: "KeyJ" });
     const opts = { threadId: "t1", terminalOpen: false, terminalFocus: false, platform: "MacIntel" } as const;
     const isMac = /mac/i.test(navigator.platform);
@@ -210,6 +210,9 @@ describe("V1ThreadTerminal live keybindings (terminal.toggle)", () => {
       '<div hidden><div role="dialog"></div></div>',
       '<div data-slot="toast-viewport"><div role="dialog">Thread copied</div></div>',
       '<div data-slot="toast-viewport-anchored"><div data-slot="toast-popup" role="alertdialog">Saved</div></div>',
+      // A Base UI dialog that was just answered stays mounted, data-closed, while its exit animation plays; a key pressed
+      // then (mod+alt+S right after "Close side chat?") must still work.
+      '<div data-slot="dialog-popup" role="dialog" data-closed="" data-ending-style="">Close side chat?</div>',
     ]) {
       document.body.innerHTML = nonBlockingHtml;
       expect(hasBlockingShortcutOverlay()).toBe(false);

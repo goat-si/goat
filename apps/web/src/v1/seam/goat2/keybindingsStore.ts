@@ -349,6 +349,9 @@ const BLOCKING_SHORTCUT_OVERLAY_SELECTOR = [
 
 const NON_BLOCKING_OVERLAY_ANCESTOR_SELECTOR = [
   "[hidden]",
+  // A Base UI popup that is closing keeps its role while its exit animation plays, marked data-closed
+  // (popupStateMapping); it no longer holds the user, so a shortcut pressed then still runs.
+  "[data-closed]",
   '[data-slot="sheet-popup"]',
   '[data-slot="toast-popup"]',
   '[data-slot="toast-viewport"]',

@@ -424,8 +424,10 @@ test("/side while the main thread runs keeps the plain Send instead of Stop (v1 
   const send = page.locator("[data-chat-column] [data-send]");
   await expect(stop).toBeVisible();
 
-  await mainInput.fill("queue this later");
-  await expect(send).toHaveAccessibleName("Send (queues behind the running turn)");
+  // A plain draft while the turn runs: Send acts under the user's follow-up behavior, steer by default as in v1
+  // (contracts settings.ts:395-397 and ComposerPrimaryActions.tsx:111 @916b5ccc1b2; W8-1 7ed7407147), next to Stop.
+  await mainInput.fill("steer this in");
+  await expect(send).toHaveAccessibleName("Send (steers the running turn)");
   await expect(stop).toBeVisible();
 
   await mainInput.fill("/side what is billing waiting on?");
