@@ -142,6 +142,7 @@ export interface ActiveAcpTurn {
   outcomeResumed: boolean;
   promptUsage: EffectAcpSchema.Usage | undefined;
   backgroundFinalizeGeneration: number;
+  heldPromptIdleGeneration: number;
   replyOpen: boolean;
   lastProgressAt: number;
   inactivityWatchdog: Fiber.Fiber<void> | undefined;

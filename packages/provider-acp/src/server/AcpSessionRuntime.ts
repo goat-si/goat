@@ -84,6 +84,7 @@ import {
 } from "./runtimeModel.ts";
 
 const MAX_SHOWN_TOOL_CALL_IDS = 256;
+const MAX_HELD_PROMPTS = 16;
 
 interface AcpToolCallTrackedState {
   readonly state: AcpToolCallState;
@@ -465,6 +466,9 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
   const sessionLoadSemaphore = yield* Semaphore.make(1);
   const promptDispatchSemaphore = yield* Semaphore.make(1);
   const activePromptRef = yield* Ref.make<Option.Option<AcpActivePrompt>>(Option.none());
+  const heldPromptFibers = new Set<
+    Fiber.Fiber<EffectAcpSchema.PromptResponse, EffectAcpErrors.AcpError>
+  >();
   const assistantUpdatesOpenRef = yield* Ref.make(true);
   const sessionLoadGateRef = yield* Ref.make<Option.Option<SessionLoadGate>>(Option.none());
   // When replay idle makes a loaded session usable first, the agent's real
@@ -473,6 +477,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     Option.Option<{
       readonly payload: EffectAcpSchema.LoadSessionRequest;
       readonly provisional: EffectAcpSchema.LoadSessionResponse;
+      readonly quarantiningReplay: boolean;
       readonly response: Fiber.Fiber<
         Option.Option<EffectAcpSchema.LoadSessionResponse>,
         EffectAcpErrors.AcpError
@@ -969,6 +974,16 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           }
           return;
         }
+        const lateLoad = yield* Ref.get(lateSessionLoadRef);
+        if (
+          Option.isSome(lateLoad) &&
+          lateLoad.value.quarantiningReplay &&
+          notification.sessionId === lateLoad.value.payload.sessionId &&
+          Option.isNone(yield* Ref.get(activePromptRef)) &&
+          !isSessionLoadMetadataUpdate(notification)
+        ) {
+          return;
+        }
         // One runtime projects one root ACP session. Child-session updates need
         // explicit lineage routing and must never be flattened into this stream.
         if (
@@ -1241,6 +1256,11 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           ? Effect.void
           : logRequest({ method: "session/load", payload, status: "failed", cause }),
       ),
+      Effect.ensuring(
+        Ref.update(lateSessionLoadRef, (current) =>
+          Option.isSome(current) && current.value.response === lateFiber ? Option.none() : current,
+        ),
+      ),
       Effect.ignore,
       Effect.forkIn(runtimeScope),
     );
@@ -1352,7 +1372,12 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           if (loaded.provisional) {
             yield* Ref.set(
               lateSessionLoadRef,
-              Option.some({ payload: loadPayload, provisional: response, response: responseFiber }),
+              Option.some({
+                payload: loadPayload,
+                provisional: response,
+                quarantiningReplay: true,
+                response: responseFiber,
+              }),
             );
           }
           return response;
@@ -1708,7 +1733,15 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     error: EffectAcpErrors.AcpError,
   ) {
     yield* recordTermination(error);
-    yield* child.kill({ forceKillAfter: "1 second" }).pipe(Effect.ignore);
+    const held = Array.from(heldPromptFibers);
+    heldPromptFibers.clear();
+    for (const fiber of held) {
+      yield* Fiber.interrupt(fiber).pipe(Effect.ignore);
+    }
+    if (options.ownDetachedProcessGroup === true) {
+      yield* terminateProcessGroup.pipe(Effect.ignore);
+    }
+    yield* child.kill({ forceKillAfter: "500 millis" }).pipe(Effect.ignore);
   });
 
   const joinPrompt = (
@@ -1751,6 +1784,23 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     yield* promptQueued;
     yield* acp.agent.cancel(cancelPayload);
     if (Option.isNone(activePrompt)) {
+      if (heldPromptFibers.size === 0) {
+        return;
+      }
+      const held = Array.from(heldPromptFibers);
+      const heldCompleted = yield* Effect.forEach(held, (fiber) => Fiber.await(fiber), {
+        discard: true,
+      }).pipe(Effect.timeoutOption(options.cancelTimeout ?? defaultCancelTimeout));
+      if (Option.isNone(heldCompleted)) {
+        const error = new EffectAcpErrors.AcpTransportError({
+          operation: "call-rpc",
+          method: "session/cancel",
+          detail: "The ACP agent did not finish cancellation. Its process was stopped.",
+          cause: undefined,
+        });
+        yield* retireRuntime(error);
+        return yield* error;
+      }
       return;
     }
     const completed = yield* Effect.gen(function* () {
@@ -1798,7 +1848,31 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     handleTerminalWaitForExit: acp.handleTerminalWaitForExit,
     handleTerminalKill: acp.handleTerminalKill,
     handleTerminalRelease: acp.handleTerminalRelease,
-    handleSessionUpdate: acp.handleSessionUpdate,
+    handleSessionUpdate: (handler) =>
+      acp.handleSessionUpdate(
+        Effect.fnUntraced(function* (notification) {
+          const gate = yield* Ref.get(sessionLoadGateRef);
+          const late = yield* Ref.get(lateSessionLoadRef);
+          const loadingSession =
+            (Option.isSome(gate) &&
+              gate.value.active &&
+              notification.sessionId === gate.value.sessionId) ||
+            (Option.isSome(late) &&
+              late.value.quarantiningReplay &&
+              notification.sessionId === late.value.payload.sessionId &&
+              Option.isNone(yield* Ref.get(activePromptRef)));
+          const forwarded =
+            loadingSession &&
+            !sessionUpdateIsReplay(notification) &&
+            !isSessionLoadMetadataUpdate(notification)
+              ? {
+                  ...notification,
+                  _meta: { ...notification._meta, isReplay: true },
+                }
+              : notification;
+          return yield* handler(forwarded);
+        }),
+      ),
     handleElicitationComplete: acp.handleElicitationComplete,
     handleUnknownExtRequest: acp.handleUnknownExtRequest,
     handleUnknownExtNotification: acp.handleUnknownExtNotification,
@@ -2005,6 +2079,11 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
                 ).pipe(Effect.forkIn(runtimeScope));
                 const active = { fiber, completed, queued } satisfies AcpActivePrompt;
                 yield* Ref.set(activePromptRef, Option.some(active));
+                yield* Ref.update(lateSessionLoadRef, (current) =>
+                  Option.isSome(current) && current.value.payload.sessionId === started.sessionId
+                    ? Option.some({ ...current.value, quarantiningReplay: false })
+                    : current,
+                );
                 if (promptOptions?.dispatched) {
                   yield* Deferred.succeed(promptOptions.dispatched, undefined);
                 }
@@ -2032,6 +2111,14 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
                 if (Exit.isSuccess(result) && result.value._tag === "Released") {
                   yield* Ref.set(activePromptRef, Option.none());
                   yield* Deferred.succeed(activePrompt.completed, undefined);
+                  heldPromptFibers.add(activePrompt.fiber);
+                  if (heldPromptFibers.size > MAX_HELD_PROMPTS) {
+                    const oldest = heldPromptFibers.values().next().value;
+                    if (oldest !== undefined) {
+                      heldPromptFibers.delete(oldest);
+                      yield* Fiber.interrupt(oldest).pipe(Effect.ignore);
+                    }
+                  }
                   return;
                 }
                 if (
@@ -2057,7 +2144,13 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           Effect.flatMap((outcome) =>
             outcome._tag === "Settled"
               ? Effect.succeed(outcome.response)
-              : joinPrompt(outcome.fiber),
+              : joinPrompt(outcome.fiber).pipe(
+                  Effect.ensuring(
+                    Effect.sync(() => {
+                      heldPromptFibers.delete(outcome.fiber);
+                    }),
+                  ),
+                ),
           ),
         ),
     cancel:
@@ -2168,6 +2261,14 @@ function isStartupMetadataUpdate(notification: EffectAcpSchema.SessionNotificati
     default:
       return false;
   }
+}
+
+function isSessionLoadMetadataUpdate(notification: EffectAcpSchema.SessionNotification): boolean {
+  return (
+    isStartupMetadataUpdate(notification) ||
+    notification.update.sessionUpdate === "usage_update" ||
+    notification.update.sessionUpdate === "session_info_update"
+  );
 }
 
 const handleSessionUpdate =

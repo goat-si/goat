@@ -11,16 +11,22 @@ import * as Option from "effect/Option";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import type { AcpResumablePromptFailure } from "@goat/provider-acp/server/adapter";
 
+import { protoFields } from "./AntigravityChildWork.ts";
 import { antigravityManagedPath, antigravityProfileRoot } from "./AntigravityProfilePaths.ts";
 
 // CORTEX_STEP_TYPE_ERROR_MESSAGE in the native trajectory.
 const ERROR_STEP_TYPE = 17;
 // CORTEX_STEP_TYPE_PLANNER_RESPONSE: the model answered within this turn.
 const PLANNER_RESPONSE_STEP_TYPE = 15;
+// Field numbers inside exa.cortex_pb.Step / PlannerResponse.
+const STEP_PLANNER_RESPONSE = 20;
+const PLANNER_TOOL_CALLS = 7;
 // CORTEX_STEP_STATUS_DONE.
 const DONE_STEP_STATUS = 3;
 // The harness error text leads the payload; a Go stack trace follows it.
 const MAX_ERROR_PAYLOAD_BYTES = 16_384;
+// Full planner step protobuf cap (matches AntigravityChildWork MAX_STEP_BYTES).
+const MAX_PLANNER_PAYLOAD_BYTES = 1024 * 1024;
 // The Go harness's rendering of a Google API error, as the agent's api_errors.py reads it.
 const API_ERROR =
   /Error (\d{3}), Message: ((?:(?!, Status: |Error \d{3}, Message: ).)+), Status: ([A-Z_]+|\d{3}[^,\n]*)/s;
@@ -45,11 +51,25 @@ const GO_DURATION_UNIT_MS: Record<string, number> = {
 };
 const NATIVE_SESSION_ID = /^[\w-]+$/;
 
+type PlannerReplyState = "terminal" | "tool_calls" | "unknown";
+
 interface LastStep {
   readonly type: number;
   readonly status: number | null;
   readonly payload: Uint8Array | null;
   readonly reachedModel: boolean;
+  readonly plannerReplyState: PlannerReplyState;
+}
+
+function classifyPlannerStepPayload(payload: Uint8Array): PlannerReplyState {
+  try {
+    const planner = protoFields(payload).find(([field]) => field === STEP_PLANNER_RESPONSE)?.[1];
+    if (planner === undefined) return "unknown";
+    const hasToolCalls = protoFields(planner).some(([field]) => field === PLANNER_TOOL_CALLS);
+    return hasToolCalls ? "tool_calls" : "terminal";
+  } catch {
+    return "unknown";
+  }
 }
 
 const readSteps = <A>(file: string, read: (database: NodeSqlite.DatabaseSync) => A) =>
@@ -74,14 +94,21 @@ const lastStepIndex = (database: NodeSqlite.DatabaseSync) => {
 
 // The final step is the current prompt's own; whether the model answered spans the whole turn.
 const lastStepAfter =
-  (index: number, turnStartIndex: number) =>
+  (index: number, turnStartIndex: number, decodePlanner: boolean) =>
   (database: NodeSqlite.DatabaseSync): LastStep | undefined => {
-    const hasStatus =
-      database.prepare("SELECT 1 FROM pragma_table_info('steps') WHERE name = 'status'").get() !==
-      undefined;
+    const columns = new Set(
+      database
+        .prepare("SELECT name FROM pragma_table_info('steps')")
+        .all()
+        .flatMap((entry) => (typeof entry?.name === "string" ? [entry.name] : [])),
+    );
+    const hasStatus = columns.has("status");
+    const hasStepFormat = columns.has("step_format");
     const row = database
       .prepare(
-        `SELECT step_type AS type, ${hasStatus ? "status" : "NULL"} AS status,
+        `SELECT idx, step_type AS type, ${hasStatus ? "status" : "NULL"} AS status,
+           ${hasStepFormat ? "step_format" : "NULL"} AS format,
+           length(step_payload) AS payloadLength,
            substr(step_payload, 1, ?) AS payload
          FROM steps WHERE idx > ? ORDER BY idx DESC LIMIT 1`,
       )
@@ -91,11 +118,34 @@ const lastStepAfter =
       database
         .prepare("SELECT 1 FROM steps WHERE idx > ? AND step_type = ? LIMIT 1")
         .get(turnStartIndex, PLANNER_RESPONSE_STEP_TYPE) !== undefined;
+    const status = typeof row.status === "number" ? row.status : null;
+    const payload = row.payload instanceof Uint8Array ? row.payload : null;
+    let plannerReplyState: PlannerReplyState = "unknown";
+    if (
+      decodePlanner &&
+      row.type === PLANNER_RESPONSE_STEP_TYPE &&
+      status === DONE_STEP_STATUS &&
+      row.format === 0 &&
+      typeof row.payloadLength === "number" &&
+      row.payloadLength <= MAX_PLANNER_PAYLOAD_BYTES
+    ) {
+      let fullPayload = payload;
+      if (row.payloadLength > MAX_ERROR_PAYLOAD_BYTES && typeof row.idx === "number") {
+        const fullRow = database
+          .prepare("SELECT step_payload AS payload FROM steps WHERE idx = ?")
+          .get(row.idx);
+        fullPayload = fullRow?.payload instanceof Uint8Array ? fullRow.payload : null;
+      }
+      if (fullPayload !== null) {
+        plannerReplyState = classifyPlannerStepPayload(fullPayload);
+      }
+    }
     return {
       type: row.type,
-      status: typeof row.status === "number" ? row.status : null,
-      payload: row.payload instanceof Uint8Array ? row.payload : null,
+      status,
+      payload,
       reachedModel,
+      plannerReplyState,
     };
   };
 
@@ -178,7 +228,7 @@ const conversationSegments = ["antigravity-acp", "conversations"];
 
 type PromptOutcomeCheck = (
   result: EffectAcpSchema.PromptResponse,
-  options?: { readonly retired?: boolean },
+  options?: { readonly retired?: boolean; readonly idleReply?: boolean },
 ) => Effect.Effect<ReturnType<typeof turnFailure> | "completed">;
 
 interface PromptBaseline {
@@ -203,9 +253,11 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
   turnStart?: PromptOutcomeCheck,
 ) {
   const typedOnly: PromptOutcomeCheck = (result, options) =>
-    options?.retired
-      ? Effect.succeed(turnFailure(result.stopReason, undefined, undefined))
-      : DateTime.now.pipe(Effect.map((now) => turnFailure(result.stopReason, undefined, now)));
+    options?.idleReply === true
+      ? Effect.undefined
+      : options?.retired
+        ? Effect.succeed(turnFailure(result.stopReason, undefined, undefined))
+        : DateTime.now.pipe(Effect.map((now) => turnFailure(result.stopReason, undefined, now)));
   if (!NATIVE_SESSION_ID.test(sessionId)) return typedOnly;
   const segments = [...conversationSegments, `${sessionId}.db`];
   const before = yield* Effect.tryPromise(async () => {
@@ -254,7 +306,7 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
       : startIndex;
   const check: PromptOutcomeCheck = Effect.fn("AntigravityTurnOutcome.check")(function* (
     result: EffectAcpSchema.PromptResponse,
-    options?: { readonly retired?: boolean },
+    options?: { readonly retired?: boolean; readonly idleReply?: boolean },
   ) {
     // The same file as before the prompt, or one this prompt created, still unlinked.
     const after = yield* Effect.tryPromise(() =>
@@ -264,23 +316,37 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
       after !== undefined &&
       (before.identity === undefined ||
         (after.info.dev === before.identity.dev && after.info.ino === before.identity.ino));
+    const idleReply = options?.idleReply === true;
+    const retired = options?.retired === true;
     const step = sameFile
-      ? yield* readSteps(after.path, lastStepAfter(startIndex, turnStartIndex)).pipe(
+      ? yield* readSteps(
+          after.path,
+          lastStepAfter(startIndex, turnStartIndex, retired || idleReply),
+        ).pipe(
           Effect.tapError(() =>
             Effect.logWarning("Could not read the Antigravity session log after the prompt."),
           ),
           Effect.orElseSucceed(() => undefined),
         )
       : undefined;
-    const retired = options?.retired === true;
-    const now = retired ? undefined : yield* DateTime.now;
+    const now = retired || idleReply ? undefined : yield* DateTime.now;
     const failure = turnFailure(result.stopReason, step, now);
+    if (idleReply) {
+      // Only a decoded DONE PLANNER_RESPONSE with zero tool calls proves the reply finished idle.
+      const terminalReply =
+        failure === undefined &&
+        step?.type === PLANNER_RESPONSE_STEP_TYPE &&
+        step.status === DONE_STEP_STATUS &&
+        step.plannerReplyState === "terminal";
+      return terminalReply ? ("completed" as const) : undefined;
+    }
     // The reply finished but session/prompt never answered.
     const finished =
       retired &&
       failure === undefined &&
       step?.type === PLANNER_RESPONSE_STEP_TYPE &&
-      step.status === DONE_STEP_STATUS;
+      step.status === DONE_STEP_STATUS &&
+      step.plannerReplyState !== "tool_calls";
     return finished ? ("completed" as const) : failure;
   });
   promptBaselines.set(check, {

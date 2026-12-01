@@ -124,7 +124,7 @@ export interface AcpResumablePromptFailure {
 
 export type AcpPromptOutcomeCheck = (
   result: EffectAcpSchema.PromptResponse,
-  options?: { readonly retired?: boolean },
+  options?: { readonly retired?: boolean; readonly idleReply?: boolean },
 ) => Effect.Effect<
   OrchestrationV2ProviderFailure | AcpResumablePromptFailure | "completed" | undefined
 >;
@@ -347,6 +347,8 @@ export interface AcpAdapterV2Flavor {
     readonly appendOutput: string;
   }>;
   readonly isPersistentBackgroundTool?: (toolCall: AcpToolCallState) => boolean;
+  /** Detached async tools (daemons, native timers) that must not pause inactivity or block idle settlement. */
+  readonly isDetachedBackgroundTool?: (toolCall: AcpToolCallState) => boolean;
   readonly toolOutlivesPrompt?: (toolCall: AcpToolCallState) => boolean;
   readonly postSettleCommandHold?: {
     readonly timeout: Duration.Input;
@@ -357,6 +359,12 @@ export interface AcpAdapterV2Flavor {
   ) => boolean;
   readonly deferFinalizeForBackgroundWork?: AcpNegotiatedFlag;
   readonly replyEndsWithUsageUpdate?: boolean;
+  /**
+   * When `replyEndsWithUsageUpdate` is true and the agent keeps `session/prompt` open after
+   * finishing a reply, allow the adapter to release `foregroundIdle` and finalize after a quiet
+   * debounce once `watchPromptOutcome(..., { idleReply: true })` proves a terminal reply.
+   */
+  readonly settleHeldPromptOnIdleReply?: AcpNegotiatedFlag;
   readonly hasPendingReply?: (sessionId: string) => Effect.Effect<boolean>;
   /** The model the agent ran the session's latest reply on, when ACP does not report it. */
   readonly executedModel?: (sessionId: string) => Effect.Effect<string | undefined>;
@@ -364,6 +372,12 @@ export interface AcpAdapterV2Flavor {
   readonly assertComplete?: Effect.Effect<void, EffectAcpErrors.AcpError>;
   /** Interrupt the local prompt fiber before `session/cancel` (Grok wedged prompts). */
   readonly interruptPromptOnCancel?: boolean;
+  /**
+   * On restart-requesting Stops (`requestRuntimeRestart: true`), try graceful `session/cancel`
+   * first; if cancel fails, times out, or the turn does not finalize within a short settle grace,
+   * deterministically finalize `"interrupted"`, tear down the wedged runtime, and mark restart.
+   */
+  readonly escalateUnresponsiveStop?: boolean;
   /**
    * The agent's PromptResponse.usage counters read per-turn. The ACP spec
    * leaves usage semantics open, so this stays unset until proven live.

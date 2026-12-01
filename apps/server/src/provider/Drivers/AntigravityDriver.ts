@@ -405,6 +405,10 @@ export const AntigravityDriver: ProviderDriver<
       const { skipUserMcpConfig: _skipUserMcpConfig, ...runtimeInput } = input;
       const runtime = yield* makeAntigravityAcpRuntime({
         ...runtimeInput,
+        ownDetachedProcessGroup: runtimeInput.ownDetachedProcessGroup ?? true,
+        ownDescendantProcessGroups: runtimeInput.ownDescendantProcessGroups ?? platform === "linux",
+        processGroupPlatform: runtimeInput.processGroupPlatform ?? platform,
+        processGroupTerminationGrace: runtimeInput.processGroupTerminationGrace ?? "500 millis",
         runtimeVersion: executable.version,
         authMethod: auth.authMethod,
         childProcessSpawner: spawner,
