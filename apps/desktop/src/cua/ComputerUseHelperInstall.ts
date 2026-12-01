@@ -2,6 +2,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 
@@ -67,6 +68,8 @@ export interface HelperInstallDependencies {
   ) => Promise<{ readonly accessibility: boolean; readonly screenRecording: boolean }>;
   /** Whether a peer lock's recorded PID is still alive. Defaults to signal-0 probing. */
   readonly isProcessAlive?: (pid: number) => boolean;
+  /** Epoch ms of the most recent system boot; lock files older than this are pruned as stale. */
+  readonly bootTimeMs?: () => number;
 }
 
 export interface HelperInstallInput {
@@ -93,13 +96,19 @@ const lostGrant = (before: Grants, after: Grants | undefined) =>
   (before.accessibility && !after?.accessibility) ||
   (before.screenRecording && !after?.screenRecording);
 
+const BOOT_TIME_SKEW_MS = 5_000;
+// @effect-diagnostics-next-line globalDate:off -- Compares filesystem mtime against system boot time outside Effect.
+const defaultBootTimeMs = (): number => Date.now() - NodeOS.uptime() * 1000;
+
 const processAlive = (pid: number): boolean => {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
     return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
+  } catch {
+    // `<root>/locks` is 0o700 per-user; EPERM indicates a recycled PID owned by another user
+    // (such as a root daemon after reboot), while ESRCH means the process no longer exists.
+    return false;
   }
 };
 
@@ -133,12 +142,14 @@ const parsePeerLock = (
 
 /**
  * Checks `<root>/locks/*.lock` for an active peer holding the installed helper bundle.
- * Stale locks whose PID is no longer alive are removed; unreadable or malformed lock files
- * fail safe (treated as active) so a live peer session is never disrupted.
+ * Stale locks written before the current system boot or whose PID is no longer alive are
+ * removed; unreadable or malformed recent lock files fail safe (treated as active) so a live
+ * peer session is never disrupted.
  */
 async function inspectHelperPeerLock(
   root: string,
   isProcessAlive: (pid: number) => boolean = processAlive,
+  bootTimeMs: () => number = defaultBootTimeMs,
 ): Promise<HelperPeerLockHolder | undefined> {
   const locksDir = NodePath.join(root, HELPER_PEER_LOCKS_DIR);
   let entries: string[];
@@ -148,10 +159,23 @@ async function inspectHelperPeerLock(
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     return { lockPath: locksDir };
   }
+  const bootCutoffMs = bootTimeMs() - BOOT_TIME_SKEW_MS;
   let active: HelperPeerLockHolder | undefined;
   for (const entry of entries.sort()) {
     if (entry.startsWith(".") || !entry.endsWith(".lock")) continue;
     const lockPath = NodePath.join(locksDir, entry);
+    let mtimeMs: number;
+    try {
+      mtimeMs = (await NodeFSP.stat(lockPath)).mtimeMs;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      active ??= { lockPath };
+      continue;
+    }
+    if (mtimeMs < bootCutoffMs) {
+      await NodeFSP.rm(lockPath, { force: true }).catch(() => undefined);
+      continue;
+    }
     let content: string;
     try {
       content = await NodeFSP.readFile(lockPath, "utf8");
@@ -312,7 +336,8 @@ export function makeHelperInstaller(dependencies: HelperInstallDependencies) {
       ...(note ? { note } : {}),
     });
 
-    const checkPeerLock = () => inspectHelperPeerLock(input.root, dependencies.isProcessAlive);
+    const checkPeerLock = () =>
+      inspectHelperPeerLock(input.root, dependencies.isProcessAlive, dependencies.bootTimeMs);
     let peerLockChecked = false;
     let cachedPeerLock: HelperPeerLockHolder | undefined;
     const peerLock = async () => {
@@ -401,6 +426,11 @@ export function makeHelperInstaller(dependencies: HelperInstallDependencies) {
           () => false,
         ))
       ) {
+        // Re-check peer locks before rolling back: a peer may have started using active during probes.
+        const rollbackHolder = await checkPeerLock();
+        if (rollbackHolder !== undefined) {
+          return use(deferredByPeerNote(rollbackHolder));
+        }
         await move(active, bundleOf(wanted));
         await move(bundleOf(kept), active);
         await NodeFSP.rm(NodePath.join(generations, kept), { recursive: true, force: true });

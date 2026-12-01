@@ -4,10 +4,13 @@ import * as NodePath from "node:path";
 import { expect, it } from "vite-plus/test";
 
 const ICU_BRANCH_TYPES = new Set(["plural", "select", "selectordinal"]);
+const ICU_SIMPLE_TYPES = new Set(["number", "date", "time", "spellout", "ordinal", "duration"]);
 
 /**
  * Extracts unique sorted ICU argument names from a MessageFormat string without
  * matching literal branch bodies (e.g. `one {day} other {days}`) as arguments.
+ * Throws on malformed/unclosed placeholders or unknown ICU format types so broken
+ * translations fail loudly instead of falsely matching the English source.
  */
 function extractIcuArgs(message: string): string[] {
   const names = new Set<string>();
@@ -46,7 +49,7 @@ function extractIcuArgs(message: string): string[] {
     return false;
   };
 
-  const skipBalanced = () => {
+  const skipBalanced = (): boolean => {
     let depth = 1;
     while (index < length && depth > 0) {
       if (trySkipQuoted(false)) continue;
@@ -55,6 +58,7 @@ function extractIcuArgs(message: string): string[] {
       if (ch === "{") depth += 1;
       else if (ch === "}") depth -= 1;
     }
+    return depth === 0;
   };
 
   const readToken = (): string => {
@@ -66,49 +70,82 @@ function extractIcuArgs(message: string): string[] {
 
   const parseArgument = () => {
     const name = readToken();
-    if (/^(?:[a-zA-Z_]\w*|\d+)$/u.test(name)) names.add(name);
+    if (!/^(?:[a-zA-Z_]\w*|\d+)$/u.test(name)) {
+      throw new Error(`Invalid ICU argument name "${name}" in message: ${message}`);
+    }
     skipWhitespace();
-    if (index >= length) return;
+    if (index >= length) {
+      throw new Error(`Unclosed ICU argument "${name}" in message: ${message}`);
+    }
     if (message[index] === "}") {
       index += 1;
+      names.add(name);
       return;
     }
     if (message[index] !== ",") {
-      skipBalanced();
-      return;
+      throw new Error(`Invalid delimiter after ICU argument "${name}" in message: ${message}`);
     }
     index += 1;
     const type = readToken();
     skipWhitespace();
-    if (index >= length) return;
-    if (message[index] === "}") {
+    if (ICU_SIMPLE_TYPES.has(type)) {
+      if (index >= length) {
+        throw new Error(`Unclosed ICU ${type} argument "${name}" in message: ${message}`);
+      }
+      if (message[index] === "}") {
+        index += 1;
+        names.add(name);
+        return;
+      }
+      if (message[index] !== ",") {
+        throw new Error(`Invalid delimiter after ICU ${type} type in message: ${message}`);
+      }
       index += 1;
+      if (!skipBalanced()) {
+        throw new Error(`Unclosed ICU ${type} style for "${name}" in message: ${message}`);
+      }
+      names.add(name);
       return;
     }
-    if (message[index] !== "," || !ICU_BRANCH_TYPES.has(type)) {
-      skipBalanced();
-      return;
+    if (!ICU_BRANCH_TYPES.has(type)) {
+      throw new Error(`Unknown ICU argument type "${type}" for "${name}" in message: ${message}`);
+    }
+    if (index >= length || message[index] !== ",") {
+      throw new Error(`Missing branches for ICU ${type} argument "${name}" in message: ${message}`);
     }
     index += 1;
     const isPlural = type === "plural" || type === "selectordinal";
+    let branchCount = 0;
+    let closed = false;
     while (index < length) {
       skipWhitespace();
       if (index >= length) break;
       if (message[index] === "}") {
         index += 1;
+        closed = true;
         break;
       }
-      while (index < length && message[index] !== "{" && message[index] !== "}") {
-        index += 1;
+      const selector = readToken();
+      if (selector.length === 0) {
+        throw new Error(`Missing ICU ${type} selector for "${name}" in message: ${message}`);
       }
-      if (index >= length) break;
-      if (message[index] === "}") {
-        index += 1;
-        break;
+      if (isPlural && branchCount === 0 && /^offset:\d+$/u.test(selector)) {
+        continue;
+      }
+      skipWhitespace();
+      if (index >= length || message[index] !== "{") {
+        throw new Error(
+          `Expected "{" after ICU ${type} selector "${selector}" in message: ${message}`,
+        );
       }
       index += 1;
       parseMessage(true, isPlural);
+      branchCount += 1;
     }
+    if (!closed || branchCount === 0) {
+      throw new Error(`Unclosed or empty ICU ${type} argument "${name}" in message: ${message}`);
+    }
+    names.add(name);
   };
 
   const parseMessage = (stopAtClosingBrace: boolean, inPluralBranch: boolean) => {
@@ -118,7 +155,7 @@ function extractIcuArgs(message: string): string[] {
       if (ch === "}") {
         index += 1;
         if (stopAtClosingBrace) return;
-        continue;
+        throw new Error(`Unexpected closing brace "}" in message: ${message}`);
       }
       if (ch === "{") {
         index += 1;
@@ -126,6 +163,9 @@ function extractIcuArgs(message: string): string[] {
         continue;
       }
       index += 1;
+    }
+    if (stopAtClosingBrace) {
+      throw new Error(`Unclosed ICU branch body in message: ${message}`);
     }
   };
 
@@ -151,6 +191,19 @@ it("extracts ICU argument names without matching plural or select branch bodies"
     "real",
     "total",
   ]);
+  expect(extractIcuArgs("{total, number, ::currency/USD}")).toEqual(["total"]);
+});
+
+it("rejects malformed, unclosed, or localized-type ICU placeholders", () => {
+  expect(() => extractIcuArgs("{count items}")).toThrow();
+  expect(() => extractIcuArgs("{count")).toThrow();
+  expect(() => extractIcuArgs("{count number}")).toThrow();
+  expect(() => extractIcuArgs("{count, pluriel, one {# jour} other {# jours}}")).toThrow();
+  expect(() => extractIcuArgs("{count, Plural, one {{bogus}} other {Tage}}")).toThrow();
+  expect(() => extractIcuArgs("{count, plural}")).toThrow();
+  expect(() => extractIcuArgs("{count, plural, one {# day}")).toThrow();
+  expect(() => extractIcuArgs("{count, number")).toThrow();
+  expect(() => extractIcuArgs("stray } brace")).toThrow();
 });
 
 it("keeps catalog keys and ICU argument names aligned across locales", () => {
