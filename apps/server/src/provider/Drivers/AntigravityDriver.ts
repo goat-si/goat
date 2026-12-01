@@ -260,7 +260,9 @@ export const AntigravityDriver: ProviderDriver<
       );
     });
     const prepareSpawn = Effect.fn("AntigravityDriver.prepareSpawn")(function* (
-      input: Omit<AntigravityAcpRuntimeInput, "spawn" | "childProcessSpawner">,
+      input: Omit<AntigravityAcpRuntimeInput, "spawn" | "childProcessSpawner"> & {
+        readonly skipUserMcpConfig?: boolean;
+      },
     ): Effect.fn.Return<
       {
         executable: AntigravityInstallation.AntigravityExecutable;
@@ -319,6 +321,9 @@ export const AntigravityDriver: ProviderDriver<
         directory: runtimeTempDirectory,
         profile,
         userHome,
+        ...(input.skipUserMcpConfig === undefined
+          ? {}
+          : { skipUserMcpConfig: input.skipUserMcpConfig }),
       }).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
@@ -392,11 +397,14 @@ export const AntigravityDriver: ProviderDriver<
       | undefined;
 
     const makeRuntime = Effect.fn("AntigravityDriver.makeRuntime")(function* (
-      input: Omit<AntigravityAcpRuntimeInput, "spawn" | "childProcessSpawner">,
+      input: Omit<AntigravityAcpRuntimeInput, "spawn" | "childProcessSpawner"> & {
+        readonly skipUserMcpConfig?: boolean;
+      },
     ) {
       const { executable, spawn, userHome } = yield* prepareSpawn(input);
+      const { skipUserMcpConfig: _skipUserMcpConfig, ...runtimeInput } = input;
       const runtime = yield* makeAntigravityAcpRuntime({
-        ...input,
+        ...runtimeInput,
         runtimeVersion: executable.version,
         authMethod: auth.authMethod,
         childProcessSpawner: spawner,
@@ -488,6 +496,7 @@ export const AntigravityDriver: ProviderDriver<
         cwd,
         mcpServers: [],
         sessionEnvironment,
+        skipUserMcpConfig: true,
         ...(input.onAuthorizationUrl ? { onAuthorizationUrl: input.onAuthorizationUrl } : {}),
       });
       return {
@@ -530,6 +539,7 @@ export const AntigravityDriver: ProviderDriver<
         cwd,
         mcpServers: [],
         sessionEnvironment: environment,
+        skipUserMcpConfig: true,
       });
       if (executable.harnessPath !== null) return undefined;
       const failed = (detail: string, cause?: unknown) =>
@@ -823,6 +833,7 @@ export const AntigravityDriver: ProviderDriver<
         makeRuntime({
           cwd,
           mcpServers: [],
+          skipUserMcpConfig: true,
         }),
     });
 
