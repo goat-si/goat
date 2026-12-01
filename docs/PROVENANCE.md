@@ -3044,6 +3044,39 @@ Lifts GOAT 1's `Settings › Shortcuts` (`KeybindingsSettingsPanel`) verbatim vi
 |---|---|---|
 | `apps/web/src/host/desktopWakeups.ts`, `transport.ts` | v1 `apps/web/src/connection/desktopWakeups.ts`, `packages/client-runtime/src/connection/{wakeups,supervisor,connectedLease}.ts` @ `502ef3875c5` | Callback wakeups; host ping frames replace client probes. |
 
+## P6-U Live Usage Dashboard (#6E, 2026-11-30)
+
+Lifted verbatim from `goat-si/goat` at `916b5ccc1b2` via `scripts/v1-lift.d/usage.txt` (verified byte-identical by `python3 scripts/v1-lift.py --check`):
+
+### Verbatim Lifted Files (`apps/web/src/v1/...`)
+
+| GOAT 2 path | v1 source (`@916b5ccc1b2`) | How |
+|---|---|---|
+| `components/usage/UsageLimits.tsx` | `apps/web/src/components/usage/UsageLimits.tsx` | verbatim (`v1-lift.d/usage.txt`) |
+| `components/usage/UsageLimitsPooled.tsx` | `apps/web/src/components/usage/UsageLimitsPooled.tsx` | verbatim (`v1-lift.d/usage.txt`) |
+| `components/usage/UsageShareBar.tsx` | `apps/web/src/components/usage/UsageShareBar.tsx` | verbatim (`v1-lift.d/usage.txt`) |
+| `components/usage/UsageProviderChart.tsx` | `apps/web/src/components/usage/UsageProviderChart.tsx` | verbatim (`v1-lift.d/usage.txt`) |
+| `components/usage/usageProviders.ts` | `apps/web/src/components/usage/usageProviders.ts` | verbatim (`v1-lift.d/usage.txt`) |
+| `components/usage/usageShortcuts.ts` | `apps/web/src/components/usage/usageShortcuts.ts` | verbatim (`v1-lift.d/usage.txt`) |
+| `components/usage/usageBreakdown.ts` | `apps/web/src/components/usage/usageBreakdown.ts` | verbatim (`v1-lift.d/usage.txt`) |
+| `components/usage/usagePagePreferences.ts` | `apps/web/src/components/usage/usagePagePreferences.ts` | verbatim (`v1-lift.d/usage.txt`) |
+| `components/usage/usagePriceForm.ts` | `apps/web/src/components/usage/usagePriceForm.ts` | verbatim (`v1-lift.d/usage.txt`) |
+| `packages/shared/src/usageLimitsBoard.ts`, `usageLimitsOpenCodex.ts` | `packages/shared/src/{usageLimitsBoard,usageLimitsOpenCodex}.ts` | verbatim (auto-lifted via `v1-lift.py` from `UsageLimitsPooled.tsx`) |
+
+### Bridged Seams & GOAT 2 Surface
+
+| GOAT 2 path | v1 source (`@916b5ccc1b2`) | How |
+|---|---|---|
+| `apps/web/src/v1/seam/state/presentation.ts` | `apps/web/src/state/presentation.ts` | single-environment `presentationsWithProvidersAtom` over `goat2ProvidersAtom` for lifted `UsageLimits` |
+| `apps/web/src/v1/seam/hooks/useSettings.ts` (`usePrimarySettings`) | `apps/web/src/hooks/useSettings.ts` | delegates `usePrimarySettings` to `useEnvironmentSettings(GOAT2_ENVIRONMENT_ID)` for lifted `UsageLimits` / `UsageLimitsPooled` |
+| `apps/web/src/v1/seam/state/server.ts` (`consumeResetCredit`) | `apps/web/src/state/server.ts` | honest refusal command until GOAT 2 host serves reset-credit redemption |
+| `apps/web/src/v1/seam/goat2/usage/{usageData.ts,V1UsageScreen.tsx,usage.css}` | `apps/web/src/components/usage/UsagePage.tsx` | mounts verbatim `LimitWindows`, `UsageShareBar`, `PROVIDER_PRESENTATION`, `tokenTypeSegments`, `usagePagePreferences`, `usagePriceForm`, and `usageFormat` over live W4-1 `ServerProviderEntry.usage` (all 7+ providers) and live `hostState.cards[*].contextUsage` (`ThreadTokenUsageSnapshot`), with local custom price overrides persisted under `goat2:usage-price-overrides.v1` |
+| `apps/web/src/usage/UsageMode.tsx`, `apps/web/src/ui-state/{uiState.ts,v1Navigation.ts}`, `apps/web/src/App.tsx` | — | adds `"usage"` mode, activates `RailUsage`, routes `/usage` (`Cmd+U` / `Ctrl+U` & CommandPalette `"Open usage"`), and syncs `setV1Location({ pathname: "/usage" })` |
+
+### Honest P6-U Backend Delta vs GOAT 1
+
+- **What works live now**: Live provider rate-limit windows (`LimitWindows` pace ticks, remaining %, reset countdowns, manual Refresh via `server.refreshProviders`), live active-thread token totals & provider/token-type share bars (`UsageShareBar`), By Model breakdown, clickable Top Threads jump-to-thread navigation, provider filter pills (persisted via `usagePagePreferences`), and local custom price overrides (`goat2:usage-price-overrides.v1`) with estimated thread cost calculation.
+- **Deferred to Rust P6-U `UsageService` backend**: Multi-day CLI transcript history scanning and 24h / 7d / 30d / 90d historical time-series spend & token charts (`UsageProviderChart` daily/hourly series), multi-environment pooled quota hub (`OpenCodex` / multi-machine aggregation), server-synced `usagePriceOverrides` / `usageModelAliases` RPC, and banked reset-credit redemption (`consumeResetCredit`). A calm disclosure banner on `/usage` states this explicitly.
 ## #6C: Settings › Appearance Verbatim GOAT 1 `TypographySettings` & `FontFamilyPicker` (Neon Worker 35 `goat2_neon_w7_v1_typography`, 2026-11-30)
 
 Lifts GOAT 1's verbatim typography settings, virtualized searchable font picker (`@legendapp/list`), live font previews (`PromptFontPreview`, `CodeFontPreview`, `TerminalFontPreview`), and default-family probe cache from `goat-si/goat` `@916b5ccc1b2` (MIT) via `scripts/v1-lift.d/typography.txt`. Pure TS/Web; zero Rust edits; zero new npm dependencies; `python3 scripts/v1-lift.py --check` = 0 problems.

@@ -163,6 +163,18 @@ export class FakeProviders {
     return { ok: false, error: { code: "not_found", reason: "provider_not_found", message: `No provider instance ${instanceId}.`, retryable: false } };
   }
 
+  /** Tests/E2E: inject a live ProviderWireUsage snapshot onto an instance and notify subscribers. */
+  setUsage(instanceId: string, usage: ServerProviderEntry["usage"]) {
+    const e = this.entry(instanceId);
+    if (!e) throw new Error(`No fake provider ${instanceId}`);
+    if (usage === undefined) {
+      const { usage: _removed, ...rest } = e;
+      this.replace(rest);
+    } else {
+      this.replace({ ...e, enabled: true, usage });
+    }
+  }
+
   /** Answers a provider command, or null when the frame is not one. */
   run(body: { type: string } & Record<string, unknown>): ProviderCommandOutcome | null {
     const f = body as ProviderCommandBody;

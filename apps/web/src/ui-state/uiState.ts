@@ -10,7 +10,7 @@ import {
 } from "../v1/seam/goat2/sidebar/railPrefs.ts";
 
 export interface UiState {
-  mode: "bots" | "threads" | "settings" | "inbox" | "fleet";
+  mode: "bots" | "threads" | "settings" | "inbox" | "fleet" | "usage";
   /** Fleet's tab (Paper M7 Table, M7a Analysis); Table by default. */
   fleetTab?: "table" | "analysis";
   botId: string;

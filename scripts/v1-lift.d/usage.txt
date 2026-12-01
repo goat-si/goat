@@ -1,0 +1,11 @@
+# P6-U Live Usage Dashboard (#6E): verbatim GOAT 1 usage limits, share bar, provider presentation,
+# token breakdown, shortcut, preference, and price-form helpers (@916b5ccc1b2).
+apps/web/src/components/usage/UsageLimits.tsx
+apps/web/src/components/usage/UsageLimitsPooled.tsx
+apps/web/src/components/usage/UsageShareBar.tsx
+apps/web/src/components/usage/UsageProviderChart.tsx
+apps/web/src/components/usage/usageProviders.ts
+apps/web/src/components/usage/usageShortcuts.ts
+apps/web/src/components/usage/usageBreakdown.ts
+apps/web/src/components/usage/usagePagePreferences.ts
+apps/web/src/components/usage/usagePriceForm.ts

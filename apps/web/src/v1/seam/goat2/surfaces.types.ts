@@ -1021,3 +1021,14 @@ export declare const V1FleetSidebar: ComponentType<{
   readonly onSelectMachine: (machineId: string | null) => void;
   readonly onOpenSettings: () => void;
 }>;
+
+/** P6-U (#6E): Live Usage Dashboard over GOAT 2 W4-1 ProviderUsage + active thread token snapshots. */
+export declare const V1UsageScreen: ComponentType<{
+  readonly entries: ReadonlyArray<import("@goat2/contracts-rs").ServerProviderEntry> | null;
+  readonly providersRefused: string | null;
+  readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
+  readonly onRefreshProviders: () => Promise<void>;
+  readonly onOpenThread: (threadId: string) => void;
+  readonly onOpenProviderSettings?: (instanceId?: string) => void;
+  readonly now?: number;
+}>;

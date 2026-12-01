@@ -7,7 +7,6 @@ export const PLANNED = {
   machines: { state: "planned", what: "Pick and wake the machines your bots run on" },
   "settings-section": { state: "planned", what: "This part of Settings" },
   activity: { state: "planned", what: "What every bot did, as a feed" },
-  usage: { state: "planned", what: "Usage and cost per bot and provider" },
   "pull-requests": { state: "planned", what: "Pull requests your bots opened or reviewed" },
   routines: { state: "planned", what: "Schedules and triggers that start bots" },
   notifications: { state: "planned", what: "Notifications and the activity view" },

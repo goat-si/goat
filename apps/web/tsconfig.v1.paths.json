@@ -593,6 +593,9 @@
       "@goat/shared/usageLimits": [
         "./src/v1/packages/shared/src/usageLimits.ts"
       ],
+      "@goat/shared/usageLimitsBoard": [
+        "./src/v1/packages/shared/src/usageLimitsBoard.ts"
+      ],
       "@goat/shared/usageMerge": [
         "./src/v1/packages/shared/src/usageMerge.ts"
       ],

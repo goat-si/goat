@@ -353,6 +353,23 @@ export class FakeHost implements Transport {
     if (!t) throw new Error(`No fake thread ${threadId}`);
     this.touch(t, { engineRef });
   }
+  /** Tests/E2E: inject live ProviderUsage on a provider instance (e2e/usage.spec.ts). */
+  setProviderUsage(instanceId: string, usage: ServerProviderEntry["usage"]) {
+    this.world.providers?.setUsage(instanceId, usage);
+  }
+  /** Tests/E2E: inject live ThreadTokenUsageSnapshot onto a thread card (e2e/usage.spec.ts). */
+  setCardContextUsage(
+    threadId: string,
+    contextUsage: ThreadCard["contextUsage"],
+    engine?: ThreadCard["engine"],
+  ) {
+    const t = this.world.threads[threadId];
+    if (!t) throw new Error(`No fake thread ${threadId}`);
+    this.touch(t, {
+      ...(contextUsage === undefined ? {} : { contextUsage }),
+      ...(engine === undefined ? {} : { engine }),
+    });
+  }
   private setState(s: ConnectionState) {
     this.state = s;
     for (const cb of this.stateCbs) cb(s);

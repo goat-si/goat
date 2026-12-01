@@ -43,6 +43,7 @@ import { ContextUsageRing } from "./threads/ContextUsageRing.tsx";
 import { deriveStatusBanners, StatusBanners } from "./threads/StatusBanners.tsx";
 import { useProviderUsage } from "./agents/useProviderUsage.ts";
 import { FleetMode } from "./fleet/FleetMode.tsx";
+import { UsageMode } from "./usage/UsageMode.tsx";
 import { MachinesSettingsMain, SETTINGS_MACHINES_PATH } from "./settings/MachinesSettingsPage.tsx";
 import { ArchivedThreadsMain } from "./settings/ArchivedThreadsPage.tsx";
 import { InboxBridge } from "./inbox/InboxBridge.tsx";
@@ -373,7 +374,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     },
     usage: {
       label: "Usage",
-      live: false,
+      live: true,
       icon: (
         <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
           <path d="M5 21v-6" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
@@ -381,8 +382,13 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
           <path d="M19 21V9" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       ),
-      onOpen: () => {},
-      renderRailItem: () => <P.RailUsage key="usage" button={plannedProps("usage")} />,
+      onOpen: () => setUi({ mode: "usage" }),
+      renderRailItem: () => (
+        <P.RailUsage
+          key="usage"
+          button={btn("Usage", () => setUi({ mode: "usage" }), { "data-active": ui.mode === "usage", title: "Usage (⌘U)", ...(ui.mode === "usage" ? { "aria-current": "page" as const } : {}) })}
+        />
+      ),
     },
     pullRequests: {
       label: "Pulls",
@@ -710,6 +716,11 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       <FleetMode ui={ui} setUi={setUi} rail={rail} sidebarOpen={responsiveSidebar.effectiveOpen} wrapSidebar={wrapFrameSidebar}
         onDismissOverlay={responsiveSidebar.overlayOpen ? responsiveSidebar.closeOverlay : undefined}
         top={<P.TopBar>{topLeft}<P.TopRight><span style={{ color: "var(--goat2-ink, #0D0D0D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 14, fontWeight: 600 }}>Fleet</span><span /></P.TopRight></P.TopBar>} />
+    );
+  } else if (ui.mode === "usage") {
+    screen = (
+      <UsageMode setUi={setUi} rail={rail} cards={hostState.cards} bots={rows}
+        top={<P.TopBar>{topLeft}<P.TopRight><span style={{ color: "var(--goat2-ink, #0D0D0D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 14, fontWeight: 600 }}>Usage</span><span /></P.TopRight></P.TopBar>} />
     );
   } else if (ui.mode === "inbox") {
     const inboxTop = main ? <P.TopTitle face={<Face bot={main} size={20} live />} name="Inbox" button={{}} /> : <span />;

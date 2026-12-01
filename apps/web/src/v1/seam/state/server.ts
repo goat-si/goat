@@ -17,6 +17,8 @@ import {
   type ProviderAuthRespondInput,
   type ProviderAuthStartInput,
   ProviderAuthState,
+  type ProviderConsumeResetCreditInput,
+  type ProviderConsumeResetCreditOutcome,
   type ProviderInstallCancelInput,
   ProviderInstallState,
   type ProviderInstanceId,
@@ -405,10 +407,20 @@ const answerDecisionCommand: AtomCommand<{ readonly environmentId: EnvironmentId
   label: "environment-data:server:answer-decision",
   run: async () => AsyncResult.failure(Cause.fail(noDecisionFeed)),
 };
+const noResetCredit = new Error("Reset credits are not available in GOAT 2 yet.");
+const consumeResetCreditCommand: AtomCommand<
+  { readonly environmentId: EnvironmentId; readonly input: ProviderConsumeResetCreditInput },
+  { readonly outcome: ProviderConsumeResetCreditOutcome; readonly warning?: string },
+  Error
+> = {
+  label: "environment-data:server:consume-reset-credit",
+  run: async () => AsyncResult.failure(Cause.fail(noResetCredit)),
+};
 
 export const serverEnvironment = {
   targetedHandoff: (_read: unknown) => NO_TARGETED_HANDOFF,
   answerDecision: answerDecisionCommand,
+  consumeResetCredit: consumeResetCreditCommand,
   scheduledTasksLive: (_input: { readonly environmentId: EnvironmentId; readonly input: object }) => NO_SCHEDULED_TASKS,
   configValueAtom,
   providersValueAtom,

@@ -76,6 +76,7 @@ import { v1Notifications as notificationKit } from "./notifications.ts";
 import { NotificationSettingsScreen as NotificationScreen } from "./NotificationSettingsScreen.tsx";
 import { AboutSettingsScreen as AboutScreen } from "./AboutSettingsScreen.tsx";
 import { FleetScreen, FleetSidebar } from "./fleet/FleetScreen.tsx";
+import { V1UsageScreen as UsageScreen } from "./usage/V1UsageScreen.tsx";
 import { V1ProviderSubagentRow as ProviderSubagentRow } from "./agents/V1ProviderSubagentRow.tsx";
 import { V1AgentInlineRow as AgentInlineRow, V1AgentProviderIcon as AgentProviderIcon } from "./agents/V1AgentInlineRow.tsx";
 import { V1AgentTimeLabel as AgentTimeLabel } from "./agents/V1AgentTimeLabel.tsx";
@@ -152,6 +153,7 @@ export const NotificationSettingsScreen: typeof Api.NotificationSettingsScreen =
 export const AboutSettingsScreen: typeof Api.AboutSettingsScreen = AboutScreen;
 export const V1FleetScreen: typeof Api.V1FleetScreen = FleetScreen;
 export const V1FleetSidebar: typeof Api.V1FleetSidebar = FleetSidebar;
+export const V1UsageScreen: typeof Api.V1UsageScreen = UsageScreen;
 export const V1QRCodeSvg: typeof Api.V1QRCodeSvg = QRCodeSvg;
 
 // The host's entries are validated where they enter v1 (toServerProvider decodes with v1's ServerProvider schema),

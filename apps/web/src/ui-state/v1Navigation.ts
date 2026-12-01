@@ -35,6 +35,9 @@ export function resolveV1Navigation(
   if (pathname === "/fleet") {
     return { mode: "fleet" };
   }
+  if (pathname === "/usage" || pathname === "/usage/") {
+    return { mode: "usage" };
+  }
   if (pathname === "/settings" || pathname === "/settings/") {
     return {
       mode: "settings",

@@ -195,6 +195,7 @@
   "@goat/shared/turnCapabilities": "apps/web/src/v1/packages/shared/src/turnCapabilities.ts",
   "@goat/shared/usageFormat": "apps/web/src/v1/packages/shared/src/usageFormat.ts",
   "@goat/shared/usageLimits": "apps/web/src/v1/packages/shared/src/usageLimits.ts",
+  "@goat/shared/usageLimitsBoard": "apps/web/src/v1/packages/shared/src/usageLimitsBoard.ts",
   "@goat/shared/usageMerge": "apps/web/src/v1/packages/shared/src/usageMerge.ts",
   "@goat/shared/video": "apps/web/src/v1/packages/shared/src/video.ts",
   "@goat/source-control-azure-devops/shared/definition": "apps/web/src/v1/packages/source-control-azure-devops/src/shared/definition.ts",
