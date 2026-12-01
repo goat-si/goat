@@ -195,7 +195,10 @@ async fn project_commands_work_on_the_real_host() {
         "{conflict}"
     );
     let listed = seen_or_until(&mut ws, &mut all, |f| {
-        f["type"] == "projects" && f["projects"].as_array().is_some_and(|p| p.len() == 1)
+        f["type"] == "projects"
+            && f["projects"]
+                .as_array()
+                .is_some_and(|p| p.len() == 1 && p[0]["id"] == id.as_str())
     })
     .await;
     assert_eq!(listed["projects"][0]["id"], id);
@@ -271,14 +274,39 @@ async fn project_commands_work_on_the_real_host() {
         deleted["value"]["project"]["deletedAt"].is_string(),
         "{deleted}"
     );
-    let after = seen_or_until(&mut ws, &mut all, |f| {
+    // The state after the delete by name (lane G flake fix): the deleted project gone AND the
+    // other-app project there. "Deleted id absent" alone also matched an earlier empty list.
+    let after = seen_or_until(&mut ws, &mut all, |f| after_delete(f, &id)).await;
+    assert_eq!(after["projects"].as_array().unwrap().len(), 1);
+}
+
+/// The projects frame after the delete: the deleted project absent and exactly the other-app
+/// project listed.
+fn after_delete(f: &Value, deleted: &str) -> bool {
+    f["type"] == "projects"
+        && f["projects"].as_array().is_some_and(|p| {
+            p.iter().all(|p| p["id"] != deleted) && p.len() == 1 && p[0]["title"] == "other-app"
+        })
+}
+
+// lane G: an empty projects frame received before the opens must not be taken as the state after
+// the delete (it was, 2 of 4 runs on pen-linux).
+#[test]
+fn an_earlier_empty_project_list_is_not_the_state_after_the_delete() {
+    let empty = json!({"type":"projects","subId":"p","projects":[]});
+    let only_other =
+        json!({"type":"projects","subId":"p","projects":[{"id":"other","title":"other-app"}]});
+    let both = json!({"type":"projects","subId":"p","projects":[{"id":"gone","title":"Notebook"},{"id":"other","title":"other-app"}]});
+    let old = |f: &Value| {
         f["type"] == "projects"
             && f["projects"]
                 .as_array()
-                .is_some_and(|p| p.iter().all(|p| p["id"] != id.as_str()))
-    })
-    .await;
-    assert_eq!(after["projects"].as_array().unwrap().len(), 1);
+                .is_some_and(|p| p.iter().all(|p| p["id"] != "gone"))
+    };
+    assert!(old(&empty), "the old predicate took the empty list");
+    assert!(!after_delete(&empty, "gone"));
+    assert!(!after_delete(&both, "gone"));
+    assert!(after_delete(&only_other, "gone"));
 }
 
 /// A frame already received (feed frames may arrive before the command_result that caused them), or
