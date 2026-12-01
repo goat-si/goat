@@ -33,6 +33,7 @@ use serde_json::{Map, Value, json};
 use super::approvals::{AppAnswer, AppApprovals, AppVerdict};
 use super::cursor_sync::{
     HostCursorConfig, capture_with_hidden_cursor, start_driver_cursor_session, sync_driver_cursor,
+    with_cursor_session,
 };
 use super::desktop::bound::BoundWindow;
 use super::desktop::driver_replies::{DispatchCategory, driver_error, driver_result, driver_value};
@@ -123,6 +124,8 @@ pub trait ApprovalDesk: Send + Sync {
     }
     /// The grants arrived: close that request if it is still open.
     async fn close_permissions(&self, _thread: &ThreadId, _run: &RunId) {}
+    /// Append a concise resolved history entry on a thread halted by host-wide emergency stop.
+    async fn record_emergency_stop(&self, _thread: &ThreadId, _reason: &str) {}
 }
 
 /// G36 (C5-44): the desktop's permission guide, the window v1 showed beside System Settings
@@ -221,9 +224,12 @@ struct Inner {
 
 #[derive(Clone)]
 struct EngineStopHandle {
+    desk: Arc<dyn ApprovalDesk>,
     inner: Arc<tokio::sync::Mutex<Inner>>,
     ready: Arc<std::sync::Mutex<Option<(std::time::Instant, AppReadiness)>>>,
     pause: Arc<std::sync::Mutex<ScreenPause>>,
+    active_until: Arc<std::sync::atomic::AtomicI64>,
+    in_flight_threads: Arc<std::sync::Mutex<HashMap<ThreadId, usize>>>,
     active_kill: Arc<std::sync::Mutex<Option<DriverKillHandle>>>,
     unconfirmed_stop_fenced: Arc<std::sync::atomic::AtomicBool>,
     control_observer: Arc<std::sync::RwLock<Option<ControlStateObserver>>>,
@@ -243,17 +249,28 @@ impl EngineStopHandle {
 
     /// Immediately records emergency stop, kills/aborts the active driver without waiting for
     /// `inner`, clears readiness cache, and notifies live control-state observers.
-    fn trigger_emergency_stop_now(&self, reason: &str) -> (i64, String) {
+    fn trigger_emergency_stop_now(&self, reason: &str) -> (i64, String, bool, Vec<ThreadId>) {
         let now = now_ms();
         let normalized = if reason.trim().is_empty() {
             EMERGENCY_STOP_ESC_REASON.to_owned()
         } else {
             reason.trim().to_owned()
         };
-        self.pause
+        let newly_stopped = {
+            let mut pause = self.pause.lock().unwrap_or_else(|e| e.into_inner());
+            let was_stopped = pause.is_emergency_stopped();
+            pause.emergency_stop(now, normalized.clone());
+            !was_stopped
+        };
+        let inflight_threads: Vec<ThreadId> = self
+            .in_flight_threads
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .emergency_stop(now, normalized.clone());
+            .keys()
+            .cloned()
+            .collect();
+        self.active_until
+            .store(0, std::sync::atomic::Ordering::Release);
         if let Some(mut kill) = self
             .active_kill
             .lock()
@@ -268,12 +285,22 @@ impl EngineStopHandle {
             reason: Some(normalized.clone()),
             stopped_at: Some(now.max(0) as u64),
         });
-        (now, normalized)
+        (now, normalized, newly_stopped, inflight_threads)
     }
 
-    async fn finish_cleanup_locked(&self, inner: &mut Inner) -> Vec<ThreadId> {
+    async fn finish_cleanup_locked(
+        &self,
+        inner: &mut Inner,
+        extra_threads: Vec<ThreadId>,
+    ) -> Vec<ThreadId> {
         let mut halted: BTreeSet<ThreadId> = inner.leases.release_all().into_iter().collect();
+        for thread in extra_threads {
+            halted.insert(thread);
+        }
         for (thread, _) in inner.bound.keys() {
+            halted.insert(thread.clone());
+        }
+        for (thread, _) in &inner.pending_approvals {
             halted.insert(thread.clone());
         }
         inner.resume_cards.clear();
@@ -285,6 +312,12 @@ impl EngineStopHandle {
                 .store(true, std::sync::atomic::Ordering::SeqCst);
         }
         halted.into_iter().collect()
+    }
+
+    async fn record_emergency_stop_for(&self, halted: &[ThreadId], reason: &str) {
+        for thread in halted {
+            self.desk.record_emergency_stop(thread, reason).await;
+        }
     }
 }
 
@@ -308,6 +341,10 @@ pub struct CuaAppEngine {
     /// Events are judged until this wall ms: the lease idle window after the last admitted
     /// input, so a person using the Mac with no agent at work never pauses anything.
     active_until: Arc<std::sync::atomic::AtomicI64>,
+    /// Number of currently active computer-use driver calls (guard for the fd 3 Esc listener).
+    in_flight_calls: Arc<std::sync::atomic::AtomicUsize>,
+    /// Reference-counted active threads for in-flight computer-use calls.
+    in_flight_threads: Arc<std::sync::Mutex<HashMap<ThreadId, usize>>>,
     /// The last readiness found only the helper's grants missing; calls wait for them.
     grants_missing: std::sync::atomic::AtomicBool,
     /// The grants arrived: the running driver (started without them) is replaced.
@@ -542,6 +579,49 @@ impl Drop for SecureWatch {
     }
 }
 
+/// Tracks an active computer-use driver call so the fd 3 Esc listener ignores routine Esc
+/// presses when computer use is idle and immediately halts in-flight calls when active.
+struct InFlightGuard {
+    counter: Arc<std::sync::atomic::AtomicUsize>,
+    threads: Arc<std::sync::Mutex<HashMap<ThreadId, usize>>>,
+    thread: ThreadId,
+}
+
+impl InFlightGuard {
+    fn enter(
+        counter: &Arc<std::sync::atomic::AtomicUsize>,
+        threads: &Arc<std::sync::Mutex<HashMap<ThreadId, usize>>>,
+        thread: ThreadId,
+    ) -> Self {
+        counter.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        *threads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(thread.clone())
+            .or_insert(0) += 1;
+        Self {
+            counter: counter.clone(),
+            threads: threads.clone(),
+            thread,
+        }
+    }
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        self.counter
+            .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        let mut threads = self.threads.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = threads.get_mut(&self.thread) {
+            if *count <= 1 {
+                threads.remove(&self.thread);
+            } else {
+                *count -= 1;
+            }
+        }
+    }
+}
+
 /// The driver as the observe path reads it.
 struct ObserveVia<'a> {
     driver: &'a CuaDriver,
@@ -557,7 +637,11 @@ impl ObserveDriver for ObserveVia<'_> {
     ) -> Result<EnvelopeReply, Box<ScreenRunError>> {
         Ok(self
             .driver
-            .call_envelope("get_window_state", args, instant_of(deadline_ms))
+            .call_envelope(
+                "get_window_state",
+                with_cursor_session(args),
+                instant_of(deadline_ms),
+            )
             .await)
     }
     async fn list_windows(
@@ -578,7 +662,7 @@ impl ObserveDriver for ObserveVia<'_> {
     }
 }
 
-/// The driver as v1's launch path reads it.
+/// The driver as the launch path reads it.
 struct LaunchVia<'a> {
     driver: &'a CuaDriver,
     generation: u64,
@@ -597,11 +681,16 @@ impl super::desktop::launch::LaunchDriver for LaunchVia<'_> {
         args: Value,
         _generation: Option<u64>,
     ) -> Result<(EnvelopeReply, u64), Box<ScreenRunError>> {
+        let forwarded = if matches!(tool, "list_apps" | "list_windows" | "check_permissions") {
+            args
+        } else {
+            with_cursor_session(args)
+        };
         let reply = self
             .driver
-            .call_envelope(tool, args.clone(), self.deadline)
+            .call_envelope(tool, forwarded.clone(), self.deadline)
             .await;
-        if let Some(error) = driver_error(&reply.envelope, Some(tool), Some(&args)) {
+        if let Some(error) = driver_error(&reply.envelope, Some(tool), Some(&forwarded)) {
             return Err(Box::new(error));
         }
         Ok((reply, self.generation))
@@ -679,6 +768,8 @@ impl CuaAppEngine {
             control_observer: Arc::new(std::sync::RwLock::new(None)),
             pause: Arc::default(),
             active_until: Arc::default(),
+            in_flight_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            in_flight_threads: Arc::new(std::sync::Mutex::new(HashMap::new())),
             grants_missing: Default::default(),
             restart_driver: Default::default(),
             unconfirmed_stop_fenced: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -691,11 +782,28 @@ impl CuaAppEngine {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) async fn record_test_lease(&self, thread: &ThreadId) {
+        let mut inner = self.inner.lock().await;
+        inner.leases.record_use(
+            thread,
+            &AppNeed::App {
+                pid: 42,
+                window_id: 7,
+                app: Some("com.apple.TextEdit".into()),
+            },
+            now_ms(),
+        );
+    }
+
     fn stop_handle(&self) -> EngineStopHandle {
         EngineStopHandle {
+            desk: self.desk.clone(),
             inner: self.inner.clone(),
             ready: self.ready.clone(),
             pause: self.pause.clone(),
+            active_until: self.active_until.clone(),
+            in_flight_threads: self.in_flight_threads.clone(),
             active_kill: self.active_kill.clone(),
             unconfirmed_stop_fenced: self.unconfirmed_stop_fenced.clone(),
             control_observer: self.control_observer.clone(),
@@ -851,7 +959,7 @@ impl CuaAppEngine {
 
     /// Recomputes live badge inputs from active leases, pending approvals, and human-input pause,
     /// and pushes an update to the currently running driver if the effective config changed.
-    async fn refresh_cursor_badge_locked(&self, inner: &mut Inner) {
+    async fn refresh_cursor_badge_locked(&self, inner: &mut Inner, deadline: tokio::time::Instant) {
         let active_bots = inner.leases.active_thread_count(now_ms()).max(1);
         let waiting_for_user = self.pause().is_paused() || !inner.pending_approvals.is_empty();
         if !self.set_cursor_badge_fields(active_bots, waiting_for_user) {
@@ -863,15 +971,17 @@ impl CuaAppEngine {
             return;
         }
         if let Some(driver) = inner.driver.as_ref() {
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-            let outcome = sync_driver_cursor(driver, &desired, deadline).await;
+            let sync_deadline = deadline.min(tokio::time::Instant::now() + Duration::from_secs(3));
+            let outcome = sync_driver_cursor(driver, &desired, sync_deadline).await;
             if outcome.transport_lost {
                 self.handle_driver_drop_locked(inner).await;
             } else {
                 if !desired.cursor_window_border {
                     driver.send_overlay(json!({"op": "hide"}));
                 }
-                inner.cursor_synced = Some(key);
+                if outcome.enabled_ok {
+                    inner.cursor_synced = Some(key);
+                }
             }
         }
     }
@@ -896,7 +1006,9 @@ impl CuaAppEngine {
                 if !desired.cursor_window_border {
                     driver.send_overlay(json!({"op": "hide"}));
                 }
-                inner.cursor_synced = Some(key);
+                if outcome.enabled_ok {
+                    inner.cursor_synced = Some(key);
+                }
             }
         }
     }
@@ -946,10 +1058,20 @@ impl CuaAppEngine {
     /// resume (never auto-resuming), and notifies live control-state observers.
     pub async fn emergency_stop_all(&self, reason: &str) -> EmergencyStopReport {
         let handle = self.stop_handle();
-        let (now, normalized) = handle.trigger_emergency_stop_now(reason);
-        let mut inner = self.inner.lock().await;
-        let halted_threads = handle.finish_cleanup_locked(&mut inner).await;
+        let (now, normalized, newly_stopped, inflight_threads) =
+            handle.trigger_emergency_stop_now(reason);
+        let halted_threads = {
+            let mut inner = self.inner.lock().await;
+            handle
+                .finish_cleanup_locked(&mut inner, inflight_threads)
+                .await
+        };
         let _ = self.set_cursor_badge_fields(1, false);
+        if newly_stopped {
+            handle
+                .record_emergency_stop_for(&halted_threads, &normalized)
+                .await;
+        }
         EmergencyStopReport {
             stopped_at: now,
             reason: normalized,
@@ -1082,6 +1204,22 @@ impl CuaAppEngine {
         )
     }
 
+    fn driver_unavailable_error() -> AppError {
+        AppError::new(
+            "driver_unavailable",
+            "The computer use driver stopped before the action could be sent.",
+            Effect::NotSent,
+        )
+    }
+
+    fn screen_paused_error() -> AppError {
+        not_sent(
+            "screen_paused",
+            "Paused, you used the screen.",
+            "Wait until the person resumes computer use, then observe and call again.",
+        )
+    }
+
     /// Override the fallback enabled state (used by unit tests without a SettingsStore).
     pub fn set_enabled(&self, enabled: bool) {
         self.enabled_default
@@ -1145,7 +1283,9 @@ impl CuaAppEngine {
                     if !desired_cursor.cursor_window_border {
                         d.send_overlay(json!({"op": "hide"}));
                     }
-                    inner.cursor_synced = Some(sync_key);
+                    if out.enabled_ok {
+                        inner.cursor_synced = Some(sync_key);
+                    }
                     return Ok(inner.driver.as_ref().expect("checked"));
                 }
             } else {
@@ -1192,14 +1332,37 @@ impl CuaAppEngine {
         let apps: Vec<AdmittedApp> = wanted.iter().cloned().map(AdmittedApp::BundleId).collect();
         let manifest = capability_manifest(&apps, None);
         let stop_handle = self.stop_handle();
+        let in_flight_calls = self.in_flight_calls.clone();
+        let active_until = self.active_until.clone();
         let on_emergency_stop: super::driver::EmergencyStopCallback =
             Arc::new(move |reason: String| {
-                let _ = stop_handle.trigger_emergency_stop_now(&reason);
+                let in_flight = in_flight_calls.load(std::sync::atomic::Ordering::Acquire) > 0;
+                let within_lease =
+                    now_ms() <= active_until.load(std::sync::atomic::Ordering::Acquire);
+                if !in_flight && !within_lease {
+                    tracing::debug!(
+                        target: "goat2_host::cua::engine",
+                        reason = %reason,
+                        "ignoring helper fd 3 personStop while computer use is idle"
+                    );
+                    return;
+                }
+                let (_now, normalized, newly_stopped, inflight_threads) =
+                    stop_handle.trigger_emergency_stop_now(&reason);
                 let cleanup = stop_handle.clone();
                 if let Ok(rt) = tokio::runtime::Handle::try_current() {
                     rt.spawn(async move {
-                        let mut locked = cleanup.inner.lock().await;
-                        let _ = cleanup.finish_cleanup_locked(&mut locked).await;
+                        let halted = {
+                            let mut locked = cleanup.inner.lock().await;
+                            cleanup
+                                .finish_cleanup_locked(&mut locked, inflight_threads)
+                                .await
+                        };
+                        if newly_stopped {
+                            cleanup
+                                .record_emergency_stop_for(&halted, &normalized)
+                                .await;
+                        }
                     });
                 }
             });
@@ -1259,7 +1422,9 @@ impl CuaAppEngine {
                 "Observe the desktop and try again.",
             ));
         }
-        inner.cursor_synced = Some((inner.generation, desired_cursor.clone()));
+        if sync_out.enabled_ok {
+            inner.cursor_synced = Some((inner.generation, desired_cursor.clone()));
+        }
         if !desired_cursor.cursor_window_border {
             driver.send_overlay(json!({"op": "hide"}));
         }
@@ -1315,13 +1480,13 @@ impl CuaAppEngine {
         {
             AppVerdict::Allowed => {
                 if inner.pending_approvals.remove(&pending_key) {
-                    self.refresh_cursor_badge_locked(inner).await;
+                    self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
                 }
                 return Ok(());
             }
             AppVerdict::Denied => {
                 if inner.pending_approvals.remove(&pending_key) {
-                    self.refresh_cursor_badge_locked(inner).await;
+                    self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
                 }
                 return Err(not_sent(
                     "app_denied",
@@ -1372,7 +1537,7 @@ impl CuaAppEngine {
             ));
         }
         if inner.pending_approvals.insert(pending_key) {
-            self.refresh_cursor_badge_locked(inner).await;
+            self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
         }
         Err(not_sent(
             "app_needs_approval",
@@ -1694,7 +1859,9 @@ impl CuaAppEngine {
             epoch,
             ..
         } = inner;
-        let driver = driver.as_ref().expect("started above");
+        let Some(driver) = driver.as_ref() else {
+            return Err(Self::driver_unavailable_error());
+        };
         let key = Self::bound_key(ctx).expect("bound above");
         let bound = bound.get_mut(&key).expect("bound above");
         if bound.connection_generation != generation {
@@ -1945,9 +2112,18 @@ impl CuaAppEngine {
         let now = now_ms();
         self.gate(inner, ctx, &need, now).await?;
         inner.leases.record_use(&ctx.thread, &need, now);
-        self.refresh_cursor_badge_locked(inner).await;
+        self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
+        if self.is_emergency_stopped() {
+            return Err(Self::emergency_stopped_error());
+        }
+        if self.pause().is_paused() {
+            return Err(Self::screen_paused_error());
+        }
+        let Some(driver) = inner.driver.as_ref() else {
+            return Err(Self::driver_unavailable_error());
+        };
         let via = LaunchVia {
-            driver: inner.driver.as_ref().expect("started above"),
+            driver,
             generation: inner.generation,
             deadline: ctx.deadline,
         };
@@ -2276,7 +2452,7 @@ impl CuaAppEngine {
             if resumed {
                 self.pause().resume(now_ms());
                 inner.resume_cards.clear();
-                self.refresh_cursor_badge_locked(inner).await;
+                self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
             } else {
                 if self
                     .desk
@@ -2292,7 +2468,7 @@ impl CuaAppEngine {
                         .resume_cards
                         .push((at, ctx.thread.clone(), ctx.run_id.clone()));
                 }
-                self.refresh_cursor_badge_locked(inner).await;
+                self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
                 return Err(paused());
             }
         }
@@ -2317,7 +2493,7 @@ impl CuaAppEngine {
             };
         }
         if released_stale_lease {
-            self.refresh_cursor_badge_locked(inner).await;
+            self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
         }
         match verdict {
             Ok(()) => {}
@@ -2329,7 +2505,7 @@ impl CuaAppEngine {
                 if let Some(at) = paused_at {
                     let _ = self.desk.ask_resume(&ctx.thread, &ctx.run_id, at).await;
                 }
-                self.refresh_cursor_badge_locked(inner).await;
+                self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
                 return Err(paused());
             }
             Err(Refusal::Busy(_)) => {
@@ -2389,7 +2565,16 @@ impl CuaAppEngine {
         let now = now_ms();
         self.gate(inner, ctx, &need, now).await?;
         inner.leases.record_use(&ctx.thread, &need, now);
-        self.refresh_cursor_badge_locked(inner).await;
+        self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
+        if self.is_emergency_stopped() {
+            return Err(Self::emergency_stopped_error());
+        }
+        if self.pause().is_paused() {
+            return Err(Self::screen_paused_error());
+        }
+        if inner.driver.is_none() {
+            return Err(Self::driver_unavailable_error());
+        }
         let owner = ctx.thread.as_str().to_owned();
         let call_key = format!("{}:{}", ctx.cell_id, ctx.call_id);
         let kinds = super::input_log::input_kinds(tool, &forwarded);
@@ -2412,7 +2597,9 @@ impl CuaAppEngine {
             (bound.pid, bound.window_id)
         });
         let cursor_cfg = self.cursor_config();
-        let driver = inner.driver.as_ref().expect("started above");
+        let Some(driver) = inner.driver.as_ref() else {
+            return Err(Self::driver_unavailable_error());
+        };
         if let Some((pid, window_id)) = overlay_target {
             if cursor_cfg.cursor_window_border {
                 driver.send_overlay(json!({
@@ -2428,6 +2615,7 @@ impl CuaAppEngine {
                 driver.send_overlay(json!({"op": "hide"}));
             }
         }
+        let forwarded = with_cursor_session(forwarded);
         let reply = driver
             .call_envelope(tool, forwarded.clone(), ctx.deadline)
             .await;
@@ -2748,6 +2936,11 @@ impl AppEngine for CuaAppEngine {
         if inner.unconfirmed_stop_fence && method.is_effecting() {
             return Err(Self::driver_stop_unconfirmed_error());
         }
+        let _in_flight = InFlightGuard::enter(
+            &self.in_flight_calls,
+            &self.in_flight_threads,
+            ctx.thread.clone(),
+        );
         match method {
             AppMethod::ListApps | AppMethod::ListWindows => {
                 self.list(inner, &ctx, method, &args).await
@@ -5006,5 +5199,494 @@ for raw in sys.stdin:
             .call(bound_ctx(), AppMethod::Click, json!({"x": 1, "y": 1}))
             .await;
         assert!(!engine.cursor_config().waiting_for_user);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn forwarded_calls_and_cursor_controls_share_host_cursor_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("session-calls.jsonl");
+        let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
+        let extra = format!(
+            r#"
+        if "_sessions" not in globals():
+            globals()["_sessions"] = {{}}
+        sessions = globals()["_sessions"]
+        has_session = "session" in args
+        session_key = args.get("session") or "mcp-implicit"
+        session_state = sessions.setdefault(session_key, {{"enabled": True, "theme": None, "motion": None, "badge": None}})
+        if name == "set_agent_cursor_theme":
+            session_state["theme"] = args.get("theme_id")
+        elif name == "set_agent_cursor_motion":
+            session_state["motion"] = args.get("style")
+        elif name == "set_agent_cursor_badge":
+            session_state["badge"] = args.get("show_session_label")
+        elif name == "set_agent_cursor_enabled":
+            session_state["enabled"] = bool(args.get("enabled", True))
+        log_event({{
+            "event": "session_audit",
+            "tool": name,
+            "has_session": has_session,
+            "session": session_key,
+            "session_enabled": session_state["enabled"],
+        }})
+        if name == "get_window_state":
+            content = [{{"type": "text", "text": "window"}}]
+            if args.get("include_screenshot"):
+                content.append({{"type": "image", "mimeType": "image/png", "data": "{png_b64}"}})
+            send({{"jsonrpc": "2.0", "id": req_id, "result": {{
+                "content": content,
+                "structuredContent": {{
+                    "pid": 42,
+                    "window_id": 7,
+                    "window_title": "Doc",
+                    "window_bounds": {{"x": 0, "y": 0, "w": 400, "h": 300}},
+                    "screenshot_width": 1,
+                    "screenshot_height": 1,
+                    "tree_markdown": "- [0] AXWindow \"Doc\"",
+                    "elements_complete": True,
+                    "snapshot_id": "snap-1",
+                    "elements": [
+                        {{"element_index": 0, "element_token": "t0", "role": "AXWindow", "label": "Doc", "frame": {{"x": 0, "y": 0, "w": 400, "h": 300}}}}
+                    ]
+                }},
+                "isError": False
+            }}}})
+            handled = True
+        elif name == "launch_app":
+            send({{"jsonrpc": "2.0", "id": req_id, "result": ok_result({{"launched": True, "pid": 42, "bundle_id": "com.apple.TextEdit", "name": "TextEdit"}})}})
+            handled = True
+"#
+        );
+        let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, &extra);
+        let exe = write_fake_mcp_executable(dir.path(), "fake-driver-session", &script);
+        let launch = DriverLaunch {
+            executable: exe,
+            state_dir: dir.path().join("cua"),
+            helper: None,
+        };
+        let desk = Arc::new(Desk::default());
+        *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
+        let engine = CuaAppEngine::new(Some(launch), None, desk);
+
+        let _ = engine
+            .call(ctx(None, None), AppMethod::ListApps, json!({}))
+            .await
+            .expect("list_apps");
+        let _ = engine
+            .call(
+                ctx(None, None),
+                AppMethod::BindApp,
+                json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+            )
+            .await
+            .expect("bind_app");
+        let _ = engine
+            .call(bound_ctx(), AppMethod::GetWindowState, json!({}))
+            .await
+            .expect("get_window_state");
+        let shot = engine
+            .call(bound_ctx(), AppMethod::Screenshot, json!({}))
+            .await
+            .expect("screenshot");
+        assert!(shot.image.is_some());
+        let element_ref = shot.value["elements"][0]["ref"].clone();
+        let _ = engine
+            .call(
+                bound_ctx(),
+                AppMethod::Click,
+                json!({"elementRef": element_ref}),
+            )
+            .await
+            .expect("click");
+        let _ = engine
+            .call(
+                ctx(None, None),
+                AppMethod::LaunchApp,
+                json!({"bundle_id": "com.apple.TextEdit"}),
+            )
+            .await
+            .expect("launch_app");
+
+        let audits: Vec<Value> = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .filter(|e| e.get("event").and_then(Value::as_str) == Some("session_audit"))
+            .collect();
+
+        // Sessionless discovery tools must never receive `"session"`.
+        for entry in audits
+            .iter()
+            .filter(|e| matches!(e["tool"].as_str(), Some("list_apps" | "list_windows")))
+        {
+            assert_eq!(
+                entry["has_session"],
+                Value::Bool(false),
+                "{} must not include session field: {entry}",
+                entry["tool"]
+            );
+        }
+
+        // Every cursor control, observe, click, and launch call must share HOST_CURSOR_SESSION
+        // and never split across `"mcp-implicit"`.
+        let session_tools = [
+            "start_session",
+            "set_agent_cursor_theme",
+            "set_agent_cursor_motion",
+            "set_agent_cursor_badge",
+            "set_agent_cursor_enabled",
+            "get_window_state",
+            "click",
+            "launch_app",
+        ];
+        for tool in session_tools {
+            let matching: Vec<&Value> = audits
+                .iter()
+                .filter(|e| e["tool"].as_str() == Some(tool))
+                .collect();
+            assert!(!matching.is_empty(), "expected at least one {tool} call");
+            for entry in matching {
+                assert_eq!(
+                    entry["has_session"],
+                    Value::Bool(true),
+                    "{tool} must carry explicit session: {entry}"
+                );
+                assert_eq!(
+                    entry["session"].as_str(),
+                    Some(super::super::cursor_sync::HOST_CURSOR_SESSION),
+                    "{tool} must use HOST_CURSOR_SESSION, never mcp-implicit: {entry}"
+                );
+            }
+        }
+
+        // Verify screenshot's get_window_state executed while goat-host cursor was hidden, and
+        // click executed while goat-host cursor was enabled.
+        let click_entry = audits
+            .iter()
+            .find(|e| e["tool"].as_str() == Some("click"))
+            .unwrap();
+        assert_eq!(click_entry["session_enabled"], Value::Bool(true));
+
+        let observe_entries: Vec<&Value> = audits
+            .iter()
+            .filter(|e| e["tool"].as_str() == Some("get_window_state"))
+            .collect();
+        assert!(
+            observe_entries
+                .iter()
+                .any(|e| e["session_enabled"] == Value::Bool(false)),
+            "screenshot get_window_state must observe goat-host cursor disabled: {observe_entries:?}"
+        );
+        let last_enabled = audits
+            .iter()
+            .rev()
+            .find(|e| e["tool"].as_str() == Some("set_agent_cursor_enabled"))
+            .unwrap();
+        assert_eq!(last_enabled["session_enabled"], Value::Bool(true));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn helper_fd3_person_stop_ignored_when_idle_and_triggers_when_active() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("calls.jsonl");
+        let helper_ready = dir.path().join("helper.ready");
+        let idle_trigger = dir.path().join("idle-esc.trigger");
+        let idle_ack = dir.path().join("idle-esc.ack");
+        let active_trigger = dir.path().join("active-esc.trigger");
+        let active_ack = dir.path().join("active-esc.ack");
+        let extra = format!(
+            r#"
+        if "_esc_watcher_started" not in globals():
+            globals()["_esc_watcher_started"] = True
+            import threading
+            def watch_triggers():
+                with open({helper_ready:?}, "w") as rf:
+                    rf.write("ready\n")
+                    rf.flush()
+                idle_sent = False
+                active_sent = False
+                while not active_sent:
+                    if not idle_sent and os.path.exists({idle_trigger:?}):
+                        os.write(3, b'{{"personStop":"person_esc"}}\n')
+                        with open({idle_ack:?}, "w") as af:
+                            af.write("sent\n")
+                            af.flush()
+                        idle_sent = True
+                    if not active_sent and os.path.exists({active_trigger:?}):
+                        os.write(3, b'{{"personStop":"person_esc"}}\n')
+                        with open({active_ack:?}, "w") as af:
+                            af.write("sent\n")
+                            af.flush()
+                        active_sent = True
+                    time.sleep(0.01)
+            threading.Thread(target=watch_triggers, daemon=True).start()
+"#,
+            helper_ready = helper_ready.display().to_string(),
+            idle_trigger = idle_trigger.display().to_string(),
+            idle_ack = idle_ack.display().to_string(),
+            active_trigger = active_trigger.display().to_string(),
+            active_ack = active_ack.display().to_string(),
+        );
+        let bundle_id = "si.goat.goat2.dev.computer-use";
+        let script = fake_mcp_driver_script(
+            super::super::pin::DRIVER_VERSION,
+            Some(bundle_id),
+            &log,
+            &extra,
+        );
+        let exe = write_fake_mcp_executable(dir.path(), "fake-helper-idle-esc", &script);
+        let helper = super::super::driver::HelperApp {
+            app: dir.path().join("FakeHelper.app"),
+            executable: exe,
+            bundle_id: bundle_id.to_owned(),
+            source: super::super::helper::HelperSource::Bundled,
+        };
+        let launch = DriverLaunch::through(helper, dir.path().join("cua"));
+        let desk = Arc::new(Desk::default());
+        *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
+        let engine = Arc::new(CuaAppEngine::new(Some(launch), None, desk));
+        let observed_states = Arc::new(std::sync::Mutex::new(Vec::new()));
+        {
+            let observed = observed_states.clone();
+            engine.set_control_state_observer(Arc::new(move |state| {
+                observed.lock().unwrap().push(state);
+            }));
+        }
+
+        // Start the cached driver via list_apps; after it finishes, computer use is idle
+        // (no in-flight call and active_until == 0).
+        let _ = engine
+            .call(ctx(None, None), AppMethod::ListApps, json!({}))
+            .await
+            .expect("initial list_apps");
+        let wait_start = std::time::Instant::now();
+        while !helper_ready.exists() {
+            assert!(
+                wait_start.elapsed() < Duration::from_secs(10),
+                "fake helper watcher never started"
+            );
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        let gen_before = engine.inner.lock().await.generation;
+
+        // Send routine Esc over fd 3 while completely idle -> must be IGNORED and driver kept alive.
+        std::fs::write(&idle_trigger, "go\n").unwrap();
+        let ack_start = std::time::Instant::now();
+        while !idle_ack.exists() {
+            assert!(
+                ack_start.elapsed() < Duration::from_secs(10),
+                "idle Esc trigger not acknowledged"
+            );
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            !engine.is_emergency_stopped(),
+            "routine Esc while idle must NOT enter emergency stop"
+        );
+        assert!(
+            observed_states.lock().unwrap().is_empty(),
+            "routine Esc while idle must NOT publish emergency stop"
+        );
+        let _ = engine
+            .call(ctx(None, None), AppMethod::ListApps, json!({}))
+            .await
+            .expect("cached idle driver must still serve list_apps after ignored Esc");
+        assert_eq!(
+            engine.inner.lock().await.generation,
+            gen_before,
+            "ignored idle Esc must NOT kill or restart the cached idle driver"
+        );
+
+        // Remove the idle trigger before bind_app restarts the driver with an expanded manifest,
+        // so the restarted helper does not replay the old idle trigger while bind_app is in-flight.
+        std::fs::remove_file(&idle_trigger).unwrap();
+        std::fs::remove_file(&helper_ready).unwrap();
+
+        // Now perform a real input so active_until covers the active lease window.
+        let _ = engine
+            .call(
+                ctx(None, None),
+                AppMethod::BindApp,
+                json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+            )
+            .await
+            .expect("bind_app");
+        let _ = engine
+            .call(bound_ctx(), AppMethod::PressKey, json!({"key": "a"}))
+            .await
+            .expect("press_key activates lease window");
+
+        let ready2_start = std::time::Instant::now();
+        while !helper_ready.exists() {
+            assert!(
+                ready2_start.elapsed() < Duration::from_secs(10),
+                "restarted fake helper watcher never started"
+            );
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+
+        // Trigger Esc while within active_until -> must immediately enter emergency stop.
+        std::fs::write(&active_trigger, "go\n").unwrap();
+        let stop_wait = std::time::Instant::now();
+        while !engine.is_emergency_stopped() {
+            assert!(
+                stop_wait.elapsed() < Duration::from_secs(5),
+                "fd 3 personStop within active lease window did not trigger emergency stop"
+            );
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        let seen = observed_states.lock().unwrap().clone();
+        assert!(
+            seen.iter()
+                .any(|s| s.emergency_stopped
+                    && s.reason.as_deref() == Some(EMERGENCY_STOP_ESC_REASON)),
+            "observer must receive emergency stop when active: {seen:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cursor_sync_retries_when_enabled_call_fails_transiently() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("calls.jsonl");
+        let failed_once = dir.path().join("enabled-failed-once");
+        let extra = format!(
+            r#"
+        if name == "set_agent_cursor_enabled" and not os.path.exists({failed_once:?}):
+            with open({failed_once:?}, "w") as ff:
+                ff.write("1\n")
+                ff.flush()
+            send({{"jsonrpc": "2.0", "id": req_id, "result": err_result({{"code": "transient"}}, "try again")}})
+            handled = True
+"#,
+            failed_once = failed_once.display().to_string(),
+        );
+        let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, &extra);
+        let exe = write_fake_mcp_executable(dir.path(), "fake-driver-retry-enabled", &script);
+        let launch = DriverLaunch {
+            executable: exe,
+            state_dir: dir.path().join("cua"),
+            helper: None,
+        };
+        let desk = Arc::new(Desk::default());
+        let engine = CuaAppEngine::new(Some(launch), None, desk);
+
+        // First call: set_agent_cursor_enabled fails transiently -> cursor_synced stays None.
+        let _ = engine
+            .call(ctx(None, None), AppMethod::ListApps, json!({}))
+            .await
+            .expect("first list_apps");
+        assert!(
+            engine.inner.lock().await.cursor_synced.is_none(),
+            "cursor_synced must not be cached when enabled_ok is false"
+        );
+
+        // Second call retries sync; set_agent_cursor_enabled succeeds -> cursor_synced is cached.
+        let _ = engine
+            .call(ctx(None, None), AppMethod::ListApps, json!({}))
+            .await
+            .expect("second list_apps");
+        assert!(engine.inner.lock().await.cursor_synced.is_some());
+
+        // Third call reuses the cached sync without calling set_agent_cursor_enabled again.
+        let _ = engine
+            .call(ctx(None, None), AppMethod::ListApps, json!({}))
+            .await
+            .expect("third list_apps");
+
+        let enabled_calls = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .filter(|e| e["tool"].as_str() == Some("set_agent_cursor_enabled"))
+            .count();
+        assert_eq!(enabled_calls, 2);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn driver_drop_during_badge_refresh_returns_driver_unavailable_without_panic() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("calls.jsonl");
+        let crash_on_badge = dir.path().join("crash-badge");
+        let extra = format!(
+            r#"
+        if name == "list_apps":
+            send({{"jsonrpc": "2.0", "id": req_id, "result": ok_result({{"apps": [
+                {{"pid": 42, "bundle_id": "com.apple.TextEdit", "name": "TextEdit"}},
+                {{"pid": 43, "bundle_id": "com.apple.Notes", "name": "Notes"}}
+            ]}})}})
+            handled = True
+        elif name == "list_windows":
+            send({{"jsonrpc": "2.0", "id": req_id, "result": ok_result({{"windows": [
+                {{"pid": 42, "window_id": 7, "title": "Doc", "layer": 0, "bounds": {{"x": 0, "y": 0, "width": 400, "height": 300}}}},
+                {{"pid": 43, "window_id": 8, "title": "Note", "layer": 0, "bounds": {{"x": 0, "y": 0, "width": 400, "height": 300}}}}
+            ]}})}})
+            handled = True
+        elif name == "set_agent_cursor_theme" and os.path.exists({crash_on_badge:?}):
+            sys.exit(1)
+"#,
+            crash_on_badge = crash_on_badge.display().to_string(),
+        );
+        let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, &extra);
+        let exe = write_fake_mcp_executable(dir.path(), "fake-driver-badge-drop", &script);
+        let launch = DriverLaunch {
+            executable: exe,
+            state_dir: dir.path().join("cua"),
+            helper: None,
+        };
+        let desk = Arc::new(Desk::default());
+        *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
+        let engine = CuaAppEngine::new(Some(launch), None, desk);
+
+        let bind_for = |thread: &str| {
+            let mut c = ctx(None, None);
+            c.thread = ThreadId::new(thread);
+            c
+        };
+        let _ = engine
+            .call(
+                bind_for("thread-a"),
+                AppMethod::BindApp,
+                json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+            )
+            .await
+            .expect("bind A");
+        let _ = engine
+            .call(
+                bind_for("thread-b"),
+                AppMethod::BindApp,
+                json!({"bundle_id": "com.apple.Notes", "window_id": 8}),
+            )
+            .await
+            .expect("bind B");
+
+        // Thread A acquires a lease on TextEdit (active_bots == 1).
+        let mut click_a = bound_ctx();
+        click_a.thread = ThreadId::new("thread-a");
+        let _ = engine
+            .call(click_a, AppMethod::PressKey, json!({"key": "a"}))
+            .await
+            .expect("thread-a press_key");
+
+        // Arm crash during the badge refresh triggered when thread-b bumps active_bots 1 -> 2.
+        std::fs::write(&crash_on_badge, "crash\n").unwrap();
+        let mut click_b = ctx(
+            Some(crate::screen::app_port::AppBinding {
+                pid: 43,
+                window_id: 8,
+            }),
+            Some(json!({"id": "app-b", "kind": "app", "generation": 1})),
+        );
+        click_b.thread = ThreadId::new("thread-b");
+        let err = engine
+            .call(click_b, AppMethod::PressKey, json!({"key": "b"}))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "driver_unavailable");
+        assert_eq!(err.effect(), Effect::NotSent);
     }
 }

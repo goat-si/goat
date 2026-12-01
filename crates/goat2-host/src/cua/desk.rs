@@ -173,6 +173,82 @@ impl HostDesk {
         }
         self.always_allowed_apps(thread)
     }
+
+    /// Appends a resolved single-line audit record (`RequestOpened` + `RequestResolved`) to
+    /// `thread`'s log when computer use is halted by an emergency stop. No open request is left
+    /// behind, and the halted conversation immediately has a durable chronological history entry.
+    pub fn record_emergency_stop(&self, thread: &ThreadId, reason: &str) {
+        let Some(host) = self.host() else {
+            return;
+        };
+        record_emergency_stop_on_host(&host, thread, reason);
+    }
+}
+
+fn record_emergency_stop_on_host(host: &Host, thread: &ThreadId, reason: &str) {
+    let normalized = if reason.trim().is_empty() {
+        super::leases::EMERGENCY_STOP_ESC_REASON
+    } else {
+        reason.trim()
+    };
+    let summary = clamp_summary(normalized.to_owned());
+    let id = RequestId::new(format!("cua_esc_stop_{}", uuid::Uuid::new_v4().simple()));
+    let opened = RequestOpened {
+        computer_use_app: None,
+        opened_at: None,
+        request_id: id.clone(),
+        run_id: None,
+        item_id: None,
+        kind: RequestKind::Approval,
+        summary,
+        context: None,
+        options: None,
+        recommended: None,
+        item: None,
+        origin: Some(RequestOrigin::Engine),
+        expires_at: None,
+        secret: None,
+        handoff: None,
+    };
+    let resolved = goat2_contracts::RequestResolved {
+        request_id: id,
+        outcome: RequestOutcome::Withdrawn,
+        option_id: None,
+        text: Some(normalized.to_owned()),
+        answers: None,
+    };
+    // Retry cursor conflicts briefly like `revoke` so a concurrent run append does not drop the
+    // emergency-stop audit record.
+    for _ in 0..5 {
+        let Some(card) = host.store().card(thread) else {
+            return;
+        };
+        let cursor = crate::store::card_cursor(&card);
+        match host.append_if(
+            thread,
+            &cursor,
+            vec![
+                LogEvent::RequestOpened(opened.clone()),
+                LogEvent::RequestResolved(resolved.clone()),
+            ],
+        ) {
+            Ok(Some(_)) => return,
+            Ok(None) => continue,
+            Err(e) => {
+                tracing::warn!(
+                    target: "goat2_host::cua::desk",
+                    thread = %thread,
+                    "emergency stop record not appended: {e}"
+                );
+                return;
+            }
+        }
+    }
+    tracing::warn!(
+        target: "goat2_host::cua::desk",
+        thread = %thread,
+        "emergency stop record skipped after cursor conflicts"
+    );
 }
 
 /// The requests' common id: one per thread, run and app. Attempt n, opened after an earlier
@@ -895,6 +971,18 @@ impl ApprovalDesk for HostDesk {
                 AppAnswer::AllowOnce | AppAnswer::AlwaysAllow
             ))
         )
+    }
+
+    async fn record_emergency_stop(&self, thread: &ThreadId, reason: &str) {
+        let Some(host) = self.host() else {
+            return;
+        };
+        let thread = thread.clone();
+        let reason = reason.to_owned();
+        let _ = tokio::task::spawn_blocking(move || {
+            record_emergency_stop_on_host(&host, &thread, &reason);
+        })
+        .await;
     }
 }
 
@@ -2062,5 +2150,107 @@ mod tests {
         drop(ws);
         drop(ws2);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn emergency_stop_computer_use_writes_resolved_stop_record_to_active_thread_log() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::cua::engine::CuaAppEngine;
+        use crate::cua::leases::EMERGENCY_STOP_ESC_REASON;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let desk = Arc::new(HostDesk::default());
+        let engine = Arc::new(CuaAppEngine::new(None, None, desk.clone()));
+        let mut opts = HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "ui-token".into(),
+            "/tmp".into(),
+        );
+        opts.app_engine = Some(engine.clone());
+        opts.cua_desk = Some(desk.clone());
+        let host = Host::open(
+            opts,
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        desk.attach(&host);
+        host.start(&[]).await.unwrap();
+
+        let thread = host
+            .command(
+                serde_json::from_value(serde_json::json!({
+                    "type": "start_thread",
+                    "reqId": "req-esc-1",
+                    "clientRequestId": "esc-start-thread",
+                    "kind": "user",
+                    "title": "Active computer use thread",
+                    "modelSelection": {"instanceId": "codex", "model": "m"}
+                }))
+                .unwrap(),
+            )
+            .await
+            .unwrap()
+            .thread_id
+            .unwrap();
+
+        engine.record_test_lease(&thread).await;
+
+        let halted = host
+            .emergency_stop_computer_use(EMERGENCY_STOP_ESC_REASON)
+            .await;
+        assert_eq!(halted, vec![thread.clone()]);
+
+        let lines = host.store().read_after(&thread, 0).unwrap();
+        let opened: Vec<&RequestOpened> = lines
+            .iter()
+            .filter_map(|line| match &line.event {
+                LogEvent::RequestOpened(o)
+                    if o.request_id.as_str().starts_with("cua_esc_stop_") =>
+                {
+                    Some(o)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            opened.len(),
+            1,
+            "expected exactly one cua_esc_stop_ opened record"
+        );
+        let stop_open = opened[0];
+        assert_eq!(stop_open.kind, RequestKind::Approval);
+        assert_eq!(stop_open.origin, Some(RequestOrigin::Engine));
+        assert_eq!(stop_open.summary, EMERGENCY_STOP_ESC_REASON);
+
+        let resolved: Vec<&goat2_contracts::RequestResolved> = lines
+            .iter()
+            .filter_map(|line| match &line.event {
+                LogEvent::RequestResolved(r) if r.request_id == stop_open.request_id => Some(r),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            resolved.len(),
+            1,
+            "expected matching RequestResolved record"
+        );
+        assert_eq!(resolved[0].outcome, RequestOutcome::Withdrawn);
+        assert_eq!(resolved[0].text.as_deref(), Some(EMERGENCY_STOP_ESC_REASON));
+
+        let fold = host.store().fold(&thread).unwrap();
+        assert!(
+            fold.open_requests.is_empty(),
+            "emergency stop audit record must leave no open requests: {:?}",
+            fold.open_requests
+        );
     }
 }

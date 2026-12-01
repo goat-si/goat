@@ -1,7 +1,7 @@
 // Self-contained thread status strip for live Computer Use state, Esc emergency stop banner,
 // and active-session Escape listener. Renders null when idle so non-CUA threads stay uncluttered.
 import { useRef, useState } from "react";
-import type { AgentCursorPhase } from "@goat2/contracts-rs";
+import type { AgentCursorPhase, AgentCursorSnapshot } from "@goat2/contracts-rs";
 import { ComputerUseEscStopNotice, useEscEmergencyStop } from "./ComputerUseEscStopNotice.tsx";
 import { ComputerUseStatusPill } from "./ComputerUseStatusPill.tsx";
 import type { ComputerUseSessionStatus, CuaLocale } from "./cuaCopy.ts";
@@ -12,11 +12,22 @@ export type ThreadComputerUseDockState =
   | "permission_needed"
   | "human_paused";
 
+export interface ThreadComputerUseStatusInput {
+  readonly emergencyStopped: boolean;
+  readonly cursor?: AgentCursorSnapshot | null;
+  readonly cursorPhase?: AgentCursorPhase | null;
+  readonly cursorTargetId?: string | null;
+  readonly cursorNeedsYou?: boolean;
+  readonly dockState?: ThreadComputerUseDockState;
+}
+
 export interface ThreadComputerUseStripProps {
   readonly emergencyStopped: boolean;
   readonly emergencyReason?: string | null;
   readonly stoppedAt?: number | null;
+  readonly cursor?: AgentCursorSnapshot | null;
   readonly cursorPhase?: AgentCursorPhase | null;
+  readonly cursorTargetId?: string | null;
   readonly cursorNeedsYou?: boolean;
   readonly dockState?: ThreadComputerUseDockState;
   readonly botName?: string | null;
@@ -31,12 +42,39 @@ export interface ThreadComputerUseStripProps {
 
 const DEFAULT_ESC_STOP_REASON = "Stopped computer use (Esc)";
 
-export function deriveThreadComputerUseStatus(input: {
-  readonly emergencyStopped: boolean;
-  readonly cursorPhase?: AgentCursorPhase | null;
-  readonly cursorNeedsYou?: boolean;
-  readonly dockState?: ThreadComputerUseDockState;
-}): {
+export function isBrowserTabCursorTargetId(targetId: string | null | undefined): boolean {
+  if (typeof targetId !== "string") return false;
+  const normalized = targetId.trim().toLowerCase();
+  if (normalized.length === 0) return false;
+  return (
+    normalized === "tab" ||
+    normalized.startsWith("tab:") ||
+    normalized.startsWith("tab_") ||
+    normalized.startsWith("tab-") ||
+    normalized.startsWith("browser:") ||
+    normalized.startsWith("browser_") ||
+    normalized.startsWith("browser-") ||
+    normalized.startsWith("page:") ||
+    normalized.startsWith("webview:")
+  );
+}
+
+/**
+ * Returns true only for an active desktop Computer Use cursor snapshot.
+ * Browser tab cursors and hidden/resting phases never count as active desktop control.
+ */
+export function isDesktopComputerUseCursor(
+  cursor: Pick<AgentCursorSnapshot, "identity" | "phase"> | null | undefined,
+): boolean {
+  if (!cursor) return false;
+  const targetId = cursor.identity?.targetId;
+  if (typeof targetId !== "string" || targetId.trim().length === 0) return false;
+  if (isBrowserTabCursorTargetId(targetId)) return false;
+  if (cursor.phase === "hidden" || cursor.phase === "resting") return false;
+  return true;
+}
+
+export function deriveThreadComputerUseStatus(input: ThreadComputerUseStatusInput): {
   readonly status: ComputerUseSessionStatus | null;
   readonly pausedByHumanInput: boolean;
 } {
@@ -53,14 +91,33 @@ export function deriveThreadComputerUseStatus(input: {
     default:
       break;
   }
-  if (input.cursorNeedsYou === true) {
+
+  let phase: AgentCursorPhase | null;
+  let needsYou: boolean;
+  if (input.cursor !== undefined) {
+    if (!isDesktopComputerUseCursor(input.cursor)) {
+      return { status: null, pausedByHumanInput: false };
+    }
+    phase = input.cursor?.phase ?? null;
+    needsYou = input.cursor?.needsYou === true;
+  } else {
+    if (isBrowserTabCursorTargetId(input.cursorTargetId)) {
+      return { status: null, pausedByHumanInput: false };
+    }
+    phase = input.cursorPhase ?? null;
+    if (phase === "hidden" || phase === "resting") {
+      return { status: null, pausedByHumanInput: false };
+    }
+    needsYou = input.cursorNeedsYou === true;
+  }
+
+  if (needsYou) {
     return { status: "waiting_for_you", pausedByHumanInput: false };
   }
-  switch (input.cursorPhase) {
+  switch (phase) {
     case "moving":
     case "acting":
     case "thinking":
-    case "resting":
       return { status: "agent_controlling", pausedByHumanInput: false };
     case "yielded":
       return { status: "user_controlling", pausedByHumanInput: false };
@@ -73,12 +130,7 @@ export function deriveThreadComputerUseStatus(input: {
   }
 }
 
-export function hasActiveComputerUseStrip(input: {
-  readonly emergencyStopped: boolean;
-  readonly cursorPhase?: AgentCursorPhase | null;
-  readonly cursorNeedsYou?: boolean;
-  readonly dockState?: ThreadComputerUseDockState;
-}): boolean {
+export function hasActiveComputerUseStrip(input: ThreadComputerUseStatusInput): boolean {
   return deriveThreadComputerUseStatus(input).status !== null;
 }
 
@@ -86,7 +138,9 @@ export function ThreadComputerUseStrip({
   emergencyStopped,
   emergencyReason,
   stoppedAt,
+  cursor,
   cursorPhase,
+  cursorTargetId,
   cursorNeedsYou = false,
   dockState = "idle",
   botName,
@@ -105,7 +159,9 @@ export function ThreadComputerUseStrip({
 
   const derived = deriveThreadComputerUseStatus({
     emergencyStopped,
+    ...(cursor !== undefined ? { cursor } : {}),
     cursorPhase: cursorPhase ?? null,
+    ...(cursorTargetId !== undefined ? { cursorTargetId } : {}),
     cursorNeedsYou,
     dockState,
   });
@@ -134,13 +190,8 @@ export function ThreadComputerUseStrip({
     });
   };
 
-  // Active-session Escape triggers immediate emergency stop without stealing Esc from modals or text inputs.
-  const escActive =
-    !emergencyStopped &&
-    (derived.status === "agent_controlling" ||
-      derived.status === "user_controlling" ||
-      derived.status === "waiting_for_you" ||
-      derived.status === "private_paused");
+  // Arm host-wide Escape emergency stop only while desktop computer use is actively controlling.
+  const escActive = !emergencyStopped && derived.status === "agent_controlling";
 
   useEscEmergencyStop({
     active: escActive,

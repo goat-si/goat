@@ -202,3 +202,61 @@ it("wires createDefaultGrantReadLogger through formatGrantReadLog for missing, u
     /^cua-grant-read bundle=GOAT 2 Computer Use \(Dev\) kind=ready accessibility=true screenRecording=true waitedMs=\d+$/,
   );
 });
+
+it("deduplicates repeated steady grant-read polls while logging state transitions and unreachable probes", async () => {
+  const lines: string[] = [];
+  const log = createDefaultGrantReadLogger((line) => lines.push(line));
+
+  // Repeated missing polls with varying durations only log once.
+  log({ permission: "accessibility", targetName: "GOAT Computer Use", outcome: "missing", consecutiveFailures: 0, durationMs: 2 });
+  log({ permission: "accessibility", targetName: "GOAT Computer Use", outcome: "missing", consecutiveFailures: 0, durationMs: 7 });
+  log({ permission: "accessibility", targetName: "GOAT Computer Use", outcome: "missing", consecutiveFailures: 0, durationMs: 4 });
+  assert.equal(lines.length, 1);
+
+  // Unreachable / unanswered probes always log.
+  log({ permission: "accessibility", targetName: "GOAT Computer Use", outcome: "unanswered", consecutiveFailures: 1, durationMs: 50 });
+  log({ permission: "accessibility", targetName: "GOAT Computer Use", outcome: "unanswered", consecutiveFailures: 2, durationMs: 65 });
+  assert.equal(lines.length, 3);
+  assert.match(lines[1]!, /kind=helper_unanswered.*consecutive_failures=1/);
+  assert.match(lines[2]!, /kind=helper_unanswered.*consecutive_failures=2/);
+
+  // Recovery back to missing logs once; subsequent duplicate missing polls stay suppressed.
+  log({ permission: "accessibility", targetName: "GOAT Computer Use", outcome: "missing", consecutiveFailures: 0, durationMs: 3 });
+  log({ permission: "accessibility", targetName: "GOAT Computer Use", outcome: "missing", consecutiveFailures: 0, durationMs: 5 });
+  assert.equal(lines.length, 4);
+  assert.match(lines[3]!, /kind=missing_permission/);
+
+  // Transition to granted logs once; repeated healthy polls do not spam.
+  log({ permission: "accessibility", targetName: "GOAT Computer Use", outcome: "granted", consecutiveFailures: 0, durationMs: 1 });
+  log({ permission: "accessibility", targetName: "GOAT Computer Use", outcome: "granted", consecutiveFailures: 0, durationMs: 2 });
+  assert.equal(lines.length, 5);
+  assert.match(lines[4]!, /kind=ready/);
+
+  // Also verify steady polls inside MacPermissionHelper.show do not spam defaultLogLines.
+  const f = fixture();
+  let mode: "missing" | "unanswered" | "granted" = "missing";
+  await f.helper.show(
+    "accessibility",
+    "/preload.cjs",
+    null,
+    ["/icon.png"],
+    () => {
+      if (mode === "unanswered") throw new Error("unreachable");
+      return mode === "granted";
+    },
+    { bundlePath: "/Applications/GOAT.app/Contents/Helpers/Helper.app", name: "Helper" },
+  );
+  await f.tick();
+  await f.tick();
+  await f.tick();
+  assert.equal(f.defaultLogLines.length, 1);
+
+  mode = "unanswered";
+  await f.tick();
+  await f.tick();
+  assert.equal(f.defaultLogLines.length, 3);
+
+  mode = "granted";
+  await f.tick();
+  assert.equal(f.defaultLogLines.length, 4);
+});

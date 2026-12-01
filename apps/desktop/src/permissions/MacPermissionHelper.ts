@@ -37,11 +37,13 @@ export type GrantReadLogger = (entry: GrantReadLogEntry) => void;
 
 /**
  * Default structured, secret-free grant-read logger backed by `formatGrantReadLog`.
- * Emits a concise diagnostic line for every permission grant read without leaking tokens or argv.
+ * Deduplicates identical steady-state polls so it only logs when readiness classification or
+ * grant state changes, or when an unanswered/unreachable probe occurs, without leaking tokens or argv.
  */
 export function createDefaultGrantReadLogger(
   write: (line: string) => void = (line) => console.info(line),
 ): GrantReadLogger {
+  let lastStateKey: string | undefined;
   return (entry) => {
     const snapshot =
       entry.outcome === "unanswered"
@@ -57,6 +59,17 @@ export function createDefaultGrantReadLogger(
         ? `consecutive_failures=${entry.consecutiveFailures}`
         : undefined,
     );
+    const stateKey = JSON.stringify([
+      entry.targetName,
+      entry.permission,
+      classification.kind,
+      snapshot?.accessibility ?? null,
+      snapshot?.screenRecording ?? null,
+    ]);
+    if (entry.outcome !== "unanswered" && stateKey === lastStateKey) {
+      return;
+    }
+    lastStateKey = stateKey;
     write(formatGrantReadLog(entry.targetName, classification, snapshot));
   };
 }

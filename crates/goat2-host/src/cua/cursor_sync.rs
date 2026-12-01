@@ -181,6 +181,17 @@ pub fn cursor_enabled_input(enabled: bool) -> SetAgentCursorEnabledInput {
     }
 }
 
+/// Ensures a forwarded driver tool argument object carries `"session": HOST_CURSOR_SESSION`
+/// when `"session"` is absent, so input, launch, observe, and cursor control calls all operate
+/// on the same host cursor session. Non-object values are returned untouched.
+pub fn with_cursor_session(mut args: Value) -> Value {
+    if let Some(map) = args.as_object_mut() {
+        map.entry("session")
+            .or_insert_with(|| Value::String(HOST_CURSOR_SESSION.to_owned()));
+    }
+    args
+}
+
 /// Result of initializing the host cursor session on driver startup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CursorStartOutcome {
@@ -921,5 +932,19 @@ mod tests {
             "session": HOST_CURSOR_SESSION,
             "enabled": false
         }))));
+    }
+
+    #[test]
+    fn with_cursor_session_injects_host_session_only_when_absent_on_objects() {
+        assert_eq!(
+            with_cursor_session(json!({"x": 10, "y": 20})),
+            json!({"x": 10, "y": 20, "session": HOST_CURSOR_SESSION})
+        );
+        assert_eq!(
+            with_cursor_session(json!({"x": 10, "session": "custom"})),
+            json!({"x": 10, "session": "custom"})
+        );
+        assert_eq!(with_cursor_session(json!(null)), json!(null));
+        assert_eq!(with_cursor_session(json!([1, 2])), json!([1, 2]));
     }
 }

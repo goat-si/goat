@@ -682,6 +682,28 @@ export function WorkFold({ e, nowIso }: { e: Extract<TranscriptEntry, { kind: "w
 const NO_STREAMING: Readonly<Record<string, string>> = {};
 const NO_RUNNING: Readonly<Record<string, TurnItem>> = {};
 
+function isActiveDesktopCursor(
+  cursor: { readonly identity?: { readonly targetId?: string }; readonly phase?: string } | null | undefined,
+): boolean {
+  if (!cursor) return false;
+  const targetId = cursor.identity?.targetId?.trim().toLowerCase() ?? "";
+  if (targetId.length === 0) return false;
+  if (
+    targetId === "tab" ||
+    targetId.startsWith("tab:") ||
+    targetId.startsWith("tab_") ||
+    targetId.startsWith("tab-") ||
+    targetId.startsWith("browser:") ||
+    targetId.startsWith("browser_") ||
+    targetId.startsWith("browser-") ||
+    targetId.startsWith("page:") ||
+    targetId.startsWith("webview:")
+  ) {
+    return false;
+  }
+  return cursor.phase !== "hidden" && cursor.phase !== "resting";
+}
+
 /**
  * sideChatOf: the main thread when this column is drawn in its side chat tab (P3-T), where empty fills the timeline
  * area until the first message. A main thread's column takes "/side" (onSideCommand: false keeps the draft, as while
@@ -852,10 +874,11 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     ...(onOpenComputerUseSettings ? { onOpenComputerUseSettings } : {}),
     locale,
   });
+  const desktopCursor = isActiveDesktopCursor(snap.agentCursor) ? snap.agentCursor : null;
   const showCuaStrip = hasActiveComputerUseStrip({
     emergencyStopped: snap.computerUseState.emergencyStopped,
-    cursorPhase: snap.agentCursor?.phase ?? null,
-    cursorNeedsYou: snap.agentCursor?.needsYou === true,
+    cursorPhase: desktopCursor?.phase ?? null,
+    cursorNeedsYou: desktopCursor?.needsYou === true,
     dockState: dock.cuaState,
   });
   const followUpBehavior = useFollowUpBehavior();
@@ -1196,10 +1219,10 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
                 emergencyStopped={snap.computerUseState.emergencyStopped}
                 emergencyReason={snap.computerUseState.reason}
                 stoppedAt={snap.computerUseState.stoppedAt}
-                cursorPhase={snap.agentCursor?.phase ?? null}
-                cursorNeedsYou={snap.agentCursor?.needsYou === true}
+                cursorPhase={desktopCursor?.phase ?? null}
+                cursorNeedsYou={desktopCursor?.needsYou === true}
                 dockState={dock.cuaState}
-                botName={bot?.name ?? snap.agentCursor?.label ?? null}
+                botName={bot?.name ?? desktopCursor?.label ?? null}
                 onStopComputerUse={(reason) => client.stopComputerUse(reason)}
                 onResumeComputerUse={() => client.resumeComputerUse()}
                 {...(dock.resumeComputerUsePause ? { onResumePause: dock.resumeComputerUsePause } : {})}

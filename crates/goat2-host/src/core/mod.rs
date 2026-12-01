@@ -916,7 +916,7 @@ impl Host {
             let hub = cursor.clone();
             crate::cursor::ScreenCursorPhases::new(move |event: crate::cursor::CursorPhaseEvent| {
                 if event.overlay_only {
-                    let enabled = event.snapshot.phase != goat2_contracts::AgentCursorPhase::Hidden;
+                    let enabled = event.overlay_enabled;
                     let engine = engine.clone();
                     if let Ok(rt) = tokio::runtime::Handle::try_current() {
                         rt.spawn(async move {

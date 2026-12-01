@@ -194,36 +194,46 @@ public sealed record AuthenticodeVerificationResult(
     string? MatchedPublisher = null);
 
 /// <summary>
-/// Authenticode signature verification policy supporting seamless certificate renewal and
-/// timestamped signatures. Runs <c>WinVerifyTrust</c> first to verify the file's PE digest,
-/// root trust, revocation, and Authenticode timestamp validity before checking publisher identity
-/// (exact subject DN), Code Signing EKU (<c>1.3.6.1.5.5.7.3.3</c>), and chain trust without
-/// pinning a single expiring leaf certificate thumbprint.
+/// Authenticode and optional SHA-256 verification policy for bundled <c>cua-driver.exe</c>
+/// binaries. Always runs <c>WinVerifyTrust</c> first so tampered or invalid signatures
+/// (<c>TRUST_E_BAD_DIGEST</c>, untrusted roots, revoked certificates, untimestamped expired
+/// certificates) are rejected in every mode. When signed binaries pass <c>WinVerifyTrust</c>,
+/// validates Code Signing EKU (<c>1.3.6.1.5.5.7.3.3</c>), chain trust, timestamped leaf lifetime,
+/// and any configured publisher subject DNs without pinning a single expiring leaf thumbprint.
+/// Unsigned binaries (<c>TRUST_E_NOSIGNATURE</c>) are rejected when strict signed mode or
+/// publisher constraints are configured, verified by SHA-256 when a digest is configured, or
+/// allowed in the default shipping configuration.
 /// </summary>
 public sealed class AuthenticodePolicy
 {
     public const string CodeSigningEkuOid = "1.3.6.1.5.5.7.3.3";
 
-    public static readonly IReadOnlyList<string> DefaultProductionSubjects =
-    [
-        "CN=GOAT Labs, O=GOAT Labs, C=US",
-        "CN=Cua Labs Inc., O=Cua Labs Inc., C=US",
-        "CN=TryCua Inc., O=TryCua Inc., C=US",
-    ];
-
     private readonly HashSet<string> _allowedSubjects;
     private readonly HashSet<string> _allowedRootThumbprints;
+    private readonly bool _requireSigned;
+    private readonly string? _expectedSha256;
+    private readonly bool _hasInvalidSha256Config;
     private readonly Func<string, WinTrustResult> _verifyWinTrust;
     private readonly Func<string, AuthenticodeCertificateEvidence?>? _extractEvidence;
+    private readonly Func<string, string>? _computeFileSha256;
+
+    public bool RequireSigned => _requireSigned;
+    public IReadOnlyCollection<string> AllowedSubjects => _allowedSubjects;
+    public string? ExpectedSha256 => _expectedSha256;
 
     public AuthenticodePolicy(
-        IEnumerable<string> allowedSubjects,
+        IEnumerable<string>? allowedSubjects = null,
         IEnumerable<string>? allowedRootThumbprints = null,
+        bool? requireSigned = null,
+        string? expectedSha256 = null,
         Func<string, WinTrustResult>? verifyWinTrust = null,
-        Func<string, AuthenticodeCertificateEvidence?>? extractEvidence = null)
+        Func<string, AuthenticodeCertificateEvidence?>? extractEvidence = null,
+        Func<string, string>? computeFileSha256 = null)
     {
         _allowedSubjects = new HashSet<string>(
-            allowedSubjects.Select(NormalizeDistinguishedName).Where(s => s.Length > 0),
+            (allowedSubjects ?? Array.Empty<string>())
+                .Select(NormalizeDistinguishedName)
+                .Where(s => s.Length > 0),
             StringComparer.OrdinalIgnoreCase);
 
         _allowedRootThumbprints = new HashSet<string>(
@@ -232,21 +242,49 @@ public sealed class AuthenticodePolicy
                 .Where(t => t.Length > 0),
             StringComparer.OrdinalIgnoreCase);
 
+        _requireSigned = requireSigned ?? (_allowedSubjects.Count > 0 || _allowedRootThumbprints.Count > 0);
+
+        if (!string.IsNullOrWhiteSpace(expectedSha256))
+        {
+            string? normalized = NormalizeSha256(expectedSha256);
+            if (normalized is null)
+            {
+                _expectedSha256 = null;
+                _hasInvalidSha256Config = true;
+            }
+            else
+            {
+                _expectedSha256 = normalized;
+                _hasInvalidSha256Config = false;
+            }
+        }
+        else
+        {
+            _expectedSha256 = null;
+            _hasInvalidSha256Config = false;
+        }
+
         _verifyWinTrust = verifyWinTrust ?? WinTrustVerifier.VerifyFile;
         _extractEvidence = extractEvidence;
+        _computeFileSha256 = computeFileSha256;
     }
 
-    public static AuthenticodePolicy CreateDefaultProductionPolicy(
-        IEnumerable<string>? extraSubjects = null,
+    public static AuthenticodePolicy CreateDefaultPolicy(
+        IEnumerable<string>? allowedSubjects = null,
         IEnumerable<string>? allowedRootThumbprints = null,
+        bool? requireSigned = null,
+        string? expectedSha256 = null,
         Func<string, WinTrustResult>? verifyWinTrust = null,
-        Func<string, AuthenticodeCertificateEvidence?>? extractEvidence = null)
-    {
-        IEnumerable<string> subjects = extraSubjects is null
-            ? DefaultProductionSubjects
-            : DefaultProductionSubjects.Concat(extraSubjects);
-        return new AuthenticodePolicy(subjects, allowedRootThumbprints, verifyWinTrust, extractEvidence);
-    }
+        Func<string, AuthenticodeCertificateEvidence?>? extractEvidence = null,
+        Func<string, string>? computeFileSha256 = null) =>
+        new(
+            allowedSubjects: allowedSubjects,
+            allowedRootThumbprints: allowedRootThumbprints,
+            requireSigned: requireSigned,
+            expectedSha256: expectedSha256,
+            verifyWinTrust: verifyWinTrust,
+            extractEvidence: extractEvidence,
+            computeFileSha256: computeFileSha256);
 
     /// <summary>
     /// Evaluates X.509 chain status flags after <c>WinVerifyTrust</c> completes.
@@ -285,8 +323,8 @@ public sealed class AuthenticodePolicy
 
     /// <summary>
     /// Verifies Authenticode evidence across certificate renewals: a renewed leaf certificate with
-    /// a brand-new thumbprint is accepted as long as <c>WinVerifyTrust</c>, publisher identity,
-    /// Code Signing EKU, and trusted certificate chain remain valid.
+    /// a brand-new thumbprint is accepted as long as <c>WinVerifyTrust</c>, Code Signing EKU,
+    /// trusted certificate chain, and any configured publisher identity remain valid.
     /// </summary>
     public AuthenticodeVerificationResult Verify(AuthenticodeCertificateEvidence? evidence)
     {
@@ -332,18 +370,24 @@ public sealed class AuthenticodePolicy
         }
 
         string normalizedSubject = NormalizeDistinguishedName(evidence.SubjectDistinguishedName);
-        if (normalizedSubject.Length == 0 || !_allowedSubjects.Contains(normalizedSubject))
+        if (_allowedSubjects.Count > 0 &&
+            (normalizedSubject.Length == 0 || !_allowedSubjects.Contains(normalizedSubject)))
         {
             return new AuthenticodeVerificationResult(false, "publisher_mismatch");
         }
 
-        return new AuthenticodeVerificationResult(true, "ok", normalizedSubject);
+        return new AuthenticodeVerificationResult(
+            true,
+            "ok",
+            normalizedSubject.Length > 0 ? normalizedSubject : null);
     }
 
     /// <summary>
-    /// Verifies a signed executable with <c>WinVerifyTrust</c> FIRST (rejecting tampered binaries,
-    /// broken hashes, untrusted roots, revoked certs, or untimestamped expired certs immediately),
-    /// then extracts and validates the signing certificate against publisher and EKU policy.
+    /// Verifies an executable with <c>WinVerifyTrust</c> FIRST so tampered binaries, broken hashes,
+    /// untrusted roots, revoked certs, and untimestamped expired certs are ALWAYS rejected.
+    /// Unsigned binaries (<c>TRUST_E_NOSIGNATURE</c>) are rejected when <see cref="RequireSigned"/>
+    /// is enabled, verified against <see cref="ExpectedSha256"/> when configured, or accepted in
+    /// the default shipping configuration.
     /// </summary>
     public AuthenticodeVerificationResult VerifySignedFile(string filePath)
     {
@@ -355,21 +399,132 @@ public sealed class AuthenticodePolicy
         WinTrustResult trust = _verifyWinTrust(filePath);
         if (!trust.Trusted)
         {
+            if (trust.StatusCode == WinTrustVerifier.TrustENoSignature)
+            {
+                if (_requireSigned)
+                {
+                    return new AuthenticodeVerificationResult(false, "unsigned_driver");
+                }
+
+                if (_hasInvalidSha256Config)
+                {
+                    return new AuthenticodeVerificationResult(false, "invalid_sha256_config");
+                }
+
+                if (_expectedSha256 is not null)
+                {
+                    return VerifyFileSha256(filePath);
+                }
+
+                return new AuthenticodeVerificationResult(true, "unsigned_allowed");
+            }
+
             return new AuthenticodeVerificationResult(false, trust.Reason);
         }
 
+        AuthenticodeVerificationResult certResult;
         try
         {
             AuthenticodeCertificateEvidence? evidence = _extractEvidence is not null
                 ? _extractEvidence(filePath)
                 : ExtractCertificateEvidence(filePath, winTrustVerified: true);
 
-            return Verify(evidence);
+            certResult = Verify(evidence);
         }
         catch (Exception)
         {
             return new AuthenticodeVerificationResult(false, "signature_unreadable");
         }
+
+        if (!certResult.Accepted)
+        {
+            return certResult;
+        }
+
+        if (_hasInvalidSha256Config)
+        {
+            return new AuthenticodeVerificationResult(false, "invalid_sha256_config");
+        }
+
+        if (_expectedSha256 is not null)
+        {
+            AuthenticodeVerificationResult shaResult = VerifyFileSha256(filePath);
+            if (!shaResult.Accepted)
+            {
+                return shaResult;
+            }
+        }
+
+        return certResult;
+    }
+
+    private AuthenticodeVerificationResult VerifyFileSha256(string filePath)
+    {
+        if (_hasInvalidSha256Config || _expectedSha256 is null)
+        {
+            return new AuthenticodeVerificationResult(false, "invalid_sha256_config");
+        }
+
+        try
+        {
+            string actualRaw = _computeFileSha256 is not null
+                ? _computeFileSha256(filePath)
+                : ComputeFileSha256(filePath);
+            string? actual = NormalizeSha256(actualRaw);
+            if (actual is null)
+            {
+                return new AuthenticodeVerificationResult(false, "sha256_unreadable");
+            }
+
+            byte[] expectedBytes = Convert.FromHexString(_expectedSha256);
+            byte[] actualBytes = Convert.FromHexString(actual);
+            if (!CryptographicOperations.FixedTimeEquals(expectedBytes, actualBytes))
+            {
+                return new AuthenticodeVerificationResult(false, "sha256_mismatch");
+            }
+
+            return new AuthenticodeVerificationResult(true, "unsigned_sha256_verified");
+        }
+        catch (Exception)
+        {
+            return new AuthenticodeVerificationResult(false, "sha256_unreadable");
+        }
+    }
+
+    public static string ComputeFileSha256(string filePath)
+    {
+        using FileStream stream = File.OpenRead(filePath);
+        byte[] hash = SHA256.HashData(stream);
+        return Convert.ToHexString(hash);
+    }
+
+    public static string? NormalizeSha256(string? digest)
+    {
+        if (string.IsNullOrWhiteSpace(digest))
+        {
+            return null;
+        }
+
+        string trimmed = digest.Trim();
+        if (trimmed.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
+        {
+            trimmed = trimmed["sha256:".Length..].Trim();
+        }
+
+        if (trimmed.Length != 64)
+        {
+            return null;
+        }
+
+        foreach (char ch in trimmed)
+        {
+            if (!Uri.IsHexDigit(ch))
+            {
+                return null;
+            }
+        }
+
+        return trimmed.ToUpperInvariant();
     }
 
     private static AuthenticodeCertificateEvidence ExtractCertificateEvidence(string filePath, bool winTrustVerified)
@@ -446,13 +601,24 @@ public sealed class AuthenticodePolicy
 }
 
 /// <summary>
-/// Resolves the active Authenticode driver verification policy for helper startup.
-/// Verification is ALWAYS enabled by default; opting out requires an explicit dev flag or env var.
+/// Resolves the active Authenticode and optional SHA-256 driver verification policy for helper
+/// startup. <c>WinVerifyTrust</c> is ALWAYS enabled by default so tampered or broken signatures are
+/// rejected; publisher allowlists (<see cref="PublishersEnvVar"/>), strict signed mode
+/// (<see cref="RequireSignedFlag"/> / <see cref="RequireSignedEnvVar"/>), and pinned SHA-256
+/// digests (<see cref="DriverSha256EnvVar"/>) are configurable without hardcoded third-party names.
 /// </summary>
 public static class DriverVerificationConfig
 {
     public const string DevOptOutFlag = "--allow-unsigned-driver-dev";
     public const string DevOptOutEnvVar = "GOAT2_ALLOW_UNSIGNED_DRIVER_DEV";
+    public const string RequireSignedFlag = "--require-signed-driver";
+    public const string RequireSignedEnvVar = "GOAT2_CUA_REQUIRE_SIGNED_DRIVER";
+    public const string PublishersEnvVar = "GOAT2_CUA_WINDOWS_PUBLISHERS";
+    public const string DriverSha256EnvVar = "GOAT2_CUA_DRIVER_SHA256";
+
+    private static bool IsTruthyEnv(string? raw) =>
+        string.Equals(raw?.Trim(), "1", StringComparison.Ordinal) ||
+        string.Equals(raw?.Trim(), "true", StringComparison.OrdinalIgnoreCase);
 
     public static bool IsDevOptOutEnabled(string[] args, Func<string, string?>? getEnvironmentVariable = null)
     {
@@ -462,22 +628,57 @@ public static class DriverVerificationConfig
         }
 
         Func<string, string?> readEnv = getEnvironmentVariable ?? Environment.GetEnvironmentVariable;
-        string? raw = readEnv(DevOptOutEnvVar);
-        return string.Equals(raw?.Trim(), "1", StringComparison.Ordinal) ||
-            string.Equals(raw?.Trim(), "true", StringComparison.OrdinalIgnoreCase);
+        return IsTruthyEnv(readEnv(DevOptOutEnvVar));
+    }
+
+    public static bool IsRequireSignedEnabled(string[] args, Func<string, string?>? getEnvironmentVariable = null)
+    {
+        if (args.Contains(RequireSignedFlag, StringComparer.Ordinal))
+        {
+            return true;
+        }
+
+        Func<string, string?> readEnv = getEnvironmentVariable ?? Environment.GetEnvironmentVariable;
+        return IsTruthyEnv(readEnv(RequireSignedEnvVar));
+    }
+
+    public static IReadOnlyList<string> ParseAllowedPublishers(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return Array.Empty<string>();
+        }
+
+        return raw
+            .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(entry => entry.Length > 0)
+            .ToArray();
     }
 
     public static AuthenticodePolicy? ResolvePolicy(
         string[] args,
         Func<string, string?>? getEnvironmentVariable = null,
-        Func<string, WinTrustResult>? verifyWinTrust = null)
+        Func<string, WinTrustResult>? verifyWinTrust = null,
+        Func<string, AuthenticodeCertificateEvidence?>? extractEvidence = null,
+        Func<string, string>? computeFileSha256 = null)
     {
-        if (IsDevOptOutEnabled(args, getEnvironmentVariable))
+        Func<string, string?> readEnv = getEnvironmentVariable ?? Environment.GetEnvironmentVariable;
+        if (IsDevOptOutEnabled(args, readEnv))
         {
             return null;
         }
 
-        return AuthenticodePolicy.CreateDefaultProductionPolicy(verifyWinTrust: verifyWinTrust);
+        IReadOnlyList<string> allowedPublishers = ParseAllowedPublishers(readEnv(PublishersEnvVar));
+        string? expectedSha256 = readEnv(DriverSha256EnvVar);
+        bool requireSigned = allowedPublishers.Count > 0 || IsRequireSignedEnabled(args, readEnv);
+
+        return AuthenticodePolicy.CreateDefaultPolicy(
+            allowedSubjects: allowedPublishers,
+            requireSigned: requireSigned,
+            expectedSha256: expectedSha256,
+            verifyWinTrust: verifyWinTrust,
+            extractEvidence: extractEvidence,
+            computeFileSha256: computeFileSha256);
     }
 }
 
@@ -573,7 +774,7 @@ public sealed class DriverService
                     ScreenLocked: safety.ScreenLocked,
                     SecureDesktopActive: safety.SecureDesktopActive,
                     StatusCode: "driver_untrusted",
-                    DiagnosticReason: $"Driver Authenticode verification failed ({sig.Reason}).");
+                    DiagnosticReason: $"Driver verification failed ({sig.Reason}).");
             }
         }
 

@@ -15,7 +15,7 @@ internal static class Program
         if (driverPolicy is null)
         {
             Console.Error.WriteLine(
-                $"GOAT 2 Computer Use: WARNING driver Authenticode verification disabled via dev opt-out ({DriverVerificationConfig.DevOptOutFlag} / {DriverVerificationConfig.DevOptOutEnvVar}).");
+                $"GOAT 2 Computer Use: WARNING driver verification disabled via dev opt-out ({DriverVerificationConfig.DevOptOutFlag} / {DriverVerificationConfig.DevOptOutEnvVar}).");
         }
 
         if (mcpMode)
@@ -25,6 +25,12 @@ internal static class Program
             {
                 Console.Error.WriteLine("GOAT 2 Computer Use: --mcp requires --capability-manifest with an absolute path.");
                 return 64;
+            }
+
+            if (string.IsNullOrWhiteSpace(driverPath) || !File.Exists(driverPath))
+            {
+                Console.Error.WriteLine("GOAT 2 Computer Use: bundled cua-driver.exe was not found.");
+                return 79;
             }
 
             if (driverPolicy is not null)

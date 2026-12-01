@@ -29,6 +29,7 @@ import {
   type ComputerUseSessionStatus,
   type CuaLocale,
 } from "./index.ts";
+import { isDesktopComputerUseCursor } from "./ThreadComputerUseStrip.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -636,6 +637,142 @@ describe("ThreadComputerUseStrip and HostClient emergency-stop wiring", () => {
       container.querySelector<HTMLButtonElement>('button[data-cua-esc-resume=""]')!.click();
     });
     expect(onResume).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores browser tab cursors and resting phase and only arms host-wide Esc during active desktop control", async () => {
+    const makeCursor = (targetId: string, phase: string) => ({
+      identity: {
+        environmentId: "local",
+        runId: "run-1",
+        turnId: "turn-1",
+        targetId,
+        generation: 1,
+        sequence: 1,
+      },
+      phase,
+    });
+
+    // Helper discrimination: browser tabs and hidden/resting are never desktop CUA control.
+    expect(isDesktopComputerUseCursor(makeCursor("tab:1", "moving"))).toBe(false);
+    expect(isDesktopComputerUseCursor(makeCursor("tab_42", "acting"))).toBe(false);
+    expect(isDesktopComputerUseCursor(makeCursor("tab", "thinking"))).toBe(false);
+    expect(isDesktopComputerUseCursor(makeCursor("tab:1", "resting"))).toBe(false);
+    expect(isDesktopComputerUseCursor(makeCursor("desktop:Notes", "resting"))).toBe(false);
+    expect(isDesktopComputerUseCursor(makeCursor("desktop:Notes", "hidden"))).toBe(false);
+    expect(isDesktopComputerUseCursor(makeCursor("desktop:Notes", "moving"))).toBe(true);
+    expect(isDesktopComputerUseCursor(makeCursor("desktop:Notes", "acting"))).toBe(true);
+    expect(isDesktopComputerUseCursor(makeCursor("desktop:Notes", "thinking"))).toBe(true);
+    expect(isDesktopComputerUseCursor(makeCursor("desktop:Notes", "yielded"))).toBe(true);
+
+    const onStop = vi.fn();
+    const onResume = vi.fn();
+    const onReturn = vi.fn();
+
+    // Browser tab cursor ("tab:1", moving) must NOT show "Agent controlling" and must NOT arm Esc.
+    const { container, root } = await render(
+      <ThreadComputerUseStrip
+        emergencyStopped={false}
+        cursor={makeCursor("tab:1", "moving")}
+        dockState="idle"
+        botName="Scout"
+        onStopComputerUse={onStop}
+        onResumeComputerUse={onResume}
+        onReturnToBot={onReturn}
+        locale="en"
+      />,
+    );
+    expect(container.innerHTML).toBe("");
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(onStop).not.toHaveBeenCalled();
+
+    // Browser tab cursor ("tab:1", resting) stays inert.
+    await act(async () => {
+      root.render(
+        <ThreadComputerUseStrip
+          emergencyStopped={false}
+          cursor={makeCursor("tab:1", "resting")}
+          dockState="idle"
+          botName="Scout"
+          onStopComputerUse={onStop}
+          onResumeComputerUse={onResume}
+          onReturnToBot={onReturn}
+          locale="en"
+        />,
+      );
+    });
+    expect(container.innerHTML).toBe("");
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(onStop).not.toHaveBeenCalled();
+
+    // Desktop app cursor in "resting" phase must NOT show "Agent controlling" or arm Esc.
+    await act(async () => {
+      root.render(
+        <ThreadComputerUseStrip
+          emergencyStopped={false}
+          cursor={makeCursor("desktop:Notes", "resting")}
+          dockState="idle"
+          botName="Scout"
+          onStopComputerUse={onStop}
+          onResumeComputerUse={onResume}
+          onReturnToBot={onReturn}
+          locale="en"
+        />,
+      );
+    });
+    expect(container.innerHTML).toBe("");
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(onStop).not.toHaveBeenCalled();
+
+    // Desktop app cursor in "yielded" phase shows "You're controlling" + "Return to Scout" and does NOT arm host-wide Esc.
+    await act(async () => {
+      root.render(
+        <ThreadComputerUseStrip
+          emergencyStopped={false}
+          cursor={makeCursor("desktop:Notes", "yielded")}
+          dockState="idle"
+          botName="Scout"
+          onStopComputerUse={onStop}
+          onResumeComputerUse={onResume}
+          onReturnToBot={onReturn}
+          locale="en"
+        />,
+      );
+    });
+    expect(container.querySelector('[data-cua-status-pill="user_controlling"]')).not.toBeNull();
+    expect(container.textContent).toContain("Return to Scout");
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(onStop).not.toHaveBeenCalled();
+
+    // Active desktop app cursor ("moving") shows "Agent controlling" and DOES arm host-wide Esc.
+    await act(async () => {
+      root.render(
+        <ThreadComputerUseStrip
+          emergencyStopped={false}
+          cursor={makeCursor("desktop:Notes", "moving")}
+          dockState="idle"
+          botName="Scout"
+          onStopComputerUse={onStop}
+          onResumeComputerUse={onResume}
+          onReturnToBot={onReturn}
+          locale="en"
+        />,
+      );
+    });
+    expect(container.querySelector('[data-cua-status-pill="agent_controlling"]')).not.toBeNull();
+    expect(container.textContent).toContain("Agent controlling");
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(onStop).toHaveBeenCalledTimes(1);
+    expect(onStop).toHaveBeenCalledWith("Stopped computer use (Esc)");
   });
 
   it("wires HostClient stopComputerUse / resumeComputerUse / computer_use_state and dispatches emergency-stop event on false->true", async () => {

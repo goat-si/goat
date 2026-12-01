@@ -4,7 +4,7 @@
 // (deriveTurnDiffSummaries + onOpenTurnDiff -> DiffPanel), Turn Fork (onForkFromRun + TurnForkMenu),
 // Checkpoint Rollback (onRevertToTurnCount + onRollbackCheckpoint + CheckpointRollbackDialog + Undo safety),
 // scroll-to-bottom pill (ScrollToEndButton), and optional calm bot presentation (`variant="bot"` for BotChat).
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { use, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { LegendListRef } from "@legendapp/list/react";
 import { MessageId, RunId, ThreadId, type AssistantCitation, type OrchestrationV2ProjectedTurnItem, type OrchestrationV2RunStatus } from "@goat/contracts";
 import type { ForkWorktreeOptions, ThreadCard } from "@goat2/contracts-rs";
@@ -13,8 +13,10 @@ import type { ChatMessage } from "../../../types.ts";
 import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
 import { useIncrementalTimelineEntries } from "../../../hooks/useIncrementalTimelineEntries.ts";
 import { useStableCallback } from "../../../hooks/useStableCallback.ts";
+import { HtmlRenderFrame } from "../../../components/chat/HtmlRenderFrame.tsx";
 import { MessagesTimeline, type MessagesTimelineHistoryControls } from "../../../components/chat/MessagesTimeline.tsx";
 import type { MessagesTimelineRow, TimelineLatestRun } from "../../../components/chat/MessagesTimeline.logic.ts";
+import { TimelineRowCtx } from "../../../components/chat/timelineRowContext.ts";
 import { useComposerReplyTarget } from "../../../components/chat/composerReplyTarget.ts";
 import { toastManager } from "../../../components/ui/toast.tsx";
 import { useDiffPanelStore } from "../../../diffPanelStore.ts";
@@ -64,7 +66,7 @@ import {
   useThreadCheckpoints,
 } from "../../state/checkpointRollback.ts";
 import { ComputerUseApprovalReceipt, ComputerUseEscStopHistoryLine, type CuaLocale } from "../cua/index.ts";
-import { cachedComputerUseHistoryEntries } from "./cuaReceipts.ts";
+import type { ComputerUseHistoryEntry } from "./cuaReceipts.ts";
 
 export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly onOpenThread: (threadId: string) => void;
@@ -162,6 +164,47 @@ const READ_NULL_CARD = (): ThreadCard | null => null;
 const READ_FALSE = (): boolean => false;
 const NO_OPTIMISTIC_MESSAGES: ReadonlyArray<ChatMessage> = [];
 const reportedUndecodable = new Set<string>();
+
+export function renderComputerUseHistoryEntry(
+  entry: ComputerUseHistoryEntry,
+  options: { readonly botName?: string | null; readonly locale?: CuaLocale },
+): ReactNode {
+  if (entry.kind === "approval_receipt") {
+    return (
+      <ComputerUseApprovalReceipt
+        decision={entry.decision}
+        botName={options.botName ?? "GOAT"}
+        target={entry.target}
+        timestampLabel={entry.timestampLabel}
+        {...(options.locale !== undefined ? { locale: options.locale } : {})}
+      />
+    );
+  }
+  return (
+    <ComputerUseEscStopHistoryLine
+      targetSummary={entry.targetSummary}
+      timestampLabel={entry.timestampLabel}
+      {...(options.locale !== undefined ? { locale: options.locale } : {})}
+    />
+  );
+}
+
+function DefaultHtmlRenderRow({
+  row,
+}: {
+  readonly row: Extract<MessagesTimelineRow, { kind: "html-render" }>;
+}) {
+  const ctx = use(TimelineRowCtx);
+  return (
+    <HtmlRenderFrame
+      key={row.htmlRender.attachmentId}
+      environmentId={ctx.activeThreadEnvironmentId}
+      htmlRender={row.htmlRender}
+      threadRef={ctx.threadRef ?? undefined}
+      onFullscreenChange={(fullscreen) => ctx.onAppFullscreenChange(row.id, fullscreen)}
+    />
+  );
+}
 
 export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   const {
@@ -314,7 +357,21 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   // 60fps, no task over 50 ms).
   const projectedLines = useMemo(() => projectGoat2Lines(threadId, lines, childCards), [threadId, lines, childCards]);
   const screenCellImages = cachedScreenCellImagesByToolItem(lines);
-  const cuaHistoryEntries = cachedComputerUseHistoryEntries(lines);
+  const renderCuaOrHtmlRow =
+    projectedLines.computerUseHistoryByAttachmentId.size > 0
+      ? (row: Extract<MessagesTimelineRow, { kind: "html-render" }>) => {
+          const cuaEntry = projectedLines.computerUseHistoryByAttachmentId.get(
+            row.htmlRender.attachmentId,
+          );
+          if (cuaEntry) {
+            return renderComputerUseHistoryEntry(cuaEntry, {
+              botName: botName ?? null,
+              ...(locale !== undefined ? { locale } : {}),
+            });
+          }
+          return <DefaultHtmlRenderRow row={row} />;
+        }
+      : undefined;
   const projected = useMemo(
     () => withStreaming(projectedLines, { threadId, streaming, ...(streamKinds ? { streamKinds } : {}), ...(running ? { running } : {}) }),
     [projectedLines, threadId, streaming, streamKinds, running],
@@ -719,9 +776,10 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
             onToolOutputCollapsedAtEnd={handleToolOutputCollapsedAtEnd}
             onContentOverflowChange={setContentOverflows}
             historyControls={historyControls}
+            {...(renderCuaOrHtmlRow ? { renderHtmlRender: renderCuaOrHtmlRow } : {})}
             {...(rowsFilter ? { rowsFilter } : {})}
             footer={
-              footer || cuaHistoryEntries.length > 0 || undecodable > 0 || visibleUndoState !== null ? (
+              footer || undecodable > 0 || visibleUndoState !== null ? (
                 <>
                   {visibleUndoState !== null ? (
                     <div
@@ -749,29 +807,6 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
                           Dismiss
                         </button>
                       </div>
-                    </div>
-                  ) : null}
-                  {cuaHistoryEntries.length > 0 ? (
-                    <div data-cua-timeline-receipts="" className="mx-auto flex w-full max-w-3xl flex-col gap-0.5 px-5 pb-2">
-                      {cuaHistoryEntries.map((entry) =>
-                        entry.kind === "approval_receipt" ? (
-                          <ComputerUseApprovalReceipt
-                            key={entry.id}
-                            decision={entry.decision}
-                            botName={botName ?? "GOAT"}
-                            target={entry.target}
-                            timestampLabel={entry.timestampLabel}
-                            {...(locale !== undefined ? { locale } : {})}
-                          />
-                        ) : (
-                          <ComputerUseEscStopHistoryLine
-                            key={entry.id}
-                            targetSummary={entry.targetSummary}
-                            timestampLabel={entry.timestampLabel}
-                            {...(locale !== undefined ? { locale } : {})}
-                          />
-                        ),
-                      )}
                     </div>
                   ) : null}
                   {footer}

@@ -20,7 +20,14 @@ import { isKnownTurnItem, type TurnItemKnown } from "@goat2/contracts-rs";
 import * as Schema from "effect/Schema";
 import type { ContentStreamKind, LogLine, RequestOpened, TurnItem } from "../../../../host/wire.ts";
 import { askAnswer } from "../../../../host/askAnswer.ts";
-import { isComputerUseTimelineRequest, isEscEmergencyStopReason } from "./cuaReceipts.ts";
+import {
+  createComputerUseHistoryTracker,
+  cuaHistoryEntryAttachmentId,
+  cuaHistoryEntryTitle,
+  isComputerUseTimelineRequest,
+  isEscEmergencyStopReason,
+  type ComputerUseHistoryEntry,
+} from "./cuaReceipts.ts";
 import {
   appendOrCoalesceChildWakeNotification,
   applyChildReportedSubagentItem,
@@ -59,6 +66,8 @@ export interface ProjectedThread {
   readonly undecodable: ReadonlyArray<{ readonly itemId: string; readonly message: string }>;
   /** Lane F (P5-W workspace preparation): failed runs whose preparation can be retried (v1 workspacePreparationRetryRunIds). */
   readonly retryablePreparationRunIds: ReadonlySet<string>;
+  /** Resolved Computer Use approval receipts and Esc stop history lines indexed by attachmentId for chronological row rendering. */
+  readonly computerUseHistoryByAttachmentId: ReadonlyMap<string, ComputerUseHistoryEntry>;
 }
 
 // v1 chatAttachment.ts:148-186 consumes metadata; blob is host-only.
@@ -196,7 +205,28 @@ export function projectGoat2Lines(
   let ordinal = 0;
   const owners = new ItemIdOwners();
   // One quiet line per ask (structure/70): "Asked: <summary> · waiting", then the answer; answering is the dock's.
-  // Computer Use requests render in the Composer Dock while open and as single-line receipts once resolved.
+  // Computer Use requests stay in the Composer Dock while open and emit single-line chronological receipts once resolved.
+  const cuaHistory = createComputerUseHistoryTracker();
+  const computerUseHistoryByAttachmentId = new Map<string, ComputerUseHistoryEntry>();
+  const pushComputerUseHistory = (entry: ComputerUseHistoryEntry) => {
+    const attachmentId = cuaHistoryEntryAttachmentId(entry.id);
+    const title = cuaHistoryEntryTitle(entry);
+    computerUseHistoryByAttachmentId.set(attachmentId, entry);
+    order.push({
+      ...base(threadId, entry.id, null, entry.at, "completed", ordinal++),
+      type: "dynamic_tool",
+      toolName: "goat.goat_call",
+      title,
+      input: { path: "html.render" },
+      output: {
+        htmlRender: {
+          attachmentId,
+          title,
+          height: 80,
+        },
+      },
+    } as Encoded);
+  };
   const asks = new Map<string, { opened: RequestOpened; entry: Encoded }>();
   const ask = (r: RequestOpened, at: string) => {
     if (isComputerUseTimelineRequest(r)) return;
@@ -292,6 +322,7 @@ export function projectGoat2Lines(
             });
           }
         }
+        cuaHistory.noteCheckpoint(line.fold.openRequests);
         for (const r of line.fold.openRequests) ask(r, line.at);
         if (line.fold.activeRunId !== null && !runs.has(line.fold.activeRunId)) {
           activeRunId = line.fold.activeRunId;
@@ -333,7 +364,9 @@ export function projectGoat2Lines(
         // error item, unless the engine already reported its error.
         const reason = line.reason?.trim();
         if (line.outcome === "interrupted" && isEscEmergencyStopReason(reason)) {
-          // Esc emergency stop is rendered via ComputerUseEscStopHistoryLine in the timeline.
+          // Render Esc emergency stop inline in exact chronological timeline order.
+          const escEntry = cuaHistory.onRunFinished(line);
+          if (escEntry) pushComputerUseHistory(escEntry);
         } else if (line.outcome === "interrupted" || line.outcome === "unknown") {
           place({ ...base(threadId, `run-end:${line.runId}`, line.runId, line.at, "completed", ordinal++), type: "run_interrupt_result",
             message: reason || (line.outcome === "unknown" ? "The run ended without a result." : "The run was stopped.") });
@@ -410,9 +443,15 @@ export function projectGoat2Lines(
         break;
       }
       case "request.opened":
+        cuaHistory.noteOpened(line);
         ask(line, line.at);
         break;
       case "request.resolved": {
+        const cuaEntry = cuaHistory.onResolved(line, activeRunId);
+        if (cuaEntry) {
+          pushComputerUseHistory(cuaEntry);
+          break;
+        }
         const a = asks.get(line.requestId);
         if (a) {
           const summary = a.opened.summary.split("\n")[0] ?? "";
@@ -437,7 +476,7 @@ export function projectGoat2Lines(
   // Only the latest preparation failure, when the host says it can be retried (v1 workspacePreparationRetryRunIds,
   // turnItemPresentation.ts:20-44, keyed by the failure's run).
   const retryablePreparationRunIds = new Set(latestPreparation?.canRetry && latestPreparation.runId ? [latestPreparation.runId] : []);
-  return { visibleTurnItems, runs: [...runs.values()], activeRunId, activeRunStartedAt, undecodable, retryablePreparationRunIds, nextOrdinal: ordinal, itemOwners: owners };
+  return { visibleTurnItems, runs: [...runs.values()], activeRunId, activeRunStartedAt, undecodable, retryablePreparationRunIds, computerUseHistoryByAttachmentId, nextOrdinal: ordinal, itemOwners: owners };
 }
 
 /** Streamed text for unfinished items, after the lines' items (decoded per delta; only these few items are new). */
