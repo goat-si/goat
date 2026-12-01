@@ -12,12 +12,14 @@
 //! age); the first run (and any run whose planned set grows) is a preview that removes nothing
 //! until a person saw it a day ago or confirmed it.
 //!
-//! Differences from v1, also in `docs/PROVENANCE.md`: no pull-request service, so "merged" means the
-//! worktree's HEAD is in the remote's default branch; no terminal or other-GOAT-home bindings yet;
-//! `bytes` stays null until the size measurement slice.
+//! Differences from v1, also in `docs/PROVENANCE.md`: PR merge status is not wired into
+//! `worktree_on_merge` yet, so `worktree_on_merge` fails closed (never matching a fresh zero-commit
+//! branch via `merge-base --is-ancestor`, which belongs to `worktree_unchanged`); no terminal or
+//! other-GOAT-home bindings yet; `bytes` stays null until the size measurement slice.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
 
 use goat2_contracts::storage_cleanup::{
     CleanupPath, CleanupPreviewId, CleanupPreviewResponse, CleanupText, StorageCleanupCounts,
@@ -29,7 +31,9 @@ use goat2_contracts::{IsoDateTime, ThreadCard};
 use serde::{Deserialize, Serialize};
 
 use super::git::Git;
-use super::inventory::{WorktreeFacts, host_context, saved_by, scan, threads_within};
+use super::inventory::{
+    InventoryContext, WorktreeFacts, contains_project, host_context, saved_by, scan, threads_within,
+};
 use super::removal::{RemovalInput, RemovalOutcome, remove};
 
 const DAY_MS: i64 = 86_400_000;
@@ -39,9 +43,16 @@ const MAX_ENTRIES: usize = 200;
 /// Retained trash is kept 7 days, never removed younger than 1 hour (owner, removal decision).
 const TRASH_DAYS_MS: i64 = 7 * DAY_MS;
 
-/// One cleanup run at a time on this host, and no preview response while one runs (lane E P3s):
-/// no duplicate scans, no folder removed twice, no lost seen/confirm.
-static RUN_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// How a preview response landed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    /// No preview, or another preview's id: nothing changed.
+    Stale,
+    /// The preview took it, but it was already in that state (a resent "seen").
+    Repeat,
+    /// The preview changed.
+    Changed,
+}
 
 fn now_ms() -> i64 {
     super::snapshot::now_ms()
@@ -112,13 +123,68 @@ pub struct Decision {
     pub keep: String,
 }
 
+/// How long ago a worktree no thread names was last used. The newest change time among the
+/// folder itself, its Git admin files (HEAD, index, logs/HEAD: any checkout, commit or add), and
+/// its entries a few levels down (a file edited in a subfolder changes neither the root's mtime
+/// nor Git's files; cc-03 P3 on 1c79b2e9ec9). The walk is bounded (depth and entries), skips
+/// symlinks and the usual build/dependency folders, and only ever makes the worktree look newer,
+/// which keeps it (the safe side).
 fn folder_age_ms(path: &Path, now: i64) -> Option<i64> {
-    let meta = std::fs::metadata(path).ok()?;
-    // The folder's last change (an entry added or removed): a worktree touched within the hour is
-    // in use even when no thread names it.
-    let at = meta.modified().ok()?;
-    let at = at.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as i64;
-    Some(now - at)
+    const DEPTH: usize = 3;
+    const ENTRIES: usize = 5_000;
+    const SKIP: &[&str] = &[".git", "node_modules", "target", ".venv", "dist", "build"];
+    fn ms(meta: &std::fs::Metadata) -> Option<i64> {
+        let at = meta.modified().ok()?;
+        Some(at.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as i64)
+    }
+    let root = std::fs::symlink_metadata(path).ok()?;
+    let mut newest = ms(&root)?;
+    // The admin dir named by the worktree's `.git` file (`gitdir: <common>/worktrees/<id>`).
+    if let Ok(text) = std::fs::read_to_string(path.join(".git"))
+        && let Some(dir) = text.trim().strip_prefix("gitdir:")
+    {
+        let admin = path.join(dir.trim());
+        for f in ["HEAD", "index", "logs/HEAD"] {
+            if let Some(at) = std::fs::metadata(admin.join(f)).ok().as_ref().and_then(ms) {
+                newest = newest.max(at);
+            }
+        }
+    }
+    let mut seen = 0usize;
+    let mut stack = vec![(path.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            seen += 1;
+            if seen > ENTRIES {
+                return Some(now - newest);
+            }
+            // DirEntry::metadata does not follow symlinks.
+            let Ok(meta) = entry.metadata() else { continue };
+            if let Some(at) = ms(&meta) {
+                newest = newest.max(at);
+            }
+            let name = entry.file_name();
+            if meta.is_dir()
+                && depth + 1 < DEPTH
+                && !SKIP.iter().any(|s| name == std::ffi::OsStr::new(s))
+            {
+                stack.push((entry.path(), depth + 1));
+            }
+        }
+    }
+    Some(now - newest)
+}
+
+/// Contract rule (`goat2-contracts/src/storage_cleanup.rs:2`): an unknown keep policy from a newer
+/// build reads as `any-local-files` (fail closed).
+fn keep_any_local_files(keep_when: &WorktreeKeepWhen) -> bool {
+    matches!(
+        keep_when,
+        WorktreeKeepWhen::AnyLocalFiles | WorktreeKeepWhen::Unknown(_)
+    )
 }
 
 /// v1 `localChangesReason` (storageCleanup.ts:398-437), the GOAT 2 way for any-local-files: build
@@ -162,10 +228,11 @@ async fn local_changes(git: &Git, path: &Path, keep_when: &WorktreeKeepWhen) -> 
             if count == 1 { "file" } else { "files" }
         ));
     }
-    if !matches!(keep_when, WorktreeKeepWhen::AnyLocalFiles) {
+    if !keep_any_local_files(keep_when) {
         return None;
     }
-    let ignored = super::remove_host::line(
+    // Fail closed if ignored local files cannot be read (never assume clean on git failure).
+    let Some(ignored) = super::remove_host::line(
         git,
         path,
         &[
@@ -178,7 +245,10 @@ async fn local_changes(git: &Git, path: &Path, keep_when: &WorktreeKeepWhen) -> 
         ],
         30,
     )
-    .await?;
+    .await
+    else {
+        return Some("its local files could not be read".into());
+    };
     let build = super::include::REFUSED_FOLDERS;
     let local = ignored.split('\0').filter(|e| !e.is_empty()).any(|e| {
         let first = e.trim_end_matches('/').split('/').next().unwrap_or("");
@@ -187,28 +257,38 @@ async fn local_changes(git: &Git, path: &Path, keep_when: &WorktreeKeepWhen) -> 
     local.then(|| "has local files git ignores".to_string())
 }
 
-/// Whether HEAD is already in the remote's default branch (the GOAT 2 stand-in for v1's merged
-/// pull request: GOAT 2 has no PR service yet).
-async fn merged(git: &Git, facts: &WorktreeFacts) -> bool {
+/// Whether HEAD is already in the default branch (used strictly by `worktree_unchanged` on settled
+/// or archived threads, matching v1 `storageCleanupShipping.ts:34-43`): `Some(true)` when in the
+/// remote's default branch, `Some(false)` when the repo has no remotes and HEAD is in the project
+/// checkout's current branch, and `None` when not integrated or unreadable (fail closed).
+async fn integrated_with_default(git: &Git, facts: &WorktreeFacts) -> Option<bool> {
     let repo = &facts.entry.repository;
-    let Some(head) = &facts.head else {
-        return false;
-    };
-    let remotes: Vec<String> = super::remove_host::line(git, repo, &["remote"], 10)
+    let head = facts.head.as_deref()?;
+    let raw_remotes = super::remove_host::line(git, repo, &["remote"], 10).await?;
+    let remotes: Vec<String> = raw_remotes
+        .lines()
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .map(str::to_string)
+        .collect();
+    if remotes.is_empty() {
+        let project_ref =
+            super::remove_host::line(git, repo, &["symbolic-ref", "--quiet", "HEAD"], 10).await?;
+        let project_ref = project_ref.trim();
+        if project_ref.is_empty() {
+            return None;
+        }
+        return super::remove_host::line(
+            git,
+            repo,
+            &["merge-base", "--is-ancestor", head, project_ref],
+            15,
+        )
         .await
-        .map(|s| {
-            s.lines()
-                .map(str::to_string)
-                .filter(|r| !r.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
-    let Some(remote) = super::create::primary_remote(&remotes) else {
-        return false;
-    };
-    let Some(default) = super::remove_host::remote_default_branch(git, repo, &remote).await else {
-        return false;
-    };
+        .map(|_| false);
+    }
+    let remote = super::create::primary_remote(&remotes)?;
+    let default = super::remove_host::remote_default_branch(git, repo, &remote).await?;
     super::remove_host::line(
         git,
         repo,
@@ -221,29 +301,83 @@ async fn merged(git: &Git, facts: &WorktreeFacts) -> bool {
         15,
     )
     .await
-    .is_some()
+    .map(|_| true)
 }
 
-/// Plans every managed linked worktree of the projects' repositories (v1 `cleanWorktrees`'s
-/// decision part): which would be removed now and why, and why the others stay.
-pub async fn plan(
+/// Computes `folder_age_ms` for a batch of worktree paths on a blocking thread so the async runtime
+/// never stalls walking directories.
+async fn folder_ages(paths: Vec<PathBuf>, now: i64) -> HashMap<PathBuf, i64> {
+    if paths.is_empty() {
+        return HashMap::new();
+    }
+    tokio::task::spawn_blocking(move || {
+        paths
+            .into_iter()
+            .filter_map(|p| folder_age_ms(&p, now).map(|age| (p, age)))
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// Last-used timestamps (epoch ms) for scanned worktrees: newest bound-thread activity when a
+/// thread owns it, otherwise the worktree folder's newest change time (non-missing only).
+pub(crate) async fn last_used_times(
+    facts: &[WorktreeFacts],
+    ctx: &InventoryContext,
+    cards: &[ThreadCard],
+    now: i64,
+) -> HashMap<PathBuf, i64> {
+    let by_id: HashMap<&str, &ThreadCard> = cards.iter().map(|c| (c.id.as_str(), c)).collect();
+    let mut out = HashMap::new();
+    let mut ownerless = Vec::new();
+    for f in facts {
+        let holders = threads_within(&ctx.threads, &f.entry.path);
+        let thread_at = holders
+            .iter()
+            .filter_map(|t| by_id.get(t.thread_id.as_str()).copied())
+            .map(activity_at)
+            .max()
+            .filter(|&ms| ms > 0);
+        if let Some(at) = thread_at {
+            out.insert(f.entry.path.clone(), at);
+        } else if !f.entry.missing {
+            ownerless.push(f.entry.path.clone());
+        }
+    }
+    for (path, age) in folder_ages(ownerless, now).await {
+        out.insert(path, now - age);
+    }
+    out
+}
+
+/// Plans every managed linked worktree in `facts` (v1 `cleanWorktrees`'s decision part) without
+/// re-scanning git: used by both [`plan`] and `inventory::host_list_worktrees`.
+pub(crate) async fn plan_facts(
     host: &crate::core::Host,
+    git: &Git,
+    ctx: &InventoryContext,
+    facts: &[WorktreeFacts],
     rules: &WorktreeCleanupRules,
     now: i64,
-) -> Result<Vec<Decision>, String> {
-    let git = Git::default();
-    let ctx = host_context(host).map_err(|e| e.to_string())?;
-    let facts = scan(&git, &ctx, None).await.map_err(|e| e.to_string())?;
+) -> Vec<Decision> {
     let cards = host.inner.store.cards();
-    let by_id: HashMap<String, &ThreadCard> = cards
-        .iter()
-        .map(|c| (c.id.as_str().to_string(), c))
-        .collect();
+    let by_id: HashMap<&str, &ThreadCard> = cards.iter().map(|c| (c.id.as_str(), c)).collect();
     let live = live_threads(host);
-    let candidates: Vec<WorktreeFacts> = facts
-        .into_iter()
+    let candidates: Vec<&WorktreeFacts> = facts
+        .iter()
         .filter(|f| !f.entry.main && f.entry.managed && !f.entry.missing)
         .collect();
+    let ownerless_paths: Vec<PathBuf> = candidates
+        .iter()
+        .filter(|f| {
+            threads_within(&ctx.threads, &f.entry.path)
+                .iter()
+                .all(|t| !by_id.contains_key(t.thread_id.as_str()))
+        })
+        .map(|f| f.entry.path.clone())
+        .collect();
+    let ages = folder_ages(ownerless_paths, now).await;
     // v1 rankWorktrees: newest activity first; a worktree no thread uses ranks by its folder's age.
     let mut ranked: Vec<(PathBuf, i64)> = candidates
         .iter()
@@ -251,10 +385,10 @@ pub async fn plan(
             let holders = threads_within(&ctx.threads, &f.entry.path);
             let at = holders
                 .iter()
-                .filter_map(|t| by_id.get(&t.thread_id))
-                .map(|c| activity_at(c))
+                .filter_map(|t| by_id.get(t.thread_id.as_str()).copied())
+                .map(activity_at)
                 .max()
-                .unwrap_or_else(|| now - folder_age_ms(&f.entry.path, now).unwrap_or(0));
+                .unwrap_or_else(|| now - ages.get(&f.entry.path).copied().unwrap_or(0));
             (f.entry.path.clone(), at)
         })
         .collect();
@@ -264,14 +398,14 @@ pub async fn plan(
         .enumerate()
         .map(|(i, (p, _))| (p.clone(), i))
         .collect();
-    let snapshot_covers = rules.worktree_snapshot_changes
-        && !matches!(rules.worktree_keep_when, WorktreeKeepWhen::AnyLocalFiles);
+    let snapshot_covers =
+        rules.worktree_snapshot_changes && !keep_any_local_files(&rules.worktree_keep_when);
     let mut out = Vec::new();
     for facts in candidates {
         let holders = threads_within(&ctx.threads, &facts.entry.path);
         let owners: Vec<&ThreadCard> = holders
             .iter()
-            .filter_map(|t| by_id.get(&t.thread_id).copied())
+            .filter_map(|t| by_id.get(t.thread_id.as_str()).copied())
             .collect();
         let owner = owners.first().map(|c| (*c).clone());
         let keep = |why: &str| Decision {
@@ -300,7 +434,7 @@ pub async fn plan(
         let reason: Option<String> = match owners.first() {
             // No thread uses it (its thread was deleted, or made by hand): never younger than 1 h.
             None => {
-                let age = folder_age_ms(&facts.entry.path, now).unwrap_or(0);
+                let age = ages.get(&facts.entry.path).copied().unwrap_or(0);
                 if age < HOUR_MS {
                     out.push(keep("made less than an hour ago and no thread uses it"));
                     continue;
@@ -334,6 +468,8 @@ pub async fn plan(
                         .worktree_settled_after_days
                         .is_some_and(|d| f >= i64::from(d) * DAY_MS)
                 });
+                let unchanged_applies = rules.worktree_unchanged
+                    && (card.settled_at.is_some() || card.archived_at.is_some());
                 if old {
                     Some(format!("inactive for {} days", (now - activity) / DAY_MS))
                 } else if settled {
@@ -347,8 +483,19 @@ pub async fn plan(
                     && rank.is_some_and(|r| r >= k as usize)
                 {
                     Some(format!("beyond the most recent {k} worktrees"))
-                } else if rules.worktree_on_merge && merged(&git, &facts).await {
-                    Some("its branch is in the remote's default branch".into())
+                } else if unchanged_applies {
+                    // `worktree_on_merge` fails closed until PR merge status is wired from Forge:
+                    // plain `merge-base --is-ancestor` matches brand-new zero-commit worktrees
+                    // branched from origin/<default> and belongs strictly to `worktree_unchanged`
+                    // (v1 storageCleanup.ts:681-724).
+                    integrated_with_default(git, facts).await.map(|remote| {
+                        if remote {
+                            "no commits beyond the default branch"
+                        } else {
+                            "no commits beyond the project branch"
+                        }
+                        .into()
+                    })
                 } else {
                     None
                 }
@@ -360,18 +507,25 @@ pub async fn plan(
                     "inactive for {} of {d} days",
                     (now - activity_at(card)).max(0) / DAY_MS
                 ),
+                (Some(card), None)
+                    if rules.worktree_unchanged
+                        && card.settled_at.is_none()
+                        && card.archived_at.is_none() =>
+                {
+                    "not settled".into()
+                }
                 _ => "no rule applies".into(),
             };
             out.push(keep(&why));
             continue;
         };
         // Only commits held elsewhere may go (v1: proof that the commits shipped).
-        if saved_by(&git, &facts).await.is_none() {
+        if saved_by(git, facts).await.is_none() {
             out.push(keep("has commits on no remote or other branch"));
             continue;
         }
         if let Some(changes) =
-            local_changes(&git, &facts.entry.path, &rules.worktree_keep_when).await
+            local_changes(git, &facts.entry.path, &rules.worktree_keep_when).await
             && !snapshot_covers
         {
             out.push(keep(&changes));
@@ -384,7 +538,20 @@ pub async fn plan(
             keep: String::new(),
         });
     }
-    Ok(out)
+    out
+}
+
+/// Plans every managed linked worktree of the projects' repositories (v1 `cleanWorktrees`'s
+/// decision part): which would be removed now and why, and why the others stay.
+pub async fn plan(
+    host: &crate::core::Host,
+    rules: &WorktreeCleanupRules,
+    now: i64,
+) -> Result<Vec<Decision>, String> {
+    let git = Git::default();
+    let ctx = host_context(host).map_err(|e| e.to_string())?;
+    let facts = scan(&git, &ctx, None).await.map_err(|e| e.to_string())?;
+    Ok(plan_facts(host, &git, &ctx, &facts, rules, now).await)
 }
 
 /// The first-run preview's state (v1 WorktreeCleanupPreviewState), kept in
@@ -477,38 +644,46 @@ fn gate(
 }
 
 /// v1 `respondPreview`: "seen" starts the one-day wait, "confirm" allows removal now. A response
-/// for another preview id is ignored (the planned set changed since).
+/// for another preview id is ignored (the planned set changed since). Holds the host's cleanup
+/// lock (`run_lock`) while it reads and writes the preview file; call it on a blocking thread.
 pub fn respond(
     data_dir: &Path,
+    run_lock: &tokio::sync::Mutex<()>,
     preview_id: &str,
     response: &CleanupPreviewResponse,
-) -> Result<bool, String> {
-    // Called on a blocking thread: waits for a running cleanup to finish first.
-    let _run = RUN_LOCK.blocking_lock();
+) -> Result<Answer, String> {
+    let _run = run_lock.blocking_lock();
     let Some(mut state) = read_preview(data_dir) else {
-        return Ok(false);
+        return Ok(Answer::Stale);
     };
     if state.id != preview_id {
-        return Ok(false);
+        return Ok(Answer::Stale);
     }
     match response {
         CleanupPreviewResponse::Seen => {
-            if state.seen_at.is_none() {
-                state.seen_at = Some(now_ms());
+            if state.seen_at.is_some() {
+                return Ok(Answer::Repeat);
             }
+            state.seen_at = Some(now_ms());
         }
-        CleanupPreviewResponse::Confirm => state.confirmed = true,
+        CleanupPreviewResponse::Confirm => {
+            if state.confirmed {
+                return Ok(Answer::Repeat);
+            }
+            state.confirmed = true;
+        }
     }
     write_preview(data_dir, &state)?;
-    Ok(true)
+    Ok(Answer::Changed)
 }
 
 /// The `respond_worktree_cleanup_preview` command (v1 StorageCleanup.respondPreview,
 /// storageCleanup.ts:1078-1096 @916b5ccc1b2). While the preview setting is off a response changes
 /// nothing (a preview left from when it was on can't approve or start anything). An answered
-/// "confirm" runs now; an answered "seen" runs a sweep that republishes the preview with its new
-/// start time (it removes nothing unless the preview already allows it, as v1's requestSweep). The
-/// answer is the latest report.
+/// "confirm" runs now (a repeated one too: the person asked for the run). A first "seen" runs a
+/// sweep that republishes the preview with its new start time (it removes nothing unless the
+/// preview already allows it, as v1's requestSweep); a repeated "seen" changes nothing and runs
+/// nothing (lane E P3: no extra scans). The answer is the latest report.
 pub async fn respond_and_publish(
     host: &crate::core::Host,
     preview_id: String,
@@ -526,10 +701,12 @@ pub async fn respond_and_publish(
     }
     let confirm = matches!(response, CleanupPreviewResponse::Confirm);
     let data_dir = host.inner.opts.data_dir.clone();
-    let answered = tokio::task::spawn_blocking(move || respond(&data_dir, &preview_id, &response))
-        .await
-        .map_err(|e| e.to_string())??;
-    if !answered {
+    let lock = host.inner.storage_cleanup.run_lock();
+    let answer =
+        tokio::task::spawn_blocking(move || respond(&data_dir, &lock, &preview_id, &response))
+            .await
+            .map_err(|e| e.to_string())??;
+    if answer == Answer::Stale || (answer == Answer::Repeat && !confirm) {
         return Ok(latest());
     }
     if confirm {
@@ -600,15 +777,79 @@ fn live_threads(host: &crate::core::Host) -> Vec<String> {
         .collect()
 }
 
+/// Priority order for report entries before truncating to [`MAX_ENTRIES`] (v1
+/// `storageCleanup.ts:1060-1067`): failures first, then removals, then planned or ownerless kept
+/// worktrees, then other kept worktrees.
+fn entry_priority(entry: &StorageCleanupReportEntry) -> u8 {
+    match entry.outcome {
+        StorageCleanupOutcome::Failed => 0,
+        StorageCleanupOutcome::Removed => 1,
+        StorageCleanupOutcome::Kept => {
+            if entry.planned == Some(true) || entry.thread_id.is_none() {
+                2
+            } else {
+                3
+            }
+        }
+        StorageCleanupOutcome::Unknown(_) => 0,
+    }
+}
+
+/// Start the automatic storage cleanup schedule (v1 `Schedule.spaced("1 hour")` + coalesced
+/// `requestSweep` worker, `storageCleanup.ts:1110-1155`). Never sweeps at `t = 0` so startup stays
+/// fast and tests are not raced; stops cleanly when the host drops or shuts down.
+pub(crate) fn start_schedule(host: &crate::core::Host) {
+    let weak: Weak<crate::core::Inner> = Arc::downgrade(&host.inner);
+    let every = host.inner.opts.storage_cleanup_sweep;
+    let wake = host.inner.storage_cleanup.wake();
+    let task = tokio::spawn(async move {
+        let mut tick = every.map(|d| {
+            let mut interval = tokio::time::interval_at(tokio::time::Instant::now() + d, d);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            interval
+        });
+        loop {
+            tokio::select! {
+                _ = async {
+                    match tick.as_mut() {
+                        Some(interval) => {
+                            interval.tick().await;
+                        }
+                        None => std::future::pending::<()>().await,
+                    }
+                } => {}
+                _ = wake.notified() => {}
+            }
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            let host = crate::core::Host { inner };
+            if host.is_shutting_down() {
+                return;
+            }
+            let settings = host.inner.settings.get();
+            let active = rules(&settings).is_some()
+                || settings.storage_cleanup.worktree_snapshot_days.is_some();
+            if active && let Err(e) = run(&host, StorageCleanupTrigger::Automatic).await {
+                tracing::warn!(error = %e, "scheduled storage cleanup sweep failed");
+            }
+            drop(host);
+        }
+    });
+    host.track(&task);
+}
+
 /// One cleanup run: plan, then (when the preview allows) remove each planned worktree with the
 /// snapshot + rename-to-trash core, and publish the report.
 pub async fn run(
     host: &crate::core::Host,
     trigger: StorageCleanupTrigger,
 ) -> Result<StorageCleanupReport, String> {
-    let _run = RUN_LOCK.lock().await;
+    let lock = host.inner.storage_cleanup.run_lock();
+    let _run = lock.lock().await;
     let started = now_ms();
     let settings = host.inner.settings.get();
+    let preview_setting = settings.storage_cleanup.worktree_cleanup_preview;
     let data_dir = host.inner.opts.data_dir.clone();
     let trash_root = data_dir.join("trash").join("worktrees");
     let git = Git::default();
@@ -618,7 +859,8 @@ pub async fn run(
             .expire(&git, started, days)
             .await;
     }
-    expire_trash(&trash_root, started);
+    let trash_for_expire = trash_root.clone();
+    let _ = tokio::task::spawn_blocking(move || expire_trash(&trash_for_expire, started)).await;
     let mut entries = Vec::new();
     let mut counts = StorageCleanupCounts {
         removed: 0,
@@ -627,13 +869,15 @@ pub async fn run(
     };
     let mut preview = None;
     if let Some(rules) = rules(&settings) {
+        let snapshot_covers =
+            rules.worktree_snapshot_changes && !keep_any_local_files(&rules.worktree_keep_when);
         let decisions = plan(host, &rules, started).await?;
         let planned: Vec<String> = decisions
             .iter()
             .filter(|d| d.remove.is_some())
             .map(|d| d.facts.entry.path.to_string_lossy().into_owned())
             .collect();
-        preview = if settings.storage_cleanup.worktree_cleanup_preview && !planned.is_empty() {
+        preview = if preview_setting && !planned.is_empty() {
             let dir = data_dir.clone();
             let p = planned.clone();
             tokio::task::spawn_blocking(move || gate(&dir, &p, started))
@@ -677,6 +921,8 @@ pub async fn run(
                 continue;
             }
             let path = d.facts.entry.path.clone();
+            let expected_head = d.facts.head.clone();
+            let expected_owner = d.owner.as_ref().map(|c| c.id.as_str().to_string());
             let input = RemovalInput {
                 thread_id: d
                     .owner
@@ -702,17 +948,74 @@ pub async fn run(
                 &input,
                 None,
                 async || {
-                    // Fresh facts right before the move (v1 blockedSinceCheck): a busy card, or a
-                    // run, subagent or agent session that started since the plan (cc-03 P2).
+                    // Fresh facts under the exclusive workspace lease right before the move (v1
+                    // blockedSinceCheck / removalSettingsChanged): settings, threads (busy, live
+                    // session, pinned, shared or new owner), project roots, HEAD commit, and local
+                    // changes when snapshot coverage is off.
+                    let current = host.inner.settings.get();
+                    if crate::worktree::cleanup_run::rules(&current).as_ref() != Some(&rules)
+                        || current.storage_cleanup.worktree_cleanup_preview != preview_setting
+                    {
+                        return Some("settings changed since check".into());
+                    }
                     let Ok(ctx) = host_context(host) else {
                         return Some("its threads could not be read".into());
                     };
+                    if contains_project(&ctx.project_roots, &path) {
+                        return Some("contains a project checkout".into());
+                    }
                     let live = live_threads(host);
                     let holders = threads_within(&ctx.threads, &path);
-                    holders
+                    if holders.len() > 1 {
+                        return Some("a thread started using it".into());
+                    }
+                    if holders
                         .iter()
                         .any(|t| t.busy || live.contains(&t.thread_id))
-                        .then(|| "a thread started using it".to_string())
+                    {
+                        return Some("a thread started using it".into());
+                    }
+                    let current_owner = holders.first().map(|t| t.thread_id.as_str());
+                    if current_owner != expected_owner.as_deref() {
+                        return Some("a thread started using it".into());
+                    }
+                    if let Some(owner_id) = current_owner {
+                        let cards = host.inner.store.cards();
+                        match cards.iter().find(|c| c.id.as_str() == owner_id) {
+                            None => return Some("a thread changed since check".into()),
+                            Some(c) if c.pinned_at.is_some() => {
+                                return Some("thread is pinned".into());
+                            }
+                            Some(c)
+                                if d.owner.as_ref().is_some_and(|prev| {
+                                    activity_at(c) != activity_at(prev)
+                                        || c.archived_at != prev.archived_at
+                                        || c.settled_at != prev.settled_at
+                                }) =>
+                            {
+                                return Some("thread activity changed since check".into());
+                            }
+                            Some(_) => {}
+                        }
+                    }
+                    let current_head = super::remove_host::line(
+                        &git,
+                        &path,
+                        &["rev-parse", "--verify", "HEAD"],
+                        10,
+                    )
+                    .await
+                    .map(|s| s.trim().to_string());
+                    if expected_head.is_none() || current_head != expected_head {
+                        return Some("commit changed since check".into());
+                    }
+                    if !snapshot_covers
+                        && let Some(why) =
+                            local_changes(&git, &path, &rules.worktree_keep_when).await
+                    {
+                        return Some(why);
+                    }
+                    None
                 },
             )
             .await;
@@ -748,6 +1051,7 @@ pub async fn run(
             }
         }
     }
+    entries.sort_by_key(entry_priority);
     let omitted = entries.len().saturating_sub(MAX_ENTRIES) as u64;
     entries.truncate(MAX_ENTRIES);
     let report = StorageCleanupReport {
@@ -797,5 +1101,141 @@ mod tests {
         assert!(!old.exists(), "moved eight days ago");
         assert!(odd.exists(), "no stamp: never removed");
         assert_eq!(moved_at_ms("x-20260101T000000Z-zzzzzzzz"), None);
+    }
+
+    // cc-03 P3 on 1c79b2e9ec9: a file edited in a subfolder makes a worktree "in use" even though
+    // the root's mtime is old.
+    #[test]
+    fn a_worktree_is_aged_by_its_newest_change_a_few_levels_down() {
+        let dir = tempfile::tempdir().unwrap();
+        let wt = dir.path().join("wt");
+        std::fs::create_dir_all(wt.join("src/deep")).unwrap();
+        std::fs::write(wt.join("src/deep/main.rs"), "fn main() {}").unwrap();
+        std::fs::create_dir_all(wt.join("node_modules/pkg")).unwrap();
+        let old = |p: &Path| {
+            let status = std::process::Command::new("find")
+                .arg(p)
+                .args(["-exec", "touch", "-h", "-t", "202501010000", "{}", "+"])
+                .status()
+                .unwrap();
+            assert!(status.success());
+        };
+        let now = now_ms();
+        old(&wt);
+        assert!(folder_age_ms(&wt, now).unwrap() > 300 * DAY_MS, "all old");
+        // Rewriting an existing file changes only that file's mtime, not its folders'.
+        std::fs::write(wt.join("src/deep/main.rs"), "fn main() { edited() }").unwrap();
+        assert!(
+            folder_age_ms(&wt, now_ms()).unwrap() < HOUR_MS,
+            "an edit two levels down counts"
+        );
+        // Build and dependency folders are not walked: a fresh file there alone doesn't count.
+        old(&wt);
+        std::fs::write(wt.join("node_modules/pkg/index.js"), "x").unwrap();
+        let status = std::process::Command::new("touch")
+            .args(["-t", "202501010000"])
+            .arg(wt.join("node_modules"))
+            .arg(wt.join("node_modules/pkg"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(
+            folder_age_ms(&wt, now_ms()).unwrap() > 300 * DAY_MS,
+            "node_modules skipped"
+        );
+    }
+
+    #[tokio::test]
+    async fn unknown_keep_when_policy_fails_closed_as_any_local_files() {
+        let unknown = WorktreeKeepWhen::Unknown("future-policy".into());
+        assert!(keep_any_local_files(&unknown));
+        assert!(keep_any_local_files(&WorktreeKeepWhen::AnyLocalFiles));
+        assert!(!keep_any_local_files(&WorktreeKeepWhen::UncommittedChanges));
+        assert!(!keep_any_local_files(&WorktreeKeepWhen::TrackedChanges));
+
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let run_git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@goat.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(&repo)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        };
+        run_git(&["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join(".gitignore"), ".env.local\ntarget/\n").unwrap();
+        std::fs::write(repo.join("README.md"), "hi\n").unwrap();
+        run_git(&["add", "."]);
+        run_git(&["commit", "-q", "-m", "init"]);
+
+        // Ignored build output alone does not count as a local file.
+        std::fs::create_dir_all(repo.join("target")).unwrap();
+        std::fs::write(repo.join("target/bin"), "x").unwrap();
+        let git = Git::default();
+        assert_eq!(local_changes(&git, &repo, &unknown).await, None);
+
+        // An ignored non-build file keeps the worktree under Unknown(_) just like AnyLocalFiles.
+        std::fs::write(repo.join(".env.local"), "SECRET=1\n").unwrap();
+        assert_eq!(
+            local_changes(&git, &repo, &unknown).await.as_deref(),
+            Some("has local files git ignores")
+        );
+        assert_eq!(
+            local_changes(&git, &repo, &WorktreeKeepWhen::UncommittedChanges).await,
+            None
+        );
+
+        // Non-git path fails closed.
+        let not_repo = dir.path().join("not-a-repo");
+        std::fs::create_dir_all(&not_repo).unwrap();
+        assert!(local_changes(&git, &not_repo, &unknown).await.is_some());
+    }
+
+    #[test]
+    fn entry_priority_orders_failures_and_removals_ahead_of_kept() {
+        let mk = |outcome: StorageCleanupOutcome,
+                  planned: Option<bool>,
+                  owner: Option<&str>|
+         -> StorageCleanupReportEntry {
+            StorageCleanupReportEntry {
+                kind: StorageCleanupKind::Worktree,
+                outcome,
+                reason: text("r"),
+                path: None,
+                project_path: None,
+                thread_id: owner.map(goat2_contracts::ThreadId::new),
+                thread_title: None,
+                bytes: None,
+                files: None,
+                snapshot_ref: None,
+                planned,
+            }
+        };
+        let mut entries = [
+            mk(StorageCleanupOutcome::Kept, None, Some("t1")),
+            mk(StorageCleanupOutcome::Kept, Some(true), Some("t2")),
+            mk(StorageCleanupOutcome::Removed, None, Some("t3")),
+            mk(StorageCleanupOutcome::Failed, None, Some("t4")),
+            mk(StorageCleanupOutcome::Kept, None, None),
+        ];
+        entries.sort_by_key(entry_priority);
+        assert_eq!(entries[0].outcome, StorageCleanupOutcome::Failed);
+        assert_eq!(entries[1].outcome, StorageCleanupOutcome::Removed);
+        assert_eq!(entries[2].planned, Some(true));
+        assert!(entries[3].thread_id.is_none());
+        assert_eq!(
+            entries[4].thread_id.as_ref().map(|t| t.as_str()),
+            Some("t1")
+        );
     }
 }

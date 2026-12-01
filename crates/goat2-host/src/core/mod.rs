@@ -104,6 +104,10 @@ pub struct HostOptions {
     /// How often the auto-settle sweep reads the card index (PRD part5/thread-actions.md: hourly
     /// and at start).
     pub auto_settle_sweep: Duration,
+    /// How often the automatic storage cleanup schedule sweeps worktrees (v1 `Schedule.spaced("1 hour")`,
+    /// storageCleanup.ts:1110-1117). `None` turns the periodic timer off (manual runs and coalesced
+    /// event wakes still work).
+    pub storage_cleanup_sweep: Option<Duration>,
     /// How long an agent's GOAT call waits for a starting run's TurnStarted before it is
     /// refused (engines that report TurnStarted). Calls racing just ahead of the event fit in
     /// it; a call from an older turn early in a long start guard does not.
@@ -173,6 +177,7 @@ impl std::fmt::Debug for HostOptions {
             .field("provider_handoff", &self.provider_handoff)
             .field("auto_settle_after", &self.auto_settle_after)
             .field("auto_settle_sweep", &self.auto_settle_sweep)
+            .field("storage_cleanup_sweep", &self.storage_cleanup_sweep)
             .field("turn_started_hold", &self.turn_started_hold)
             .field("pressure_sampler", &self.pressure_sampler)
             .field("pressure_settings", &self.pressure_settings)
@@ -224,6 +229,7 @@ impl HostOptions {
                     * crate::thread_actions::rules::DAY_MS) as u64,
             )),
             auto_settle_sweep: Duration::from_secs(60 * 60),
+            storage_cleanup_sweep: Some(Duration::from_secs(60 * 60)),
             turn_started_hold: Duration::from_secs(2),
             pressure_sampler: None,
             pressure_settings: crate::pressure::Settings::default(),
@@ -1187,6 +1193,7 @@ impl Host {
         self.spawn_upload_sweep();
         let _ = self.secret_requests();
         self.spawn_secret_sweep();
+        crate::worktree::cleanup_run::start_schedule(self);
         let host = self.clone();
         let cleanup = tokio::spawn(async move {
             crate::worktree::wiring::cleanup_orphan_forks(&host).await;

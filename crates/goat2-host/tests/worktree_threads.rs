@@ -2005,6 +2005,18 @@ async fn storage_cleanup_previews_first_then_removes_after_confirm() {
     let t = open(&data).await;
     let wt_dir = data.join("worktrees").join("project");
     std::fs::create_dir_all(&wt_dir).unwrap();
+    // A worktree no thread names is aged by its newest change (folder, files a few levels down and
+    // its Git admin files), so an "old" one is backdated throughout.
+    let backdate = |path: &Path, name: &str| {
+        let admin = root.join(".git").join("worktrees").join(name);
+        let status = std::process::Command::new("find")
+            .arg(path)
+            .arg(&admin)
+            .args(["-exec", "touch", "-h", "-t", "202601010000", "{}", "+"])
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
     let add = |name: &str, old: bool| {
         let path = wt_dir.join(name);
         git(
@@ -2012,22 +2024,14 @@ async fn storage_cleanup_previews_first_then_removes_after_confirm() {
             &["worktree", "add", "-q", "-b", name, &path.to_string_lossy()],
         );
         if old {
-            let status = std::process::Command::new("touch")
-                .args(["-t", "202601010000", &path.to_string_lossy()])
-                .status()
-                .unwrap();
-            assert!(status.success());
+            backdate(&path, name);
         }
         path.canonicalize().unwrap()
     };
     let stale = add("sc-stale", true);
     let dirty = add("sc-dirty", false);
     std::fs::write(dirty.join("draft.txt"), "unsaved").unwrap();
-    let status = std::process::Command::new("touch")
-        .args(["-t", "202601010000", &dirty.to_string_lossy()])
-        .status()
-        .unwrap();
-    assert!(status.success());
+    backdate(&dirty, "sc-dirty");
     let fresh = add("sc-fresh", false);
     let frame = |v: serde_json::Value| -> ClientFrame { serde_json::from_value(v).unwrap() };
     t.host
@@ -2131,6 +2135,20 @@ async fn storage_cleanup_previews_first_then_removes_after_confirm() {
             .is_some()
     );
 
+    // A repeated seen changes nothing and runs no sweep (lane E P3): nothing new is published.
+    let again = t
+        .host
+        .command(respond("sc-seen-again", "seen"))
+        .await
+        .unwrap()
+        .storage_cleanup_report
+        .expect("the latest report");
+    assert_eq!(again.started_at, published.started_at, "{again:?}");
+    assert!(
+        !sub.has_changed().unwrap(),
+        "no sweep after a repeated seen"
+    );
+
     // Confirm: the planned worktrees go, each with a snapshot; the fresh one stays.
     let report = t
         .host
@@ -2151,4 +2169,356 @@ async fn storage_cleanup_previews_first_then_removes_after_confirm() {
         git(&root, &["show", &format!("{snapshot}:draft.txt")]).trim(),
         "unsaved"
     );
+}
+
+#[tokio::test]
+async fn list_worktrees_populates_last_used_at_and_cleanup_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let root = project(dir.path()).canonicalize().unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(
+        data.join("projects.json"),
+        serde_json::json!({"version": 1, "projects": [{
+            "id": "p-inv", "title": "p-inv", "workspaceRoot": root.to_string_lossy(),
+            "defaultModelSelection": null, "scripts": [],
+            "createdAt": "2026-11-30T00:00:00.000Z", "updatedAt": "2026-11-30T00:00:00.000Z",
+            "archivedAt": null, "deletedAt": null
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    let t = open(&data).await;
+    let wt_dir = data.join("worktrees").join("project");
+    std::fs::create_dir_all(&wt_dir).unwrap();
+    let stale = wt_dir.join("inv-stale");
+    git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "inv-stale",
+            &stale.to_string_lossy(),
+        ],
+    );
+    let admin = root.join(".git").join("worktrees").join("inv-stale");
+    let status = Command::new("find")
+        .arg(&stale)
+        .arg(&admin)
+        .args(["-exec", "touch", "-h", "-t", "202601010000", "{}", "+"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let stale = stale.canonicalize().unwrap();
+    let fresh = wt_dir.join("inv-fresh");
+    git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "inv-fresh",
+            &fresh.to_string_lossy(),
+        ],
+    );
+    let fresh = fresh.canonicalize().unwrap();
+
+    let frame = |v: serde_json::Value| -> ClientFrame { serde_json::from_value(v).unwrap() };
+    let inv = t
+        .host
+        .command(frame(
+            serde_json::json!({"type":"list_worktrees","reqId":"lw-1","clientRequestId":"lw-1"}),
+        ))
+        .await
+        .unwrap()
+        .worktree_inventory
+        .expect("inventory");
+    let row = |p: &Path| {
+        inv.worktrees
+            .iter()
+            .find(|r| r.path.as_str() == p.to_string_lossy())
+            .cloned()
+            .unwrap_or_else(|| panic!("row for {} in {:?}", p.display(), inv.worktrees))
+    };
+    let stale_row = row(&stale);
+    assert!(stale_row.last_used_at.is_some(), "{stale_row:?}");
+    let stale_cleanup = stale_row.cleanup.expect("cleanup decision");
+    assert!(stale_cleanup.planned, "{stale_cleanup:?}");
+    assert!(
+        stale_cleanup.reason.0.contains("no thread uses it"),
+        "{stale_cleanup:?}"
+    );
+    let fresh_row = row(&fresh);
+    assert!(fresh_row.last_used_at.is_some(), "{fresh_row:?}");
+    let fresh_cleanup = fresh_row.cleanup.expect("cleanup decision");
+    assert!(!fresh_cleanup.planned, "{fresh_cleanup:?}");
+    assert!(
+        fresh_cleanup.reason.0.contains("less than an hour"),
+        "{fresh_cleanup:?}"
+    );
+    let main_row = row(&root);
+    assert!(
+        main_row.cleanup.is_none(),
+        "main checkout has no cleanup plan"
+    );
+
+    // Turning cleanup off clears cleanup plans from inventory rows.
+    t.host
+        .command(frame(serde_json::json!({
+            "type": "update_settings",
+            "reqId": "lw-off",
+            "clientRequestId": "lw-off",
+            "worktreeCleanup": { "mode": "off" }
+        })))
+        .await
+        .unwrap();
+    let inv_off = t
+        .host
+        .command(frame(
+            serde_json::json!({"type":"list_worktrees","reqId":"lw-2","clientRequestId":"lw-2"}),
+        ))
+        .await
+        .unwrap()
+        .worktree_inventory
+        .expect("inventory");
+    let stale_off = inv_off
+        .worktrees
+        .iter()
+        .find(|r| r.path.as_str() == stale.to_string_lossy())
+        .unwrap();
+    assert!(stale_off.cleanup.is_none(), "{stale_off:?}");
+}
+
+#[tokio::test]
+async fn scheduled_storage_cleanup_respects_preview_and_keeps_dirty_without_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let root = project(dir.path()).canonicalize().unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(
+        data.join("projects.json"),
+        serde_json::json!({"version": 1, "projects": [{
+            "id": "p-sched", "title": "p-sched", "workspaceRoot": root.to_string_lossy(),
+            "defaultModelSelection": null, "scripts": [],
+            "createdAt": "2026-11-30T00:00:00.000Z", "updatedAt": "2026-11-30T00:00:00.000Z",
+            "archivedAt": null, "deletedAt": null
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    let wt_dir = data.join("worktrees").join("project");
+    std::fs::create_dir_all(&wt_dir).unwrap();
+    let stale = wt_dir.join("sched-stale");
+    git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "sched-stale",
+            &stale.to_string_lossy(),
+        ],
+    );
+    let admin = root.join(".git").join("worktrees").join("sched-stale");
+    let status = Command::new("find")
+        .arg(&stale)
+        .arg(&admin)
+        .args(["-exec", "touch", "-h", "-t", "202601010000", "{}", "+"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let stale = stale.canonicalize().unwrap();
+
+    // Open a host with a short periodic cleanup interval to verify the automatic schedule fires,
+    // publishes an Automatic report, and holds at the preview gate without deleting anything.
+    let _ = goat2_host::worktree::handles::TEST_RUNNER.set(quiet_lsof);
+    let (store, report) = LaneAStore::open(&data).unwrap();
+    let settled: Vec<ThreadId> = report
+        .settled
+        .iter()
+        .map(|s| ThreadId::new(s.thread_id.clone()))
+        .collect();
+    let fake = FakeEngine::new(FakeScript::default());
+    let stall = StallRecorder::open(&data).unwrap();
+    let opts = HostOptions {
+        idle_stop: Duration::from_secs(30),
+        storage_cleanup_sweep: Some(Duration::from_millis(80)),
+        ..HostOptions::new(data.clone(), 1, "ui-token".into(), "/tmp".into())
+    };
+    let host = Host::open(opts, Arc::new(store), Arc::new(fake), stall).unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    let mut sub = host.watch_storage_cleanup();
+    assert!(sub.borrow_and_update().is_none());
+    host.start(&settled).await.unwrap();
+
+    tokio::time::timeout(Duration::from_secs(10), sub.changed())
+        .await
+        .expect("scheduled sweep published a report")
+        .unwrap();
+    let auto_report = sub
+        .borrow_and_update()
+        .clone()
+        .expect("scheduled cleanup report");
+    assert_eq!(
+        auto_report.trigger,
+        goat2_contracts::storage_cleanup::StorageCleanupTrigger::Automatic
+    );
+    assert_eq!(auto_report.counts.removed, 0, "{auto_report:?}");
+    let preview = auto_report
+        .worktree_preview
+        .as_ref()
+        .expect("preview gate held automatic removal");
+    assert_eq!(preview.planned_count, 1, "{auto_report:?}");
+    assert!(stale.exists(), "preview gate must not delete worktree");
+
+    // Disable snapshot coverage and make the worktree dirty: even with preview off, cleanup keeps it.
+    std::fs::write(stale.join("unsaved.txt"), "keep me").unwrap();
+    let frame = |v: serde_json::Value| -> ClientFrame { serde_json::from_value(v).unwrap() };
+    host.command(frame(serde_json::json!({
+        "type": "update_settings",
+        "reqId": "sched-no-snap",
+        "clientRequestId": "sched-no-snap",
+        "storageCleanup": {
+            "worktreeCleanupPreview": false,
+            "worktreeSnapshotChanges": false
+        }
+    })))
+    .await
+    .unwrap();
+    let manual = host
+        .command(frame(serde_json::json!({
+            "type": "run_storage_cleanup",
+            "reqId": "sched-run",
+            "clientRequestId": "sched-run"
+        })))
+        .await
+        .unwrap()
+        .storage_cleanup_report
+        .expect("manual report");
+    assert_eq!(manual.counts.removed, 0, "{manual:?}");
+    assert!(
+        stale.exists(),
+        "dirty worktree kept when snapshotChanges=false"
+    );
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn default_worktree_on_merge_does_not_plan_fresh_zero_commit_worktree_with_remote() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let bare = dir.path().join("origin.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "-q", "--bare", "-b", "main"]);
+    let root = project(dir.path()).canonicalize().unwrap();
+    git(&root, &["remote", "add", "origin", &bare.to_string_lossy()]);
+    git(&root, &["push", "-q", "-u", "origin", "main"]);
+    git(&root, &["remote", "set-head", "origin", "main"]);
+
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(
+        data.join("projects.json"),
+        serde_json::json!({"version": 1, "projects": [{
+            "id": "p-rem", "title": "p-rem", "workspaceRoot": root.to_string_lossy(),
+            "defaultModelSelection": null, "scripts": [],
+            "createdAt": "2026-11-30T00:00:00.000Z", "updatedAt": "2026-11-30T00:00:00.000Z",
+            "archivedAt": null, "deletedAt": null
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    let t = open(&data).await;
+    let id = start(
+        &t,
+        "fresh-remote-wt",
+        &root,
+        strategy(serde_json::json!({
+            "type": "worktree",
+            "branch": "fresh-zero-commit",
+            "baseRef": "main",
+            "startFromOrigin": true
+        })),
+    )
+    .await;
+    eventually("fresh worktree ready and run completed", 15, || {
+        t.host.store().card(&id).is_some_and(|c| {
+            c.workspace
+                .as_ref()
+                .and_then(|w| w.worktree_path.as_ref())
+                .is_some()
+                && c.latest_run_completed_at.is_some()
+        })
+    })
+    .await;
+    let wt_path = PathBuf::from(
+        t.host
+            .store()
+            .card(&id)
+            .unwrap()
+            .workspace
+            .unwrap()
+            .worktree_path
+            .unwrap(),
+    )
+    .canonicalize()
+    .unwrap();
+    // Stop idle/open agent session so session_alive is false and only cleanup rules protect it.
+    t.host.shutdown().await;
+    drop(t);
+
+    // Reopen host cleanly with default settings (worktreeOnMerge=true, worktreeUnchanged=false).
+    let t2 = open(&data).await;
+    std::fs::write(wt_path.join("wip.txt"), "uncommitted work").unwrap();
+    let frame = |v: serde_json::Value| -> ClientFrame { serde_json::from_value(v).unwrap() };
+    let inv = t2
+        .host
+        .command(frame(
+            serde_json::json!({"type":"list_worktrees","reqId":"lw-rem","clientRequestId":"lw-rem"}),
+        ))
+        .await
+        .unwrap()
+        .worktree_inventory
+        .expect("inventory");
+    let row = inv
+        .worktrees
+        .iter()
+        .find(|r| r.path.as_str() == wt_path.to_string_lossy())
+        .expect("fresh worktree row");
+    let cleanup = row.cleanup.as_ref().expect("cleanup status");
+    assert!(
+        !cleanup.planned,
+        "fresh zero-commit thread worktree must NOT be planned by worktree_on_merge: {cleanup:?}"
+    );
+
+    // Even with preview off, running cleanup under default rules must keep this active thread's worktree.
+    t2.host
+        .command(frame(serde_json::json!({
+            "type": "update_settings",
+            "reqId": "rem-no-prev",
+            "clientRequestId": "rem-no-prev",
+            "storageCleanup": { "worktreeCleanupPreview": false }
+        })))
+        .await
+        .unwrap();
+    let report = t2
+        .host
+        .command(frame(serde_json::json!({
+            "type": "run_storage_cleanup",
+            "reqId": "rem-run",
+            "clientRequestId": "rem-run"
+        })))
+        .await
+        .unwrap()
+        .storage_cleanup_report
+        .expect("report");
+    assert_eq!(report.counts.removed, 0, "{report:?}");
+    assert!(
+        wt_path.exists(),
+        "fresh zero-commit worktree must survive default cleanup"
+    );
+    t2.host.shutdown().await;
 }

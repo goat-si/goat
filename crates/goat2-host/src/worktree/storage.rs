@@ -9,22 +9,43 @@
 use std::sync::Arc;
 
 use goat2_contracts::storage_cleanup::StorageCleanupReport;
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 
 /// The latest report (`None` until a run finishes), shared by every subscriber.
 pub struct StorageCleanup {
     report: watch::Sender<Option<Arc<StorageCleanupReport>>>,
+    /// One cleanup run at a time on this host, and no preview response while one runs: no
+    /// duplicate scans, no folder removed twice, no lost seen/confirm (worktree/cleanup_run.rs).
+    run_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Coalesced wake for the automatic cleanup schedule (v1 `makeStorageCleanupWorker` capacity 1).
+    wake: Arc<Notify>,
 }
 
 impl Default for StorageCleanup {
     fn default() -> Self {
         Self {
             report: watch::channel(None).0,
+            run_lock: Arc::default(),
+            wake: Arc::new(Notify::new()),
         }
     }
 }
 
 impl StorageCleanup {
+    /// This host's cleanup lock (held by a run, and by a preview response's file update).
+    pub fn run_lock(&self) -> Arc<tokio::sync::Mutex<()>> {
+        self.run_lock.clone()
+    }
+
+    /// Ask the automatic cleanup schedule for a sweep (coalesced: at most one queued wake).
+    pub fn request_sweep(&self) {
+        self.wake.notify_one();
+    }
+
+    pub(crate) fn wake(&self) -> Arc<Notify> {
+        self.wake.clone()
+    }
+
     /// The latest report now and on every change (v1 `reports`).
     pub fn watch(&self) -> watch::Receiver<Option<Arc<StorageCleanupReport>>> {
         self.report.subscribe()

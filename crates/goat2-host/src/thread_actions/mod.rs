@@ -397,6 +397,13 @@ impl Host {
                 "the thread's actor stopped",
             ))
         })?;
+        let had_worktree = self
+            .inner
+            .store
+            .card(id)
+            .and_then(|c| c.workspace)
+            .and_then(|w| w.worktree_path)
+            .is_some();
         // The deleted actor still holds the id (and refuses everything) through the store delete,
         // so a concurrent command never spawns a replacement for a card that still exists.
         let (seq, result) = self.delete_published(id);
@@ -405,6 +412,12 @@ impl Host {
         // delete the thread is still there, and a fresh actor may already be using it.
         if seq.is_some() || result.is_ok() {
             self.forget_thread(id);
+            if had_worktree
+                && crate::worktree::cleanup_run::rules(&self.inner.settings.get())
+                    .is_some_and(|r| r.worktree_on_delete)
+            {
+                self.inner.storage_cleanup.request_sweep();
+            }
         }
         match (seq, result) {
             (_, Ok(())) => Ok(()),

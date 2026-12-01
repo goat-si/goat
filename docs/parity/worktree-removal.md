@@ -48,6 +48,46 @@ worktree would look weeks old the moment it moved. A trash entry whose name has 
 removed automatically. The cleanup run's last check before each move also refuses while the worktree's
 thread has an active run, live subagents or an open agent session, not only a busy card.
 
+A worktree no thread names is never planned when it changed within the last hour. Its last change is the
+newest modification time among the folder, its Git admin files (HEAD, index, logs/HEAD) and its entries
+up to three levels down (at most 5,000 entries; symlinks are not followed; .git, node_modules, target,
+.venv, dist and build are not walked). v1 had no such guard. One cleanup run at a time per host, and
+preview answers wait for it. A repeated "seen" changes nothing and starts no sweep. A repeated "confirm"
+still runs, because the person asked for a run. A deleted thread's agent session is stopped before its
+card goes (thread_actions delete_thread), so no session without a card holds a worktree.
+
+## Cleanup planning, TOCTOU guards, inventory, and schedule
+
+- **Fail-closed keep policies:** An unknown `worktreeKeepWhen` value from a newer build reads as
+  `any-local-files` (per `goat2-contracts/src/storage_cleanup.rs`), disabling snapshot-covered removal of
+  dirty worktrees and checking ignored local files (excluding build-output folders). Any `git status` or
+  `git ls-files` failure keeps the worktree.
+- **Unchanged vs. merged rules (`worktreeUnchanged` / `worktreeOnMerge`):** Settled or archived threads
+  whose `HEAD` is already an ancestor of the remote's default branch (or, without a remote, the project
+  checkout's current branch, matching v1 `storageCleanupShipping.ts:34-43`) are eligible for cleanup
+  when `worktreeUnchanged` is on. `worktreeOnMerge` fails closed (removes nothing) until real PR merge
+  status is wired from Forge, so brand-new zero-commit worktrees branched from `origin/<default>` are
+  never falsely planned or removed.
+- **Pre-move TOCTOU recheck (`still_free`):** Right before `rename(2)`, under the exclusive workspace
+  lease, the cleanup run re-verifies that cleanup settings (`rules` and `worktreeCleanupPreview`) have
+  not changed, no project root was added inside the path, no thread became busy/live/pinned/shared or
+  changed ownership/activity/archive/settle state, `HEAD` still matches the planned commit (so newly
+  added unpushed commits are never removed), and — when snapshot coverage is off — no uncommitted or
+  local files appeared since planning.
+- **Report ordering and truncation:** Report entries are sorted by priority (failed, removed, planned or
+  ownerless kept, then other kept, matching v1 `storageCleanup.ts:1060-1067`) before truncating at 200
+  entries so failures and removals are never hidden in `omittedCount`.
+- **Inventory (`list_worktrees`):** `WorktreeInventoryRow` populates `lastUsedAt` (newest bound-thread
+  activity, or newest folder change time for ownerless existing worktrees) and `cleanup` (`planned` +
+  `reason` from the cleanup planner reusing the same scanned facts; `null` when cleanup is off or for
+  main/unmanaged/missing checkouts). `sizeBytes` stays `null` until the APFS-clone-aware measurement
+  slice.
+- **Automatic schedule:** `Host::start` spawns a tracked background schedule (`storage_cleanup_sweep`,
+  default 1 hour, matching v1 `Schedule.spaced("1 hour")`, never firing at `t = 0`) plus a coalesced
+  `request_sweep()` trigger woken when a thread with a worktree is deleted while `worktreeOnDelete` is
+  enabled. Automatic sweeps hold the host's cleanup lock, respect the preview gate, expire snapshots and
+  trash off the async executor, and stop cleanly on host shutdown.
+
 ## Accepted residual risks (owner)
 
 - A process that holds a file open across the rename keeps writing into the moved folder. The re-hash

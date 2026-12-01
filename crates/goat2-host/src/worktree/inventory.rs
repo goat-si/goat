@@ -188,6 +188,16 @@ fn fold(p: &Path) -> String {
     }
 }
 
+/// Whether any registered project root equals or sits inside `key`.
+pub(crate) fn contains_project(project_roots: &[PathBuf], key: &Path) -> bool {
+    let key_folded = fold(&real(key));
+    let prefix = format!("{key_folded}{}", std::path::MAIN_SEPARATOR);
+    project_roots.iter().any(|root| {
+        let r = fold(&real(root));
+        r == key_folded || r.starts_with(&prefix)
+    })
+}
+
 /// v1 `WorktreeHolderGuard` path matching: threads whose recorded path, resolved through
 /// symlinks (missing tails kept), is the worktree or inside it. Case is folded except on Linux.
 pub fn threads_within<'a>(threads: &'a [BoundThread], key: &Path) -> Vec<&'a BoundThread> {
@@ -585,21 +595,64 @@ pub async fn host_cleanup_preview(
 /// rows, plus the snapshot ledger. A path that the row type cannot carry unchanged (over 4096 UTF-16
 /// units, or with leading/trailing whitespace that ProjectText would trim) is left out and
 /// `truncated` is set, as are rows past the list caps or past the 4 MiB inventory budget; the host
-/// never shortens a path. `sizeBytes`, `lastUsedAt` and `cleanup` come with the cleanup run (A2b).
+/// never shortens a path. `lastUsedAt` and `cleanup` come from the cleanup planner on the same
+/// scanned facts; `sizeBytes` stays null until the APFS-clone-aware measurement slice.
 pub async fn host_list_worktrees(
     host: &crate::core::Host,
     repo: Option<&Path>,
 ) -> Result<goat2_contracts::WorktreeInventory, InventoryError> {
     use goat2_contracts::{
-        InventoryTitle, IsoDateTime, McpThreadStatus, ProjectText, SafeInteger, ThreadId,
-        WorktreeInventory, WorktreeInventoryRow, WorktreeInventoryThread, WorktreeSnapshotRow,
-        limits::WORKTREE_INVENTORY_MAX_BYTES,
+        InventoryReason, InventoryTitle, IsoDateTime, McpThreadStatus, ProjectText, SafeInteger,
+        ThreadId, WorktreeInventory, WorktreeInventoryCleanup, WorktreeInventoryRow,
+        WorktreeInventoryThread, WorktreeSnapshotRow, limits::WORKTREE_INVENTORY_MAX_BYTES,
     };
     const MAX_ROWS: usize = 1000;
     const MAX_THREADS: usize = 200;
     const MAX_PATH: usize = 4096;
     let ctx = host_context(host)?;
-    let facts = scan(&Git::default(), &ctx, repo).await?;
+    let git = Git::default();
+    let facts = scan(&git, &ctx, repo).await?;
+    let now = super::snapshot::now_ms();
+    let cards = host.inner.store.cards();
+    let last_used = super::cleanup_run::last_used_times(&facts, &ctx, &cards, now).await;
+    let cleanup_by_path: HashMap<PathBuf, WorktreeInventoryCleanup> =
+        if let Some(rules) = super::cleanup_run::rules(&host.inner.settings.get()) {
+            let reason = |raw: &str| -> InventoryReason {
+                let mut s = String::new();
+                let mut units = 0;
+                for c in raw.chars() {
+                    let n = c.len_utf16();
+                    if units + n > 512 {
+                        break;
+                    }
+                    units += n;
+                    s.push(c);
+                }
+                if s.is_empty() {
+                    s.push_str("kept");
+                }
+                InventoryReason(s)
+            };
+            super::cleanup_run::plan_facts(host, &git, &ctx, &facts, &rules, now)
+                .await
+                .into_iter()
+                .map(|d| {
+                    let cleanup = match d.remove {
+                        Some(why) => WorktreeInventoryCleanup {
+                            planned: true,
+                            reason: reason(&why),
+                        },
+                        None => WorktreeInventoryCleanup {
+                            planned: false,
+                            reason: reason(&d.keep),
+                        },
+                    };
+                    (d.facts.entry.path, cleanup)
+                })
+                .collect()
+        } else {
+            HashMap::new()
+        };
     let projects: Vec<(PathBuf, goat2_contracts::ProjectId)> = match &host.inner.projects {
         Ok(projects) => projects
             .list(false)
@@ -694,8 +747,11 @@ pub async fn host_list_worktrees(
                 .find(|(root, _)| *root == repo_real)
                 .map(|(_, id)| id.clone()),
             size_bytes: None,
-            last_used_at: None,
-            cleanup: None,
+            last_used_at: last_used
+                .get(&e.path)
+                .copied()
+                .map(|ms| IsoDateTime(iso(ms))),
+            cleanup: cleanup_by_path.get(&e.path).cloned(),
         };
         let size = serde_json::to_vec(&row)
             .map(|v| v.len())
