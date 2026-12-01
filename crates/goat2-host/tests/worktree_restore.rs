@@ -413,6 +413,7 @@ async fn cleanup_then_status_and_restore_from_snapshot() {
             snooze_limited_threads: None,
             auto_resume_limited_threads: None,
             keep_awake_while_agents_work: None,
+            computer_use_enabled: None,
         })
         .await
         .unwrap();
@@ -665,6 +666,7 @@ async fn snapshot_conflict_and_passing_retry_and_fresh_mode_idempotency() {
             snooze_limited_threads: None,
             auto_resume_limited_threads: None,
             keep_awake_while_agents_work: None,
+            computer_use_enabled: None,
         })
         .await
         .unwrap();

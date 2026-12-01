@@ -17,9 +17,72 @@ use crate::api::{ErrorCode, SurfaceError};
 
 /// Bundle ids of the GOAT 2 apps whose grants computer use may use (release and Dev,
 /// scripts/build-dev-app.sh BUNDLE_ID). The manifest never lets the driver touch them either.
-/// Ad-hoc signatures are accepted (Dev has no Team ID): docs/gaps/cu-sign.md (CU-SIGN) says
-/// what Nightly/Prod must pin before they use computer use.
-pub const GOAT_APP_BUNDLE_IDS: &[&str] = &["si.goat.goat2", "si.goat.goat2.dev"];
+pub const GOAT_APP_BUNDLE_IDS: &[&str] = &[
+    "si.goat.goat2",
+    "si.goat.goat2.nightly",
+    "si.goat.goat2.dev",
+];
+
+/// GOAT's Apple Developer ID Team ID (shared between GOAT 1 and GOAT 2 for zero-regrant helper
+/// adoption and atomic helper installs).
+pub const GOAT_DEVELOPER_ID_TEAM: &str = "U9ATA49N28";
+
+/// Code signature identity extracted from an app bundle (`codesign -d --verbose=4`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeSignatureInfo {
+    pub bundle_id: String,
+    pub cdhash: String,
+    /// Apple Developer ID Team ID; None for ad-hoc signatures (`TeamIdentifier=not set`).
+    pub team_id: Option<String>,
+}
+
+/// A valid generation/cdhash token: non-empty ASCII alphanumerics only (no separators, no dots).
+pub fn is_valid_cdhash(cdhash: &str) -> bool {
+    !cdhash.is_empty() && cdhash.len() <= 128 && cdhash.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// Validates a Team ID (10 ASCII uppercase alphanumerics, or non-empty alphanumeric in tests)
+/// and bundle ID before interpolating into a macOS `codesign -R=` requirement string.
+pub fn team_requirement(team_id: &str, bundle_id: &str) -> Option<String> {
+    let valid_team = !team_id.is_empty()
+        && team_id.len() <= 32
+        && team_id.bytes().all(|b| b.is_ascii_alphanumeric());
+    let valid_bundle = !bundle_id.is_empty()
+        && bundle_id.len() <= 256
+        && bundle_id.contains('.')
+        && bundle_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+    if !valid_team || !valid_bundle {
+        return None;
+    }
+    Some(format!(
+        "anchor apple generic and certificate leaf[subject.OU] = \"{team_id}\" and identifier \"{bundle_id}\""
+    ))
+}
+
+/// Parses `Identifier=`, `CDHash=`, and `TeamIdentifier=` from `codesign -d --verbose=4` stderr.
+pub fn parse_codesign_verbose(stderr: &str) -> Option<CodeSignatureInfo> {
+    let field = |name: &str| {
+        stderr
+            .lines()
+            .find_map(|line| line.strip_prefix(name).map(str::trim))
+            .filter(|v| !v.is_empty())
+    };
+    let bundle_id = field("Identifier=")?.to_owned();
+    let cdhash = field("CDHash=")?.to_owned();
+    if !is_valid_cdhash(&cdhash) {
+        return None;
+    }
+    let team_id = field("TeamIdentifier=")
+        .filter(|t| *t != "not set")
+        .map(str::to_owned);
+    Some(CodeSignatureInfo {
+        bundle_id,
+        cdhash,
+        team_id,
+    })
+}
 
 /// Whose TCC grants count for this host.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,7 +173,7 @@ const TOOL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 /// private temp files, not pipes, so a descendant that inherited them cannot hold the host past
 /// the deadline waiting for end of file.
 #[cfg(target_os = "macos")]
-fn run_bounded(
+pub(crate) fn run_bounded(
     command: &mut std::process::Command,
     timeout: std::time::Duration,
 ) -> Option<std::process::Output> {
@@ -237,6 +300,70 @@ pub fn signed_bundle_id(app: &std::path::Path) -> Option<String> {
     (identifier.trim() == bundle_id).then_some(bundle_id)
 }
 
+/// Reads an app bundle's code signature details (`Identifier`, `CDHash`, `TeamIdentifier`) after
+/// verifying `Identifier == CFBundleIdentifier`. Does NOT run `--verify`; call
+/// [verify_signed_bundle] or [verify_bundle_signature_strict_deep] to check the cryptographic seal.
+#[cfg(target_os = "macos")]
+pub fn read_code_signature(app: &std::path::Path) -> Option<CodeSignatureInfo> {
+    let bundle_id = read_bundle_id(app)?;
+    let out = run_bounded(
+        std::process::Command::new("/usr/bin/codesign")
+            .args(["-d", "--verbose=4"])
+            .arg(app),
+        TOOL_TIMEOUT,
+    )?;
+    if !out.status.success() {
+        return None;
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let info = parse_codesign_verbose(&stderr)?;
+    (info.bundle_id == bundle_id).then_some(info)
+}
+
+/// Verifies an app bundle's cryptographic seal strictly and deeply (`--verify --strict --deep`),
+/// optionally enforcing a macOS designated requirement (`-R=<requirement>`).
+#[cfg(target_os = "macos")]
+pub fn verify_bundle_signature_strict_deep(
+    app: &std::path::Path,
+    requirement: Option<&str>,
+) -> bool {
+    let mut cmd = std::process::Command::new("/usr/bin/codesign");
+    cmd.args(["--verify", "--strict", "--deep"]);
+    if let Some(req) = requirement {
+        cmd.arg(format!("-R={req}"));
+    }
+    cmd.arg(app);
+    run_bounded(&mut cmd, TOOL_TIMEOUT).is_some_and(|out| out.status.success())
+}
+
+/// Verifies an app bundle strictly and deeply, checking `CFBundleIdentifier == Identifier`,
+/// optional `expected_bundle_id`, and optional `required_team` (via both `TeamIdentifier` and a
+/// macOS `-R=` designated requirement pinning `anchor apple generic` + `subject.OU` + `identifier`).
+/// Returns `Some(CodeSignatureInfo)` only when every check passes.
+#[cfg(target_os = "macos")]
+pub fn verify_signed_bundle(
+    app: &std::path::Path,
+    required_team: Option<&str>,
+    expected_bundle_id: Option<&str>,
+) -> Option<CodeSignatureInfo> {
+    let info = read_code_signature(app)?;
+    if let Some(want_id) = expected_bundle_id
+        && info.bundle_id != want_id
+    {
+        return None;
+    }
+    match required_team {
+        Some(team) => {
+            if info.team_id.as_deref() != Some(team) {
+                return None;
+            }
+            let req = team_requirement(team, &info.bundle_id)?;
+            verify_bundle_signature_strict_deep(app, Some(&req)).then_some(info)
+        }
+        None => verify_bundle_signature_strict_deep(app, None).then_some(info),
+    }
+}
+
 /// CFBundleExecutable of an app bundle (its main executable's file name).
 #[cfg(target_os = "macos")]
 pub fn bundle_executable(app: &std::path::Path) -> Option<String> {
@@ -341,9 +468,7 @@ impl PermissionStatus {
         }
         let (expected, expected_bundle) = match &self.helper {
             None => (*host_pid, host_bundle.as_str()),
-            Some(helper)
-                if super::driver::HELPER_BUNDLE_IDS.contains(&helper.bundle_id.as_str()) =>
-            {
+            Some(helper) if super::driver::is_accepted_helper_bundle_id(&helper.bundle_id) => {
                 (helper.pid, helper.bundle_id.as_str())
             }
             Some(_) => return false,
@@ -507,7 +632,7 @@ mod tests {
             other.helper = Some(helper(900, "si.goat.goat2.dev.computer-use"));
             assert!(!other.host_attributed(&app()), "{responsible}");
         }
-        // A helper that is not a GOAT 2 helper (GOAT 1's included).
+        // A helper that is not an accepted GOAT helper (GOAT 1 dev or unrelated bundle ids).
         for id in [
             "si.goat.desktop.dev.computer-use",
             "com.example.helper",
@@ -516,6 +641,15 @@ mod tests {
             let mut other = answer(true, true, 900);
             other.helper = Some(helper(900, id));
             assert!(!other.host_attributed(&app()), "{id}");
+        }
+        // Adopted GOAT 1 nightly and stable signed helpers are accepted when the host verified them.
+        for id in [
+            "si.goat.desktop.nightly.computer-use",
+            "si.goat.desktop.computer-use",
+        ] {
+            let mut shared = answer(true, true, 900);
+            shared.helper = Some(helper(900, id));
+            assert!(shared.host_attributed(&app()), "{id}");
         }
         // The host itself must run in a GOAT app.
         assert!(!status.host_attributed(&terminal()));

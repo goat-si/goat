@@ -53,6 +53,7 @@
       "snoozeLimitedThreads": false,
       "autoResumeLimitedThreads": false,
       "keepAwakeWhileAgentsWork": true,
+      "computerUseEnabled": true,
       "storageCleanup": {
         "worktreeKeepWhen": "uncommitted-changes",
         "worktreeAfterDays": 7,

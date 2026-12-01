@@ -37,6 +37,20 @@ crate::open_enum! {
     }
 }
 
+crate::open_enum! {
+    /// Where the active macOS computer use helper `.app` came from:
+    /// - `shared_goat1_nightly`: read-only adoption of GOAT 1 Nightly's signed helper
+    /// - `shared_goat1`: read-only adoption of GOAT 1 Stable's signed helper
+    /// - `installed`: GOAT 2's managed copy at its fixed user-data path
+    /// - `bundled`: bundled helper inside GOAT 2's app bundle
+    pub enum ComputerUseHelperSource => ComputerUseHelperSourceKnown {
+    SharedGoat1Nightly => "shared_goat1_nightly",
+    SharedGoat1 => "shared_goat1",
+    Installed => "installed",
+    Bundled => "bundled",
+    }
+}
+
 /// A system settings pane a person opens to grant a permission: its URL (1..=2048 characters, no
 /// whitespace, e.g. `x-apple.systempreferences:...?Privacy_Accessibility`) and display name
 /// (1..=128 characters, trimmed).
@@ -97,6 +111,50 @@ pub struct ComputerUsePermissions {
     #[ts(optional)]
     #[schemars(with = "ComputerUseGrantee")]
     pub grantee: Option<ComputerUseGrantee>,
+    /// Persisted computer use toggle (`HostSettings.computerUseEnabled`, default true). Absent on
+    /// older hosts; null is invalid.
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub enabled: Option<bool>,
+    /// Where the active computer use helper `.app` came from (`shared_goat1_nightly`,
+    /// `shared_goat1`, `installed`, `bundled`). Absent when running without a helper or on older
+    /// hosts; null is invalid.
+    #[ts(optional)]
+    #[schemars(with = "ComputerUseHelperSource")]
+    pub helper_source: Option<ComputerUseHelperSource>,
+    /// Absolute path to the active computer use helper `.app`. Absent when running without a
+    /// helper or on older hosts; null is invalid.
+    #[ts(optional)]
+    #[schemars(
+        with = "String",
+        length(min = 1, max = 4096),
+        regex(pattern = r"^[^\x00-\x1f\x7f-\x9f\u2028\u2029]+$")
+    )]
+    pub helper_path: Option<String>,
+    /// Path to reveal in Finder for drag-and-drop into System Settings (the helper `.app` when
+    /// active, else the enclosing GOAT app). Absent when unavailable; null is invalid.
+    #[ts(optional)]
+    #[schemars(
+        with = "String",
+        length(min = 1, max = 4096),
+        regex(pattern = r"^[^\x00-\x1f\x7f-\x9f\u2028\u2029]+$")
+    )]
+    pub show_in_finder_path: Option<String>,
+    /// True when applying newly granted permissions requires quitting and reopening GOAT (direct
+    /// app mode without a separate helper). False when the separate helper handles grant refresh
+    /// without restarting GOAT. Absent on older hosts; null is invalid.
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub needs_restart: Option<bool>,
+    /// Optional diagnostic note explaining helper adoption fallback, installer rollback, or
+    /// failure details (1..=1024 characters, plain line). Absent when none; null is invalid.
+    #[ts(optional)]
+    #[schemars(
+        with = "String",
+        length(min = 1, max = 1024),
+        regex(pattern = r"^[^\x00-\x1f\x7f-\x9f\u2028\u2029]+$")
+    )]
+    pub diagnostic_reason: Option<String>,
 }
 
 fn present_nullable<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
@@ -146,6 +204,18 @@ impl ComputerUsePermissions {
                     && (1..=128).contains(&g.name.encode_utf16().count())
                     && plain_line(&g.name)
             })
+            && self
+                .helper_path
+                .as_deref()
+                .is_none_or(|s| (1..=4096).contains(&chars(s)) && plain_line(s))
+            && self
+                .show_in_finder_path
+                .as_deref()
+                .is_none_or(|s| (1..=4096).contains(&chars(s)) && plain_line(s))
+            && self
+                .diagnostic_reason
+                .as_deref()
+                .is_none_or(|s| (1..=1024).contains(&chars(s)) && plain_line(s))
     }
 }
 
@@ -167,6 +237,42 @@ struct Wire {
         deserialize_with = "crate::serde_util::present_nonnull"
     )]
     grantee: Option<ComputerUseGrantee>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    enabled: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    helper_source: Option<ComputerUseHelperSource>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    helper_path: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    show_in_finder_path: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    needs_restart: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    diagnostic_reason: Option<String>,
 }
 
 impl Serialize for ComputerUsePermissions {
@@ -185,6 +291,12 @@ impl Serialize for ComputerUsePermissions {
             panes: self.panes.clone(),
             checked_at: self.checked_at,
             grantee: self.grantee.clone(),
+            enabled: self.enabled,
+            helper_source: self.helper_source.clone(),
+            helper_path: self.helper_path.clone(),
+            show_in_finder_path: self.show_in_finder_path.clone(),
+            needs_restart: self.needs_restart,
+            diagnostic_reason: self.diagnostic_reason.clone(),
         }
         .serialize(s)
     }
@@ -203,6 +315,12 @@ impl<'de> Deserialize<'de> for ComputerUsePermissions {
             panes: w.panes,
             checked_at: w.checked_at,
             grantee: w.grantee,
+            enabled: w.enabled,
+            helper_source: w.helper_source,
+            helper_path: w.helper_path,
+            show_in_finder_path: w.show_in_finder_path,
+            needs_restart: w.needs_restart,
+            diagnostic_reason: w.diagnostic_reason,
         };
         if v.valid() { Ok(v) } else { Err(bad()) }
     }

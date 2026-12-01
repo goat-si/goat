@@ -6,30 +6,83 @@
 # cua-cursor-theme}, Contents/Resources/notices), universal swiftc build for macOS 13, signing inside
 # out (driver binaries, then the helper with its entitlements), then codesign --verify --strict --deep.
 #
-#   scripts/build-computer-use-helper.sh [--channel dev]
+#   scripts/build-computer-use-helper.sh [--channel dev|nightly|stable] [--identity <id> | --ad-hoc]
 #
-# Prints the built helper's path. Only the dev channel builds today, and it is signed ad-hoc, as v1
-# allows for dev only: every ad-hoc build is a new app to macOS, so its Accessibility and Screen
-# Recording grants stop applying (v1 AD_HOC_WARNING, #1333). To keep grants across GOAT 2 (Dev)
-# rebuilds, the helper is cached by the hash of everything it is built from, in
-# ~/.cache/goat2/computer-use-helper/<channel>/<hash>/ (AGENTS.md scratch rules): an unchanged helper
-# is reused byte for byte, signature included. The key is this script, the Swift sources, Info.plist,
-# entitlements, the icon and the driver binaries; the Swift compiler is left out on purpose, so an
-# Xcode update does not rebuild the helper and drop its grants. Developer ID channels wait for docs/gaps/cu-sign.md.
+# Prints the built helper's path. Automatically uses GOAT's Developer ID Application identity
+# (team U9ATA49N28) when available in the login keychain (or explicitly via --identity /
+# GOAT2_MAC_SIGN_IDENTITY), with designated requirement pinning bundle id + team so rebuilds keep
+# Accessibility and Screen Recording grants. On machines without the Developer ID cert (or when
+# --ad-hoc / GOAT2_MAC_SIGN_IDENTITY="-" is passed on dev), falls back cleanly to ad-hoc signing.
+# Cached by the hash of everything it is built from (including signing mode) in
+# ~/.cache/goat2/computer-use-helper/<channel>/<hash>/.
 set -euo pipefail
 
+GOAT_TEAM_ID="U9ATA49N28"
 CHANNEL=dev
+SIGN_EXPLICIT="${GOAT2_MAC_SIGN_IDENTITY:-}"
+FORCE_AD_HOC=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --channel) CHANNEL="$2"; shift 2 ;;
+    --channel) CHANNEL="${2:-}"; shift 2 ;;
+    --identity) SIGN_EXPLICIT="${2:-}"; shift 2 ;;
+    --ad-hoc) FORCE_AD_HOC=1; SIGN_EXPLICIT="-"; shift ;;
     *) echo "build-computer-use-helper: unknown argument $1" >&2; exit 2 ;;
   esac
 done
 [[ "$(uname -s)" == Darwin ]] || { echo "build-computer-use-helper: the helper builds on macOS only" >&2; exit 1; }
 case "$CHANNEL" in
   dev) NAME="GOAT 2 Computer Use (Dev)"; BUNDLE_ID="si.goat.goat2.dev.computer-use" ;;
-  *) echo "build-computer-use-helper: channel $CHANNEL needs a Developer ID signature (docs/gaps/cu-sign.md); only dev builds today" >&2; exit 1 ;;
+  nightly) NAME="GOAT 2 Computer Use (Nightly)"; BUNDLE_ID="si.goat.goat2.nightly.computer-use" ;;
+  stable) NAME="GOAT 2 Computer Use"; BUNDLE_ID="si.goat.goat2.computer-use" ;;
+  *) echo "build-computer-use-helper: unknown channel $CHANNEL (expected dev, nightly, or stable)" >&2; exit 2 ;;
 esac
+
+# Resolve signing identity: explicit --ad-hoc / "-", explicit --identity, or auto-detect team U9ATA49N28.
+SIGN_IDENTITY="-"
+SIGN_TEAM=""
+SIGN_AUTO=0
+if [[ $FORCE_AD_HOC == 1 || "$SIGN_EXPLICIT" == "-" ]]; then
+  if [[ "$CHANNEL" != "dev" ]]; then
+    echo "build-computer-use-helper: channel $CHANNEL requires a Developer ID signature; --ad-hoc is dev-only" >&2
+    exit 1
+  fi
+  SIGN_IDENTITY="-"
+elif [[ -n "$SIGN_EXPLICIT" && "$SIGN_EXPLICIT" != "auto" ]]; then
+  IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+  MATCH_LINE="$(printf '%s\n' "$IDENTITIES" | awk -v want="$SIGN_EXPLICIT" '
+    match($0, /^[[:space:]]*[0-9]+\)[[:space:]]+([0-9A-Fa-f]{40})[[:space:]]+"([^"]+)"/) {
+      line = substr($0, RSTART, RLENGTH)
+      sub(/^[[:space:]]*[0-9]+\)[[:space:]]+/, "", line)
+      hash = toupper(substr(line, 1, 40))
+      name = substr(line, 43)
+      sub(/^"/, "", name); sub(/"$/, "", name)
+      if (name == want || hash == toupper(want)) { print name; exit }
+    }
+  ')"
+  if [[ -z "$MATCH_LINE" ]]; then
+    echo "build-computer-use-helper: requested signing identity '$SIGN_EXPLICIT' was not found in the keychain" >&2
+    exit 1
+  fi
+  SIGN_IDENTITY="$MATCH_LINE"
+  SIGN_TEAM="$(printf '%s' "$SIGN_IDENTITY" | sed -n 's/.*(\([A-Z0-9]\{10\}\))$/\1/p')"
+  if [[ -z "$SIGN_TEAM" ]]; then
+    echo "build-computer-use-helper: signing identity '$SIGN_IDENTITY' has no Team ID" >&2
+    exit 1
+  fi
+else
+  SIGN_AUTO=1
+  IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+  MATCH_LINE="$(printf '%s\n' "$IDENTITIES" | sed -n "s/^[[:space:]]*[0-9][0-9]*)[[:space:]]*[0-9A-Fa-f]\{40\}[[:space:]]*\"\(Developer ID Application: [^\"]*(${GOAT_TEAM_ID})\)\".*/\1/p" | head -n 1)"
+  if [[ -n "$MATCH_LINE" ]]; then
+    SIGN_IDENTITY="$MATCH_LINE"
+    SIGN_TEAM="$GOAT_TEAM_ID"
+  elif [[ "$CHANNEL" != "dev" ]]; then
+    echo "build-computer-use-helper: channel $CHANNEL requires a Developer ID Application identity for team $GOAT_TEAM_ID" >&2
+    exit 1
+  else
+    SIGN_IDENTITY="-"
+  fi
+fi
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="$REPO/apps/desktop/native/computer-use-helper"
@@ -48,10 +101,17 @@ inputs=("$0" "${sources[@]}" "$SRC/Info.plist" "$SRC/entitlements.plist" "$SRC/i
 for f in "${inputs[@]}"; do
   [[ -f "$f" ]] || { echo "build-computer-use-helper: missing input $f" >&2; exit 1; }
 done
-HASH="$( {
-  echo "channel=$CHANNEL name=$NAME id=$BUNDLE_ID version=$VERSION"
-  shasum -a 256 "${inputs[@]}" | awk '{print $1}'
-} | shasum -a 256 | cut -c1-24 )"
+
+compute_hash() {
+  local sign_key="$1"
+  {
+    echo "channel=$CHANNEL name=$NAME id=$BUNDLE_ID version=$VERSION sign=$sign_key"
+    shasum -a 256 "${inputs[@]}" | awk '{print $1}'
+  } | shasum -a 256 | cut -c1-24
+}
+
+SIGN_KEY="${SIGN_TEAM:-adhoc}"
+HASH="$(compute_hash "$SIGN_KEY")"
 CACHE="$HOME/.cache/goat2/computer-use-helper/$CHANNEL"
 FINAL="$CACHE/$HASH/$NAME.app"
 
@@ -67,18 +127,24 @@ done
 trap 'rmdir "$LOCK" 2>/dev/null || true' EXIT
 
 verify() {
-  local app="$1"
+  local app="$1" want_team="$2"
   [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null)" == "$BUNDLE_ID" ]] \
     && codesign --verify --strict --deep "$app" 2>/dev/null \
-    && [[ "$(env -i "$app/Contents/Resources/cua-driver/cua-driver" --version 2>/dev/null)" == "cua-driver $VERSION" ]]
+    && [[ "$(env -i "$app/Contents/Resources/cua-driver/cua-driver" --version 2>/dev/null)" == "cua-driver $VERSION" ]] \
+    || return 1
+  if [[ -n "$want_team" ]]; then
+    local got_team
+    got_team="$(codesign -dvvv "$app" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+    [[ "$got_team" == "$want_team" ]] || return 1
+  fi
 }
 
-if [[ -d "$FINAL" ]] && verify "$FINAL"; then
+if [[ -d "$FINAL" ]] && verify "$FINAL" "$SIGN_TEAM"; then
   echo "$FINAL"
   exit 0
 fi
 
-echo "==> building $NAME ($BUNDLE_ID, input $HASH)" >&2
+echo "==> building $NAME ($BUNDLE_ID, input $HASH, signing ${SIGN_TEAM:-ad-hoc})" >&2
 STAGE="$CACHE/$HASH.part"
 rm -rf "$STAGE" "$CACHE/$HASH"
 APP="$STAGE/$NAME.app"
@@ -98,11 +164,20 @@ for slice in arm64 x86_64; do
 done
 lipo -create -output "$C/MacOS/$NAME" "$STAGE/work/helper-arm64" "$STAGE/work/helper-x86_64"
 
-# Info.plist (v1 renderHelperInfoPlist): a dev helper serves any parent of this user (ad-hoc has no
-# team to check a parent against).
-sed -e "s|@APP_NAME@|$NAME|g" -e "s|@BUNDLE_ID@|$BUNDLE_ID|g" -e "s|@VERSION@|$VERSION|g" \
-  -e "s|@ALLOW_ANY_PARENT@|<true/>|g" "$SRC/Info.plist" > "$C/Info.plist"
-plutil -lint "$C/Info.plist" >/dev/null
+write_info_plist() {
+  local allow_any="$1"
+  sed -e "s|@APP_NAME@|$NAME|g" -e "s|@BUNDLE_ID@|$BUNDLE_ID|g" -e "s|@VERSION@|$VERSION|g" \
+    -e "s|@ALLOW_ANY_PARENT@|$allow_any|g" "$SRC/Info.plist" > "$C/Info.plist"
+  plutil -lint "$C/Info.plist" >/dev/null
+}
+
+# Info.plist (v1 renderHelperInfoPlist): dev or ad-hoc serves any parent of this user; release
+# Developer ID helpers enforce Team ID parent verification.
+if [[ "$CHANNEL" == "dev" || -z "$SIGN_TEAM" ]]; then
+  write_info_plist "<true/>"
+else
+  write_info_plist "<false/>"
+fi
 
 # Icon (v1: sips into an iconset, then iconutil).
 ICONSET="$STAGE/work/AppIcon.iconset"
@@ -114,15 +189,49 @@ done
 iconutil -c icns "$ICONSET" -o "$C/Resources/AppIcon.icns"
 rm -rf "$STAGE/work"
 
+sign_adhoc() {
+  echo "WARNING: $NAME is signed ad-hoc; a new build of it loses its Accessibility and Screen Recording grants (remove the old rows in System Settings, then allow the new one)." >&2
+  for bin in cua-driver cua-cursor-theme; do
+    codesign --force --options runtime --sign - "$C/Resources/cua-driver/$bin"
+  done
+  codesign --force --options runtime --sign - --entitlements "$SRC/entitlements.plist" "$APP"
+}
+
+sign_developer_id() {
+  local req
+  req="=designated => identifier \"$BUNDLE_ID\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$SIGN_TEAM\""
+  for bin in cua-driver cua-cursor-theme; do
+    codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$C/Resources/cua-driver/$bin"
+  done
+  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" --entitlements "$SRC/entitlements.plist" --requirements "$req" "$APP"
+}
+
 # Inside out: driver binaries, then the helper with its entitlements (v1 signComputerUseHelper).
-echo "WARNING: $NAME is signed ad-hoc; a new build of it loses its Accessibility and Screen Recording grants (remove the old rows in System Settings, then allow the new one)." >&2
-for bin in cua-driver cua-cursor-theme; do
-  codesign --force --options runtime --sign - "$C/Resources/cua-driver/$bin"
-done
-codesign --force --options runtime --sign - --entitlements "$SRC/entitlements.plist" "$APP"
-verify "$APP" || { echo "build-computer-use-helper: the built helper does not verify" >&2; exit 1; }
+if [[ -n "$SIGN_TEAM" ]]; then
+  if ! sign_developer_id; then
+    if [[ $SIGN_AUTO == 1 && "$CHANNEL" == "dev" ]]; then
+      echo "WARNING: Developer ID keychain signing unavailable for $NAME; falling back cleanly to ad-hoc signing." >&2
+      SIGN_TEAM=""
+      SIGN_IDENTITY="-"
+      SIGN_KEY="adhoc"
+      HASH="$(compute_hash "$SIGN_KEY")"
+      FINAL="$CACHE/$HASH/$NAME.app"
+      write_info_plist "<true/>"
+      sign_adhoc
+    else
+      echo "build-computer-use-helper: Developer ID signing failed" >&2
+      rm -rf "$STAGE"
+      exit 1
+    fi
+  fi
+else
+  sign_adhoc
+fi
+
+verify "$APP" "$SIGN_TEAM" || { echo "build-computer-use-helper: the built helper does not verify" >&2; rm -rf "$STAGE"; exit 1; }
 
 mkdir -p "$CACHE/$HASH"
+rm -rf "$FINAL"
 mv "$APP" "$FINAL"
 rm -rf "$STAGE"
 # Keep the two newest builds per channel.

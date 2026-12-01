@@ -838,6 +838,16 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "bool")]
         keep_awake_while_agents_work: Option<bool>,
+        /// Sets [crate::HostSettings::computer_use_enabled]. Absent leaves it; null is invalid.
+        /// A person's setting: when false, computer use fails closed on the host.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        computer_use_enabled: Option<bool>,
         /// Sets [crate::HostSettings::new_worktrees_start_from_origin]. Absent leaves it as it is;
         /// null is invalid.
         #[serde(

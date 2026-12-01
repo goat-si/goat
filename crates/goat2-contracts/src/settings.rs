@@ -112,6 +112,13 @@ pub struct HostSettings {
     /// machine awake only where `host_status.keepAwakeWhileAgentsWork` says it can.
     #[serde(default = "default_true")]
     pub keep_awake_while_agents_work: bool,
+    /// Whether computer use is enabled on this host (default true; persisted in settings.json).
+    /// When false, computer use requests fail closed without launching or touching desktop apps.
+    /// Optional in TypeScript (`computerUseEnabled?: boolean`) so additive consumers stay
+    /// source-compatible; the host always serializes it and older files decode it as true.
+    #[serde(default = "default_true")]
+    #[ts(as = "Option<bool>", optional)]
+    pub computer_use_enabled: bool,
 }
 
 fn default_goat_bot_alerts() -> GoatBotAlerts {
@@ -177,6 +184,7 @@ impl Default for HostSettings {
             snooze_limited_threads: false,
             auto_resume_limited_threads: false,
             keep_awake_while_agents_work: true,
+            computer_use_enabled: true,
         }
     }
 }
@@ -234,6 +242,8 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         auto_resume_limited_threads: bool,
         #[serde(default = "default_true")]
         keep_awake_while_agents_work: bool,
+        #[serde(default = "default_true")]
+        computer_use_enabled: bool,
     }
     let f = FileSettings::deserialize(d)?;
     Ok(HostSettings {
@@ -252,6 +262,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         snooze_limited_threads: f.snooze_limited_threads,
         auto_resume_limited_threads: f.auto_resume_limited_threads,
         keep_awake_while_agents_work: f.keep_awake_while_agents_work,
+        computer_use_enabled: f.computer_use_enabled,
     })
 }
 

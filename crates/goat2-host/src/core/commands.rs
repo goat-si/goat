@@ -994,9 +994,14 @@ async fn handle_merge_back_inner(
     // the driver again, so a grant turned on since is never hidden behind a cached answer).
     if matches!(frame, Command::ComputerUsePermissions { .. }) && crate::cua::status::serves() {
         crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
-        let launch = crate::cua::status::launch_for(&host.inner.opts.data_dir);
+        let enabled = host.inner.settings.get().computer_use_enabled;
+        let busy = crate::cua::driver::is_helper_busy();
+        let (launch, diagnostic) =
+            crate::cua::status::resolve_launch_for(&host.inner.opts.data_dir, busy).await;
         return Ok(CommandValue {
-            computer_use_permissions: Some(crate::cua::status::read(launch).await),
+            computer_use_permissions: Some(
+                crate::cua::status::read_with_meta(launch, enabled, diagnostic).await,
+            ),
             ..CommandValue::default()
         });
     }
@@ -3684,6 +3689,7 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             snooze_limited_threads,
             auto_resume_limited_threads,
             keep_awake_while_agents_work,
+            computer_use_enabled,
             ..
         } => {
             host.inner
@@ -3746,6 +3752,10 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     // C5-35: a person's setting; this UI-socket frame is the only way to change it.
                     if let Some(on) = keep_awake_while_agents_work {
                         s.keep_awake_while_agents_work = on;
+                    }
+                    // Computer Use master toggle (default true; persisted in settings.json).
+                    if let Some(on) = computer_use_enabled {
+                        s.computer_use_enabled = on;
                     }
                 })
                 .map_err(|why| command_error(Reason::NotAllowed, why))?;

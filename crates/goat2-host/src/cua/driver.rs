@@ -80,8 +80,22 @@ pub const HELPER_ENV: &str = "GOAT2_CUA_HELPER";
 /// scripts/build-computer-use-helper.sh. Their grants are the ones computer use counts.
 pub const HELPER_BUNDLE_IDS: &[&str] = &[
     "si.goat.goat2.dev.computer-use",
+    "si.goat.goat2.nightly.computer-use",
     "si.goat.goat2.computer-use",
 ];
+
+/// Bundle ids of GOAT 1's signed computer use helpers eligible for read-only zero-regrant adoption
+/// (only accepted after Developer ID team `U9ATA49N28` + strict deep signature + pinned driver +
+/// protocol 1 greeting verification).
+pub const GOAT1_SHARED_HELPER_BUNDLE_IDS: &[&str] = &[
+    "si.goat.desktop.nightly.computer-use",
+    "si.goat.desktop.computer-use",
+];
+
+/// True when `bundle_id` is either a GOAT 2 helper or an eligible GOAT 1 shared helper.
+pub fn is_accepted_helper_bundle_id(bundle_id: &str) -> bool {
+    HELPER_BUNDLE_IDS.contains(&bundle_id) || GOAT1_SHARED_HELPER_BUNDLE_IDS.contains(&bundle_id)
+}
 
 /// The helper app that holds computer use's TCC grants and runs the driver as its own child
 /// (v1's packaged path): the host starts its executable in --mcp mode.
@@ -90,6 +104,7 @@ pub struct HelperApp {
     pub app: PathBuf,
     pub executable: PathBuf,
     pub bundle_id: String,
+    pub source: super::helper::HelperSource,
 }
 
 impl HelperApp {
@@ -107,6 +122,7 @@ impl HelperApp {
             app: app.to_path_buf(),
             executable,
             bundle_id,
+            source: super::helper::HelperSource::Bundled,
         })
     }
 
@@ -121,13 +137,29 @@ impl HelperApp {
     }
 }
 
-/// The person-facing name of a GOAT 2 helper by its bundle id.
+/// The person-facing name of a computer use helper by its bundle id.
 pub fn helper_display_name(bundle_id: &str) -> &'static str {
-    if bundle_id.ends_with(".dev.computer-use") {
-        "GOAT 2 Computer Use (Dev)"
-    } else {
-        "GOAT 2 Computer Use"
+    match bundle_id {
+        "si.goat.desktop.nightly.computer-use" | "si.goat.desktop.computer-use" => {
+            "GOAT Computer Use"
+        }
+        "si.goat.goat2.dev.computer-use" => "GOAT 2 Computer Use (Dev)",
+        "si.goat.goat2.nightly.computer-use" => "GOAT 2 Computer Use (Nightly)",
+        _ if bundle_id.ends_with(".dev.computer-use") => "GOAT 2 Computer Use (Dev)",
+        _ => "GOAT 2 Computer Use",
     }
+}
+
+/// Finds a verified GOAT 2 helper bundle inside `<app>/Contents/Helpers/`.
+pub(crate) fn find_bundled_helper(app: &Path) -> Option<HelperApp> {
+    let helpers = app.join("Contents").join("Helpers");
+    let mut found: Vec<PathBuf> = std::fs::read_dir(&helpers)
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "app"))
+        .collect();
+    found.sort();
+    found.iter().find_map(|p| HelperApp::at(p))
 }
 
 /// The helper a host uses: in a packaged host, the GOAT 2 helper in its own app's
@@ -136,16 +168,7 @@ pub fn helper_display_name(bundle_id: &str) -> &'static str {
 fn find_helper(host_exe: Option<&Path>, env: Option<std::ffi::OsString>) -> Option<HelperApp> {
     let host_exe = host_exe?;
     match enclosing_bundle(host_exe) {
-        Some(app) => {
-            let helpers = app.join("Contents").join("Helpers");
-            let mut found: Vec<PathBuf> = std::fs::read_dir(&helpers)
-                .ok()?
-                .filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| p.extension().is_some_and(|e| e == "app"))
-                .collect();
-            found.sort();
-            found.iter().find_map(|p| HelperApp::at(p))
-        }
+        Some(app) => find_bundled_helper(&app),
         None => env
             .filter(|v| !v.is_empty())
             .and_then(|p| HelperApp::at(Path::new(&p))),
@@ -153,7 +176,7 @@ fn find_helper(host_exe: Option<&Path>, env: Option<std::ffi::OsString>) -> Opti
 }
 
 /// The `.app` a path lies in (`<X>.app/Contents/...`), outermost first.
-fn enclosing_bundle(path: &Path) -> Option<PathBuf> {
+pub(crate) fn enclosing_bundle(path: &Path) -> Option<PathBuf> {
     let mut built = PathBuf::new();
     let parts: Vec<_> = path.components().collect();
     for (i, part) in parts.iter().enumerate() {
@@ -180,6 +203,46 @@ pub struct DriverLaunch {
 }
 
 impl DriverLaunch {
+    /// Full async resolution for a host: tries read-only GOAT 1 helper adoption (Nightly then
+    /// Stable, verified by team `U9ATA49N28` + pinned driver + protocol 1 hello), then GOAT 2's
+    /// atomic managed helper installer at `<data_dir>/computer-use-helper/GOAT Computer Use.app`,
+    /// falling back cleanly to the bundled helper in `Contents/Helpers/`. Returns the resolved
+    /// launch (if any) and an optional diagnostic note.
+    pub async fn resolve_for_host(
+        data_dir: &Path,
+        state_dir: impl Into<PathBuf>,
+        busy: bool,
+    ) -> (Option<Self>, Option<String>) {
+        let state_dir = state_dir.into();
+        let host_exe = std::env::current_exe().ok();
+        let home_dir = std::env::var_os("HOME").map(PathBuf::from);
+        let helper_env = std::env::var_os(HELPER_ENV);
+        let driver_env = std::env::var_os(DRIVER_ENV);
+        let resolution = super::helper::resolve_helper(
+            data_dir,
+            host_exe.as_deref(),
+            home_dir.as_deref(),
+            helper_env.as_deref(),
+            busy,
+        )
+        .await;
+        if let Some(helper) = resolution.helper {
+            return (
+                Some(Self::through(helper, state_dir)),
+                resolution.diagnostic_reason,
+            );
+        }
+        if host_exe.as_deref().and_then(enclosing_bundle).is_some() {
+            return (None, resolution.diagnostic_reason);
+        }
+        let launch = choose_executable(host_exe.as_deref(), driver_env).map(|executable| Self {
+            executable,
+            state_dir,
+            helper: None,
+        });
+        (launch, resolution.diagnostic_reason)
+    }
+
     /// The driver this host uses: the one shipped beside goat2-host when there is one; a host in
     /// an app bundle never runs a driver an inherited environment names; any other host may use
     /// [DRIVER_ENV] ([choose_executable]). None when computer use has no driver here.
@@ -383,6 +446,11 @@ impl HelperHello {
         if value.get("type").and_then(Value::as_str) != Some("hello") {
             return None;
         }
+        if value.get("protocol").and_then(Value::as_u64)
+            != Some(super::helper::HELPER_PROTOCOL_VERSION)
+        {
+            return None;
+        }
         Some(Self {
             pid: u32::try_from(value.get("pid")?.as_u64()?).ok()?,
             bundle_id: value.get("bundleId")?.as_str()?.to_owned(),
@@ -394,6 +462,30 @@ impl HelperHello {
 /// driver starts, so it is normally already there).
 const HELLO_WAIT: Duration = Duration::from_secs(2);
 
+/// Count of currently running drivers launched through a helper app. Used to tell the managed
+/// helper installer whether a helper is busy so it never swaps binaries under an active session.
+static ACTIVE_HELPERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// True while at least one driver launched through a computer use helper is active in this host.
+pub fn is_helper_busy() -> bool {
+    ACTIVE_HELPERS.load(std::sync::atomic::Ordering::SeqCst) > 0
+}
+
+struct ActiveHelperGuard;
+
+impl ActiveHelperGuard {
+    fn acquire() -> Self {
+        ACTIVE_HELPERS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for ActiveHelperGuard {
+    fn drop(&mut self) {
+        ACTIVE_HELPERS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// A running driver. Dropping it kills the child; [CuaDriver::shutdown] closes it cleanly.
 pub struct CuaDriver {
     client: RunningService<RoleClient, ()>,
@@ -404,6 +496,7 @@ pub struct CuaDriver {
     /// The helper's process group, ended with the driver (v1 ComputerUseHelper.ts:161-179 starts
     /// the helper detached and kills -pid; H2+H3 review P2-3).
     _group: Option<ProcessGroup>,
+    _active_helper: Option<ActiveHelperGuard>,
 }
 
 /// A child started as the leader of its own process group: dropping this sends SIGKILL to the
@@ -485,6 +578,7 @@ impl CuaDriver {
             // whole group when this host goes, and so does [ProcessGroup].
             command.process_group(0);
         }
+        let _active_helper = launch.helper.is_some().then(ActiveHelperGuard::acquire);
         let (transport, stderr) = TokioChildProcess::builder(command)
             .stderr(Stdio::piped())
             .spawn()
@@ -547,6 +641,7 @@ impl CuaDriver {
             version,
             helper,
             _group: group,
+            _active_helper,
         };
         if driver.version != pin::DRIVER_VERSION {
             let got = driver.version.clone();

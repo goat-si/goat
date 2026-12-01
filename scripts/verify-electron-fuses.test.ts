@@ -21,7 +21,9 @@ import {
 import { applyElectronFuses } from "../apps/desktop/scripts/set-electron-fuses.ts";
 import {
   classifyMacEntitlementRole,
+  GOAT_DEVELOPER_ID_TEAM,
   MAC_ENTITLEMENT_FILENAMES,
+  resolveMacSignIdentity,
   resolveMacSigningOptions,
   selectMacEntitlementsPath,
 } from "../apps/desktop/scripts/sign-macos-ad-hoc.ts";
@@ -372,6 +374,62 @@ describe("ASAR packaging and ElectronAsarIntegrity verification", () => {
     const leftover = verifyAsarBundleIntegrity(appDir);
     assert.equal(leftover.ok, false);
     assert.ok(leftover.issues.some((i) => i.includes("unpacked Resources/app")));
+  });
+
+  it("auto-selects GOAT Developer ID team U9ATA49N28 and falls back cleanly to ad-hoc", () => {
+    assert.equal(GOAT_DEVELOPER_ID_TEAM, "U9ATA49N28");
+    const sampleIdentities = [
+      `  1) AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA "Apple Development: Test (OTHERTEAM1)"`,
+      `  2) BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB "Developer ID Application: Other Co (OTHERTEAM2)"`,
+      `  3) CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC "Developer ID Application: Lidge AI Inc. (U9ATA49N28)"`,
+      `     3 valid identities found`,
+    ].join("\n");
+
+    const autoFound = resolveMacSignIdentity({ findIdentityOutput: sampleIdentities });
+    assert.deepEqual(autoFound, {
+      mode: "certificate",
+      identity: "Developer ID Application: Lidge AI Inc. (U9ATA49N28)",
+      team: "U9ATA49N28",
+      explicit: false,
+    });
+
+    const autoFallback = resolveMacSignIdentity({
+      findIdentityOutput: `  1) AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA "Developer ID Application: Other Co (OTHERTEAM2)"\n`,
+    });
+    assert.deepEqual(autoFallback, {
+      mode: "ad-hoc",
+      identity: "-",
+      team: undefined,
+      explicit: false,
+    });
+
+    const explicitAdHoc = resolveMacSignIdentity({
+      explicit: "-",
+      findIdentityOutput: sampleIdentities,
+    });
+    assert.deepEqual(explicitAdHoc, {
+      mode: "ad-hoc",
+      identity: "-",
+      team: undefined,
+      explicit: true,
+    });
+
+    const explicitByHash = resolveMacSignIdentity({
+      explicit: "cccccccccccccccccccccccccccccccccccccccc",
+      findIdentityOutput: sampleIdentities,
+    });
+    assert.deepEqual(explicitByHash, {
+      mode: "certificate",
+      identity: "Developer ID Application: Lidge AI Inc. (U9ATA49N28)",
+      team: "U9ATA49N28",
+      explicit: true,
+    });
+
+    const missingExplicit = resolveMacSignIdentity({
+      explicit: "Developer ID Application: Missing (ZZZZZZZZZZ)",
+      findIdentityOutput: sampleIdentities,
+    });
+    assert.equal(missingExplicit.mode, "error");
   });
 
   it("CLI exits 0 on the repository static audit", () => {

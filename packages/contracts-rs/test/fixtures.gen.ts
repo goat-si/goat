@@ -4650,6 +4650,7 @@ export const host_frame__settings = {
   "settings": {
     "agentToolListing": "core",
     "autoResumeLimitedThreads": false,
+    "computerUseEnabled": true,
     "disabledBuiltInSkills": [],
     "disabledGlobalSkills": [],
     "enableAgentThemeWrites": false,
@@ -5051,6 +5052,7 @@ export const host_settings_file__example = {
   "settings": {
     "agentToolListing": "core",
     "autoResumeLimitedThreads": false,
+    "computerUseEnabled": true,
     "disabledBuiltInSkills": [],
     "disabledGlobalSkills": [],
     "enableAgentThemeWrites": false,
@@ -5110,6 +5112,7 @@ export const host_settings_file__future_values = {
   "settings": {
     "agentToolListing": "full",
     "autoResumeLimitedThreads": false,
+    "computerUseEnabled": true,
     "disabledBuiltInSkills": [
       "goat-docs"
     ],

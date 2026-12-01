@@ -2995,6 +2995,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "computerUseEnabled": {
+          "description": "Sets [crate::HostSettings::computer_use_enabled]. Absent leaves it; null is invalid.\nA person's setting: when false, computer use fails closed on the host.",
+          "type": "boolean"
+        },
         "disabledBuiltInSkills": {
           "description": "Sets [crate::HostSettings::disabled_built_in_skills]. Absent leaves it as it is; null is invalid.",
           "items": {

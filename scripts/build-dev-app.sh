@@ -4,13 +4,17 @@
 #   -> Electron.app renamed to "GOAT 2 (Dev).app", bundle id si.goat.goat2.dev, ad-hoc signed.
 # Identity (structure/10_processes.md): data ~/.goat2-dev, host port 3873, nothing shared with GOAT v1.
 #
-# Usage: scripts/build-dev-app.sh [--no-install] [--no-open] [--with-tests | --skip-tests]
+# Usage: scripts/build-dev-app.sh [--no-install] [--no-open] [--with-tests | --skip-tests] [--sign-identity <id> | --ad-hoc]
 #   (default)     build origin/goat2 and install it here
 #   --no-install  build the checkout this script lives in, into build/goat2-dev/ (lane testing)
 #   --no-open     do not relaunch the app after installing (it is relaunched only if it was running)
 #   --with-tests  also run the full test gate before building: pnpm -r typecheck, cargo test --workspace --locked
 #                 and the macOS real-FSEvents test (opt-in since owner 2026-12-01, 3-tier smart verification)
 #   --skip-tests  the default; accepted so callers can say it explicitly
+#   --sign-identity <id>  sign app, goat2-host, and helper with this codesigning identity (or "auto" to
+#                 prefer GOAT Developer ID team U9ATA49N28 and fall back cleanly to ad-hoc; also via
+#                 GOAT2_MAC_SIGN_IDENTITY)
+#   --ad-hoc      force ad-hoc signing (equivalent to --sign-identity -)
 #   --build-sha <sha> --out-tag <tag>  internal, the remote half: build <sha> in ~/.cache/goat2/devbuild
 #                 and hand the app over in ~/.cache/goat2/devbuild_out/<tag>/
 #
@@ -38,12 +42,19 @@ OPEN=1
 RUN_TESTS=0
 BUILD_SHA=""
 OUT_TAG_ARG=""
+SIGN_IDENTITY_ARG="${GOAT2_MAC_SIGN_IDENTITY:-}"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --no-install) INSTALL=0 ;;
     --no-open) OPEN=0 ;;
     --with-tests) RUN_TESTS=1 ;;
     --skip-tests) RUN_TESTS=0 ;;
+    --ad-hoc) SIGN_IDENTITY_ARG="-" ;;
+    --sign-identity)
+      SIGN_IDENTITY_ARG="${2:-}"
+      [[ -n "$SIGN_IDENTITY_ARG" ]] || { echo "--sign-identity needs an identity name, SHA-1, 'auto', or '-'" >&2; exit 2; }
+      shift
+      ;;
     --build-sha)
       BUILD_SHA="${2:-}"
       [[ "$BUILD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "--build-sha needs a full commit SHA" >&2; exit 2; }
@@ -59,6 +70,12 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
+
+if [[ -n "$SIGN_IDENTITY_ARG" && "$SIGN_IDENTITY_ARG" != "-" && "$SIGN_IDENTITY_ARG" != "auto" ]]; then
+  # Reject newlines, quotes, and shell metacharacters (prevents injection across local/SSH signing).
+  [[ "$SIGN_IDENTITY_ARG" =~ ^[A-Za-z0-9.,:_\(\)/+[:space:]@-]+$ ]] \
+    || { echo "invalid --sign-identity / GOAT2_MAC_SIGN_IDENTITY value: contains unsupported characters" >&2; exit 2; }
+fi
 
 [[ "$(uname -s)" == "Darwin" ]] || { echo "GOAT 2 (Dev) packaging is macOS only" >&2; exit 1; }
 # GOAT2_DEV_INSPECT=1 builds an app that still accepts a Node inspector (--inspect, SIGUSR1); by default
@@ -354,11 +371,29 @@ if [[ $INSTALL == 1 ]]; then
     ssh -o BatchMode=yes "$BUILD_HOST" "mkdir -p .cache/goat2 && cat > $REMOTE_SCRIPT" < "${BASH_SOURCE[0]}"
     TEST_FLAG="--skip-tests"
     [[ $RUN_TESTS == 1 ]] && TEST_FLAG="--with-tests"
-    # Login shell for the build host's PATH (node, pnpm, cargo, kache); stdin closed so no build step
-    # can read from this ssh session. The build host serialises its own builds with its build lock and
-    # hands the app over in a folder only this run uses.
-    ssh -o BatchMode=yes "$BUILD_HOST" \
-      "zsh -l -c 'GOAT2_DEV_INSPECT=$GOAT2_DEV_INSPECT bash \$HOME/$REMOTE_SCRIPT --build-sha $SHA --out-tag $OUT_TAG $TEST_FLAG' < /dev/null; rc=\$?; rm -f \$HOME/$REMOTE_SCRIPT; exit \$rc"
+    # Login shell for the build host's PATH (node, pnpm, cargo, kache). Pass the remote invocation
+    # over stdin without nested shell quoting layers (matching prune_devbuild_remote); the build
+    # script itself still runs with `< /dev/null` so no build step reads from ssh.
+    {
+      printf 'GOAT2_DEV_INSPECT=%q\n' "$GOAT2_DEV_INSPECT"
+      printf 'REMOTE_SCRIPT=%q\n' "$REMOTE_SCRIPT"
+      printf 'SHA=%q\n' "$SHA"
+      printf 'OUT_TAG=%q\n' "$OUT_TAG"
+      printf 'TEST_FLAG=%q\n' "$TEST_FLAG"
+      printf 'SIGN_IDENTITY_ARG=%q\n' "$SIGN_IDENTITY_ARG"
+      cat <<'REMOTE_BUILD_EOF'
+args=(--build-sha "$SHA" --out-tag "$OUT_TAG" "$TEST_FLAG")
+if [[ "$SIGN_IDENTITY_ARG" == "-" ]]; then
+  args+=(--ad-hoc)
+elif [[ -n "$SIGN_IDENTITY_ARG" ]]; then
+  args+=(--sign-identity "$SIGN_IDENTITY_ARG")
+fi
+GOAT2_DEV_INSPECT="$GOAT2_DEV_INSPECT" bash "$HOME/$REMOTE_SCRIPT" "${args[@]}" < /dev/null
+rc=$?
+rm -f "$HOME/$REMOTE_SCRIPT"
+exit $rc
+REMOTE_BUILD_EOF
+    } | ssh -o BatchMode=yes "$BUILD_HOST" "zsh -l -s"
     STAGE="$(mktemp -d "${TMPDIR:-/tmp}/goat2-devbuild-fetch.XXXXXX")"
     echo "==> copying the app back from $BUILD_HOST"
     rsync -a --delete "$BUILD_HOST:$OUT_ROOT/$OUT_TAG/" "$STAGE/"
@@ -544,7 +579,13 @@ CUA_DRIVER_DIR="$(dirname "$CUA_DRIVER_BIN")"
 # grants) across GOAT 2 (Dev) rebuilds. It runs in place from Contents/Helpers (v1 runs ad-hoc
 # helpers in place) and is never re-signed by the app signing below.
 echo "==> computer use helper"
-CU_HELPER="$("$REPO/scripts/build-computer-use-helper.sh" --channel dev)" \
+HELPER_SIGN_ARGS=(--channel dev)
+if [[ "$SIGN_IDENTITY_ARG" == "-" ]]; then
+  HELPER_SIGN_ARGS+=(--ad-hoc)
+elif [[ -n "$SIGN_IDENTITY_ARG" && "$SIGN_IDENTITY_ARG" != "auto" ]]; then
+  HELPER_SIGN_ARGS+=(--identity "$SIGN_IDENTITY_ARG")
+fi
+CU_HELPER="$("$REPO/scripts/build-computer-use-helper.sh" "${HELPER_SIGN_ARGS[@]}")" \
   || { echo "the computer use helper could not be built: not building $APP_NAME" >&2; exit 1; }
 CU_HELPER_NAME="$(basename "$CU_HELPER")"
 CU_HELPER_ID="si.goat.goat2.dev.computer-use"
@@ -652,9 +693,22 @@ ditto "$HELPER_DEPLOY/node_modules" "$RES/engine-helper/node_modules"
 echo "==> Electron fuses (6 security locks; Node inspector off unless GOAT2_DEV_INSPECT=1; B1 RunAsNode configurable)"
 node apps/desktop/scripts/set-electron-fuses.ts "$APP"
 
-echo "==> ad-hoc signing (@electron/osx-sign, 4-plist minimal macOS entitlements)"
-node apps/desktop/scripts/sign-macos-ad-hoc.ts "$APP"
+echo "==> macOS signing (@electron/osx-sign + goat2-host, Developer ID U9ATA49N28 auto with ad-hoc fallback, 4-plist minimal entitlements)"
+SIGN_APP_ARGS=("$APP")
+if [[ "$SIGN_IDENTITY_ARG" == "-" ]]; then
+  SIGN_APP_ARGS+=(--ad-hoc)
+elif [[ -n "$SIGN_IDENTITY_ARG" && "$SIGN_IDENTITY_ARG" != "auto" ]]; then
+  SIGN_APP_ARGS+=(--identity "$SIGN_IDENTITY_ARG")
+fi
+node apps/desktop/scripts/sign-macos-ad-hoc.ts "${SIGN_APP_ARGS[@]}"
 codesign --verify --deep --strict "$APP"
+codesign --verify --strict "$RES/bin/goat2-host"
+APP_TEAM="$(codesign -dvvv "$APP" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+HOST_TEAM="$(codesign -dvvv "$RES/bin/goat2-host" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+if [[ -n "$APP_TEAM" && "$APP_TEAM" != "not set" && "$HOST_TEAM" != "$APP_TEAM" ]]; then
+  echo "goat2-host TeamIdentifier '$HOST_TEAM' does not match $APP_NAME TeamIdentifier '$APP_TEAM': not installing" >&2
+  exit 1
+fi
 
 echo "==> verifying Electron fuses, ASAR integrity, and 4-plist minimal entitlements"
 VERIFY_FUSES_ARGS=(--app "$APP")

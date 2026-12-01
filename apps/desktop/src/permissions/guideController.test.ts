@@ -17,6 +17,29 @@ it("authorizes only an existing helper within the app, or the app for local requ
       for (const bad of [join(app, "Contents/Helpers/Escape.app"), join(app, "Contents/Helpers/../../../Outside.app"), join(app, "Contents/Helpers/Missing.app"), join(app, "Contents/Helpers/NotApp")]) assert.equal(isTrustedGuideTarget(bad, source, exe), false, bad);
     }
     assert.equal(isTrustedGuideTarget(app, "local", exe), true); assert.equal(isTrustedGuideTarget(app, "host", exe), false);
+
+    // Exact managed GOAT 2 helper and adopted GOAT 1 nightly/stable helpers are authorized (non-symlinks only).
+    const fakeHome = join(root, "home");
+    const fakeData = join(fakeHome, ".goat2-dev");
+    const managed = join(fakeData, "computer-use-helper", "GOAT Computer Use.app");
+    const goat1Nightly = join(fakeHome, ".goat/desktop-nightly/userdata/computer-use-helper/GOAT Computer Use.app");
+    const goat1Stable = join(fakeHome, ".goat/desktop/userdata/computer-use-helper/GOAT Computer Use.app");
+    const arbitrary = join(fakeData, "computer-use-helper", "Other.app");
+    for (const dir of [managed, goat1Nightly, goat1Stable, arbitrary]) mkdirSync(dir, { recursive: true });
+    for (const ok of [managed, goat1Nightly, goat1Stable]) {
+      assert.equal(isTrustedGuideTarget(ok, "host", exe, { homeDir: fakeHome, dataDir: fakeData }), true, ok);
+    }
+    assert.equal(isTrustedGuideTarget(arbitrary, "host", exe, { homeDir: fakeHome, dataDir: fakeData }), false);
+
+    // Symlink planted at a managed/shared helper path is refused.
+    const symlinkHome = join(root, "symlink-home");
+    const symlinkDir = join(symlinkHome, ".goat/desktop-nightly/userdata/computer-use-helper");
+    mkdirSync(symlinkDir, { recursive: true });
+    symlinkSync(outside, join(symlinkDir, "GOAT Computer Use.app"));
+    assert.equal(
+      isTrustedGuideTarget(join(symlinkDir, "GOAT Computer Use.app"), "host", exe, { homeDir: symlinkHome, dataDir: join(symlinkHome, ".goat2-dev") }),
+      false,
+    );
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 it("returns granted, replaces guides, closes only matching IDs, and refuses unsupported and unauthorized calls", async () => {

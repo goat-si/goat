@@ -139,6 +139,11 @@ autoResumeLimitedThreads?: boolean,
  */
 keepAwakeWhileAgentsWork?: boolean,
 /**
+ * Sets [crate::HostSettings::computer_use_enabled]. Absent leaves it; null is invalid.
+ * A person's setting: when false, computer use fails closed on the host.
+ */
+computerUseEnabled?: boolean,
+/**
  * Sets [crate::HostSettings::new_worktrees_start_from_origin]. Absent leaves it as it is;
  * null is invalid.
  */

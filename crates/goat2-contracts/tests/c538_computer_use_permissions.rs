@@ -87,3 +87,86 @@ fn next_step_is_required_and_nullable() {
     assert!(!schema.is_valid(&value));
     assert!(serde_json::from_value::<ComputerUsePermissions>(value).is_err());
 }
+
+#[test]
+fn helper_status_and_toggle_fields_are_additive_and_validated() {
+    let schema = jsonschema::validator_for(&goat2_contracts::codegen::schema_value::<
+        ComputerUsePermissions,
+    >())
+    .unwrap();
+    // Existing wire payload without new fields stays valid.
+    assert!(schema.is_valid(&ok()));
+
+    for source in [
+        "shared_goat1_nightly",
+        "shared_goat1",
+        "installed",
+        "bundled",
+    ] {
+        let mut v = ok();
+        v["enabled"] = json!(true);
+        v["helperSource"] = json!(source);
+        v["helperPath"] = json!(
+            "/Users/me/.goat/desktop-nightly/userdata/computer-use-helper/GOAT Computer Use.app"
+        );
+        v["showInFinderPath"] = v["helperPath"].clone();
+        v["needsRestart"] = json!(false);
+        v["diagnosticReason"] = json!("adopted GOAT 1 helper");
+        assert!(schema.is_valid(&v), "{source}");
+        let parsed: ComputerUsePermissions = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), v);
+    }
+
+    // Null on optional helper fields is rejected without echoing secrets.
+    for field in [
+        "enabled",
+        "helperSource",
+        "helperPath",
+        "showInFinderPath",
+        "needsRestart",
+        "diagnosticReason",
+    ] {
+        let mut v = ok();
+        v[field] = json!(null);
+        assert!(
+            serde_json::from_value::<ComputerUsePermissions>(v).is_err(),
+            "{field}"
+        );
+    }
+
+    // Control characters in paths / diagnostics are rejected without echoing input.
+    let mut bad_path = ok();
+    bad_path["helperPath"] = json!("/tmp/SECRET\nLINE");
+    let err = serde_json::from_value::<ComputerUsePermissions>(bad_path)
+        .unwrap_err()
+        .to_string();
+    assert!(!err.contains("SECRET"), "{err}");
+
+    // HostSettings.computerUseEnabled defaults to true on older settings files.
+    let old_file: HostSettingsFile =
+        serde_json::from_value(json!({"version": 1, "settings": {}})).unwrap();
+    assert!(old_file.settings.computer_use_enabled);
+    assert!(HostSettings::default().computer_use_enabled);
+
+    // update_settings accepts computerUseEnabled bool and rejects null.
+    let update: ClientFrame = serde_json::from_value(json!({
+        "type": "update_settings",
+        "reqId": "r1",
+        "clientRequestId": "c1",
+        "computerUseEnabled": false
+    }))
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(&update).unwrap()["computerUseEnabled"],
+        json!(false)
+    );
+    assert!(
+        serde_json::from_value::<ClientFrame>(json!({
+            "type": "update_settings",
+            "reqId": "r1",
+            "clientRequestId": "c1",
+            "computerUseEnabled": null
+        }))
+        .is_err()
+    );
+}

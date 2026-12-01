@@ -1757,6 +1757,22 @@
       ],
       "type": "object"
     },
+    "ComputerUseHelperSource": {
+      "anyOf": [
+        {
+          "enum": [
+            "shared_goat1_nightly",
+            "shared_goat1",
+            "installed",
+            "bundled"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "ComputerUsePane": {
       "description": "A system settings pane a person opens to grant a permission: its URL (1..=2048 characters, no\nwhitespace, e.g. `x-apple.systempreferences:...?Privacy_Accessibility`) and display name\n(1..=128 characters, trimmed).",
       "properties": {
@@ -1807,9 +1823,35 @@
           "minimum": 0,
           "type": "integer"
         },
+        "diagnosticReason": {
+          "description": "Optional diagnostic note explaining helper adoption fallback, installer rollback, or\nfailure details (1..=1024 characters, plain line). Absent when none; null is invalid.",
+          "maxLength": 1024,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$",
+          "type": "string"
+        },
+        "enabled": {
+          "description": "Persisted computer use toggle (`HostSettings.computerUseEnabled`, default true). Absent on\nolder hosts; null is invalid.",
+          "type": "boolean"
+        },
         "grantee": {
           "$ref": "#/$defs/ComputerUseGrantee",
           "description": "Absent until the host can name the app whose grants are reported; null is invalid."
+        },
+        "helperPath": {
+          "description": "Absolute path to the active computer use helper `.app`. Absent when running without a\nhelper or on older hosts; null is invalid.",
+          "maxLength": 4096,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$",
+          "type": "string"
+        },
+        "helperSource": {
+          "$ref": "#/$defs/ComputerUseHelperSource",
+          "description": "Where the active computer use helper `.app` came from (`shared_goat1_nightly`,\n`shared_goat1`, `installed`, `bundled`). Absent when running without a helper or on older\nhosts; null is invalid."
+        },
+        "needsRestart": {
+          "description": "True when applying newly granted permissions requires quitting and reopening GOAT (direct\napp mode without a separate helper). False when the separate helper handles grant refresh\nwithout restarting GOAT. Absent on older hosts; null is invalid.",
+          "type": "boolean"
         },
         "nextStep": {
           "maxLength": 1024,
@@ -1827,6 +1869,13 @@
         },
         "screenRecording": {
           "$ref": "#/$defs/ComputerUseGrant"
+        },
+        "showInFinderPath": {
+          "description": "Path to reveal in Finder for drag-and-drop into System Settings (the helper `.app` when\nactive, else the enclosing GOAT app). Absent when unavailable; null is invalid.",
+          "maxLength": 4096,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$",
+          "type": "string"
         },
         "state": {
           "$ref": "#/$defs/ComputerUseReadiness"
@@ -4135,6 +4184,11 @@
         "autoResumeLimitedThreads": {
           "default": false,
           "description": "Resume a thread that hit a provider usage limit once the limit resets (C5-32; v1\n`autoResumeLimitedThreads`, settings.ts:1266). Default false.",
+          "type": "boolean"
+        },
+        "computerUseEnabled": {
+          "default": true,
+          "description": "Whether computer use is enabled on this host (default true; persisted in settings.json).\nWhen false, computer use requests fail closed without launching or touching desktop apps.\nOptional in TypeScript (`computerUseEnabled?: boolean`) so additive consumers stay\nsource-compatible; the host always serializes it and older files decode it as true.",
           "type": "boolean"
         },
         "disabledBuiltInSkills": {

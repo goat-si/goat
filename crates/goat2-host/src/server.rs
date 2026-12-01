@@ -981,10 +981,9 @@ async fn start_inner(
     let cua_desk = std::sync::Arc::new(crate::cua::desk::HostDesk::default());
     let mut cua_engine = None;
     if real_engine && crate::cua::status::serves() {
-        let engine = std::sync::Arc::new(crate::cua::engine::CuaAppEngine::for_host(
-            &data_dir,
-            cua_desk.clone(),
-        ));
+        let engine = std::sync::Arc::new(
+            crate::cua::engine::CuaAppEngine::for_host(&data_dir, cua_desk.clone()).await,
+        );
         cua_engine = Some(engine.clone());
         opts.app_engine = Some(engine);
         opts.cua_desk = Some(cua_desk.clone());
@@ -992,6 +991,9 @@ async fn start_inner(
     let host = Host::open_with_factories(opts, store, factories, stall)
         .map_err(|e| format!("host: {e}"))?;
     cua_desk.attach(&host);
+    if let (Some(engine), Some(rx)) = (&cua_engine, crate::api::WsHost::watch_settings(&host)) {
+        engine.attach_settings(rx);
+    }
     // G36 H3 part 2: the engine's permission guide goes through the attached desktop (the
     // screen relay's C5-44 frames, P3-S); the relay itself refuses when no capable desktop is
     // attached or the host does not serve the guide.

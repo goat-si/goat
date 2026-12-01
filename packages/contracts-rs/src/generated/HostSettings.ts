@@ -102,4 +102,11 @@ autoResumeLimitedThreads: boolean,
  * router is not built yet; its allow list must leave `update_settings` off. The host holds the
  * machine awake only where `host_status.keepAwakeWhileAgentsWork` says it can.
  */
-keepAwakeWhileAgentsWork: boolean, };
+keepAwakeWhileAgentsWork: boolean,
+/**
+ * Whether computer use is enabled on this host (default true; persisted in settings.json).
+ * When false, computer use requests fail closed without launching or touching desktop apps.
+ * Optional in TypeScript (`computerUseEnabled?: boolean`) so additive consumers stay
+ * source-compatible; the host always serializes it and older files decode it as true.
+ */
+computerUseEnabled?: boolean, };

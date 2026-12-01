@@ -10,7 +10,7 @@
 //! both grants read `unknown` (what the driver saw belongs to another process). Pane URLs and
 //! titles follow v1 apps/desktop/src/permissions/MacPermission.ts:1-19 @ 916b5ccc1b2.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use goat2_contracts::{
@@ -19,6 +19,7 @@ use goat2_contracts::{
 };
 use serde_json::json;
 
+use super::driver::HelperApp;
 use super::permissions::grant_steps;
 use super::{CuaDriver, DriverLaunch, HostTcc, Permission, PermissionStatus, manifest};
 
@@ -50,22 +51,60 @@ pub enum Probe {
     Answered(PermissionStatus),
 }
 
+/// Extra helper and toggle metadata reported alongside live macOS grants in `ComputerUsePermissions`.
+#[derive(Debug, Clone, Default)]
+pub struct StatusMeta {
+    pub enabled: Option<bool>,
+    pub helper: Option<HelperApp>,
+    pub host_app_path: Option<PathBuf>,
+    pub diagnostic_reason: Option<String>,
+}
+
 /// The probe driver configured for a host whose data dir is `data_dir` (None: no driver).
 pub fn launch_for(data_dir: &Path) -> Option<DriverLaunch> {
     DriverLaunch::for_host(data_dir.join(PROBE_DIR))
 }
 
+/// Full async helper resolution for a permissions probe (read-only GOAT 1 adoption -> GOAT 2
+/// atomic managed helper -> bundled fallback).
+pub async fn resolve_launch_for(
+    data_dir: &Path,
+    busy: bool,
+) -> (Option<DriverLaunch>, Option<String>) {
+    DriverLaunch::resolve_for_host(data_dir, data_dir.join(PROBE_DIR), busy).await
+}
+
 /// Ask the driver (`launch`, see [launch_for]) and the host's own identity, then answer. One check at a time per process, so
 /// a burst of requests never starts a burst of drivers.
 pub async fn read(launch: Option<DriverLaunch>) -> ComputerUsePermissions {
+    read_with_meta(launch, true, None).await
+}
+
+/// Like [read], attaching the persisted `computerUseEnabled` toggle and helper discovery metadata
+/// (`helperSource`, `helperPath`, `showInFinderPath`, `needsRestart`, `diagnosticReason`).
+pub async fn read_with_meta(
+    launch: Option<DriverLaunch>,
+    enabled: bool,
+    diagnostic_reason: Option<String>,
+) -> ComputerUsePermissions {
     static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _turn = ONE_AT_A_TIME.lock().await;
     let host = host_tcc().await;
+    let helper = launch.as_ref().and_then(|l| l.helper.clone());
+    let host_app_path = std::env::current_exe()
+        .ok()
+        .and_then(|exe| super::driver::enclosing_bundle(&exe));
     let probe = match launch {
         None => Probe::NoDriver,
         Some(launch) => probe(&launch).await,
     };
-    answer(&probe, &host, now_ms())
+    let meta = StatusMeta {
+        enabled: Some(enabled),
+        helper,
+        host_app_path,
+        diagnostic_reason,
+    };
+    answer_with_meta(&probe, &host, now_ms(), &meta)
 }
 
 /// The host's responsible process and its verified bundle id, read once per process (codesign
@@ -138,8 +177,38 @@ pub fn app_name(host: &HostTcc) -> &'static str {
     }
 }
 
+/// Sanitizes a single-line string for wire contract compliance (strips control chars / line
+/// breaks, trims, bounds length). Returns None when empty.
+fn clean_wire_line(raw: &str, max_chars: usize) -> Option<String> {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_control() || c == '\u{2028}' || c == '\u{2029}' {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(trimmed.chars().take(max_chars).collect())
+}
+
 /// The answer for one probe (pure, so every state is tested without a driver).
 pub fn answer(probe: &Probe, host: &HostTcc, checked_at: u64) -> ComputerUsePermissions {
+    answer_with_meta(probe, host, checked_at, &StatusMeta::default())
+}
+
+/// Like [answer], populating additive helper and toggle fields from `meta`.
+pub fn answer_with_meta(
+    probe: &Probe,
+    host: &HostTcc,
+    checked_at: u64,
+    meta: &StatusMeta,
+) -> ComputerUsePermissions {
     use ComputerUseGrant::{Granted, Missing, Undetermined};
     // Through the helper the grants, and so the name a person looks for, are the helper's.
     let app = match probe {
@@ -147,7 +216,11 @@ pub fn answer(probe: &Probe, host: &HostTcc, checked_at: u64) -> ComputerUsePerm
             helper: Some(helper),
             ..
         }) => super::driver::helper_display_name(&helper.bundle_id),
-        _ => app_name(host),
+        _ => meta
+            .helper
+            .as_ref()
+            .map(|h| h.display_name())
+            .unwrap_or_else(|| app_name(host)),
     };
     let grant = |on: bool| if on { Granted } else { Missing };
     let (state, accessibility, screen_recording, next_step) = match probe {
@@ -204,6 +277,42 @@ pub fn answer(probe: &Probe, host: &HostTcc, checked_at: u64) -> ComputerUsePerm
             )
         }
     };
+    let uses_helper = meta.helper.is_some()
+        || matches!(
+            probe,
+            Probe::Answered(PermissionStatus {
+                helper: Some(_),
+                ..
+            })
+        );
+    let helper_source = meta.helper.as_ref().map(|h| h.source.to_contract());
+    let helper_path = meta
+        .helper
+        .as_ref()
+        .and_then(|h| clean_wire_line(&h.app.to_string_lossy(), 4096));
+    let show_in_finder_path = helper_path.clone().or_else(|| {
+        meta.host_app_path
+            .as_ref()
+            .and_then(|p| clean_wire_line(&p.to_string_lossy(), 4096))
+    });
+    let needs_restart = if meta.enabled.is_some() || meta.helper.is_some() {
+        Some(
+            !uses_helper
+                && matches!(
+                    probe,
+                    Probe::Answered(status)
+                        if (*host == HostTcc::NotApplicable || status.host_attributed(host))
+                            && !status.screen_recording
+                ),
+        )
+    } else {
+        None
+    };
+    let diagnostic_reason = meta
+        .diagnostic_reason
+        .as_deref()
+        .and_then(|s| clean_wire_line(s, 1024));
+
     ComputerUsePermissions {
         grantee: grantee(probe, host),
         platform: platform(),
@@ -213,6 +322,12 @@ pub fn answer(probe: &Probe, host: &HostTcc, checked_at: u64) -> ComputerUsePerm
         next_step,
         panes: panes(),
         checked_at,
+        enabled: meta.enabled,
+        helper_source,
+        helper_path,
+        show_in_finder_path,
+        needs_restart,
+        diagnostic_reason,
     }
 }
 
@@ -475,6 +590,74 @@ mod tests {
             manifest::manifest_applications(&text).unwrap(),
             Vec::<String>::new()
         );
+    }
+
+    #[test]
+    fn status_meta_populates_helper_source_path_toggle_restart_and_diagnostics() {
+        let mut through = status(true, false, 4242);
+        through.helper = Some(super::super::driver::HelperHello {
+            pid: 4242,
+            bundle_id: "si.goat.desktop.nightly.computer-use".into(),
+        });
+        let helper_app = HelperApp {
+            app: PathBuf::from(
+                "/Users/me/.goat/desktop-nightly/userdata/computer-use-helper/GOAT Computer Use.app",
+            ),
+            executable: PathBuf::from(
+                "/Users/me/.goat/desktop-nightly/userdata/computer-use-helper/GOAT Computer Use.app/Contents/MacOS/GOAT Computer Use",
+            ),
+            bundle_id: "si.goat.desktop.nightly.computer-use".into(),
+            source: super::super::helper::HelperSource::SharedGoat1Nightly,
+        };
+        let meta = StatusMeta {
+            enabled: Some(true),
+            helper: Some(helper_app.clone()),
+            host_app_path: Some(PathBuf::from("/Applications/GOAT 2 (Dev).app")),
+            diagnostic_reason: Some("adopted shared helper\nwith clean line".into()),
+        };
+        let v = wire(&answer_with_meta(
+            &Probe::Answered(through),
+            &goat("si.goat.goat2.dev"),
+            42,
+            &meta,
+        ));
+        assert_eq!(v["enabled"], true);
+        assert_eq!(v["helperSource"], "shared_goat1_nightly");
+        assert_eq!(
+            v["helperPath"],
+            "/Users/me/.goat/desktop-nightly/userdata/computer-use-helper/GOAT Computer Use.app"
+        );
+        assert_eq!(v["showInFinderPath"], v["helperPath"]);
+        assert_eq!(v["needsRestart"], false);
+        assert_eq!(
+            v["grantee"]["bundleId"],
+            "si.goat.desktop.nightly.computer-use"
+        );
+        assert_eq!(v["grantee"]["name"], "GOAT Computer Use");
+        assert_eq!(
+            v["diagnosticReason"],
+            "adopted shared helper with clean line"
+        );
+
+        // Direct app mode without helper + missing Screen Recording sets needsRestart=true and
+        // showInFinderPath to the enclosing GOAT app bundle.
+        let direct_meta = StatusMeta {
+            enabled: Some(false),
+            helper: None,
+            host_app_path: Some(PathBuf::from("/Applications/GOAT 2 (Dev).app")),
+            diagnostic_reason: None,
+        };
+        let dv = wire(&answer_with_meta(
+            &Probe::Answered(status(true, false, 500)),
+            &goat("si.goat.goat2.dev"),
+            43,
+            &direct_meta,
+        ));
+        assert_eq!(dv["enabled"], false);
+        assert!(dv.get("helperSource").is_none());
+        assert!(dv.get("helperPath").is_none());
+        assert_eq!(dv["showInFinderPath"], "/Applications/GOAT 2 (Dev).app");
+        assert_eq!(dv["needsRestart"], true);
     }
 
     #[tokio::test]

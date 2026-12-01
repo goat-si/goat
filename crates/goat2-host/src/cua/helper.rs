@@ -1,17 +1,85 @@
-//! The computer use helper's service mode (G36): port of the grants path of v1
-//! apps/desktop/src/cua/ComputerUseHelper.ts @ 916b5ccc1b2 (probeHelperGrants / helperGrants):
-//! the host starts the helper's executable without --mcp, reads its hello line, asks
-//! `permissions` (with `prompt` to have macOS show its own Accessibility and Screen Recording
-//! prompts for the helper, v1 main.swift permissions(prompt:)), and closes its stdin, which ends it.
-//! macOS caches grants per process, so every read starts a fresh helper (v1 main.swift).
+//! The macOS computer use helper lifecycle:
+//! 1. Service mode protocol 1 (G36): hello handshake (`protocol == 1`, `bundleId`, `pid`) and
+//!    `permissions` grant probes.
+//! 2. Zero-regrant read-only adoption of GOAT 1's installed helper at
+//!    `~/.goat/desktop-nightly/userdata/computer-use-helper/GOAT Computer Use.app` (then stable
+//!    `~/.goat/desktop/userdata/computer-use-helper/GOAT Computer Use.app`), verified strictly
+//!    BEFORE executing any binary: Developer ID team `U9ATA49N28` + `--verify --strict --deep`,
+//!    pinned `cua-driver` version (`cua/pin.rs`), and protocol 1 greeting. Never mutates GOAT 1's
+//!    folders.
+//! 3. Atomic update-and-rollback installer for GOAT 2's managed copy at
+//!    `<dataDir>/computer-use-helper/GOAT Computer Use.app` (port of GOAT 1
+//!    `ComputerUseHelperInstall.ts`, strictly improved with active-restore on swap error and
+//!    private-dir ownership checks).
+//! 4. Fallback to the bundled helper in `Contents/Helpers/`.
 
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use async_trait::async_trait;
+use goat2_contracts::{ComputerUseHelperSource, ComputerUseHelperSourceKnown};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-use super::driver::HelperApp;
+use super::driver::{HelperApp, HelperHello};
+use super::permissions::{CodeSignatureInfo, GOAT_DEVELOPER_ID_TEAM, is_valid_cdhash};
+use super::pin;
+
+/// Protocol version spoken with `GOAT Computer Use.app` over stdio.
+pub const HELPER_PROTOCOL_VERSION: u64 = 1;
+
+/// Fixed bundle directory name for managed helper installs (matches GOAT 1 `COMPUTER_USE_HELPER_NAME`).
+pub const MANAGED_HELPER_APP_NAME: &str = "GOAT Computer Use.app";
+
+/// Subdirectory under the host's data dir holding GOAT 2's managed helper and rollback generations.
+pub const MANAGED_HELPER_DIR: &str = "computer-use-helper";
+
+/// Read-only GOAT 1 helper candidates checked first for zero-regrant sharing (nightly before stable).
+pub const GOAT1_SHARED_CANDIDATES: &[(&str, &str, HelperSource)] = &[
+    (
+        ".goat/desktop-nightly/userdata/computer-use-helper/GOAT Computer Use.app",
+        "si.goat.desktop.nightly.computer-use",
+        HelperSource::SharedGoat1Nightly,
+    ),
+    (
+        ".goat/desktop/userdata/computer-use-helper/GOAT Computer Use.app",
+        "si.goat.desktop.computer-use",
+        HelperSource::SharedGoat1,
+    ),
+];
+
+/// Where the active macOS computer use helper `.app` came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelperSource {
+    /// Read-only adoption of GOAT 1 Nightly's signed helper.
+    SharedGoat1Nightly,
+    /// Read-only adoption of GOAT 1 Stable's signed helper.
+    SharedGoat1,
+    /// GOAT 2's managed copy installed at `<dataDir>/computer-use-helper/GOAT Computer Use.app`.
+    Installed,
+    /// Bundled helper inside GOAT 2's app bundle (`Contents/Helpers/`), or `GOAT2_CUA_HELPER`.
+    Bundled,
+}
+
+impl HelperSource {
+    pub fn to_contract(self) -> ComputerUseHelperSource {
+        match self {
+            Self::SharedGoat1Nightly => {
+                ComputerUseHelperSource::from(ComputerUseHelperSourceKnown::SharedGoat1Nightly)
+            }
+            Self::SharedGoat1 => {
+                ComputerUseHelperSource::from(ComputerUseHelperSourceKnown::SharedGoat1)
+            }
+            Self::Installed => {
+                ComputerUseHelperSource::from(ComputerUseHelperSourceKnown::Installed)
+            }
+            Self::Bundled => ComputerUseHelperSource::from(ComputerUseHelperSourceKnown::Bundled),
+        }
+    }
+}
 
 /// The helper's own grants (v1 HelperGrants).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,18 +94,46 @@ impl HelperGrants {
     }
 }
 
+/// Outcome of probing a helper's protocol 1 greeting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HelperProbeError {
+    Spawn(String),
+    Timeout,
+    Closed,
+    Refused { reason: String, message: String },
+    InvalidHello(String),
+}
+
+impl std::fmt::Display for HelperProbeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Spawn(e) => write!(f, "helper failed to start: {e}"),
+            Self::Timeout => write!(f, "helper did not answer hello in time"),
+            Self::Closed => write!(f, "helper exited before answering hello"),
+            Self::Refused { reason, message } => {
+                write!(f, "helper refused parent ({reason}): {message}")
+            }
+            Self::InvalidHello(why) => write!(f, "invalid helper greeting: {why}"),
+        }
+    }
+}
+
 /// One answer line is at most this long (v1 maxLineBytes).
 const MAX_LINE: usize = 1 << 20;
 
-/// Ask a fresh helper for its grants; with `prompt`, macOS shows its prompts for the missing
-/// ones first. None when the helper does not start, refuses, or answers nothing usable by
-/// `deadline`.
-pub async fn grants(
-    app: &HelperApp,
-    prompt: bool,
-    deadline: tokio::time::Instant,
-) -> Option<HelperGrants> {
-    let mut command = tokio::process::Command::new(&app.executable);
+/// Timeout for helper greeting / grant probes during discovery and installation.
+const PROBE_DEADLINE: Duration = Duration::from_secs(10);
+
+/// Timeout for copying a helper bundle with `ditto`.
+#[cfg(target_os = "macos")]
+const COPY_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Timeout for reading `cua-driver --version`.
+#[cfg(target_os = "macos")]
+const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn helper_command(executable: &Path) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(executable);
     command
         .env_clear()
         .envs(std::env::vars().filter(|(k, _)| {
@@ -50,7 +146,102 @@ pub async fn grants(
     // Its own group, ended with this read (v1 kills -pid; H2+H3 review P2-3). Unix only.
     #[cfg(unix)]
     command.process_group(0);
-    let mut child = command
+    command
+}
+
+/// Parses a protocol 1 greeting line or a helper refusal line.
+fn parse_greeting_line(
+    line: &str,
+    expected_bundle_id: &str,
+) -> Result<HelperHello, HelperProbeError> {
+    if line.len() > MAX_LINE {
+        return Err(HelperProbeError::InvalidHello(
+            "hello line exceeds limit".into(),
+        ));
+    }
+    let value: Value = serde_json::from_str(line)
+        .map_err(|_| HelperProbeError::InvalidHello("non-JSON greeting".into()))?;
+    match value.get("type").and_then(Value::as_str) {
+        Some("refused") => {
+            let reason = value
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("refused")
+                .to_owned();
+            let message = value
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("the helper refused this host")
+                .to_owned();
+            Err(HelperProbeError::Refused { reason, message })
+        }
+        Some("hello") => {
+            let protocol = value.get("protocol").and_then(Value::as_u64);
+            if protocol != Some(HELPER_PROTOCOL_VERSION) {
+                return Err(HelperProbeError::InvalidHello(format!(
+                    "expected protocol {HELPER_PROTOCOL_VERSION}, got {protocol:?}"
+                )));
+            }
+            let pid = value
+                .get("pid")
+                .and_then(Value::as_u64)
+                .and_then(|p| u32::try_from(p).ok())
+                .ok_or_else(|| HelperProbeError::InvalidHello("missing or invalid pid".into()))?;
+            let bundle_id = value
+                .get("bundleId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| HelperProbeError::InvalidHello("missing bundleId".into()))?;
+            if bundle_id != expected_bundle_id {
+                return Err(HelperProbeError::InvalidHello(format!(
+                    "expected bundleId {expected_bundle_id}, got {bundle_id}"
+                )));
+            }
+            Ok(HelperHello {
+                pid,
+                bundle_id: bundle_id.to_owned(),
+            })
+        }
+        other => Err(HelperProbeError::InvalidHello(format!(
+            "unexpected greeting type {other:?}"
+        ))),
+    }
+}
+
+/// Start a helper executable in service mode (no `--mcp`), verify its protocol 1 greeting
+/// (`type == "hello"`, `protocol == 1`, `bundleId == expected_bundle_id`), and close it cleanly.
+pub async fn probe_hello(
+    executable: &Path,
+    expected_bundle_id: &str,
+    deadline: tokio::time::Instant,
+) -> Result<HelperHello, HelperProbeError> {
+    let mut child = helper_command(executable)
+        .spawn()
+        .map_err(|e| HelperProbeError::Spawn(e.to_string()))?;
+    let _group = child.id().map(super::driver::ProcessGroup);
+    let stdin = child.stdin.take();
+    let Some(stdout) = child.stdout.take() else {
+        return Err(HelperProbeError::Closed);
+    };
+    let mut lines = BufReader::new(stdout).lines();
+    let result = match tokio::time::timeout_at(deadline, lines.next_line()).await {
+        Err(_) => Err(HelperProbeError::Timeout),
+        Ok(Err(_)) | Ok(Ok(None)) => Err(HelperProbeError::Closed),
+        Ok(Ok(Some(line))) => parse_greeting_line(&line, expected_bundle_id),
+    };
+    drop(stdin);
+    let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+    result
+}
+
+/// Ask a fresh helper for its grants; with `prompt`, macOS shows its prompts for the missing
+/// ones first. None when the helper does not start, refuses, or answers nothing usable by
+/// `deadline`.
+pub async fn grants(
+    app: &HelperApp,
+    prompt: bool,
+    deadline: tokio::time::Instant,
+) -> Option<HelperGrants> {
+    let mut child = helper_command(&app.executable)
         .spawn()
         .map_err(|e| tracing::warn!(target: "goat2_host::cua::helper", "helper start: {e}"))
         .ok()?;
@@ -59,11 +250,9 @@ pub async fn grants(
     let mut stdin = child.stdin.take()?;
     let mut lines = BufReader::new(child.stdout.take()?).lines();
     let answer = tokio::time::timeout_at(deadline, async {
-        let hello: Value = serde_json::from_str(&lines.next_line().await.ok()??).ok()?;
-        if hello.get("type").and_then(Value::as_str) != Some("hello")
-            || hello.get("bundleId").and_then(Value::as_str) != Some(app.bundle_id.as_str())
-        {
-            tracing::warn!(target: "goat2_host::cua::helper", "helper did not say hello as {}", app.bundle_id);
+        let first = lines.next_line().await.ok()??;
+        if let Err(err) = parse_greeting_line(&first, &app.bundle_id) {
+            tracing::warn!(target: "goat2_host::cua::helper", "helper greeting failed for {}: {err}", app.bundle_id);
             return None;
         }
         let request = json!({"id": "grants", "method": "permissions", "params": {"prompt": prompt}});
@@ -96,8 +285,973 @@ pub async fn grants(
     answer
 }
 
+/// Path to the bundled `cua-driver` binary inside a macOS helper `.app`.
+pub fn helper_driver_path(bundle: &Path) -> PathBuf {
+    bundle
+        .join("Contents")
+        .join("Resources")
+        .join("cua-driver")
+        .join("cua-driver")
+}
+
+/// Checks that `path` is a regular file (not a symlink) inside a bundle.
+fn is_regular_non_symlink_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file())
+}
+
+/// Checks that `path` is a real directory (not a symlink).
+fn is_real_directory(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_dir())
+}
+
+/// Verifies the `cua-driver` binary inside a ALREADY SIGNATURE-VERIFIED helper bundle reports
+/// the exact version pinned in `cua/pin.rs`. Never call before code signature verification!
+#[cfg(target_os = "macos")]
+fn verify_bundled_driver_version_sync(bundle: &Path) -> Result<(), String> {
+    let driver = helper_driver_path(bundle);
+    if !is_regular_non_symlink_file(&driver) {
+        return Err("helper bundle lacks a regular cua-driver executable".into());
+    }
+    let out = super::permissions::run_bounded(
+        std::process::Command::new(&driver)
+            .env_clear()
+            .arg("--version"),
+        VERSION_TIMEOUT,
+    )
+    .ok_or_else(|| "cua-driver --version timed out or could not start".to_owned())?;
+    if !out.status.success() {
+        return Err("cua-driver --version exited non-zero".into());
+    }
+    let got = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    let want = format!("cua-driver {}", pin::DRIVER_VERSION);
+    if got != want {
+        return Err(format!(
+            "cua-driver version mismatch (found '{got}', expected '{want}')"
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn verify_bundled_driver_version_sync(_bundle: &Path) -> Result<(), String> {
+    Err("helper verification is macOS only".into())
+}
+
+/// Operations used to verify and adopt GOAT 1's shared helper (read-only). Abstracted so unit
+/// tests can verify strict ordering (never executing an unverified binary) without macOS certs.
+#[async_trait]
+pub trait SharedHelperOps: Send + Sync {
+    /// Must verify strict deep code signature + Developer ID team `U9ATA49N28` + bundle id BEFORE
+    /// any binary inside the bundle is executed.
+    async fn verify_signed(
+        &self,
+        bundle: &Path,
+        required_team: &str,
+        expected_bundle_id: &str,
+    ) -> Option<CodeSignatureInfo>;
+
+    /// Resolves `Contents/MacOS/<CFBundleExecutable>` inside `bundle`, refusing symlinks or traversal.
+    async fn resolve_executable(&self, bundle: &Path) -> Option<PathBuf>;
+
+    /// Checks bundled `cua-driver --version` against `pin::DRIVER_VERSION`.
+    async fn verify_driver_version(&self, bundle: &Path) -> Result<(), String>;
+
+    /// Starts the helper and verifies protocol 1 greeting for `expected_bundle_id`.
+    async fn probe_protocol1(
+        &self,
+        executable: &Path,
+        expected_bundle_id: &str,
+    ) -> Result<HelperHello, HelperProbeError>;
+}
+
+/// Real macOS read-only adoption checks. Never writes to or mutates GOAT 1's folders.
+pub struct MacSharedHelperOps;
+
+#[async_trait]
+impl SharedHelperOps for MacSharedHelperOps {
+    async fn verify_signed(
+        &self,
+        bundle: &Path,
+        required_team: &str,
+        expected_bundle_id: &str,
+    ) -> Option<CodeSignatureInfo> {
+        #[cfg(target_os = "macos")]
+        {
+            let bundle = bundle.to_path_buf();
+            let team = required_team.to_owned();
+            let id = expected_bundle_id.to_owned();
+            tokio::task::spawn_blocking(move || {
+                super::permissions::verify_signed_bundle(&bundle, Some(&team), Some(&id))
+            })
+            .await
+            .ok()
+            .flatten()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (bundle, required_team, expected_bundle_id);
+            None
+        }
+    }
+
+    async fn resolve_executable(&self, bundle: &Path) -> Option<PathBuf> {
+        #[cfg(target_os = "macos")]
+        {
+            let bundle = bundle.to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                let name = super::permissions::bundle_executable(&bundle)?;
+                if name.is_empty() || name.contains('/') || name == "." || name == ".." {
+                    return None;
+                }
+                let exe = bundle.join("Contents").join("MacOS").join(&name);
+                is_regular_non_symlink_file(&exe).then_some(exe)
+            })
+            .await
+            .ok()
+            .flatten()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = bundle;
+            None
+        }
+    }
+
+    async fn verify_driver_version(&self, bundle: &Path) -> Result<(), String> {
+        let bundle = bundle.to_path_buf();
+        tokio::task::spawn_blocking(move || verify_bundled_driver_version_sync(&bundle))
+            .await
+            .map_err(|e| format!("driver version check failed: {e}"))?
+    }
+
+    async fn probe_protocol1(
+        &self,
+        executable: &Path,
+        expected_bundle_id: &str,
+    ) -> Result<HelperHello, HelperProbeError> {
+        let deadline = tokio::time::Instant::now() + PROBE_DEADLINE;
+        probe_hello(executable, expected_bundle_id, deadline).await
+    }
+}
+
+/// Attempts read-only adoption of GOAT 1's installed helper (Nightly first, then Stable).
+/// Returns `(Some(HelperApp), None)` on adoption, or `(None, diagnostic_note)` if absent or
+/// incompatible. Never writes to or mutates GOAT 1's directories.
+pub async fn adopt_goat1_helper(
+    home_dir: &Path,
+    ops: &dyn SharedHelperOps,
+) -> (Option<HelperApp>, Option<String>) {
+    let mut diagnostics = Vec::new();
+    for &(rel_path, expected_bundle_id, source) in GOAT1_SHARED_CANDIDATES {
+        let candidate = home_dir.join(rel_path);
+        // Never follow a symlink planted at the candidate path, and never touch nonexistent paths.
+        let Ok(meta) = std::fs::symlink_metadata(&candidate) else {
+            continue;
+        };
+        if !meta.file_type().is_dir() {
+            diagnostics.push(format!(
+                "skipped GOAT 1 helper at {}: not a real bundle directory",
+                candidate.display()
+            ));
+            continue;
+        }
+        // Step (a): strict deep code signature + Developer ID team U9ATA49N28 BEFORE executing anything!
+        let Some(sig) = ops
+            .verify_signed(&candidate, GOAT_DEVELOPER_ID_TEAM, expected_bundle_id)
+            .await
+        else {
+            diagnostics.push(format!(
+                "skipped GOAT 1 helper ({expected_bundle_id}): code signature or Developer ID team {GOAT_DEVELOPER_ID_TEAM} verification failed"
+            ));
+            continue;
+        };
+        if sig.team_id.as_deref() != Some(GOAT_DEVELOPER_ID_TEAM)
+            || sig.bundle_id != expected_bundle_id
+        {
+            diagnostics.push(format!(
+                "skipped GOAT 1 helper ({expected_bundle_id}): unexpected signing identity"
+            ));
+            continue;
+        }
+        let Some(executable) = ops.resolve_executable(&candidate).await else {
+            diagnostics.push(format!(
+                "skipped GOAT 1 helper ({expected_bundle_id}): missing executable"
+            ));
+            continue;
+        };
+        // Step (c): bundled cua-driver version must match GOAT 2's pinned version (cua/pin.rs).
+        if let Err(why) = ops.verify_driver_version(&candidate).await {
+            diagnostics.push(format!(
+                "skipped GOAT 1 helper ({expected_bundle_id}): {why}"
+            ));
+            continue;
+        }
+        // Step (b): protocol 1 greeting must succeed.
+        match ops.probe_protocol1(&executable, expected_bundle_id).await {
+            Ok(_hello) => {
+                return (
+                    Some(HelperApp {
+                        app: candidate,
+                        executable,
+                        bundle_id: expected_bundle_id.to_owned(),
+                        source,
+                    }),
+                    None,
+                );
+            }
+            Err(err) => {
+                diagnostics.push(format!(
+                    "skipped GOAT 1 helper ({expected_bundle_id}): {err}"
+                ));
+            }
+        }
+    }
+    let note = (!diagnostics.is_empty()).then(|| diagnostics.join("; "));
+    (None, note)
+}
+
+/// Operations for GOAT 2's atomic update-and-rollback helper installer (port of GOAT 1
+/// `ComputerUseHelperInstall.ts`). Abstracted for full deterministic unit testing.
+#[async_trait]
+pub trait InstallerOps: Send + Sync {
+    async fn signature(&self, bundle: &Path) -> Option<CodeSignatureInfo>;
+    async fn satisfies(&self, bundle: &Path, requirement: &str) -> bool;
+    async fn copy_bundle(&self, from: &Path, to: &Path) -> Result<(), String>;
+    async fn driver_version_ok(&self, bundle: &Path) -> bool;
+    async fn same_driver(&self, a: &Path, b: &Path) -> bool;
+    async fn probe(&self, bundle: &Path, bundle_id: &str) -> Result<(), String>;
+    async fn grants(&self, bundle: &Path, bundle_id: &str) -> Option<HelperGrants>;
+    async fn resolve_executable(&self, bundle: &Path) -> Option<PathBuf>;
+    /// Live busy check sampled both at entry and immediately before swapping `active`.
+    fn is_busy(&self) -> bool;
+}
+
+/// Real macOS installer operations (`codesign`, `ditto --noextattr --noqtn`, SHA-256, protocol 1).
+pub struct MacInstallerOps;
+
+#[async_trait]
+impl InstallerOps for MacInstallerOps {
+    async fn signature(&self, bundle: &Path) -> Option<CodeSignatureInfo> {
+        #[cfg(target_os = "macos")]
+        {
+            let bundle = bundle.to_path_buf();
+            tokio::task::spawn_blocking(move || super::permissions::read_code_signature(&bundle))
+                .await
+                .ok()
+                .flatten()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = bundle;
+            None
+        }
+    }
+
+    async fn satisfies(&self, bundle: &Path, requirement: &str) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            let bundle = bundle.to_path_buf();
+            let req = requirement.to_owned();
+            tokio::task::spawn_blocking(move || {
+                super::permissions::verify_bundle_signature_strict_deep(&bundle, Some(&req))
+            })
+            .await
+            .unwrap_or(false)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (bundle, requirement);
+            false
+        }
+    }
+
+    async fn copy_bundle(&self, from: &Path, to: &Path) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        {
+            let from = from.to_path_buf();
+            let to = to.to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                let out = super::permissions::run_bounded(
+                    std::process::Command::new("/usr/bin/ditto")
+                        .args(["--noextattr", "--noqtn"])
+                        .arg(&from)
+                        .arg(&to),
+                    COPY_TIMEOUT,
+                )
+                .ok_or_else(|| "ditto timed out or could not start".to_owned())?;
+                if out.status.success() {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "ditto failed: {}",
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    ))
+                }
+            })
+            .await
+            .map_err(|e| format!("copy failed: {e}"))?
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (from, to);
+            Err("bundle copy is macOS only".into())
+        }
+    }
+
+    async fn driver_version_ok(&self, bundle: &Path) -> bool {
+        let bundle = bundle.to_path_buf();
+        tokio::task::spawn_blocking(move || verify_bundled_driver_version_sync(&bundle).is_ok())
+            .await
+            .unwrap_or(false)
+    }
+
+    async fn same_driver(&self, a: &Path, b: &Path) -> bool {
+        let a = helper_driver_path(a);
+        let b = helper_driver_path(b);
+        tokio::task::spawn_blocking(move || {
+            let hash_file = |path: &Path| -> Option<[u8; 32]> {
+                if !is_regular_non_symlink_file(path) {
+                    return None;
+                }
+                let bytes = std::fs::read(path).ok()?;
+                Some(Sha256::digest(&bytes).into())
+            };
+            match (hash_file(&a), hash_file(&b)) {
+                (Some(ha), Some(hb)) => ha == hb,
+                _ => false,
+            }
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    async fn probe(&self, bundle: &Path, bundle_id: &str) -> Result<(), String> {
+        let exe = self
+            .resolve_executable(bundle)
+            .await
+            .ok_or_else(|| "helper executable missing".to_owned())?;
+        let deadline = tokio::time::Instant::now() + PROBE_DEADLINE;
+        probe_hello(&exe, bundle_id, deadline)
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    async fn grants(&self, bundle: &Path, bundle_id: &str) -> Option<HelperGrants> {
+        let exe = self.resolve_executable(bundle).await?;
+        let app = HelperApp {
+            app: bundle.to_path_buf(),
+            executable: exe,
+            bundle_id: bundle_id.to_owned(),
+            source: HelperSource::Installed,
+        };
+        let deadline = tokio::time::Instant::now() + PROBE_DEADLINE;
+        grants(&app, false, deadline).await
+    }
+
+    async fn resolve_executable(&self, bundle: &Path) -> Option<PathBuf> {
+        MacSharedHelperOps.resolve_executable(bundle).await
+    }
+
+    fn is_busy(&self) -> bool {
+        super::driver::is_helper_busy()
+    }
+}
+
+/// Input to [install_managed_helper].
+#[derive(Debug, Clone)]
+pub struct HelperInstallInput {
+    /// Enclosing GOAT 2 `.app` bundle; its Developer ID team anchors the requirement.
+    pub app: PathBuf,
+    /// Bundled helper `.app` inside `Contents/Helpers/`.
+    pub source: PathBuf,
+    /// Expected bundle id of the bundled helper.
+    pub bundle_id: String,
+    /// Fixed user-data root (`<dataDir>/computer-use-helper`).
+    pub root: PathBuf,
+    /// True when a helper is currently running; a swap waits until it stops.
+    pub busy: bool,
+}
+
+/// Result of [install_managed_helper].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HelperInstallResult {
+    Found {
+        path: PathBuf,
+        source: HelperSource,
+        note: Option<String>,
+    },
+    Unusable {
+        message: String,
+    },
+}
+
+fn lost_grant(before: HelperGrants, after: Option<HelperGrants>) -> bool {
+    let Some(after) = after else {
+        return before.accessibility || before.screen_recording;
+    };
+    (before.accessibility && !after.accessibility)
+        || (before.screen_recording && !after.screen_recording)
+}
+
+/// Ensures `dir` exists as a real (non-symlink) directory owned by the current user with 0700 perms.
+fn ensure_private_dir(dir: &Path) -> Result<(), String> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+        builder.mode(0o700);
+        builder
+            .create(dir)
+            .map_err(|e| format!("create {}: {e}", dir.display()))?;
+        let meta =
+            std::fs::symlink_metadata(dir).map_err(|e| format!("stat {}: {e}", dir.display()))?;
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        let me = unsafe { libc::geteuid() };
+        if !meta.file_type().is_dir() || meta.uid() != me {
+            return Err(format!(
+                "{} is not a directory owned by this user",
+                dir.display()
+            ));
+        }
+        if meta.mode() & 0o077 != 0 {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+                .map_err(|e| format!("chmod {}: {e}", dir.display()))?;
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        builder
+            .create(dir)
+            .map_err(|e| format!("create {}: {e}", dir.display()))
+    }
+}
+
+/// Reads a generation symlink (`previous` / `rejected`) written by this installer; anything else
+/// (missing, non-symlink, traversal, or missing target directory) reads as None.
+fn read_generation_link(root: &Path, name: &str) -> Option<String> {
+    let target = std::fs::read_link(root.join(name)).ok()?;
+    let target_str = target.to_str()?;
+    let generation = target_str.strip_prefix("generations/")?;
+    if !is_valid_cdhash(generation) {
+        return None;
+    }
+    let gen_dir = root.join("generations").join(generation);
+    is_real_directory(&gen_dir).then(|| generation.to_owned())
+}
+
+/// Atomically updates (or removes) a generation symlink (`previous` / `rejected`).
+fn write_generation_link(root: &Path, name: &str, generation: Option<&str>) -> Result<(), String> {
+    let link = root.join(name);
+    let Some(generation) = generation else {
+        if std::fs::symlink_metadata(&link).is_ok() {
+            std::fs::remove_file(&link).map_err(|e| format!("remove {name}: {e}"))?;
+        }
+        return Ok(());
+    };
+    if !is_valid_cdhash(generation) {
+        return Err(format!("invalid generation name: {generation}"));
+    }
+    #[cfg(unix)]
+    {
+        let fresh = root.join(format!(".{name}-{}", uuid::Uuid::new_v4().simple()));
+        std::os::unix::fs::symlink(Path::new("generations").join(generation), &fresh)
+            .map_err(|e| format!("symlink {name}: {e}"))?;
+        if let Err(err) = std::fs::rename(&fresh, &link) {
+            let _ = std::fs::remove_file(&fresh);
+            return Err(format!("rename {name}: {err}"));
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (link, generation);
+        Ok(())
+    }
+}
+
+/// Moves a bundle directory by renaming it, replacing any existing entry at `to`.
+fn move_bundle(from: &Path, to: &Path) -> Result<(), String> {
+    if std::fs::symlink_metadata(to).is_ok() {
+        let meta = std::fs::symlink_metadata(to).map_err(|e| format!("stat dest: {e}"))?;
+        if meta.file_type().is_dir() {
+            std::fs::remove_dir_all(to).map_err(|e| format!("remove old {}: {e}", to.display()))?;
+        } else {
+            std::fs::remove_file(to).map_err(|e| format!("remove old {}: {e}", to.display()))?;
+        }
+    }
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+    }
+    std::fs::rename(from, to)
+        .map_err(|e| format!("rename {} -> {}: {e}", from.display(), to.display()))
+}
+
+/// Removes a staging directory unconditionally on drop.
+struct StagingGuard(PathBuf);
+
+impl Drop for StagingGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Installs/updates GOAT 2's managed `GOAT Computer Use.app` at `<root>/GOAT Computer Use.app`
+/// using GOAT 1's atomic staging + rollback scheme.
+///
+/// - Ad-hoc host apps (no Developer ID team) run the bundled helper in place (`HelperSource::Bundled`).
+/// - Developer ID host apps stage, verify (`cdhash`, deep `-R=` requirement, driver version, protocol 1
+///   greeting), atomically swap to the fixed path, keep the previous generation in `generations/<cdhash>/`,
+///   and roll back automatically if an upgrade loses Accessibility or Screen Recording grants!
+pub async fn install_managed_helper(
+    input: &HelperInstallInput,
+    ops: &dyn InstallerOps,
+) -> HelperInstallResult {
+    // 1. Check host app's Developer ID team. Ad-hoc builds run the bundled helper in place.
+    let Some(team) = ops.signature(&input.app).await.and_then(|s| s.team_id) else {
+        return HelperInstallResult::Found {
+            path: input.source.clone(),
+            source: HelperSource::Bundled,
+            note: None,
+        };
+    };
+    let Some(requirement) = super::permissions::team_requirement(&team, &input.bundle_id) else {
+        return HelperInstallResult::Unusable {
+            message: format!(
+                "Invalid signing team or bundle id for {} ({}).",
+                MANAGED_HELPER_APP_NAME, input.bundle_id
+            ),
+        };
+    };
+
+    // 2. Verify the bundled source helper carries the host's team, valid cdhash, and pinned driver.
+    let wanted = ops.signature(&input.source).await.map(|s| s.cdhash);
+    let source_ok = match wanted.as_deref() {
+        Some(cdhash) if is_valid_cdhash(cdhash) => {
+            ops.satisfies(&input.source, &requirement).await
+                && ops.driver_version_ok(&input.source).await
+        }
+        _ => false,
+    };
+    let Some(wanted) = wanted.filter(|_| source_ok) else {
+        return HelperInstallResult::Unusable {
+            message: format!(
+                "{MANAGED_HELPER_APP_NAME} in GOAT 2 is not signed by team {team} as {} with the pinned driver.",
+                input.bundle_id
+            ),
+        };
+    };
+
+    let active = input.root.join(MANAGED_HELPER_APP_NAME);
+    let generations = input.root.join("generations");
+    let bundle_of = |generation: &str| generations.join(generation).join(MANAGED_HELPER_APP_NAME);
+
+    let check_valid_active = || async {
+        if !is_real_directory(&active) {
+            return None;
+        }
+        let cdhash = ops.signature(&active).await?.cdhash;
+        if !is_valid_cdhash(&cdhash) {
+            return None;
+        }
+        if !ops.satisfies(&active, &requirement).await {
+            return None;
+        }
+        if !ops.driver_version_ok(&active).await {
+            return None;
+        }
+        Some(cdhash)
+    };
+
+    let busy_now = || input.busy || ops.is_busy();
+    let running = check_valid_active().await;
+
+    // 3. Fast paths: already up to date, busy, or wanted build was previously rejected for grant loss.
+    if let Some(ref current_gen) = running {
+        if current_gen == &wanted {
+            return HelperInstallResult::Found {
+                path: active,
+                source: HelperSource::Installed,
+                note: None,
+            };
+        }
+        if busy_now() || read_generation_link(&input.root, "rejected").as_deref() == Some(&wanted) {
+            return HelperInstallResult::Found {
+                path: active,
+                source: HelperSource::Installed,
+                note: None,
+            };
+        }
+    } else if busy_now() {
+        // Busy while active copy is missing/invalid: fall back safely to the sealed bundled copy.
+        return HelperInstallResult::Found {
+            path: input.source.clone(),
+            source: HelperSource::Bundled,
+            note: Some(
+                "Using bundled computer use helper while an active helper session is running."
+                    .into(),
+            ),
+        };
+    }
+
+    // 4. Atomic stage -> verify -> probe -> swap -> grant-loss rollback.
+    if let Err(err) =
+        ensure_private_dir(&input.root).and_then(|()| ensure_private_dir(&generations))
+    {
+        return HelperInstallResult::Found {
+            path: input.source.clone(),
+            source: HelperSource::Bundled,
+            note: Some(format!(
+                "Using bundled computer use helper; could not prepare install directory ({err})."
+            )),
+        };
+    }
+
+    let staging_dir = generations.join(format!(".staging-{}", uuid::Uuid::new_v4().simple()));
+    if let Err(err) = ensure_private_dir(&staging_dir) {
+        return HelperInstallResult::Found {
+            path: input.source.clone(),
+            source: HelperSource::Bundled,
+            note: Some(format!(
+                "Using bundled computer use helper; could not create staging directory ({err})."
+            )),
+        };
+    }
+    let _staging_guard = StagingGuard(staging_dir.clone());
+
+    let staged = staging_dir.join(MANAGED_HELPER_APP_NAME);
+    if let Err(err) = ops.copy_bundle(&input.source, &staged).await {
+        return HelperInstallResult::Found {
+            path: input.source.clone(),
+            source: HelperSource::Bundled,
+            note: Some(format!(
+                "Using bundled computer use helper; staging copy failed ({err})."
+            )),
+        };
+    }
+
+    let staged_cdhash = ops.signature(&staged).await.map(|s| s.cdhash);
+    if staged_cdhash.as_deref() != Some(wanted.as_str())
+        || !ops.satisfies(&staged, &requirement).await
+        || !ops.driver_version_ok(&staged).await
+    {
+        return HelperInstallResult::Found {
+            path: input.source.clone(),
+            source: HelperSource::Bundled,
+            note: Some(
+                "Using bundled computer use helper; staged copy failed signature or driver check."
+                    .into(),
+            ),
+        };
+    }
+
+    if let Err(err) = ops.probe(&staged, &input.bundle_id).await {
+        return HelperInstallResult::Found {
+            path: input.source.clone(),
+            source: HelperSource::Bundled,
+            note: Some(format!(
+                "Using bundled computer use helper; staged helper probe failed ({err})."
+            )),
+        };
+    }
+
+    // Re-check busy right before swapping `active`: a helper session may have started during slow
+    // ditto/codesign/probe staging, so never replace `active` underneath a live helper.
+    if busy_now() {
+        return if running.is_some() {
+            HelperInstallResult::Found {
+                path: active,
+                source: HelperSource::Installed,
+                note: None,
+            }
+        } else {
+            HelperInstallResult::Found {
+                path: input.source.clone(),
+                source: HelperSource::Bundled,
+                note: Some(
+                    "Using bundled computer use helper because a helper session started during installation."
+                        .into(),
+                ),
+            }
+        };
+    }
+
+    // Move previous active generation aside for rollback, then swap staged into fixed active path.
+    let mut kept: Option<String> = None;
+    let mut moved_active_to_gen = false;
+    if let Some(ref prev) = running {
+        if let Err(err) = move_bundle(&active, &bundle_of(prev)) {
+            return HelperInstallResult::Found {
+                path: active,
+                source: HelperSource::Installed,
+                note: Some(format!(
+                    "Kept existing installed helper; could not archive previous generation ({err})."
+                )),
+            };
+        }
+        kept = Some(prev.clone());
+        moved_active_to_gen = true;
+    } else if let Some(prev) = read_generation_link(&input.root, "previous")
+        && prev != wanted
+        && ops.satisfies(&bundle_of(&prev), &requirement).await
+    {
+        kept = Some(prev);
+    }
+
+    if let Err(err) = write_generation_link(&input.root, "previous", kept.as_deref()) {
+        if moved_active_to_gen && let Some(ref prev) = kept {
+            let _ = move_bundle(&bundle_of(prev), &active);
+        }
+        return HelperInstallResult::Found {
+            path: input.source.clone(),
+            source: HelperSource::Bundled,
+            note: Some(format!(
+                "Using bundled computer use helper; could not update previous link ({err})."
+            )),
+        };
+    }
+
+    if let Err(err) = move_bundle(&staged, &active) {
+        // Restore previous active generation so we never leave the fixed path empty.
+        if moved_active_to_gen && let Some(ref prev) = kept {
+            let _ = move_bundle(&bundle_of(prev), &active);
+            return HelperInstallResult::Found {
+                path: active,
+                source: HelperSource::Installed,
+                note: Some(format!(
+                    "Kept existing installed helper; atomic swap failed ({err})."
+                )),
+            };
+        }
+        return HelperInstallResult::Found {
+            path: input.source.clone(),
+            source: HelperSource::Bundled,
+            note: Some(format!(
+                "Using bundled computer use helper; atomic swap failed ({err})."
+            )),
+        };
+    }
+
+    // Drop staging dir now and prune any obsolete generation directories other than `kept`.
+    drop(_staging_guard);
+    if let Ok(entries) = std::fs::read_dir(&generations) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let keep = kept
+                .as_deref()
+                .is_some_and(|k| OsStr::new(k) == name.as_os_str());
+            if !keep {
+                let path = entry.path();
+                if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_dir()) {
+                    let _ = std::fs::remove_dir_all(&path);
+                } else {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+        }
+    }
+
+    // 5. Grant-loss rollback: if the new generation lost a grant that `kept` still holds (and
+    // `kept` carries the same driver and answers hello), roll back and mark `wanted` rejected.
+    if let Some(ref prev) = kept {
+        let after = ops.grants(&active, &input.bundle_id).await;
+        let needs_prev_check = !after.is_some_and(|g| g.complete());
+        let before = if needs_prev_check {
+            ops.grants(&bundle_of(prev), &input.bundle_id).await
+        } else {
+            None
+        };
+        if let Some(before) = before
+            && lost_grant(before, after)
+            && ops.same_driver(&input.source, &bundle_of(prev)).await
+            && ops.probe(&bundle_of(prev), &input.bundle_id).await.is_ok()
+        {
+            match move_bundle(&active, &bundle_of(&wanted)) {
+                Ok(()) => match move_bundle(&bundle_of(prev), &active) {
+                    Ok(()) => {
+                        let _ = std::fs::remove_dir_all(generations.join(prev));
+                        let _ = write_generation_link(&input.root, "previous", Some(&wanted));
+                        let _ = write_generation_link(&input.root, "rejected", Some(&wanted));
+                        return HelperInstallResult::Found {
+                            path: active,
+                            source: HelperSource::Installed,
+                            note: Some(
+                                "The updated GOAT Computer Use helper lost an Accessibility or Screen Recording grant the previous one holds, so GOAT rolled back to the previous helper."
+                                    .into(),
+                            ),
+                        };
+                    }
+                    Err(err) => {
+                        // Restore the newly staged helper back to `active` so `active` is never
+                        // left missing after a partial rollback failure.
+                        if move_bundle(&bundle_of(&wanted), &active).is_ok() {
+                            return HelperInstallResult::Found {
+                                path: active,
+                                source: HelperSource::Installed,
+                                note: Some(format!(
+                                    "Could not restore previous GOAT Computer Use helper ({err}); kept the updated helper active."
+                                )),
+                            };
+                        }
+                        return HelperInstallResult::Found {
+                            path: input.source.clone(),
+                            source: HelperSource::Bundled,
+                            note: Some(format!(
+                                "Rollback failed ({err}) and the active helper could not be restored; fell back to the bundled helper."
+                            )),
+                        };
+                    }
+                },
+                Err(err) => {
+                    return HelperInstallResult::Found {
+                        path: active,
+                        source: HelperSource::Installed,
+                        note: Some(format!(
+                            "Could not move updated GOAT Computer Use helper aside for rollback ({err}); kept the updated helper active."
+                        )),
+                    };
+                }
+            }
+        }
+    }
+
+    let _ = write_generation_link(&input.root, "rejected", None);
+    HelperInstallResult::Found {
+        path: active,
+        source: HelperSource::Installed,
+        note: None,
+    }
+}
+
+/// Result of resolving which computer use helper the host should run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HelperResolution {
+    pub helper: Option<HelperApp>,
+    pub diagnostic_reason: Option<String>,
+}
+
+/// Resolves the active computer use helper for a host:
+/// 1. Packaged host:
+///    - Read-only GOAT 1 Nightly helper (`~/.goat/desktop-nightly/userdata/computer-use-helper/GOAT Computer Use.app`)
+///    - Read-only GOAT 1 Stable helper (`~/.goat/desktop/userdata/computer-use-helper/GOAT Computer Use.app`)
+///    - GOAT 2's bundled helper (`<app>/Contents/Helpers/*.app`) installed atomically at
+///      `<dataDir>/computer-use-helper/GOAT Computer Use.app` (for Developer ID builds), or run in
+///      place (`Bundled`) for ad-hoc builds / busy-or-error fallback.
+/// 2. Unpackaged host: `GOAT2_CUA_HELPER` if set and valid.
+///
+/// Serialized per process so concurrent status checks and engine starts never race installer directories.
+pub async fn resolve_helper(
+    data_dir: &Path,
+    host_exe: Option<&Path>,
+    home_dir: Option<&Path>,
+    helper_env: Option<&OsStr>,
+    busy: bool,
+) -> HelperResolution {
+    static RESOLVE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = RESOLVE_LOCK.lock().await;
+
+    let Some(host_exe) = host_exe else {
+        return HelperResolution {
+            helper: None,
+            diagnostic_reason: None,
+        };
+    };
+
+    let Some(app_bundle) = super::driver::enclosing_bundle(host_exe) else {
+        // Unpackaged host: honor GOAT2_CUA_HELPER when explicitly set.
+        let helper = helper_env
+            .filter(|v| !v.is_empty())
+            .and_then(|p| HelperApp::at(Path::new(p)));
+        return HelperResolution {
+            helper,
+            diagnostic_reason: None,
+        };
+    };
+
+    // 1. Try zero-regrant read-only adoption of GOAT 1 Nightly / Stable helper first.
+    let mut notes = Vec::new();
+    if let Some(home) = home_dir {
+        let (adopted, note) = adopt_goat1_helper(home, &MacSharedHelperOps).await;
+        if let Some(helper) = adopted {
+            return HelperResolution {
+                helper: Some(helper),
+                diagnostic_reason: None,
+            };
+        }
+        if let Some(note) = note {
+            notes.push(note);
+        }
+    }
+
+    // 2. Locate bundled helper inside <app_bundle>/Contents/Helpers/*.app.
+    let Some(bundled) = super::driver::find_bundled_helper(&app_bundle) else {
+        return HelperResolution {
+            helper: None,
+            diagnostic_reason: (!notes.is_empty()).then(|| notes.join("; ")),
+        };
+    };
+
+    // 3. Install/manage at fixed user-data path (or run bundled in place for ad-hoc / fallback).
+    let install_input = HelperInstallInput {
+        app: app_bundle,
+        source: bundled.app.clone(),
+        bundle_id: bundled.bundle_id.clone(),
+        root: data_dir.join(MANAGED_HELPER_DIR),
+        busy,
+    };
+    match install_managed_helper(&install_input, &MacInstallerOps).await {
+        HelperInstallResult::Found { path, source, note } => {
+            if let Some(note) = note {
+                notes.push(note);
+            }
+            let diagnostic_reason = (!notes.is_empty()).then(|| notes.join("; "));
+            if path == bundled.app {
+                HelperResolution {
+                    helper: Some(HelperApp { source, ..bundled }),
+                    diagnostic_reason,
+                }
+            } else if let Some(executable) = MacInstallerOps.resolve_executable(&path).await {
+                HelperResolution {
+                    helper: Some(HelperApp {
+                        app: path,
+                        executable,
+                        bundle_id: bundled.bundle_id,
+                        source,
+                    }),
+                    diagnostic_reason,
+                }
+            } else {
+                // Unexpected missing executable after install: fall back to bundled helper.
+                notes.push(
+                    "installed helper executable was missing; fell back to bundled helper".into(),
+                );
+                HelperResolution {
+                    helper: Some(HelperApp {
+                        source: HelperSource::Bundled,
+                        ..bundled
+                    }),
+                    diagnostic_reason: Some(notes.join("; ")),
+                }
+            }
+        }
+        HelperInstallResult::Unusable { message } => {
+            notes.push(message);
+            HelperResolution {
+                helper: None,
+                diagnostic_reason: Some(notes.join("; ")),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
 
     /// G36 live: a real helper answers its own grants without prompting.
@@ -105,9 +1259,768 @@ mod tests {
     #[ignore = "real macOS: needs GOAT2_CUA_HELPER (a built GOAT 2 Computer Use .app)"]
     async fn a_helper_answers_its_own_grants() {
         let app = std::env::var_os(super::super::driver::HELPER_ENV).expect("GOAT2_CUA_HELPER");
-        let app = HelperApp::at(std::path::Path::new(&app)).expect("a signed GOAT 2 helper");
+        let app = HelperApp::at(Path::new(&app)).expect("a signed GOAT 2 helper");
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         let grants = grants(&app, false, deadline).await.expect("grants");
         eprintln!("grants: {grants:?}");
+    }
+
+    #[test]
+    fn greeting_parser_requires_protocol_1_and_matching_bundle_id() {
+        let ok = parse_greeting_line(
+            r#"{"type":"hello","protocol":1,"pid":123,"bundleId":"si.goat.desktop.nightly.computer-use"}"#,
+            "si.goat.desktop.nightly.computer-use",
+        )
+        .unwrap();
+        assert_eq!(ok.pid, 123);
+        assert_eq!(ok.bundle_id, "si.goat.desktop.nightly.computer-use");
+
+        // Wrong protocol version rejected.
+        assert!(matches!(
+            parse_greeting_line(
+                r#"{"type":"hello","protocol":2,"pid":123,"bundleId":"si.goat.desktop.nightly.computer-use"}"#,
+                "si.goat.desktop.nightly.computer-use",
+            ),
+            Err(HelperProbeError::InvalidHello(_))
+        ));
+        // Missing protocol rejected.
+        assert!(matches!(
+            parse_greeting_line(
+                r#"{"type":"hello","pid":123,"bundleId":"si.goat.desktop.nightly.computer-use"}"#,
+                "si.goat.desktop.nightly.computer-use",
+            ),
+            Err(HelperProbeError::InvalidHello(_))
+        ));
+        // Bundle ID mismatch rejected.
+        assert!(matches!(
+            parse_greeting_line(
+                r#"{"type":"hello","protocol":1,"pid":123,"bundleId":"com.evil.helper"}"#,
+                "si.goat.desktop.nightly.computer-use",
+            ),
+            Err(HelperProbeError::InvalidHello(_))
+        ));
+        // Explicit refusal parsed cleanly.
+        assert!(matches!(
+            parse_greeting_line(
+                r#"{"type":"refused","reason":"untrusted_parent","message":"not team U9ATA49N28"}"#,
+                "si.goat.desktop.nightly.computer-use",
+            ),
+            Err(HelperProbeError::Refused { ref reason, .. }) if reason == "untrusted_parent"
+        ));
+    }
+
+    struct FakeSharedOps {
+        signed: Mutex<HashMap<PathBuf, CodeSignatureInfo>>,
+        driver_ok: Mutex<HashMap<PathBuf, Result<(), String>>>,
+        probe_ok: Mutex<HashMap<PathBuf, Result<HelperHello, HelperProbeError>>>,
+        driver_calls: AtomicUsize,
+        probe_calls: AtomicUsize,
+    }
+
+    impl FakeSharedOps {
+        fn new() -> Self {
+            Self {
+                signed: Mutex::new(HashMap::new()),
+                driver_ok: Mutex::new(HashMap::new()),
+                probe_ok: Mutex::new(HashMap::new()),
+                driver_calls: AtomicUsize::new(0),
+                probe_calls: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl SharedHelperOps for FakeSharedOps {
+        async fn verify_signed(
+            &self,
+            bundle: &Path,
+            required_team: &str,
+            expected_bundle_id: &str,
+        ) -> Option<CodeSignatureInfo> {
+            let info = self.signed.lock().unwrap().get(bundle)?.clone();
+            if info.team_id.as_deref() == Some(required_team)
+                && info.bundle_id == expected_bundle_id
+            {
+                Some(info)
+            } else {
+                None
+            }
+        }
+
+        async fn resolve_executable(&self, bundle: &Path) -> Option<PathBuf> {
+            Some(bundle.join("Contents/MacOS/GOAT Computer Use"))
+        }
+
+        async fn verify_driver_version(&self, bundle: &Path) -> Result<(), String> {
+            self.driver_calls.fetch_add(1, Ordering::SeqCst);
+            self.driver_ok
+                .lock()
+                .unwrap()
+                .get(bundle)
+                .cloned()
+                .unwrap_or_else(|| Err("version mismatch".into()))
+        }
+
+        async fn probe_protocol1(
+            &self,
+            executable: &Path,
+            _expected_bundle_id: &str,
+        ) -> Result<HelperHello, HelperProbeError> {
+            self.probe_calls.fetch_add(1, Ordering::SeqCst);
+            let bundle = executable
+                .parent()
+                .and_then(Path::parent)
+                .and_then(Path::parent)
+                .unwrap()
+                .to_path_buf();
+            self.probe_ok
+                .lock()
+                .unwrap()
+                .get(&bundle)
+                .cloned()
+                .unwrap_or(Err(HelperProbeError::Closed))
+        }
+    }
+
+    #[tokio::test]
+    async fn goat1_adoption_never_executes_untrusted_or_wrong_team_binary() {
+        let home = tempfile::tempdir().unwrap();
+        let nightly = home.path().join(GOAT1_SHARED_CANDIDATES[0].0);
+        std::fs::create_dir_all(&nightly).unwrap();
+
+        let ops = FakeSharedOps::new();
+        // Wrong team ID (e.g. attacker or ad-hoc).
+        ops.signed.lock().unwrap().insert(
+            nightly.clone(),
+            CodeSignatureInfo {
+                bundle_id: "si.goat.desktop.nightly.computer-use".into(),
+                cdhash: "abc123".into(),
+                team_id: Some("EVILTEAM99".into()),
+            },
+        );
+        ops.driver_ok
+            .lock()
+            .unwrap()
+            .insert(nightly.clone(), Ok(()));
+        ops.probe_ok.lock().unwrap().insert(
+            nightly.clone(),
+            Ok(HelperHello {
+                pid: 100,
+                bundle_id: "si.goat.desktop.nightly.computer-use".into(),
+            }),
+        );
+
+        let (adopted, note) = adopt_goat1_helper(home.path(), &ops).await;
+        assert!(adopted.is_none());
+        assert!(note.unwrap().contains("U9ATA49N28"));
+        // CRITICAL SECURITY INVARIANT: neither cua-driver nor helper was executed!
+        assert_eq!(ops.driver_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(ops.probe_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn goat1_adoption_rejects_symlink_and_mismatched_driver_without_probing_helper() {
+        let home = tempfile::tempdir().unwrap();
+        let nightly = home.path().join(GOAT1_SHARED_CANDIDATES[0].0);
+        let stable = home.path().join(GOAT1_SHARED_CANDIDATES[1].0);
+
+        // Nightly is a symlink -> refused before any codesign/exec.
+        #[cfg(unix)]
+        {
+            let target = home.path().join("outside");
+            std::fs::create_dir_all(&target).unwrap();
+            std::fs::create_dir_all(nightly.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&target, &nightly).unwrap();
+        }
+        // Stable is signed by U9ATA49N28, but carries an older driver version (e.g. 0.40.1-goat.1).
+        std::fs::create_dir_all(&stable).unwrap();
+
+        let ops = FakeSharedOps::new();
+        ops.signed.lock().unwrap().insert(
+            stable.clone(),
+            CodeSignatureInfo {
+                bundle_id: "si.goat.desktop.computer-use".into(),
+                cdhash: "def456".into(),
+                team_id: Some(GOAT_DEVELOPER_ID_TEAM.into()),
+            },
+        );
+        ops.driver_ok
+            .lock()
+            .unwrap()
+            .insert(stable.clone(), Err("cua-driver version mismatch".into()));
+
+        let (adopted, note) = adopt_goat1_helper(home.path(), &ops).await;
+        assert!(adopted.is_none());
+        let note = note.unwrap();
+        assert!(note.contains("cua-driver version mismatch"), "{note}");
+        assert_eq!(ops.driver_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(ops.probe_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn goat1_adoption_prefers_nightly_and_is_strictly_read_only() {
+        let home = tempfile::tempdir().unwrap();
+        let nightly = home.path().join(GOAT1_SHARED_CANDIDATES[0].0);
+        let stable = home.path().join(GOAT1_SHARED_CANDIDATES[1].0);
+        std::fs::create_dir_all(&nightly).unwrap();
+        std::fs::create_dir_all(&stable).unwrap();
+
+        // Make GOAT 1 folder read-only (0500) to prove adoption never writes to it.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let parent = nightly.parent().unwrap();
+            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o500)).unwrap();
+        }
+
+        let ops = FakeSharedOps::new();
+        ops.signed.lock().unwrap().insert(
+            nightly.clone(),
+            CodeSignatureInfo {
+                bundle_id: "si.goat.desktop.nightly.computer-use".into(),
+                cdhash: "nightly01".into(),
+                team_id: Some(GOAT_DEVELOPER_ID_TEAM.into()),
+            },
+        );
+        ops.driver_ok
+            .lock()
+            .unwrap()
+            .insert(nightly.clone(), Ok(()));
+        ops.probe_ok.lock().unwrap().insert(
+            nightly.clone(),
+            Ok(HelperHello {
+                pid: 200,
+                bundle_id: "si.goat.desktop.nightly.computer-use".into(),
+            }),
+        );
+
+        let (adopted, note) = adopt_goat1_helper(home.path(), &ops).await;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let parent = nightly.parent().unwrap();
+            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+
+        let helper = adopted.expect("nightly helper adopted");
+        assert!(note.is_none());
+        assert_eq!(helper.source, HelperSource::SharedGoat1Nightly);
+        assert_eq!(helper.bundle_id, "si.goat.desktop.nightly.computer-use");
+        assert_eq!(helper.app, nightly);
+    }
+
+    #[tokio::test]
+    async fn goat1_adoption_falls_back_from_refused_nightly_to_valid_stable() {
+        let home = tempfile::tempdir().unwrap();
+        let nightly = home.path().join(GOAT1_SHARED_CANDIDATES[0].0);
+        let stable = home.path().join(GOAT1_SHARED_CANDIDATES[1].0);
+        std::fs::create_dir_all(&nightly).unwrap();
+        std::fs::create_dir_all(&stable).unwrap();
+
+        let ops = FakeSharedOps::new();
+        for (path, id, cdhash) in [
+            (&nightly, "si.goat.desktop.nightly.computer-use", "n1"),
+            (&stable, "si.goat.desktop.computer-use", "s1"),
+        ] {
+            ops.signed.lock().unwrap().insert(
+                path.clone(),
+                CodeSignatureInfo {
+                    bundle_id: id.into(),
+                    cdhash: cdhash.into(),
+                    team_id: Some(GOAT_DEVELOPER_ID_TEAM.into()),
+                },
+            );
+            ops.driver_ok.lock().unwrap().insert(path.clone(), Ok(()));
+        }
+        ops.probe_ok.lock().unwrap().insert(
+            nightly.clone(),
+            Err(HelperProbeError::Refused {
+                reason: "untrusted_parent".into(),
+                message: "parent not signed by team".into(),
+            }),
+        );
+        ops.probe_ok.lock().unwrap().insert(
+            stable.clone(),
+            Ok(HelperHello {
+                pid: 300,
+                bundle_id: "si.goat.desktop.computer-use".into(),
+            }),
+        );
+
+        let (adopted, note) = adopt_goat1_helper(home.path(), &ops).await;
+        let helper = adopted.expect("stable helper adopted");
+        assert!(note.is_none());
+        assert_eq!(helper.source, HelperSource::SharedGoat1);
+        assert_eq!(helper.app, stable);
+    }
+
+    // ---- Atomic installer & rollback tests ----
+
+    struct FakeBundleMeta {
+        cdhash: String,
+        team: Option<String>,
+        bundle_id: String,
+        driver: String,
+        valid_seal: bool,
+    }
+
+    struct FakeInstallerOps {
+        app_team: Option<String>,
+        grants_by_cdhash: Mutex<HashMap<String, HelperGrants>>,
+        fail_probe_cdhash: Mutex<Option<String>>,
+        copy_tamper: Mutex<bool>,
+        busy: std::sync::atomic::AtomicBool,
+        become_busy_on_probe: std::sync::atomic::AtomicBool,
+    }
+
+    impl FakeInstallerOps {
+        fn new(app_team: Option<&str>) -> Self {
+            Self {
+                app_team: app_team.map(str::to_owned),
+                grants_by_cdhash: Mutex::new(HashMap::new()),
+                fail_probe_cdhash: Mutex::new(None),
+                copy_tamper: Mutex::new(false),
+                busy: std::sync::atomic::AtomicBool::new(false),
+                become_busy_on_probe: std::sync::atomic::AtomicBool::new(false),
+            }
+        }
+
+        fn write_fake_bundle(path: &Path, meta: &FakeBundleMeta) {
+            std::fs::create_dir_all(path.join("Contents/MacOS")).unwrap();
+            std::fs::write(path.join("Contents/MacOS/GOAT Computer Use"), b"bin").unwrap();
+            let text = format!(
+                "{}|{}|{}|{}|{}\n",
+                meta.cdhash,
+                meta.team.as_deref().unwrap_or(""),
+                meta.bundle_id,
+                meta.driver,
+                meta.valid_seal
+            );
+            std::fs::write(path.join("meta.txt"), text).unwrap();
+        }
+
+        fn read_meta(path: &Path) -> Option<FakeBundleMeta> {
+            let text = std::fs::read_to_string(path.join("meta.txt")).ok()?;
+            let parts: Vec<&str> = text.trim().split('|').collect();
+            if parts.len() != 5 {
+                return None;
+            }
+            Some(FakeBundleMeta {
+                cdhash: parts[0].to_owned(),
+                team: (!parts[1].is_empty()).then(|| parts[1].to_owned()),
+                bundle_id: parts[2].to_owned(),
+                driver: parts[3].to_owned(),
+                valid_seal: parts[4] == "true",
+            })
+        }
+    }
+
+    #[async_trait]
+    impl InstallerOps for FakeInstallerOps {
+        async fn signature(&self, bundle: &Path) -> Option<CodeSignatureInfo> {
+            if bundle.file_name().is_some_and(|n| n == "GOAT 2 (Dev).app") {
+                return Some(CodeSignatureInfo {
+                    bundle_id: "si.goat.goat2.dev".into(),
+                    cdhash: "app001".into(),
+                    team_id: self.app_team.clone(),
+                });
+            }
+            let meta = Self::read_meta(bundle)?;
+            Some(CodeSignatureInfo {
+                bundle_id: meta.bundle_id,
+                cdhash: meta.cdhash,
+                team_id: meta.team,
+            })
+        }
+
+        async fn satisfies(&self, bundle: &Path, requirement: &str) -> bool {
+            let Some(meta) = Self::read_meta(bundle) else {
+                return false;
+            };
+            let Some(team) = meta.team else {
+                return false;
+            };
+            meta.valid_seal
+                && requirement.contains(&format!("\"{team}\""))
+                && requirement.contains(&format!("\"{}\"", meta.bundle_id))
+        }
+
+        async fn copy_bundle(&self, from: &Path, to: &Path) -> Result<(), String> {
+            let Some(mut meta) = Self::read_meta(from) else {
+                return Err("source missing".into());
+            };
+            if *self.copy_tamper.lock().unwrap() {
+                meta.valid_seal = false;
+            }
+            Self::write_fake_bundle(to, &meta);
+            Ok(())
+        }
+
+        async fn driver_version_ok(&self, bundle: &Path) -> bool {
+            Self::read_meta(bundle).is_some_and(|m| m.driver == pin::DRIVER_VERSION)
+        }
+
+        async fn same_driver(&self, a: &Path, b: &Path) -> bool {
+            match (Self::read_meta(a), Self::read_meta(b)) {
+                (Some(ma), Some(mb)) => ma.driver == mb.driver,
+                _ => false,
+            }
+        }
+
+        async fn probe(&self, bundle: &Path, bundle_id: &str) -> Result<(), String> {
+            let meta = Self::read_meta(bundle).ok_or_else(|| "missing".to_owned())?;
+            if self.become_busy_on_probe.load(Ordering::SeqCst) {
+                self.busy.store(true, Ordering::SeqCst);
+            }
+            if self.fail_probe_cdhash.lock().unwrap().as_deref() == Some(meta.cdhash.as_str()) {
+                return Err("probe refused".into());
+            }
+            if meta.bundle_id != bundle_id {
+                return Err("bundle mismatch".into());
+            }
+            Ok(())
+        }
+
+        async fn grants(&self, bundle: &Path, _bundle_id: &str) -> Option<HelperGrants> {
+            let meta = Self::read_meta(bundle)?;
+            self.grants_by_cdhash
+                .lock()
+                .unwrap()
+                .get(&meta.cdhash)
+                .copied()
+        }
+
+        async fn resolve_executable(&self, bundle: &Path) -> Option<PathBuf> {
+            Some(bundle.join("Contents/MacOS/GOAT Computer Use"))
+        }
+
+        fn is_busy(&self) -> bool {
+            self.busy.load(Ordering::SeqCst)
+        }
+    }
+
+    #[tokio::test]
+    async fn ad_hoc_host_uses_bundled_helper_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("GOAT 2 (Dev).app");
+        let source = app.join("Contents/Helpers/GOAT 2 Computer Use (Dev).app");
+        let root = dir.path().join("userdata/computer-use-helper");
+        FakeInstallerOps::write_fake_bundle(
+            &source,
+            &FakeBundleMeta {
+                cdhash: "gen1".into(),
+                team: None,
+                bundle_id: "si.goat.goat2.dev.computer-use".into(),
+                driver: pin::DRIVER_VERSION.into(),
+                valid_seal: true,
+            },
+        );
+        let ops = FakeInstallerOps::new(None);
+        let result = install_managed_helper(
+            &HelperInstallInput {
+                app,
+                source: source.clone(),
+                bundle_id: "si.goat.goat2.dev.computer-use".into(),
+                root: root.clone(),
+                busy: false,
+            },
+            &ops,
+        )
+        .await;
+        assert_eq!(
+            result,
+            HelperInstallResult::Found {
+                path: source,
+                source: HelperSource::Bundled,
+                note: None,
+            }
+        );
+        assert!(!root.exists(), "ad-hoc host creates no managed install dir");
+    }
+
+    #[tokio::test]
+    async fn developer_id_installer_stages_installs_upgrades_and_rolls_back_on_grant_loss() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("GOAT 2 (Dev).app");
+        let source = app.join("Contents/Helpers/GOAT 2 Computer Use (Dev).app");
+        let root = dir.path().join("userdata/computer-use-helper");
+        let active = root.join(MANAGED_HELPER_APP_NAME);
+        let bundle_id = "si.goat.goat2.dev.computer-use";
+
+        // Gen 1: signed by U9ATA49N28, holds both grants.
+        FakeInstallerOps::write_fake_bundle(
+            &source,
+            &FakeBundleMeta {
+                cdhash: "gen1aaa".into(),
+                team: Some(GOAT_DEVELOPER_ID_TEAM.into()),
+                bundle_id: bundle_id.into(),
+                driver: pin::DRIVER_VERSION.into(),
+                valid_seal: true,
+            },
+        );
+        let ops = FakeInstallerOps::new(Some(GOAT_DEVELOPER_ID_TEAM));
+        ops.grants_by_cdhash.lock().unwrap().insert(
+            "gen1aaa".into(),
+            HelperGrants {
+                accessibility: true,
+                screen_recording: true,
+            },
+        );
+
+        let input = HelperInstallInput {
+            app: app.clone(),
+            source: source.clone(),
+            bundle_id: bundle_id.into(),
+            root: root.clone(),
+            busy: false,
+        };
+
+        // 1. Fresh install into fixed user-data path.
+        let r1 = install_managed_helper(&input, &ops).await;
+        assert_eq!(
+            r1,
+            HelperInstallResult::Found {
+                path: active.clone(),
+                source: HelperSource::Installed,
+                note: None,
+            }
+        );
+        assert_eq!(
+            FakeInstallerOps::read_meta(&active).unwrap().cdhash,
+            "gen1aaa"
+        );
+
+        // 2. Gen 2 arrives while busy -> keeps running gen1 without swapping!
+        FakeInstallerOps::write_fake_bundle(
+            &source,
+            &FakeBundleMeta {
+                cdhash: "gen2bbb".into(),
+                team: Some(GOAT_DEVELOPER_ID_TEAM.into()),
+                bundle_id: bundle_id.into(),
+                driver: pin::DRIVER_VERSION.into(),
+                valid_seal: true,
+            },
+        );
+        let r_busy = install_managed_helper(
+            &HelperInstallInput {
+                busy: true,
+                ..input.clone()
+            },
+            &ops,
+        )
+        .await;
+        assert_eq!(
+            r_busy,
+            HelperInstallResult::Found {
+                path: active.clone(),
+                source: HelperSource::Installed,
+                note: None,
+            }
+        );
+        assert_eq!(
+            FakeInstallerOps::read_meta(&active).unwrap().cdhash,
+            "gen1aaa"
+        );
+
+        // 3. Gen 2 loses Screen Recording -> automatic rollback to gen1 + marked rejected!
+        ops.grants_by_cdhash.lock().unwrap().insert(
+            "gen2bbb".into(),
+            HelperGrants {
+                accessibility: true,
+                screen_recording: false,
+            },
+        );
+        let r2 = install_managed_helper(&input, &ops).await;
+        match r2 {
+            HelperInstallResult::Found {
+                path,
+                source: src,
+                note,
+            } => {
+                assert_eq!(path, active);
+                assert_eq!(src, HelperSource::Installed);
+                assert!(note.unwrap().contains("rolled back"));
+            }
+            other => panic!("expected rollback install, got {other:?}"),
+        }
+        assert_eq!(
+            FakeInstallerOps::read_meta(&active).unwrap().cdhash,
+            "gen1aaa"
+        );
+        assert_eq!(
+            read_generation_link(&root, "rejected").as_deref(),
+            Some("gen2bbb")
+        );
+
+        // 4. Subsequent run sees gen2bbb is rejected -> keeps gen1aaa with no re-copy.
+        let r3 = install_managed_helper(&input, &ops).await;
+        assert_eq!(
+            r3,
+            HelperInstallResult::Found {
+                path: active.clone(),
+                source: HelperSource::Installed,
+                note: None,
+            }
+        );
+        assert_eq!(
+            FakeInstallerOps::read_meta(&active).unwrap().cdhash,
+            "gen1aaa"
+        );
+
+        // 5. Gen 3 preserves both grants -> upgrades cleanly and clears rejected link!
+        FakeInstallerOps::write_fake_bundle(
+            &source,
+            &FakeBundleMeta {
+                cdhash: "gen3ccc".into(),
+                team: Some(GOAT_DEVELOPER_ID_TEAM.into()),
+                bundle_id: bundle_id.into(),
+                driver: pin::DRIVER_VERSION.into(),
+                valid_seal: true,
+            },
+        );
+        ops.grants_by_cdhash.lock().unwrap().insert(
+            "gen3ccc".into(),
+            HelperGrants {
+                accessibility: true,
+                screen_recording: true,
+            },
+        );
+        let r4 = install_managed_helper(&input, &ops).await;
+        assert_eq!(
+            r4,
+            HelperInstallResult::Found {
+                path: active.clone(),
+                source: HelperSource::Installed,
+                note: None,
+            }
+        );
+        assert_eq!(
+            FakeInstallerOps::read_meta(&active).unwrap().cdhash,
+            "gen3ccc"
+        );
+        assert_eq!(read_generation_link(&root, "rejected"), None);
+        assert_eq!(
+            read_generation_link(&root, "previous").as_deref(),
+            Some("gen1aaa")
+        );
+    }
+
+    #[tokio::test]
+    async fn installer_cleans_staging_and_falls_back_on_tampered_copy_or_probe_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("GOAT 2 (Dev).app");
+        let source = app.join("Contents/Helpers/GOAT 2 Computer Use (Dev).app");
+        let root = dir.path().join("userdata/computer-use-helper");
+        let bundle_id = "si.goat.goat2.dev.computer-use";
+
+        FakeInstallerOps::write_fake_bundle(
+            &source,
+            &FakeBundleMeta {
+                cdhash: "gen1aaa".into(),
+                team: Some(GOAT_DEVELOPER_ID_TEAM.into()),
+                bundle_id: bundle_id.into(),
+                driver: pin::DRIVER_VERSION.into(),
+                valid_seal: true,
+            },
+        );
+        let ops = FakeInstallerOps::new(Some(GOAT_DEVELOPER_ID_TEAM));
+        *ops.copy_tamper.lock().unwrap() = true;
+
+        let input = HelperInstallInput {
+            app,
+            source: source.clone(),
+            bundle_id: bundle_id.into(),
+            root: root.clone(),
+            busy: false,
+        };
+        let r = install_managed_helper(&input, &ops).await;
+        match r {
+            HelperInstallResult::Found {
+                path,
+                source: src,
+                note,
+            } => {
+                assert_eq!(path, source);
+                assert_eq!(src, HelperSource::Bundled);
+                assert!(note.unwrap().contains("signature or driver check"));
+            }
+            other => panic!("expected bundled fallback, got {other:?}"),
+        }
+        // No leftover .staging-* directories!
+        let leftover: Vec<_> = std::fs::read_dir(root.join("generations"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .collect();
+        assert!(leftover.is_empty(), "leftover staging dirs: {leftover:?}");
+    }
+
+    #[tokio::test]
+    async fn installer_aborts_swap_if_helper_becomes_busy_during_staging() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("GOAT 2 (Dev).app");
+        let source = app.join("Contents/Helpers/GOAT 2 Computer Use (Dev).app");
+        let root = dir.path().join("userdata/computer-use-helper");
+        let active = root.join(MANAGED_HELPER_APP_NAME);
+        let bundle_id = "si.goat.goat2.dev.computer-use";
+
+        // Install gen1 first.
+        FakeInstallerOps::write_fake_bundle(
+            &source,
+            &FakeBundleMeta {
+                cdhash: "gen1aaa".into(),
+                team: Some(GOAT_DEVELOPER_ID_TEAM.into()),
+                bundle_id: bundle_id.into(),
+                driver: pin::DRIVER_VERSION.into(),
+                valid_seal: true,
+            },
+        );
+        let ops = FakeInstallerOps::new(Some(GOAT_DEVELOPER_ID_TEAM));
+        let input = HelperInstallInput {
+            app,
+            source: source.clone(),
+            bundle_id: bundle_id.into(),
+            root: root.clone(),
+            busy: false,
+        };
+        assert_eq!(
+            install_managed_helper(&input, &ops).await,
+            HelperInstallResult::Found {
+                path: active.clone(),
+                source: HelperSource::Installed,
+                note: None,
+            }
+        );
+
+        // Gen2 arrives; helper starts mid-staging (during probe) -> swap must abort cleanly!
+        FakeInstallerOps::write_fake_bundle(
+            &source,
+            &FakeBundleMeta {
+                cdhash: "gen2bbb".into(),
+                team: Some(GOAT_DEVELOPER_ID_TEAM.into()),
+                bundle_id: bundle_id.into(),
+                driver: pin::DRIVER_VERSION.into(),
+                valid_seal: true,
+            },
+        );
+        ops.become_busy_on_probe.store(true, Ordering::SeqCst);
+        let r = install_managed_helper(&input, &ops).await;
+        assert_eq!(
+            r,
+            HelperInstallResult::Found {
+                path: active.clone(),
+                source: HelperSource::Installed,
+                note: None,
+            }
+        );
+        // Active is still gen1aaa and no leftover staging directories remain.
+        assert_eq!(
+            FakeInstallerOps::read_meta(&active).unwrap().cdhash,
+            "gen1aaa"
+        );
+        let leftover: Vec<_> = std::fs::read_dir(root.join("generations"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .collect();
+        assert!(leftover.is_empty(), "leftover staging dirs: {leftover:?}");
     }
 }

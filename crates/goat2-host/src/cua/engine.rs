@@ -193,6 +193,9 @@ struct Inner {
 }
 
 pub struct CuaAppEngine {
+    /// Host data dir for dynamic helper resolution & re-verification on every use (P1-1);
+    /// None in static unit tests constructed via [CuaAppEngine::new].
+    data_dir: Option<std::path::PathBuf>,
     launch: Option<DriverLaunch>,
     probe: Option<DriverLaunch>,
     desk: Arc<dyn ApprovalDesk>,
@@ -215,6 +218,11 @@ pub struct CuaAppEngine {
     declined: std::sync::Mutex<HashSet<(ThreadId, RunId)>>,
     /// The desktop's permission guide, attached by server.rs after the host opens (G36, C5-44).
     guide: std::sync::OnceLock<Arc<dyn PermissionGuide>>,
+    /// Persisted `HostSettings.computer_use_enabled` live watch (defaults to enabled when unattached).
+    settings:
+        std::sync::RwLock<Option<tokio::sync::watch::Receiver<goat2_contracts::HostSettings>>>,
+    /// Fallback enabled flag for unit tests without a settings watch (default true).
+    enabled_default: std::sync::atomic::AtomicBool,
 }
 
 fn now_ms() -> i64 {
@@ -517,14 +525,21 @@ fn input_tool(method: AppMethod) -> Option<&'static str> {
 }
 
 impl CuaAppEngine {
-    /// The engine for a host whose data dir is `data_dir`: its driver beside goat2-host (or
-    /// GOAT2_CUA_DRIVER outside an app bundle), its own state dir.
-    pub fn for_host(data_dir: &std::path::Path, desk: Arc<dyn ApprovalDesk>) -> Self {
-        Self::new(
-            DriverLaunch::for_host(data_dir.join("cua")),
-            super::status::launch_for(data_dir),
-            desk,
-        )
+    /// The engine for a host whose data dir is `data_dir`: resolves and re-verifies the helper
+    /// dynamically on every use (GOAT 1 zero-regrant adoption -> GOAT 2 managed atomic install ->
+    /// bundled fallback).
+    pub async fn for_host(data_dir: &std::path::Path, desk: Arc<dyn ApprovalDesk>) -> Self {
+        let busy = super::driver::is_helper_busy();
+        let (launch, _) =
+            DriverLaunch::resolve_for_host(data_dir, data_dir.join("cua"), busy).await;
+        let probe = launch.as_ref().map(|l| DriverLaunch {
+            executable: l.executable.clone(),
+            state_dir: data_dir.join(super::status::PROBE_DIR),
+            helper: l.helper.clone(),
+        });
+        let mut engine = Self::new(launch, probe, desk);
+        engine.data_dir = Some(data_dir.to_path_buf());
+        engine
     }
 
     pub fn new(
@@ -533,6 +548,7 @@ impl CuaAppEngine {
         desk: Arc<dyn ApprovalDesk>,
     ) -> Self {
         Self {
+            data_dir: None,
             launch,
             probe,
             desk,
@@ -558,7 +574,110 @@ impl CuaAppEngine {
             prompted: Default::default(),
             declined: Default::default(),
             guide: std::sync::OnceLock::new(),
+            settings: std::sync::RwLock::new(None),
+            enabled_default: std::sync::atomic::AtomicBool::new(true),
         }
+    }
+
+    /// Resolves the current launch target: for a real host (`data_dir.is_some()`), re-runs
+    /// signature/driver/protocol verification on every use so user-writable helper bundles can
+    /// never be swapped or go stale after host boot.
+    async fn resolve_launch(&self, busy: bool) -> Option<DriverLaunch> {
+        if let Some(data_dir) = &self.data_dir {
+            DriverLaunch::resolve_for_host(data_dir, data_dir.join("cua"), busy)
+                .await
+                .0
+        } else {
+            self.launch.clone()
+        }
+    }
+
+    /// Resolves the probe launch target dynamically for real hosts.
+    async fn resolve_probe(&self) -> (Option<DriverLaunch>, Option<String>) {
+        if let Some(data_dir) = &self.data_dir {
+            super::status::resolve_launch_for(data_dir, super::driver::is_helper_busy()).await
+        } else {
+            (self.probe.clone(), None)
+        }
+    }
+
+    /// Attach the host's live settings watch so toggling `computerUseEnabled` takes effect
+    /// immediately and shuts down any running driver/monitor when turned off.
+    pub fn attach_settings(
+        self: &Arc<Self>,
+        rx: tokio::sync::watch::Receiver<goat2_contracts::HostSettings>,
+    ) {
+        *self.settings.write().unwrap_or_else(|e| e.into_inner()) = Some(rx.clone());
+        let weak = Arc::downgrade(self);
+        let mut watch_rx = rx;
+        tokio::spawn(async move {
+            let mut was_enabled = watch_rx.borrow().computer_use_enabled;
+            if !was_enabled && let Some(engine) = weak.upgrade() {
+                engine.stop_for_disabled().await;
+            }
+            while watch_rx.changed().await.is_ok() {
+                let now_enabled = watch_rx.borrow_and_update().computer_use_enabled;
+                if was_enabled && !now_enabled {
+                    if let Some(engine) = weak.upgrade() {
+                        engine.stop_for_disabled().await;
+                    } else {
+                        break;
+                    }
+                } else if !was_enabled && now_enabled {
+                    if let Some(engine) = weak.upgrade() {
+                        *engine.ready.lock().expect("ready cache") = None;
+                    } else {
+                        break;
+                    }
+                }
+                was_enabled = now_enabled;
+            }
+        });
+    }
+
+    /// Stops any active driver and human-input monitor when Computer Use is disabled.
+    async fn stop_for_disabled(&self) {
+        *self.ready.lock().expect("ready cache") = None;
+        let mut inner = self.inner.lock().await;
+        Self::stop_driver_and_monitor(&mut inner).await;
+    }
+
+    async fn stop_driver_and_monitor(inner: &mut Inner) {
+        inner.monitor = None;
+        if let Some(old) = inner.driver.take() {
+            let _ = tokio::time::timeout(Duration::from_secs(5), old.shutdown()).await;
+        }
+        for bound in inner.bound.values_mut() {
+            retire_driver_reads(bound);
+        }
+    }
+
+    /// Override the fallback enabled state (used by unit tests without a SettingsStore).
+    pub fn set_enabled(&self, enabled: bool) {
+        self.enabled_default
+            .store(enabled, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether computer use is currently enabled on this host (default true).
+    pub fn is_enabled(&self) -> bool {
+        if let Some(rx) = self
+            .settings
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            return rx.borrow().computer_use_enabled;
+        }
+        self.enabled_default
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn disabled_error() -> AppError {
+        not_sent(
+            "computer_use_disabled",
+            "Computer use is turned off in Settings > Permissions; no app was touched.",
+            "Turn on Computer Use in Settings > Permissions, then make a new request.",
+        )
     }
 
     /// Attach the desktop's permission guide (once).
@@ -574,13 +693,6 @@ impl CuaAppEngine {
         admit_app: Option<&str>,
         deadline: tokio::time::Instant,
     ) -> Result<&'a CuaDriver, AppError> {
-        let Some(launch) = &self.launch else {
-            return Err(not_sent(
-                "computer_use_driver_missing",
-                "This build has no computer use driver.",
-                "Install a GOAT 2 build that includes computer use.",
-            ));
-        };
         let mut wanted = inner.admitted.clone();
         if let Some(app) = admit_app {
             wanted.insert(app.to_owned());
@@ -605,9 +717,23 @@ impl CuaAppEngine {
                 .await
                 .map_err(|_| late())?;
         }
+        // Re-resolve and cryptographically verify the helper immediately before spawning it.
+        let launch = tokio::time::timeout_at(
+            deadline,
+            self.resolve_launch(super::driver::is_helper_busy()),
+        )
+        .await
+        .map_err(|_| late())?;
+        let Some(launch) = launch else {
+            return Err(not_sent(
+                "computer_use_driver_missing",
+                "This build has no computer use driver.",
+                "Install a GOAT 2 build that includes computer use.",
+            ));
+        };
         let apps: Vec<AdmittedApp> = wanted.iter().cloned().map(AdmittedApp::BundleId).collect();
         let manifest = capability_manifest(&apps, None);
-        let started = tokio::time::timeout_at(deadline, CuaDriver::start(launch, &manifest))
+        let started = tokio::time::timeout_at(deadline, CuaDriver::start(&launch, &manifest))
             .await
             .map_err(|_| late())?;
         let driver = started.map_err(|e| {
@@ -1291,9 +1417,11 @@ impl CuaAppEngine {
     /// The pause and lease gate, then one input to the driver (v1 boundRequest for an input):
     /// the lease is recorded, the agent's own input is announced to the screen pause, and a
     /// driver error after dispatch keeps its possible effect.
-    /// The helper computer use runs through, when it does.
-    fn helper(&self) -> Option<&super::driver::HelperApp> {
-        self.launch.as_ref().and_then(|l| l.helper.as_ref())
+    /// Resolves and verifies the helper computer use runs through right now.
+    async fn helper(&self) -> Option<super::driver::HelperApp> {
+        self.resolve_launch(super::driver::is_helper_busy())
+            .await
+            .and_then(|l| l.helper)
     }
 
     /// G36 (v1 DesktopCuaDriver.ts:816-833: prompt as the grants' owner, then report what is
@@ -1303,7 +1431,10 @@ impl CuaAppEngine {
     /// computer_use_permission_pending, nothing sent). A decline refuses for the run.
     async fn wait_for_grants(&self, ctx: &AppCallCtx) -> Result<(), AppError> {
         use std::sync::atomic::Ordering;
-        let Some(helper) = self.helper().cloned() else {
+        if !self.is_enabled() {
+            return Err(Self::disabled_error());
+        }
+        let Some(helper) = self.helper().await else {
             return Ok(());
         };
         let pending = || {
@@ -1382,6 +1513,9 @@ impl CuaAppEngine {
         let mut showing: Option<&'static str> = None;
         let mut refused: HashSet<&'static str> = HashSet::new();
         let outcome = loop {
+            if !self.is_enabled() {
+                break Err(Self::disabled_error());
+            }
             let want = match last {
                 Some(g) if g.accessibility => "screen_recording",
                 _ => "accessibility",
@@ -1414,6 +1548,9 @@ impl CuaAppEngine {
                 break Err(pending());
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
+            if !self.is_enabled() {
+                break Err(Self::disabled_error());
+            }
             if self
                 .desk
                 .permissions_declined(&ctx.thread, &ctx.run_id)
@@ -1753,16 +1890,16 @@ fn category_name(category: DispatchCategory) -> &'static str {
 #[async_trait]
 impl AppEngine for CuaAppEngine {
     async fn readiness(&self, _thread: &ThreadId) -> AppReadiness {
+        if !self.is_enabled() {
+            return AppReadiness::NotReady {
+                code: "computer_use_disabled",
+                next_step: "Computer use is turned off in Settings > Permissions. Turn it on to let agents use desktop apps.",
+            };
+        }
         if !super::status::serves() {
             return AppReadiness::NotReady {
                 code: "computer_use_unavailable",
                 next_step: "Computer use runs on macOS for now.",
-            };
-        }
-        if self.launch.is_none() {
-            return AppReadiness::NotReady {
-                code: "computer_use_driver_missing",
-                next_step: "Install a GOAT 2 build that includes computer use.",
             };
         }
         if let Some((at, ready)) = self.ready.lock().expect("ready cache").clone()
@@ -1770,7 +1907,15 @@ impl AppEngine for CuaAppEngine {
         {
             return ready;
         }
-        let answer = super::status::read(self.probe.clone()).await;
+        let (probe, diagnostic) = self.resolve_probe().await;
+        if probe.is_none() && self.launch.is_none() {
+            return AppReadiness::NotReady {
+                code: "computer_use_driver_missing",
+                next_step: "Install a GOAT 2 build that includes computer use.",
+            };
+        }
+        let has_helper = probe.as_ref().and_then(|l| l.helper.as_ref()).is_some();
+        let answer = super::status::read_with_meta(probe, self.is_enabled(), diagnostic).await;
         use goat2_contracts::ComputerUseReadiness as R;
         if answer.state == R::Ready {
             self.grants_missing
@@ -1779,7 +1924,7 @@ impl AppEngine for CuaAppEngine {
         let ready = match answer.state {
             R::Ready => AppReadiness::Ready,
             // G36: through the helper a call asks the person and waits for the grants.
-            R::PermissionMissing if self.helper().is_some() => {
+            R::PermissionMissing if has_helper => {
                 self.grants_missing
                     .store(true, std::sync::atomic::Ordering::SeqCst);
                 AppReadiness::Ready
@@ -1807,6 +1952,10 @@ impl AppEngine for CuaAppEngine {
         method: AppMethod,
         args: Value,
     ) -> Result<AppReply, AppError> {
+        if !self.is_enabled() {
+            self.stop_for_disabled().await;
+            return Err(Self::disabled_error());
+        }
         let run = (ctx.thread.clone(), ctx.run_id.clone());
         if self
             .declined
@@ -1848,6 +1997,12 @@ impl AppEngine for CuaAppEngine {
             ));
         };
         let inner = &mut *inner;
+        // Re-check after waiting for grants / acquiring inner lock so toggling Computer Use off
+        // mid-flight still fails closed and shuts down any running driver/monitor.
+        if !self.is_enabled() {
+            Self::stop_driver_and_monitor(inner).await;
+            return Err(Self::disabled_error());
+        }
         self.drain_revocations(inner);
         if self
             .restart_driver
@@ -2073,7 +2228,65 @@ read line
             app: dir.join("Fake.app"),
             executable: exe,
             bundle_id: "si.goat.goat2.dev.computer-use".into(),
+            source: super::super::helper::HelperSource::Bundled,
         }
+    }
+
+    #[tokio::test]
+    async fn disabled_toggle_fails_closed_on_readiness_and_calls() {
+        let desk = Arc::new(Desk::default());
+        let engine = Arc::new(CuaAppEngine::new(None, None, desk));
+        let (tx, rx) = tokio::sync::watch::channel(goat2_contracts::HostSettings::default());
+        engine.attach_settings(rx);
+        assert!(engine.is_enabled());
+
+        // Turn off computerUseEnabled: both readiness and call must fail closed immediately.
+        tx.send_modify(|s| s.computer_use_enabled = false);
+        assert!(!engine.is_enabled());
+        let c = ctx(None, None);
+        assert_eq!(
+            engine.readiness(&c.thread).await,
+            AppReadiness::NotReady {
+                code: "computer_use_disabled",
+                next_step: "Computer use is turned off in Settings > Permissions. Turn it on to let agents use desktop apps.",
+            }
+        );
+        let err = engine
+            .call(c, AppMethod::ListApps, json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "computer_use_disabled");
+        assert_eq!(err.effect(), Effect::NotSent);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn disabling_toggle_mid_grant_wait_aborts_fail_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let flag = dir.path().join("never-created");
+        let desk = Arc::new(Desk::default());
+        let engine = Arc::new(helper_engine(
+            desk.clone(),
+            fake_helper(dir.path(), &flag),
+            dir.path(),
+        ));
+        let (tx, rx) = tokio::sync::watch::channel(goat2_contracts::HostSettings::default());
+        engine.attach_settings(rx);
+        let mut c = ctx(None, None);
+        c.deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let waiting = engine.wait_for_grants(&c);
+        let disable = async {
+            let started = std::time::Instant::now();
+            while desk.asked_permissions.lock().unwrap().is_empty() {
+                assert!(started.elapsed() < Duration::from_secs(10));
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            tx.send_modify(|s| s.computer_use_enabled = false);
+        };
+        let (outcome, ()) = tokio::join!(waiting, disable);
+        let err = outcome.unwrap_err();
+        assert_eq!(err.code(), "computer_use_disabled");
+        assert_eq!(err.effect(), Effect::NotSent);
     }
 
     #[cfg(unix)]
