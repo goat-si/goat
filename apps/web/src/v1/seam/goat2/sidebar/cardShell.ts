@@ -8,7 +8,8 @@
 //   pending "user_input" request (v1 Input; sign-in and resend wait on the person like a question, structure/71 O-2/O-3).
 // - unread: card.unread -> lastVisitedAt just before updatedAt (v1 shows the unseen completion); read -> lastVisitedAt =
 //   updatedAt.
-// - launcher: card.parent -> launchedBy {kind: launch, via: thread_launch}, lineage parent / root (folds under it).
+// - child: card.parent -> a v1 task.create subagent (lineage subagent, creationSource mcp, no launchedBy): no row of its
+//   own; its owner row carries its request (v1 buildSidebarSubagentIndex, ThreadSidebarList). Lane G decision 2026-12-01.
 // - pin: card.pinnedAt / pinOrderKey (lane C step 3i).
 // - side chat: card.sideChatOf -> sideChatOf (P3-T wp5b), so v1's isSideChatThread keeps side chats out of the list
 //   (Sidebar.logic.ts:926, launchFold.ts:414) and the side chat tab reads v1's shell (sideChat.logic.ts).
@@ -89,7 +90,6 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
     kind === undefined
       ? null
       : { id: `goat2-request:${card.id}`, kind: kind === "approval" ? "command" : "user_input", createdAt: card.updatedAt, blocking: true };
-  const parent = card.parent ? cards[card.parent.threadId] : undefined;
   return {
     createdBy: card.parent ? "agent" : "user",
     creationSource: card.parent ? "mcp" : "web",
@@ -106,10 +106,9 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
     // (SidebarThreadRow resolveLocalCheckoutBranchMismatch; cc-03 P3 on 91f31085).
     branch: card.workspace?.branch ?? null,
     worktreePath: null,
-    lineage: { parentThreadId: card.parent?.threadId ?? null, relationshipToParent: null, rootThreadId: rootOf(card, cards) },
-    ...(card.parent
-      ? { launchedBy: { kind: "launch", threadId: card.parent.threadId, environmentId: null, environmentLabel: null, threadTitle: parent?.title ?? null, via: "thread_launch" } }
-      : {}),
+    // Every GOAT 2 child comes from MCP thread.start, v1 task.create: a v1 subagent (Sidebar.logic.ts:686), never a
+    // launched thread (lane G decision 2026-12-01; v1 launch groups wait for a GOAT 2 launched-thread kind).
+    lineage: { parentThreadId: card.parent?.threadId ?? null, relationshipToParent: card.parent ? "subagent" : null, rootThreadId: rootOf(card, cards) },
     ...(card.latestAnswerExcerpt.length > 0 ? { latestAnswerExcerpt: card.latestAnswerExcerpt.slice(0, 160) } : {}),
     sideChatOf: card.sideChatOf ?? null,
     forkedFrom: null,

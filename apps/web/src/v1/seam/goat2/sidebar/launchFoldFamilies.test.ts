@@ -36,8 +36,12 @@ function* worlds() {
     // A loop (copied databases): t1 <- t2 <- t1.
     if (seed % 7 === 0 && n > 3) { cards["t1"] = { ...cards["t1"]!, parent: { threadId: "t2" } }; cards["t2"] = { ...cards["t2"]!, parent: { threadId: "t1" } }; }
     let shells = Object.values(cards).map((c) => cardShell(c, cards)!);
-    // Some threads are subagents of their parent (their owner row stands in for them as a launcher).
-    shells = shells.map((t, i) => (t.lineage.parentThreadId !== null && i % 4 === 0 ? { ...t, lineage: { ...t.lineage, relationshipToParent: "subagent" } } : t)) as EnvironmentThreadShell[];
+    // cardShell makes every GOAT 2 child a subagent; the fold code also serves a future launched-thread kind, so most
+    // children here are launched threads (v1 thread.launch: launchedBy, no subagent lineage) and some stay subagents
+    // (their owner row stands in for them as a launcher).
+    shells = shells.map((t, i) => (t.lineage.parentThreadId !== null && i % 4 !== 0
+      ? { ...t, lineage: { ...t.lineage, relationshipToParent: null }, source: { ...t.source, launchedBy: { kind: "launch", threadId: t.lineage.parentThreadId, environmentId: null, environmentLabel: null, threadTitle: null, via: "thread_launch" } } }
+      : t)) as EnvironmentThreadShell[];
     // A visible subset (scope / search), the rest only in all.
     const visible = shells.filter((_, i) => rnd(6) !== 0);
     yield { visible, all: shells };

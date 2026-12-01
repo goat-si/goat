@@ -21,13 +21,15 @@ describe("cardShell (GOAT 2 card -> v1 thread shell)", () => {
     expect(resolveThreadListStatus(cardShell(approval, all)!)).toBe("approval");
     expect(resolveThreadListStatus(cardShell(question, all)!)).toBe("input");
   });
-  it("folds a launched child under its launcher, and shows an unread finished thread as unseen", () => {
+  it("makes a child a v1 task.create subagent (no launcher row to fold under), and shows an unread finished thread as unseen", () => {
     const all = cards();
     const parent = Object.values(all)[0]!;
     const child = { ...parent, id: "x-child", parent: { threadId: parent.id }, pinnedAt: undefined };
     const shell = cardShell(child, { ...all, [child.id]: child })!;
     expect(shell.lineage.parentThreadId).toBe(parent.id);
-    expect(foldsUnderLauncherRow(shell)).toBe(true);
+    expect(shell.lineage.relationshipToParent).toBe("subagent");
+    expect(shell.source.launchedBy).toBeUndefined();
+    expect(foldsUnderLauncherRow(shell)).toBe(false);
     const unread = { ...parent, id: "x-unread", status: "idle", latestAnswerExcerpt: "Done.", unread: true };
     expect(hasUnseenCompletion(cardShell(unread, all)! as never)).toBe(true);
     const read = { ...unread, id: "x-read", unread: false };
@@ -68,12 +70,6 @@ describe("cardShell (GOAT 2 card -> v1 thread shell)", () => {
     const shell = cardShell(renamed, { ...all, [base.id]: renamed })!;
     expect(shell).not.toBe(first);
     expect(shell.title).toBe(base.title + " (renamed)");
-    // A launcher's new title reaches its child's shell (the wire shell carries it).
-    const child = { ...base, id: "x-launched", parent: { threadId: base.id }, pinnedAt: undefined };
-    const before = cardShell(child, { ...all, [child.id]: child })!;
-    const after = cardShell({ ...child }, { ...all, [base.id]: renamed, [child.id]: child })!;
-    expect(after).not.toBe(before);
-    expect(after.source.launchedBy?.threadTitle).toBe(base.title + " (renamed)");
   });
   it("follows a lineage root that changes above the parent (a grandparent arrives), with the same card objects (review P2)", () => {
     const all = cards();

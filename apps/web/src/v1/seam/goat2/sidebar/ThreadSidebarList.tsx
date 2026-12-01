@@ -57,7 +57,7 @@ import { foldSearchQuery, rankMessageMatches } from "@goat/shared/paletteSearch"
 import { projectSettledLaunchShelf } from "../../../components/sidebar/settledLaunchShelf.ts";
 import { SidebarSectionHeader } from "../../../components/sidebar/SidebarListMarkers.tsx";
 import { SidebarPriorityHeader } from "../../../components/sidebar/SidebarPriorityHeader.tsx";
-import { searchSidebarThreads, sortPriorityThreadsForSidebar, type SidebarSection } from "../../../components/Sidebar.logic.ts";
+import { buildSidebarSubagentIndex, searchSidebarThreads, sortPriorityThreadsForSidebar, type SidebarSection } from "../../../components/Sidebar.logic.ts";
 import { isInSidebarProjectScope } from "../../../components/sidebar/projectScope.ts";
 import { completeSidebarRouteReveal, resolveSidebarRouteReveal } from "../../../components/sidebar/routeReveal.ts";
 import { useThreadSearch } from "../../state/queries.ts";
@@ -353,9 +353,16 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const openedChild = openSubagent(cards, activeThreadId);
   const cardList = Object.values(cards);
   const shells: EnvironmentThreadShell[] = [];
+  // Every GOAT 2 child is a v1 task.create subagent (lineage subagent, cardShell.ts): no row of its own; it is kept
+  // for v1's subagent index, so a child that asks puts its owner row into Priority with the child's request.
+  const subagentShells: EnvironmentThreadShell[] = [];
   const cardByKey = new Map<string, Goat2SidebarCard>();
   for (const card of cardList) {
-    if (card.parent) continue; // Subagents only appear while open, beneath their owner.
+    if (card.parent) {
+      const child = cardShell(card, cards);
+      if (child) subagentShells.push(child);
+      continue;
+    }
     const shell = cardShell(card, cards);
     // Side chats live in their main thread's side chat tab, never as rows (v1 Sidebar.logic.ts:926, P3-T wp5b).
     if (!shell || isSideChatThread(shell)) continue;
@@ -451,7 +458,12 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const searchResultIds = searchResults.map((thread) => thread.id as string);
   const searchResultsKey = searchResultIds.join("\n");
   useLayoutEffect(() => { publishThreadSidebarResults(searchResultsKey ? searchResultsKey.split("\n") : []); }, [searchResultsKey]);
-  const fold = foldLaunchedThreadsByFamily({ visible, all: shells, now, unseen: (thread) => ownRank(thread) === 2 }, keyOf);
+  // v1 Sidebar.tsx:1070-1079, 2983-2985: each owner row carries its delegated children's pending request.
+  const allShells = subagentShells.length === 0 ? shells : [...shells, ...subagentShells];
+  const subagentIndex = buildSidebarSubagentIndex(allShells);
+  const attentionByOwnerKey = subagentIndex.attentionByOwnerKey;
+  const fold = foldLaunchedThreadsByFamily({ visible, all: allShells, now, delegatedAttentionByKey: attentionByOwnerKey, unseen: (thread) => ownRank(thread) === 2 }, keyOf);
+  const childAttentionOf = (key: string) => attentionByOwnerKey.get(key) ?? liftedChildAttention(fold.liftByKey.get(key));
 
   const activeRootKey = launchRootKey(fold, activeKey);
   // Reading a Priority row keeps it there while the list stays mounted (v1 holds); Mark all read and Clear read
@@ -473,7 +485,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     // The one snooze rule (host/cardSnooze.ts): a thread a newer question or a failure woke is back in its section.
     const rowCard = cardByKey.get(key);
     const isSnoozed = rowCard !== undefined && cardSnoozed(rowCard, nowMs);
-    const lifted = liftedPriorityRank(ownRank(thread), fold.liftByKey.get(key));
+    const lifted = liftedPriorityRank(ownRank(thread), attentionByOwnerKey.get(key) ?? fold.liftByKey.get(key));
     if (lifted !== null && !releasingKeys.current.has(key)) releasedKeys.current.delete(key);
     const rank = isSnoozed
       ? null
@@ -695,7 +707,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         reorderable={reorderablePin}
         dropPending={pinDrop !== null}
         openSubagent={openedChild?.ownerId === card.id ? openChildShell : null}
-        childAttention={liftedChildAttention(fold.liftByKey.get(key))}
+        childAttention={childAttentionOf(key)}
         launchGroup={
           children === undefined ? undefined : (
             <SidebarLaunchGroup
@@ -793,7 +805,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       threads,
       localLastVisitedAtByKey: {},
       wokeAtByKey: new Map(),
-      attentionByOwnerKey: new Map(threads.filter((row) => liftedChildAttention(fold.liftByKey.get(keyOf(row)))).map((row) => [keyOf(row), true])),
+      attentionByOwnerKey: new Map(threads.filter((row) => childAttentionOf(keyOf(row))).map((row) => [keyOf(row), true])),
       canOperate: () => true,
     });
   // Rows marked read leave Priority (a hold would keep them); a failed read restores its row.
@@ -815,7 +827,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     return yes;
   };
   const clearable = (row: EnvironmentThreadShell) => {
-    const attention = liftedChildAttention(fold.liftByKey.get(keyOf(row)));
+    const attention = childAttentionOf(keyOf(row));
     const hit = clearableCache.get(row);
     if (hit !== undefined && hit.attention === attention) return hit.yes;
     const yes = clearOf([row]).releaseKeys.length > 0;
