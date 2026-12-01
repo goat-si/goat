@@ -61,7 +61,7 @@ origin reaches remote lanes with `host: "mac-studio"` / `"macbookpro2"`.
 | P2-E bot runtime | mac-studio | `mcp:b9201259-20ae-419f-a056-b7d282998052` |
 | P2-M providers UI | mac-studio | `mcp:77dce1e5-4b6a-4b79-82fb-5f4ccbacd573` |
 | P2-A claude | macbookpro2 | `mcp:bec49cbe-29a2-426a-b558-a1657206253b` |
-| P2-B acp | macbookpro2 | `mcp:5d3069d9-f333-401e-b574-2f7769420f44` |
+| P2-B acp (+ ACP screen identity, Jun 2026-12-01 11:40: close `docs/gaps/acp-screen-identity.md`, widen `screen_capable_driver` per engine on evidence) | macbookpro2 | `mcp:5d3069d9-f333-401e-b574-2f7769420f44` |
 | P2-S sdk | macbookpro2 | `mcp:4c976b5d-0958-4759-bb4b-6550df12a103` |
 
 ## Parts 3-5 planned lanes (2026-11-29; briefs `docs/lanes/PART3.md`, `PART4.md`, `PART5.md`; not launched)
@@ -96,11 +96,11 @@ Dev Claude turn left).
 | P3-B built-in browser | `goat2_browser` · `~/Developer/goat2_browser` | mac-studio | P3-W + P3-K | `mcp:6b3202be-1bc9-4975-acd6-0f30445a5fee (mac-studio)` |
 | R-E Fleet / Machines UI | `goat2_fleet_ui` (GOAT-managed worktree) | macbookpro2 (moved from mac-studio, at its 5-lane cap) | R-C | `mcp:57d1f727-1465-4a7c-b0f9-38b5bd055c7d` (launched 2026-11-29 23:05 KST) |
 | R-D mesh (+ `pen/` import) | `goat2_mesh` (GOAT-managed worktree) | macbookpro2 | R-C + R-L | `mcp:4073ee0a-8b12-4f33-8b43-b74e2d5fd6d3` (launched 2026-11-29 23:05 KST) |
-| P3-S `screen_run` + engines | `goat2_screen_run` (GOAT-managed) | pen-linux (token-free, Kimi+Terra) | P3-V (stacked start) | `mcp:80222149-8438-4918-a885-1062c290653d` |
+| P3-S `screen_run` + engines | `goat2_screen_run_relay` (GOAT-managed) | lidge (moved from pen-linux 2026-11-30 when pen-linux became CI-only; tab relay stage 2 merged `7e8435e`; stage 3 Electron adapter restarted 2026-12-01 11:50 for the CU push) | P3-V (stacked start) | `mcp:a906c856-35c9-4c58-950d-e8f0e3c6da4f` (lidge); old pen-linux thread `mcp:80222149-8438-4918-a885-1062c290653d` stopped |
 | P3-A agents list | `goat2_agents_view` (GOAT-managed) | macbookair (token-free, TS only, Kimi+Terra) | P3-R (stacked start) | `mcp:ddb294b5-e194-487f-bcc1-099c83c2aa3c` |
 | P3-G forge + PR + commit/push | `goat2_forge` (GOAT-managed) | pen-linux (token-free, Kimi+Terra) | P3-V (stacked start) | `mcp:4d3aff6d-a228-44fa-a4fa-7a610c16438d` |
 | P5-M MCP for coding | `goat2_mcp_coding` (GOAT-managed) | pen-cc-04 (token-free, Kimi+Terra) | P5-P + P5-W (stacked start) | `mcp:14365884-aedf-4acd-b0bb-8e36904c12b3` |
-| P3-U computer use | `goat2_computer_use` (GOAT-managed worktree) | pen-macmini (macmini-ts; moved from macbookpro2: load critical 3.6/core) | P3-S + P3-K (stacked start on goat2_screen_run b54ecde8, owner 2026-11-30 11:30; merges only after P3-S slice 1a lands) | `mcp:e2355117-b0a1-4b93-a90f-ba355b7ebdca` (macmini-ts, Opus 5.5 lead) |
+| P3-U computer use | `goat2_computer_use` (GOAT-managed worktree) | pen-macmini (macmini-ts; moved from macbookpro2: load critical 3.6/core) | P3-S + P3-K (stacked start on goat2_screen_run b54ecde8, owner 2026-11-30 11:30; merges only after P3-S slice 1a lands) | `mcp:e2355117-b0a1-4b93-a90f-ba355b7ebdca` (macmini-ts, Opus 5.5 lead) · CU push (Jun 2026-12-01 11:40): rebase+merge driver bundling and slice 4a, then a real goat-cu `AppEngine` wired into production `HostOptions.app_engine` (E2 OKs `core/mod.rs`), Dev bundles the driver (lane G), acceptance 'tab + Keynote in one cell' on juns-macbook-pro |
 | R-A Pen 2 direct paths | `goat2_pen2` (GOAT-managed worktree) | lidge (moved from macbookpro2: at its 4-lane cap, 2026-11-30 01:30) | R-D `pen/` import (50c231b) | `mcp:197e65c5-2e19-4ee3-b26e-257fd5659fd9` (lidge, launched 2026-11-30 01:35 KST) |
 | R-B relay | `goat2_relay` (GOAT-managed worktree) | lidge (moved from mac-studio: over its 5-lane cap, 2026-11-30 01:30) | R-D `pen/` import (50c231b) + R-0 (4d66879, numbers in PRD part4/relay-measure) | `mcp:59cd6da8-3bda-4e8d-b31f-889ffaec9461` (lidge, launched 2026-11-30 01:35 KST) |
 | R-I Home + control record | `goat2_control` (GOAT-managed worktree) | lidge (moved from mac-studio: over its 5-lane cap, 2026-11-30 01:30) | R-D (`pen/` import 50c231b) | `mcp:2da2e0f4-1c73-4e06-9ed5-f37876155e57` (lidge, launched 2026-11-30 01:35 KST) |
