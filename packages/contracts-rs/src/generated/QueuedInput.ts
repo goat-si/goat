@@ -14,6 +14,8 @@ export type QueuedInput = { inputId: InputId, text: string, mode: InputMode, sou
 /**
  * Lane A's store slice copies these from `input.accepted` and keeps them through checkpoints
  * and compaction so a queued input delivered after a restart still gets its sender note.
- * Today's fold leaves them absent.
+ * The thread-store fold copies them when it queues the input; every later move (steer,
+ * resend hold, return to the queue) keeps the whole entry. Absent on inputs accepted without
+ * them and in checkpoints written before C5-43b.
  */
 createdBy?: Actor, senderThreadId?: ThreadId, creationSource?: CreationSource, };

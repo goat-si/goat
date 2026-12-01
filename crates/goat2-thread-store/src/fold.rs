@@ -388,9 +388,11 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                 // C5-34: any source (person, child result, system) moves it.
                 card.latest_user_message_at = iso(&line.at);
                 fold.queued_inputs.push(QueuedInput {
-                    created_by: None,
-                    sender_thread_id: None,
-                    creation_source: None,
+                    // C5-43b: the sender note travels with the queued input (steer, holds, resend,
+                    // checkpoints), so one delivered after a restart still names its sender.
+                    created_by: e.created_by.clone(),
+                    sender_thread_id: e.sender_thread_id.clone(),
+                    creation_source: e.creation_source.clone(),
                     input_id: e.input_id.clone(),
                     text: e.text.clone(),
                     mode: e.mode.clone(),
