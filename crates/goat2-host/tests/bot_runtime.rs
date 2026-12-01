@@ -3246,4 +3246,11 @@ async fn the_runs_end_closes_an_unanswered_computer_use_app_approval() {
         desk.answer(&id, &me.run_id, "com.apple.TextEdit").await,
         None
     );
+    // A run that ended opens no new approval (E2 P3 on 3f84e95e).
+    assert!(
+        desk.ask(&id, &me.run_id, "com.apple.TextEdit")
+            .await
+            .is_err()
+    );
+    assert!(!open(&t));
 }

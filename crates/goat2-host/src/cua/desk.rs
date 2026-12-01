@@ -155,6 +155,19 @@ impl ApprovalDesk for HostDesk {
             RequestState::ClosedAt(n) => attempt_id(&base, n + 1),
         };
         let host = self.host().ok_or(())?;
+        // Only for the thread's active run (E2 P3): a request opened after the run ended would
+        // outlive it. Engine calls come from screen cells, which run under the thread's run
+        // fence, and finish_run takes that fence before closing the run's desk requests, so the
+        // run cannot end between this check and the append on that path; the fence is not taken
+        // here (the cell holds it).
+        if host
+            .runtime_of(thread)
+            .and_then(|rt| rt.active_run)
+            .as_ref()
+            != Some(run)
+        {
+            return Err(());
+        }
         let opened = RequestOpened {
             opened_at: None,
             request_id: id,

@@ -8,14 +8,18 @@
 //! - list_apps, list_windows (with other threads' use marked), bind_app (v1 bindApp's window
 //!   matching), get_window_state / get_accessibility_tree (v1 runDesktopObserve), and the
 //!   inputs click, right_click, scroll, drag, type_text, press_key, set_value, bring_to_front
-//!   (v1 prepareDesktopInput + the driver's own outcome, as v1 runInputAlone without verify).
-//! - Refused for now: launch_app, select_text, invoke_menu, verify_state, hover (no
+//!   and invoke_menu (v1 prepareDesktopInput / validateMenuInput, withoutWindowWatch and
+//!   applyDesktopPointerArgs, then the driver's own outcome, as v1 runInputAlone without verify).
+//! - launch_app (v1 makeLaunch; bind: true answers the opened window's binding).
+//! - Refused for now: select_text, verify_state, hover (no
 //!   move_cursor in the pinned driver), list_menu_bar_extras (the manifest excludes it, owner
-//!   ruling), and screenshot (the no-image-under-secure-input rule needs its test first, owner
-//!   ruling on AppImage).
-//! - Approvals: an app with no answer gets one needs-you decision (Allow once / Always allow /
-//!   Deny) through [ApprovalDesk] and the call is refused app_needs_approval, nothing sent; the
-//!   next call reads the answer. Always allow lives in memory for now (persisted later).
+//!   ruling).
+//! - screenshot: an AppImage beside the value, never while secure input is on (checked by the
+//!   host before and after the capture).
+//! - Approvals: an app with no answer gets one person-only needs-you approval (cua::desk;
+//!   Approve = Allow once, Always allow this session = Always allow, Decline = Deny) through
+//!   [ApprovalDesk] and the call is refused app_needs_approval, nothing sent; the next call reads
+//!   the answer. Always allow lives in memory for now (persisted later).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -29,16 +33,20 @@ use super::approvals::{AppAnswer, AppApprovals, AppVerdict};
 use super::desktop::bound::BoundWindow;
 use super::desktop::driver_replies::{DispatchCategory, driver_error, driver_result, driver_value};
 use super::desktop::host::{ListKey, with_holders};
-use super::desktop::input_plan::{DriverVersions, prepare_desktop_input};
+use super::desktop::input_plan::{
+    DriverVersions, pointer_state_for, prepare_desktop_input, validate_menu_input,
+    without_window_watch,
+};
 use super::desktop::observations::ScreenObservations;
 use super::desktop::observe::{ObserveCall, ObserveDeps, ObserveDriver, run_observe};
+use super::desktop::target_points::apply_desktop_pointer_args;
 use super::desktop::windows::{listing_proves_absent, match_bind_window};
 use super::driver::{CuaDriver, DriverLaunch, EnvelopeReply};
 use super::leases::{AppLeases, Refusal, ScreenPause, admit, need_for};
 use super::manifest::{AdmittedApp, app_key, capability_manifest};
 use super::screen_error::{ScreenRunError, fail};
 use crate::screen::app_port::{
-    AppCallCtx, AppEngine, AppError, AppMethod, AppReadiness, AppReply, Effect,
+    AppCallCtx, AppEngine, AppError, AppImage, AppMethod, AppReadiness, AppReply, Effect,
 };
 
 /// Where a person answers an app approval: the host's needs-you requests.
@@ -173,6 +181,98 @@ fn not_sent(code: &'static str, message: &'static str, next_step: &'static str) 
     AppError::new(code, message, Effect::NotSent).with_next_step(next_step)
 }
 
+/// v1 DesktopTargetHost.ts:835-837: a focus landed when either the driver's focused or its
+/// focus_confirmed is true.
+fn focus_landed(value: &Value) -> bool {
+    value.get("focused") == Some(&Value::Bool(true))
+        || value.get("focus_confirmed") == Some(&Value::Bool(true))
+}
+
+/// The launch the person approved names one bundle: only that bundle id (and bind) reaches the
+/// planner, so a cell's path, prefer_path, launch_path or name can never open another app that
+/// the host's shared driver manifest admitted for a different conversation.
+fn launch_args(bundle_id: &str, args: &Value) -> Value {
+    json!({"bundle_id": bundle_id, "bind": args.get("bind") == Some(&Value::Bool(true))})
+}
+
+#[cfg(target_os = "macos")]
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+    /// HIToolbox: true while any process has secure event input on (a focused password or other
+    /// secure field, or an app's own secure mode).
+    fn IsSecureEventInputEnabled() -> u8;
+}
+
+/// Whether secure input is on anywhere on this Mac: no picture is taken then (owner ruling on
+/// AppImage; v1 relied on the driver's secure_input_active / secure_field refusals, which still
+/// apply on top of this check).
+pub fn secure_input_active() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: a read-only query of the window server's state, no arguments.
+        unsafe { IsSecureEventInputEnabled() != 0 }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+fn secure_refusal() -> AppError {
+    not_sent(
+        "secure_input_active",
+        "A secure field or secure input mode is active; no picture was taken.",
+        "Wait until secure input ends, then call again.",
+    )
+}
+
+/// Watches secure input for the whole length of a capture: a thread polls it every 5 ms from
+/// before the driver is asked until the watch is read (or dropped with a cancelled call), so a
+/// secure field focused for a moment between the checks before and after still drops the frame.
+struct SecureWatch {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    seen: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl SecureWatch {
+    const POLL: Duration = Duration::from_millis(5);
+
+    fn start(probe: fn() -> bool) -> Self {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let seen = std::sync::Arc::new(AtomicBool::new(probe()));
+        let (thread_stop, thread_seen) = (stop.clone(), seen.clone());
+        let spawned = std::thread::Builder::new()
+            .name("cua-secure-watch".into())
+            .spawn(move || {
+                while !thread_stop.load(Ordering::Acquire) {
+                    if probe() {
+                        thread_seen.store(true, Ordering::Release);
+                    }
+                    std::thread::sleep(Self::POLL);
+                }
+            });
+        if spawned.is_err() {
+            // No watcher means no proof: the frame is refused.
+            seen.store(true, Ordering::Release);
+        }
+        Self { stop, seen }
+    }
+
+    /// Stops the watch; true when secure input was on at any sample, including a last one now.
+    fn finish(self, probe: fn() -> bool) -> bool {
+        use std::sync::atomic::Ordering;
+        self.stop.store(true, Ordering::Release);
+        self.seen.load(Ordering::Acquire) || probe()
+    }
+}
+
+impl Drop for SecureWatch {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
 /// The driver as the observe path reads it.
 struct ObserveVia<'a> {
     driver: &'a CuaDriver,
@@ -200,6 +300,42 @@ impl ObserveDriver for ObserveVia<'_> {
             .driver
             .call_envelope("list_windows", json!({"pid": pid}), instant_of(deadline_ms))
             .await)
+    }
+    fn now_ms(&self) -> i64 {
+        now_ms()
+    }
+    async fn sleep_ms(&self, ms: i64) {
+        tokio::time::sleep(Duration::from_millis(ms.max(0) as u64)).await;
+    }
+}
+
+/// The driver as v1's launch path reads it.
+struct LaunchVia<'a> {
+    driver: &'a CuaDriver,
+    generation: u64,
+    deadline: tokio::time::Instant,
+}
+
+#[async_trait]
+impl super::desktop::launch::LaunchDriver for LaunchVia<'_> {
+    async fn current_control(&self) -> Result<Option<String>, Box<ScreenRunError>> {
+        // GOAT 2 has one control per host driver; its generation names it.
+        Ok(Some(format!("driver:{}", self.generation)))
+    }
+    async fn request(
+        &self,
+        tool: &str,
+        args: Value,
+        _generation: Option<u64>,
+    ) -> Result<(EnvelopeReply, u64), Box<ScreenRunError>> {
+        let reply = self
+            .driver
+            .call_envelope(tool, args.clone(), self.deadline)
+            .await;
+        if let Some(error) = driver_error(&reply.envelope, Some(tool), Some(&args)) {
+            return Err(Box::new(error));
+        }
+        Ok((reply, self.generation))
     }
     fn now_ms(&self) -> i64 {
         now_ms()
@@ -635,6 +771,7 @@ impl CuaAppEngine {
         inner: &mut Inner,
         ctx: &AppCallCtx,
         args: &Value,
+        capture: bool,
     ) -> Result<AppReply, AppError> {
         let app = {
             let bound = Self::bound_window(inner, ctx)?;
@@ -659,8 +796,12 @@ impl CuaAppEngine {
         if bound.connection_generation != generation {
             bound.connection_generation = generation;
         }
+        if capture && secure_input_active() {
+            return Err(secure_refusal());
+        }
+        let watch = capture.then(|| SecureWatch::start(secure_input_active));
         let call = ObserveCall {
-            capture: false,
+            capture,
             call_id: ctx.call_id,
             cell_id: ctx.cell_id.clone(),
             deadline_ms: deadline_ms(ctx.deadline),
@@ -677,11 +818,46 @@ impl CuaAppEngine {
             epoch,
         };
         match run_observe(&ObserveVia { driver }, &mut deps, bound, &call, args).await {
-            Ok(outcome) => Ok(AppReply {
-                value: outcome.value,
-                effect: Effect::NotSent,
-                image: None,
-            }),
+            Ok(outcome) => {
+                if !capture {
+                    return Ok(AppReply {
+                        value: outcome.value,
+                        effect: Effect::NotSent,
+                        image: None,
+                    });
+                }
+                // The AppImage obligation (owner ruling): no picture while secure input is on,
+                // sampled every 5 ms for the whole capture so a moment of it drops the frame.
+                if watch.is_none_or(|w| w.finish(secure_input_active)) {
+                    return Err(secure_refusal());
+                }
+                let image = outcome.image.as_ref().and_then(|(picture, _)| {
+                    let mime_type = crate::screen::app_port::APP_IMAGE_MIME_TYPES
+                        .into_iter()
+                        .find(|m| *m == picture.mime_type)?;
+                    use base64::Engine as _;
+                    let bytes = base64::engine::general_purpose::STANDARD
+                        .decode(&picture.data_base64)
+                        .ok()?;
+                    let image_ref = outcome.value.get("imageRef")?.as_str()?.to_owned();
+                    Some(AppImage {
+                        image_ref,
+                        mime_type,
+                        bytes,
+                    })
+                });
+                let mut value = outcome.value;
+                if image.is_none()
+                    && let Some(map) = value.as_object_mut()
+                {
+                    map.remove("imageRef");
+                }
+                Ok(AppReply {
+                    value,
+                    effect: Effect::NotSent,
+                    image,
+                })
+            }
             Err(error) => {
                 if error.evict_target {
                     observations
@@ -743,8 +919,198 @@ impl CuaAppEngine {
             DriverVersions::default(),
         )
         .map_err(|e| app_error(&e))?;
-        let forwarded = Value::Object(prepared.forwarded.clone());
-        let need = need_for(tool, &forwarded, Some(&app));
+        // v1 invoke: on macOS an input does not wait for the window to settle unless the call
+        // asked to verify; then its pointer (element center, window point or screenshot pixel)
+        // is resolved and bounds-checked against the bound window.
+        let mut forwarded = if cfg!(target_os = "macos") {
+            without_window_watch(tool, &prepared.forwarded, args_map)
+        } else {
+            prepared.forwarded.clone()
+        };
+        let window_point = {
+            let bound_ref: &BoundWindow = bound;
+            let token_of = |el: &Map<String, Value>| resolve(el, bound_ref);
+            let state = pointer_state_for(bound_ref, cfg!(target_os = "macos"), &token_of);
+            apply_desktop_pointer_args(tool, args_map, &mut forwarded, &state)
+                .map_err(|e| app_error(&e))?
+                .window_point
+        };
+        if let Some(clicked) = prepared.admission.clicked_table_cell.clone() {
+            bound.last_clicked_table_cell = Some(clicked);
+        }
+        let clear_clicked = prepared.admission.clear_clicked_table_cell;
+        let reply = self
+            .send_input(inner, ctx, &key, tool, Value::Object(forwarded), &app)
+            .await?;
+        let replied = driver_value(&reply);
+        let focused = replied.is_some_and(focus_landed);
+        if clear_clicked
+            && focused
+            && let Some(bound) = inner.bound.get_mut(&key)
+        {
+            bound.last_clicked_table_cell = None;
+        }
+        Ok(input_reply(tool, &reply, window_point))
+    }
+
+    /// v1 launch (DesktopLaunch.ts makeLaunch): the app approved and admitted first, the pause
+    /// and lease gate, then launch_app; with bind: true the window it opened is bound, and the
+    /// dispatcher mints the targetRef from the binding answered here.
+    async fn launch(
+        &self,
+        inner: &mut Inner,
+        ctx: &AppCallCtx,
+        args: &Value,
+    ) -> Result<AppReply, AppError> {
+        let text = |k: &str| {
+            args.get(k)
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        let bundle_id = text("bundle_id").or_else(|| text("bundleId"));
+        let Some(bundle_id) = bundle_id else {
+            return Err(not_sent(
+                "invalid_argument",
+                "launch_app needs the app's bundle_id here.",
+                "Pass bundle_id (from screen.discover() or the app's bundle), then call again.",
+            ));
+        };
+        self.approved(inner, ctx, &bundle_id).await?;
+        self.driver(inner, Some(&bundle_id), ctx.deadline).await?;
+        let need = need_for("launch_app", args, Some(&bundle_id));
+        let now = now_ms();
+        match admit(&inner.pause, &inner.leases, &ctx.thread, &need, now) {
+            Ok(()) => {}
+            Err(Refusal::Paused) => {
+                return Err(not_sent(
+                    "screen_paused",
+                    "Paused: a person used the screen.",
+                    "Wait until the person resumes computer use, then observe and call again.",
+                ));
+            }
+            Err(Refusal::Busy(_)) => {
+                return Err(not_sent(
+                    "app_busy",
+                    "Another conversation is using the screen.",
+                    "Wait for it to finish, then call again.",
+                ));
+            }
+            Err(Refusal::Invalid) => {
+                return Err(not_sent(
+                    "invalid_target",
+                    "The launch's target is not valid.",
+                    "Check the arguments and call again.",
+                ));
+            }
+        }
+        inner.leases.record_use(&ctx.thread, &need, now);
+        let via = LaunchVia {
+            driver: inner.driver.as_ref().expect("started above"),
+            generation: inner.generation,
+            deadline: ctx.deadline,
+        };
+        let mut bound_window = None;
+        let platform = if cfg!(target_os = "macos") {
+            "darwin"
+        } else {
+            std::env::consts::OS
+        };
+        let launched = super::desktop::launch::make_launch(
+            &via,
+            platform,
+            &launch_args(&bundle_id, args),
+            deadline_ms(ctx.deadline),
+            |binding| {
+                let value = json!({"pid": binding.pid, "windowId": binding.window_id});
+                bound_window = Some(binding);
+                value
+            },
+        )
+        .await
+        .map_err(|e| app_error(&e))?;
+        if let Some(binding) = bound_window {
+            // The approval covers this bundle only: a window of another app is never bound,
+            // and the launch already happened, so the outcome is unknown.
+            if binding
+                .bundle_id
+                .as_deref()
+                .is_some_and(|b| !b.eq_ignore_ascii_case(&bundle_id))
+            {
+                return Err(AppError::new(
+                    "app_mismatch",
+                    "The launch opened a different app than the approved one.",
+                    Effect::Unknown,
+                )
+                .with_next_step(
+                    "Observe the screen; bind_app the approved app's window, or ask the person.",
+                ));
+            }
+            inner.bindings.insert(
+                (ctx.thread.clone(), binding.pid, binding.window_id),
+                (binding.app_id, binding.bundle_id),
+            );
+        }
+        let effect = match launched.category {
+            DispatchCategory::Refused => Effect::NotSent,
+            DispatchCategory::Unverifiable => Effect::Unknown,
+            _ => Effect::Started,
+        };
+        let mut value = match launched.value {
+            Some(Value::Object(map)) => map,
+            other => Map::from_iter([("result".to_owned(), other.unwrap_or(Value::Null))]),
+        };
+        if let Some(binding) = value.remove("targetRef") {
+            value.insert("binding".into(), binding);
+        }
+        Ok(AppReply {
+            value: Value::Object(value),
+            effect,
+            image: None,
+        })
+    }
+
+    /// v1 invoke_menu: the menu path checked and admitted, then sent to the bound window.
+    async fn invoke_menu(
+        &self,
+        inner: &mut Inner,
+        ctx: &AppCallCtx,
+        args: &Value,
+    ) -> Result<AppReply, AppError> {
+        let app = {
+            let bound = Self::bound_window(inner, ctx)?;
+            bound
+                .bundle_id
+                .clone()
+                .unwrap_or_else(|| bound.app_id.clone())
+        };
+        self.approved(inner, ctx, &app).await?;
+        self.driver(inner, Some(&app), ctx.deadline).await?;
+        let key = Self::bound_key(ctx).expect("bound above");
+        let empty = Map::new();
+        let bound = inner.bound.get_mut(&key).expect("bound above");
+        let path = validate_menu_input(args.as_object().unwrap_or(&empty), bound, None)
+            .map_err(|e| app_error(&e))?;
+        let forwarded = json!({"pid": bound.pid, "window_id": bound.window_id, "path": path});
+        let reply = self
+            .send_input(inner, ctx, &key, "invoke_menu", forwarded, &app)
+            .await?;
+        Ok(input_reply("invoke_menu", &reply, None))
+    }
+
+    /// The pause and lease gate, then one input to the driver (v1 boundRequest for an input):
+    /// the lease is recorded, the agent's own input is announced to the screen pause, and a
+    /// driver error after dispatch keeps its possible effect.
+    async fn send_input(
+        &self,
+        inner: &mut Inner,
+        ctx: &AppCallCtx,
+        key: &(ThreadId, String),
+        tool: &'static str,
+        forwarded: Value,
+        app: &str,
+    ) -> Result<Value, AppError> {
+        let need = need_for(tool, &forwarded, Some(app));
         let now = now_ms();
         match admit(&inner.pause, &inner.leases, &ctx.thread, &need, now) {
             Ok(()) => {}
@@ -777,40 +1143,53 @@ impl CuaAppEngine {
         inner
             .pause
             .agent_input_started(&owner, &call_key, now, &kinds);
-        if let Some(clicked) = prepared.admission.clicked_table_cell.clone() {
-            bound.last_clicked_table_cell = Some(clicked);
-        } else if prepared.admission.clear_clicked_table_cell {
-            bound.last_clicked_table_cell = None;
+        if let Some(bound) = inner.bound.get_mut(key) {
+            // v1: points stay stale from a restart; an input makes them stale otherwise.
+            bound
+                .points_stale
+                .get_or_insert(super::desktop::target_points::PointsStale::Input);
+            bound.needs_settle_before_capture = true;
+            bound.input_driven_at = None;
         }
-        bound.points_stale = Some(super::desktop::target_points::PointsStale::Input);
-        bound.needs_settle_before_capture = true;
         let driver = inner.driver.as_ref().expect("started above");
         let reply = driver
             .call_envelope(tool, forwarded.clone(), ctx.deadline)
             .await;
         inner.pause.agent_input_ended(&owner, &call_key, now_ms());
-        if let Some(bound) = inner.bound.get_mut(&key) {
+        if let Some(bound) = inner.bound.get_mut(key) {
             bound.input_driven_at = Some(now_ms());
         }
         if let Some(error) = driver_error(&reply.envelope, Some(tool), Some(&forwarded)) {
             return Err(app_error(&error));
         }
-        let result = driver_result(tool, &reply.envelope);
-        let effect = match result.category {
-            DispatchCategory::Refused => Effect::NotSent,
-            DispatchCategory::Unverifiable => Effect::Unknown,
-            _ => Effect::Started,
-        };
-        Ok(AppReply {
-            value: json!({
-                "category": category_name(result.category),
-                "result": result.value.unwrap_or(Value::Null),
-                "warnings": result.warnings,
-                "evidence": result.evidence,
-            }),
-            effect,
-            image: None,
-        })
+        Ok(reply.envelope)
+    }
+}
+
+/// An input's reply: the driver's verdict as the effect (refused = nothing sent, unverifiable =
+/// unknown, else started), with v1's pointer annotation.
+fn input_reply(tool: &str, reply: &Value, window_point: Option<(f64, f64)>) -> AppReply {
+    let result = driver_result(tool, reply);
+    let effect = match result.category {
+        DispatchCategory::Refused => Effect::NotSent,
+        DispatchCategory::Unverifiable => Effect::Unknown,
+        _ => Effect::Started,
+    };
+    let value = super::desktop::target_points::annotate_pointer_value(
+        result.value.as_ref(),
+        window_point,
+        Some(tool),
+    )
+    .or(result.value);
+    AppReply {
+        value: json!({
+            "category": category_name(result.category),
+            "result": value.unwrap_or(Value::Null),
+            "warnings": result.warnings,
+            "evidence": result.evidence,
+        }),
+        effect,
+        image: None,
     }
 }
 
@@ -905,8 +1284,9 @@ impl AppEngine for CuaAppEngine {
             }
             AppMethod::BindApp => self.bind(inner, &ctx, &args).await,
             AppMethod::GetWindowState | AppMethod::GetAccessibilityTree => {
-                self.observe(inner, &ctx, &args).await
+                self.observe(inner, &ctx, &args, false).await
             }
+            AppMethod::Screenshot => self.observe(inner, &ctx, &args, true).await,
             AppMethod::EndForeground => Ok(AppReply {
                 value: json!({"ended": true}),
                 effect: Effect::NotSent,
@@ -922,15 +1302,9 @@ impl AppEngine for CuaAppEngine {
                 "The pinned driver cannot move the pointer without clicking.",
                 "Observe the window and click or read instead.",
             )),
-            AppMethod::Screenshot => Err(not_sent(
-                "unsupported",
-                "Screenshots are not available in this build yet.",
-                "Observe the window's accessibility tree instead.",
-            )),
-            AppMethod::LaunchApp
-            | AppMethod::SelectText
-            | AppMethod::InvokeMenu
-            | AppMethod::VerifyState => Err(not_sent(
+            AppMethod::InvokeMenu => self.invoke_menu(inner, &ctx, &args).await,
+            AppMethod::LaunchApp => self.launch(inner, &ctx, &args).await,
+            AppMethod::SelectText | AppMethod::VerifyState => Err(not_sent(
                 "unsupported",
                 "This app method is not available in this build yet.",
                 "Use observe and the basic inputs (click, type, press) instead.",
@@ -959,6 +1333,72 @@ fn _assert_send() {
 mod tests {
     use super::*;
     use crate::screen::app_port::{AppBinding, AppLimits};
+
+    static SECURE_SAMPLES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// Secure input on for exactly one sample, the third: neither the first nor a check at the end.
+    fn secure_once() -> bool {
+        SECURE_SAMPLES.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 2
+    }
+
+    #[test]
+    fn a_moment_of_secure_input_during_the_capture_drops_the_frame() {
+        let watch = SecureWatch::start(secure_once);
+        // Bounded wait until the watcher has taken its samples past the secure one.
+        let started = std::time::Instant::now();
+        while SECURE_SAMPLES.load(std::sync::atomic::Ordering::SeqCst) < 4 {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "the watcher never sampled"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(watch.finish(|| false));
+        assert!(!SecureWatch::start(|| false).finish(|| false));
+    }
+
+    #[test]
+    fn focus_lands_on_either_flag_v1_835() {
+        assert!(focus_landed(
+            &json!({"focused": false, "focus_confirmed": true})
+        ));
+        assert!(focus_landed(&json!({"focused": true})));
+        assert!(focus_landed(&json!({"focus_confirmed": true})));
+        assert!(!focus_landed(
+            &json!({"focused": false, "focus_confirmed": false})
+        ));
+        assert!(!focus_landed(&json!({})));
+    }
+
+    #[test]
+    fn launch_forwards_only_the_approved_bundle() {
+        let args = json!({
+            "bundle_id": "com.apple.TextEdit",
+            "path": "/Applications/Other.app",
+            "prefer_path": "/Applications/Other.app",
+            "launch_path": "/Applications/Other.app",
+            "name": "Other",
+            "bind": true,
+        });
+        assert_eq!(
+            launch_args("com.apple.TextEdit", &args),
+            json!({"bundle_id": "com.apple.TextEdit", "bind": true})
+        );
+        let plan = crate::cua::desktop::launch::launch_plan(
+            "darwin",
+            &crate::cua::desktop::launch::LaunchQuery {
+                bundle_id: Some("com.apple.TextEdit".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(plan.args, json!({"bundle_id": "com.apple.TextEdit"}));
+        assert_eq!(plan.fallback, None);
+        assert_eq!(
+            launch_args("com.apple.TextEdit", &json!({}))["bind"],
+            json!(false)
+        );
+    }
 
     #[derive(Default)]
     struct Desk {
@@ -1050,10 +1490,7 @@ mod tests {
         for method in [
             AppMethod::ListMenuBarExtras,
             AppMethod::Hover,
-            AppMethod::Screenshot,
-            AppMethod::LaunchApp,
             AppMethod::SelectText,
-            AppMethod::InvokeMenu,
             AppMethod::VerifyState,
         ] {
             let error = engine
@@ -1236,5 +1673,190 @@ mod tests {
             .args(["-9", &pid.to_string()])
             .status();
         result
+    }
+
+    /// A screenshot through the engine: the picture travels beside the value as an AppImage
+    /// whose ref is the value's imageRef. Needs Screen Recording for the app running the test as
+    /// well (an agent shell usually has none: the driver then answers that neither tree nor
+    /// screenshot succeeded).
+    #[tokio::test]
+    #[ignore = "real macOS desktop: needs GOAT2_CUA_DRIVER, Accessibility and Screen Recording for the launching app"]
+    async fn textedit_screenshot_through_the_engine() {
+        let state = tempfile::tempdir().unwrap();
+        let launch = DriverLaunch::from_env(state.path().join("cua")).expect("GOAT2_CUA_DRIVER");
+        let desk = Arc::new(Desk::default());
+        *desk.answer.lock().unwrap() = Some(AppAnswer::AllowOnce);
+        let engine = CuaAppEngine::new(Some(launch), None, desk.clone());
+        let textedit_pids = |value: &Value| -> BTreeSet<u64> {
+            value["apps"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|a| a["bundle_id"] == "com.apple.TextEdit")
+                .filter_map(|a| a["pid"].as_u64())
+                .collect()
+        };
+        let list_apps = || engine.call(ctx(None, None), AppMethod::ListApps, json!({}));
+        let before = textedit_pids(&list_apps().await.expect("list_apps").value);
+        std::process::Command::new("open")
+            .args(["-n", "-a", "TextEdit"])
+            .status()
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        // The process this test opened (TextEdit lists under its localized name; other
+        // instances are left alone).
+        let pid = *textedit_pids(&list_apps().await.expect("list_apps").value)
+            .difference(&before)
+            .next()
+            .expect("the TextEdit this test opened");
+        let windows = engine
+            .call(ctx(None, None), AppMethod::ListWindows, json!({}))
+            .await
+            .expect("list_windows");
+        let window_id = windows.value["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["pid"].as_u64() == Some(pid) && w["layer"] == 0)
+            .and_then(|w| w["window_id"].as_u64())
+            .expect("a window of the TextEdit this test opened");
+        let result = async {
+            let bound = engine
+                .call(
+                    ctx(None, None),
+                    AppMethod::BindApp,
+                    json!({"bundle_id": "com.apple.TextEdit", "window_id": window_id}),
+                )
+                .await
+                .expect("bind_app");
+            assert_eq!(bound.value["binding"]["pid"].as_u64(), Some(pid));
+            let target = json!({"id": "t1", "kind": "app", "environmentId": "e", "runId": "run-1", "turnId": "turn-1", "generation": 1});
+            let at = |call_id| {
+                let mut c = ctx(
+                    Some(AppBinding { pid: pid as i64, window_id }),
+                    Some(target.clone()),
+                );
+                c.call_id = call_id;
+                c
+            };
+            let observed = engine
+                .call(at(2), AppMethod::GetWindowState, json!({}))
+                .await
+                .expect("observe");
+            assert!(observed.value.is_object());
+            let shot = engine
+                .call(at(4), AppMethod::Screenshot, json!({}))
+                .await
+                .expect("screenshot");
+            let image = shot.image.expect("a picture");
+            assert_eq!(shot.value["imageRef"], json!(image.image_ref));
+            assert!(image.well_formed() && !image.bytes.is_empty(), "{image:?}");
+            eprintln!("screenshot: {image:?}");
+        }
+        .await;
+        // Close only the instance this test opened (its unsaved document included).
+        let _ = std::process::Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .status();
+        result
+    }
+
+    /// The real driver through the engine: launch_app with bind: true (Calculator), the window
+    /// it opened bound and observed. Needs GOAT2_CUA_DRIVER and Accessibility for the app
+    /// running the test.
+    #[tokio::test]
+    #[ignore = "real macOS desktop: needs GOAT2_CUA_DRIVER and Accessibility for the launching app"]
+    async fn calculator_launch_through_the_engine() {
+        let state = tempfile::tempdir().unwrap();
+        let launch = DriverLaunch::from_env(state.path().join("cua")).expect("GOAT2_CUA_DRIVER");
+        let desk = Arc::new(Desk::default());
+        *desk.answer.lock().unwrap() = Some(AppAnswer::AllowOnce);
+        let engine = CuaAppEngine::new(Some(launch), None, desk);
+        let running_before = std::process::Command::new("pgrep")
+            .args(["-x", "Calculator"])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        let launched = engine
+            .call(
+                ctx(None, None),
+                AppMethod::LaunchApp,
+                json!({"bundle_id": "com.apple.calculator", "bind": true}),
+            )
+            .await
+            .expect("launch_app");
+        eprintln!("launched: {}", launched.value);
+        let pid = launched.value["binding"]["pid"]
+            .as_i64()
+            .expect("a binding pid");
+        let window_id = launched.value["binding"]["windowId"]
+            .as_u64()
+            .expect("a binding window");
+        assert_ne!(launched.effect, Effect::NotSent);
+        let target = json!({"id": "calc", "kind": "app", "environmentId": "e", "runId": "run-1", "turnId": "turn-1", "generation": 1});
+        let mut at = ctx(Some(AppBinding { pid, window_id }), Some(target));
+        at.call_id = 2;
+        let observed = engine.call(at, AppMethod::GetWindowState, json!({})).await;
+        if !running_before {
+            let _ = std::process::Command::new("kill")
+                .arg(pid.to_string())
+                .status();
+        }
+        assert!(observed.expect("observe").value.is_object());
+    }
+
+    /// The AppImage obligation (owner ruling): no picture while a secure field is focused. An
+    /// osascript dialog with a hidden answer holds secure input while it is up.
+    #[tokio::test]
+    #[ignore = "real macOS desktop: needs GOAT2_CUA_DRIVER and Accessibility for the launching app"]
+    async fn no_picture_while_a_secure_field_is_focused() {
+        let state = tempfile::tempdir().unwrap();
+        let launch = DriverLaunch::from_env(state.path().join("cua")).expect("GOAT2_CUA_DRIVER");
+        let desk = Arc::new(Desk::default());
+        *desk.answer.lock().unwrap() = Some(AppAnswer::AllowOnce);
+        let engine = CuaAppEngine::new(Some(launch), None, desk);
+        let launched = engine
+            .call(
+                ctx(None, None),
+                AppMethod::LaunchApp,
+                json!({"bundle_id": "com.apple.calculator", "bind": true}),
+            )
+            .await
+            .expect("launch_app");
+        let pid = launched.value["binding"]["pid"].as_i64().unwrap();
+        let window_id = launched.value["binding"]["windowId"].as_u64().unwrap();
+        let mut dialog = std::process::Command::new("osascript")
+            .args([
+                "-e",
+                "display dialog \"GOAT secure-field test\" default answer \"\" with hidden answer giving up after 20",
+            ])
+            .spawn()
+            .unwrap();
+        // Wait (bounded) for the dialog's secure field to take secure input.
+        let mut on = false;
+        for _ in 0..100 {
+            if secure_input_active() {
+                on = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let target = json!({"id": "calc", "kind": "app", "environmentId": "e", "runId": "run-1", "turnId": "turn-1", "generation": 1});
+        let shot = engine
+            .call(
+                ctx(Some(AppBinding { pid, window_id }), Some(target)),
+                AppMethod::Screenshot,
+                json!({}),
+            )
+            .await;
+        let _ = dialog.kill();
+        let _ = dialog.wait();
+        let _ = std::process::Command::new("kill")
+            .arg(pid.to_string())
+            .status();
+        assert!(on, "the dialog's secure field never turned secure input on");
+        let error = shot.expect_err("no picture under secure input");
+        assert_eq!(error.code(), "secure_input_active");
+        assert!(error.nothing_sent());
     }
 }
