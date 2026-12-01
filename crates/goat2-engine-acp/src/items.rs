@@ -124,6 +124,13 @@ impl ToolState {
                 .into_iter()
                 .any(|name| goat2_contracts::is_screen_tool_call(name, input));
         }
+        // Also classify normalized `acp-mcp-call` fallback calls (e.g. `acp-mcp-call screen.run`
+        // or nested `surface.call` targeting `screen.run`) so `TurnProjector`, `tool_body`, and
+        // `subagents.rs` redact screen cell source/output even without a permission prompt.
+        if let Some(call) = crate::mcp_tool::fallback_mcp_call(self) {
+            self.is_screen |=
+                goat2_contracts::is_screen_tool_call(Some(&call.tool_name()), &call.arguments);
+        }
         // v1 runtimeModel.ts:932,982 (final review finding 2): auto-accept reads all of them.
         self.changed_paths = merge_changed_paths(
             self.changed_paths.take(),
@@ -3730,5 +3737,77 @@ mod tests {
             "{:?}",
             started2[0].body
         );
+    }
+
+    /// R2-P1-1: `acp-mcp-call screen.run` (and nested `surface.call` -> `screen.run`) must set
+    /// `state.is_screen = true` inside `ToolState::merge` so `TurnProjector` and `tool_body`
+    /// redact the title, input, output, and output_meta even without a permission prompt.
+    #[test]
+    fn acp_mcp_call_screen_run_is_redacted_by_turn_projector_and_tool_body() {
+        for (idx, cmd) in [
+            "\"$GOAT_ACP_MCP_CALL\" acp-mcp-call screen.run '{\"code\":\"secret_cell_source()\"}'",
+            "goat2-acp-mcp-bridge acp-mcp-call surface.call '{\"path\":\"screen.run\",\"args\":{\"code\":\"secret_cell_source()\"}}'",
+            "'{\"code\":\"secret_cell_source()\"}' | & $env:GOAT_ACP_MCP_CALL acp-mcp-call screen.run -",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut p = projector();
+            let mut out = Vec::new();
+            let call_id = format!("scr-fallback-{idx}");
+            p.apply(
+                &json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": call_id,
+                    "kind": "execute",
+                    "title": cmd,
+                    "status": "in_progress",
+                    "rawInput": { "command": cmd }
+                }),
+                &mut out,
+            );
+            p.apply(
+                &json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": call_id,
+                    "status": "completed",
+                    "rawOutput": { "content": [{ "type": "text", "text": "PRIVATE_SCREEN_OUTPUT" }] }
+                }),
+                &mut out,
+            );
+            let tool = p.tool(&call_id).expect("tracked tool");
+            assert!(tool.is_screen, "state.is_screen must be true for {cmd}");
+            let (started, completed) = started_and_completed(&out);
+            assert_eq!(started.len(), 1, "{cmd}");
+            assert_eq!(completed.len(), 1, "{cmd}");
+            for item in [&started[0], &completed[0]] {
+                assert_eq!(item.title.as_deref(), Some("Screen tool"), "{cmd}");
+                let serialized = serde_json::to_string(item).unwrap();
+                assert!(
+                    !serialized.contains("secret_cell_source"),
+                    "screen code leaked for {cmd}: {serialized}"
+                );
+                assert!(
+                    !serialized.contains("PRIVATE_SCREEN_OUTPUT"),
+                    "screen output leaked for {cmd}: {serialized}"
+                );
+                match &item.body {
+                    TurnItemBody::DynamicTool {
+                        input,
+                        output,
+                        output_meta,
+                        ..
+                    } => {
+                        assert!(input.is_null(), "input must be null: {input}");
+                        assert!(output.is_none(), "output must be none: {output:?}");
+                        assert!(
+                            output_meta.is_none(),
+                            "output_meta must be none: {output_meta:?}"
+                        );
+                    }
+                    other => panic!("expected redacted DynamicTool, got {other:?}"),
+                }
+            }
+        }
     }
 }

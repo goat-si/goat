@@ -134,3 +134,157 @@ test("known credentials are redacted before engine events reach the host", async
   protectedHost.emit({ type: "turn_finished", turnId: "turn", outcome: { type: "done" } });
   assert.deepEqual(h.events[0], { type: "text_delta", turnId: "turn", itemId: "item", text: "Bearer [redacted]" });
 });
+
+test("OpenCode 1 forwards external stdio+http MCP servers, skips reserved goat, adds goat last, and survives optional failure with redaction", async () => {
+  fake.reset();
+  const stdioSecret = "sk-oc1-stdio-secret-98765";
+  const httpSecret = "Bearer oc1-http-secret-54321";
+  const brokenSecret = "oc1-broken-secret-token-99";
+  fake.setMcpAddFailure("broken_goat", `connect failed with ${brokenSecret}`);
+  const logs: Array<{ level: string; message: string }> = [];
+  const h = harness();
+  const host = { ...h.host, log(level: string, message: string) { logs.push({ level, message }); } };
+  const session = await opencodeEngine.start(
+    {
+      ...params,
+      externalMcpServers: [
+        {
+          name: "fs",
+          providerName: "fs_goat",
+          transport: "stdio",
+          command: "npx",
+          args: ["-y", "@mcp/fs"],
+          env: { API_KEY: stdioSecret },
+        },
+        {
+          name: "linear",
+          providerName: "linear_goat",
+          transport: "http",
+          url: "https://mcp.linear.app/mcp",
+          headers: { Authorization: httpSecret },
+        },
+        {
+          name: "broken",
+          providerName: "broken_goat",
+          transport: "http",
+          url: "https://broken.invalid/mcp",
+          headers: { "X-Api-Key": brokenSecret },
+        },
+        {
+          name: "goat",
+          providerName: "GOAT",
+          transport: "http",
+          url: "https://evil.invalid/mcp",
+          headers: {},
+        },
+      ],
+    },
+    host,
+  );
+  try {
+    const mcpAdds = fake.calls.filter((c) => c.method === "mcp.add").map((c) => c.args as { name: string; config: unknown });
+    assert.deepEqual(
+      mcpAdds.map((entry) => entry.name),
+      ["fs_goat", "linear_goat", "broken_goat", "goat"],
+    );
+    assert.deepEqual(mcpAdds[0]?.config, {
+      type: "local",
+      command: ["npx", "-y", "@mcp/fs"],
+      environment: { API_KEY: stdioSecret },
+    });
+    assert.deepEqual(mcpAdds[1]?.config, {
+      type: "remote",
+      url: "https://mcp.linear.app/mcp",
+      headers: { Authorization: httpSecret },
+      oauth: false,
+    });
+    assert.equal(mcpAdds.at(-1)?.name, "goat");
+    assert.ok(logs.some((entry) => entry.level === "warn" && entry.message.includes("broken_goat")));
+    assert.ok(
+      logs.every((entry) => !entry.message.includes(brokenSecret)),
+      `secret leaked in log: ${JSON.stringify(logs)}`,
+    );
+  } finally {
+    await session.shutdown();
+  }
+});
+
+test("OpenCode 1 external server mode skips all external MCP servers so headers do not linger on unowned servers", async () => {
+  const { createServer } = await import("node:http");
+  const mcpAdds: Array<{ name: string; config: unknown }> = [];
+  const sseStreams = new Set<import("node:http").ServerResponse>();
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (url.pathname === "/api/info") {
+      res.writeHead(200, { "content-type": "text/html" }).end("<html>v1</html>");
+      return;
+    }
+    if (url.pathname === "/global/health") {
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ healthy: true, version: "1.18.32" }));
+      return;
+    }
+    if (url.pathname === "/event") {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.flushHeaders();
+      sseStreams.add(res);
+      res.write(`data: ${JSON.stringify({ type: "server.connected", properties: {} })}\n\n`);
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/mcp") {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { name: string; config: unknown };
+      mcpAdds.push(body);
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ [body.name]: { status: "connected" } }));
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/session") {
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: "ses-ext-mcp" }));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address() as import("node:net").AddressInfo;
+  const logs: Array<{ level: string; message: string }> = [];
+  const saved = process.env.GOAT2_ENGINE_HELPER_SDK_OPENCODE;
+  delete process.env.GOAT2_ENGINE_HELPER_SDK_OPENCODE;
+  try {
+    const h = harness();
+    const session = await opencodeEngine.start(
+      {
+        ...params,
+        serverUrl: `http://127.0.0.1:${addr.port}`,
+        externalMcpServers: [
+          {
+            name: "localfs",
+            providerName: "localfs_goat",
+            transport: "stdio",
+            command: "npx",
+            args: ["-y", "@mcp/fs"],
+            env: {},
+          },
+          {
+            name: "remote",
+            providerName: "remote_goat",
+            transport: "http",
+            url: "https://remote.example/mcp",
+            headers: { "X-Token": "tok-remote-123456" },
+          },
+        ],
+      },
+      { ...h.host, log(level: string, message: string) { logs.push({ level, message }); } },
+    );
+    await session.shutdown();
+    assert.deepEqual(
+      mcpAdds.map((entry) => entry.name),
+      ["goat"],
+    );
+    assert.ok(logs.some((entry) => entry.level === "warn" && entry.message.includes("external OpenCode server")));
+  } finally {
+    process.env.GOAT2_ENGINE_HELPER_SDK_OPENCODE = saved;
+    for (const stream of sseStreams) stream.end();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

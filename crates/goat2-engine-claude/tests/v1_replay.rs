@@ -109,13 +109,17 @@ async fn simple_turn_boots_attaches_mcp_and_answers() {
         "--permission-prompt-tool",
         "stdio",
         "--allow-dangerously-skip-permissions",
-        "mcp__goat__*",
+        "mcp__goat__goat_describe",
     ] {
         assert!(
             args.iter().any(|a| a == word),
             "argv lacks {word}: {args:?}"
         );
     }
+    assert!(
+        !args.iter().any(|a| a == "mcp__goat__*"),
+        "wildcard mcp__goat__* must not be passed in argv: {args:?}"
+    );
     assert!(
         args.iter()
             .any(|a| a == &format!("--session-id={}", handle.engine_ref.id)),

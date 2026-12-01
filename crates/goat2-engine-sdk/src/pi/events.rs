@@ -25,11 +25,19 @@ struct Tool {
     active: bool,
 }
 
+struct PendingDelta {
+    turn_id: String,
+    stream_kind: Option<ContentStreamKind>,
+    text: String,
+}
+
 pub(super) struct Translator {
     thread_id: ThreadId,
     engine_ref: String,
     driver: &'static str,
     provider_instance_id: String,
+    secrets: Vec<String>,
+    pending_deltas: HashMap<ItemId, PendingDelta>,
     ordinal: u32,
     message: u64,
     streams: BTreeMap<u64, Stream>,
@@ -54,6 +62,37 @@ pub(super) struct Translator {
 fn number(v: &Value, key: &str) -> Option<u64> {
     let n = v.get(key)?.as_f64()?.trunc().max(0.0);
     (n <= 9_007_199_254_740_991.0).then_some(n as u64)
+}
+
+fn redact_with_needles(input: &str, secrets: &[String]) -> String {
+    if secrets.is_empty() || input.is_empty() {
+        return input.to_owned();
+    }
+    let mut out = input.to_owned();
+    for secret in secrets {
+        if out.contains(secret.as_str()) {
+            out = out.replace(secret.as_str(), "[redacted]");
+        }
+    }
+    out
+}
+
+/// Byte length of the longest suffix of `text` that matches a proper prefix of any secret needle.
+fn secret_prefix_holdback(text: &str, secrets: &[String]) -> usize {
+    let mut hold = 0usize;
+    let text_bytes = text.as_bytes();
+    for secret in secrets {
+        let secret_bytes = secret.as_bytes();
+        let max_len = text_bytes.len().min(secret_bytes.len().saturating_sub(1));
+        for len in (hold + 1..=max_len).rev() {
+            let start = text_bytes.len() - len;
+            if text.is_char_boundary(start) && text_bytes[start..] == secret_bytes[..len] {
+                hold = len;
+                break;
+            }
+        }
+    }
+    hold
 }
 
 fn s<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
@@ -214,6 +253,8 @@ impl Translator {
             engine_ref,
             driver,
             provider_instance_id,
+            secrets: Vec::new(),
+            pending_deltas: HashMap::new(),
             ordinal: 0,
             message: 0,
             streams: BTreeMap::new(),
@@ -235,10 +276,22 @@ impl Translator {
             compact_after: None,
         }
     }
+    /// Attach longest-first secret needles to scrub from all emitted Pi events and streaming deltas.
+    pub(super) fn with_secrets(mut self, secrets: impl IntoIterator<Item = String>) -> Self {
+        let mut needles: Vec<String> = secrets
+            .into_iter()
+            .filter(|secret| !secret.trim().is_empty())
+            .collect();
+        needles.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        needles.dedup();
+        self.secrets = needles;
+        self
+    }
     pub(super) fn start_turn(&mut self) {
         self.ordinal = 0;
         self.message = 0;
         self.streams.clear();
+        self.pending_deltas.clear();
         self.tools.clear();
         self.command_output_bytes.clear();
         self.compaction = None;
@@ -295,7 +348,7 @@ impl Translator {
         {
             self.session_pending.insert(key.to_owned());
         }
-        events
+        self.apply_redaction(events)
     }
     fn item_id(turn: &str, native: &str) -> ItemId {
         ItemId::new(format!("pi:{}:{}:{}", turn.len(), turn, native))
@@ -398,6 +451,10 @@ impl Translator {
             .collect()
     }
     pub(super) fn translate(&mut self, record: &Value, turn_id: &str) -> Vec<EngineEvent> {
+        let out = self.translate_raw(record, turn_id);
+        self.apply_redaction(out)
+    }
+    fn translate_raw(&mut self, record: &Value, turn_id: &str) -> Vec<EngineEvent> {
         let mut out = Vec::new();
         match s(record, "type").unwrap_or("") {
             "message_start" if s(&record["message"], "role") == Some("assistant") => {
@@ -851,6 +908,343 @@ impl Translator {
                 });
             }
             _ => {}
+        }
+        out
+    }
+    fn redact_str(&self, input: &str) -> String {
+        redact_with_needles(input, &self.secrets)
+    }
+    fn redact_string_in_place(&self, value: &mut String) {
+        if self.secrets.is_empty() || value.is_empty() {
+            return;
+        }
+        let redacted = self.redact_str(value);
+        if redacted != *value {
+            *value = redacted;
+        }
+    }
+    fn redact_opt_string(&self, value: &mut Option<String>) {
+        if let Some(text) = value.as_mut() {
+            self.redact_string_in_place(text);
+        }
+    }
+    fn redact_value(&self, value: &mut Value) {
+        if self.secrets.is_empty() {
+            return;
+        }
+        match value {
+            Value::String(text) => self.redact_string_in_place(text),
+            Value::Array(items) => {
+                for item in items {
+                    self.redact_value(item);
+                }
+            }
+            Value::Object(map) => {
+                for entry in map.values_mut() {
+                    self.redact_value(entry);
+                }
+            }
+            _ => {}
+        }
+    }
+    fn redact_turn_item(&self, item: &mut TurnItem) {
+        if self.secrets.is_empty() {
+            return;
+        }
+        self.redact_opt_string(&mut item.title);
+        match &mut item.body {
+            TurnItemBody::UserMessage { text, .. }
+            | TurnItemBody::AssistantMessage { text, .. }
+            | TurnItemBody::Reasoning { text, .. } => self.redact_string_in_place(text),
+            TurnItemBody::ProposedPlan { markdown, .. } => self.redact_string_in_place(markdown),
+            TurnItemBody::TodoList {
+                steps, explanation, ..
+            } => {
+                for step in steps {
+                    self.redact_string_in_place(&mut step.text);
+                }
+                self.redact_opt_string(explanation);
+            }
+            TurnItemBody::UserInputRequest { questions, .. } => {
+                for question in questions {
+                    self.redact_string_in_place(&mut question.header);
+                    self.redact_string_in_place(&mut question.question);
+                    for option in &mut question.options {
+                        self.redact_string_in_place(&mut option.label);
+                        self.redact_string_in_place(&mut option.description);
+                    }
+                }
+            }
+            TurnItemBody::ApprovalRequest { prompt, reason, .. } => {
+                self.redact_opt_string(prompt);
+                self.redact_opt_string(reason);
+            }
+            TurnItemBody::FileChange {
+                diff_str, patch, ..
+            } => {
+                self.redact_opt_string(diff_str);
+                self.redact_opt_string(patch);
+            }
+            TurnItemBody::CommandExecution { input, output, .. } => {
+                self.redact_string_in_place(input);
+                self.redact_opt_string(output);
+            }
+            TurnItemBody::WebSearch { patterns, .. } => {
+                if let Some(patterns) = patterns.as_mut() {
+                    for pattern in patterns {
+                        self.redact_string_in_place(pattern);
+                    }
+                }
+            }
+            TurnItemBody::FileSearch { pattern, .. } => self.redact_opt_string(pattern),
+            TurnItemBody::DynamicTool {
+                input,
+                output,
+                tool_summary,
+                ..
+            } => {
+                self.redact_value(input);
+                if let Some(output) = output.as_mut() {
+                    self.redact_value(output);
+                }
+                self.redact_opt_string(tool_summary);
+            }
+            TurnItemBody::Compaction { summary, .. } => self.redact_opt_string(summary),
+            TurnItemBody::Subagent {
+                prompt,
+                progress,
+                result,
+                ..
+            } => {
+                self.redact_string_in_place(prompt);
+                self.redact_opt_string(progress);
+                self.redact_opt_string(result);
+            }
+            TurnItemBody::Error { failure, .. } => {
+                self.redact_string_in_place(&mut failure.message);
+                self.redact_opt_string(&mut failure.log);
+            }
+            _ => {}
+        }
+    }
+    fn flush_pending_delta(&mut self, item_id: &ItemId, out: &mut Vec<EngineEvent>) {
+        if let Some(pending) = self.pending_deltas.remove(item_id) {
+            let text = self.redact_str(&pending.text);
+            if !text.is_empty() {
+                out.push(match pending.stream_kind {
+                    None => EngineEvent::TextDelta {
+                        turn_id: pending.turn_id,
+                        item_id: item_id.clone(),
+                        text,
+                    },
+                    Some(stream_kind) => EngineEvent::ContentDelta {
+                        turn_id: pending.turn_id,
+                        item_id: item_id.clone(),
+                        stream_kind,
+                        text,
+                    },
+                });
+            }
+        }
+    }
+    fn flush_all_pending_deltas(&mut self, out: &mut Vec<EngineEvent>) {
+        let keys: Vec<ItemId> = self.pending_deltas.keys().cloned().collect();
+        for key in keys {
+            self.flush_pending_delta(&key, out);
+        }
+    }
+    fn push_delta_event(
+        &mut self,
+        turn_id: String,
+        item_id: ItemId,
+        stream_kind: Option<ContentStreamKind>,
+        text: String,
+        out: &mut Vec<EngineEvent>,
+    ) {
+        let entry = self
+            .pending_deltas
+            .entry(item_id.clone())
+            .or_insert_with(|| PendingDelta {
+                turn_id: turn_id.clone(),
+                stream_kind,
+                text: String::new(),
+            });
+        if entry.stream_kind != stream_kind {
+            // Stream kind changed unexpectedly on the same item id; flush previous first.
+            let prev = std::mem::replace(
+                entry,
+                PendingDelta {
+                    turn_id: turn_id.clone(),
+                    stream_kind,
+                    text: String::new(),
+                },
+            );
+            let flushed = redact_with_needles(&prev.text, &self.secrets);
+            if !flushed.is_empty() {
+                out.push(match prev.stream_kind {
+                    None => EngineEvent::TextDelta {
+                        turn_id: prev.turn_id,
+                        item_id: item_id.clone(),
+                        text: flushed,
+                    },
+                    Some(kind) => EngineEvent::ContentDelta {
+                        turn_id: prev.turn_id,
+                        item_id: item_id.clone(),
+                        stream_kind: kind,
+                        text: flushed,
+                    },
+                });
+            }
+        }
+        let mut combined = String::with_capacity(entry.text.len() + text.len());
+        combined.push_str(&entry.text);
+        combined.push_str(&text);
+        let cleaned = redact_with_needles(&combined, &self.secrets);
+        let hold = secret_prefix_holdback(&cleaned, &self.secrets);
+        let emit_len = cleaned.len() - hold;
+        let emit_text = cleaned[..emit_len].to_owned();
+        if let Some(entry) = self.pending_deltas.get_mut(&item_id) {
+            entry.turn_id = turn_id.clone();
+            entry.text = cleaned[emit_len..].to_owned();
+            if entry.text.is_empty() {
+                self.pending_deltas.remove(&item_id);
+            }
+        }
+        if !emit_text.is_empty() {
+            out.push(match stream_kind {
+                None => EngineEvent::TextDelta {
+                    turn_id,
+                    item_id,
+                    text: emit_text,
+                },
+                Some(kind) => EngineEvent::ContentDelta {
+                    turn_id,
+                    item_id,
+                    stream_kind: kind,
+                    text: emit_text,
+                },
+            });
+        }
+    }
+    fn apply_redaction(&mut self, events: Vec<EngineEvent>) -> Vec<EngineEvent> {
+        if self.secrets.is_empty() {
+            return events;
+        }
+        let mut out = Vec::with_capacity(events.len());
+        for event in events {
+            match event {
+                EngineEvent::TextDelta {
+                    turn_id,
+                    item_id,
+                    text,
+                } => self.push_delta_event(turn_id, item_id, None, text, &mut out),
+                EngineEvent::ContentDelta {
+                    turn_id,
+                    item_id,
+                    stream_kind,
+                    text,
+                } => self.push_delta_event(turn_id, item_id, Some(stream_kind), text, &mut out),
+                EngineEvent::ItemCompleted {
+                    turn_id,
+                    mut item,
+                    locator,
+                } => {
+                    self.flush_pending_delta(&item.id, &mut out);
+                    self.redact_turn_item(&mut item);
+                    out.push(EngineEvent::ItemCompleted {
+                        turn_id,
+                        item,
+                        locator,
+                    });
+                }
+                EngineEvent::RequestOpened {
+                    turn_id,
+                    key,
+                    item_id,
+                    kind,
+                    mut summary,
+                    mut item,
+                } => {
+                    self.redact_string_in_place(&mut summary);
+                    if let Some(item) = item.as_deref_mut() {
+                        self.redact_turn_item(item);
+                    }
+                    out.push(EngineEvent::RequestOpened {
+                        turn_id,
+                        key,
+                        item_id,
+                        kind,
+                        summary,
+                        item,
+                    });
+                }
+                EngineEvent::SessionRequestOpened {
+                    key,
+                    item_id,
+                    kind,
+                    mut summary,
+                    mut item,
+                } => {
+                    self.redact_string_in_place(&mut summary);
+                    if let Some(item) = item.as_deref_mut() {
+                        self.redact_turn_item(item);
+                    }
+                    out.push(EngineEvent::SessionRequestOpened {
+                        key,
+                        item_id,
+                        kind,
+                        summary,
+                        item,
+                    });
+                }
+                EngineEvent::SubagentUpdate {
+                    turn_id,
+                    subagent_id,
+                    status,
+                    mut title,
+                    mut progress,
+                } => {
+                    self.redact_opt_string(&mut title);
+                    self.redact_opt_string(&mut progress);
+                    out.push(EngineEvent::SubagentUpdate {
+                        turn_id,
+                        subagent_id,
+                        status,
+                        title,
+                        progress,
+                    });
+                }
+                EngineEvent::AuthRequired {
+                    key,
+                    turn_id,
+                    url,
+                    mut message,
+                } => {
+                    self.redact_string_in_place(&mut message);
+                    out.push(EngineEvent::AuthRequired {
+                        key,
+                        turn_id,
+                        url,
+                        message,
+                    });
+                }
+                EngineEvent::TurnFinished {
+                    turn_id,
+                    mut outcome,
+                } => {
+                    self.flush_all_pending_deltas(&mut out);
+                    if let TurnOutcome::Failed { reason } = &mut outcome {
+                        self.redact_string_in_place(reason);
+                    }
+                    out.push(EngineEvent::TurnFinished { turn_id, outcome });
+                }
+                EngineEvent::Exited { mut reason } => {
+                    self.flush_all_pending_deltas(&mut out);
+                    self.redact_string_in_place(&mut reason);
+                    out.push(EngineEvent::Exited { reason });
+                }
+                other => out.push(other),
+            }
         }
         out
     }
@@ -1470,5 +1864,108 @@ mod no_raw_text_tests {
             );
             assert!(!format!("{events:?}").contains("SECRET123"));
         }
+    }
+
+    #[test]
+    fn translator_redacts_split_deltas_and_tool_payloads_without_dropping_normal_text() {
+        let mut t = Translator::new(ThreadId::from("test"), "session".into(), "pi", "pi".into())
+            .with_secrets([
+                "sk-ext-secret-999".to_owned(),
+                "Bearer http-tok-88888".to_owned(),
+                "http-tok-88888".to_owned(),
+            ]);
+        let mut events = Vec::new();
+        // Split a secret across two text_delta chunks and leave a partial non-matching prefix ("sk") at the end.
+        events.extend(t.translate(
+            &json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"hello sk-ext-"}}),
+            "turn",
+        ));
+        events.extend(t.translate(
+            &json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"secret-999 and sk"}}),
+            "turn",
+        ));
+        events.extend(t.translate(
+            &json!({"type":"message_update","assistantMessageEvent":{"type":"text_end","contentIndex":0,"content":"hello sk-ext-secret-999 and sk"}}),
+            "turn",
+        ));
+        // Tool input + output containing external HTTP secret.
+        events.extend(t.translate(
+            &json!({"type":"tool_execution_start","toolCallId":"c1","toolName":"mcp__linear__search","args":{"header":"Bearer http-tok-88888"}}),
+            "turn",
+        ));
+        events.extend(t.translate(
+            &json!({"type":"tool_execution_end","toolCallId":"c1","isError":false,"result":{"content":[{"type":"text","text":"seen http-tok-88888"}],"details":{"server":"linear","tool":"search"}}}),
+            "turn",
+        ));
+        // R2-P1-3: Early-return branches (`tool_execution_update` CommandOutput deltas and
+        // `SubagentUpdate` payloads) must also flow through `apply_redaction`.
+        events.extend(t.translate(
+            &json!({"type":"tool_execution_start","toolCallId":"bash-1","toolName":"bash","args":{"command":"echo"}}),
+            "turn",
+        ));
+        events.extend(t.translate(
+            &json!({"type":"tool_execution_update","toolCallId":"bash-1","partialResult":{"content":[{"type":"text","text":"out sk-ext-"}]}}),
+            "turn",
+        ));
+        events.extend(t.translate(
+            &json!({"type":"tool_execution_update","toolCallId":"bash-1","partialResult":{"content":[{"type":"text","text":"out sk-ext-secret-999 done"}]}}),
+            "turn",
+        ));
+        events.extend(t.translate(
+            &json!({"type":"tool_execution_start","toolCallId":"sub-1","toolName":"subagent","args":{"agent":"worker"}}),
+            "turn",
+        ));
+        events.extend(t.translate(
+            &json!({
+                "type":"tool_execution_update",
+                "toolCallId":"sub-1",
+                "partialResult":{
+                    "content":[{"type":"text","text":"sub http-tok-88888"}],
+                    "details":{
+                        "results":[{
+                            "agent":"worker sk-ext-secret-999",
+                            "task":"check http-tok-88888",
+                            "exitCode":-1,
+                            "messages":[{"role":"assistant","content":[{"type":"text","text":"progress http-tok-88888"}]}]
+                        }]
+                    }
+                }
+            }),
+            "turn",
+        ));
+        events.extend(t.translate(&json!({"type":"agent_settled"}), "turn"));
+
+        let streamed: String = events
+            .iter()
+            .filter_map(|e| match e {
+                EngineEvent::TextDelta { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(streamed, "hello [redacted] and sk");
+
+        let cmd_streamed: String = events
+            .iter()
+            .filter_map(|e| match e {
+                EngineEvent::ContentDelta {
+                    stream_kind: ContentStreamKind::CommandOutput,
+                    text,
+                    ..
+                } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cmd_streamed, "out [redacted] done");
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, EngineEvent::SubagentUpdate { .. })),
+            "expected SubagentUpdate event: {events:?}"
+        );
+
+        let serialized = format!("{events:?}");
+        assert!(!serialized.contains("sk-ext-secret-999"), "{serialized}");
+        assert!(!serialized.contains("http-tok-88888"), "{serialized}");
+        assert!(serialized.contains("[redacted]"), "{serialized}");
     }
 }

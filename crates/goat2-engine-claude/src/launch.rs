@@ -5,8 +5,9 @@
 //!   `makeClaudeQueryOptions` (`ClaudeAdapterV2.ts:575-760`): stream-json in and out, `--verbose`,
 //!   adaptive thinking with summarized display unless thinking is off, `--effort`, `--model`,
 //!   `--permission-prompt-tool stdio` (v1 always installs `canUseTool`, `ClaudeAdapterV2.ts:9020`),
-//!   `--resume=<id>` or `--session-id=<id>` (`ClaudeAdapterV2.ts:629-631`), `--allowedTools mcp__goat__*`
-//!   (`claudeMcpQueryOverrides`, `ClaudeAdapterV2.ts:778-830`), `--tools default` (the `claude_code`
+//!   `--resume=<id>` or `--session-id=<id>` (`ClaudeAdapterV2.ts:629-631`),
+//!   `--allowedTools mcp__goat__goat_describe` (read-only GOAT meta-tool pre-approval; write/call
+//!   tools go through `can_use_tool`), `--tools default` (the `claude_code`
 //!   preset), `--permission-mode` and `--allow-dangerously-skip-permissions`,
 //!   `--include-partial-messages`, `--add-dir <cwd>`, extra launch args, then `--settings`.
 //! - permission mode per runtime mode: `permissionModeForClaudeRuntimePolicy`
@@ -252,8 +253,13 @@ pub(crate) const REMOVED_HOST_IDENTITY: [&str; 5] = [
     "GOAT2_HOST_TOKEN",
 ];
 
-/// v1 `CLAUDE_GOAT_MCP_TOOL_WILDCARD`.
-pub const GOAT_MCP_TOOL_WILDCARD: &str = "mcp__goat__*";
+/// Strictly read-only GOAT MCP tools pre-approved via `--allowedTools` on launch.
+///
+/// Only `goat_describe` (`effect: "read"`) is pre-approved here; `goat_call`
+/// (`effect: "destructive"`) and `goat_screen_run` (`effect: "write"`) are intentionally omitted
+/// so Claude Code routes them through `can_use_tool` in non-bypass permission modes, where the
+/// driver enforces the read-only vs approval boundary.
+pub const GOAT_MCP_READ_ONLY_ALLOWED_TOOLS: &str = "mcp__goat__goat_describe";
 
 /// Split launch args into flags the driver folds and the rest, in order (v1 `parseCliArgs` with
 /// `claudeLaunchArgParseOptions`: `--flag value`, `--flag=value`, bare boolean flags).
@@ -480,7 +486,7 @@ pub fn build_launch(
     if request.mcp_url.is_some() {
         args.extend([
             "--allowedTools".to_string(),
-            GOAT_MCP_TOOL_WILDCARD.to_string(),
+            GOAT_MCP_READ_ONLY_ALLOWED_TOOLS.to_string(),
         ]);
     }
     args.extend(["--tools", "default"].map(String::from));

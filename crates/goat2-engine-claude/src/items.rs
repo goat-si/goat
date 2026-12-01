@@ -110,6 +110,16 @@ pub fn file_name(tool_name: &str, input: &Value) -> String {
 
 /// v1 `summarizeClaudeToolRequest`.
 pub fn summarize_tool_request(tool_name: &str, input: &Value) -> String {
+    if goat2_contracts::is_screen_tool_call(Some(tool_name), input) {
+        return "Screen tool".to_string();
+    }
+    if tool_name == GOAT_CALL_TOOL {
+        let target = goat_call_target(input);
+        if let Some(path) = target.get("path").and_then(Value::as_str) {
+            return format!("{tool_name}: {}", truncate(path, 400));
+        }
+        return tool_name.to_string();
+    }
     if let Some(command) = first_string(input, &["command", "cmd", "script"]) {
         return format!("{tool_name}: {}", truncate(&command, 400));
     }
@@ -203,8 +213,328 @@ pub fn tool_body(
     }
 }
 
+/// Prefix of every tool exposed by GOAT's built-in MCP server (`goat`) in Claude Code.
+pub const GOAT_MCP_TOOL_PREFIX: &str = "mcp__goat__";
+
 /// The goat_call tool of the GOAT MCP server the driver registers as `goat`.
 pub const GOAT_CALL_TOOL: &str = "mcp__goat__goat_call";
+
+/// Complete sorted set of read-only GOAT MCP targets (every `effect: "read"` entry from GOAT 2's
+/// `registry.json` and `catalog/*.json` — its `path`, `name`, `goat_<path>`, and `aliases` — plus
+/// GOAT 1's `GOAT_CALL_READ_TARGETS` read-only names).
+///
+/// Must stay strictly sorted for `binary_search`. Never include `goat_call`, `surface.call`,
+/// `goat_screen_run`, `screen.run`, or any write/destructive tool.
+pub const GOAT_READ_ONLY_TARGETS: &[&str] = &[
+    "acp_session.list",
+    "attachment.pending_list",
+    "bot.notes_read",
+    "browser_claim.list",
+    "browser_site_note.read",
+    "channel.bot_home_read",
+    "channel.bot_list",
+    "channel.input_read",
+    "channel.task_export",
+    "channel.task_list",
+    "channel.task_read",
+    "channel_bot_home",
+    "channel_input_get",
+    "channel_task_export",
+    "channel_task_get",
+    "channel_task_list",
+    "cloud_agent.holders",
+    "cloud_agent.run_list",
+    "cloud_machine.list",
+    "connection.list",
+    "decision.get",
+    "decision.list",
+    "decision.read",
+    "device.list",
+    "device.screenshot",
+    "device_list",
+    "device_screenshot",
+    "docs.read",
+    "docs.search",
+    "environment.read",
+    "environment.settings_read",
+    "environment.usage",
+    "fallback_chain.get",
+    "goal.get",
+    "goal.list",
+    "goat_acp_session_list",
+    "goat_attachment_pending_list",
+    "goat_bot_notes_read",
+    "goat_browser_claim_list",
+    "goat_browser_site_note_read",
+    "goat_channel_bot_home_read",
+    "goat_channel_bot_list",
+    "goat_channel_input_read",
+    "goat_channel_task_export",
+    "goat_channel_task_list",
+    "goat_channel_task_read",
+    "goat_cloud_agent_holders",
+    "goat_cloud_agent_run_list",
+    "goat_cloud_holders",
+    "goat_cloud_machine_list",
+    "goat_cloud_run_list",
+    "goat_connection_list",
+    "goat_decision_get",
+    "goat_decision_list",
+    "goat_decision_read",
+    "goat_describe",
+    "goat_device_list",
+    "goat_device_screenshot",
+    "goat_docs_read",
+    "goat_docs_search",
+    "goat_environment_read",
+    "goat_environment_settings_read",
+    "goat_environment_usage",
+    "goat_fallback_chain_get",
+    "goat_goal_get",
+    "goat_goal_list",
+    "goat_host_link_list",
+    "goat_host_process_history",
+    "goat_host_resource_history",
+    "goat_host_status",
+    "goat_html_list",
+    "goat_html_preview",
+    "goat_hub_child_status",
+    "goat_hub_device_routes",
+    "goat_hub_device_verify",
+    "goat_hub_machine_list",
+    "goat_machine_status",
+    "goat_memory_binding_read",
+    "goat_memory_history",
+    "goat_memory_hub_diagnostics",
+    "goat_memory_list",
+    "goat_memory_read",
+    "goat_memory_recall",
+    "goat_memory_search",
+    "goat_memory_settings_read",
+    "goat_memory_source",
+    "goat_memory_source_read",
+    "goat_memory_status",
+    "goat_memory_suggestions",
+    "goat_memory_sync_status",
+    "goat_message_show",
+    "goat_note_list",
+    "goat_note_read",
+    "goat_operation_read",
+    "goat_operation_wait",
+    "goat_origin_report_receipt",
+    "goat_pending_request_list",
+    "goat_pending_request_read",
+    "goat_permission_profile_get",
+    "goat_permission_profile_read",
+    "goat_preview_fetch",
+    "goat_preview_list",
+    "goat_preview_logs",
+    "goat_preview_read",
+    "goat_preview_sign_in_state",
+    "goat_preview_snapshot",
+    "goat_preview_status",
+    "goat_preview_wait",
+    "goat_project_list",
+    "goat_project_read",
+    "goat_provider_addable_list",
+    "goat_provider_diagnose",
+    "goat_provider_host_matrix",
+    "goat_provider_list",
+    "goat_provider_login_status",
+    "goat_provider_session_receipt",
+    "goat_provider_sync_read",
+    "goat_provider_sync_status",
+    "goat_pull_request_activity",
+    "goat_pull_request_checks",
+    "goat_pull_request_file",
+    "goat_pull_request_filter_options",
+    "goat_pull_request_guide_read",
+    "goat_pull_request_list",
+    "goat_pull_request_read",
+    "goat_pull_request_review_thread",
+    "goat_pull_request_search",
+    "goat_pull_request_stats",
+    "goat_queue_list",
+    "goat_queue_read",
+    "goat_queue_receipt",
+    "goat_queued_run_receipt",
+    "goat_repository_snapshot",
+    "goat_review_findings_export",
+    "goat_schedule_delivery_list",
+    "goat_schedule_list",
+    "goat_scheduler_status",
+    "goat_ssh_host_list",
+    "goat_ssh_host_status",
+    "goat_ssh_reports",
+    "goat_storage_usage",
+    "goat_surface_describe",
+    "goat_terminal_list",
+    "goat_terminal_read",
+    "goat_thread_configuration",
+    "goat_thread_configuration_read",
+    "goat_thread_diff",
+    "goat_thread_lifecycle_receipt",
+    "goat_thread_list",
+    "goat_thread_read",
+    "goat_thread_search",
+    "goat_thread_status",
+    "goat_thread_transfers",
+    "goat_thread_turn_diff",
+    "goat_thread_wait",
+    "goat_thread_watch_list",
+    "goat_workspace_list",
+    "goat_workspace_read",
+    "goat_workspace_search",
+    "goat_worktree_diff_file",
+    "goat_worktree_diff_preview",
+    "goat_worktree_inventory",
+    "goat_worktree_list",
+    "goat_worktree_status",
+    "host.process_history",
+    "host.resource_history",
+    "host.status",
+    "host_link.list",
+    "html.list",
+    "html.preview",
+    "html_preview",
+    "hub.child_status",
+    "hub.device_routes",
+    "hub.device_verify",
+    "hub.machine_list",
+    "list_scheduled_tasks",
+    "list_thread_pull_requests",
+    "machine.status",
+    "memory.binding_read",
+    "memory.history",
+    "memory.hub_diagnostics",
+    "memory.list",
+    "memory.read",
+    "memory.read_source",
+    "memory.recall",
+    "memory.search",
+    "memory.settings_get",
+    "memory.settings_read",
+    "memory.source",
+    "memory.source_read",
+    "memory.status",
+    "memory.suggestions",
+    "memory.sync_status",
+    "memory_history",
+    "memory_list",
+    "memory_read",
+    "memory_read_source",
+    "memory_recall",
+    "memory_search",
+    "memory_settings_get",
+    "memory_source",
+    "memory_status",
+    "memory_sync_status",
+    "message.show",
+    "note.list",
+    "note.read",
+    "operation.read",
+    "operation.wait",
+    "orchestrator_capabilities",
+    "origin.report_receipt",
+    "pending_request.list",
+    "pending_request.read",
+    "permission_profile.get",
+    "permission_profile.read",
+    "preview.fetch",
+    "preview.list",
+    "preview.logs",
+    "preview.read",
+    "preview.sign_in_state",
+    "preview.snapshot",
+    "preview.status",
+    "preview.wait",
+    "preview.wait_for",
+    "preview_logs",
+    "preview_snapshot",
+    "preview_status",
+    "preview_wait_for",
+    "project.list",
+    "project.read",
+    "provider.addable_list",
+    "provider.diagnose",
+    "provider.host_matrix",
+    "provider.list",
+    "provider.login_status",
+    "provider.sync_read",
+    "provider.sync_status",
+    "provider_session.receipt",
+    "pull_request.activity",
+    "pull_request.checks",
+    "pull_request.file",
+    "pull_request.filter_options",
+    "pull_request.list",
+    "pull_request.read",
+    "pull_request.review_thread",
+    "pull_request.search",
+    "pull_request.stats",
+    "pull_request_guide.read",
+    "queue.list",
+    "queue.read",
+    "queue.receipt",
+    "queued_run.receipt",
+    "read_pull_request_guide",
+    "repository.snapshot",
+    "review_findings.export",
+    "schedule.delivery_list",
+    "schedule.list",
+    "scheduler.status",
+    "ssh.host_list",
+    "ssh.host_status",
+    "ssh.reports",
+    "storage.usage",
+    "surface.describe",
+    "terminal.list",
+    "terminal.read",
+    "thread.configuration",
+    "thread.configuration_read",
+    "thread.diff",
+    "thread.lifecycle_receipt",
+    "thread.list",
+    "thread.read",
+    "thread.search",
+    "thread.status",
+    "thread.transfers",
+    "thread.turn_diff",
+    "thread.wait",
+    "thread.watch_list",
+    "workspace.list",
+    "workspace.read",
+    "workspace.search",
+    "worktree.diff_file",
+    "worktree.diff_preview",
+    "worktree.inventory",
+    "worktree.list",
+    "worktree.status",
+];
+
+/// Returns `true` iff `target` is a known strictly read-only GOAT MCP path/name/alias.
+pub fn is_read_only_goat_target(target: &str) -> bool {
+    GOAT_READ_ONLY_TARGETS.binary_search(&target).is_ok()
+}
+
+/// Returns `true` iff `tool_name` with `input` is an unambiguous strictly read-only GOAT MCP call
+/// that may be auto-approved in non-bypass permission modes.
+///
+/// Fails closed (`false`) for write/destructive paths, `goat_screen_run`, unknown tools, missing
+/// targets, or conflicting/ambiguous `goat_call` target/argument spellings.
+pub fn is_read_only_goat_mcp_call(tool_name: &str, input: &Value) -> bool {
+    let Some(mcp_tool) = tool_name.strip_prefix(GOAT_MCP_TOOL_PREFIX) else {
+        return false;
+    };
+    if mcp_tool == "goat_call" {
+        let target = goat_call_target(input);
+        let Some(path) = target.get("path").and_then(Value::as_str) else {
+            return false;
+        };
+        return is_read_only_goat_target(path);
+    }
+    is_read_only_goat_target(mcp_tool)
+}
 
 /// Resolve the target without retaining the call's arguments.
 pub fn goat_call_target(arguments: &Value) -> Value {
@@ -2048,5 +2378,171 @@ mod file_change_patch_tests {
                 "{tool} {input}: {body:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod goat_mcp_read_only_tests {
+    use super::*;
+
+    #[test]
+    fn read_only_target_table_is_strictly_sorted_and_excludes_dispatchers_and_writes() {
+        for pair in GOAT_READ_ONLY_TARGETS.windows(2) {
+            assert!(
+                pair[0] < pair[1],
+                "GOAT_READ_ONLY_TARGETS must be strictly sorted without duplicates: {:?} >= {:?}",
+                pair[0],
+                pair[1]
+            );
+        }
+        for forbidden in [
+            "goat_call",
+            "surface.call",
+            "goat_surface_call",
+            "goat_screen_run",
+            "screen.run",
+            "worktree.remove",
+            "goat_worktree_remove",
+            "worktree.cleanup",
+            "terminal.write",
+            "terminal.open",
+            "thread.start",
+            "thread.send",
+            "thread.fork",
+            "thread.merge_back",
+            "thread.organize",
+            "workspace.write",
+            "project.create",
+            "project.update",
+            "memory.remember",
+            "memory.edit",
+            "memory.forget",
+            "environment.settings_update",
+            "decision.answer",
+            "handoff.create",
+            "html.render",
+            "task.create",
+            "thread.launch",
+        ] {
+            assert!(
+                !is_read_only_goat_target(forbidden),
+                "non-read tool {forbidden} must never be in GOAT_READ_ONLY_TARGETS"
+            );
+        }
+    }
+
+    #[test]
+    fn classifies_read_only_vs_approval_required_goat_mcp_calls_fail_closed() {
+        // Direct read-only tools.
+        assert!(is_read_only_goat_mcp_call(
+            "mcp__goat__goat_describe",
+            &json!({"query": "thread"})
+        ));
+        assert!(is_read_only_goat_mcp_call(
+            "mcp__goat__goat_thread_read",
+            &json!({"threadId": "t1"})
+        ));
+
+        // Direct write / screen / unknown / non-GOAT tools require approval.
+        for (tool, input) in [
+            ("mcp__goat__goat_screen_run", json!({"code": "1+1"})),
+            ("mcp__goat__goat_worktree_remove", json!({})),
+            ("mcp__goat__goat_terminal_write", json!({})),
+            ("mcp__goat__unknown_future_tool", json!({})),
+            ("mcp__goat__", json!({})),
+            ("mcp__other__goat_describe", json!({})),
+            ("Bash", json!({"command": "ls"})),
+        ] {
+            assert!(
+                !is_read_only_goat_mcp_call(tool, &input),
+                "{tool} {input} must require approval"
+            );
+        }
+
+        // `goat_call` with unambiguous read-only paths/aliases (including nested `surface.call`).
+        for input in [
+            json!({"path": "thread.read", "args": {"threadId": "t1"}}),
+            json!({"path": "memory.search", "args": {"query": "foo"}}),
+            json!({"path": "memory.recall", "args": {"query": "foo"}}),
+            json!({"path": "memory_search", "args": {"query": "foo"}}),
+            json!({"path": "memory.source", "args": {}}),
+            json!({"path": "memory.status", "args": {}}),
+            json!({"path": "bot.notes_read", "args": {}}),
+            json!({"path": "machine.status", "args": {}}),
+            json!({"path": "project.list", "args": {}}),
+            json!({"path": "worktree.inventory", "args": {}}),
+            json!({"path": "terminal.read", "args": {}}),
+            json!({"path": "orchestrator_capabilities", "args": {}}),
+            json!({"name": "thread.list", "arguments": {}}),
+            json!({"resource": "thread", "verb": "status"}),
+            json!({"path": "surface.call", "args": {"path": "thread.read", "args": {"threadId": "t1"}}}),
+        ] {
+            assert!(
+                is_read_only_goat_mcp_call(GOAT_CALL_TOOL, &input),
+                "expected read-only auto-allow for {input}"
+            );
+        }
+
+        // `goat_call` with write/destructive, screen, empty, unknown, conflicting, or nested destructive targets.
+        for input in [
+            json!({"path": "worktree.remove", "args": {"worktreeId": "w1"}}),
+            json!({"path": "terminal.write", "args": {"data": "rm -rf /"}}),
+            json!({"path": "thread.start", "args": {"task": "hi"}}),
+            json!({"path": "workspace.write", "args": {"path": "a.txt", "content": "x"}}),
+            json!({"path": "project.create", "args": {"name": "p"}}),
+            json!({"path": "screen.run", "args": {"code": "screen.tab()"}}),
+            json!({"path": "goat_screen_run", "args": {"code": "screen.tab()"}}),
+            json!({"path": "unknown.tool", "args": {}}),
+            json!({"path": "thread.read", "name": "worktree.remove"}),
+            json!({"path": "thread.read", "tool": "worktree.remove"}),
+            json!({"path": "thread.read", "resource": "worktree", "verb": "remove"}),
+            json!({"path": "thread.read", "resource": "worktree"}),
+            json!({"path": "thread.read", "args": {"a": 1}, "arguments": {"a": 2}}),
+            json!({"path": "surface.call", "args": {"path": "worktree.remove"}}),
+            json!({"path": "surface.call", "args": {"path": "screen.run"}}),
+            json!({"path": "surface.call"}),
+            json!({"path": "goat_call"}),
+            json!({}),
+            json!({"path": ""}),
+            json!({"path": " thread.read "}),
+            json!({"path": "THREAD.READ"}),
+        ] {
+            assert!(
+                !is_read_only_goat_mcp_call(GOAT_CALL_TOOL, &input),
+                "expected approval required (fail-closed) for {input}"
+            );
+        }
+    }
+
+    #[test]
+    fn summarize_tool_request_redacts_screen_and_goat_call_args() {
+        assert_eq!(
+            summarize_tool_request(
+                "mcp__goat__goat_screen_run",
+                &json!({"code": "secret_js()"})
+            ),
+            "Screen tool"
+        );
+        assert_eq!(
+            summarize_tool_request(
+                GOAT_CALL_TOOL,
+                &json!({"path": "screen.run", "args": {"code": "secret_js()"}})
+            ),
+            "Screen tool"
+        );
+        assert_eq!(
+            summarize_tool_request(
+                GOAT_CALL_TOOL,
+                &json!({"name": "worktree.remove", "args": {"token": "secret-val"}})
+            ),
+            "mcp__goat__goat_call: worktree.remove"
+        );
+        // Ambiguous/unresolved `goat_call` fails closed under screen redaction (no raw args leaked).
+        let ambiguous = summarize_tool_request(
+            GOAT_CALL_TOOL,
+            &json!({"path": "thread.read", "name": "worktree.remove", "args": {"token": "secret-val"}}),
+        );
+        assert_eq!(ambiguous, "Screen tool");
+        assert!(!ambiguous.contains("secret-val"));
     }
 }

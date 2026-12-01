@@ -1,7 +1,12 @@
-//! v1 `GOAT_MCP_TOOL_NAMES` (`packages/shared/src/goatMcpToolPresentation.ts:868-872` at 916b5ccc1b2): the keys of
-//! `GOAT_MCP_TOOLS` (with `goatMcpLifecycleToolPresentation.ts` and `goatMcpPullRequestToolPresentation.ts`),
-//! `GOAT_MCP_LEGACY_TOOL_ALIASES` and `GOAT_MCP_CANONICAL_TOOL_ALIASES`, sorted. Antigravity auto-approves only
-//! these GOAT tools (AntigravityAcpSupport.ts:213-248).
+//! Known GOAT MCP tool names, sorted for binary search:
+//! - v1 `GOAT_MCP_TOOL_NAMES` (`packages/shared/src/goatMcpToolPresentation.ts:868-872` at
+//!   916b5ccc1b2): the keys of `GOAT_MCP_TOOLS`, `GOAT_MCP_LEGACY_TOOL_ALIASES` and
+//!   `GOAT_MCP_CANONICAL_TOOL_ALIASES`;
+//! - all GOAT 2 agent-surface MCP tool names (`crates/goat2-host/src/mcp/registry.json` and
+//!   `crates/goat2-host/src/mcp/catalog/*.json`: every `name`, `goat_<path>`, and alias).
+//!
+//! Used by Antigravity auto-approval (`antigravity_protocol.rs`), approval identity resolution
+//! (`approval_identity.rs`), and ACP MCP tool-call identification (`mcp_tool.rs`).
 
 pub const GOAT_MCP_TOOL_NAMES: &[&str] = &[
     "channel_bot_home",
@@ -24,10 +29,13 @@ pub const GOAT_MCP_TOOL_NAMES: &[&str] = &[
     "device_open",
     "device_screenshot",
     "goat_acp_session_list",
+    "goat_ask",
     "goat_attachment_discard",
     "goat_attachment_pending_list",
     "goat_attachment_prepare_upload",
     "goat_background_wait",
+    "goat_bot_notes_change",
+    "goat_bot_notes_read",
     "goat_browser_claim_list",
     "goat_browser_claim_request",
     "goat_browser_site_note_read",
@@ -66,6 +74,11 @@ pub const GOAT_MCP_TOOL_NAMES: &[&str] = &[
     "goat_connection_add_ssh",
     "goat_connection_list",
     "goat_connection_remove",
+    "goat_decision_answer",
+    "goat_decision_escalate",
+    "goat_decision_get",
+    "goat_decision_list",
+    "goat_decision_read",
     "goat_describe",
     "goat_device_close",
     "goat_device_list",
@@ -118,6 +131,19 @@ pub const GOAT_MCP_TOOL_NAMES: &[&str] = &[
     "goat_hub_machine_list",
     "goat_hub_machine_reissue",
     "goat_hub_opencodex_sync",
+    "goat_machine_connect",
+    "goat_machine_forget",
+    "goat_machine_status",
+    "goat_machine_trust",
+    "goat_memory_edit",
+    "goat_memory_forget",
+    "goat_memory_read",
+    "goat_memory_recall",
+    "goat_memory_remember",
+    "goat_memory_search",
+    "goat_memory_source",
+    "goat_memory_status",
+    "goat_memory_sync_status",
     "goat_message_show",
     "goat_operation_cancel",
     "goat_operation_read",
@@ -179,6 +205,7 @@ pub const GOAT_MCP_TOOL_NAMES: &[&str] = &[
     "goat_project_update",
     "goat_provider_add",
     "goat_provider_addable_list",
+    "goat_provider_check",
     "goat_provider_diagnose",
     "goat_provider_home_request",
     "goat_provider_host_matrix",
@@ -190,6 +217,8 @@ pub const GOAT_MCP_TOOL_NAMES: &[&str] = &[
     "goat_provider_remove",
     "goat_provider_session_detach",
     "goat_provider_session_receipt",
+    "goat_provider_set_default",
+    "goat_provider_set_enabled",
     "goat_provider_setup_open",
     "goat_provider_sync",
     "goat_provider_sync_cancel",
@@ -236,6 +265,7 @@ pub const GOAT_MCP_TOOL_NAMES: &[&str] = &[
     "goat_queued_run_receipt",
     "goat_queued_run_start",
     "goat_repository_snapshot",
+    "goat_request_ask",
     "goat_review_findings_export",
     "goat_review_findings_record",
     "goat_schedule_create",
@@ -246,6 +276,7 @@ pub const GOAT_MCP_TOOL_NAMES: &[&str] = &[
     "goat_schedule_update",
     "goat_scheduler_status",
     "goat_screen_run",
+    "goat_send_to_user",
     "goat_ssh_browse",
     "goat_ssh_host_add",
     "goat_ssh_host_forget",
@@ -258,9 +289,18 @@ pub const GOAT_MCP_TOOL_NAMES: &[&str] = &[
     "goat_ssh_thread_launch",
     "goat_storage_clean",
     "goat_storage_usage",
+    "goat_surface_call",
+    "goat_surface_describe",
     "goat_task_cancel",
     "goat_task_create",
     "goat_task_read",
+    "goat_terminal_clear",
+    "goat_terminal_close",
+    "goat_terminal_list",
+    "goat_terminal_open",
+    "goat_terminal_read",
+    "goat_terminal_restart",
+    "goat_terminal_write",
     "goat_theme_set",
     "goat_thread_checkpoint_capture",
     "goat_thread_checkpoint_reconcile",
@@ -287,7 +327,9 @@ pub const GOAT_MCP_TOOL_NAMES: &[&str] = &[
     "goat_thread_search",
     "goat_thread_send",
     "goat_thread_send_attachments",
+    "goat_thread_start",
     "goat_thread_status",
+    "goat_thread_stop",
     "goat_thread_transfers",
     "goat_thread_turn_diff",
     "goat_thread_unwatch",
@@ -295,7 +337,12 @@ pub const GOAT_MCP_TOOL_NAMES: &[&str] = &[
     "goat_thread_wait",
     "goat_thread_watch",
     "goat_thread_watch_list",
+    "goat_user_send",
     "goat_workflow_stop",
+    "goat_workspace_list",
+    "goat_workspace_read",
+    "goat_workspace_search",
+    "goat_workspace_write",
     "goat_worktree_cleanup",
     "goat_worktree_diff_file",
     "goat_worktree_diff_preview",
@@ -309,6 +356,15 @@ pub const GOAT_MCP_TOOL_NAMES: &[&str] = &[
     "link_pull_request",
     "list_scheduled_tasks",
     "list_thread_pull_requests",
+    "memory_edit",
+    "memory_forget",
+    "memory_read",
+    "memory_recall",
+    "memory_remember",
+    "memory_search",
+    "memory_source",
+    "memory_status",
+    "memory_sync_status",
     "orchestrator_capabilities",
     "preview_back",
     "preview_click",
@@ -410,5 +466,78 @@ mod tests {
                 .iter()
                 .all(|name| is_goat_mcp_tool(name))
         );
+    }
+
+    #[test]
+    fn goat2_surface_tools_are_recognized_and_unknown_tools_are_rejected() {
+        for tool in [
+            "goat_ask",
+            "goat_bot_notes_change",
+            "goat_bot_notes_read",
+            "goat_decision_answer",
+            "goat_decision_escalate",
+            "goat_decision_get",
+            "goat_decision_list",
+            "goat_decision_read",
+            "goat_machine_connect",
+            "goat_machine_forget",
+            "goat_machine_status",
+            "goat_machine_trust",
+            "goat_memory_edit",
+            "goat_memory_forget",
+            "goat_memory_read",
+            "goat_memory_recall",
+            "goat_memory_remember",
+            "goat_memory_search",
+            "goat_memory_source",
+            "goat_memory_status",
+            "goat_memory_sync_status",
+            "goat_provider_check",
+            "goat_provider_set_default",
+            "goat_provider_set_enabled",
+            "goat_request_ask",
+            "goat_send_to_user",
+            "goat_surface_call",
+            "goat_surface_describe",
+            "goat_terminal_clear",
+            "goat_terminal_close",
+            "goat_terminal_list",
+            "goat_terminal_open",
+            "goat_terminal_read",
+            "goat_terminal_restart",
+            "goat_terminal_write",
+            "goat_thread_start",
+            "goat_thread_stop",
+            "goat_user_send",
+            "goat_workspace_list",
+            "goat_workspace_read",
+            "goat_workspace_search",
+            "goat_workspace_write",
+            "memory_edit",
+            "memory_forget",
+            "memory_read",
+            "memory_recall",
+            "memory_remember",
+            "memory_search",
+            "memory_source",
+            "memory_status",
+            "memory_sync_status",
+        ] {
+            assert!(is_goat_mcp_tool(tool), "expected GOAT 2 tool {tool}");
+        }
+        for unknown in [
+            "",
+            "goat_nope",
+            "goat_unknown_tool",
+            "client_view_file",
+            "run_command",
+            "memory_unknown",
+            "terminal_open",
+        ] {
+            assert!(
+                !is_goat_mcp_tool(unknown),
+                "unexpectedly recognized non-GOAT tool {unknown}"
+            );
+        }
     }
 }

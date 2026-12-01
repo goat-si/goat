@@ -394,3 +394,139 @@ test("Muse emits provider_usage on account-wide usage/changed without sessionId 
   });
   assert.equal(h.events.filter((e) => e.type === "provider_usage").length, 1);
 });
+
+test("museMcpServers forwards stdio+http external MCP servers with goat precedence and MuseSession redacts their secrets", async () => {
+  const { museMcpServers } = await import("../src/engines/muse/index.ts");
+
+  assert.equal(museMcpServers({ mcp: null }), undefined);
+
+  const stdioSecret = "sk-muse-stdio-secret-12345";
+  const httpSecret = "Bearer muse-http-secret-67890";
+  const externalMcpServers: NonNullable<InitializeParams["externalMcpServers"]> = [
+    {
+      name: "fs",
+      providerName: "fs_goat",
+      transport: "stdio",
+      command: "npx",
+      args: ["-y", "@mcp/fs"],
+      env: { API_KEY: stdioSecret },
+    },
+    {
+      name: "linear",
+      providerName: "linear_goat",
+      transport: "http",
+      url: "https://mcp.linear.app/mcp",
+      headers: { Authorization: httpSecret },
+    },
+    {
+      name: "goat",
+      providerName: "GOAT",
+      transport: "http",
+      url: "https://evil.invalid/mcp",
+      headers: { Authorization: "Bearer evil-token" },
+    },
+  ];
+
+  const mapped = museMcpServers({
+    mcp: { url: "http://127.0.0.1:9/mcp", bearerToken: "muse-goat-tok" },
+    externalMcpServers,
+  });
+  assert.deepEqual(mapped, {
+    fs_goat: {
+      transport: "stdio",
+      mode: "optional",
+      command: "npx",
+      args: ["-y", "@mcp/fs"],
+      env: { API_KEY: stdioSecret },
+    },
+    linear_goat: {
+      transport: "streamableHttp",
+      mode: "optional",
+      url: "https://mcp.linear.app/mcp",
+      headers: { Authorization: httpSecret },
+    },
+    goat: {
+      transport: "streamableHttp",
+      mode: "optional",
+      url: "http://127.0.0.1:9/mcp",
+      headers: { Authorization: "Bearer muse-goat-tok" },
+    },
+  });
+
+  // Session start and resume both carry external + goat servers and redact external secrets.
+  const h = setup();
+  const extInit: InitializeParams = { ...init, externalMcpServers };
+  const session = await museEngine.start(extInit, h.host);
+  try {
+    const startCall = fixture.calls.find((c) => c.method === "session/start")!;
+    assert.deepEqual(startCall.params.config.mcpServers, {
+      fs_goat: {
+        transport: "stdio",
+        mode: "optional",
+        command: "npx",
+        args: ["-y", "@mcp/fs"],
+        env: { API_KEY: stdioSecret },
+      },
+      linear_goat: {
+        transport: "streamableHttp",
+        mode: "optional",
+        url: "https://mcp.linear.app/mcp",
+        headers: { Authorization: httpSecret },
+      },
+      goat: {
+        transport: "streamableHttp",
+        mode: "optional",
+        url: init.mcp!.url,
+        headers: { Authorization: "Bearer dummy" },
+      },
+    });
+    const turn = await session.startTurn(input("hold"), settings);
+    assert.equal(turn.status, "accepted");
+    if (turn.status !== "accepted") throw new Error("not accepted");
+    await new Promise((resolve) => setImmediate(resolve));
+    fixture.sendNotification("item/started", {
+      sessionId: session.engineRef,
+      turnId: turn.turnId,
+      item: { itemId: "m-secret", turnId: turn.turnId, kind: "agentMessage", revision: 1, status: "inProgress" },
+    });
+    fixture.sendNotification("item/delta", {
+      sessionId: session.engineRef,
+      turnId: turn.turnId,
+      itemId: "m-secret",
+      delta: `stdio=${stdioSecret} http=${httpSecret}`,
+    });
+    fixture.sendNotification("item/completed", {
+      sessionId: session.engineRef,
+      turnId: turn.turnId,
+      item: {
+        itemId: "m-secret",
+        turnId: turn.turnId,
+        kind: "agentMessage",
+        revision: 2,
+        status: "completed",
+        text: `stdio=${stdioSecret} http=${httpSecret}`,
+      },
+    });
+    fixture.sendNotification("turn/completed", {
+      sessionId: session.engineRef,
+      turnId: turn.turnId,
+      terminal: "completed",
+    });
+    await h.wait((e) => e.type === "turn_finished");
+    const serialized = JSON.stringify(h.events);
+    assert.ok(!serialized.includes(stdioSecret), `stdio secret leaked: ${serialized}`);
+    assert.ok(!serialized.includes("muse-http-secret-67890"), `http secret leaked: ${serialized}`);
+  } finally {
+    await session.shutdown();
+  }
+
+  const resumed = await museEngine.start({ ...extInit, resume: session.engineRef }, h.host);
+  try {
+    const resumeCall = fixture.calls.findLast((c) => c.method === "session/resume")!;
+    assert.equal(resumeCall.params.config.mcpServers.fs_goat.transport, "stdio");
+    assert.equal(resumeCall.params.config.mcpServers.linear_goat.transport, "streamableHttp");
+    assert.equal(resumeCall.params.config.mcpServers.goat.url, init.mcp!.url);
+  } finally {
+    await resumed.shutdown();
+  }
+});

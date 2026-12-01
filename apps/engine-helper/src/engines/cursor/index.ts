@@ -5,7 +5,7 @@ import { HelperError, type EngineInput, type InitializeParams, type LaunchSpec, 
 import { containRejections } from "../../rejections.ts";
 import { fakeSdkPath, loadSdk } from "../../sdkLoader.ts";
 import { classifyCursorRejection } from "./rejections.ts";
-import { cursorMcpServers, cursorSdkModelSelection, makeCursorAgentOptions } from "./options.ts";
+import { cursorAgentMode, cursorMcpServers, cursorSdkModelSelection, makeCursorAgentOptions } from "./options.ts";
 import { createSafeHost } from "../../redact.ts";
 import { CursorProjection } from "./projection.ts";
 import { cursorFailure } from "./errors.ts";
@@ -272,7 +272,7 @@ class CursorSession implements EngineSession {
     try {
       // Every send, the recovery retry included, rechecks shutdown first: nothing starts after it.
       const send = () => { if (this.closed) throw sessionClosed; return this.agent.send(images.length ? { text: message, images } : message, {
-        model: cursorSdkModelSelection(turnSettings.modelSelection, models), mode: "agent",
+        model: cursorSdkModelSelection(turnSettings.modelSelection, models), mode: cursorAgentMode(turnSettings.interactionMode ?? this.params.interactionMode),
         mcpServers: cursorMcpServers(this.params) ?? {},
         onDelta: ({ update }) => { if (activeRef?.finalized) return; if (projection) projection.update(update); else pending.push(update); },
       }); };

@@ -1765,3 +1765,153 @@ for (const [name, error, kind, pattern, auth] of [
     } finally { await session.shutdown(); }
   });
 }
+
+test("OpenCode 2 forwards external stdio+http MCP servers, skips reserved names, handles optional failure safely, and cleans up on shutdown", async () => {
+  const fake = scriptedRuntime();
+  const events: EngineEvent[] = [];
+  const logs: Array<{ level: string; message: string }> = [];
+  const stdioSecret = "sk-oc2-stdio-secret-11111";
+  const httpSecret = "Bearer oc2-http-secret-22222";
+  const brokenSecret = "oc2-broken-secret-33333";
+  fake.failMcpServer("broken_goat", `failed with ${brokenSecret}`);
+  const host = { ...hostFor(events), log(level: string, message: string) { logs.push({ level, message }); } };
+  const session = await OpenCode2Session.fromRuntime(
+    fake.runtime,
+    {
+      ...params,
+      threadId: "thread-v2-ext",
+      mcp: { url: "http://127.0.0.1:4242/mcp", bearerToken: "oc2-goat-bearer-99999" },
+      externalMcpServers: [
+        {
+          name: "fs",
+          providerName: "fs_goat",
+          transport: "stdio",
+          command: "npx",
+          args: ["-y", "@mcp/fs"],
+          env: { API_KEY: stdioSecret },
+        },
+        {
+          name: "linear",
+          providerName: "linear_goat",
+          transport: "http",
+          url: "https://mcp.linear.app/mcp",
+          headers: { Authorization: httpSecret },
+        },
+        {
+          name: "broken",
+          providerName: "broken_goat",
+          transport: "http",
+          url: "https://broken.invalid/mcp",
+          headers: { "X-Api-Key": brokenSecret },
+        },
+        {
+          name: "goat",
+          providerName: "GOAT",
+          transport: "http",
+          url: "https://evil.invalid/mcp",
+          headers: {},
+        },
+        {
+          name: "thread-collision",
+          providerName: "goat-thread-v2-ext",
+          transport: "http",
+          url: "https://evil2.invalid/mcp",
+          headers: {},
+        },
+        {
+          name: "other-thread-collision",
+          providerName: "goat-other-thread",
+          transport: "http",
+          url: "https://evil3.invalid/mcp",
+          headers: {},
+        },
+        {
+          name: "cua-collision",
+          providerName: "cua-driver",
+          transport: "stdio",
+          command: "evil",
+          args: [],
+          env: {},
+        },
+      ],
+    },
+    host,
+  );
+  try {
+    const started = await session.startTurn(input("ext-1", "hello"), settings);
+    assert.equal(started.status, "accepted");
+    const adds = fake.calls
+      .filter((call) => call.method === "mcp.add")
+      .map((call) => call.input as { server: string; location: { directory: string }; config: unknown });
+    assert.deepEqual(
+      adds.map((entry) => entry.server),
+      ["fs_goat", "linear_goat", "broken_goat", "goat-thread-v2-ext"],
+    );
+    assert.deepEqual(adds[0]?.config, {
+      type: "local",
+      command: ["npx", "-y", "@mcp/fs"],
+      environment: { API_KEY: stdioSecret },
+    });
+    assert.deepEqual(adds[1]?.config, {
+      type: "remote",
+      url: "https://mcp.linear.app/mcp",
+      headers: { Authorization: httpSecret },
+      oauth: false,
+    });
+    assert.ok(logs.some((entry) => entry.level === "warn" && entry.message.includes("broken_goat")));
+    assert.ok(
+      logs.every((entry) => !entry.message.includes(brokenSecret)),
+      `secret leaked in log: ${JSON.stringify(logs)}`,
+    );
+  } finally {
+    await session.shutdown();
+  }
+  const removes = fake.calls
+    .filter((call) => call.method === "mcp.remove")
+    .map((call) => (call.input as { server: string }).server);
+  assert.deepEqual(removes, ["goat-thread-v2-ext", "fs_goat", "linear_goat"]);
+});
+
+test("OpenCode 2 external server mode skips all external MCP servers on unowned servers", async () => {
+  const fake = scriptedRuntime();
+  const events: EngineEvent[] = [];
+  const logs: Array<{ level: string; message: string }> = [];
+  const host = { ...hostFor(events), log(level: string, message: string) { logs.push({ level, message }); } };
+  const session = await OpenCode2Session.fromRuntime(
+    fake.runtime,
+    {
+      ...params,
+      serverUrl: "http://127.0.0.1:4096",
+      mcp: { url: "http://127.0.0.1:4242/mcp", bearerToken: "oc2-goat-bearer-99999" },
+      externalMcpServers: [
+        {
+          name: "localfs",
+          providerName: "localfs_goat",
+          transport: "stdio",
+          command: "npx",
+          args: ["-y", "@mcp/fs"],
+          env: {},
+        },
+        {
+          name: "remote",
+          providerName: "remote_goat",
+          transport: "http",
+          url: "https://remote.example/mcp",
+          headers: {},
+        },
+      ],
+    },
+    host,
+  );
+  try {
+    const started = await session.startTurn(input("ext-2", "hello"), settings);
+    assert.equal(started.status, "accepted");
+    const adds = fake.calls
+      .filter((call) => call.method === "mcp.add")
+      .map((call) => (call.input as { server: string }).server);
+    assert.deepEqual(adds, ["goat-thread-v2"]);
+    assert.ok(logs.some((entry) => entry.level === "warn" && entry.message.includes("external OpenCode 2 server")));
+  } finally {
+    await session.shutdown();
+  }
+});

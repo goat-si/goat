@@ -1592,6 +1592,21 @@ impl Shared {
             };
             let title = if screen {
                 "Screen tool".to_owned()
+            } else if request_kind == ProviderRequestKind::Command && identity.is_some() {
+                tool.as_ref()
+                    .and_then(|t| {
+                        crate::items::tool_command(t).or_else(|| {
+                            t.raw_input
+                                .as_ref()
+                                .and_then(|i| i.get("CommandLine"))
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned)
+                        })
+                    })
+                    .or_else(|| tool.as_ref().and_then(|t| t.title.clone()))
+                    .unwrap_or_else(|| "Permission requested".to_owned())
             } else {
                 tool.as_ref()
                     .and_then(|t| t.title.clone())
@@ -3521,6 +3536,59 @@ impl EngineSession for AcpSession {
     }
 }
 
+/// Grok tool-search discovery hint alone (used when `$GOAT_ACP_MCP_CALL` is not configured).
+const GOAT_ACP_SEARCH_TOOL_HINT: &str =
+    "With tool search (Grok), `search_tool` finds `goat_describe` and `goat_call`.";
+
+/// v1 `GOAT_ACP_TOOL_FALLBACK` (`packages/provider-core/src/server/orchestrationInstructions.ts:59-60`),
+/// adapted for GOAT 2's native `goat2-acp-mcp-bridge` CLI (`$GOAT_ACP_MCP_CALL`).
+pub const GOAT_ACP_TOOL_FALLBACK: &str = "With tool search (Grok), `search_tool` finds `goat_describe` and `goat_call`. Without GOAT tools, run `\"$GOAT_ACP_MCP_CALL\" acp-mcp-call <path> '<json>'`; in Windows PowerShell, `'{}' | & $env:GOAT_ACP_MCP_CALL acp-mcp-call <path> -` with non-ASCII as `\\uXXXX`.";
+
+fn has_acp_tool_fallback_hint(text: &str) -> bool {
+    text.contains("acp-mcp-call") || text.contains("search_tool")
+}
+
+fn references_goat_orchestration(text: &str) -> bool {
+    text.contains("## GOAT orchestration") || text.contains("goat_describe")
+}
+
+/// Append [GOAT_ACP_TOOL_FALLBACK] (or [GOAT_ACP_SEARCH_TOOL_HINT] when `$GOAT_ACP_MCP_CALL` is
+/// unavailable) to ACP instructions when GOAT MCP is active and the session carries GOAT
+/// orchestration instructions without already naming the fallback.
+fn with_acp_tool_fallback(
+    append: Option<String>,
+    preamble: Option<String>,
+    has_mcp: bool,
+    has_bridge_call: bool,
+) -> (Option<String>, Option<String>) {
+    if !has_mcp {
+        return (append, preamble);
+    }
+    let already_present = append.as_deref().is_some_and(has_acp_tool_fallback_hint)
+        || preamble.as_deref().is_some_and(has_acp_tool_fallback_hint);
+    if already_present {
+        return (append, preamble);
+    }
+    let hint = if has_bridge_call {
+        GOAT_ACP_TOOL_FALLBACK
+    } else {
+        GOAT_ACP_SEARCH_TOOL_HINT
+    };
+    if let Some(text) = append {
+        if references_goat_orchestration(&text) {
+            return (Some(format!("{text}\n\n{hint}")), preamble);
+        }
+        return (Some(text), preamble);
+    }
+    if let Some(text) = preamble {
+        if references_goat_orchestration(&text) {
+            return (None, Some(format!("{text}\n\n{hint}")));
+        }
+        return (None, Some(text));
+    }
+    (None, None)
+}
+
 /// Merge the flavor's command with the host's `SessionSpec.launch` overrides.
 pub(crate) fn launch_for(
     flavor: &dyn AcpFlavor,
@@ -4024,7 +4092,7 @@ impl AcpEngineFactory {
     pub(crate) async fn start_inner(&self, spec: SessionSpec) -> Result<StartedAcp, StartFailure> {
         let flavor = Arc::clone(&self.flavor);
         let (events_tx, events_rx) = mpsc::unbounded_channel();
-        let launch = match launch_for(flavor.as_ref(), &spec) {
+        let mut launch = match launch_for(flavor.as_ref(), &spec) {
             Ok(launch) => launch,
             Err(error) => return Err(StartFailure::new(error, None, events_rx)),
         };
@@ -4064,6 +4132,12 @@ impl AcpEngineFactory {
             .flat_map(goat2_engine_api::ResolvedExternalMcpServer::redactable_secret_values)
             .map(str::to_owned)
             .collect();
+        if !spec.mcp.bearer_token.is_empty() {
+            extra_secrets.push(crate::mcp::authorization(&spec));
+            if spec.mcp.bearer_token.len() >= 8 {
+                extra_secrets.push(spec.mcp.bearer_token.clone());
+            }
+        }
         extra_secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         extra_secrets.dedup();
 
@@ -4157,6 +4231,32 @@ impl AcpEngineFactory {
                 }
             }) as crate::process::StderrHook
         };
+        // Wire the live session's GOAT MCP endpoint and `acp-mcp-call` launcher into the spawned
+        // ACP process environment (never argv, never probes/text-gen/sign-in, and kept out of
+        // `agent_env` / `ClientTerminals`).
+        if !self.probe
+            && !self.text_generation
+            && self.sign_in.is_none()
+            && !spec.mcp.url.is_empty()
+        {
+            let mut set_env = |key: &str, value: String| {
+                launch.env_set.retain(|(k, _)| k != key);
+                launch.env_set.push((key.into(), value.into()));
+            };
+            set_env(crate::mcp::BRIDGE_ENDPOINT_ENV, spec.mcp.url.clone());
+            set_env(
+                crate::mcp::BRIDGE_AUTHORIZATION_ENV,
+                crate::mcp::authorization(&spec),
+            );
+            if let Some(bridge) = self.mcp_bridge.as_ref()
+                && bridge.args.is_empty()
+            {
+                set_env(
+                    crate::mcp::BRIDGE_CALL_ENV,
+                    bridge.program.to_string_lossy().into_owned(),
+                );
+            }
+        }
         let mut child =
             ChildProcess::spawn_with_stderr_and_secrets(&launch, Some(stderr_hook), extra_secrets)
                 .map_err(|e| {
@@ -4486,10 +4586,22 @@ impl AcpEngineFactory {
         // Instructions: the ACP system prompt when the agent takes one, the flavor's own channel,
         // otherwise in front of the first prompt (with the preamble).
         let instructions = spec.instructions.clone().unwrap_or_default();
-        let append = instructions
-            .append_system_prompt
-            .clone()
-            .filter(|s| !s.trim().is_empty());
+        let has_bridge_call = self
+            .mcp_bridge
+            .as_ref()
+            .is_some_and(|bridge| bridge.args.is_empty());
+        let (append, first_message_preamble) = with_acp_tool_fallback(
+            instructions
+                .append_system_prompt
+                .clone()
+                .filter(|s| !s.trim().is_empty()),
+            instructions
+                .first_message_preamble
+                .clone()
+                .filter(|s| !s.trim().is_empty()),
+            !self.probe && !self.text_generation && !spec.mcp.url.is_empty(),
+            has_bridge_call,
+        );
         let via_meta = append.is_some() && flavor.instructions_in_session_meta(&init);
         let via_system_prompt = append.is_some() && !via_meta && init.system_prompt;
         let mut preamble_parts = Vec::new();
@@ -4499,11 +4611,7 @@ impl AcpEngineFactory {
         {
             preamble_parts.push(text.clone());
         }
-        if let Some(text) = instructions
-            .first_message_preamble
-            .clone()
-            .filter(|s| !s.trim().is_empty())
-        {
+        if let Some(text) = first_message_preamble {
             preamble_parts.push(text);
         }
         let meta = meta_of(flavor.session_meta(&init, append.as_deref()));
@@ -5075,5 +5183,57 @@ mod protocol_v2_tests {
             "user_message",
             &json!({"sessionUpdate": "user_message", "messageId": "m3", "content": [{"type": "text", "text": "steer text"}]}),
         ));
+    }
+
+    #[test]
+    fn acp_tool_fallback_hint_appends_only_when_mcp_and_orchestration_are_active() {
+        let orchestration = "## GOAT orchestration\n\nFind GOAT paths with `goat_describe`.";
+        let (append, preamble) =
+            with_acp_tool_fallback(Some(orchestration.into()), None, true, true);
+        let text = append.expect("append");
+        assert!(text.contains(
+            "With tool search (Grok), `search_tool` finds `goat_describe` and `goat_call`."
+        ));
+        assert!(text.contains("acp-mcp-call"));
+        assert!(preamble.is_none());
+
+        // When `$GOAT_ACP_MCP_CALL` is unavailable (no standalone bridge), include only the Grok
+        // `search_tool` hint so agents are never told to run an unset env var.
+        let (search_only, _) =
+            with_acp_tool_fallback(Some(orchestration.into()), None, true, false);
+        let search_only = search_only.expect("search_only");
+        assert!(search_only.contains(GOAT_ACP_SEARCH_TOOL_HINT));
+        assert!(!search_only.contains("acp-mcp-call"));
+
+        // Omitted when MCP is inactive.
+        assert_eq!(
+            with_acp_tool_fallback(Some(orchestration.into()), None, false, true),
+            (Some(orchestration.into()), None)
+        );
+
+        // Deduplicated when already present in append or preamble.
+        assert_eq!(
+            with_acp_tool_fallback(Some(text.clone()), None, true, true),
+            (Some(text.clone()), None)
+        );
+        assert_eq!(
+            with_acp_tool_fallback(
+                Some(orchestration.into()),
+                Some("Already uses search_tool".into()),
+                true,
+                true
+            ),
+            (
+                Some(orchestration.into()),
+                Some("Already uses search_tool".into())
+            )
+        );
+
+        // Custom / empty instructions without GOAT orchestration stay untouched.
+        assert_eq!(
+            with_acp_tool_fallback(Some("Custom rules".into()), None, true, true),
+            (Some("Custom rules".into()), None)
+        );
+        assert_eq!(with_acp_tool_fallback(None, None, true, true), (None, None));
     }
 }

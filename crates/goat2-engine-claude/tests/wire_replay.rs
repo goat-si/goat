@@ -2538,3 +2538,106 @@ async fn the_attachments_folder_is_an_added_directory_after_the_cwd() {
         json!([format!("Edit({rooted}/**)"), format!("Write({rooted}/**)")])
     );
 }
+
+/// Wire proof for GOAT MCP read-only vs approval boundary in `ApprovalRequired` mode:
+/// - `mcp__goat__goat_call` with `thread.read` is auto-allowed without opening an approval card.
+/// - `mcp__goat__goat_call` with `worktree.remove` opens `RequestKind::Approval` and waits for
+///   the user's decision.
+/// - `mcp__goat__goat_screen_run` opens `RequestKind::Approval` (with screen code redacted) and
+///   denies on the wire when declined.
+#[tokio::test]
+async fn goat_mcp_read_only_auto_allows_while_write_and_screen_require_approval() {
+    let run = Run::new("wire/goat_mcp_approval_boundary.ndjson");
+    let mut handle = run.start(MODEL, RuntimeMode::ApprovalRequired, None).await;
+    turn(
+        &handle,
+        "Read thread, remove worktree, and run screen.",
+        MODEL,
+        RuntimeMode::ApprovalRequired,
+    )
+    .await;
+
+    // First approval opened must be `worktree.remove` (`thread.read` was auto-allowed).
+    let first_events = until(&mut handle, |e| {
+        matches!(e, EngineEvent::RequestOpened { .. })
+    })
+    .await;
+    let Some(EngineEvent::RequestOpened {
+        key: write_key,
+        kind: write_kind,
+        summary: write_summary,
+        item_id: write_item_id,
+        ..
+    }) = first_events.last().cloned()
+    else {
+        unreachable!()
+    };
+    assert_eq!(write_kind, RequestKind::Approval);
+    assert_eq!(
+        write_item_id.as_ref().map(|id| id.as_str()),
+        Some("toolu_write1")
+    );
+    assert_eq!(write_summary, "mcp__goat__goat_call: worktree.remove");
+    handle
+        .session
+        .answer_request(
+            &write_key,
+            RequestAnswer {
+                outcome: RequestOutcome::Accept,
+                text: None,
+                answers: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    // Second approval opened must be `goat_screen_run`, with screen code redacted.
+    let second_events = until(&mut handle, |e| {
+        matches!(e, EngineEvent::RequestOpened { .. })
+    })
+    .await;
+    let Some(EngineEvent::RequestOpened {
+        key: screen_key,
+        kind: screen_kind,
+        summary: screen_summary,
+        item_id: screen_item_id,
+        ..
+    }) = second_events.last().cloned()
+    else {
+        unreachable!()
+    };
+    assert_eq!(screen_kind, RequestKind::Approval);
+    assert_eq!(
+        screen_item_id.as_ref().map(|id| id.as_str()),
+        Some("toolu_screen1")
+    );
+    assert_eq!(screen_summary, "Screen tool");
+    assert!(!screen_summary.contains("const secret"));
+    handle
+        .session
+        .answer_request(
+            &screen_key,
+            RequestAnswer {
+                outcome: RequestOutcome::Decline,
+                text: None,
+                answers: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    let rest = until_finished(&mut handle).await;
+    assert_eq!(finished(&rest), TurnOutcome::Done);
+    handle.session.shutdown().await;
+    run.assert_replayed(1);
+
+    // Launch argv must pre-approve only `mcp__goat__goat_describe`, never `mcp__goat__*`.
+    let start = &run.starts()[0];
+    let args: Vec<String> = serde_json::from_value(start["args"].clone()).unwrap();
+    let allowed_at = args
+        .iter()
+        .position(|a| a == "--allowedTools")
+        .expect("--allowedTools");
+    assert_eq!(args[allowed_at + 1], "mcp__goat__goat_describe");
+    assert!(!args.iter().any(|a| a == "mcp__goat__*"));
+}

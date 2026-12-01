@@ -76,6 +76,10 @@ export interface InitializeParams {
   readonly credentialPath?: string | null;
   /** User-configured external MCP servers resolved by the host for this session. */
   readonly externalMcpServers?: ReadonlyArray<ExternalMcpServer>;
+  /** Native subagent concurrency limit (`0` disables provider-native subagents). */
+  readonly nativeSubagentLimit?: number | null;
+  /** Optional interaction mode (`"plan"` or `"default"`) for engines that support plan mode. */
+  readonly interactionMode?: "default" | "plan" | null;
   /** Optional external server URL (e.g. OpenCode external-server mode). */
   readonly serverUrl?: string | null;
   /** Optional external server password (secret; never logged). */
@@ -170,6 +174,7 @@ export interface EngineInput {
 export interface TurnSettings {
   readonly modelSelection: ModelSelection;
   readonly runtimeMode: RuntimeMode;
+  readonly interactionMode?: "default" | "plan" | null;
 }
 
 export type TurnStartResult =

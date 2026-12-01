@@ -17,6 +17,8 @@ use tokio::{
 };
 
 const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum stdin payload accepted by `acp-mcp-call <path> -`.
+pub const MAX_CALL_INPUT_BYTES: usize = MAX_MESSAGE_BYTES;
 const MAX_SSE_EVENT_SIZE: usize = 8 * 1024 * 1024;
 /// A plain JSON response body is bounded like an input line (v1 reads it whole,
 /// mcpResponsePayloads.ts:50-58; GOAT 2 bounds it, final review finding 18).
@@ -707,6 +709,164 @@ async fn dispatch(
     } else {
         tasks.requests.spawn(work);
     }
+}
+
+/// Scrub the Authorization header value and its bearer token from error output so stderr never
+/// prints credentials.
+pub fn sanitize_error_message(message: &str, authorization: &str) -> String {
+    let auth = authorization.trim();
+    if auth.is_empty() || message.is_empty() {
+        return message.to_owned();
+    }
+    let mut needles = vec![auth];
+    if let Some(rest) = auth
+        .get(..7)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("bearer "))
+        .and_then(|_| auth.get(7..))
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+    {
+        needles.push(rest);
+    }
+    needles.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    needles.dedup();
+    let mut sanitized = message.to_owned();
+    for needle in needles {
+        sanitized = sanitized.replace(needle, "[redacted]");
+    }
+    sanitized
+}
+
+/// Build the MCP `tools/call` params for one `acp-mcp-call <path> [args]` invocation.
+///
+/// `goat_describe`, `goat_call`, and `goat_screen_run` (and their surface-path spellings) are
+/// called directly because GOAT's MCP server refuses meta-hops inside `goat_call`; every other
+/// capability path or tool name is dispatched through `goat_call { path, args }`.
+pub fn acp_mcp_call_tool_params(path: &str, args: Value) -> Value {
+    match path {
+        "goat_describe" | "surface.describe" | "goat_surface_describe" => json!({
+            "name": "goat_describe",
+            "arguments": args,
+        }),
+        "goat_call" | "surface.call" | "goat_surface_call" => json!({
+            "name": "goat_call",
+            "arguments": args,
+        }),
+        "goat_screen_run" | "screen.run" => json!({
+            "name": "goat_screen_run",
+            "arguments": args,
+        }),
+        _ => json!({
+            "name": "goat_call",
+            "arguments": {
+                "path": path,
+                "args": args,
+            },
+        }),
+    }
+}
+
+/// Extract printable output text and the MCP `isError` flag from a `tools/call` result.
+pub fn extract_call_output(result: &Value) -> (String, bool) {
+    let is_error = result
+        .get("isError")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if let Some(entries) = result.get("content").and_then(Value::as_array) {
+        let texts: Vec<&str> = entries
+            .iter()
+            .filter(|entry| entry.get("type").and_then(Value::as_str) == Some("text"))
+            .filter_map(|entry| entry.get("text").and_then(Value::as_str))
+            .collect();
+        if !texts.is_empty() {
+            return (texts.join("\n"), is_error);
+        }
+    }
+    if let Some(structured) = result.get("structuredContent").filter(|v| !v.is_null()) {
+        return (structured.to_string(), is_error);
+    }
+    (result.to_string(), is_error)
+}
+
+/// Execute a single GOAT MCP capability call over HTTP JSON-RPC (`initialize` ->
+/// `notifications/initialized` -> `tools/call` -> best-effort session DELETE).
+pub async fn run_acp_mcp_call(
+    endpoint: impl Into<String>,
+    authorization: impl Into<String>,
+    path: &str,
+    args: Value,
+) -> Result<String, BridgeError> {
+    let path = path.trim();
+    if path.is_empty() {
+        return Err(BridgeError::new(
+            ErrorKind::Protocol,
+            "acp-mcp-call requires a non-empty tool path.",
+        ));
+    }
+    if !args.is_object() {
+        return Err(BridgeError::new(
+            ErrorKind::Protocol,
+            "acp-mcp-call arguments must be a JSON object.",
+        ));
+    }
+    let relay = HttpRelay::new(endpoint, authorization);
+    let init_request = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": {
+                "name": "goat2-acp-mcp-bridge",
+                "version": env!("CARGO_PKG_VERSION"),
+            },
+        },
+    })
+    .to_string();
+    let init_responses = relay
+        .send_collect(&init_request, MAX_RESPONSE_BYTES)
+        .await?;
+    let init_check = request_result(&init_responses, &json!(1), "initialize");
+    if let Err(err) = init_check {
+        relay.terminate().await;
+        return Err(err);
+    }
+
+    let initialized_note = json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized",
+    })
+    .to_string();
+    if let Err(err) = relay
+        .send_collect(&initialized_note, MAX_RESPONSE_BYTES)
+        .await
+    {
+        relay.terminate().await;
+        return Err(err);
+    }
+
+    let call_request = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": acp_mcp_call_tool_params(path, args),
+    })
+    .to_string();
+    let call_responses = relay.send_collect(&call_request, MAX_RESPONSE_BYTES).await;
+    relay.terminate().await;
+    let call_responses = call_responses?;
+    let result = request_result(&call_responses, &json!(2), "tools/call")?;
+    let (output, is_error) = extract_call_output(&result);
+    if is_error {
+        let message = if output.trim().is_empty() {
+            "GOAT MCP tool returned an error.".to_owned()
+        } else {
+            output
+        };
+        return Err(BridgeError::new(ErrorKind::Rpc, message));
+    }
+    Ok(output)
 }
 
 #[cfg(test)]

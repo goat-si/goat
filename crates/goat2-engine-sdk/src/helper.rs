@@ -302,6 +302,11 @@ impl HelperFactory {
                 Value::Array(external_mcp_servers),
             );
         }
+        if let Some(limit) = spec.native_subagent_limit
+            && let Value::Object(map) = &mut params
+        {
+            map.insert("nativeSubagentLimit".into(), json!(limit));
+        }
         if let Some(target) = spec.instance.as_ref() {
             insert_external_server(
                 &mut params,
@@ -2016,6 +2021,21 @@ mod auth_tests {
         // Empty list omits externalMcpServers cleanly.
         let empty = cursor.initialize_params(&base_spec(Vec::new()));
         assert!(empty.get("externalMcpServers").is_none());
+        assert!(empty.get("nativeSubagentLimit").is_none());
+
+        // nativeSubagentLimit serializes Some(0) and Some(n) cleanly.
+        let mut zero_limit = base_spec(Vec::new());
+        zero_limit.native_subagent_limit = Some(0);
+        assert_eq!(
+            cursor.initialize_params(&zero_limit)["nativeSubagentLimit"],
+            0
+        );
+        let mut positive_limit = base_spec(Vec::new());
+        positive_limit.native_subagent_limit = Some(4);
+        assert_eq!(
+            cursor.initialize_params(&positive_limit)["nativeSubagentLimit"],
+            4
+        );
 
         // Non-empty list serializes stdio + http and skips colliding "goat".
         let params = cursor.initialize_params(&base_spec(vec![

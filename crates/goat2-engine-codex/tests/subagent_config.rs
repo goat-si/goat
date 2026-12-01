@@ -92,7 +92,7 @@ fn thread_start_carries_the_limit_and_the_goat_direct_server() {
     let goat = &config["mcp_servers.goat"];
     assert_eq!(
         goat["disabled_tools"],
-        json!(["goat_thread_wait", "goat_thread_start"])
+        json!(["goat_describe", "goat_call"])
     );
     assert_eq!(goat["tool_timeout_sec"], 3900);
     let direct = &config["mcp_servers.goat-direct"];
@@ -100,7 +100,7 @@ fn thread_start_carries_the_limit_and_the_goat_direct_server() {
     assert_eq!(direct["http_headers"]["Authorization"], "Bearer tok");
     assert_eq!(
         direct["enabled_tools"],
-        json!(["goat_thread_wait", "goat_thread_start"])
+        json!(["goat_describe", "goat_call"])
     );
     assert_eq!(direct["omit_tools_from"], json!(["code_mode", "deferred"]));
     assert_eq!(direct["tool_timeout_sec"], 3900);

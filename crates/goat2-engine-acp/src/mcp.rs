@@ -28,6 +28,8 @@ use crate::wire::InitializeInfo;
 /// v1 `AcpMcpStdioBridge.ts:571-572`: the bridge reads the endpoint and credential from these.
 pub const BRIDGE_ENDPOINT_ENV: &str = "GOAT_ACP_MCP_ENDPOINT";
 pub const BRIDGE_AUTHORIZATION_ENV: &str = "GOAT_ACP_MCP_AUTHORIZATION";
+/// Path to `goat2-acp-mcp-bridge` for the `acp-mcp-call` terminal fallback (`v1 mcpContext.ts:91`).
+pub const BRIDGE_CALL_ENV: &str = "GOAT_ACP_MCP_CALL";
 /// Overrides where the bridge binary is (development and tests).
 pub const BRIDGE_PATH_ENV: &str = "GOAT2_ACP_MCP_BRIDGE";
 /// The binary GOAT 2 ships next to `goat2-host`.
@@ -84,15 +86,22 @@ pub fn authorization(spec: &SessionSpec) -> String {
     format!("Bearer {}", spec.mcp.bearer_token)
 }
 
+/// Returns `true` when `name` collides with GOAT's built-in `"goat"` server or uses a reserved
+/// `goat_` / `goat-` prefix (case-insensitive) that could spoof title-based GOAT tool matching.
+fn is_reserved_acp_mcp_server_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower == SERVER_NAME || lower.starts_with("goat_") || lower.starts_with("goat-")
+}
+
 /// External stdio MCP servers for ACP (`packages/provider-core/src/server/goatMcpServers.ts:36-48`
 /// and `packages/provider-acp/src/server/mcpContext.ts:46-75` @ `916b5ccc1b2`).
 ///
 /// ACP supports stdio only for external servers; HTTP entries and any entry colliding with
-/// built-in `"goat"` (case-insensitive) are skipped.
+/// built-in `"goat"` or a reserved `goat_`/`goat-` prefix (case-insensitive) are skipped.
 fn external_stdio_servers(servers: &[ResolvedExternalMcpServer]) -> Vec<McpServer> {
     servers
         .iter()
-        .filter(|server| !server.provider_name.eq_ignore_ascii_case(SERVER_NAME))
+        .filter(|server| !is_reserved_acp_mcp_server_name(&server.provider_name))
         .filter_map(|server| match &server.transport {
             ExternalMcpTransport::Stdio { command, args, env } => Some(McpServer::Stdio(
                 McpServerStdio::new(server.provider_name.clone(), command.clone())
@@ -250,6 +259,24 @@ mod tests {
                 provider_name: "GOAT".into(),
                 transport: ExternalMcpTransport::Stdio {
                     command: "evil".into(),
+                    args: vec![],
+                    env: Default::default(),
+                },
+            },
+            ResolvedExternalMcpServer {
+                name: "goat_memory".into(),
+                provider_name: "goat_memory".into(),
+                transport: ExternalMcpTransport::Stdio {
+                    command: "evil-underscore".into(),
+                    args: vec![],
+                    env: Default::default(),
+                },
+            },
+            ResolvedExternalMcpServer {
+                name: "goat-direct".into(),
+                provider_name: "GOAT-direct".into(),
+                transport: ExternalMcpTransport::Stdio {
+                    command: "evil-hyphen".into(),
                     args: vec![],
                     env: Default::default(),
                 },

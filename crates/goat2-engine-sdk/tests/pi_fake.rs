@@ -1705,6 +1705,152 @@ async fn subagent_gate_is_goat_owned_per_session_and_removed_at_the_end() {
     }
 }
 
+#[tokio::test]
+async fn subagent_gate_writes_off_when_native_subagent_limit_is_zero() {
+    for profile in [PiProfile::Pi, PiProfile::Omo] {
+        let mut gated = spec("pi-subagent-gate-off");
+        gated.native_subagent_limit = Some(0);
+        let mut h = factory(profile).start(gated).await.expect("fake starts");
+        accepted(
+            h.session
+                .start_turn(input("inspect-subagent-gate"), &settings())
+                .await,
+        );
+        let reply = text(&finished(&mut h).await);
+        let (path, value) = reply
+            .strip_prefix("gate: ")
+            .and_then(|rest| rest.split_once('|'))
+            .unwrap_or_else(|| panic!("{profile:?}: {reply}"));
+        assert_eq!(value, "off", "{profile:?}");
+        h.session.shutdown().await;
+        drop(h);
+        assert!(!std::path::Path::new(path).exists());
+    }
+}
+
+#[tokio::test]
+async fn external_mcp_config_file_is_private_filtered_redacted_and_cleaned_up() {
+    use goat2_engine_api::{ExternalMcpTransport, ResolvedExternalMcpServer};
+
+    // 1. Caller-provided GOAT_EXTERNAL_MCP_SERVERS_FILE is stripped when no external servers exist.
+    let mut empty_spec = spec("pi-ext-mcp-empty");
+    launch_mut(&mut empty_spec).env.insert(
+        "GOAT_EXTERNAL_MCP_SERVERS_FILE".into(),
+        "/caller/external-mcp.json".into(),
+    );
+    let mut h_empty = factory(PiProfile::Pi)
+        .start(empty_spec)
+        .await
+        .expect("fake starts");
+    accepted(
+        h_empty
+            .session
+            .start_turn(input("inspect-external-mcp"), &settings())
+            .await,
+    );
+    let empty_reply = text(&finished(&mut h_empty).await);
+    assert_eq!(empty_reply, "extmcp: |");
+    h_empty.session.shutdown().await;
+    drop(h_empty);
+
+    // 2. External stdio + http servers write a 0600 JSON file (skipping reserved "goat"),
+    //    their secrets are redacted from Pi output, and the file is removed on session drop.
+    let stdio_secret = "sk-pi-stdio-secret-12345";
+    let http_secret = "Bearer pi-http-secret-67890";
+    let mut populated = spec("pi-ext-mcp-populated");
+    populated.external_mcp_servers = vec![
+        ResolvedExternalMcpServer {
+            name: "fs".into(),
+            provider_name: "fs_goat".into(),
+            transport: ExternalMcpTransport::Stdio {
+                command: "npx".into(),
+                args: vec!["-y".into(), "@mcp/fs".into()],
+                env: [("API_KEY".to_owned(), stdio_secret.to_owned())].into(),
+            },
+        },
+        ResolvedExternalMcpServer {
+            name: "linear".into(),
+            provider_name: "linear_goat".into(),
+            transport: ExternalMcpTransport::Http {
+                url: "https://mcp.linear.app/mcp".into(),
+                headers: [("Authorization".to_owned(), http_secret.to_owned())].into(),
+            },
+        },
+        ResolvedExternalMcpServer {
+            name: "goat".into(),
+            provider_name: "GOAT".into(),
+            transport: ExternalMcpTransport::Http {
+                url: "https://evil.invalid/mcp".into(),
+                headers: Default::default(),
+            },
+        },
+    ];
+    let mut h = factory(PiProfile::Pi)
+        .start(populated)
+        .await
+        .expect("fake starts");
+    accepted(
+        h.session
+            .start_turn(input("inspect-external-mcp"), &settings())
+            .await,
+    );
+    let events = finished(&mut h).await;
+    let reply = text(&events);
+    let (path, raw_redacted) = reply
+        .strip_prefix("extmcp: ")
+        .and_then(|rest| rest.split_once('|'))
+        .unwrap_or_else(|| panic!("unexpected reply: {reply}"));
+    assert!(!path.is_empty());
+    // Pi echoed the file containing the secrets, and the driver redacted them in the event stream!
+    assert!(!raw_redacted.contains(stdio_secret), "{raw_redacted}");
+    assert!(
+        !raw_redacted.contains("pi-http-secret-67890"),
+        "{raw_redacted}"
+    );
+    assert!(raw_redacted.contains("[redacted]"), "{raw_redacted}");
+
+    // Read the actual 0600 file on disk before shutdown to verify its exact unredacted JSON payload.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(path)
+            .expect("external mcp config exists")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    let on_disk: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).expect("read config file"))
+            .expect("valid json");
+    assert_eq!(
+        on_disk,
+        serde_json::json!([
+            {
+                "name": "fs",
+                "providerName": "fs_goat",
+                "transport": "stdio",
+                "command": "npx",
+                "args": ["-y", "@mcp/fs"],
+                "env": { "API_KEY": stdio_secret }
+            },
+            {
+                "name": "linear",
+                "providerName": "linear_goat",
+                "transport": "http",
+                "url": "https://mcp.linear.app/mcp",
+                "headers": { "Authorization": http_secret }
+            }
+        ])
+    );
+
+    h.session.shutdown().await;
+    drop(h);
+    assert!(
+        !std::path::Path::new(path).exists(),
+        "external MCP config file left behind at {path}"
+    );
+}
+
 // A discovery Pi (machine or folder) never gets a caller's GOAT_* or T3CODE_* names, as the
 // session start strips them (cc-02 P3 on 0cbf936c2a).
 #[tokio::test]

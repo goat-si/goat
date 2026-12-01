@@ -490,3 +490,324 @@ fn stalled_http_server_fails_within_configured_request_timeout() {
         "expected timeout error message, got: {message}"
     );
 }
+
+fn read_http_request(stream: &mut TcpStream) -> (String, Option<Value>) {
+    let mut data = Vec::new();
+    let mut b = [0; 1];
+    while !data.ends_with(b"\r\n\r\n") {
+        stream.read_exact(&mut b).unwrap();
+        data.push(b[0]);
+    }
+    let headers = String::from_utf8(data).unwrap().to_lowercase();
+    let length: usize = headers
+        .lines()
+        .find_map(|l| l.strip_prefix("content-length: "))
+        .and_then(|raw| raw.trim().parse().ok())
+        .unwrap_or(0);
+    if length == 0 {
+        return (headers, None);
+    }
+    let mut body = vec![0; length];
+    stream.read_exact(&mut body).unwrap();
+    (headers, Some(serde_json::from_slice(&body).unwrap()))
+}
+
+#[test]
+fn acp_mcp_call_invokes_goat_call_with_args_and_default_empty_object() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        // Two full call lifecycles: initialize -> initialized -> tools/call -> DELETE.
+        let mut calls = Vec::new();
+        for run in 0..2 {
+            let (mut init_stream, _) = listener.accept().unwrap();
+            let (headers, msg) = read_http_request(&mut init_stream);
+            assert!(headers.contains("authorization: bearer call-secret-123\r\n"));
+            let msg = msg.unwrap();
+            assert_eq!(msg["method"], "initialize");
+            reply(
+                &mut init_stream,
+                "200 OK",
+                &format!("Content-Type: application/json\r\nMcp-Session-Id: sess-{run}\r\n"),
+                &json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}})
+                    .to_string(),
+            );
+
+            let (mut note_stream, _) = listener.accept().unwrap();
+            let (headers, msg) = read_http_request(&mut note_stream);
+            assert!(headers.contains(&format!("mcp-session-id: sess-{run}\r\n")));
+            assert!(headers.contains("mcp-protocol-version: 2025-03-26\r\n"));
+            assert_eq!(msg.unwrap()["method"], "notifications/initialized");
+            reply(&mut note_stream, "202 Accepted", "", "");
+
+            let (mut call_stream, _) = listener.accept().unwrap();
+            let (headers, msg) = read_http_request(&mut call_stream);
+            assert!(headers.contains(&format!("mcp-session-id: sess-{run}\r\n")));
+            let msg = msg.unwrap();
+            assert_eq!(msg["method"], "tools/call");
+            calls.push(msg["params"].clone());
+            let envelope = json!({"status":"ok","value":{"run":run}});
+            reply(
+                &mut call_stream,
+                "200 OK",
+                "Content-Type: application/json\r\n",
+                &json!({
+                    "jsonrpc":"2.0",
+                    "id":2,
+                    "result":{
+                        "content":[{"type":"text","text":envelope.to_string()}],
+                        "structuredContent":envelope,
+                        "isError":false
+                    }
+                })
+                .to_string(),
+            );
+
+            let (mut del_stream, _) = listener.accept().unwrap();
+            let (headers, _) = read_http_request(&mut del_stream);
+            assert!(headers.starts_with("delete "));
+            assert!(headers.contains(&format!("mcp-session-id: sess-{run}\r\n")));
+            reply(&mut del_stream, "204 No Content", "", "");
+        }
+        calls
+    });
+
+    // 1. Explicit JSON args
+    let out1 = command()
+        .args(["acp-mcp-call", "thread.read", r#"{"threadId":"t1"}"#])
+        .env("GOAT_ACP_MCP_ENDPOINT", &endpoint)
+        .env("GOAT_ACP_MCP_AUTHORIZATION", "Bearer call-secret-123")
+        .output()
+        .unwrap();
+    assert!(
+        out1.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    let parsed1: Value = serde_json::from_slice(&out1.stdout).unwrap();
+    assert_eq!(parsed1, json!({"status":"ok","value":{"run":0}}));
+
+    // 2. Omitted args default to {}
+    let out2 = command()
+        .args(["acp-mcp-call", "thread.list"])
+        .env("GOAT_ACP_MCP_ENDPOINT", &endpoint)
+        .env("GOAT_ACP_MCP_AUTHORIZATION", "Bearer call-secret-123")
+        .output()
+        .unwrap();
+    assert!(
+        out2.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    let parsed2: Value = serde_json::from_slice(&out2.stdout).unwrap();
+    assert_eq!(parsed2, json!({"status":"ok","value":{"run":1}}));
+
+    let calls = server.join().unwrap();
+    assert_eq!(
+        calls[0],
+        json!({"name":"goat_call","arguments":{"path":"thread.read","args":{"threadId":"t1"}}})
+    );
+    assert_eq!(
+        calls[1],
+        json!({"name":"goat_call","arguments":{"path":"thread.list","args":{}}})
+    );
+}
+
+#[test]
+fn acp_mcp_call_reads_stdin_and_routes_direct_surface_tools() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        let mut calls = Vec::new();
+        for _ in 0..2 {
+            let (mut s, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut s);
+            reply(
+                &mut s,
+                "200 OK",
+                "Content-Type: application/json\r\nMcp-Session-Id: sess-stdin\r\n",
+                &json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}})
+                    .to_string(),
+            );
+            let (mut s, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut s);
+            reply(&mut s, "202 Accepted", "", "");
+
+            let (mut s, _) = listener.accept().unwrap();
+            let (_, msg) = read_http_request(&mut s);
+            calls.push(msg.unwrap()["params"].clone());
+            reply(
+                &mut s,
+                "200 OK",
+                "Content-Type: text/event-stream\r\n",
+                "data: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":true}\"}]}}\n\n",
+            );
+
+            let (mut s, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut s);
+            reply(&mut s, "204 No Content", "", "");
+        }
+        calls
+    });
+
+    // Stdin "-" with JSON payload + direct goat_describe routing
+    let mut child1 = command()
+        .args(["acp-mcp-call", "surface.describe", "-"])
+        .env("GOAT_ACP_MCP_ENDPOINT", &endpoint)
+        .env("GOAT_ACP_MCP_AUTHORIZATION", "Bearer stdin-secret")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child1
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"query":"threads"}"#)
+        .unwrap();
+    let out1 = child1.wait_with_output().unwrap();
+    assert!(out1.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out1.stdout).unwrap(),
+        json!({"ok": true})
+    );
+
+    // Stdin "-" with empty stdin defaults to {} + direct screen.run routing
+    let mut child2 = command()
+        .args(["acp-mcp-call", "screen.run", "-"])
+        .env("GOAT_ACP_MCP_ENDPOINT", &endpoint)
+        .env("GOAT_ACP_MCP_AUTHORIZATION", "Bearer stdin-secret")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child2.stdin.take());
+    let out2 = child2.wait_with_output().unwrap();
+    assert!(out2.status.success());
+
+    let calls = server.join().unwrap();
+    assert_eq!(
+        calls[0],
+        json!({"name":"goat_describe","arguments":{"query":"threads"}})
+    );
+    assert_eq!(calls[1], json!({"name":"goat_screen_run","arguments":{}}));
+}
+
+#[test]
+fn acp_mcp_call_errors_never_leak_authorization_header() {
+    let secret = "super-secret-acp-bearer-99999";
+    let auth = format!("Bearer {secret}");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let secret_clone = secret.to_owned();
+    let auth_clone = auth.clone();
+    let server = thread::spawn(move || {
+        // Case 1: JSON-RPC error echoing the secret
+        let (mut s, _) = listener.accept().unwrap();
+        let _ = read_http_request(&mut s);
+        reply(
+            &mut s,
+            "200 OK",
+            "Content-Type: application/json\r\nMcp-Session-Id: s-err\r\n",
+            &json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}).to_string(),
+        );
+        let (mut s, _) = listener.accept().unwrap();
+        let _ = read_http_request(&mut s);
+        reply(&mut s, "202 Accepted", "", "");
+        let (mut s, _) = listener.accept().unwrap();
+        let _ = read_http_request(&mut s);
+        reply(
+            &mut s,
+            "200 OK",
+            "Content-Type: application/json\r\n",
+            &json!({
+                "jsonrpc":"2.0",
+                "id":2,
+                "error":{"code":-32000,"message":format!("denied header {auth_clone} token {secret_clone}")}
+            })
+            .to_string(),
+        );
+        let (mut s, _) = listener.accept().unwrap();
+        let _ = read_http_request(&mut s);
+        reply(&mut s, "204 No Content", "", "");
+
+        // Case 2: MCP isError: true tool result echoing the secret
+        let (mut s, _) = listener.accept().unwrap();
+        let _ = read_http_request(&mut s);
+        reply(
+            &mut s,
+            "200 OK",
+            "Content-Type: application/json\r\nMcp-Session-Id: s-err-2\r\n",
+            &json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}).to_string(),
+        );
+        let (mut s, _) = listener.accept().unwrap();
+        let _ = read_http_request(&mut s);
+        reply(&mut s, "202 Accepted", "", "");
+        let (mut s, _) = listener.accept().unwrap();
+        let _ = read_http_request(&mut s);
+        reply(
+            &mut s,
+            "200 OK",
+            "Content-Type: application/json\r\n",
+            &json!({
+                "jsonrpc":"2.0",
+                "id":2,
+                "result":{"content":[{"type":"text","text":format!("bad auth {secret_clone}")}],"isError":true}
+            })
+            .to_string(),
+        );
+        let (mut s, _) = listener.accept().unwrap();
+        let _ = read_http_request(&mut s);
+        reply(&mut s, "204 No Content", "", "");
+    });
+
+    for _ in 0..2 {
+        let out = command()
+            .args(["acp-mcp-call", "thread.read", "{}"])
+            .env("GOAT_ACP_MCP_ENDPOINT", &endpoint)
+            .env("GOAT_ACP_MCP_AUTHORIZATION", &auth)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            !stderr.contains(secret) && !stderr.contains(&auth),
+            "authorization leaked to stderr: {stderr}"
+        );
+        assert!(
+            stderr.contains("[redacted]"),
+            "expected redaction: {stderr}"
+        );
+    }
+    server.join().unwrap();
+}
+
+#[test]
+fn acp_mcp_call_rejects_missing_env_or_invalid_args() {
+    let missing = command()
+        .args(["acp-mcp-call", "thread.list"])
+        .env_remove("GOAT_ACP_MCP_ENDPOINT")
+        .env_remove("GOAT_ACP_MCP_AUTHORIZATION")
+        .output()
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(2));
+
+    let no_path = command()
+        .args(["acp-mcp-call"])
+        .env("GOAT_ACP_MCP_ENDPOINT", "http://127.0.0.1:1")
+        .env("GOAT_ACP_MCP_AUTHORIZATION", "Bearer tok")
+        .output()
+        .unwrap();
+    assert_eq!(no_path.status.code(), Some(2));
+
+    let non_object = command()
+        .args(["acp-mcp-call", "thread.list", "[1,2]"])
+        .env("GOAT_ACP_MCP_ENDPOINT", "http://127.0.0.1:1")
+        .env("GOAT_ACP_MCP_AUTHORIZATION", "Bearer tok")
+        .output()
+        .unwrap();
+    assert_eq!(non_object.status.code(), Some(2));
+}

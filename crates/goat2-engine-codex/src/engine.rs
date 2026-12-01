@@ -3651,7 +3651,19 @@ mod external_mcp_tests {
                 "http_headers": {
                     "Authorization": "Bearer goat-session-token-0123456789"
                 },
-                "disabled_tools": ["goat_thread_wait", "goat_thread_start"],
+                "disabled_tools": ["goat_describe", "goat_call"],
+                "tool_timeout_sec": 3900
+            }))
+        );
+        assert_eq!(
+            config.get("mcp_servers.goat-direct"),
+            Some(&json!({
+                "url": "http://127.0.0.1:4242/mcp",
+                "http_headers": {
+                    "Authorization": "Bearer goat-session-token-0123456789"
+                },
+                "enabled_tools": ["goat_describe", "goat_call"],
+                "omit_tools_from": ["code_mode", "deferred"],
                 "tool_timeout_sec": 3900
             }))
         );

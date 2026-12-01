@@ -31,8 +31,8 @@ pub mod usage_grok;
 pub mod wire;
 
 pub use engine::{
-    AcpEngineFactory, AcpSession, AcpTimeouts, AttachmentResolver, StartedAcp, UrlAuthHandler,
-    prompt_id_of,
+    AcpEngineFactory, AcpSession, AcpTimeouts, AttachmentResolver, GOAT_ACP_TOOL_FALLBACK,
+    StartedAcp, UrlAuthHandler, prompt_id_of,
 };
 pub use flavor::{
     AcpFlavor, AgentEnv, AuthPolicy, ClientCaps, FlavorEvent, IdleTurnSettlement, LaunchCommand,

@@ -4,11 +4,11 @@ import type { EngineHost, EngineSession } from "../../engine.ts";
 import { assistantMessage, item, reasoning, errorItem } from "../../items.ts";
 import { failureCategory, safeFailure } from "../../failures.ts";
 import { HelperError, type EngineInput, type InitializeParams, type RequestAnswer, type TurnSettings, type TurnOutcome } from "../../protocol.ts";
-import { goatRemoteMcpConfig } from "./goatMcpConfig.ts";
+import { externalOpenCodeMcpConfig, goatRemoteMcpConfig } from "./goatMcpConfig.ts";
 import { childPermissionRules, ownsSubagentDeny, parentPermissionBases, permissionRules, permissionUpdateNeeded, questionId, resumePermissionRules } from "./permissions.ts";
 import { projectTool } from "./project.ts";
 import { safeHost } from "./redact.ts";
-import { client, passwordRedactionSecrets, startServer, verifyServerVersion, type Sdk, type Server } from "./runtime.ts";
+import { client, externalServerUrl, passwordRedactionSecrets, startServer, verifyServerVersion, type Sdk, type Server } from "./runtime.ts";
 import { promptParts } from "./attachments.ts";
 import { contextUsage, type Usage } from "./turnUsage.ts";
 
@@ -78,7 +78,32 @@ export class OpenCodeSession implements EngineSession {
       if (params.resume && !resumed?.data?.id) throw new Error("session missing");
       const children = resumed?.data ? await OpenCodeSession.scanChildren(api, resumed.data.id, parentPermissionBases(resumed.data.permission ?? [], resumed.data.metadata)) : [];
       if (resumed?.data) await OpenCodeSession.requireIdle(api, [resumed.data.id, ...children.map((child) => child.id)]);
+      const hostSafe = safeHost(host, params, secrets);
+      const isExternalServer = Boolean(server.external || externalServerUrl(params));
+      if (isExternalServer) {
+        if ((params.externalMcpServers ?? []).some((ext) => ext.providerName.toLowerCase() !== "goat")) {
+          hostSafe.log("warn", "Skipping external MCP servers on external OpenCode server");
+        }
+      } else {
+        for (const ext of params.externalMcpServers ?? []) {
+          if (ext.providerName.toLowerCase() === "goat") continue;
+          try {
+            const added = await api.mcp.add(
+              { name: ext.providerName, config: externalOpenCodeMcpConfig(ext) },
+              { throwOnError: true },
+            );
+            const status = added.data?.[ext.providerName]?.status;
+            if (status !== undefined && status !== "connected") {
+              hostSafe.log("warn", `OpenCode external MCP server "${ext.providerName}" is not connected (status: ${status})`);
+            }
+          } catch (error) {
+            const detail = error instanceof Error ? error.message : String(error);
+            hostSafe.log("warn", `OpenCode could not add external MCP server "${ext.providerName}": ${detail}`);
+          }
+        }
+      }
       if (params.mcp) {
+        // Built-in "goat" is added LAST so it always wins over any external entry.
         const added = await api.mcp.add({ name: "goat", config: goatRemoteMcpConfig(params.mcp.url, `Bearer ${params.mcp.bearerToken}`) }, { throwOnError: true });
         if (added.data?.goat?.status !== "connected") throw new HelperError("start_failed", "OpenCode GOAT MCP server is not connected");
       }
@@ -90,10 +115,10 @@ export class OpenCodeSession implements EngineSession {
       if (params.resume) await OpenCodeSession.requireIdle(api, [response.data.id, ...children.map((child) => child.id)]);
       if (params.resume) {
         const { droppedUnverifiedAllows, ...desired } = resumePermissionRules(params.runtimeMode, response.data.permission ?? [], response.data.metadata);
-        if (droppedUnverifiedAllows) safeHost(host, params, secrets).log("warn", `OpenCode session ${response.data.id}: unverified allow overrides were dropped`);
+        if (droppedUnverifiedAllows) hostSafe.log("warn", `OpenCode session ${response.data.id}: unverified allow overrides were dropped`);
         if (permissionUpdateNeeded(response.data.permission ?? [], response.data.metadata, desired)) await api.session.update({ sessionID: response.data.id, ...desired }, { throwOnError: true });
       }
-      const session = new OpenCodeSession(api, server, params, safeHost(host, params, secrets), response.data.id, abortEvents);
+      const session = new OpenCodeSession(api, server, params, hostSafe, response.data.id, abortEvents);
       if (params.resume) session.subagentsDenied = ownsSubagentDeny(response.data.permission ?? [], response.data.metadata);
       server.onExit(() => { if (!session.closed) session.broken("OpenCode server exited"); });
       if (params.resume) await session.restoreChildren(children);

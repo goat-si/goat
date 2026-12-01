@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { classifyCursorRejection } from "../src/engines/cursor/rejections.ts";
 import { classifyRejection, containRejections } from "../src/rejections.ts";
+import type { InitializeParams } from "../src/protocol.ts";
 
 test("Cursor rejection classifier contains only known SDK failures", () => {
   const closed = Object.assign(new Error("WritableIterable is closed"), { name: "WriteIterableClosedError" });
@@ -897,5 +898,70 @@ test("readCursorUsageLimits never sends api-key or browser credentials to a mism
   assert.equal(matched.kind, "snapshot");
   if (matched.kind === "snapshot") {
     assert.equal(matched.usage.windows[0]?.usedPercent, 18);
+  }
+});
+
+test("Cursor respects nativeSubagentLimit == 0 and interactionMode plan vs agent", async () => {
+  const { cursorAgentMode, cursorSubagentsDisabled, makeCursorAgentOptions } = await import("../src/engines/cursor/options.ts");
+
+  assert.equal(cursorSubagentsDisabled({}), false);
+  assert.equal(cursorSubagentsDisabled({ nativeSubagentLimit: null }), false);
+  assert.equal(cursorSubagentsDisabled({ nativeSubagentLimit: 2 }), false);
+  assert.equal(cursorSubagentsDisabled({ nativeSubagentLimit: 0 }), true);
+
+  assert.equal(cursorAgentMode(undefined), "agent");
+  assert.equal(cursorAgentMode(null), "agent");
+  assert.equal(cursorAgentMode("default"), "agent");
+  assert.equal(cursorAgentMode("plan"), "plan");
+
+  const disabledOpts = makeCursorAgentOptions({ ...init, nativeSubagentLimit: 0, interactionMode: "plan" } as InitializeParams, "api-key");
+  assert.deepEqual(disabledOpts.disallowedTools, ["task"]);
+  assert.equal(disabledOpts.mode, "plan");
+
+  const defaultOpts = makeCursorAgentOptions({ ...init, nativeSubagentLimit: 3, interactionMode: "default" } as InitializeParams, "api-key");
+  assert.equal("disallowedTools" in defaultOpts, false);
+  assert.equal(defaultOpts.mode, "agent");
+
+  const omittedOpts = makeCursorAgentOptions(init as InitializeParams, "api-key");
+  assert.equal("disallowedTools" in omittedOpts, false);
+  assert.equal(omittedOpts.mode, "agent");
+
+  // End-to-end through the helper process: nativeSubagentLimit == 0 disables `task` and plan mode reaches agent.send.
+  const h = helper({
+    GOAT_TEST_EXPECT_DISALLOWED_TOOLS: JSON.stringify(["task"]),
+    GOAT_TEST_EXPECT_CREATE_MODE: "plan",
+    GOAT_TEST_EXPECT_SEND_MODE: "plan",
+  });
+  try {
+    const initialized = await h.request("initialize", { ...init, nativeSubagentLimit: 0, interactionMode: "plan" });
+    assert.equal(initialized.result.engineRef, "cursor-new");
+    const started = (await h.request("turn.start", { inputs: input("plain"), settings })).result;
+    assert.equal(started.status, "accepted");
+    await h.waitFor((l) => l.event?.type === "turn_finished" && l.event.turnId === started.turnId);
+    await h.request("shutdown", {});
+  } finally {
+    h.child.kill();
+  }
+
+  // TurnSettings.interactionMode overrides InitializeParams.interactionMode per turn.
+  const hOverride = helper({
+    GOAT_TEST_EXPECT_DISALLOWED_TOOLS: "null",
+    GOAT_TEST_EXPECT_CREATE_MODE: "agent",
+    GOAT_TEST_EXPECT_SEND_MODE: "plan",
+  });
+  try {
+    const initialized = await hOverride.request("initialize", { ...init, interactionMode: "default" });
+    assert.equal(initialized.result.engineRef, "cursor-new");
+    const started = (
+      await hOverride.request("turn.start", {
+        inputs: input("plain"),
+        settings: { ...settings, interactionMode: "plan" },
+      })
+    ).result;
+    assert.equal(started.status, "accepted");
+    await hOverride.waitFor((l) => l.event?.type === "turn_finished" && l.event.turnId === started.turnId);
+    await hOverride.request("shutdown", {});
+  } finally {
+    hOverride.child.kill();
   }
 });

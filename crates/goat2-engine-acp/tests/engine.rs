@@ -2663,3 +2663,127 @@ async fn a_subagent_approval_is_never_matched_to_a_root_call_with_the_same_id() 
     );
     assert_eq!(refusal_notices(&events), 0);
 }
+
+#[tokio::test]
+async fn acp_tool_fallback_hint_and_env_follow_active_mcp_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let orchestration =
+        "## GOAT orchestration\n\nFind GOAT paths with `goat_describe`; run them via `goat_call`.";
+
+    // 1. Active MCP + systemPrompt capability + env inspection
+    let log1 = dir.path().join("with_sp.jsonl");
+    let env_log = dir.path().join("env.json");
+    let mut active = spec(dir.path(), RuntimeMode::FullAccess);
+    active.instructions = Some(Instructions {
+        append_system_prompt: Some(orchestration.into()),
+        first_message_preamble: None,
+    });
+    let mut handle = start(
+        MockFlavor::new(&[
+            ("GOAT_ACP_SYSTEM_PROMPT", "1"),
+            ("GOAT_ACP_REQUEST_LOG_PATH", log1.to_str().unwrap()),
+            ("GOAT_ACP_ENV_LOG_PATH", env_log.to_str().unwrap()),
+            (
+                "GOAT_ACP_ENV_LOG_NAMES",
+                "GOAT_ACP_MCP_ENDPOINT,GOAT_ACP_MCP_AUTHORIZATION,GOAT_ACP_MCP_CALL",
+            ),
+        ]),
+        active.clone(),
+    )
+    .await;
+    handle
+        .session
+        .start_turn(input("hi"), &settings(RuntimeMode::FullAccess))
+        .await;
+    until_finished(&mut handle).await;
+    handle.session.shutdown().await;
+
+    let entries = read_log(&log1);
+    let sp_text =
+        logged(&entries, "session/new")[0]["params"]["systemPrompt"]["content"][0]["text"]
+            .as_str()
+            .unwrap();
+    assert!(
+        sp_text.contains(goat2_engine_acp::GOAT_ACP_TOOL_FALLBACK),
+        "expected ACP fallback hint in systemPrompt: {sp_text}"
+    );
+    let seen_env: Value =
+        serde_json::from_str(&std::fs::read_to_string(&env_log).unwrap()).unwrap();
+    assert_eq!(seen_env["GOAT_ACP_MCP_ENDPOINT"], "http://127.0.0.1:9/mcp");
+    assert_eq!(seen_env["GOAT_ACP_MCP_AUTHORIZATION"], "Bearer test-token");
+    assert_eq!(
+        seen_env["GOAT_ACP_MCP_CALL"],
+        "/goat2-test/bin/goat2-acp-mcp-bridge"
+    );
+
+    // 2. Active MCP without systemPrompt capability -> delivered in first-message preamble
+    let log2 = dir.path().join("preamble.jsonl");
+    let mut handle = start(
+        MockFlavor::new(&[("GOAT_ACP_REQUEST_LOG_PATH", log2.to_str().unwrap())]),
+        active,
+    )
+    .await;
+    handle
+        .session
+        .start_turn(input("hi"), &settings(RuntimeMode::FullAccess))
+        .await;
+    until_finished(&mut handle).await;
+    handle.session.shutdown().await;
+
+    let entries = read_log(&log2);
+    let preamble_text = logged(&entries, "session/prompt")[0]["params"]["prompt"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(
+        preamble_text.contains(
+            "With tool search (Grok), `search_tool` finds `goat_describe` and `goat_call`."
+        ),
+        "expected Grok search_tool hint in preamble: {preamble_text}"
+    );
+    assert!(
+        preamble_text.contains("acp-mcp-call"),
+        "expected acp-mcp-call hint in preamble: {preamble_text}"
+    );
+
+    // 3. Empty MCP URL -> hint omitted and MCP fallback env not injected
+    let log3 = dir.path().join("no_mcp.jsonl");
+    let env_log_no_mcp = dir.path().join("env_no_mcp.json");
+    let mut no_mcp = spec(dir.path(), RuntimeMode::FullAccess);
+    no_mcp.mcp.url.clear();
+    no_mcp.mcp.bearer_token.clear();
+    no_mcp.instructions = Some(Instructions {
+        append_system_prompt: Some(orchestration.into()),
+        first_message_preamble: None,
+    });
+    let mut handle = start(
+        MockFlavor::new(&[
+            ("GOAT_ACP_SYSTEM_PROMPT", "1"),
+            ("GOAT_ACP_REQUEST_LOG_PATH", log3.to_str().unwrap()),
+            ("GOAT_ACP_ENV_LOG_PATH", env_log_no_mcp.to_str().unwrap()),
+            (
+                "GOAT_ACP_ENV_LOG_NAMES",
+                "GOAT_ACP_MCP_ENDPOINT,GOAT_ACP_MCP_AUTHORIZATION,GOAT_ACP_MCP_CALL",
+            ),
+        ]),
+        no_mcp,
+    )
+    .await;
+    handle
+        .session
+        .start_turn(input("hi"), &settings(RuntimeMode::FullAccess))
+        .await;
+    until_finished(&mut handle).await;
+    handle.session.shutdown().await;
+
+    let entries = read_log(&log3);
+    let sp_text =
+        logged(&entries, "session/new")[0]["params"]["systemPrompt"]["content"][0]["text"]
+            .as_str()
+            .unwrap();
+    assert_eq!(sp_text, orchestration);
+    let seen_no_mcp: Value =
+        serde_json::from_str(&std::fs::read_to_string(&env_log_no_mcp).unwrap()).unwrap();
+    assert!(seen_no_mcp["GOAT_ACP_MCP_ENDPOINT"].is_null());
+    assert!(seen_no_mcp["GOAT_ACP_MCP_AUTHORIZATION"].is_null());
+    assert!(seen_no_mcp["GOAT_ACP_MCP_CALL"].is_null());
+}

@@ -146,7 +146,8 @@ fn argv_follows_the_sdk_order_and_options() {
     assert_eq!(argv[pos("--effort") + 1], "high");
     assert_eq!(argv[pos("--model") + 1], "claude-opus-5-5");
     assert_eq!(argv[pos("--permission-prompt-tool") + 1], "stdio");
-    assert_eq!(argv[pos("--allowedTools") + 1], "mcp__goat__*");
+    assert_eq!(argv[pos("--allowedTools") + 1], "mcp__goat__goat_describe");
+    assert!(!argv.contains(&"mcp__goat__*".to_string()));
     assert_eq!(argv[pos("--tools") + 1], "default");
     assert_eq!(argv[pos("--permission-mode") + 1], "default");
     assert_eq!(argv[pos("--add-dir") + 1], "/tmp");

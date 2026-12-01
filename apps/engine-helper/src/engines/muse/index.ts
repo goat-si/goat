@@ -595,15 +595,69 @@ class MuseSession implements EngineSession {
   }
 }
 
+export type MuseMcpServerConfig =
+  | {
+      readonly transport: "streamableHttp";
+      readonly mode: "optional";
+      readonly url: string;
+      readonly headers: Record<string, string>;
+    }
+  | {
+      readonly transport: "stdio";
+      readonly mode: "optional";
+      readonly command: string;
+      readonly args: string[];
+      readonly env: Record<string, string>;
+    };
+
+export function museMcpServers(
+  params: Pick<InitializeParams, "mcp" | "externalMcpServers">,
+): Record<string, MuseMcpServerConfig> | undefined {
+  const servers: Record<string, MuseMcpServerConfig> = {};
+  for (const server of params.externalMcpServers ?? []) {
+    if (server.providerName.toLowerCase() === "goat") continue;
+    servers[server.providerName] =
+      server.transport === "stdio"
+        ? {
+            transport: "stdio",
+            mode: "optional",
+            command: server.command,
+            args: [...server.args],
+            env: { ...server.env },
+          }
+        : {
+            transport: "streamableHttp",
+            mode: "optional",
+            url: server.url,
+            headers: { ...server.headers },
+          };
+  }
+  if (params.mcp !== null) {
+    // Built-in "goat" is assigned LAST so it always wins over any external entry.
+    servers["goat"] = {
+      transport: "streamableHttp",
+      mode: "optional",
+      url: params.mcp.url,
+      headers: { Authorization: `Bearer ${params.mcp.bearerToken}` },
+    };
+  }
+  return Object.keys(servers).length === 0 ? undefined : servers;
+}
+
 // Session identity and MCP configuration: adapter.ts:1756-1813.
 async function start(params: InitializeParams, host: EngineHost): Promise<EngineSession> {
   let native: Host | undefined;
   try {
     native = await createMuseHost({ ...launchOptions(params), fullAccess: params.runtimeMode === "full-access" });
     const connection = native.host.connection;
-    if (params.mcp && !native.host.initializeResult.grantedCapabilities.includes("sessionMcp")) throw new Error("missing session MCP");
+    const mcpServers = museMcpServers(params);
+    const supportsSessionMcp = native.host.initializeResult.grantedCapabilities.includes("sessionMcp");
+    if (params.mcp && !supportsSessionMcp) throw new Error("missing session MCP");
+    if (mcpServers && !supportsSessionMcp) {
+      host.log("warn", "Muse host does not advertise sessionMcp; skipping optional external MCP servers");
+    }
     const id = params.resume ?? connection.mintCommandId();
-    const config = params.mcp ? { mcpServers: { goat: { transport: "streamableHttp", mode: "optional", url: params.mcp.url, headers: { Authorization: `Bearer ${params.mcp.bearerToken}` } } } } : undefined;
+    const config = mcpServers && supportsSessionMcp ? { mcpServers } : undefined;
     const profile = params.runtimeMode === "full-access" ? ":unrestricted" : ":ask-me";
     const mode = params.runtimeMode === "full-access" ? "allowAll" : "promptUnmatched";
     const result = await deadline(connection.command(params.resume ? "session/resume" : "session/start", { sessionId: id, ...(params.resume ? { excludeItems: true, ...(config ? { config } : {}), permissionProfile: profile } : { workspaceRoot: params.cwd, ...(config ? { config } : {}), modelId: params.modelSelection.model, providerId: "meta", approvalMode: mode, permissionProfile: profile }) }, { maxAttempts: 1 }), 30_000);

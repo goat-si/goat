@@ -49,6 +49,21 @@ export function cursorMcpServers(params: InitializeParams): Record<string, McpSe
   return Object.keys(servers).length === 0 ? undefined : servers;
 }
 
+/**
+ * Cursor can drop its `task` tool but has no concurrency cap, so a limit of zero
+ * switches native subagents off and any other limit leaves them uncapped.
+ * Mirrors v1 `packages/v1/provider-cursor/src/server/agentOptions.ts:78-84`.
+ */
+export const cursorSubagentsDisabled = (
+  params: Pick<InitializeParams, "nativeSubagentLimit">,
+): boolean => params.nativeSubagentLimit === 0;
+
+export function cursorAgentMode(
+  interactionMode: InitializeParams["interactionMode"],
+): "plan" | "agent" {
+  return interactionMode === "plan" ? "plan" : "agent";
+}
+
 export function makeCursorAgentOptions(params: InitializeParams, apiKey?: string): AgentOptions {
   const runtimeMode = knownRuntimeMode(params.runtimeMode);
   const autoReview = runtimeMode === "approval-required" || runtimeMode === "auto";
@@ -58,8 +73,9 @@ export function makeCursorAgentOptions(params: InitializeParams, apiKey?: string
   return {
     model: cursorSdkModelSelection(params.modelSelection),
     name: `GOAT ${params.threadId}`,
-    mode: "agent",
+    mode: cursorAgentMode(params.interactionMode),
     ...(apiKey === undefined ? {} : { apiKey }),
+    ...(cursorSubagentsDisabled(params) ? { disallowedTools: ["task"] } : {}),
     local: {
       cwd: params.cwd,
       autoReview,

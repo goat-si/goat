@@ -20,6 +20,12 @@ export class CursorAgentPlatform {
     if (process.env.GOAT_TEST_DIAGNOSTIC) { process.stderr.write("fake-"); process.stderr.write("key fake-mcp\n"); }
     if (process.env.GOAT_TEST_EXPECT_KEY && (options.apiKey ?? "none") !== process.env.GOAT_TEST_EXPECT_KEY) throw new Error("API key scope mismatch");
     if (process.env.GOAT_TEST_EXPECT_TOKEN && (process.env.CURSOR_AUTH_TOKEN ?? "none") !== process.env.GOAT_TEST_EXPECT_TOKEN) throw new Error("auth token scope mismatch");
+    if (process.env.GOAT_TEST_EXPECT_DISALLOWED_TOOLS && JSON.stringify(options.disallowedTools ?? null) !== process.env.GOAT_TEST_EXPECT_DISALLOWED_TOOLS) {
+      throw new Error("disallowedTools mismatch: " + JSON.stringify(options.disallowedTools ?? null));
+    }
+    if (process.env.GOAT_TEST_EXPECT_CREATE_MODE && options.mode !== process.env.GOAT_TEST_EXPECT_CREATE_MODE) {
+      throw new Error("createAgent mode mismatch: " + String(options.mode));
+    }
     if (process.env.GOAT_TEST_SANDBOX_UNSUPPORTED === "1" && options.local?.sandboxOptions?.enabled === true) {
       throw new Error("Local SDK sandboxing was requested, but sandboxing is not supported in this environment. Disable local.sandboxOptions.enabled or remove ~/.cursor/sandbox.json to run without sandboxing.");
     }
@@ -31,6 +37,9 @@ export class CursorAgentPlatform {
     const platform = this;
     return { agentId, close() {}, async send(input: string | { text: string; images?: unknown[] }, options: any) {
       if (process.env.GOAT_TEST_NO_MCP === "1" && JSON.stringify(options.mcpServers) !== "{}") throw new Error("MCP was not cleared");
+      if (process.env.GOAT_TEST_EXPECT_SEND_MODE && options.mode !== process.env.GOAT_TEST_EXPECT_SEND_MODE) {
+        throw new Error("send mode mismatch: " + String(options.mode));
+      }
       const message = typeof input === "string" ? input : input.text;
       sent.push(message);
       if (message === "send-held" && hooks.sendGate) { hooks.sendReached?.(); await hooks.sendGate; }

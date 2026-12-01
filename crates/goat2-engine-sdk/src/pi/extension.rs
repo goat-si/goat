@@ -3,6 +3,8 @@
 //! The adjacent TypeScript file is the evaluated `PI_GOAT_MCP_EXTENSION_SOURCE`,
 //! including the registry-derived read targets and all interpolated instructions.
 
+use goat2_engine_api::{ExternalMcpTransport, ResolvedExternalMcpServer};
+use serde_json::{Value, json};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -57,16 +59,20 @@ impl Drop for StagingFile {
 
 /// The per-session file the extension rereads at the start of every turn to decide whether Pi
 /// may start native subagents (`GOAT_SUBAGENT_GATE`, v1 `turnGates.ts` `subagentsPath`): `on`
-/// opens them, anything else (or an unreadable file) closes them. v1 writes `off` only for a
-/// session whose native subagent limit is 0; GOAT 2's engine API carries no such limit yet, so the
-/// gate is `on`, as v1 for every other session. The file is private to this user and removed
-/// when the session ends (v1 `makeTempFileScoped`).
+/// opens them, anything else (or an unreadable file) closes them. Writes `off` when the session's
+/// `native_subagent_limit` is `Some(0)` and `on` otherwise. The file is private to this user and
+/// removed when the session ends (v1 `makeTempFileScoped`).
 pub(crate) struct SubagentGate(PathBuf);
 
 impl SubagentGate {
-    pub(crate) fn create(cache_dir: &Path) -> io::Result<Self> {
+    pub(crate) fn create(cache_dir: &Path, allow_native_subagents: bool) -> io::Result<Self> {
         let dir = cache_dir.join("gates");
         fs::create_dir_all(&dir)?;
+        let content: &[u8] = if allow_native_subagents {
+            b"on"
+        } else {
+            b"off"
+        };
         loop {
             let serial = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
             let path = dir.join(format!("subagents-{}-{serial}", std::process::id()));
@@ -77,7 +83,7 @@ impl SubagentGate {
             match options.open(&path) {
                 Ok(mut file) => {
                     let gate = Self(path);
-                    file.write_all(b"on")?;
+                    file.write_all(content)?;
                     return Ok(gate);
                 }
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -92,6 +98,74 @@ impl SubagentGate {
 }
 
 impl Drop for SubagentGate {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// Per-session private (`0600`) JSON file carrying host-resolved external MCP servers to Pi's
+/// injected extension (`GOAT_EXTERNAL_MCP_SERVERS_FILE`), keeping secrets out of argv and env.
+/// Removed automatically when the session drops.
+pub(crate) struct ExternalMcpConfigFile(PathBuf);
+
+impl ExternalMcpConfigFile {
+    pub(crate) fn create(
+        cache_dir: &Path,
+        servers: &[ResolvedExternalMcpServer],
+    ) -> io::Result<Option<Self>> {
+        let payload: Vec<Value> = servers
+            .iter()
+            .filter(|server| !server.is_reserved_goat_name())
+            .map(|server| match &server.transport {
+                ExternalMcpTransport::Stdio { command, args, env } => json!({
+                    "name": server.name,
+                    "providerName": server.provider_name,
+                    "transport": "stdio",
+                    "command": command,
+                    "args": args,
+                    "env": env,
+                }),
+                ExternalMcpTransport::Http { url, headers } => json!({
+                    "name": server.name,
+                    "providerName": server.provider_name,
+                    "transport": "http",
+                    "url": url,
+                    "headers": headers,
+                }),
+            })
+            .collect();
+        if payload.is_empty() {
+            return Ok(None);
+        }
+        let dir = cache_dir.join("gates");
+        fs::create_dir_all(&dir)?;
+        let bytes = serde_json::to_vec(&payload)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        loop {
+            let serial = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+            let path = dir.join(format!("external-mcp-{}-{serial}.json", std::process::id()));
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            match options.open(&path) {
+                Ok(mut file) => {
+                    let config = Self(path);
+                    file.write_all(&bytes)?;
+                    return Ok(Some(config));
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for ExternalMcpConfigFile {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
     }

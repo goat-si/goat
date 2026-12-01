@@ -1103,3 +1103,98 @@ async fn initialize_rejects_protocol_version_above_two() {
     assert!(logged(&log, "session/new").is_empty(), "{log:?}");
     assert!(logged(&log, "authenticate").is_empty(), "{log:?}");
 }
+
+#[tokio::test]
+async fn grok_session_receives_search_tool_and_acp_mcp_call_fallback_hint() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log.jsonl");
+    let mut launch_env = std::collections::BTreeMap::new();
+    launch_env.insert(
+        "GOAT_ACP_REQUEST_LOG_PATH".to_owned(),
+        log.to_string_lossy().into_owned(),
+    );
+    let orchestration =
+        "## GOAT orchestration\n\nFind GOAT paths with `goat_describe`; run them via `goat_call`.";
+    let spec = SessionSpec {
+        thread_id: "t".into(),
+        engine: EngineConfig {
+            provider_instance_id: "grok".into(),
+            model_selection: selection(None),
+            runtime_mode: RuntimeMode::FullAccess,
+            cwd: dir.path().to_string_lossy().into_owned(),
+        },
+        resume: None,
+        mcp: McpEndpoint {
+            url: "http://127.0.0.1:9/mcp".into(),
+            bearer_token: "grok-secret-token-12345".into(),
+        },
+        host_generation: 1,
+        process_generation: 1,
+        instructions: Some(goat2_engine_api::Instructions {
+            append_system_prompt: Some(orchestration.into()),
+            first_message_preamble: None,
+        }),
+        instance: Some(goat2_engine_api::ProviderTarget {
+            instance_id: goat2_contracts::ProviderInstanceId::new("test"),
+            launch: Some(LaunchSpec {
+                binary: Some(env!("CARGO_BIN_EXE_goat2-acp-mock-agent").into()),
+                args: vec![],
+                env: launch_env,
+            }),
+            home: None,
+            shared_home: None,
+            server_url: None,
+            server_password: None,
+        }),
+        external_mcp_servers: Vec::new(),
+        native_subagent_limit: None,
+        skills: Default::default(),
+    };
+    let mut handle = AcpEngineFactory::new(Arc::new(Grok::default()))
+        .with_mcp_bridge(goat2_engine_acp::McpBridgeCommand::new(
+            "/goat2-test/bin/goat2-acp-mcp-bridge",
+            Vec::<String>::new(),
+        ))
+        .start(spec)
+        .await
+        .expect("start grok");
+    handle
+        .session
+        .start_turn(
+            vec![EngineInput {
+                input_id: goat2_contracts::InputId::new("in-1"),
+                text: "hello".into(),
+                attachments: vec![],
+            }],
+            &TurnSettings {
+                run_id: None,
+                model_selection: selection(None),
+                runtime_mode: RuntimeMode::FullAccess,
+            },
+        )
+        .await;
+    loop {
+        let ev = tokio::time::timeout(Duration::from_secs(10), handle.events.recv())
+            .await
+            .expect("timeout")
+            .expect("event");
+        if matches!(ev, EngineEvent::TurnFinished { .. }) {
+            break;
+        }
+    }
+    handle.session.shutdown().await;
+    let entries = read_log(&log);
+    let first_prompt = logged(&entries, "session/prompt")[0]["params"]["prompt"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(
+        first_prompt.contains(
+            "With tool search (Grok), `search_tool` finds `goat_describe` and `goat_call`."
+        ),
+        "missing Grok search_tool hint: {first_prompt}"
+    );
+    assert!(
+        first_prompt.contains("\"$GOAT_ACP_MCP_CALL\" acp-mcp-call <path> '<json>'"),
+        "missing acp-mcp-call hint: {first_prompt}"
+    );
+}

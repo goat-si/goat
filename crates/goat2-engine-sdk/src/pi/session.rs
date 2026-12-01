@@ -465,6 +465,35 @@ struct PiSession {
     attachments: Option<AttachmentResolver>,
     /// Removed when the session is dropped (v1 makeTempFileScoped).
     _subagent_gate: Option<extension::SubagentGate>,
+    /// Private per-session external MCP config file, removed on drop.
+    _external_mcp_config: Option<extension::ExternalMcpConfigFile>,
+}
+
+/// Collect longest-first secret needles (GOAT MCP bearer token + redactable external MCP secrets,
+/// plus bare bearer tokens >= 8 chars) to scrub from Pi events before they leave the driver.
+fn collect_pi_redaction_secrets(spec: &SessionSpec) -> Vec<String> {
+    let mut needles = Vec::new();
+    if !spec.mcp.bearer_token.trim().is_empty() {
+        needles.push(spec.mcp.bearer_token.clone());
+    }
+    for value in spec
+        .external_mcp_servers
+        .iter()
+        .flat_map(goat2_engine_api::ResolvedExternalMcpServer::redactable_secret_values)
+    {
+        needles.push(value.to_owned());
+        let trimmed = value.trim();
+        if trimmed.len() > 7
+            && trimmed[..7].eq_ignore_ascii_case("bearer ")
+            && let Some(token) = trimmed[7..].split_whitespace().next()
+            && token.len() >= 8
+        {
+            needles.push(token.to_owned());
+        }
+    }
+    needles.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    needles.dedup();
+    needles
 }
 /// A call failure as GOAT may store it: Pi's own error text is never passed on.
 pub(super) fn call_reason(error: &CallError) -> String {
@@ -1204,8 +1233,16 @@ impl EngineFactory for PiFactory {
         };
         let ext = extension::materialize_pi_goat_mcp_extension(&cache_dir)
             .map_err(|e| EngineError::StartFailed(format!("Pi extension: {e}")))?;
-        let subagent_gate = extension::SubagentGate::create(&cache_dir)
-            .map_err(|e| EngineError::StartFailed(format!("Pi subagent gate: {e}")))?;
+        let subagent_gate =
+            extension::SubagentGate::create(&cache_dir, spec.native_subagent_limit != Some(0))
+                .map_err(|e| EngineError::StartFailed(format!("Pi subagent gate: {e}")))?;
+        let external_mcp_config =
+            extension::ExternalMcpConfigFile::create(&cache_dir, &spec.external_mcp_servers)
+                .map_err(|e| EngineError::StartFailed(format!("Pi external MCP config: {e}")))?;
+        let redaction_secrets = collect_pi_redaction_secrets(&spec);
+        launch
+            .env_remove
+            .push("GOAT_EXTERNAL_MCP_SERVERS_FILE".into());
         launch.args.extend(["--mode".into(), "rpc".into()]);
         if let Some(reference) = &spec.resume {
             if reference.driver != self.profile.driver() {
@@ -1265,6 +1302,12 @@ impl EngineFactory for PiFactory {
                 subagent_gate.path().as_os_str().to_owned(),
             ),
         ]);
+        if let Some(ref external_mcp) = external_mcp_config {
+            launch.env_set.push((
+                "GOAT_EXTERNAL_MCP_SERVERS_FILE".into(),
+                external_mcp.path().as_os_str().to_owned(),
+            ));
+        }
         let (mut process, client, mut inbound) = spawn(&launch)?;
         if self.profile == PiProfile::Omo
             && let Err(error) = client
@@ -1355,7 +1398,8 @@ impl EngineFactory for PiFactory {
                 engine_ref.clone(),
                 self.profile.binary(),
                 spec.engine.provider_instance_id.to_string(),
-            ),
+            )
+            .with_secrets(redaction_secrets),
         }));
         tokio::spawn(pump(
             inbound,
@@ -1392,6 +1436,7 @@ impl EngineFactory for PiFactory {
             },
             attachments: self.attachments.clone(),
             _subagent_gate: Some(subagent_gate),
+            _external_mcp_config: external_mcp_config,
         };
         Ok(EngineHandle {
             session: Box::new(session),
@@ -2453,6 +2498,7 @@ mod dialog_lifecycle_tests {
                 cwd: PathBuf::from("/"),
                 attachments: None,
                 _subagent_gate: None,
+                _external_mcp_config: None,
             },
             outbound,
             events_rx,

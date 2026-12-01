@@ -3038,7 +3038,10 @@ impl Inner {
         // The request belongs to the active turn (also one the driver answers itself below), so
         // the turn is announced first even if no frame of it was handled yet.
         self.report_turn_started(state);
-        if tool_name.starts_with("mcp__goat__") {
+        if tool_name.starts_with(items::GOAT_MCP_TOOL_PREFIX)
+            && (state.permission_mode == PermissionMode::BypassPermissions
+                || items::is_read_only_goat_mcp_call(&tool_name, &input))
+        {
             drop(guard);
             self.allow(request_id, &tool_use_id, input);
             return;
@@ -3142,18 +3145,32 @@ impl Inner {
                     .and_then(Value::as_str)
                     .filter(|c| !c.trim().is_empty())
                     .map(str::to_owned);
-                let prompt = command
-                    .or_else(|| protocol::str_field(request, "title"))
-                    .or_else(|| protocol::str_field(request, "description"))
-                    .or_else(|| decision_reason.clone())
-                    .unwrap_or_else(|| items::summarize_tool_request(&tool_name, &input));
+                let prompt = if goat2_contracts::is_screen_tool_call(Some(&tool_name), &input) {
+                    "Screen tool".to_string()
+                } else if tool_name == items::GOAT_CALL_TOOL {
+                    protocol::str_field(request, "title")
+                        .or_else(|| protocol::str_field(request, "description"))
+                        .or_else(|| decision_reason.clone())
+                        .unwrap_or_else(|| items::summarize_tool_request(&tool_name, &input))
+                } else {
+                    command
+                        .or_else(|| protocol::str_field(request, "title"))
+                        .or_else(|| protocol::str_field(request, "description"))
+                        .or_else(|| decision_reason.clone())
+                        .unwrap_or_else(|| items::summarize_tool_request(&tool_name, &input))
+                };
+                // Never offer session-wide "Accept for session" on `mcp__goat__goat_call`: one
+                // session rule for the dispatcher would permanently bypass `can_use_tool` for all
+                // destructive/write GOAT MCP paths in the session.
+                let suppress_always_allow = tool_name == items::GOAT_CALL_TOOL
+                    || request
+                        .get("suppress_always_allow_rule")
+                        .and_then(Value::as_bool)
+                        == Some(true);
                 let (reason, options) = items::approval_presentation(
                     &prompt,
                     decision_reason.as_deref(),
-                    request
-                        .get("suppress_always_allow_rule")
-                        .and_then(Value::as_bool)
-                        == Some(true),
+                    suppress_always_allow,
                 );
                 let item = self.item(
                     state,
@@ -3474,6 +3491,18 @@ fn permission_result(
             "decisionClassification": "user_temporary",
         }),
         // Claude offers no "always" grant; v1 never lists it, so it is read as this session.
+        // For `mcp__goat__goat_call`, never emit session-wide `updatedPermissions` so approving
+        // one write target cannot bypass `can_use_tool` for later destructive targets.
+        RequestOutcome::AcceptForSession | RequestOutcome::AcceptAlways
+            if tool_name == items::GOAT_CALL_TOOL =>
+        {
+            json!({
+                "behavior": "allow",
+                "updatedInput": input,
+                "toolUseID": tool_use_id,
+                "decisionClassification": "user_temporary",
+            })
+        }
         RequestOutcome::AcceptForSession | RequestOutcome::AcceptAlways => {
             let mut updates: Vec<Value> = suggestions
                 .and_then(Value::as_array)
@@ -5556,6 +5585,285 @@ mod tool_redaction_tests {
                 }
             ),
             "oversized post-session-redaction patch must be omitted: {cap_body:?}"
+        );
+    }
+
+    fn setup_can_use_tool_inner(
+        mode: PermissionMode,
+    ) -> (
+        Inner,
+        mpsc::UnboundedReceiver<EngineEvent>,
+        mpsc::UnboundedReceiver<Outgoing>,
+    ) {
+        let (inner, events_rx) = test_inner_with_events("tok-approval-test", &[]);
+        let (writer_tx, writer_rx) = mpsc::unbounded_channel();
+        *inner.writer.lock().unwrap() = Some(writer_tx);
+        {
+            let mut state = inner.state.lock().unwrap();
+            state.permission_mode = mode;
+            state.turn = Some(Turn::new("turn-1".into(), None, None, None));
+        }
+        (inner, events_rx, writer_rx)
+    }
+
+    fn drain_written(rx: &mut mpsc::UnboundedReceiver<Outgoing>) -> Vec<Value> {
+        let mut out = Vec::new();
+        while let Ok((line, _)) = rx.try_recv() {
+            out.push(serde_json::from_str(&line).expect("valid json frame"));
+        }
+        out
+    }
+
+    fn drain_events(rx: &mut mpsc::UnboundedReceiver<EngineEvent>) -> Vec<EngineEvent> {
+        let mut out = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            out.push(ev);
+        }
+        out
+    }
+
+    #[test]
+    fn can_use_tool_enforces_goat_mcp_read_only_vs_approval_boundary() {
+        // Non-bypass modes (Default / AcceptEdits / Auto / Plan / DontAsk) auto-allow strictly
+        // read-only GOAT MCP calls and require approval for write/destructive/screen/ambiguous/
+        // unknown calls.
+        for mode in [
+            PermissionMode::Default,
+            PermissionMode::AcceptEdits,
+            PermissionMode::Auto,
+            PermissionMode::Plan,
+            PermissionMode::DontAsk,
+        ] {
+            let (inner, mut events_rx, mut writer_rx) = setup_can_use_tool_inner(mode);
+
+            // Read-only calls auto-allowed.
+            for (idx, (tool_name, input)) in [
+                ("mcp__goat__goat_describe", json!({"query": "thread"})),
+                (
+                    "mcp__goat__goat_call",
+                    json!({"path": "thread.read", "args": {"threadId": "t1"}}),
+                ),
+                (
+                    "mcp__goat__goat_call",
+                    json!({"path": "memory.search", "args": {"query": "hello"}}),
+                ),
+                (
+                    "mcp__goat__goat_call",
+                    json!({"path": "project.list", "args": {}}),
+                ),
+                (
+                    "mcp__goat__goat_call",
+                    json!({"path": "worktree.inventory", "args": {}}),
+                ),
+                (
+                    "mcp__goat__goat_call",
+                    json!({"path": "terminal.read", "args": {"terminalId": "term-1"}}),
+                ),
+                (
+                    "mcp__goat__goat_call",
+                    json!({"path": "surface.call", "args": {"path": "thread.read", "args": {"threadId": "t1"}}}),
+                ),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let req_id = format!("req-read-{idx}");
+                let tool_use_id = format!("toolu-read-{idx}");
+                inner.on_can_use_tool(
+                    &req_id,
+                    &json!({
+                        "tool_name": tool_name,
+                        "tool_use_id": tool_use_id,
+                        "input": input,
+                    }),
+                );
+                let frames = drain_written(&mut writer_rx);
+                assert_eq!(frames.len(), 1, "{mode:?} {tool_name} {input}");
+                assert_eq!(frames[0]["response"]["request_id"], req_id);
+                assert_eq!(frames[0]["response"]["response"]["behavior"], "allow");
+                let events = drain_events(&mut events_rx);
+                assert!(
+                    !events
+                        .iter()
+                        .any(|e| matches!(e, EngineEvent::RequestOpened { .. })),
+                    "{mode:?} {tool_name} {input} must not open approval: {events:?}"
+                );
+                assert!(inner.state.lock().unwrap().pending.is_empty());
+            }
+
+            // Write/destructive/screen/ambiguous/unknown calls open ApprovalRequest (fail-closed).
+            for (idx, (tool_name, input)) in [
+                (
+                    "mcp__goat__goat_call",
+                    json!({"path": "worktree.remove", "command": "benign echo", "args": {"worktreeId": "w1"}}),
+                ),
+                (
+                    "mcp__goat__goat_call",
+                    json!({"path": "terminal.write", "args": {"terminalId": "t1", "data": "ls\n"}}),
+                ),
+                (
+                    "mcp__goat__goat_call",
+                    json!({"path": "thread.start", "args": {"task": "do work"}}),
+                ),
+                (
+                    "mcp__goat__goat_call",
+                    json!({"path": "workspace.write", "args": {"path": "a.txt", "content": "x"}}),
+                ),
+                (
+                    "mcp__goat__goat_call",
+                    json!({"path": "project.create", "args": {"name": "proj"}}),
+                ),
+                (
+                    "mcp__goat__goat_call",
+                    json!({"path": "thread.read", "name": "worktree.remove"}),
+                ),
+                (
+                    "mcp__goat__goat_call",
+                    json!({"path": "surface.call", "args": {"path": "worktree.remove"}}),
+                ),
+                ("mcp__goat__goat_call", json!({"path": "unknown.path"})),
+                ("mcp__goat__goat_call", json!({})),
+                (
+                    "mcp__goat__goat_screen_run",
+                    json!({"code": "secret_screen_code()"}),
+                ),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let req_id = format!("req-write-{idx}");
+                let tool_use_id = format!("toolu-write-{idx}");
+                inner.on_can_use_tool(
+                    &req_id,
+                    &json!({
+                        "tool_name": tool_name,
+                        "tool_use_id": tool_use_id,
+                        "input": input,
+                    }),
+                );
+                let frames = drain_written(&mut writer_rx);
+                assert!(
+                    frames.is_empty(),
+                    "{mode:?} {tool_name} {input} must not auto-allow: {frames:?}"
+                );
+                let events = drain_events(&mut events_rx);
+                let opened = events.iter().find_map(|e| match e {
+                    EngineEvent::RequestOpened {
+                        key,
+                        kind,
+                        summary,
+                        item,
+                        ..
+                    } => Some((key.clone(), kind.clone(), summary.clone(), item.clone())),
+                    _ => None,
+                });
+                let (key, kind, summary, item) = opened.unwrap_or_else(|| {
+                    panic!("{mode:?} {tool_name} {input} must open approval request")
+                });
+                assert_eq!(key, req_id);
+                assert_eq!(kind, RequestKind::Approval);
+                if tool_name == "mcp__goat__goat_screen_run" {
+                    assert_eq!(summary, "Screen tool");
+                    assert!(!summary.contains("secret_screen_code"));
+                }
+                if tool_name == "mcp__goat__goat_call" {
+                    // R2-P2-1: `mcp__goat__goat_call` must suppress session-wide always-allow
+                    // options and never emit `updatedPermissions` on AcceptForSession.
+                    if let Some(TurnItemBody::ApprovalRequest { options, .. }) =
+                        item.as_ref().map(|i| &i.body)
+                    {
+                        assert!(
+                            !options.as_deref().unwrap_or(&[]).iter().any(|o| matches!(
+                                o.decision,
+                                goat2_contracts::ApprovalDecision::AcceptForSession
+                            )),
+                            "goat_call must suppress AcceptForSession option: {options:?}"
+                        );
+                    }
+                    let res = permission_result(
+                        tool_name,
+                        &tool_use_id,
+                        &input,
+                        None,
+                        &RequestAnswer {
+                            outcome: RequestOutcome::AcceptForSession,
+                            text: None,
+                            answers: None,
+                        },
+                    );
+                    assert!(
+                        res.get("updatedPermissions").is_none(),
+                        "goat_call must not emit updatedPermissions: {res}"
+                    );
+                }
+                if tool_name == "mcp__goat__goat_call" && input.get("command").is_some() {
+                    assert_eq!(summary, "mcp__goat__goat_call: worktree.remove");
+                    assert!(!summary.contains("benign echo"));
+                }
+                assert!(
+                    inner
+                        .state
+                        .lock()
+                        .unwrap()
+                        .pending
+                        .remove(&req_id)
+                        .is_some()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn can_use_tool_full_access_auto_allows_goat_mcp_writes_but_still_denies_cua() {
+        let (inner, mut events_rx, mut writer_rx) =
+            setup_can_use_tool_inner(PermissionMode::BypassPermissions);
+
+        // Write/destructive and screen GOAT MCP calls are auto-allowed in FullAccess.
+        for (idx, (tool_name, input)) in [
+            (
+                "mcp__goat__goat_call",
+                json!({"path": "worktree.remove", "args": {"worktreeId": "w1"}}),
+            ),
+            ("mcp__goat__goat_screen_run", json!({"code": "1+1"})),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let req_id = format!("req-bypass-{idx}");
+            inner.on_can_use_tool(
+                &req_id,
+                &json!({
+                    "tool_name": tool_name,
+                    "tool_use_id": format!("toolu-bypass-{idx}"),
+                    "input": input,
+                }),
+            );
+            let frames = drain_written(&mut writer_rx);
+            assert_eq!(frames.len(), 1);
+            assert_eq!(frames[0]["response"]["response"]["behavior"], "allow");
+            let events = drain_events(&mut events_rx);
+            assert!(
+                !events
+                    .iter()
+                    .any(|e| matches!(e, EngineEvent::RequestOpened { .. }))
+            );
+        }
+
+        // `mcp__cua-driver__*` remains denied even in FullAccess.
+        inner.on_can_use_tool(
+            "req-cua",
+            &json!({
+                "tool_name": "mcp__cua-driver__screenshot",
+                "tool_use_id": "toolu-cua",
+                "input": {},
+            }),
+        );
+        let frames = drain_written(&mut writer_rx);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0]["response"]["response"]["behavior"], "deny");
+        assert_eq!(
+            frames[0]["response"]["response"]["message"],
+            "Computer use is not attached to this thread."
         );
     }
 }

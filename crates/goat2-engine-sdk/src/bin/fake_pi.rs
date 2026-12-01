@@ -549,6 +549,17 @@ fn main() {
                         finish(&format!("gate: {path}|{value}"), false);
                         active = false;
                     }
+                    "inspect-external-mcp" => {
+                        let path =
+                            std::env::var("GOAT_EXTERNAL_MCP_SERVERS_FILE").unwrap_or_default();
+                        let value = if path.is_empty() {
+                            String::new()
+                        } else {
+                            std::fs::read_to_string(&path).unwrap_or_default()
+                        };
+                        finish(&format!("extmcp: {path}|{value}"), false);
+                        active = false;
+                    }
                     "inspect-config" => {
                         finish(
                             &format!("{model_provider}|{model_id}:{thinking}:{tier}"),

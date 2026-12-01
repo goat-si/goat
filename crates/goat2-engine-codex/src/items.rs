@@ -190,7 +190,11 @@ fn json_text_bytes(value: &Value) -> usize {
 /// and `goat_call` dispatchers are folded at each level before their arguments are discarded;
 /// an unresolved dispatcher keeps no target, so screen classification remains fail-closed.
 fn goat_call_target(server: &str, tool: &str, arguments: &Value) -> Value {
-    if server != crate::protocol::client::GOAT_MCP_SERVER || tool != "goat_call" {
+    let is_goat_server = matches!(
+        server,
+        crate::protocol::client::GOAT_MCP_SERVER | crate::protocol::client::GOAT_DIRECT_MCP_SERVER
+    );
+    if !is_goat_server || tool != "goat_call" {
         return Value::Null;
     }
     goat2_contracts::goat_call_target(arguments)

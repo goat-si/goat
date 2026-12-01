@@ -6,8 +6,9 @@ import type { EngineHost, EngineSession } from "../../engine.ts";
 import { errorItem, item } from "../../items.ts";
 import { failureCategory, safeFailure } from "../../failures.ts";
 import { HelperError, type EngineInput, type InitializeParams, type RequestAnswer, type TurnOutcome, type TurnSettings } from "../../protocol.ts";
-import { goatRemoteMcpConfig } from "../opencode/goatMcpConfig.ts";
+import { externalOpenCodeMcpConfig, goatRemoteMcpConfig } from "../opencode/goatMcpConfig.ts";
 import { safeHost } from "../opencode/redact.ts";
+import { externalServerUrl } from "../opencode/runtime.ts";
 import { buildOpenCode2Prompt } from "./attachments.ts";
 import { OpenCode2Projection } from "./events.ts";
 import { formQuestions, formReply } from "./forms.ts";
@@ -92,6 +93,7 @@ export class OpenCode2Session implements EngineSession {
   private mcpAdded = false;
   private mcpOwned = false;
   private mcpFresh = false;
+  private readonly externalMcpOwned = new Set<string>();
   private recovering = false;
   private discardingWake = false;
   private fatalReason: string | undefined;
@@ -211,7 +213,7 @@ export class OpenCode2Session implements EngineSession {
       }
       if (this.closed) return;
       if (!replacement) { this.broken("OpenCode 2 event stream could not reconnect"); return; }
-      this.mcpAdded = false; recoveryBuffer = []; stream = replacement;
+      this.mcpAdded = false; this.externalMcpOwned.clear(); recoveryBuffer = []; stream = replacement;
     }
   }
   // adapter.ts:2290-2550: subscribe first, then backfill from the owned prompt and reconcile requests.
@@ -700,9 +702,65 @@ export class OpenCode2Session implements EngineSession {
     this.host.emit({ type: "request_opened", turnId: turn.id, key: form.id, itemId: form.id, kind: "question", summary: "OpenCode question", item: item(base, "user_input_request", { requestId: form.id, questions: mapped.questions }) });
   }
   private async ensureMcp() {
-    if (!this.params.mcp || this.mcpAdded) return;
-    await bounded(10_000, this.shutdownSignal.signal, (signal) => this.runtime.client.mcp.add({ server: goatMcpServerName(this.params.threadId), location: { directory: this.params.cwd }, config: goatRemoteMcpConfig(this.params.mcp!.url, `Bearer ${this.params.mcp!.bearerToken}`) }, { signal }));
-    this.mcpAdded = true; this.mcpOwned = true; this.mcpFresh = true;
+    if (this.mcpAdded) return;
+    const goatName = goatMcpServerName(this.params.threadId);
+    const goatNameLower = goatName.toLowerCase();
+    const isReservedExternalMcpName = (name: string) => {
+      const lower = name.toLowerCase();
+      return (
+        lower === goatNameLower ||
+        /^goat([-_]|$)/.test(lower) ||
+        /^cua-driver(-|$)/.test(lower) ||
+        /^t3-code(-|$)/.test(lower)
+      );
+    };
+    const isExternalServer = Boolean(externalServerUrl(this.params));
+    let addedAny = false;
+    if (isExternalServer) {
+      if ((this.params.externalMcpServers ?? []).some((ext) => !isReservedExternalMcpName(ext.providerName))) {
+        this.host.log("warn", "Skipping external MCP servers on external OpenCode 2 server");
+      }
+    } else {
+      for (const ext of this.params.externalMcpServers ?? []) {
+        if (isReservedExternalMcpName(ext.providerName)) continue;
+        if (this.externalMcpOwned.has(ext.providerName)) continue;
+        try {
+          await bounded(10_000, this.shutdownSignal.signal, (signal) =>
+            this.runtime.client.mcp.add(
+              {
+                server: ext.providerName,
+                location: { directory: this.params.cwd },
+                config: externalOpenCodeMcpConfig(ext),
+              },
+              { signal },
+            ),
+          );
+          this.externalMcpOwned.add(ext.providerName);
+          addedAny = true;
+        } catch (error) {
+          if (this.closed || this.shutdownSignal.signal.aborted) return;
+          const detail = error instanceof Error ? error.message : String(error);
+          this.host.log("warn", `OpenCode 2 could not add external MCP server "${ext.providerName}": ${detail}`);
+        }
+      }
+    }
+    if (this.params.mcp) {
+      // Built-in GOAT MCP server is added LAST so it always wins and remains fatal on failure.
+      await bounded(10_000, this.shutdownSignal.signal, (signal) =>
+        this.runtime.client.mcp.add(
+          {
+            server: goatName,
+            location: { directory: this.params.cwd },
+            config: goatRemoteMcpConfig(this.params.mcp!.url, `Bearer ${this.params.mcp!.bearerToken}`),
+          },
+          { signal },
+        ),
+      );
+      this.mcpOwned = true;
+      addedAny = true;
+    }
+    this.mcpAdded = true;
+    if (addedAny) this.mcpFresh = true;
   }
   async setConfig(settings: TurnSettings) {
     if (this.closed) throw new HelperError("transport", "OpenCode 2 session is closed");
@@ -911,8 +969,25 @@ export class OpenCode2Session implements EngineSession {
     if (turn?.admitted) { turn.stopping = false; this.finish(turn, { type: "interrupted" }); if (this.active === turn) await turn.finished.promise; }
     else if (turn) { turn.admissionCancelled.resolve(); this.active = undefined; }
     try { if (turn) await bounded(5_000, undefined, (signal) => this.runtime.client.session.interrupt({ sessionID: this.engineRef }, { signal })); } catch { this.host.log("warn", "OpenCode 2 could not confirm shutdown interruption"); }
-    try { if (this.mcpOwned) await bounded(5_000, undefined, (signal) => this.runtime.client.mcp.remove({ server: goatMcpServerName(this.params.threadId), location: { directory: this.params.cwd } }, { signal })); }
-    catch { this.host.log("warn", "OpenCode 2 could not remove its MCP registration"); }
-    finally { await this.closeRuntime(); }
+    try {
+      if (this.mcpOwned) {
+        try {
+          await bounded(5_000, undefined, (signal) =>
+            this.runtime.client.mcp.remove({ server: goatMcpServerName(this.params.threadId), location: { directory: this.params.cwd } }, { signal }),
+          );
+        } catch {
+          this.host.log("warn", "OpenCode 2 could not remove its MCP registration");
+        }
+      }
+      for (const server of this.externalMcpOwned) {
+        try {
+          await bounded(5_000, undefined, (signal) =>
+            this.runtime.client.mcp.remove({ server, location: { directory: this.params.cwd } }, { signal }),
+          );
+        } catch {
+          this.host.log("warn", `OpenCode 2 could not remove external MCP registration "${server}"`);
+        }
+      }
+    } finally { await this.closeRuntime(); }
   }
 }

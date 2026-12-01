@@ -454,3 +454,83 @@ fn a_running_goat_call_shows_its_target_without_metadata() {
     assert_eq!(v["input"], json!({"path": "html.render"}));
     assert!(v.get("outputMeta").is_none());
 }
+
+#[test]
+fn goat_direct_goat_call_extracts_target_and_preserves_screen_and_secret_redaction() {
+    let page = json!({"attachmentId": "att-1", "title": "Report", "height": 400});
+    let envelope = json!({"status": "ok", "value": {"htmlRender": page, "message": "Rendered"}});
+    let run = |arguments: Value| {
+        let item: ThreadItem = serde_json::from_value(json!({
+            "type": "mcpToolCall",
+            "id": "m",
+            "server": "goat-direct",
+            "tool": "goat_call",
+            "status": "completed",
+            "arguments": arguments,
+            "result": {
+                "content": [{"type": "text", "text": envelope.to_string()}],
+                "structuredContent": envelope,
+            }
+        }))
+        .unwrap();
+        let thread = ThreadId::from("thread");
+        let context = ItemContext {
+            thread_id: &thread,
+            codex_thread_id: "codex-thread",
+            turn_id: "turn",
+            ordinal: 0,
+            started_at_ms: None,
+            completed_at_ms: 1000,
+        };
+        let mut projected = completed_item(&item, &context).unwrap();
+        projected.redact_screen_tool();
+        serde_json::to_value(projected).unwrap()
+    };
+
+    // Known non-screen target on `goat-direct`: preserves target + outputMeta, drops raw args.
+    let html = run(json!({
+        "path": "html.render",
+        "args": {"html": "<p>private page body</p>", "apiKey": "secret-value"}
+    }));
+    assert_eq!(html["toolName"], "goat-direct.goat_call");
+    assert_eq!(html["input"], json!({"path": "html.render"}));
+    assert_eq!(html["outputMeta"], json!({"htmlRender": page}));
+    assert!(!html.to_string().contains("secret-value"));
+    assert!(!html.to_string().contains("private page body"));
+
+    // Nested non-screen dispatcher on `goat-direct` survives screen redaction.
+    let nested = run(json!({
+        "path": "surface.call",
+        "args": {"path": "html.render", "args": {"html": "private"}}
+    }));
+    assert_eq!(nested["toolName"], "goat-direct.goat_call");
+    assert_eq!(nested["input"], json!({"path": "html.render"}));
+    assert_eq!(nested["outputMeta"], json!({"htmlRender": page}));
+
+    // Screen targets and ambiguous/unresolved dispatchers on `goat-direct` are redacted fail-closed.
+    for arguments in [
+        json!({"path": "screen.run", "args": {"code": "private"}}),
+        json!({"path": "surface.call", "args": {"path": "screen.run", "args": {"code": "private"}}}),
+        json!({"path": "surface.call"}),
+        json!({"path": "html.render", "name": "screen.run"}),
+    ] {
+        let redacted = run(arguments);
+        assert_eq!(redacted["toolName"], "goat_screen_run");
+        assert_eq!(redacted["title"], "Screen tool");
+        assert!(redacted.get("outputMeta").is_none());
+        assert!(redacted["input"].is_null());
+    }
+
+    // Other tools on `goat-direct` (such as `goat_describe`) never retain raw arguments.
+    let describe = project(json!({
+        "type": "mcpToolCall",
+        "id": "m",
+        "server": "goat-direct",
+        "tool": "goat_describe",
+        "status": "completed",
+        "arguments": {"query": "secret-query"}
+    }));
+    assert_eq!(describe["toolName"], "goat-direct.goat_describe");
+    assert_eq!(describe["input"], Value::Null);
+    assert!(!describe.to_string().contains("secret-query"));
+}
