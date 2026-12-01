@@ -1,7 +1,7 @@
 // Seam (lane F): replaces v1 apps/web/src/state/queries.ts @916b5cc. v1 queries.ts holds the environment query atoms. Lifted code imports
 // this type (copied verbatim) and, since P3-R 2b, useTurnItemDetail for v1's expanded inspector, read through GOAT 2's get_turn_item.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { type EnvironmentId, type IsoDateTime, MessageId, type OrchestrationV2GetTurnItemResult, type ProjectEntry, ProjectId, ThreadId, type TurnItemId } from "@goat/contracts";
+import { type EnvironmentId, type IsoDateTime, MessageId, type OrchestrationV2GetTurnItemResult, type ProjectEntry, type ProjectEntryKind, ProjectId, ThreadId, type TurnItemId } from "@goat/contracts";
 import {
   visibleThreadSearch,
   type EnvironmentThreadSearchMatch,
@@ -13,10 +13,13 @@ import { useEnvironmentQuery } from "../../state/query";
 import { turnItemDetailFamily, turnItemDetailKey } from "../goat2/timeline/hostItems";
 import type { AsyncResult, Atom } from "effect/reactivity";
 import type { VcsListRefsInput, VcsListRefsResult, VcsRef } from "@goat/contracts";
+import { useFilesystemReadAccess } from "./filesystem";
 import { goat2RefsRevision, listGoat2Refs, subscribeGoat2Refs } from "./vcs";
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { HostClient } from "../../../host/client.ts";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
+import { searchWorkspaceEntries } from "../goat2/files/hostFiles";
 import { usePalettePort } from "../goat2/palette/palettePort";
 import {
   resolveHostThreadSearcher,
@@ -111,27 +114,182 @@ export function useTurnItemDetail(
   );
 }
 
-// Lane P3-F: the Files tab's path search. v1 asks the environment's search index (state/queries.ts:302-354); GOAT 2's
-// search index (`apps/engine-helper`, PRD part3/files.md decision 2) is the next P3-F slice. Until then this returns
-// no matches, so the lifted FileBrowserPanel searches the folders it has listed, as v1 does for a host folder
-// (FileBrowserPanel.tsx `hostFolder`: "search only loaded folders"). While a query is typed it reports that scope as
-// its error, which also keeps the panel from saying "No matching files" about folders it never opened.
-const SEARCH_SCOPE_NOTE = "Search covers the folders opened so far; searching the whole workspace is planned.";
-const NO_PROJECT_ENTRIES: readonly ProjectEntry[] = [];
-const noRefresh = () => {};
+// Lane P3-F / local parity sweep: the Files tab & file picker path search. Mirrors v1 useProjectPathSearch
+// (state/queries.ts:302-354) over GOAT 2's live workspace_search_entries RPC (hostFiles.ts searchWorkspaceEntries):
+// debounced (120 ms), cancellation-safe for stale queries, respects useFilesystemReadAccess, and supports refresh().
+const PROJECT_PATH_SEARCH_DEBOUNCE_MS = 120;
+const NO_PROJECT_ENTRIES: ReadonlyArray<ProjectEntry> = [];
+
+export interface ProjectPathSearchTarget {
+  readonly environmentId: EnvironmentId | null;
+  readonly cwd: string | null;
+  readonly query: string | null;
+  readonly kind?: ProjectEntryKind | undefined;
+  readonly imageOnly?: boolean | undefined;
+}
+
 export function useProjectPathSearch(
-  target: { readonly environmentId: EnvironmentId | null; readonly cwd: string | null; readonly query: string | null },
-  _limit: number,
-  _options?: { readonly allowEmptyQuery?: boolean },
+  target: ProjectPathSearchTarget,
+  limit: number,
+  options?: { readonly allowEmptyQuery?: boolean },
 ) {
-  return {
+  const allowEmptyQuery = options?.allowEmptyQuery === true;
+  const normalizedQuery = target.query == null ? null : target.query.trim();
+  const normalizedTarget: ProjectPathSearchTarget = {
+    environmentId: target.environmentId,
+    cwd: target.cwd,
+    query: normalizedQuery,
+    kind: target.kind,
+    imageOnly: target.imageOnly,
+  };
+  const fileAccess = useFilesystemReadAccess(normalizedTarget.environmentId);
+  const { canReadFiles } = fileAccess;
+  const client = useOptionalHostClient();
+
+  const hasTarget =
+    normalizedTarget.environmentId !== null &&
+    normalizedTarget.cwd !== null &&
+    normalizedTarget.query !== null &&
+    (allowEmptyQuery || normalizedTarget.query.length > 0);
+  const clampedQuery =
+    normalizedTarget.query === null
+      ? ""
+      : normalizedTarget.query.slice(0, 256).replace(/[\uD800-\uDBFF]$/, "");
+  const targetKey =
+    hasTarget && normalizedTarget.environmentId !== null && normalizedTarget.cwd !== null
+      ? JSON.stringify([
+          normalizedTarget.environmentId,
+          normalizedTarget.cwd,
+          clampedQuery,
+          limit,
+          normalizedTarget.kind ?? null,
+          normalizedTarget.imageOnly === true,
+        ])
+      : null;
+
+  const [refreshNonce, setRefreshNonce] = useState(0);
+  const lastRefreshNonceRef = useRef(0);
+  const lastTargetKeyRef = useRef<string | null>(null);
+  const [state, setState] = useState<{
+    readonly key: string | null;
+    readonly client: HostClient | null;
+    readonly refreshNonce: number;
+    readonly target: ProjectPathSearchTarget;
+    readonly entries: ReadonlyArray<ProjectEntry>;
+    readonly error: string | null;
+    readonly truncated: boolean;
+  }>({
+    key: null,
+    client: null,
+    refreshNonce: 0,
+    target: normalizedTarget,
     entries: NO_PROJECT_ENTRIES,
-    error: (target.query?.trim() ? SEARCH_SCOPE_NOTE : null) as string | null,
-    isPending: false,
-    searchedTarget: target,
-    searchedQuery: target.query?.trim() ?? "",
+    error: null,
     truncated: false,
-    refresh: noRefresh,
+  });
+
+  // ratchet-allow react-effect-hooks -- debounces and cancels live workspace_search_entries RPC requests on target or refresh changes
+  useEffect(() => {
+    const isRefreshOnly =
+      lastRefreshNonceRef.current !== refreshNonce && lastTargetKeyRef.current === targetKey;
+    lastRefreshNonceRef.current = refreshNonce;
+    lastTargetKeyRef.current = targetKey;
+    if (targetKey === null || !canReadFiles || fileAccess.isPending || normalizedTarget.cwd === null) {
+      return;
+    }
+    let cancelled = false;
+    const cwd = normalizedTarget.cwd;
+    const kind = normalizedTarget.kind;
+    const imageOnly = normalizedTarget.imageOnly;
+    const capturedTarget: ProjectPathSearchTarget = {
+      environmentId: normalizedTarget.environmentId,
+      cwd,
+      query: normalizedTarget.query,
+      kind,
+      imageOnly,
+    };
+    const runSearch = () => {
+      void searchWorkspaceEntries(
+        {
+          cwd,
+          query: clampedQuery,
+          limit,
+          ...(kind ? { kind } : {}),
+          ...(imageOnly ? { imageOnly: true } : {}),
+        },
+        client,
+      ).then(
+        (result) => {
+          if (cancelled) return;
+          setState({
+            key: targetKey,
+            client,
+            refreshNonce,
+            target: capturedTarget,
+            entries: result.entries,
+            error: null,
+            truncated: result.truncated,
+          });
+        },
+        (err: unknown) => {
+          if (cancelled) return;
+          setState({
+            key: targetKey,
+            client,
+            refreshNonce,
+            target: capturedTarget,
+            entries: NO_PROJECT_ENTRIES,
+            error:
+              err instanceof Error && err.message.trim().length > 0
+                ? err.message
+                : "Workspace entries could not be searched.",
+            truncated: false,
+          });
+        },
+      );
+    };
+    if (isRefreshOnly) {
+      runSearch();
+      return () => {
+        cancelled = true;
+      };
+    }
+    const timer = globalThis.setTimeout(runSearch, PROJECT_PATH_SEARCH_DEBOUNCE_MS);
+    return () => {
+      cancelled = true;
+      globalThis.clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- restart debounced search only when normalized target, access, client, or refresh nonce changes
+  }, [targetKey, canReadFiles, fileAccess.isPending, client, refreshNonce]);
+
+  const settled =
+    targetKey !== null &&
+    canReadFiles &&
+    !fileAccess.isPending &&
+    state.key === targetKey &&
+    state.client === client &&
+    state.refreshNonce === refreshNonce;
+  const searchedTarget =
+    hasTarget && state.key !== null && state.client === client ? state.target : normalizedTarget;
+
+  return {
+    entries: settled ? state.entries : NO_PROJECT_ENTRIES,
+    error:
+      !hasTarget || fileAccess.isPending
+        ? null
+        : canReadFiles
+          ? settled
+            ? state.error
+            : null
+          : (fileAccess.error ?? "This connection cannot search host files."),
+    isPending: hasTarget && (fileAccess.isPending || (canReadFiles && !settled)),
+    searchedTarget,
+    searchedQuery: searchedTarget.query ?? "",
+    truncated: settled ? state.truncated : false,
+    refresh: () => {
+      if (targetKey === null || !canReadFiles || fileAccess.isPending) return;
+      setRefreshNonce((n) => n + 1);
+    },
   };
 }
 

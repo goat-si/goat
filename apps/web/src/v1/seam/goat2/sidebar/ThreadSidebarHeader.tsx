@@ -16,6 +16,7 @@ import { useRef, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent 
 import type { Project as WireProject } from "@goat2/contracts-rs";
 import { ThreadId } from "@goat/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
+import { useOptionalHostClient } from "../../../../host/HostProvider";
 import { openThreadFindOnQuery, type PendingThreadFind } from "../../../components/chat/threadFindStore";
 import { FolderIcon } from "../../../components/solar";
 import { SidebarProjectScope } from "../../../components/sidebar/SidebarProjectScope";
@@ -24,10 +25,19 @@ import type { SidebarRouteReveal } from "../../../components/sidebar/routeReveal
 import { SidebarProvider } from "../../../components/ui/sidebar";
 import { SidebarMenuButton } from "../../../components/ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
+import { shortcutLabelForCommand } from "../../../keybindings";
+import { selectProjectGroupingSettings } from "../../../logicalProject";
+import { useClientSettings } from "../../hooks/useSettings";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
+import { useResolvedKeybindings } from "../keybindingsStore";
 import { openCommandPalette } from "../../../commandPaletteBus";
 import { useNavigate } from "../../npm/tanstack-react-router";
+import type { Goat2SidebarCard } from "./cardShell";
 import { environmentProjectsOf, sidebarProjectGroupsOf } from "./sidebarProjects";
+
+const NO_HOST_SUBSCRIBE = () => () => {};
+const EMPTY_HOST_CARDS: Readonly<Record<string, Goat2SidebarCard>> = {};
+const READ_EMPTY_HOST_CARDS = () => EMPTY_HOST_CARDS;
 
 interface SidebarSearchState {
   readonly query: string;
@@ -180,8 +190,22 @@ export function ThreadSidebarHeader(props: {
   const search = useThreadSidebarSearch();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const navigate = useNavigate();
-  const groups = sidebarProjectGroupsOf(environmentProjectsOf(props.projects));
+  const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
+  const projectSortOrder = useClientSettings((s) => s.sidebarProjectSortOrder);
+  const keybindings = useResolvedKeybindings();
+  const hostClient = useOptionalHostClient();
+  const hostCards = useSyncExternalStore(
+    hostClient ? hostClient.subscribe : NO_HOST_SUBSCRIBE,
+    hostClient ? () => hostClient.getSnapshot().state.cards : READ_EMPTY_HOST_CARDS,
+    READ_EMPTY_HOST_CARDS,
+  );
+  const groups = sidebarProjectGroupsOf(environmentProjectsOf(props.projects), {
+    grouping: projectGroupingSettings,
+    sortOrder: projectSortOrder,
+    cards: hostCards,
+  });
   const scoped = groups.filter((g) => search.scopeKeys.includes(g.projectKey));
+  const newThreadShortcutLabel = shortcutLabelForCommand(keybindings, "chat.new");
   const isSearching = search.query.trim().length > 0;
   const active = activeResultIndex(search);
   const unavailable = props.projectsUnavailable ?? null;
@@ -251,7 +275,7 @@ export function ThreadSidebarHeader(props: {
         projectScope={projectScope}
         onNewThread={() => props.onNewThread()}
         newThreadDisabled={false}
-        newThreadShortcutLabel={null}
+        newThreadShortcutLabel={newThreadShortcutLabel}
         newThreadInProjectShortcutLabel={null}
         showNewThreadInProjectHint={false}
         searchInputRef={inputRef}

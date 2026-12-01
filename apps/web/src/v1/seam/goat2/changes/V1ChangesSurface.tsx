@@ -6,7 +6,7 @@
 import { ThreadId, type RunId } from "@goat/contracts";
 import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
 import { isTestChangedFile } from "@goat/shared/changedFileKind";
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useClient, useThread } from "../../../../host/HostProvider.tsx";
 import type { DiffFileStat } from "../../../../host/wire.ts";
 import { isImeComposingEvent } from "../../../../ui-state/ime.ts";
@@ -25,6 +25,7 @@ import {
   useGoat2DiffList,
 } from "../../state/review";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
+import { useWorkspaceMutationRevision } from "../files/hostFiles";
 import {
   countChangesByStatus,
   filterChangeFiles,
@@ -59,18 +60,6 @@ const STATUS_BADGE: Record<NormalizedChangeStatus, { readonly code: string; read
   modified: { code: "M", className: "text-amber-600 dark:text-amber-400" },
   deleted: { code: "D", className: "text-rose-600 dark:text-rose-400" },
 };
-
-function scrollDiffContainerIntoView(root: HTMLElement | null, filePath: string): boolean {
-  if (!root) return false;
-  for (const container of root.querySelectorAll("diffs-container")) {
-    const title = container.shadowRoot?.querySelector("[data-title]")?.textContent?.trim();
-    if (title === filePath) {
-      container.scrollIntoView({ block: "start" });
-      return true;
-    }
-  }
-  return false;
-}
 
 export interface ChangesFilterToolbarProps {
   readonly threadId: string;
@@ -228,7 +217,6 @@ export function ChangesFilterToolbar({
 
 export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string; cwd: string | null; visible: boolean }) {
   const client = useClient();
-  const surfaceRef = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => installReviewHost(client), [client]);
   // Each time the connection opens again, reads that failed while it was down are read again (review r1 P2).
   const connection = useSyncExternalStore(client.subscribe, () => client.getSnapshot().connection);
@@ -242,8 +230,14 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
   const threadKey = scopedThreadKey(threadRef);
   const thread = useThread(threadId);
   const activeRunId = (thread.activeRunId ?? null) as RunId | null;
-  // A run starting or ending is a new workspace revision: the list reads again (v1 workspaceMutationId).
-  const revision = activeRunId ?? thread.lastRun?.finishedAt ?? null;
+  const workspaceMutationRevision = useWorkspaceMutationRevision(client, cwd);
+  // A run starting/ending, git action (commit/push/PR), Files tab save, or debounced workspace_changed
+  // is a new workspace revision: the list reads again (v1 workspaceMutationId).
+  const runRevision = activeRunId ?? thread.lastRun?.finishedAt ?? null;
+  const revision =
+    workspaceMutationRevision > 0
+      ? `${runRevision ?? ""}:m${workspaceMutationRevision}`
+      : runRevision;
 
   const storedSelection = useDiffPanelStore((state) =>
     selectThreadDiffPanelSelection(state.byThreadKey, threadRef),
@@ -284,17 +278,25 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
     hideGenerated: filter.hideGenerated,
   });
 
+  const revealScopeKey = `${hostScope ?? "tool-call"}:${selectedRunId ?? ""}:${selectedBaseRef ?? ""}`;
+  const [revealRequest, setRevealRequest] = useState<{
+    readonly scope: string;
+    readonly filePath: string;
+    readonly requestId: number;
+  } | null>(null);
+  const activeRevealRequest =
+    revealRequest && revealRequest.scope === revealScopeKey ? revealRequest : null;
+
   const handleSelectFile = (filePath: string) => {
-    if (diffSelection.kind === "turn" && !threadScope) {
-      useDiffPanelStore.getState().selectTurn(threadRef, diffSelection.turnId, filePath);
-      return;
-    }
-    scrollDiffContainerIntoView(surfaceRef.current, filePath);
+    setRevealRequest((previous) => ({
+      scope: revealScopeKey,
+      filePath,
+      requestId: (previous?.requestId ?? 0) + 1,
+    }));
   };
 
   return (
     <div
-      ref={surfaceRef}
       className="flex min-h-0 flex-1 flex-col"
       data-changes-filter-active={filterActive ? "true" : "false"}
     >
@@ -317,6 +319,7 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
             threadRef={threadRef}
             cwd={cwd}
             activeRunId={activeRunId}
+            revealFileRequest={activeRevealRequest}
           />
         </Suspense>
       </div>

@@ -10,7 +10,7 @@ import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
 import { RAIL_WIDTH, SharedTitlebarControls, TITLEBAR_CONTROLS_LEFT, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
 import { useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { confirmDialog, createV1ThreadChipInsertion, getThreadConfirmations, isConfirmDialogActive, reviewComments as lineComments, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, openThreadPullRequest, resetNewThreadWorkspace, sideChat, SidebarResizeHandle, ThreadSidebarHeader, ThreadHeaderBreadcrumb, ThreadSidebarList, useComposerAttachmentUploads, useFollowUpBehavior, useNewThreadTarget, prepareThreadShells, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1GitActionsControl, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadDetailsPopover, V1ThreadPrChip, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
+import { confirmDialog, createV1ThreadChipInsertion, getThreadConfirmations, isConfirmDialogActive, reviewComments as lineComments, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, openThreadPullRequest, resetNewThreadWorkspace, sideChat, SidebarResizeHandle, ThreadSidebarHeader, ThreadHeaderBreadcrumb, ThreadSidebarList, toggleThreadDiffPanel, useComposerAttachmentUploads, useFollowUpBehavior, useNewThreadTarget, prepareThreadShells, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1GitActionsControl, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadDetailsPopover, V1ThreadPrChip, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
 import type { ChatAttachmentInput, RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
@@ -575,6 +575,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             threadId={selected.id}
             gitCwd={selected.engine.cwd}
             displayMode="toolbar"
+            workspaceMutationId={`${selected.activeRunId ?? selected.latestRunCompletedAt ?? ""}`}
+            onOpenChanges={() => toggleThreadDiffPanel(selected.id)}
             onOpenPullRequest={(summary) => openThreadPullRequest(selected.id, summary)}
           />
         </>

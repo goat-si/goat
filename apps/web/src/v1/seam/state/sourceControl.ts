@@ -14,6 +14,9 @@ import { AsyncResult, Atom } from "effect/reactivity";
 
 const unavailable = new Error("Cloning remote repositories is not available in GOAT 2 yet.");
 
+/** Remote source-control discovery & repository cloning are not wired in GOAT 2 yet. */
+export const REMOTE_PROJECT_CLONE_SUPPORTED: boolean = false;
+
 const EMPTY_DISCOVERY = Atom.make<AsyncResult.AsyncResult<SourceControlDiscoveryResult, Error>>(
   AsyncResult.initial(false),
 );

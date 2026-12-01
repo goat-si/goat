@@ -17,6 +17,7 @@ import { setGoat2RefsClient } from "../state/vcs";
 import { NEW_THREAD_DETAILS_HANDLE, newThreadDetailsAnchor, setNewThreadDetailsPresentation } from "./newThreadDetails";
 import { ChatCanvas } from "../../components/chat/ChatCanvas";
 import { ThreadDetailsPanel } from "../../components/chat/ThreadDetailsPanel";
+import { toastManager } from "../../components/ui/toast";
 import type { EnvironmentOption } from "../../components/BranchToolbar.logic";
 import type { DraftId } from "../composerDraftStore";
 import { V1Boundary } from "../V1Boundary";
@@ -85,7 +86,16 @@ export function NewThreadCanvas({ children }: { readonly children: ReactNode }) 
           startFromOrigin={draft.workspace.startFromOrigin}
           onStartFromOriginChange={(startFromOrigin) => setNewThreadWorkspace({ startFromOrigin })}
           onComposerFocusRequest={() => composerHandleRef.current?.focusAtEnd()}
-          onRunProjectScript={() => {}}
+          onRunProjectScript={(script) => {
+            // New-thread drafts have no started thread or terminal drawer yet (ThreadMode mounts V1ThreadTerminal only
+            // once a thread exists): inform the user and focus the composer instead of silently ignoring the click.
+            toastManager.add({
+              type: "info",
+              title: `Start a thread to run "${script.name}"`,
+              description: "Send a message to start this thread, then run project scripts in its terminal.",
+            });
+            composerHandleRef.current?.focusAtEnd();
+          }}
           onAddProjectScript={actions.add}
           onUpdateProjectScript={actions.update}
           onDeleteProjectScript={actions.delete}

@@ -2,7 +2,8 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ProjectId } from "@goat/contracts";
+import { EnvironmentId, ProjectId, type ProjectEntry } from "@goat/contracts";
+import type { ProjectSearchEntriesInput } from "@goat2/contracts-rs";
 import type { ThreadSearchScope } from "@goat/client-runtime/state/thread-search";
 import { HostClient } from "../../../host/client.ts";
 import { demoWorld } from "../../../host/demoWorld.ts";
@@ -11,12 +12,17 @@ import { HostProvider } from "../../../host/HostProvider.tsx";
 import { memoryStorage } from "../../../host/outbox.ts";
 import { OfflineTransport } from "../../../host/transport.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment.ts";
+import { setGoat2FilesClient } from "../goat2/files/hostFiles.ts";
 import { clearPalettePortStateForTests, installPalettePort } from "../goat2/palette/palettePort.ts";
 import type {
   HostThreadSearcher,
   PaletteThreadSearchRequest,
 } from "../goat2/palette/search.ts";
-import { useThreadSearch } from "./queries.ts";
+import {
+  useProjectPathSearch,
+  useThreadSearch,
+  type ProjectPathSearchTarget,
+} from "./queries.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -536,5 +542,351 @@ describe("useThreadSearch seam (queries.ts)", () => {
     expect(searcherB).toHaveBeenCalledTimes(1);
     expect(latest?.isPending).toBe(false);
     expect(latest?.matches.map((m) => m.threadId)).toEqual(["t-from-b"]);
+  });
+});
+
+type PathSearchOutput = ReturnType<typeof useProjectPathSearch>;
+
+describe("useProjectPathSearch seam (queries.ts)", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    clearPalettePortStateForTests();
+    setGoat2FilesClient(null);
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+    setGoat2FilesClient(null);
+    clearPalettePortStateForTests();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  function makeFakeSearchClient(
+    impl: (input: ProjectSearchEntriesInput) => Promise<{
+      readonly ok: boolean;
+      readonly value?: {
+        readonly workspaceSearchEntries?: {
+          readonly entries: ReadonlyArray<ProjectEntry>;
+          readonly truncated: boolean;
+        };
+      };
+      readonly error?: { readonly message?: string };
+    }>,
+  ) {
+    const workspaceSearchEntries = vi.fn(impl);
+    return {
+      client: { workspaceSearchEntries } as unknown as HostClient,
+      workspaceSearchEntries,
+    };
+  }
+
+  it("skips RPC on empty/whitespace queries by default and supports allowEmptyQuery with kind/imageOnly", async () => {
+    const { client, workspaceSearchEntries } = makeFakeSearchClient(async (input) => ({
+      ok: true,
+      value: {
+        workspaceSearchEntries: {
+          entries: [{ path: `match/${input.query || "recent"}.png`, kind: "file" }],
+          truncated: false,
+        },
+      },
+    }));
+
+    let latest: PathSearchOutput | null = null;
+    function Harness({
+      target,
+      limit,
+      allowEmptyQuery,
+    }: {
+      target: ProjectPathSearchTarget;
+      limit: number;
+      allowEmptyQuery?: boolean;
+    }) {
+      latest = useProjectPathSearch(
+        target,
+        limit,
+        allowEmptyQuery !== undefined ? { allowEmptyQuery } : undefined,
+      );
+      return null;
+    }
+
+    const renderWith = async (
+      target: ProjectPathSearchTarget,
+      limit = 200,
+      allowEmptyQuery?: boolean,
+    ) => {
+      await act(async () => {
+        root.render(
+          createElement(HostProvider, {
+            value: { client, now: () => new Date(), desktop: false, build: null },
+            children: createElement(Harness, { target, limit, allowEmptyQuery }),
+          }),
+        );
+      });
+    };
+
+    await renderWith({ environmentId: GOAT2_ENVIRONMENT_ID, cwd: "/repo", query: "   " });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    expect(workspaceSearchEntries).not.toHaveBeenCalled();
+    expect(latest?.entries).toEqual([]);
+    expect(latest?.error).toBeNull();
+    expect(latest?.isPending).toBe(false);
+    expect(latest?.truncated).toBe(false);
+
+    await renderWith(
+      {
+        environmentId: GOAT2_ENVIRONMENT_ID,
+        cwd: "/repo",
+        query: "",
+        kind: "file",
+        imageOnly: true,
+      },
+      50,
+      true,
+    );
+    expect(latest?.isPending).toBe(true);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(150);
+    });
+    expect(workspaceSearchEntries).toHaveBeenCalledTimes(1);
+    expect(workspaceSearchEntries).toHaveBeenCalledWith({
+      cwd: "/repo",
+      query: "",
+      limit: 50,
+      kind: "file",
+      imageOnly: true,
+    });
+    expect(latest?.entries).toEqual([{ path: "match/recent.png", kind: "file" }]);
+    expect(latest?.isPending).toBe(false);
+    expect(latest?.error).toBeNull();
+  });
+
+  it("debounces rapid queries, discards stale out-of-order responses, and cancels when cleared", async () => {
+    const resolvers = new Map<
+      string,
+      (value: {
+        readonly ok: true;
+        readonly value: {
+          readonly workspaceSearchEntries: {
+            readonly entries: ReadonlyArray<ProjectEntry>;
+            readonly truncated: boolean;
+          };
+        };
+      }) => void
+    >();
+    const { client, workspaceSearchEntries } = makeFakeSearchClient(
+      (input) =>
+        new Promise((resolve) => {
+          resolvers.set(input.query, resolve);
+        }),
+    );
+
+    let latest: PathSearchOutput | null = null;
+    function Harness({ query }: { query: string }) {
+      latest = useProjectPathSearch({ environmentId: GOAT2_ENVIRONMENT_ID, cwd: "/repo", query }, 200);
+      return null;
+    }
+    const renderQuery = async (query: string) => {
+      await act(async () => {
+        root.render(
+          createElement(HostProvider, {
+            value: { client, now: () => new Date(), desktop: false, build: null },
+            children: createElement(Harness, { query }),
+          }),
+        );
+      });
+    };
+
+    // Rapid typing within 120ms only sends the final query.
+    await renderQuery("a");
+    expect(latest?.isPending).toBe(true);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    await renderQuery("ap");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    await renderQuery("app");
+    expect(workspaceSearchEntries).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120);
+    });
+    expect(workspaceSearchEntries).toHaveBeenCalledTimes(1);
+    expect(workspaceSearchEntries).toHaveBeenLastCalledWith({
+      cwd: "/repo",
+      query: "app",
+      limit: 200,
+    });
+    expect(latest?.isPending).toBe(true);
+
+    // Start a second query while "app" is still in flight.
+    await renderQuery("button");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120);
+    });
+    expect(workspaceSearchEntries).toHaveBeenCalledTimes(2);
+
+    // Resolve the newer "button" query first, then the stale "app" query.
+    await act(async () => {
+      resolvers.get("button")?.({
+        ok: true,
+        value: {
+          workspaceSearchEntries: {
+            entries: [{ path: "src/Button.tsx", kind: "file" }],
+            truncated: true,
+          },
+        },
+      });
+    });
+    expect(latest?.isPending).toBe(false);
+    expect(latest?.entries).toEqual([{ path: "src/Button.tsx", kind: "file" }]);
+    expect(latest?.truncated).toBe(true);
+    expect(latest?.searchedQuery).toBe("button");
+
+    await act(async () => {
+      resolvers.get("app")?.({
+        ok: true,
+        value: {
+          workspaceSearchEntries: {
+            entries: [{ path: "src/App.tsx", kind: "file" }],
+            truncated: false,
+          },
+        },
+      });
+    });
+    // Stale "app" result must NOT overwrite "button".
+    expect(latest?.entries).toEqual([{ path: "src/Button.tsx", kind: "file" }]);
+    expect(latest?.searchedQuery).toBe("button");
+
+    // Start a third query and clear it before it resolves.
+    await renderQuery("ghost");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120);
+    });
+    await renderQuery("");
+    expect(latest?.isPending).toBe(false);
+    expect(latest?.entries).toEqual([]);
+    expect(latest?.error).toBeNull();
+    await act(async () => {
+      resolvers.get("ghost")?.({
+        ok: true,
+        value: {
+          workspaceSearchEntries: {
+            entries: [{ path: "src/Ghost.tsx", kind: "file" }],
+            truncated: false,
+          },
+        },
+      });
+    });
+    expect(latest?.entries).toEqual([]);
+  });
+
+  it("reports host errors, retries immediately on refresh(), and rejects unknown environments", async () => {
+    let shouldFail = true;
+    const { client, workspaceSearchEntries } = makeFakeSearchClient(async () =>
+      shouldFail
+        ? { ok: false, error: { message: "Index busy" } }
+        : {
+            ok: true,
+            value: {
+              workspaceSearchEntries: {
+                entries: [{ path: "src/index.ts", kind: "file" }],
+                truncated: false,
+              },
+            },
+          },
+    );
+
+    let latest: PathSearchOutput | null = null;
+    function Harness({ envId, query }: { envId: EnvironmentId; query: string }) {
+      latest = useProjectPathSearch({ environmentId: envId, cwd: "/repo", query }, 200);
+      return null;
+    }
+
+    // Unknown environment returns access error without firing RPC.
+    await act(async () => {
+      root.render(
+        createElement(HostProvider, {
+          value: { client, now: () => new Date(), desktop: false, build: null },
+          children: createElement(Harness, { envId: EnvironmentId.make("other-env"), query: "index" }),
+        }),
+      );
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    expect(workspaceSearchEntries).not.toHaveBeenCalled();
+    expect(latest?.error).toBe("This environment is not connected.");
+    expect(latest?.isPending).toBe(false);
+
+    // Live environment surfaces error, then refresh() retries immediately without waiting for debounce.
+    await act(async () => {
+      root.render(
+        createElement(HostProvider, {
+          value: { client, now: () => new Date(), desktop: false, build: null },
+          children: createElement(Harness, { envId: GOAT2_ENVIRONMENT_ID, query: "index" }),
+        }),
+      );
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120);
+    });
+    expect(latest?.error).toBe("Index busy");
+    expect(latest?.entries).toEqual([]);
+    expect(latest?.isPending).toBe(false);
+
+    shouldFail = false;
+    await act(async () => {
+      latest?.refresh();
+    });
+    expect(workspaceSearchEntries).toHaveBeenCalledTimes(2);
+    expect(latest?.error).toBeNull();
+    expect(latest?.entries).toEqual([{ path: "src/index.ts", kind: "file" }]);
+    expect(latest?.isPending).toBe(false);
+  });
+
+  it("clamps queries over 256 characters cleanly without splitting surrogate pairs and works via filesClient fallback", async () => {
+    const { client, workspaceSearchEntries } = makeFakeSearchClient(async () => ({
+      ok: true,
+      value: {
+        workspaceSearchEntries: { entries: [], truncated: false },
+      },
+    }));
+    setGoat2FilesClient(client);
+
+    // 255 'a' + 2-code-unit emoji = 257 UTF-16 code units; slice(0, 256) ends on high surrogate.
+    const longQuery = `${"a".repeat(255)}🚀`;
+
+    let latest: PathSearchOutput | null = null;
+    function Harness() {
+      latest = useProjectPathSearch({ environmentId: GOAT2_ENVIRONMENT_ID, cwd: "/repo", query: longQuery }, 100);
+      return null;
+    }
+
+    await act(async () => {
+      root.render(createElement(Harness));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120);
+    });
+    expect(workspaceSearchEntries).toHaveBeenCalledWith({
+      cwd: "/repo",
+      query: "a".repeat(255),
+      limit: 100,
+    });
+    expect(latest?.isPending).toBe(false);
   });
 });

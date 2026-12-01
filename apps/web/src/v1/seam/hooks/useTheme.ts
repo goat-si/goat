@@ -11,6 +11,10 @@ export type ThemeMode = "system" | "light" | "dark";
 export type ResolvedAppearance = "light" | "dark";
 
 export const THEME_STORAGE_KEY = "goat2:theme";
+/** Named color palettes (Ember, Iris, etc.) are not yet installed in GOAT 2's theme token engine. */
+export const COLOR_PALETTES_SUPPORTED: boolean = false;
+/** Liquid Glass window/surface preset is not applied by GOAT 2's shell yet. */
+export const LIQUID_GLASS_SUPPORTED: boolean = false;
 const MEDIA_QUERY = "(prefers-color-scheme: dark)";
 
 export interface ThemeSnapshot {
@@ -234,7 +238,12 @@ export function setAppearanceMode(next: ThemeMode): boolean {
   return setTheme(next);
 }
 
-export function setThemeHalf(mode: ResolvedAppearance, _themeId: string): boolean {
+export function setThemeHalf(mode: ResolvedAppearance, themeId: string): boolean {
+  if (parseThemeMode(themeId) === null) {
+    // Single-mode named color palettes (e.g. Iris) are not installed in GOAT 2's token engine;
+    // delegate to setTheme(themeId) to show an honest toast rather than silently dropping the palette.
+    return setTheme(themeId);
+  }
   return setTheme(mode);
 }
 

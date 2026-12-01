@@ -1,18 +1,43 @@
-// Seam (lane F, wp8 / thread sidebar): replaces v1 apps/web/src/state/pullRequests.ts @916b5cc. GOAT 2 has no pull request queries yet (PR summaries are Part 3), so there is no detail atom (v1's "no query") and no shared summary.
+// Seam (lane F, wp8 / thread sidebar; wired to GOAT 2 Forge): replaces v1 apps/web/src/state/pullRequests.ts @916b5cc.
+// Bridges linkedPullRequestDetailAtom, useSharedPullRequestSummary, and pullRequestEnvironment.detail to live HostClient / ForgePort
+// (`pull_request_get` and `subscribe_pull_request`) with clean degradation when forge is unavailable or disconnected.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import type { AsyncResult, Atom } from "effect/reactivity";
-import type { EnvironmentId, PullRequestDetail, PullRequestSummary } from "@goat/contracts";
+import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
+import {
+  ProjectId,
+  SourceControlProviderKind,
+  type EnvironmentId,
+  type PullRequestCheck,
+  type PullRequestChecksState,
+  type PullRequestDetail,
+  type PullRequestMergeability,
+  type PullRequestReviewDecision,
+  type PullRequestState,
+  type PullRequestSummary,
+} from "@goat/contracts";
+import type {
+  PullRequestDetail as WirePullRequestDetail,
+  PullRequestRef as WirePullRequestRef,
+  PullRequestSummary as WirePullRequestSummary,
+} from "@goat2/contracts-rs";
+import * as Cause from "effect/Cause";
+import { AsyncResult, Atom } from "effect/reactivity";
+import { useSyncExternalStore } from "react";
+import type { HostClient } from "../../../host/client.ts";
+import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import {
+  pullRequestKey,
+  summaryToRef,
+  useForgePort,
+  type ForgePort,
+} from "../goat2/forge/forgePort";
+import { GOAT2_SCRATCH_ROOT, listedProjects, newThreadProject } from "../goat2/newThreadDraft";
+import { currentPalettePort } from "../goat2/palette/palettePort";
+import { timelineHostAtom } from "../goat2/timeline/hostItems";
 
-export function linkedPullRequestDetailAtom(_input: {
-  readonly environmentId: EnvironmentId;
-  readonly input: unknown;
-}): Atom.Atom<AsyncResult.AsyncResult<PullRequestDetail, never>> | null {
-  return null;
-}
-
-export function useSharedPullRequestSummary(_environmentId: EnvironmentId | null, _reference: unknown): PullRequestSummary | null {
-  return null;
-}
+const PULL_REQUEST_IDLE_TTL_MS = 5_000;
+const DEFAULT_FORGE_HOST = "github.com";
 
 // P3-W (lifted RightPanelTab.tsx, a pull request tab's state icon): v1 state/pullRequests.ts:57-73 verbatim.
 function compareSummaries(current: PullRequestSummary, incoming: PullRequestSummary): number {
@@ -33,11 +58,599 @@ export function newestPullRequestSummary(
   return compareSummaries(current, observed) >= 0 ? observed : current;
 }
 
-// P3-W: v1's pull request query atoms (pullRequests.ts:408). GOAT 2 has no pull request queries until P3-G, so a pull
-// request tab asks for no detail (the tab reads it only when the environment reports the pullRequests capability,
-// which GOAT 2's server config never does: seam state/entities.ts useServerConfigs reports no capabilities).
-export const pullRequestEnvironment = {
-  detail(_input: { readonly environmentId: EnvironmentId; readonly input: unknown }): Atom.Atom<AsyncResult.AsyncResult<PullRequestDetail, never>> | null {
+interface NormalizedPullRequestInput {
+  readonly projectId: ProjectId;
+  readonly host: string;
+  readonly repository: string;
+  readonly number: number;
+  readonly cwd: string | null;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function normalizePullRequestInput(input: unknown): NormalizedPullRequestInput | null {
+  if (!isRecord(input)) return null;
+  const rawRepository = typeof input.repository === "string" ? input.repository.trim() : "";
+  const rawNumber = input.number;
+  if (
+    rawRepository.length === 0 ||
+    typeof rawNumber !== "number" ||
+    !Number.isSafeInteger(rawNumber) ||
+    rawNumber < 1
+  ) {
     return null;
+  }
+  const projectId =
+    typeof input.projectId === "string" && input.projectId.trim().length > 0
+      ? ProjectId.make(input.projectId.trim())
+      : ProjectId.make("forge");
+  let host =
+    typeof input.host === "string" && input.host.trim().length > 0
+      ? input.host.trim().toLowerCase()
+      : null;
+  if (host === null && typeof input.url === "string" && input.url.trim().length > 0) {
+    const parsed = sourceControlClients.parseChangeRequestUrl(input.url)?.link;
+    if (parsed !== undefined) {
+      host = (parsed.authority ?? parsed.host).toLowerCase();
+    }
+  }
+  if (host === null) {
+    const project = listedProjects().find((entry) => entry.id === projectId);
+    const keyHost = project?.repositoryIdentity?.canonicalKey.split("/")[0]?.trim();
+    if (keyHost && keyHost.length > 0) host = keyHost.toLowerCase();
+  }
+  const explicitCwd =
+    typeof input.cwd === "string" && input.cwd.trim().length > 0 ? input.cwd.trim() : null;
+  return {
+    projectId,
+    host: host ?? DEFAULT_FORGE_HOST,
+    repository: rawRepository,
+    number: rawNumber,
+    cwd: explicitCwd,
+  };
+}
+
+function resolveForgeCwd(
+  input: NormalizedPullRequestInput,
+  client: HostClient | null,
+): string | null {
+  if (input.cwd !== null) return input.cwd;
+  const projects = listedProjects();
+  const matched = projects.find((entry) => entry.id === input.projectId);
+  if (matched && matched.workspaceRoot !== GOAT2_SCRATCH_ROOT && matched.workspaceRoot.trim().length > 0) {
+    return matched.workspaceRoot;
+  }
+  const palettePort = currentPalettePort();
+  if (palettePort?.cwd && palettePort.cwd.trim().length > 0) {
+    return palettePort.cwd;
+  }
+  const cards = client?.getSnapshot().state.cards;
+  if (cards && palettePort?.activeThreadId) {
+    const activeWorkspace = cards[palettePort.activeThreadId]?.workspace;
+    const activeCwd = activeWorkspace?.worktreePath ?? activeWorkspace?.root;
+    if (activeCwd && activeCwd.trim().length > 0) return activeCwd;
+  }
+  const currentProject = newThreadProject();
+  if (currentProject.workspaceRoot !== GOAT2_SCRATCH_ROOT && currentProject.workspaceRoot.trim().length > 0) {
+    return currentProject.workspaceRoot;
+  }
+  const firstProject = projects.find(
+    (entry) => entry.workspaceRoot !== GOAT2_SCRATCH_ROOT && entry.workspaceRoot.trim().length > 0,
+  );
+  if (firstProject) return firstProject.workspaceRoot;
+  if (cards) {
+    for (const card of Object.values(cards)) {
+      const cardCwd = card.workspace?.worktreePath ?? card.workspace?.root;
+      if (cardCwd && cardCwd.trim().length > 0) return cardCwd;
+    }
+  }
+  return null;
+}
+
+function normalizePrState(state: string): PullRequestState {
+  if (state === "open" || state === "closed" || state === "merged") return state;
+  return "open";
+}
+
+function normalizeReviewDecision(
+  decision: string | undefined,
+): PullRequestReviewDecision | undefined {
+  if (
+    decision === "approved" ||
+    decision === "changes-requested" ||
+    decision === "review-required"
+  ) {
+    return decision;
+  }
+  return undefined;
+}
+
+function normalizeChecksState(state: string | undefined): PullRequestChecksState | undefined {
+  if (state === "passing" || state === "failing" || state === "pending") return state;
+  return undefined;
+}
+
+function normalizeMergeability(mergeability: string | undefined): PullRequestMergeability {
+  if (mergeability === "mergeable" || mergeability === "conflicting" || mergeability === "unknown") {
+    return mergeability;
+  }
+  return "unknown";
+}
+
+function normalizeCheckStatus(status: string): PullRequestCheck["status"] {
+  if (
+    status === "pending" ||
+    status === "action-required" ||
+    status === "success" ||
+    status === "failure" ||
+    status === "skipped" ||
+    status === "neutral" ||
+    status === "cancelled"
+  ) {
+    return status;
+  }
+  return "neutral";
+}
+
+function inferProviderKind(host: string, url: string): SourceControlProviderKind {
+  const fromUrl = sourceControlClients.findByChangeRequestUrl(url)?.kind;
+  if (fromUrl !== undefined) return fromUrl;
+  const fromHost = sourceControlClients.findByPublicHost(host)?.kind;
+  if (fromHost !== undefined) return fromHost;
+  return SourceControlProviderKind.make("github");
+}
+
+function toV1PullRequestSummary(
+  wire: WirePullRequestSummary,
+  projectId: ProjectId,
+): PullRequestSummary {
+  const syncedMs = Date.parse(wire.syncedAt);
+  const reviewDecision = normalizeReviewDecision(wire.reviewDecision);
+  const checksState = normalizeChecksState(wire.checksState);
+  return {
+    provider: inferProviderKind(wire.host, wire.url),
+    projectId,
+    repository: wire.repository,
+    number: wire.number,
+    title: wire.title,
+    url: wire.url,
+    state: normalizePrState(wire.state),
+    isDraft: wire.isDraft,
+    headBranch: wire.headBranch,
+    baseBranch: wire.baseBranch,
+    updatedAt: wire.updatedAt ?? wire.syncedAt,
+    observedAt: Number.isFinite(syncedMs) ? syncedMs : Date.now(),
+    ...(wire.author === undefined ? {} : { author: wire.author }),
+    ...(wire.additions === undefined ? {} : { additions: wire.additions }),
+    ...(wire.deletions === undefined ? {} : { deletions: wire.deletions }),
+    ...(wire.changedFiles === undefined ? {} : { changedFiles: wire.changedFiles }),
+    ...(reviewDecision === undefined ? {} : { reviewDecision }),
+    ...(checksState === undefined ? {} : { checksState }),
+    ...(wire.mergeability === undefined ? {} : { mergeability: normalizeMergeability(wire.mergeability) }),
+    ...(wire.rebaseRequired === undefined ? {} : { rebaseRequired: wire.rebaseRequired }),
+  };
+}
+
+function toV1PullRequestDetail(
+  summary: WirePullRequestSummary,
+  detail: WirePullRequestDetail | undefined,
+  projectId: ProjectId,
+  cwd: string,
+): PullRequestDetail {
+  const v1Summary = toV1PullRequestSummary(summary, projectId);
+  const checks: PullRequestCheck[] = (detail?.checks ?? []).map((check) => ({
+    name: check.name,
+    status: normalizeCheckStatus(check.status),
+    description: check.description,
+    url: check.url,
+    ...(check.required === undefined ? {} : { required: check.required }),
+    ...(check.placeholder === undefined ? {} : { placeholder: check.placeholder }),
+  }));
+  const mergeCapabilities = detail?.mergeCapabilities ?? {
+    merge: false,
+    squash: false,
+    rebase: false,
+  };
+  return {
+    provider: v1Summary.provider,
+    capabilities: {
+      diff: false,
+      comment: false,
+      actions: [],
+      mergeMethods: [],
+      search: false,
+      review: { inlineComment: false, reply: false, resolve: false, verdicts: [] },
+      reviewers: { request: false, listCandidates: false },
+    },
+    viewerPermissions: {
+      actions: [],
+      comment: false,
+      resolve: false,
+      verdicts: [],
+      requestReviewers: false,
+    },
+    projectId: v1Summary.projectId,
+    projectTitle: summary.repository,
+    workspaceRoot: cwd,
+    repository: v1Summary.repository,
+    number: v1Summary.number,
+    title: v1Summary.title,
+    body: detail?.body ?? "",
+    url: v1Summary.url,
+    author: summary.author ?? null,
+    state: v1Summary.state,
+    isDraft: summary.isDraft,
+    mergeability: normalizeMergeability(summary.mergeability),
+    ...(summary.rebaseRequired === undefined ? {} : { rebaseRequired: summary.rebaseRequired }),
+    additions: summary.additions ?? 0,
+    deletions: summary.deletions ?? 0,
+    changedFiles: summary.changedFiles ?? 0,
+    headBranch: v1Summary.headBranch,
+    ...(detail?.headSha === undefined ? {} : { headSha: detail.headSha }),
+    baseBranch: v1Summary.baseBranch,
+    createdAt: v1Summary.updatedAt,
+    updatedAt: v1Summary.updatedAt,
+    ...(v1Summary.observedAt === undefined ? {} : { observedAt: v1Summary.observedAt }),
+    mergedAt: v1Summary.state === "merged" ? v1Summary.updatedAt : null,
+    closedAt: v1Summary.state === "closed" ? v1Summary.updatedAt : null,
+    reviewers: detail?.reviewers ?? [],
+    labels: [],
+    checks,
+    mergeCapabilities,
+  };
+}
+
+interface ObservationEntry {
+  summary: PullRequestSummary | null;
+  detail: PullRequestDetail | null;
+  readonly listeners: Set<() => void>;
+}
+
+const observations = new Map<string, ObservationEntry>();
+
+function getOrCreateObservation(key: string): ObservationEntry {
+  let entry = observations.get(key);
+  if (entry === undefined) {
+    entry = { summary: null, detail: null, listeners: new Set() };
+    observations.set(key, entry);
+  }
+  return entry;
+}
+
+function readObservedSummary(key: string): PullRequestSummary | null {
+  return observations.get(key)?.summary ?? null;
+}
+
+function readObservedDetail(key: string): PullRequestDetail | null {
+  return observations.get(key)?.detail ?? null;
+}
+
+function summariesEqual(a: PullRequestSummary, b: PullRequestSummary): boolean {
+  return (
+    a.state === b.state &&
+    a.isDraft === b.isDraft &&
+    a.title === b.title &&
+    a.url === b.url &&
+    a.updatedAt === b.updatedAt &&
+    a.headBranch === b.headBranch &&
+    a.baseBranch === b.baseBranch &&
+    a.reviewDecision === b.reviewDecision &&
+    a.checksState === b.checksState &&
+    a.mergeability === b.mergeability
+  );
+}
+
+function recordObservation(
+  wireSummary: WirePullRequestSummary,
+  wireDetail: WirePullRequestDetail | undefined,
+  projectId: ProjectId,
+  cwd: string,
+): { readonly summary: PullRequestSummary; readonly detail: PullRequestDetail } {
+  const key = pullRequestKey(summaryToRef(wireSummary));
+  const entry = getOrCreateObservation(key);
+  const incomingSummary = toV1PullRequestSummary(wireSummary, projectId);
+  const incomingDetail = toV1PullRequestDetail(wireSummary, wireDetail, projectId, cwd);
+  const nextSummary = newestPullRequestSummary(entry.summary, incomingSummary) ?? incomingSummary;
+  const summaryChanged = entry.summary === null || !summariesEqual(entry.summary, nextSummary);
+  const detailChanged =
+    entry.detail === null ||
+    summaryChanged ||
+    (wireDetail !== undefined && (entry.detail.checks.length !== incomingDetail.checks.length || entry.detail.body !== incomingDetail.body));
+  if (summaryChanged) entry.summary = nextSummary;
+  if (detailChanged) entry.detail = incomingDetail;
+  if (summaryChanged || detailChanged) {
+    for (const listener of [...entry.listeners]) listener();
+  }
+  return { summary: entry.summary ?? incomingSummary, detail: entry.detail ?? incomingDetail };
+}
+
+function subscribeObservation(key: string, listener: () => void): () => void {
+  const entry = getOrCreateObservation(key);
+  entry.listeners.add(listener);
+  return () => {
+    entry.listeners.delete(listener);
+    if (entry.listeners.size === 0 && entry.summary === null && entry.detail === null) {
+      observations.delete(key);
+    }
+  };
+}
+
+interface PortWatchEntry {
+  refCount: number;
+  readonly stop: () => void;
+}
+
+type SubscribeFn = (onStoreChange: () => void) => () => void;
+
+const portWatches = new WeakMap<ForgePort, Map<string, PortWatchEntry>>();
+const portSubscribeCache = new WeakMap<ForgePort, Map<string, SubscribeFn>>();
+const cacheOnlySubscribeCache = new Map<string, SubscribeFn>();
+const noopSubscribe: SubscribeFn = () => () => {};
+
+function retainPortWatch(
+  port: ForgePort,
+  cwd: string,
+  reference: WirePullRequestRef,
+  projectId: ProjectId,
+): () => void {
+  const key = pullRequestKey(reference);
+  const watchKey = `${cwd}\u0000${key}`;
+  let byKey = portWatches.get(port);
+  if (byKey === undefined) {
+    byKey = new Map();
+    portWatches.set(port, byKey);
+  }
+  let entry = byKey.get(watchKey);
+  if (entry === undefined) {
+    let active = true;
+    void port
+      .getPullRequest({ cwd, pullRequest: reference, includeDetail: false })
+      .then((loaded) => {
+        if (!active) return;
+        recordObservation(loaded.summary, loaded.detail, projectId, cwd);
+      })
+      .catch(() => {
+        // Degrade cleanly when forge is unavailable, PR is inaccessible, or host disconnects.
+      });
+    const unsubPr = port.subscribePullRequest(
+      { cwd, pullRequest: reference },
+      (nextDetail) => {
+        if (!active) return;
+        recordObservation(nextDetail.summary, nextDetail, projectId, cwd);
+      },
+      () => {
+        // Degrade cleanly on subscription errors.
+      },
+    );
+    entry = {
+      refCount: 0,
+      stop: () => {
+        active = false;
+        unsubPr();
+      },
+    };
+    byKey.set(watchKey, entry);
+  }
+  entry.refCount += 1;
+  const activeEntry = entry;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    activeEntry.refCount -= 1;
+    if (activeEntry.refCount <= 0) {
+      activeEntry.stop();
+      if (byKey.get(watchKey) === activeEntry) byKey.delete(watchKey);
+    }
+  };
+}
+
+function stablePullRequestSubscriber(
+  port: ForgePort,
+  enabled: boolean,
+  cwd: string | null,
+  normalized: NormalizedPullRequestInput | null,
+): SubscribeFn {
+  if (normalized === null) return noopSubscribe;
+  const ref: WirePullRequestRef = {
+    host: normalized.host,
+    repository: normalized.repository,
+    number: normalized.number,
+  };
+  const key = pullRequestKey(ref);
+  if (!enabled || cwd === null) {
+    const existing = cacheOnlySubscribeCache.get(key);
+    if (existing !== undefined) return existing;
+    const sub: SubscribeFn = (listener) => subscribeObservation(key, listener);
+    cacheOnlySubscribeCache.set(key, sub);
+    return sub;
+  }
+  const cacheKey = `${cwd}\u0000${key}\u0000${normalized.projectId}`;
+  let byKey = portSubscribeCache.get(port);
+  if (byKey === undefined) {
+    byKey = new Map();
+    portSubscribeCache.set(port, byKey);
+  }
+  const existing = byKey.get(cacheKey);
+  if (existing !== undefined) return existing;
+  const sub: SubscribeFn = (listener) => {
+    const stopObs = subscribeObservation(key, listener);
+    const stopWatch = retainPortWatch(port, cwd, ref, normalized.projectId);
+    return () => {
+      stopWatch();
+      stopObs();
+    };
+  };
+  byKey.set(cacheKey, sub);
+  return sub;
+}
+
+export function useSharedPullRequestSummary(
+  environmentId: EnvironmentId | null,
+  reference: unknown,
+): PullRequestSummary | null {
+  const normalized = environmentId === null ? null : normalizePullRequestInput(reference);
+  const client = useOptionalHostClient() ?? appAtomRegistry.get(timelineHostAtom);
+  const { port, enabled } = useForgePort(client);
+  const cwd = normalized === null ? null : resolveForgeCwd(normalized, client);
+  const key =
+    normalized === null
+      ? null
+      : pullRequestKey({
+          host: normalized.host,
+          repository: normalized.repository,
+          number: normalized.number,
+        });
+  return useSyncExternalStore(
+    stablePullRequestSubscriber(port, enabled, cwd, normalized),
+    () => (key === null ? null : readObservedSummary(key)),
+    () => null,
+  );
+}
+
+type DetailResult = AsyncResult.AsyncResult<PullRequestDetail, Error>;
+
+const detailAtomFamily = Atom.family((serialized: string) => {
+  const normalized = JSON.parse(serialized) as NormalizedPullRequestInput;
+  const ref: WirePullRequestRef = {
+    host: normalized.host,
+    repository: normalized.repository,
+    number: normalized.number,
+  };
+  const key = pullRequestKey(ref);
+
+  return Atom.make((get): DetailResult => {
+    let live = true;
+    let generation = 0;
+    let stopPrSub: (() => void) | null = null;
+    let stopCapWatch: (() => void) | null = null;
+
+    const stopLivePr = () => {
+      stopPrSub?.();
+      stopPrSub = null;
+    };
+
+    const stopObs = subscribeObservation(key, () => {
+      if (!live) return;
+      const observed = readObservedDetail(key);
+      if (observed !== null) get.setSelf(AsyncResult.success(observed));
+    });
+
+    get.addFinalizer(() => {
+      live = false;
+      generation += 1;
+      stopLivePr();
+      stopCapWatch?.();
+      stopCapWatch = null;
+      stopObs();
+    });
+
+    const client = get(timelineHostAtom) ?? appAtomRegistry.get(timelineHostAtom);
+    const cached = readObservedDetail(key);
+
+    if (
+      client !== null &&
+      typeof client.watchForgeCapability === "function" &&
+      typeof client.pullRequestGet === "function"
+    ) {
+      const load = () => {
+        const cwd = resolveForgeCwd(normalized, client);
+        if (cwd === null) return;
+        const currentGen = ++generation;
+        void client
+          .pullRequestGet({ cwd, pullRequest: ref, includeDetail: true })
+          .then((result) => {
+            if (!live || currentGen !== generation) return;
+            if (!result.ok) {
+              get.setSelf(
+                AsyncResult.failure(
+                  Cause.fail(new Error(result.error?.message ?? "Could not load pull request.")),
+                ),
+              );
+              return;
+            }
+            const wireDetail = result.value?.pullRequestDetail;
+            const wireSummary = result.value?.pullRequest ?? wireDetail?.summary;
+            if (!wireSummary) return;
+            const recorded = recordObservation(wireSummary, wireDetail, normalized.projectId, cwd);
+            get.setSelf(AsyncResult.success(recorded.detail));
+          })
+          .catch((error: unknown) => {
+            if (!live || currentGen !== generation) return;
+            get.setSelf(
+              AsyncResult.failure(
+                Cause.fail(error instanceof Error ? error : new Error(String(error))),
+              ),
+            );
+          });
+        stopLivePr();
+        if (typeof client.subscribePullRequest === "function") {
+          stopPrSub = client.subscribePullRequest(
+            { cwd, pullRequest: ref },
+            (nextDetail) => {
+              if (!live) return;
+              const recorded = recordObservation(
+                nextDetail.summary,
+                nextDetail,
+                normalized.projectId,
+                cwd,
+              );
+              get.setSelf(AsyncResult.success(recorded.detail));
+            },
+            () => {
+              // Degrade cleanly on subscription errors.
+            },
+          );
+        }
+      };
+
+      stopCapWatch = client.watchForgeCapability((flag) => {
+        if (!live) return;
+        if (flag === true) {
+          load();
+        } else {
+          generation += 1;
+          stopLivePr();
+        }
+      });
+    }
+
+    return cached !== null ? AsyncResult.success(cached) : AsyncResult.initial(false);
+  }).pipe(
+    Atom.setIdleTTL(PULL_REQUEST_IDLE_TTL_MS),
+    Atom.withLabel(`goat2-pull-requests:detail:${key}`),
+  );
+});
+
+function detailAtomFor(target: {
+  readonly environmentId: EnvironmentId;
+  readonly input: unknown;
+}): Atom.Atom<DetailResult> | null {
+  const normalized = normalizePullRequestInput(target.input);
+  if (normalized === null) return null;
+  return detailAtomFamily(JSON.stringify(normalized));
+}
+
+export function linkedPullRequestDetailAtom(target: {
+  readonly environmentId: EnvironmentId;
+  readonly input: unknown;
+}): Atom.Atom<DetailResult> | null {
+  return detailAtomFor(target);
+}
+
+export const pullRequestEnvironment = {
+  detail(target: {
+    readonly environmentId: EnvironmentId;
+    readonly input: unknown;
+  }): Atom.Atom<DetailResult> | null {
+    return detailAtomFor(target);
   },
 };
+
+/** Clears module-level PR observation caches (for unit tests). */
+export function resetPullRequestObservationsForTests(): void {
+  observations.clear();
+  cacheOnlySubscribeCache.clear();
+}

@@ -221,16 +221,11 @@ describe("projectEnvironment.searchEntries + findChatFileLinkMatch", () => {
     });
   });
 
-  it("falls back to hostFiles when the stub query runner returns unavailable, and uses thread project root if cwd is empty", async () => {
+  it("falls back to hostFiles when searchProjectEntries is omitted, and uses thread project root if cwd is empty", async () => {
     const { client, workspaceSearchEntries } = makeFakeHostClient([
       { path: "src/utils/date.ts", kind: "file" },
     ]);
     setGoat2FilesClient(client);
-
-    const stubRunner: ChatFileLinkEntrySearcher = async () =>
-      AsyncResult.failure<ProjectSearchEntriesResult, Error>(
-        Cause.fail(new Error("Not available in GOAT 2 yet.")),
-      );
 
     const match = await findChatFileLinkMatch({
       workspaceRelativePath: "date.ts",
@@ -244,7 +239,6 @@ describe("projectEnvironment.searchEntries + findChatFileLinkMatch", () => {
           workspaceRoot: "/repo/from-project",
         },
       ],
-      searchProjectEntries: stubRunner,
     });
 
     expect(match).toBe("src/utils/date.ts");
@@ -256,7 +250,12 @@ describe("projectEnvironment.searchEntries + findChatFileLinkMatch", () => {
     });
   });
 
-  it("returns null gracefully when search fails or throws", async () => {
+  it("returns null gracefully without double-querying hostFiles when searchProjectEntries fails or throws", async () => {
+    const { client, workspaceSearchEntries } = makeFakeHostClient([
+      { path: "src/App.tsx", kind: "file" },
+    ]);
+    setGoat2FilesClient(client);
+
     const failingRunner: ChatFileLinkEntrySearcher = async () =>
       AsyncResult.failure<ProjectSearchEntriesResult, Error>(
         Cause.fail(new Error("Host refused search.")),
@@ -281,5 +280,6 @@ describe("projectEnvironment.searchEntries + findChatFileLinkMatch", () => {
         searchProjectEntries: throwingRunner,
       }),
     ).toBeNull();
+    expect(workspaceSearchEntries).not.toHaveBeenCalled();
   });
 });

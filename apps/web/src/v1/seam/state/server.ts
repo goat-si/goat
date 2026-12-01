@@ -12,8 +12,10 @@ import {
   type AcpRegistryManagedBinaryUninstallInput,
   type AcpRegistryPrepareInput,
   type AcpRegistrySearchInput,
+  type EditorId,
   type EnvironmentId,
   type ExecutionEnvironmentPlatform,
+  type FileManagerRevealKind,
   type ProviderAuthCancelInput,
   type ProviderAuthCompleteInput,
   type ProviderAuthRespondInput,
@@ -53,6 +55,11 @@ import {
   subscribeResolvedKeybindings,
   upsertLocalKeybindingRule,
 } from "../goat2/keybindingsStore";
+import {
+  loadDesktopAvailableEditors,
+  readDesktopAvailableEditorsSnapshot,
+  type DesktopAvailableEditorsSnapshot,
+} from "./shell";
 import {
   currentProviderPort,
   goat2ProvidersAtom,
@@ -181,22 +188,28 @@ const updateSettingsCommand: EnvironmentAtomCommand<Target<SettingsUpdateInput>,
       const current = applyServerSettingsPatch(start, {});
       let next = applyServerSettingsPatch(current, input.patch);
       const mutation = input.providerInstanceMutation;
+      const removingId = mutation?.operation === "remove" ? mutation.instanceId : null;
       if (mutation?.operation === "remove") {
-        throw new Error("Removing a provider from GOAT is not available yet. Turn it off instead.");
+        const remaining = { ...next.providerInstances };
+        delete remaining[mutation.instanceId];
+        next = { ...next, providerInstances: remaining };
+      } else if (mutation) {
+        next = { ...next, providerInstances: { ...next.providerInstances, [mutation.instanceId]: mutation.instance } };
       }
-      if (mutation) next = { ...next, providerInstances: { ...next.providerInstances, [mutation.instanceId]: mutation.instance } };
       const unsaved = Object.keys({ ...current, ...next }).filter(
         (key) => key !== "providerInstances" && JSON.stringify(current[key as keyof ServerSettings]) !== JSON.stringify(next[key as keyof ServerSettings]),
       );
       const ids = [...new Set([...Object.keys(current.providerInstances), ...Object.keys(next.providerInstances)])] as ProviderInstanceId[];
       for (const id of ids) {
-        if (!next.providerInstances[id]) unsaved.push(`providerInstances.${id}`);
-        else if (extraInstanceFields(current.providerInstances[id]) !== extraInstanceFields(next.providerInstances[id])) {
+        if (!next.providerInstances[id]) {
+          if (id !== removingId) unsaved.push(`providerInstances.${id}`);
+        } else if (extraInstanceFields(current.providerInstances[id]) !== extraInstanceFields(next.providerInstances[id])) {
           unsaved.push(`providerInstances.${id} (only on/off, name and registry agent are saved)`);
         }
       }
       if (unsaved.length) throw new Error(`GOAT does not save this setting yet: ${unsaved.join(", ")}.`);
       const touched: ProviderInstanceId[] = [];
+      const removed: ProviderInstanceId[] = [];
       // Every instance a provider frame changes while this write is out, even one later changed back.
       const movedByFrames = new Set<string>();
       let seen = start;
@@ -207,9 +220,20 @@ const updateSettingsCommand: EnvironmentAtomCommand<Target<SettingsUpdateInput>,
         seen = s;
       });
       try {
+        if (removingId !== null) {
+          // hostProviderPort.ts serves goat2.deleteProviderInstance -> delete_provider_instance.
+          const deleteCall = currentProviderPort().call as unknown as (
+            method: "goat2.deleteProviderInstance",
+            payload: { readonly instanceId: string },
+          ) => Promise<unknown>;
+          await deleteCall("goat2.deleteProviderInstance", { instanceId: removingId });
+          removed.push(removingId);
+        }
         for (const id of ids) {
+          if (id === removingId) continue;
           const before = current.providerInstances[id];
-          const after = next.providerInstances[id]!;
+          const after = next.providerInstances[id];
+          if (!after) continue;
           const now = wireInstance(id, after, after.enabled !== false);
           const was = before ? wireInstance(id, before, before.enabled !== false) : null;
           if (JSON.stringify(now) === JSON.stringify(was)) continue;
@@ -222,12 +246,25 @@ const updateSettingsCommand: EnvironmentAtomCommand<Target<SettingsUpdateInput>,
       // Provider frames may have updated the settings while the host answered; keep them. An instance this write sent
       // is laid on top only if no frame touched it meanwhile; if one did, the frames are the host's newer word on it.
       const latest = registry.get(goat2SettingsAtom);
-      const untouchedByFrames = touched.filter((id) => !movedByFrames.has(id)
+      const untouchedSet = touched.filter((id) => !movedByFrames.has(id)
         && JSON.stringify(latest.providerInstances[id]) === JSON.stringify(start.providerInstances[id]));
-      const saved = untouchedByFrames.length === 0 ? latest : {
-        ...latest,
-        providerInstances: { ...latest.providerInstances, ...Object.fromEntries(untouchedByFrames.map((id) => [id, next.providerInstances[id]!])) },
-      };
+      const untouchedRemoved = removed.filter((id) => !movedByFrames.has(id)
+        && JSON.stringify(latest.providerInstances[id]) === JSON.stringify(start.providerInstances[id]));
+      let saved = latest;
+      if (untouchedSet.length > 0 || untouchedRemoved.length > 0) {
+        const nextInstances: Record<string, InstanceConfig> = { ...latest.providerInstances };
+        for (const id of untouchedSet) {
+          const inst = next.providerInstances[id];
+          if (inst) nextInstances[id] = inst;
+        }
+        for (const id of untouchedRemoved) {
+          delete nextInstances[id];
+        }
+        saved = {
+          ...latest,
+          providerInstances: nextInstances as ServerSettings["providerInstances"],
+        };
+      }
       registry.set(goat2SettingsAtom, saved);
       return AsyncResult.success(saved);
     } catch (error) {
@@ -299,9 +336,9 @@ const settingsValueAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make((get) => (environmentId === GOAT2_ENVIRONMENT_ID ? get(goat2SettingsAtom) : null)),
 );
 
-/** v1 ServerConfig fields the lifted screens read; the rest of v1's config has no GOAT 2 source. */
+/** v1 ServerConfig fields the lifted screens read; desktop editor/reveal capabilities come from window.goat2Desktop (shell.ts). */
 export interface Goat2ServerConfig {
-  readonly availableEditors?: undefined;
+  readonly availableEditors?: ReadonlyArray<EditorId> | undefined;
   /** Resolved keybindings merged from DEFAULT_RESOLVED_KEYBINDINGS + local custom overrides (W6-W4). */
   readonly keybindings?: ResolvedKeybindingsConfig | undefined;
   /** GOAT 2 persists custom keybindings in localStorage (no host keybindings.json file yet), so stays null. */
@@ -329,9 +366,42 @@ export interface Goat2ServerConfig {
   };
   readonly providers: ReadonlyArray<ServerProvider>;
   readonly settings: ServerSettings;
-  /** P3-F (lifted FilePreviewPanel "Reveal in Finder"): GOAT 2 has no reveal yet, so absent (the action stays hidden). */
-  readonly shellRevealInFileManager?: undefined;
+  /** True when Electron desktop preload exposes revealInFinder (FilePreviewPanel "Reveal in Finder"). */
+  readonly shellRevealInFileManager?: boolean | undefined;
+  readonly shellRevealInFileManagerKind?: FileManagerRevealKind | undefined;
 }
+
+function sameDesktopEditorsSnapshot(
+  left: DesktopAvailableEditorsSnapshot,
+  right: DesktopAvailableEditorsSnapshot,
+): boolean {
+  return (
+    left.revealKind === right.revealKind &&
+    left.editors.length === right.editors.length &&
+    left.editors.every((editor, index) => editor === right.editors[index])
+  );
+}
+
+function hasDesktopRevealInFinder(): boolean {
+  return typeof window !== "undefined" && typeof window.goat2Desktop?.revealInFinder === "function";
+}
+
+const desktopEditorsSnapshotAtom: Atom.Atom<DesktopAvailableEditorsSnapshot> = Atom.make(
+  (get): DesktopAvailableEditorsSnapshot => {
+    const initial = readDesktopAvailableEditorsSnapshot();
+    let live = true;
+    get.addFinalizer(() => {
+      live = false;
+    });
+    void loadDesktopAvailableEditors().then((loaded) => {
+      if (!live) return;
+      if (!sameDesktopEditorsSnapshot(initial, loaded)) {
+        get.setSelf(loaded);
+      }
+    });
+    return initial;
+  },
+).pipe(Atom.withLabel("goat2:desktop-editors"));
 
 /** Reactive resolved keybindings atom (W6-W4), backed by localStorage custom rules merged with v1 defaults. */
 export const primaryServerKeybindingsAtom: Atom.Atom<ResolvedKeybindingsConfig> = Atom.make(
@@ -389,7 +459,10 @@ const configValueAtom = Atom.family((environmentId: EnvironmentId | null) =>
     if (environmentId !== GOAT2_ENVIRONMENT_ID) return null;
     const providers = get(goat2ProvidersAtom);
     if (providers === null) return null;
+    const desktopEditors = get(desktopEditorsSnapshotAtom);
+    const revealInFileManager = hasDesktopRevealInFinder();
     return {
+      availableEditors: desktopEditors.editors,
       environment: {
         environmentId,
         label: GOAT2_ENVIRONMENT_LABEL,
@@ -408,6 +481,10 @@ const configValueAtom = Atom.family((environmentId: EnvironmentId | null) =>
       keybindingsConfigPath: null,
       providers,
       settings: get(goat2SettingsAtom),
+      shellRevealInFileManager: revealInFileManager,
+      ...(revealInFileManager && desktopEditors.revealKind !== null
+        ? { shellRevealInFileManagerKind: desktopEditors.revealKind }
+        : {}),
     };
   }),
 );

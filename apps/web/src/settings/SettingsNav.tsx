@@ -1,16 +1,18 @@
 // The Settings sidebar (board 2O2I-3 rule: Settings configures, the rail operates; boards 1PBB-2 and siblings in the
-// Settings frame): search, then the sections in the boards' groups. Icons are v1's Solar glyphs
-// (components/settings/SettingsSidebarNav.tsx SETTINGS_SECTION_ICONS, lifted under src/v1). Providers, Bots,
-// Notifications, General (tool-call visibility) and About are live; the other sections open a Planned page until GOAT 2 builds them.
-import { useEffect, useRef, useState, type ComponentType } from "react";
+// Settings frame): keyword search across individual settings (matching GOAT 1 SettingsSidebarNav.tsx:134-207), then
+// the sections in the boards' groups. Icons are v1's Solar glyphs (components/settings/SettingsSidebarNav.tsx
+// SETTINGS_SECTION_ICONS, lifted under src/v1). Non-live sections carry a subtle Planned badge.
+import { useEffect, useRef, useState, type ComponentType, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { scrollToSettingsTarget, setV1Location } from "@v1/surfaces";
 import {
   ArchiveIcon, BellIcon, BlocksIcon, BotIcon, BrainIcon, CodeIcon, HardDriveIcon, InfoIcon, KeyboardIcon, MessageCircleIcon, MonitorIcon, PaletteIcon,
-  ServerIcon, Settings2Icon, SnapShotIcon, FolderIcon,
+  ServerIcon, Settings2Icon, SnapShotIcon, FolderIcon, XIcon,
 } from "../v1/components/solar/index.tsx";
 import { FAINT, INK, text } from "../providers/ui.tsx";
 import { SETTINGS_ABOUT_PATH, SETTINGS_APPEARANCE_PATH, SETTINGS_ARCHIVED_PATH, SETTINGS_COMPUTER_USE_PATH, SETTINGS_DEVELOPER_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_INTEGRATIONS_PATH, SETTINGS_KEYBINDINGS_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_PROJECTS_PATH, SETTINGS_STORAGE_PATH } from "./SettingsMode.tsx";
 
 import { SETTINGS_PERMISSIONS_PATH, permissionsAvailable } from "./PermissionsPage.tsx";
+import { normalizeSettingsQuery, SETTINGS_SEARCH_ENTRIES } from "./settingsSearch.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 
 export interface SettingsSection { path: string; label: string; icon: ComponentType<{ size?: number }>; live: boolean }
@@ -43,8 +45,292 @@ export const SETTINGS_GROUPS: ReadonlyArray<{ label: string; sections: ReadonlyA
 ];
 export const settingsSection = (path: string) => SETTINGS_GROUPS.flatMap((g) => g.sections).find((s) => s.path === path) ?? null;
 
+interface NavSearchItem {
+  readonly id: string;
+  readonly title: string;
+  readonly description: string;
+  readonly section: string;
+  readonly path: string;
+  readonly pageLabel: string;
+  readonly targetId?: string;
+  readonly keywords: ReadonlyArray<string>;
+  readonly macOnly?: boolean;
+}
+
+// Individual settings rows beyond GENERAL_SETTINGS_SEARCH_ENTRIES so sidebar search finds Typography, Storage, About,
+// Notifications, Providers, and Memory directly (mirroring v1 settingsSearch.ts).
+const EXTRA_NAV_SEARCH_ITEMS: ReadonlyArray<NavSearchItem> = [
+  {
+    id: "interface-font",
+    title: "Interface font",
+    description: "Font family and size for menus, chat prose, and panels.",
+    section: "Typography",
+    path: SETTINGS_APPEARANCE_PATH,
+    pageLabel: "Appearance",
+    targetId: "interface-font",
+    keywords: ["typography", "font", "family", "size", "system", "sans", "ui"],
+  },
+  {
+    id: "prompt-font",
+    title: "Prompt font",
+    description: "Font family and size for the message composer.",
+    section: "Typography",
+    path: SETTINGS_APPEARANCE_PATH,
+    pageLabel: "Appearance",
+    targetId: "prompt-font",
+    keywords: ["typography", "font", "family", "size", "composer", "input", "prompt"],
+  },
+  {
+    id: "code-font",
+    title: "Code font",
+    description: "Monospace font family and size for code blocks, diffs, and file previews.",
+    section: "Typography",
+    path: SETTINGS_APPEARANCE_PATH,
+    pageLabel: "Appearance",
+    targetId: "code-font",
+    keywords: ["typography", "font", "family", "size", "monospace", "code blocks", "diffs", "file previews"],
+  },
+  {
+    id: "terminal-font",
+    title: "Terminal font",
+    description: "Monospace font family and size for embedded terminal output.",
+    section: "Typography",
+    path: SETTINGS_APPEARANCE_PATH,
+    pageLabel: "Appearance",
+    targetId: "terminal-font",
+    keywords: ["typography", "font", "family", "size", "monospace", "terminal", "output"],
+  },
+  {
+    id: "font-smoothing",
+    title: "Font smoothing",
+    description: "Text grayscale antialiasing preference on macOS.",
+    section: "Typography",
+    path: SETTINGS_APPEARANCE_PATH,
+    pageLabel: "Appearance",
+    targetId: "font-smoothing",
+    keywords: ["typography", "font", "text", "grayscale", "anti aliasing", "antialiasing", "macos", "thin"],
+  },
+  {
+    id: "word-wrap",
+    title: "Word wrap",
+    description: "Wrap long lines in code blocks, diffs, and file previews.",
+    section: "Typography",
+    path: SETTINGS_APPEARANCE_PATH,
+    pageLabel: "Appearance",
+    targetId: "word-wrap",
+    keywords: ["typography", "wrap", "soft wrap", "long lines", "code blocks", "diffs"],
+  },
+  {
+    id: "provider-health-interval",
+    title: "Provider health checks",
+    description: "Background refresh interval for provider availability, auth state, and models.",
+    section: "Providers",
+    path: SETTINGS_PROVIDERS_PATH,
+    pageLabel: "Providers",
+    targetId: "provider-health-interval",
+    keywords: ["refresh", "availability", "versions", "auth", "models", "background", "probes", "interval"],
+  },
+  {
+    id: "thread-notifications",
+    title: "Thread notifications",
+    description: "Desktop alerts, sounds, and dock badges when threads complete or need input.",
+    section: "Notifications",
+    path: "/settings/notifications",
+    pageLabel: "Notifications",
+    targetId: "thread-notifications",
+    keywords: ["notifications", "alerts", "sound", "dock badge", "completed", "needs you"],
+  },
+  {
+    id: "storage-worktrees",
+    title: "Worktree cleanup",
+    description: "Automatic retention and cleanup for inactive or archived thread worktrees.",
+    section: "Storage",
+    path: SETTINGS_STORAGE_PATH,
+    pageLabel: "Storage",
+    targetId: "storage-worktrees",
+    keywords: ["worktree", "worktrees", "cleanup", "retention", "disk", "storage", "snapshots"],
+  },
+  {
+    id: "storage-worktrees-location",
+    title: "Worktree location",
+    description: "Folder path where thread worktrees are stored.",
+    section: "Storage",
+    path: SETTINGS_STORAGE_PATH,
+    pageLabel: "Storage",
+    targetId: "storage-worktrees-location",
+    keywords: ["worktree", "location", "folder", "directory", "path", "drive", "disk"],
+  },
+  {
+    id: "storage-worktree-keep-when",
+    title: "Keep worktrees with local changes",
+    description: "Protect worktrees with uncommitted changes from automatic cleanup.",
+    section: "Storage",
+    path: SETTINGS_STORAGE_PATH,
+    pageLabel: "Storage",
+    targetId: "storage-worktree-keep-when",
+    keywords: ["worktree", "local changes", "uncommitted", "keep", "cleanup"],
+  },
+  {
+    id: "storage-artifacts",
+    title: "Artifacts and logs",
+    description: "Retention for browser captures, screenshots, and rotated logs.",
+    section: "Storage",
+    path: SETTINGS_STORAGE_PATH,
+    pageLabel: "Storage",
+    targetId: "storage-artifacts",
+    keywords: ["artifacts", "logs", "screenshots", "captures", "cleanup", "retention", "disk"],
+  },
+  {
+    id: "storage-delete-now",
+    title: "Delete now",
+    description: "Run storage cleanup immediately and inspect the report.",
+    section: "Storage",
+    path: SETTINGS_STORAGE_PATH,
+    pageLabel: "Storage",
+    targetId: "storage-delete-now",
+    keywords: ["cleanup", "delete now", "run now", "storage", "disk"],
+  },
+  {
+    id: "page-memory",
+    title: "Memory",
+    description: "Browse and edit memory files, storage budget, and multi-device sync status.",
+    section: "Data",
+    path: SETTINGS_MEMORY_PATH,
+    pageLabel: "Memory",
+    keywords: ["memory", "notes", "user.md", "memory.md", "sync", "forget", "storage"],
+  },
+  {
+    id: "app-version",
+    title: "Version",
+    description: "Current build commit, branch, and build timestamp.",
+    section: "About",
+    path: SETTINGS_ABOUT_PATH,
+    pageLabel: "About",
+    targetId: "app-version",
+    keywords: ["about", "version", "build", "commit", "branch"],
+  },
+  {
+    id: "app-updates",
+    title: "Updates",
+    description: "Automatic update availability for this build.",
+    section: "About",
+    path: SETTINGS_ABOUT_PATH,
+    pageLabel: "About",
+    targetId: "app-updates",
+    keywords: ["about", "updates", "automatic updates", "release", "dev build"],
+  },
+  {
+    id: "open-source-licenses",
+    title: "Open source licenses",
+    description: "Notices for dependencies, assets, and optional tools used by GOAT.",
+    section: "About",
+    path: SETTINGS_ABOUT_PATH,
+    pageLabel: "About",
+    targetId: "open-source-licenses",
+    keywords: ["about", "licenses", "open source", "notices", "credits", "dependencies"],
+  },
+];
+
+const NAV_SEARCH_ITEMS: ReadonlyArray<NavSearchItem> = [
+  ...SETTINGS_SEARCH_ENTRIES,
+  ...EXTRA_NAV_SEARCH_ITEMS,
+];
+
+const TYPOGRAPHY_ADVANCED_KEY = "goat:typography-advanced";
+const RESULTS_LISTBOX_ID = "settings-nav-search-results";
+
+function isAdvancedTypographyTargetId(targetId: string): boolean {
+  if (targetId === "prompt-font" || targetId === "terminal-font") return true;
+  if (targetId === "font-smoothing" && typeof navigator !== "undefined") {
+    return /mac/i.test(navigator.platform ?? "");
+  }
+  return false;
+}
+
+function revealTargetBeforeScroll(targetId: string): void {
+  if (!isAdvancedTypographyTargetId(targetId) || typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(TYPOGRAPHY_ADVANCED_KEY, "true");
+  } catch {
+    // Ignore storage failures when expanding advanced typography.
+  }
+}
+
+function rankNavSearchItem(
+  item: NavSearchItem,
+  normalizedQuery: string,
+  tokens: ReadonlyArray<string>,
+): number {
+  const title = normalizeSettingsQuery(item.title);
+  const section = normalizeSettingsQuery(item.section);
+  const pageLabel = normalizeSettingsQuery(item.pageLabel);
+  const description = normalizeSettingsQuery(item.description);
+  const keywords = item.keywords.map(normalizeSettingsQuery);
+  const searchable = [title, section, pageLabel, description, ...keywords];
+
+  if (!tokens.every((token) => searchable.some((field) => field.includes(token)))) {
+    return -1;
+  }
+
+  if (title === normalizedQuery) return 100;
+  if (title.startsWith(normalizedQuery)) return 85;
+  if (title.includes(normalizedQuery)) return 70;
+  if (tokens.every((token) => title.includes(token))) return 60;
+  if (keywords.some((kw) => kw === normalizedQuery)) return 55;
+  if (keywords.some((kw) => kw.startsWith(normalizedQuery))) return 45;
+  if (section.includes(normalizedQuery) || pageLabel.includes(normalizedQuery)) return 35;
+  if (keywords.some((kw) => kw.includes(normalizedQuery))) return 25;
+  if (description.includes(normalizedQuery)) return 15;
+  return 10;
+}
+
+export function searchSettingsNav(query: string): ReadonlyArray<NavSearchItem> {
+  const normalized = normalizeSettingsQuery(query);
+  if (normalized.length === 0) return [];
+  const tokens = normalized.split(" ");
+  const macPermissionsOk = permissionsAvailable();
+  const ranked: Array<{ readonly item: NavSearchItem; readonly score: number; readonly index: number }> = [];
+
+  for (let index = 0; index < NAV_SEARCH_ITEMS.length; index += 1) {
+    const item = NAV_SEARCH_ITEMS[index];
+    if (!item) continue;
+    if (item.macOnly && !macPermissionsOk) continue;
+    const score = rankNavSearchItem(item, normalized, tokens);
+    if (score >= 0) ranked.push({ item, score, index });
+  }
+
+  ranked.sort((left, right) => right.score - left.score || left.index - right.index);
+  return ranked.map((entry) => entry.item);
+}
+
+let pendingScrollFrame: number | null = null;
+
+function scheduleTargetScroll(targetId: string, samePage: boolean): void {
+  if (typeof window === "undefined") return;
+  if (pendingScrollFrame !== null) {
+    window.cancelAnimationFrame(pendingScrollFrame);
+    pendingScrollFrame = null;
+  }
+  if (samePage && scrollToSettingsTarget(targetId, { highlight: true })) return;
+  let attemptsLeft = 60;
+  const tick = () => {
+    pendingScrollFrame = null;
+    if (scrollToSettingsTarget(targetId, { highlight: true })) return;
+    attemptsLeft -= 1;
+    if (attemptsLeft > 0) {
+      pendingScrollFrame = window.requestAnimationFrame(tick);
+    }
+  };
+  pendingScrollFrame = window.requestAnimationFrame(tick);
+}
+
+function sectionIconForPath(targetPath: string): ComponentType<{ size?: number }> {
+  return settingsSection(targetPath)?.icon ?? Settings2Icon;
+}
+
 export function SettingsNav({ path, onOpen }: { path: string; onOpen: (path: string) => void }) {
   const [query, setQuery] = useState("");
+  const [activeIndex, setActiveIndex] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   // "/" focuses the search, as the board's key hint says (not while typing elsewhere).
   useEffect(() => {
@@ -58,38 +344,232 @@ export function SettingsNav({ path, onOpen }: { path: string; onOpen: (path: str
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
-  const q = query.trim().toLowerCase();
-  const groups = SETTINGS_GROUPS.map((g) => ({ ...g, sections: g.sections.filter((s) => (s.path !== SETTINGS_PERMISSIONS_PATH || permissionsAvailable()) && (!q || s.label.toLowerCase().includes(q) || g.label.toLowerCase().includes(q))) }))
-    .filter((g) => g.sections.length > 0);
+
+  const isSearching = query.trim().length > 0;
+  const results = isSearching ? searchSettingsNav(query) : [];
+  const clampedActiveIndex =
+    results.length === 0 ? -1 : Math.min(Math.max(activeIndex, 0), results.length - 1);
+  const activeResult = clampedActiveIndex >= 0 ? results[clampedActiveIndex] : undefined;
+
+  const groups = SETTINGS_GROUPS.map((g) => ({
+    ...g,
+    sections: g.sections.filter((s) => s.path !== SETTINGS_PERMISSIONS_PATH || permissionsAvailable()),
+  })).filter((g) => g.sections.length > 0);
+
+  const clearSearch = () => {
+    setQuery("");
+    setActiveIndex(0);
+  };
+
+  const openSearchResult = (item: NavSearchItem) => {
+    clearSearch();
+    const samePage = item.path === path;
+    if (item.targetId) {
+      revealTargetBeforeScroll(item.targetId);
+    }
+    onOpen(item.path);
+    if (item.targetId) {
+      setV1Location({ pathname: item.path, hash: `#${item.targetId}`, search: {} });
+      scheduleTargetScroll(item.targetId, samePage);
+    }
+  };
+
+  const handleSearchKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (isImeComposingEvent(e)) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      clearSearch();
+      input.current?.blur();
+      return;
+    }
+    if (!isSearching || results.length === 0) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      const base = clampedActiveIndex >= 0 ? clampedActiveIndex : 0;
+      setActiveIndex((base + 1) % results.length);
+      return;
+    }
+    if (e.key === "ArrowUp") {
+      e.preventDefault();
+      const base = clampedActiveIndex >= 0 ? clampedActiveIndex : 0;
+      setActiveIndex((base - 1 + results.length) % results.length);
+      return;
+    }
+    if (e.key === "Enter") {
+      const target = activeResult ?? results[0];
+      if (!target) return;
+      e.preventDefault();
+      openSearchResult(target);
+    }
+  };
+
   return (
     <nav aria-label="Settings" data-settings-nav="" style={{ alignSelf: "stretch", backgroundColor: "var(--goat2-sidebar, #F7F7F7)", borderRight: "1px solid var(--goat2-border, #ECECEC)", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, paddingBottom: 8, paddingInline: 8, paddingTop: 10, width: 256, minHeight: 0, overflow: "auto" }}>
       <label style={{ alignItems: "center", backgroundColor: "var(--goat2-input-bg, #EDEDED)", borderRadius: 8, display: "flex", flexShrink: 0, gap: 8, height: 32, paddingInline: 10 }}>
         <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke={FAINT} strokeWidth="2" /><path d="m20 20-3.5-3.5" stroke={FAINT} strokeWidth="2" strokeLinecap="round" /></svg>
-        <input ref={input} aria-label="Search settings" placeholder="Search settings" value={query} onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={(e) => { if (isImeComposingEvent(e)) return; if (e.key === "Escape") { setQuery(""); input.current?.blur(); } if (e.key === "Enter" && groups[0]) onOpen(groups[0].sections[0]!.path); }}
-          style={{ all: "unset", flex: 1, minWidth: 0, fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13, lineHeight: "16px", color: INK }} />
-        <span aria-hidden="true" style={{ border: "1px solid var(--goat2-border-strong, #DADADA)", borderRadius: 4, paddingBlock: 1, paddingInline: 5, ...text(11, FAINT), lineHeight: "14px" }}>/</span>
+        <input
+          ref={input}
+          role="combobox"
+          aria-label="Search settings"
+          aria-autocomplete="list"
+          aria-expanded={isSearching && results.length > 0}
+          aria-controls={isSearching && results.length > 0 ? RESULTS_LISTBOX_ID : undefined}
+          aria-activedescendant={activeResult ? `settings-nav-search-result-${activeResult.id}` : undefined}
+          placeholder="Search settings"
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setActiveIndex(0);
+          }}
+          onKeyDown={handleSearchKeyDown}
+          style={{ all: "unset", flex: 1, minWidth: 0, fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13, lineHeight: "16px", color: INK }}
+        />
+        {isSearching ? (
+          <button
+            type="button"
+            aria-label="Clear settings search"
+            onClick={() => {
+              clearSearch();
+              input.current?.focus();
+            }}
+            style={{ all: "unset", alignItems: "center", borderRadius: 4, color: FAINT, cursor: "pointer", display: "inline-flex", height: 18, justifyContent: "center", width: 18 }}
+          >
+            <XIcon size={12} />
+          </button>
+        ) : (
+          <span aria-hidden="true" style={{ border: "1px solid var(--goat2-border-strong, #DADADA)", borderRadius: 4, paddingBlock: 1, paddingInline: 5, ...text(11, FAINT), lineHeight: "14px" }}>/</span>
+        )}
       </label>
-      <div style={{ display: "flex", flexDirection: "column", gap: 1 }}>
-        {groups.map((g) => (
-          <div key={g.label} role="group" aria-label={g.label} style={{ display: "flex", flexDirection: "column", gap: 1 }}>
-            <div style={{ paddingBottom: 4, paddingInline: 8, paddingTop: 12, ...text(12, FAINT), lineHeight: "16px" }}>{g.label}</div>
-            {g.sections.map((s) => {
-              const on = s.path === path;
-              const Icon = s.icon;
+
+      {isSearching ? (
+        results.length === 0 ? (
+          <div role="status" style={{ ...text(12, FAINT), padding: "12px 8px" }}>No setting matches.</div>
+        ) : (
+          <div
+            id={RESULTS_LISTBOX_ID}
+            role="listbox"
+            aria-label="Settings search results"
+            style={{ display: "flex", flexDirection: "column", gap: 2, paddingTop: 8 }}
+          >
+            {results.map((item, index) => {
+              const active = index === clampedActiveIndex;
+              const Icon = sectionIconForPath(item.path);
+              const subtitle =
+                item.section !== item.pageLabel && item.title !== item.pageLabel
+                  ? `${item.pageLabel} · ${item.section}`
+                  : item.pageLabel;
               return (
-                <button key={s.path} type="button" aria-current={on ? "page" : undefined} onClick={() => onOpen(s.path)}
-                  style={{ all: "unset", boxSizing: "border-box", alignItems: "center", borderRadius: 8, display: "flex", flexShrink: 0, gap: 10, height: 30, paddingInline: 8, cursor: "pointer", color: on ? INK : "var(--goat2-muted, #5D5D5D)",
-                    ...(on ? { backgroundColor: "var(--goat2-row-selected, #EAEAEA)" } : {}) }}>
-                  <Icon size={16} />
-                  <span style={{ fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13, lineHeight: "16px", color: on ? INK : "var(--goat2-ink-secondary, #3C3C3C)", ...(on ? { fontWeight: 500 } : {}) }}>{s.label}</span>
+                <button
+                  key={item.id}
+                  id={`settings-nav-search-result-${item.id}`}
+                  type="button"
+                  role="option"
+                  aria-selected={active}
+                  data-settings-search-result={item.id}
+                  tabIndex={-1}
+                  onMouseMove={() => setActiveIndex(index)}
+                  onClick={() => openSearchResult(item)}
+                  style={{
+                    all: "unset",
+                    boxSizing: "border-box",
+                    alignItems: "flex-start",
+                    borderRadius: 8,
+                    cursor: "pointer",
+                    display: "flex",
+                    flexShrink: 0,
+                    gap: 10,
+                    minHeight: 38,
+                    padding: "6px 8px",
+                    color: active ? INK : "var(--goat2-muted, #5D5D5D)",
+                    ...(active ? { backgroundColor: "var(--goat2-row-selected, #EAEAEA)" } : {}),
+                  }}
+                >
+                  <span style={{ alignItems: "center", display: "inline-flex", flexShrink: 0, paddingTop: 1 }}>
+                    <Icon size={16} />
+                  </span>
+                  <span style={{ display: "flex", flex: 1, flexDirection: "column", minWidth: 0, textAlign: "left" }}>
+                    <span style={{ fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13, fontWeight: 500, lineHeight: "16px", color: INK, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {item.title}
+                    </span>
+                    <span style={{ ...text(11, FAINT), lineHeight: "14px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {subtitle}
+                    </span>
+                  </span>
                 </button>
               );
             })}
           </div>
-        ))}
-        {groups.length === 0 ? <div style={{ ...text(12, FAINT), padding: "12px 8px" }}>No setting matches.</div> : null}
-      </div>
+        )
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", gap: 1 }}>
+          {groups.map((g) => (
+            <div key={g.label} role="group" aria-label={g.label} style={{ display: "flex", flexDirection: "column", gap: 1 }}>
+              <div style={{ paddingBottom: 4, paddingInline: 8, paddingTop: 12, ...text(12, FAINT), lineHeight: "16px" }}>{g.label}</div>
+              {g.sections.map((s) => {
+                const on = s.path === path;
+                const Icon = s.icon;
+                return (
+                  <button
+                    key={s.path}
+                    type="button"
+                    aria-current={on ? "page" : undefined}
+                    data-settings-section={s.path}
+                    data-settings-live={s.live ? "true" : "false"}
+                    onClick={() => onOpen(s.path)}
+                    style={{
+                      all: "unset",
+                      boxSizing: "border-box",
+                      alignItems: "center",
+                      borderRadius: 8,
+                      display: "flex",
+                      flexShrink: 0,
+                      gap: 10,
+                      height: 30,
+                      paddingInline: 8,
+                      cursor: "pointer",
+                      color: on ? INK : s.live ? "var(--goat2-muted, #5D5D5D)" : FAINT,
+                      ...(on ? { backgroundColor: "var(--goat2-row-selected, #EAEAEA)" } : {}),
+                    }}
+                  >
+                    <Icon size={16} />
+                    <span
+                      style={{
+                        flex: 1,
+                        minWidth: 0,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                        fontFamily: '"SF Pro", system-ui, sans-serif',
+                        fontSize: 13,
+                        lineHeight: "16px",
+                        color: on ? INK : s.live ? "var(--goat2-ink-secondary, #3C3C3C)" : FAINT,
+                        ...(on ? { fontWeight: 500 } : {}),
+                      }}
+                    >
+                      {s.label}
+                    </span>
+                    {!s.live ? (
+                      <span
+                        data-settings-planned=""
+                        style={{
+                          ...text(11, FAINT),
+                          border: "1px solid var(--goat2-border-strong, #DADADA)",
+                          borderRadius: 4,
+                          flexShrink: 0,
+                          lineHeight: "14px",
+                          paddingInline: 4,
+                        }}
+                      >
+                        Planned
+                      </span>
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+        </div>
+      )}
     </nav>
   );
 }

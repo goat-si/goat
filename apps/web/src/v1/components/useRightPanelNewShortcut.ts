@@ -57,10 +57,12 @@ export function useRightPanelNewShortcut(
   useEffect(() => {
     if (props.open === false || !canAddSurface || background) return;
     document.addEventListener("keydown", onNewSurfaceKeyDown, true);
-    const unsubscribe = window.desktopBridge?.onMenuAction(onMenuAction);
+    const unsubscribeDesktop = window.desktopBridge?.onMenuAction(onMenuAction);
+    const unsubscribeGoat2 = window.goat2Desktop?.onMenuAction?.(onMenuAction);
     return () => {
       document.removeEventListener("keydown", onNewSurfaceKeyDown, true);
-      unsubscribe?.();
+      unsubscribeDesktop?.();
+      unsubscribeGoat2?.();
     };
   }, [props.open, canAddSurface, background]);
   return { addSurfaceMenuOpen, setAddSurfaceMenuOpen, canAddSurface } as const;

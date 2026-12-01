@@ -15,7 +15,7 @@ apps/web/src/browser/previewRuntimeTabId.ts
 apps/web/src/browser/browserViewportLayout.ts
 apps/web/src/browser/BrowserDeviceToolbar.tsx
 apps/web/src/browser/BrowserViewportResizeHandles.tsx
-apps/web/src/browser/useBrowserLayoutZoomFactor.ts
+adapted:apps/web/src/browser/useBrowserLayoutZoomFactor.ts 05af72239e493ae21367ed162dc33b864e3e629e4d110f7c512c8babbc5a3bb5
 apps/web/src/browser/useBrowserViewportResize.ts
 apps/web/src/browser/browserDeviceToolbarState.ts
 apps/web/src/hooks/useViewportSize.ts

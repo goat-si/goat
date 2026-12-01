@@ -1,0 +1,265 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ClientFrame, GitStatusResult, HostFrame } from "@goat2/contracts-rs";
+import { HostClient } from "../../../../host/client.ts";
+import { HostProvider } from "../../../../host/HostProvider.tsx";
+import { memoryStorage } from "../../../../host/outbox.ts";
+import type { ConnectionState, Transport } from "../../../../host/transport.ts";
+import { V1Boundary } from "../../V1Boundary.tsx";
+import {
+  setGoat2FilesClient,
+  WORKSPACE_MUTATION_DEBOUNCE_MS,
+  writeWorkspaceFile,
+} from "../files/hostFiles.ts";
+import { installForgePort, type ForgePort } from "./forgePort.ts";
+import { V1GitActionsControl } from "./V1GitActionsControl.tsx";
+
+function baseGitStatus(insertions = 100, deletions = 2): GitStatusResult {
+  return {
+    isRepo: true,
+    refName: "goat2_live_parity",
+    isDefaultRef: false,
+    hasUpstream: true,
+    hasPrimaryRemote: true,
+    aheadCount: 1,
+    behindCount: 0,
+    aheadOfDefaultCount: 1,
+    hasWorkingTreeChanges: insertions > 0 || deletions > 0,
+    workingTree: {
+      rootPath: "/repo",
+      files: [{ path: "apps/web/src/App.tsx", insertions, deletions }],
+      insertions,
+      deletions,
+    },
+    pr: null,
+  };
+}
+
+function makePort(getGitStatus: ForgePort["getGitStatus"]): ForgePort {
+  return {
+    isEnabled: () => true,
+    getVersion: () => 1,
+    subscribe: () => () => {},
+    getGitStatus,
+    runGitAction: async (input) => ({
+      action: input.action,
+      branch: { status: "skipped_not_requested" },
+      commit: { status: "created", commitSha: "abc1234", subject: "test" },
+      push: { status: "skipped_not_requested" },
+      pr: { status: "skipped_not_requested" },
+    }),
+    getThreadPullRequest: async () => ({ pullRequest: null }),
+    getPullRequest: async () => {
+      throw new Error("unused");
+    },
+    subscribePullRequest: () => () => {},
+  };
+}
+
+let container: HTMLDivElement;
+let root: Root;
+
+beforeEach(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  if (typeof window.matchMedia !== "function") {
+    Object.defineProperty(window, "matchMedia", {
+      writable: true,
+      value: () => ({
+        matches: false,
+        media: "",
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      }),
+    });
+  }
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  installForgePort(null);
+  setGoat2FilesClient(null);
+  vi.useRealTimers();
+});
+
+async function flush() {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+describe("V1GitActionsControl ChangesAction and live refresh", () => {
+  it("renders ChangesAction (+N -M) in toolbar and panel modes and invokes onOpenChanges on click", async () => {
+    const onOpenChanges = vi.fn();
+    installForgePort(makePort(async () => baseGitStatus(100, 2)));
+
+    await act(async () => {
+      root.render(
+        <V1Boundary>
+          <V1GitActionsControl
+            threadId="t1"
+            gitCwd="/repo-changes-action"
+            displayMode="toolbar"
+            onOpenChanges={onOpenChanges}
+          />
+        </V1Boundary>,
+      );
+    });
+    await flush();
+
+    const toolbarBtn = container.querySelector<HTMLButtonElement>("[data-changes-action]");
+    expect(toolbarBtn).not.toBeNull();
+    expect(toolbarBtn?.textContent).toContain("+100");
+    expect(toolbarBtn?.textContent).toContain("-2");
+    expect(toolbarBtn?.disabled).toBe(false);
+
+    await act(async () => {
+      toolbarBtn?.click();
+    });
+    expect(onOpenChanges).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      root.render(
+        <V1Boundary>
+          <V1GitActionsControl
+            threadId="t1"
+            gitCwd="/repo-changes-action"
+            displayMode="panel"
+            onOpenChanges={onOpenChanges}
+          />
+        </V1Boundary>,
+      );
+    });
+    await flush();
+
+    const panelBtn = container.querySelector<HTMLButtonElement>("[data-changes-action]");
+    expect(panelBtn).not.toBeNull();
+    expect(panelBtn?.textContent).toContain("Changes (Uncommitted)");
+    expect(panelBtn?.textContent).toContain("+100");
+    expect(panelBtn?.textContent).toContain("-2");
+    await act(async () => {
+      panelBtn?.click();
+    });
+    expect(onOpenChanges).toHaveBeenCalledTimes(2);
+  });
+
+  it("refreshes git_status live on workspaceMutationId, writeWorkspaceFile, and debounced workspace_changed", async () => {
+    vi.useFakeTimers();
+    const sent: ClientFrame[] = [];
+    let frameCb: ((frame: HostFrame) => void) | null = null;
+    let stateCb: ((state: ConnectionState) => void) | null = null;
+    const transport: Transport = {
+      state: "closed",
+      send(frame) {
+        sent.push(frame);
+      },
+      onFrame(cb) {
+        frameCb = cb;
+        return () => {
+          frameCb = null;
+        };
+      },
+      onState(cb) {
+        stateCb = cb;
+        return () => {
+          stateCb = null;
+        };
+      },
+      close() {},
+    };
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    stateCb?.("open");
+    setGoat2FilesClient(client);
+
+    let insertions = 10;
+    let statusCalls = 0;
+    installForgePort(
+      makePort(async () => {
+        statusCalls += 1;
+        return baseGitStatus(insertions, 1);
+      }),
+    );
+
+    const cwd = "/repo-live-git-actions";
+    const renderWithMutation = (mutationId: string) => (
+      <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+        <V1Boundary>
+          <V1GitActionsControl
+            threadId="t1"
+            gitCwd={cwd}
+            displayMode="toolbar"
+            workspaceMutationId={mutationId}
+            onOpenChanges={() => {}}
+          />
+        </V1Boundary>
+      </HostProvider>
+    );
+
+    await act(async () => {
+      root.render(renderWithMutation("1:run-1"));
+    });
+    await flush();
+    expect(statusCalls).toBe(1);
+    expect(container.querySelector("[data-changes-action]")?.textContent).toContain("+10");
+
+    // 1. workspaceMutationId bump refreshes git_status
+    insertions = 25;
+    await act(async () => {
+      root.render(renderWithMutation("2:run-1"));
+    });
+    await flush();
+    expect(statusCalls).toBe(2);
+    expect(container.querySelector("[data-changes-action]")?.textContent).toContain("+25");
+
+    // 2. writeWorkspaceFile success refreshes git_status
+    insertions = 42;
+    const writePromise = writeWorkspaceFile({ cwd, relativePath: "README.md", contents: "updated" });
+    const writeFrame = sent.find((f) => f.type === "workspace_write_file");
+    expect(writeFrame).toBeDefined();
+    if (writeFrame?.type === "workspace_write_file") {
+      frameCb?.({
+        type: "command_result",
+        reqId: writeFrame.reqId,
+        ok: true,
+        value: {
+          workspaceFileWritten: {
+            relativePath: "README.md",
+            version: "v2",
+            bytes: 7,
+          },
+        },
+      } as HostFrame);
+    }
+    await act(async () => {
+      await writePromise;
+    });
+    await flush();
+    expect(statusCalls).toBe(3);
+    expect(container.querySelector("[data-changes-action]")?.textContent).toContain("+42");
+
+    // 3. debounced workspace_changed refreshes git_status once for a burst
+    insertions = 77;
+    const wsSub = sent.find((f) => f.type === "subscribe_workspace");
+    expect(wsSub).toBeDefined();
+    if (wsSub?.type === "subscribe_workspace") {
+      await act(async () => {
+        frameCb?.({ type: "workspace_changed", subId: wsSub.subId, directories: [""] } as HostFrame);
+        frameCb?.({ type: "workspace_changed", subId: wsSub.subId, directories: [""] } as HostFrame);
+        vi.advanceTimersByTime(WORKSPACE_MUTATION_DEBOUNCE_MS);
+      });
+    }
+    await flush();
+    expect(statusCalls).toBe(4);
+    expect(container.querySelector("[data-changes-action]")?.textContent).toContain("+77");
+  });
+});

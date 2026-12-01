@@ -1,20 +1,368 @@
 // Seam (G20) for v1 apps/web/src/hooks/useThreadActionMenu.ts @916b5ccc1b2:
-// Per-thread palette actions return empty until thread action menu commands are bridged to the palette.
+// Bridges per-thread CommandPalette actions onto GOAT 2's live host commands, reusing sidebar/threadMenu.ts.
+import { useLayoutEffect, useSyncExternalStore } from "react";
 import type { ContextMenuItem, ScopedThreadRef } from "@goat/contracts";
-import type { ThreadActionMenuId } from "../../components/threadActionMenu.logic";
+import { pinOrderKeyBetween } from "@goat/client-runtime/state/thread-sort";
+import type { ThreadCard } from "@goat2/contracts-rs";
+
+import type { HostClient } from "../../../host/client.ts";
+import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
+import {
+  shouldConfirmThreadAction,
+  threadConfirmationPrompt,
+  type ThreadConfirmationAction,
+} from "../../../threads/threadConfirmations.ts";
+import { requestCustomSnooze } from "../../components/CustomSnoozeDialog";
+import {
+  threadActionRequiresOperate,
+  type ThreadActionMenuId,
+} from "../../components/threadActionMenu.logic";
+import { stackedThreadToast, toastManager } from "../../components/ui/toast";
+import { confirmWithDialogFallback, isConfirmDialogActive } from "../goat2/confirmDialog";
+import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
+import { useSnoozeSettings } from "../goat2/generalSnoozePrefs";
+import { currentPalettePort, usePalettePort } from "../goat2/palette/palettePort";
+import { runThreadMenuPick, threadMenuItems } from "../goat2/sidebar/threadMenu";
+import { installTimelineHost } from "../goat2/timeline/hostItems.ts";
+import { useNavigate } from "../npm/tanstack-react-router";
+import { getClientSettings, useClientSettings } from "./useSettings";
 
 export interface ThreadActionMenuResult {
   readonly items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>;
   readonly run: (id: ThreadActionMenuId) => Promise<void>;
 }
 
-export function useThreadActionMenu(_input: {
+const NO_SUBSCRIBE = () => () => {};
+const READ_NULL = (): ThreadCard | null => null;
+const READ_FALSE = (): boolean => false;
+const NOT_CONNECTED_DETAIL = "Not connected to GOAT host.";
+
+const GLOBAL_AGENT_HIDDEN: ReadonlySet<ThreadActionMenuId> = new Set(["regenerate-title"]);
+
+function topPinOrderKey(cards: Readonly<Record<string, ThreadCard>>): string | null {
+  let firstKey: string | null = null;
+  for (const card of Object.values(cards)) {
+    const key = card.pinnedAt != null ? card.pinOrderKey : null;
+    if (key == null) continue;
+    if (firstKey === null || key < firstKey) firstKey = key;
+  }
+  return pinOrderKeyBetween(null, firstKey);
+}
+
+function failureToast(title: string, message: string): void {
+  toastManager.add(
+    stackedThreadToast({
+      type: "error",
+      title,
+      description: message,
+    }),
+  );
+}
+
+function copyTitleFor(what: string): string {
+  switch (what) {
+    case "path":
+      return "Path copied";
+    case "thread link":
+      return "Thread copied";
+    case "thread ID":
+      return "Thread ID copied";
+    default:
+      return "Copied";
+  }
+}
+
+function disableOperateItems(
+  items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>,
+): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
+  return items.map((item) => {
+    const children = item.children ? disableOperateItems(item.children) : undefined;
+    if (!threadActionRequiresOperate(item.id)) {
+      return children ? { ...item, children } : item;
+    }
+    return {
+      ...item,
+      disabled: true,
+      detail: item.detail ?? NOT_CONNECTED_DETAIL,
+      ...(children ? { children } : {}),
+    };
+  });
+}
+
+async function runHostCommand(
+  client: HostClient | null,
+  body: Parameters<HostClient["command"]>[0],
+  failureTitle: string,
+): Promise<boolean> {
+  if (client === null || client.getSnapshot().connection !== "open") {
+    failureToast(failureTitle, NOT_CONNECTED_DETAIL);
+    return false;
+  }
+  const result = await client.command(body);
+  if (!result.ok) {
+    failureToast(failureTitle, result.error?.message ?? "An error occurred.");
+    return false;
+  }
+  return true;
+}
+
+async function confirmIfNeeded(
+  action: ThreadConfirmationAction,
+  title: string,
+): Promise<boolean> {
+  const settings = getClientSettings();
+  if (
+    !shouldConfirmThreadAction(action, {
+      confirmThreadUnpin: settings.confirmThreadUnpin,
+      confirmThreadArchive: settings.confirmThreadArchive,
+      confirmThreadDelete: settings.confirmThreadDelete,
+    })
+  ) {
+    return true;
+  }
+  if (isConfirmDialogActive()) return false;
+  const prompt = threadConfirmationPrompt(action, title);
+  return confirmWithDialogFallback(
+    prompt.message,
+    prompt.variant === "destructive" ? { variant: prompt.variant } : undefined,
+  );
+}
+
+export function useThreadActionMenu(input: {
   readonly threadRef: ScopedThreadRef | null;
   readonly projectCwd: string | null;
   readonly globalAgent?: boolean;
   readonly canShareWithGuest?: boolean;
 }): { readonly readMenu: () => ThreadActionMenuResult | null } {
-  return {
-    readMenu: () => null,
+  const client = useOptionalHostClient();
+  const port = usePalettePort();
+  const navigate = useNavigate();
+  const snoozeSettings = useSnoozeSettings();
+  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
+
+  // ratchet-allow react-effect-hooks -- bridges HostProvider client to non-hook threadEnvironment.stopSession AtomCommand
+  useLayoutEffect(() => (client ? installTimelineHost(client) : undefined), [client]);
+
+  const threadId =
+    input.threadRef !== null && input.threadRef.environmentId === GOAT2_ENVIRONMENT_ID
+      ? input.threadRef.threadId
+      : null;
+
+  const hostCard = useSyncExternalStore(
+    client ? client.subscribe : NO_SUBSCRIBE,
+    client && threadId !== null ? () => client.getSnapshot().state.cards[threadId] ?? null : READ_NULL,
+    READ_NULL,
+  );
+  const hostConnected = useSyncExternalStore(
+    client ? client.subscribe : NO_SUBSCRIBE,
+    client ? () => client.getSnapshot().connection === "open" : READ_FALSE,
+    READ_FALSE,
+  );
+
+  const readMenu = (): ThreadActionMenuResult | null => {
+    if (threadId === null) return null;
+    const card = hostCard ?? port?.cards()[threadId] ?? null;
+    if (card === null || card.kind === "bot") return null;
+
+    const now = new Date();
+    const menuOptions = {
+      fromSearch: true,
+      presets: snoozeSettings.snoozePresets,
+      timestampFormat,
+    };
+    const { items: rawItems, snoozePresets } = threadMenuItems(card, now, menuOptions);
+    const filteredItems = input.globalAgent
+      ? rawItems.filter((item) => !GLOBAL_AGENT_HIDDEN.has(item.id))
+      : rawItems;
+    const connected = client !== null && hostConnected;
+    const items = connected ? filteredItems : disableOperateItems(filteredItems);
+
+    const run = async (action: ThreadActionMenuId): Promise<void> => {
+      let pending: Promise<void> = Promise.resolve();
+      const track = (work: Promise<unknown>) => {
+        pending = work.then(() => undefined);
+      };
+
+      runThreadMenuPick(
+        action,
+        card,
+        snoozePresets,
+        new Date(),
+        {
+          pin: () => {
+            const allCards = client?.getSnapshot().state.cards ?? port?.cards() ?? {};
+            const orderKey = topPinOrderKey(allCards);
+            track(
+              runHostCommand(
+                client,
+                orderKey !== null
+                  ? { type: "pin_thread", threadId: card.id, orderKey }
+                  : { type: "pin_thread", threadId: card.id },
+                "Failed to pin thread",
+              ),
+            );
+          },
+          unpin: () => {
+            track(
+              (async () => {
+                if (!(await confirmIfNeeded("unpin", card.title))) return;
+                await runHostCommand(
+                  client,
+                  { type: "unpin_thread", threadId: card.id },
+                  "Failed to unpin thread",
+                );
+              })(),
+            );
+          },
+          settle: () => {
+            track(
+              runHostCommand(
+                client,
+                { type: "settle_thread", threadId: card.id },
+                "Failed to settle thread",
+              ),
+            );
+          },
+          unsettle: () => {
+            track(
+              runHostCommand(
+                client,
+                { type: "unsettle_thread", threadId: card.id },
+                "Failed to un-settle thread",
+              ),
+            );
+          },
+          snooze: (snoozedUntil) => {
+            track(
+              runHostCommand(
+                client,
+                { type: "snooze_thread", threadId: card.id, snoozedUntil },
+                "Failed to snooze thread",
+              ),
+            );
+          },
+          customSnooze: () => {
+            track(
+              (async () => {
+                const choice = await requestCustomSnooze();
+                if (!choice) return;
+                await runHostCommand(
+                  client,
+                  { type: "snooze_thread", threadId: card.id, snoozedUntil: choice.snoozedUntil },
+                  "Failed to snooze thread",
+                );
+              })(),
+            );
+          },
+          unsnooze: () => {
+            track(
+              runHostCommand(
+                client,
+                { type: "unsnooze_thread", threadId: card.id },
+                "Failed to wake thread",
+              ),
+            );
+          },
+          setAutoSettle: (enabled) => {
+            track(
+              runHostCommand(
+                client,
+                { type: "set_auto_settle", threadId: card.id, enabled },
+                "Failed to update auto-settle",
+              ),
+            );
+          },
+          rename: () => {},
+          regenerateTitle: () => {
+            if (card.titleRegeneration != null) return;
+            track(
+              runHostCommand(
+                client,
+                { type: "regenerate_thread_title", threadId: card.id },
+                "Failed to regenerate thread title",
+              ),
+            );
+          },
+          archive: () => {
+            track(
+              (async () => {
+                if (!(await confirmIfNeeded("archive", card.title))) return;
+                await runHostCommand(
+                  client,
+                  { type: "archive_thread", threadId: card.id, archived: true },
+                  "Failed to archive thread",
+                );
+              })(),
+            );
+          },
+          delete: () => {
+            track(
+              (async () => {
+                if (!(await confirmIfNeeded("delete", card.title))) return;
+                const ok = await runHostCommand(
+                  client,
+                  { type: "delete_thread", threadId: card.id },
+                  "Failed to delete thread",
+                );
+                if (ok) {
+                  const activePort = currentPalettePort();
+                  if (activePort?.activeThreadId === card.id) {
+                    activePort.openNewThread();
+                  }
+                }
+              })(),
+            );
+          },
+          copy: (text, what) => {
+            const value = text || (what === "path" ? (input.projectCwd ?? "") : "");
+            if (!value) {
+              failureToast(
+                what === "path" ? "Path unavailable" : `Failed to copy ${what}`,
+                what === "path"
+                  ? "This thread does not have a workspace path to copy."
+                  : `Nothing to copy for ${what}.`,
+              );
+              return;
+            }
+            track(
+              (async () => {
+                if (typeof navigator === "undefined" || !navigator.clipboard) {
+                  failureToast(`Failed to copy ${what}`, "The clipboard is not available.");
+                  return;
+                }
+                try {
+                  await navigator.clipboard.writeText(value);
+                  toastManager.add({
+                    type: "success",
+                    title: copyTitleFor(what),
+                    description: value,
+                  });
+                } catch (error) {
+                  failureToast(
+                    `Failed to copy ${what}`,
+                    error instanceof Error ? error.message : "The clipboard is not available.",
+                  );
+                }
+              })(),
+            );
+          },
+          openProjectSettings: (projectId) => {
+            track(
+              navigate({
+                to: "/settings/projects",
+                search: projectId ? { projectId } : {},
+              }),
+            );
+          },
+        },
+        { presets: snoozeSettings.snoozePresets, timestampFormat },
+      );
+
+      await pending;
+    };
+
+    return { items, run };
   };
+
+  return { readMenu };
 }

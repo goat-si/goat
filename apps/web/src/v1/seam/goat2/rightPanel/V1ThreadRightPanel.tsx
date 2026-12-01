@@ -30,13 +30,16 @@
 //   Closing terminal tabs closes their host terminals, a single terminal tab after v1's confirmation
 //   (terminal/terminalSurfaceClose.ts, v1 useRightPanelSurfaceClose.ts).
 import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
+import { formatFilePathForClipboard } from "@goat/client-runtime/media-actions";
 import { ThreadId, type ScopedThreadRef } from "@goat/contracts";
+import { resolvePathLinkTarget } from "@goat/shared/fileLinks";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { PreviewSessionSnapshot } from "@goat/contracts";
 import type { PullRequestSummary } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { RightPanelTabs } from "../../../components/RightPanelTabs";
 import { RightPanelSheet } from "../../../components/RightPanelSheet";
+import { stackedThreadToast, toastManager } from "../../../components/ui/toast";
 import { V1DialogPortalContainer, v1SheetPortalRoot } from "../../base-ui/portalRoot";
 import {
   SURFACE_DISABLED_REASONS,
@@ -55,7 +58,8 @@ import {
 } from "../../../rightPanelStore";
 import type { ShortcutMatchContext } from "../../../keybindings";
 import { shortcutLabelForCommand } from "../../../keybindings";
-import { focusTerminal, getTerminalFocusOwner } from "../../../lib/terminalFocus";
+import { focusActivePanelTerminal, focusTerminal, getTerminalFocusOwner } from "../../../lib/terminalFocus";
+import { randomUUID } from "../../../lib/utils";
 import { isElectron } from "../../../env";
 import { Planned } from "../../../../planned/Planned.tsx";
 import { PLANNED, type PlannedId } from "../../../../planned/registry.ts";
@@ -64,7 +68,12 @@ import { cardShell } from "../sidebar/cardShell";
 import { sideChatParentStatus } from "../../../components/sideChat/sideChat.logic";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { useSideChatUnread } from "./sideChatUnread";
-import { goat2PreviewSnapshot, useGoat2ThreadBrowser } from "../../previewStateStore";
+import {
+  goat2PreviewSnapshot,
+  openGoat2BrowserTab,
+  setGoat2BrowserTabViewport,
+  useGoat2ThreadBrowser,
+} from "../../previewStateStore";
 import { V1BrowserTab, type Goat2BrowserAskPage } from "../browser/V1BrowserTab";
 import { goat2RuntimeTabId } from "../browser/Goat2BrowserHost";
 import { PersistentThreadTerminalPanel } from "../../components/PersistentThreadTerminals";
@@ -194,7 +203,10 @@ export function useThreadRightPanel(threadId: string | null) {
   });
   const toggle = useStableCallback(() => {
     if (open) close();
-    else useRightPanelStore.getState().toggleVisibility(ref);
+    else {
+      useRightPanelStore.getState().toggleVisibility(ref);
+      focusActivePanelTerminal(ref);
+    }
   });
   const toggleMaximized = useStableCallback(() => {
     if (!open) return;
@@ -216,6 +228,7 @@ export function toggleThreadRightPanel(threadId: string | null): void {
     store.close(ref);
   } else {
     store.toggleVisibility(ref);
+    focusActivePanelTerminal(ref);
   }
 }
 
@@ -389,7 +402,7 @@ function PresentRightPanel(
         threadPanelShortcutLabel={null}
         rightPanelAvailable
         rightPanelOpen={open}
-        rightPanelShortcutLabel={null}
+        rightPanelShortcutLabel={shortcutLabelForCommand(keybindings, "rightPanel.toggle")}
         rightPanelMaximized={maximized}
         onToggleMaximized={panel.toggleMaximized}
         onToggleTerminal={terminalDrawer.toggle}
@@ -521,6 +534,56 @@ function PresentRightPanel(
       focusTerminal(ref, terminalId);
     });
   };
+  const duplicateBrowser = (surface: RightPanelSurface) => {
+    if (surface.kind !== "preview" || !surface.resourceId) return;
+    const session = previewSessions[surface.resourceId];
+    const sourceTab = browser.tabs[surface.resourceId];
+    const url =
+      session && session.navStatus._tag !== "Idle"
+        ? session.navStatus.url
+        : (sourceTab?.url ?? null);
+    const nextTabId = randomUUID();
+    openGoat2BrowserTab(ref, nextTabId, url);
+    const sourceViewport = browser.viewportByTabId[surface.resourceId];
+    if (sourceViewport) {
+      setGoat2BrowserTabViewport(ref, nextTabId, sourceViewport);
+    }
+    store().openBrowser(ref, nextTabId);
+  };
+  const copyFilePath = (relativePath: string) => {
+    if (typeof window === "undefined" || !navigator.clipboard?.writeText) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: "Failed to copy path",
+          description: "Clipboard API unavailable.",
+        }),
+      );
+      return;
+    }
+    const clipboardPath = formatFilePathForClipboard(
+      relativePath,
+      props.cwd ? resolvePathLinkTarget(relativePath, props.cwd) : relativePath,
+    );
+    void navigator.clipboard.writeText(clipboardPath).then(
+      () => {
+        toastManager.add({
+          type: "success",
+          title: "Path copied",
+          description: clipboardPath,
+        });
+      },
+      (error) => {
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: "Failed to copy path",
+            description: error instanceof Error ? error.message : "An error occurred.",
+          }),
+        );
+      },
+    );
+  };
   const closes = terminalSurfaceCloses(ref, terminals);
   const closesRef = useRef(closes);
   closesRef.current = closes;
@@ -547,7 +610,12 @@ function PresentRightPanel(
       previewRuntimeTabId={previewRuntimeTabId}
       terminalLabelsById={terminalLabels}
       agentsCount={props.agentsCount ?? 0}
-      onActivate={(surface) => store().activateSurface(ref, surface.id)}
+      onActivate={(surface) => {
+        store().activateSurface(ref, surface.id);
+        if (surface.kind === "terminal") {
+          focusTerminal(ref, surface.activeTerminalId);
+        }
+      }}
       onRenameDevice={(surfaceId, title) => store().renameDevice(ref, surfaceId, title)}
       onCloseSurface={(surface) => closeSurfaces([surface], () => closes.closeSurface(surface))}
       onCloseOtherSurfaces={(surface) =>
@@ -556,7 +624,8 @@ function PresentRightPanel(
         closeSurfaces(state.surfaces.slice(indexOf(surface) + 1), () => closes.closeSurfacesToRight(surface))}
       onCloseAllSurfaces={() => closeSurfaces(state.surfaces, () => closes.closeAllSurfaces())}
       onMoveSurface={(surfaceId, toIndex) => store().moveSurface(ref, surfaceId, toIndex)}
-      onCopyFilePath={(relativePath) => void navigator.clipboard?.writeText(relativePath)}
+      onCopyFilePath={copyFilePath}
+      onDuplicateBrowser={duplicateBrowser}
       onAddBrowser={() => store().openBrowser(ref, null)}
       onAddBrowserInProfile={() => store().openBrowser(ref, null)}
       onAddTerminal={addTerminal}

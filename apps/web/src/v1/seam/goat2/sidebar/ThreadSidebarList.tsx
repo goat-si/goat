@@ -1,22 +1,8 @@
-// GOAT 2 seam (lane F, wp8 / thread sidebar, structure/72; owner 2026-11-29: the thread view renders from v1 components):
-// the thread sidebar's list, drawn with v1's own rows and logic. Every row is the lifted v1 SortableThreadRow /
-// SidebarThreadRow in its two-line "card" variant (owner: one row look everywhere, nested children included; v1's slim
-// variant and resolveNestedRowVariant are not used). Launched children fold under their launcher with the lifted
-// SidebarLaunchGroup (v1 foldLaunchedThreads, LAUNCH_GROUP_CHILD_LIMIT 5, liftedPriorityRank); Priority ranks are
-// v1's resolveThreadPriorityRank with its read holds (holdThreadPriorityRank, "Clear read"); the Threads fold is v1's
-// settled shelf (projectSettledLaunchShelf: newest 10, "Show 25 more", the open thread always listed) under v1's
-// SidebarSectionHeader; motion is v1's createSidebarListMotion. Cards become v1 shells in cardShell.ts.
-// Recorded GOAT 2 deltas (structure/72): three blocks only, in the order Pinned, Priority, Threads (v1 lists Priority,
-// Pinned, Active and the Working / Snoozed / Settled shelves); the Pinned label uses v1's "Threads" header markup
-// (Sidebar.tsx:3146-3154; v1 shows "Pinned" only while dragging); the fold is labelled "Threads"; pinned rows reorder
-// by drag (v1 Sidebar.tsx:1796-1945 "reorder-pinned": SidebarPointerSensor, planPinnedReorder, one reorder_pinned_thread
-// per changed key, the dropped order held until the cards carry it), but no drag into or out of Pinned, no settle or
-// wake by drag, no context drag and no multi-select yet; the row's context menu is v1's buildThreadActionMenuItems
-// (threadMenu.ts: pin, settle, snooze with v1's Custom… dialog (P5-U), rename, auto-settle, copy, project settings,
-// archive, delete, regenerate title live; mark unread shown disabled until its host command lands); launch
-// summary dots in GOAT 2 colours (sidebar.css). Rename (double click or the menu) sends rename_thread.
+// GOAT 2 seam (lane F, wp8 / thread sidebar, structure/72): the thread sidebar's list drawn with v1's SortableThreadRow,
+// SidebarLaunchGroup, Priority holds, Snoozed & Threads shelves, and createSidebarListMotion. Cards become v1 shells in cardShell.ts.
 import { goat2PerfHook } from "../../../../host/perfHook.ts";
 import { cardSnoozed } from "../../../../host/cardSnooze.ts";
+import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { DndContext, closestCenter, useSensor, useSensors, type CollisionDetection, type DragEndEvent } from "@dnd-kit/core";
 import { SortableContext, arrayMove, verticalListSortingStrategy } from "@dnd-kit/sortable";
@@ -25,46 +11,31 @@ import * as Schema from "effect/Schema";
 import { OrchestrationProjectShell, isSideChatThread, type ScopedThreadRef } from "@goat/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
 import type { EnvironmentProject, EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import { foldedUnseenUnder, launchRootKey, liftedChildAttention, liftedPriorityRank } from "@goat/client-runtime/state/launch-fold";
 import {
-  foldedUnseenUnder,
-  launchRootKey,
-  liftedChildAttention,
-  liftedPriorityRank,
-} from "@goat/client-runtime/state/launch-fold";
-import {
-  holdThreadPriorityRank,
-  markPriorityRead,
-  resolveThreadListSection,
-  resolveThreadPriorityRank,
-  selectPriorityClear,
-  selectPriorityMarkReadTargets,
-  withFoldedUnseen,
-  type ThreadPriorityRank,
-  type ThreadPriorityReadPlan,
+  holdThreadPriorityRank, markPriorityRead, resolveThreadListSection, resolveThreadPriorityRank,
+  selectPriorityClear, selectPriorityMarkReadTargets, withFoldedUnseen,
+  type ThreadPriorityRank, type ThreadPriorityReadPlan,
 } from "@goat/client-runtime/state/thread-list-priority";
 import { SidebarSearchResultRow, SortableThreadRow } from "../../../components/sidebar/SidebarThreadRow.tsx";
 import { SidebarLaunchGroup } from "../../../components/sidebar/SidebarLaunchGroup.tsx";
 import { useLaunchGroups } from "../../../components/sidebar/useLaunchGroups.ts";
 import { planPinnedReorder, sortPinnedThreadsByOrderKey } from "@goat/client-runtime/state/thread-sort";
 import { snoozeWakeLabel, type SnoozePreset } from "@goat/client-runtime/state/thread-settled";
-import {
-  nextShownOrder,
-  threadSearchMatchKey,
-  threadSearchSubject,
-  type ShownOrder,
-} from "@goat/client-runtime/state/thread-search";
+import { nextShownOrder, threadSearchMatchKey, threadSearchSubject, type ShownOrder } from "@goat/client-runtime/state/thread-search";
 import { foldSearchQuery, rankMessageMatches } from "@goat/shared/paletteSearch";
 import { projectSettledLaunchShelf } from "../../../components/sidebar/settledLaunchShelf.ts";
 import { SidebarSectionHeader } from "../../../components/sidebar/SidebarListMarkers.tsx";
 import { SidebarPriorityHeader } from "../../../components/sidebar/SidebarPriorityHeader.tsx";
-import { buildSidebarSubagentIndex, searchSidebarThreads, sortPriorityThreadsForSidebar, type SidebarSection } from "../../../components/Sidebar.logic.ts";
+import { buildSidebarSubagentIndex, canStopSidebarDelegatedChild, searchSidebarThreads, sortPriorityThreadsForSidebar, type SidebarSection } from "../../../components/Sidebar.logic.ts";
 import { isInSidebarProjectScope } from "../../../components/sidebar/projectScope.ts";
 import { completeSidebarRouteReveal, resolveSidebarRouteReveal } from "../../../components/sidebar/routeReveal.ts";
 import { findForMessageMatch } from "../../../components/chat/threadFindStore.ts";
+import { selectProjectGroupingSettings } from "../../../logicalProject.ts";
 import { useThreadSearch } from "../../state/queries.ts";
 import type { Project as WireProject } from "@goat2/contracts-rs";
-import { activeResultIndex, clearThreadSidebarScope, openSidebarSearchResult, publishThreadSidebarResults, setThreadSidebarHighlight, threadSidebarRouteReveal, useThreadSidebarSearch } from "./ThreadSidebarHeader.tsx";
-import { environmentProjectsOf, rowProjectOf, scopedProjectIdsOf, scopedProjectKeysOf, sidebarProjectGroupsOf, sidebarProjectLookupOf } from "./sidebarProjects.ts";
+import { activeResultIndex, clearThreadSidebarScope, openSidebarSearchResult, publishThreadSidebarResults, setThreadSidebarHighlight, setThreadSidebarScopeKeys, threadSidebarRouteReveal, useThreadSidebarSearch } from "./ThreadSidebarHeader.tsx";
+import { environmentProjectsOf, rowProjectOf, scopedProjectIdsOf, scopedProjectKeysOf, sidebarProjectGroupsOf, sidebarProjectLookupOf, sortSettledSidebarThreads } from "./sidebarProjects.ts";
 import { createSidebarListMotion } from "../../../components/Sidebar.motion.ts";
 import { SIDEBAR_DRAG_DISTANCE, SidebarPointerSensor } from "../../../components/Sidebar.pointer.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
@@ -72,32 +43,17 @@ import { cardShell, isSidebarLaunchedWorker, projectFolderOf, type Goat2SidebarC
 import { foldLaunchedThreadsByFamily, shownLaunchChildrenWithAttention } from "./launchFoldFamilies.ts";
 import { InThreadSidebar } from "./inThreadSidebar.ts";
 import { showContextMenuFallback } from "../../../contextMenuFallback.ts";
-import { CustomSnoozeDialogHost, requestCustomSnooze } from "../../../components/CustomSnoozeDialog.tsx";
+import { CustomSnoozeDialogHost } from "../../../components/CustomSnoozeDialog.tsx";
 import { useClientSettings } from "../../hooks/useSettings.ts";
 import { useNavigate } from "../../npm/tanstack-react-router";
-import { runThreadMenuPick, threadMenuItems } from "./threadMenu.ts";
+import { delegatedChildMenuItems, openSidebarThreadMenu, stopDelegatedChildThread } from "./threadMenu.ts";
 import { openSubagent } from "./subagentIndex.ts";
 import {
-  buildSidebarVirtualItems,
-  providerEntriesOf,
-  SECTION_INITIAL_COUNT,
-  SECTION_PAGE_COUNT,
-  ShowMoreRow,
-  SIDEBAR_VIRTUALIZE_THRESHOLD,
-  ThreadSidebarVirtualList,
-  ThreadSidebarVirtualSearchList,
-  topOfPinnedRunOrderKey,
-  windowRows,
-  type Goat2SidebarProvider,
+  buildSidebarVirtualItems, providerEntriesOf, SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, ShowMoreRow,
+  SIDEBAR_VIRTUALIZE_THRESHOLD, ThreadSidebarVirtualList, ThreadSidebarVirtualSearchList,
+  topOfPinnedRunOrderKey, windowRows, type Goat2SidebarProvider,
 } from "./ThreadSidebarVirtualList.tsx";
-export {
-  SECTION_INITIAL_COUNT,
-  SECTION_PAGE_COUNT,
-  SIDEBAR_VIRTUALIZE_THRESHOLD,
-  topOfPinnedRunOrderKey,
-  windowRows,
-  type Goat2SidebarProvider,
-};
+export { SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, SIDEBAR_VIRTUALIZE_THRESHOLD, topOfPinnedRunOrderKey, windowRows, type Goat2SidebarProvider };
 import "./sidebar.css";
 
 const DND_MODIFIERS = [restrictToVerticalAxis, restrictToFirstScrollableAncestor];
@@ -331,8 +287,17 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const search = useThreadSidebarSearch();
   const isSearching = search.query.trim().length > 0;
   const [shownMessageOrder, setShownMessageOrder] = useState<ShownOrder | null>(null);
+  const hostClient = useOptionalHostClient();
+  const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
+  const projectSortOrder = useClientSettings((s) => s.sidebarProjectSortOrder);
+  const sidebarThreadSortOrder = useClientSettings((s) => s.sidebarThreadSortOrder);
+  const timestampFormat = useClientSettings((s) => s.timestampFormat);
   const hostProjects = environmentProjectsOf(props.projects ?? NO_PROJECTS);
-  const projectGroups = sidebarProjectGroupsOf(hostProjects);
+  const projectGroups = sidebarProjectGroupsOf(hostProjects, {
+    grouping: projectGroupingSettings,
+    sortOrder: projectSortOrder,
+    cards,
+  });
   const chosenKeys = scopedProjectKeysOf(projectGroups, search.scopeKeys);
   // A row names its project as v1 does (Sidebar.tsx:2829-2836): the host's project and its group's display name. A card
   // whose project the host does not know keeps the folder name (GOAT 2: most cards carry no projectId yet; v1 shows none).
@@ -469,7 +434,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const snoozedRows = snoozed.toSorted((a, b) => wakeMs(a) - wakeMs(b));
   const visibleSnoozed = props.snoozedOpen ? snoozedRows : snoozedRows.filter((thread) => keyOf(thread) === activeRootKey);
   const priorityRows = sortPriorityThreadsForSidebar(priority, rankOf);
-  threads.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  sortSettledSidebarThreads(threads, cardByKey, keyOf, sidebarThreadSortOrder);
 
   // v1 Sidebar.tsx:388-396,946-947: the settled tail starts over at its first page when the project scope changes.
   const projectScopeKey = scopedKeys === null ? null : JSON.stringify([...scopedKeys].sort());
@@ -554,42 +519,62 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     shownLaunchChildrenWithAttention(fold.childrenByParentKey.get(parentKey) ?? [], { expanded: groups.isExpanded(parentKey), baseShown: groups.shownChildren(parentKey), stateByKey: fold.stateByKey, keyOf });
   const navigate = useNavigate();
   const [renaming, setRenaming] = useState<{ key: string; title: string } | null>(null);
+  const forkingRef = useRef(false);
+  const stoppingDelegatedChildKeyRef = useRef<string | null>(null);
+  const [stoppingDelegatedChildKey, setStoppingDelegatedChildKey] = useState<string | null>(null);
+
+  // v1 Sidebar.tsx:2331-2422 (onStopDelegatedChild / onDelegatedChildContextMenu).
+  const stopDelegatedChild = (threadRef: ScopedThreadRef) => {
+    const childId = threadIdOf(threadRef);
+    const childCard = cards[childId];
+    const childShell = childCard ? cardShell(childCard, cards) : null;
+    if (stoppingDelegatedChildKeyRef.current !== null || !childShell || !canStopSidebarDelegatedChild(childShell)) return;
+    const key = scopedThreadKey(threadRef);
+    stoppingDelegatedChildKeyRef.current = key;
+    setStoppingDelegatedChildKey(key);
+    void stopDelegatedChildThread({ client: hostClient, threadId: childId }).finally(() => {
+      stoppingDelegatedChildKeyRef.current = null;
+      setStoppingDelegatedChildKey(null);
+    });
+  };
+  const openDelegatedChildMenu = (threadRef: ScopedThreadRef, position: { x: number; y: number }) => {
+    const childId = threadIdOf(threadRef);
+    const childCard = cards[childId];
+    const childShell = childCard ? cardShell(childCard, cards) : null;
+    if (!childShell) return;
+    const items = delegatedChildMenuItems(childShell, { isStopping: stoppingDelegatedChildKeyRef.current !== null });
+    void showContextMenuFallback(items, position).then((picked) => {
+      if (picked === "open") props.onOpenThread(childId);
+      else if (picked === "stop") stopDelegatedChild(threadRef);
+      else if (picked === "archive") props.onArchive(childId);
+    });
+  };
+  const delegatedHandlersRef = useRef({ stop: stopDelegatedChild, contextMenu: openDelegatedChildMenu });
+  delegatedHandlersRef.current = { stop: stopDelegatedChild, contextMenu: openDelegatedChildMenu };
+  const [delegatedHandlers] = useState(() => ({
+    stop: (ref: ScopedThreadRef) => delegatedHandlersRef.current.stop(ref),
+    contextMenu: (ref: ScopedThreadRef, position: { x: number; y: number }) =>
+      delegatedHandlersRef.current.contextMenu(ref, position),
+  }));
+
   // v1 Sidebar.tsx:2436-2690 (handleThreadContextMenu): build the menu, show it, run the picked action.
   const openMenu = (key: string, position: { x: number; y: number }, fromSearch = false) => {
     const card = cardByKey.get(key);
     if (!card) return;
-    const { items, snoozePresets } = threadMenuItems(card, new Date(), { fromSearch });
-    const id = card.id as string;
-    const copy = (text: string, what: string) => {
-      const failed = () => props.onError(`Could not copy the ${what}: the clipboard is not available.`);
-      if (!navigator.clipboard) return failed();
-      navigator.clipboard.writeText(text).catch(failed);
-    };
-    void showContextMenuFallback(items, position).then((picked) => {
-      if (picked === null) return;
-      runThreadMenuPick(picked, card, snoozePresets, new Date(), {
-        pin: () => props.onPin(id, topOfPinnedRunOrderKey(shells.filter((t) => t.pinnedAt != null).map((t) => t.pinOrderKey))),
-        unpin: () => props.onUnpin(id),
-        settle: () => props.onSettle(id),
-        unsettle: () => props.onUnsettle(id),
-        snooze: (snoozedUntil) => props.onSnooze(id, snoozedUntil),
-        // v1 Sidebar.tsx:2524-2534: Custom… asks v1's dialog, then snoozes to the chosen time (Cancel does nothing).
-        customSnooze: () => void requestCustomSnooze().then((choice) => { if (choice) props.onSnooze(id, choice.snoozedUntil); }),
-        unsnooze: () => props.onUnsnooze(id),
-        setAutoSettle: (enabled) => props.onSetAutoSettle(id, enabled),
-        rename: () => setRenaming({ key, title: card.title }),
-        regenerateTitle: () => props.onRegenerateTitle(id),
-        delete: () => props.onDelete(id),
-        archive: () => props.onArchive(id),
-        copy,
-        openProjectSettings: (projectId) => {
-          if (props.onOpenProjectSettings) {
-            props.onOpenProjectSettings(projectId);
-          } else {
-            void navigate({ to: "/settings/projects", search: projectId ? { projectId } : {} });
-          }
-        },
-      });
+    openSidebarThreadMenu({
+      card, position, fromSearch, projectGroups, scopeKeys: search.scopeKeys,
+      setScopeKeys: setThreadSidebarScopeKeys, hostClient, forkingRef,
+      onOpenThread: props.onOpenThread,
+      pinOrderKey: () => topOfPinnedRunOrderKey(shells.filter((t) => t.pinnedAt != null).map((t) => t.pinOrderKey)),
+      onPin: props.onPin, onUnpin: props.onUnpin, onSettle: props.onSettle, onUnsettle: props.onUnsettle,
+      onSnooze: props.onSnooze, onUnsnooze: props.onUnsnooze, onSetAutoSettle: props.onSetAutoSettle,
+      onRenameStart: () => setRenaming({ key, title: card.title }),
+      onRegenerateTitle: props.onRegenerateTitle, onDelete: props.onDelete, onArchive: props.onArchive,
+      onError: props.onError,
+      onOpenProjectSettings: (projectId) => {
+        if (props.onOpenProjectSettings) props.onOpenProjectSettings(projectId);
+        else void navigate({ to: "/settings/projects", search: projectId ? { projectId } : {} });
+      },
     });
   };
 
@@ -640,7 +625,6 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     props.onUnpin(threadIdOf(ref));
   }, [props.onUnpin]);
   const providerEntries = providerEntriesOf(props.providers);
-  const timestampFormat = useClientSettings((s) => s.timestampFormat);
 
   const renderRow = (thread: EnvironmentThreadShell, section: SidebarSection, parentKey?: string): ReactNode => {
     const key = keyOf(thread);
@@ -685,9 +669,13 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
           )
         }
         onOpenDelegatedChild={handleOpenThreadRef}
-        onStopDelegatedChild={noop}
-        onDelegatedChildContextMenu={noop}
-        isStoppingOpenSubagent={false}
+        onStopDelegatedChild={delegatedHandlers.stop}
+        onDelegatedChildContextMenu={delegatedHandlers.contextMenu}
+        isStoppingOpenSubagent={
+          openedChild?.ownerId === card.id &&
+          openChildShell !== null &&
+          stoppingDelegatedChildKey === keyOf(openChildShell)
+        }
         variant="card"
         navigationParent={parentKey ?? (section === "settled" || section === "snoozed" ? `shelf:${section}` : undefined)}
         variantAction={variantAction}
@@ -934,7 +922,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
             onToggleSnoozed={() => props.onSnoozedOpenChange(!props.snoozedOpen)}
             onToggleFold={() => props.onFoldOpenChange(!props.foldOpen)}
             renderThreadRow={(thread, section) => renderRow(thread, section)}
-            extraData={{ activeKey, openedChildId: openedChild?.child.id ?? null, renaming, pinDrop, canMarkAllRead, canClearRead, providerEntries, timestampFormat }}
+            extraData={{ activeKey, openedChildId: openedChild?.child.id ?? null, stoppingDelegatedChildKey, renaming, pinDrop, canMarkAllRead, canClearRead, providerEntries, timestampFormat }}
           />
         ) : (
         <ul ref={attachList} role="presentation" data-goat2-thread-list="" className="relative flex flex-1 flex-col gap-px">

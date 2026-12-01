@@ -1,5 +1,8 @@
 // Essential daily keyboard shortcuts for GOAT 2 (matching GOAT v1 DEFAULT_KEYBINDINGS in packages/shared/src/keybindings.ts).
 // Pure resolver + DOM guard helpers so every shortcut and IME/input/modal guard is directly unit-tested.
+import type { Project, ThreadCard } from "@goat2/contracts-rs";
+import { cardSnoozed } from "../host/cardSnooze.ts";
+import { isThreadUnread, type ReadMarks } from "../threads/readState.ts";
 import { isImeComposingEvent } from "./ime.ts";
 
 export type DailyShortcutAction =
@@ -403,6 +406,15 @@ export function resolveAdjacentThreadId(input: {
 
 const SIDEBAR_THREAD_ORDER_SYMBOL = Symbol.for("goat2.sidebarThreadOrder");
 
+/** True when ThreadSidebarList is currently mounted in the DOM. */
+export function hasMountedSidebarThreadList(
+  doc: Pick<Document, "querySelectorAll"> | null | undefined,
+): boolean {
+  if (!doc) return false;
+  const querySelector = (doc as Partial<Document>).querySelector;
+  return typeof querySelector === "function" && querySelector.call(doc, "[data-goat2-thread-list]") !== null;
+}
+
 /** Reads visible sidebar thread IDs in display order for Cmd+1..9 thread jumping (v1 THREAD_JUMP_KEYBINDING_COMMANDS). */
 export function visibleSidebarThreadIds(doc: Pick<Document, "querySelectorAll"> | null | undefined): string[] {
   if (!doc) return [];
@@ -423,4 +435,334 @@ export function visibleSidebarThreadIds(doc: Pick<Document, "querySelectorAll"> 
     if (threadId) ids.push(threadId);
   }
   return ids;
+}
+
+const PIN_ORDER_DIGITS = "abcdefghijklmnopqrstuvwxyz";
+const LEADING_ORDER_TIER = "0";
+
+function isValidPinOrderKey(key: string): boolean {
+  const body = key.startsWith(LEADING_ORDER_TIER) ? key.slice(LEADING_ORDER_TIER.length) : key;
+  if (body.length === 0) return false;
+  for (const char of body) {
+    if (!PIN_ORDER_DIGITS.includes(char)) return false;
+  }
+  return body.at(-1) !== PIN_ORDER_DIGITS[0];
+}
+
+function pinOrderMidpointFromStart(b: string): string {
+  if (b !== "") {
+    let n = 0;
+    while (b.charAt(n) === PIN_ORDER_DIGITS[0]) n += 1;
+    if (n > 0) return b.slice(0, n) + pinOrderMidpointFromStart(b.slice(n));
+  }
+  const digitB = b === "" ? PIN_ORDER_DIGITS.length : PIN_ORDER_DIGITS.indexOf(b.charAt(0));
+  if (digitB > 1) return PIN_ORDER_DIGITS.charAt(Math.round(digitB / 2));
+  if (b.length > 1) return b.charAt(0);
+  return PIN_ORDER_DIGITS.charAt(0) + pinOrderMidpointFromStart("");
+}
+
+/** v1 topOfPinnedRunOrderKey (hooks/threadPinOrder.ts) over the pinned threads' existing keys. */
+export function topOfPinnedRunOrderKey(keys: ReadonlyArray<string | null | undefined>): string | null {
+  let firstKey: string | null = null;
+  for (const key of keys) {
+    if (key == null) continue;
+    if (firstKey === null || key < firstKey) firstKey = key;
+  }
+  const b = firstKey ?? "";
+  if (b !== "" && !isValidPinOrderKey(b)) return null;
+  if (b.startsWith(LEADING_ORDER_TIER)) {
+    return LEADING_ORDER_TIER + pinOrderMidpointFromStart(b.slice(LEADING_ORDER_TIER.length));
+  }
+  return pinOrderMidpointFromStart(b);
+}
+
+const SIDEBAR_SCOPE_STORAGE_KEY = "goat2:sidebar:project-scope";
+const CLIENT_SETTINGS_STORAGE_KEY = "goat2:v1-client-settings";
+const GOAT2_LOCAL_ENV_ID = "goat2-local";
+
+function readPersistedScopeKeys(): ReadonlyArray<string> {
+  try {
+    if (typeof window === "undefined" || typeof window.localStorage === "undefined") return [];
+    const raw = window.localStorage.getItem(SIDEBAR_SCOPE_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
+  } catch {
+    return [];
+  }
+}
+
+interface StoredSidebarPrefs {
+  readonly sortOrder: "updated_at" | "created_at";
+  readonly groupingMode: "repository" | "repository_path" | "separate";
+  readonly groupingOverrides: Readonly<Record<string, "repository" | "repository_path" | "separate">>;
+}
+
+function isGroupingMode(value: unknown): value is StoredSidebarPrefs["groupingMode"] {
+  return value === "repository" || value === "repository_path" || value === "separate";
+}
+
+function readStoredSidebarPrefs(): StoredSidebarPrefs {
+  const defaults: StoredSidebarPrefs = {
+    sortOrder: "updated_at",
+    groupingMode: "repository",
+    groupingOverrides: {},
+  };
+  try {
+    if (typeof window === "undefined" || typeof window.localStorage === "undefined") return defaults;
+    const raw = window.localStorage.getItem(CLIENT_SETTINGS_STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return defaults;
+    const rec = parsed as Record<string, unknown>;
+    const sortOrder = rec.sidebarThreadSortOrder === "created_at" ? "created_at" : "updated_at";
+    const groupingMode = isGroupingMode(rec.sidebarProjectGroupingMode)
+      ? rec.sidebarProjectGroupingMode
+      : "repository";
+    const overrides: Record<string, StoredSidebarPrefs["groupingMode"]> = {};
+    if (typeof rec.sidebarProjectGroupingOverrides === "object" && rec.sidebarProjectGroupingOverrides !== null) {
+      for (const [k, v] of Object.entries(rec.sidebarProjectGroupingOverrides as Record<string, unknown>)) {
+        if (isGroupingMode(v)) overrides[k] = v;
+      }
+    }
+    return { sortOrder, groupingMode, groupingOverrides: overrides };
+  } catch {
+    return defaults;
+  }
+}
+
+function normalizeProjectPath(path: string): string {
+  const trimmed = path.trim();
+  if (trimmed.length <= 1) return trimmed;
+  return trimmed.replace(/[\\/]+$/, "");
+}
+
+function resolveLogicalProjectKey(project: Project, prefs: StoredSidebarPrefs): string {
+  const normalizedRoot = normalizeProjectPath(project.workspaceRoot);
+  const physicalKey = `${GOAT2_LOCAL_ENV_ID}:${normalizedRoot}`;
+  const mode = prefs.groupingOverrides[physicalKey] ?? prefs.groupingMode;
+  if (mode === "separate") return physicalKey;
+  const repoKey =
+    project.repositoryIdentity?.origin?.canonicalKey ??
+    project.repositoryIdentity?.canonicalKey ??
+    null;
+  if (!repoKey || repoKey.includes("\0")) return physicalKey;
+  if (mode === "repository") return repoKey;
+  const repoRoot = project.repositoryIdentity?.rootPath
+    ? normalizeProjectPath(project.repositoryIdentity.rootPath)
+    : null;
+  if (!repoRoot || normalizedRoot === repoRoot) return repoKey;
+  const sep = repoRoot.includes("\\") ? "\\" : "/";
+  const prefix = repoRoot.endsWith(sep) ? repoRoot : `${repoRoot}${sep}`;
+  if (!normalizedRoot.startsWith(prefix)) return repoKey;
+  const rel = normalizedRoot.slice(prefix.length).replaceAll("\\", "/");
+  return rel.length === 0 ? repoKey : `${repoKey}::${rel}`;
+}
+
+function resolveScopedProjectIds(
+  projects: ReadonlyArray<Project>,
+  scopeKeys: ReadonlyArray<string>,
+  prefs: StoredSidebarPrefs,
+): ReadonlySet<string> | null {
+  if (scopeKeys.length === 0 || projects.length === 0) return null;
+  const wanted = new Set(scopeKeys);
+  const matched = new Set<string>();
+  for (const project of projects) {
+    if (project.archivedAt || project.deletedAt) continue;
+    const normalizedRoot = normalizeProjectPath(project.workspaceRoot);
+    const physicalKey = `${GOAT2_LOCAL_ENV_ID}:${normalizedRoot}`;
+    const logicalKey = resolveLogicalProjectKey(project, prefs);
+    if (
+      wanted.has(logicalKey) ||
+      wanted.has(physicalKey) ||
+      wanted.has(project.id) ||
+      wanted.has(`${GOAT2_LOCAL_ENV_ID}:${project.id}`)
+    ) {
+      matched.add(project.id);
+    }
+  }
+  return matched.size > 0 ? matched : null;
+}
+
+function parseTimestampMs(iso: string | null | undefined): number {
+  if (!iso) return Number.NEGATIVE_INFINITY;
+  const parsed = Date.parse(iso);
+  return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
+}
+
+function isSidebarEligibleCard(card: ThreadCard): boolean {
+  return card.kind !== "bot" && card.archivedAt === null && !card.sideChatOf;
+}
+
+function isLaunchedWorkerChild(
+  card: ThreadCard,
+  cards: Readonly<Record<string, ThreadCard>>,
+): boolean {
+  if (card.parent === null || card.kind !== "worker") return false;
+  if (card.botId !== null && card.botId !== undefined) return false;
+  return cards[card.parent.threadId]?.kind !== "bot";
+}
+
+function rootIdOf(
+  threadId: string | null,
+  cards: Readonly<Record<string, ThreadCard>>,
+): string | null {
+  if (!threadId) return null;
+  let current: ThreadCard | undefined = cards[threadId];
+  if (!current) return threadId;
+  const seen = new Set<string>();
+  while (current.parent && !seen.has(current.id)) {
+    const parent: ThreadCard | undefined = cards[current.parent.threadId];
+    if (!parent || !isSidebarEligibleCard(parent)) break;
+    seen.add(current.id);
+    current = parent;
+  }
+  return current.id;
+}
+
+export interface DeriveSidebarThreadIdsInput {
+  readonly cards: Readonly<Record<string, ThreadCard>>;
+  readonly projects?: ReadonlyArray<Project> | undefined;
+  readonly activeThreadId: string | null;
+  readonly foldOpen?: boolean | undefined;
+  readonly snoozedOpen?: boolean | undefined;
+  readonly scopeKeys?: ReadonlyArray<string> | undefined;
+  readonly sortOrder?: "updated_at" | "created_at" | undefined;
+  readonly readMarks?: ReadMarks | undefined;
+  readonly nowMs?: number | undefined;
+}
+
+/**
+ * Derives ordered visible sidebar thread IDs directly from live cards + persisted scope/sort settings
+ * when the sidebar is collapsed (`ThreadSidebarList` unmounted), keeping Cmd+Shift+[/] and Cmd+1..9 working.
+ */
+export function deriveSidebarThreadIds(input: DeriveSidebarThreadIdsInput): string[] {
+  const nowMs = input.nowMs ?? Date.now();
+  const prefs = readStoredSidebarPrefs();
+  const sortOrder = input.sortOrder ?? prefs.sortOrder;
+  const scopeKeys = input.scopeKeys ?? readPersistedScopeKeys();
+  const scopedProjectIds = resolveScopedProjectIds(input.projects ?? [], scopeKeys, prefs);
+  const foldOpen = input.foldOpen ?? false;
+  const snoozedOpen = input.snoozedOpen ?? false;
+  const activeRootId = rootIdOf(input.activeThreadId, input.cards);
+
+  const hasLocalReadTracking =
+    input.readMarks !== undefined &&
+    (input.readMarks.hostReadState ||
+      Object.keys(input.readMarks.positions).length > 0 ||
+      Object.keys(input.readMarks.firstSeen).length > 0);
+
+  const eligible = Object.values(input.cards).filter(isSidebarEligibleCard);
+  const eligibleById = new Map(eligible.map((card) => [card.id, card] as const));
+
+  // Track child attention (needsYou) rolled up to root ancestors, matching ThreadSidebarList's Priority lift.
+  const childAttentionRoots = new Set<string>();
+  const roots: ThreadCard[] = [];
+  for (const card of eligible) {
+    const isFenced = card.fenced != null || card.workspace?.preparation === "failed";
+    if (card.parent !== null) {
+      const ancestorId = rootIdOf(card.id, input.cards);
+      if (!isFenced && card.needsYou !== null && ancestorId !== null && ancestorId !== card.id) {
+        childAttentionRoots.add(ancestorId);
+      }
+      // Subagents never get top-level rows; launched workers fold under their parent when parent is eligible.
+      if (!isLaunchedWorkerChild(card, input.cards) || eligibleById.has(card.parent.threadId)) {
+        continue;
+      }
+    }
+    roots.push(card);
+  }
+
+  const rankOf = new Map<string, 0 | 1 | 2>();
+  const priority: ThreadCard[] = [];
+  const pinned: ThreadCard[] = [];
+  const snoozed: ThreadCard[] = [];
+  const settled: ThreadCard[] = [];
+
+  for (const card of roots) {
+    const isFenced = card.fenced != null || card.workspace?.preparation === "failed";
+    const status = isFenced ? "failed" : card.status;
+    const hasAttention = (!isFenced && card.needsYou !== null) || childAttentionRoots.has(card.id);
+    const isWorking = status === "running" || status === "queued" || status === "needs_you";
+    const isActiveWork = hasAttention || isWorking;
+
+    if (
+      scopedProjectIds !== null &&
+      !isActiveWork &&
+      (card.projectId === null || !scopedProjectIds.has(card.projectId))
+    ) {
+      continue;
+    }
+
+    const unread =
+      hasLocalReadTracking && input.readMarks
+        ? isThreadUnread(card, input.activeThreadId, input.readMarks)
+        : card.unread === true;
+    const ownRank: 0 | 1 | 2 | null = hasAttention ? 0 : isWorking ? 1 : unread ? 2 : null;
+    const isSnoozed = cardSnoozed(card, nowMs);
+    const rank = isSnoozed ? null : ownRank;
+    const isPinned = card.pinnedAt != null;
+    const isSettled = !isPinned && !isSnoozed && (card.settledOverride === "settled" || rank === null);
+
+    if (rank !== null) rankOf.set(card.id, rank);
+    if (isSnoozed) snoozed.push(card);
+    else if (rank !== null) priority.push(card);
+    else if (isSettled) settled.push(card);
+    else if (isPinned) pinned.push(card);
+    else settled.push(card);
+  }
+
+  priority.sort((a, b) => {
+    const rankDiff = (rankOf.get(a.id) ?? 2) - (rankOf.get(b.id) ?? 2);
+    if (rankDiff !== 0) return rankDiff;
+    const aPrompt = Math.max(parseTimestampMs(a.createdAt ?? a.updatedAt), parseTimestampMs(a.latestUserMessageAt));
+    const bPrompt = Math.max(parseTimestampMs(b.createdAt ?? b.updatedAt), parseTimestampMs(b.latestUserMessageAt));
+    if (bPrompt !== aPrompt) return bPrompt - aPrompt;
+    return a.id.localeCompare(b.id);
+  });
+
+  const keyedPins = pinned
+    .filter((card) => card.pinOrderKey != null)
+    .sort((a, b) => {
+      const aKey = a.pinOrderKey ?? "";
+      const bKey = b.pinOrderKey ?? "";
+      return (aKey < bKey ? -1 : aKey > bKey ? 1 : 0) || a.id.localeCompare(b.id);
+    });
+  const keylessPins = pinned
+    .filter((card) => card.pinOrderKey == null)
+    .sort((a, b) => {
+      const diff = parseTimestampMs(b.createdAt ?? b.updatedAt) - parseTimestampMs(a.createdAt ?? a.updatedAt);
+      return diff || a.id.localeCompare(b.id);
+    });
+  const sortedPins = [...keyedPins, ...keylessPins];
+
+  snoozed.sort((a, b) => {
+    const aWake = a.snoozedUntil ? Date.parse(a.snoozedUntil) : Number.POSITIVE_INFINITY;
+    const bWake = b.snoozedUntil ? Date.parse(b.snoozedUntil) : Number.POSITIVE_INFINITY;
+    const aMs = Number.isFinite(aWake) ? aWake : Number.POSITIVE_INFINITY;
+    const bMs = Number.isFinite(bWake) ? bWake : Number.POSITIVE_INFINITY;
+    return aMs - bMs || a.id.localeCompare(b.id);
+  });
+  const visibleSnoozed = snoozedOpen
+    ? snoozed
+    : snoozed.filter((card) => card.id === activeRootId);
+
+  settled.sort((a, b) => {
+    const aTs =
+      sortOrder === "created_at"
+        ? parseTimestampMs(a.createdAt ?? a.updatedAt)
+        : parseTimestampMs(a.updatedAt);
+    const bTs =
+      sortOrder === "created_at"
+        ? parseTimestampMs(b.createdAt ?? b.updatedAt)
+        : parseTimestampMs(b.updatedAt);
+    if (bTs !== aTs) return bTs - aTs;
+    return b.updatedAt.localeCompare(a.updatedAt) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  });
+  const visibleSettled = foldOpen
+    ? settled
+    : settled.filter((card) => card.id === activeRootId);
+
+  return [...priority, ...sortedPins, ...visibleSnoozed, ...visibleSettled].map((card) => card.id);
 }

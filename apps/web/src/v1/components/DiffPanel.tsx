@@ -55,6 +55,7 @@ import { useHideTestFiles } from "./diffs/useHideTestFiles";
 import { useRenderedAppearance } from "../hooks/useTheme";
 import { useStableCallback } from "../hooks/useStableCallback";
 import {
+  findPatchFile,
   getDiffCollapseIconClassName,
   getDiffLineStat,
   getRenderablePatch,
@@ -125,6 +126,8 @@ interface DiffPanelProps {
   threadRef: ScopedThreadRef | null;
   cwd: string | null;
   activeRunId: RunId | null;
+  /** GOAT 2: external file reveal request (e.g. ChangesFilterToolbar chip click) for any diff scope. */
+  revealFileRequest?: { readonly filePath: string; readonly requestId: number } | null;
 }
 
 /** GOAT 2: with nothing chosen the tab shows This turn and follows the newest turn (PRD diff.md decision 1). */
@@ -139,6 +142,7 @@ export default function DiffPanel({
   threadRef,
   cwd,
   activeRunId,
+  revealFileRequest = null,
 }: DiffPanelProps) {
   const resolvedTheme = useRenderedAppearance();
   const settings = useClientSettings((settings) => ({
@@ -508,10 +512,25 @@ export default function DiffPanel({
   });
 
   const selectedPatchFilePath = selectedPatchFile ? resolveFileDiffPath(selectedPatchFile) : null;
-  const externalRevealRef = useRef<string | null>(null);
+  const externalRevealRef = useRef<{ selectionKey: string | null; propRequestId: number }>({
+    selectionKey: null,
+    propRequestId: 0,
+  });
   useEffect(() => {
+    // GOAT 2: ChangesFilterToolbar chip clicks reveal files across every scope (turn/thread/uncommitted/branch).
+    if (
+      revealFileRequest &&
+      revealFileRequest.requestId !== externalRevealRef.current.propRequestId
+    ) {
+      const matched = findPatchFile(renderableFiles, revealFileRequest.filePath, activeCwd);
+      const targetPath = matched ? resolveFileDiffPath(matched) : revealFileRequest.filePath;
+      if (revealDiffFile(targetPath)) {
+        externalRevealRef.current.propRequestId = revealFileRequest.requestId;
+      }
+      return;
+    }
     if (!selectedPatchFilePath) {
-      externalRevealRef.current = null;
+      externalRevealRef.current.selectionKey = null;
       return;
     }
     const key = JSON.stringify([
@@ -520,15 +539,18 @@ export default function DiffPanel({
       selectedPatchFilePath,
       selectedFileRevealRequestId,
     ]);
-    if (externalRevealRef.current === key) return;
+    if (externalRevealRef.current.selectionKey === key) return;
     if (revealDiffFile(selectedPatchFilePath)) {
-      externalRevealRef.current = key;
+      externalRevealRef.current.selectionKey = key;
     }
   }, [
     collapseScopeKey,
     reviewSectionId,
     selectedPatchFilePath,
     selectedFileRevealRequestId,
+    revealFileRequest,
+    renderableFiles,
+    activeCwd,
     revealDiffFile,
   ]);
 
@@ -1180,8 +1202,12 @@ export default function DiffPanel({
                   className="w-[min(178px,40%)] min-w-40 shrink-0 border-l-[0.5px] border-border/60"
                   ariaLabel={`${reviewSectionTitle} files`}
                   entries={fileTreeEntries}
-                  selectedPath={selectedFilePath}
-                  revealRequestId={selectedFileRevealRequestId}
+                  selectedPath={selectedFilePath ?? revealFileRequest?.filePath ?? null}
+                  revealRequestId={
+                    selectedFilePath
+                      ? selectedFileRevealRequestId
+                      : (revealFileRequest?.requestId ?? 0)
+                  }
                   onSelectFile={revealDiffFile}
                 />
               </div>

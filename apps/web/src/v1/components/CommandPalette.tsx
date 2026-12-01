@@ -145,7 +145,10 @@ import {
   readEnvironmentScope,
   useEnvironmentScope,
 } from "~/state/session";
-import { sourceControlEnvironment } from "../state/sourceControl";
+import {
+  REMOTE_PROJECT_CLONE_SUPPORTED,
+  sourceControlEnvironment,
+} from "../state/sourceControl";
 import { useAtomCommand } from "../state/use-atom-command";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
@@ -474,7 +477,11 @@ function OpenCommandPaletteDialog(props: {
     setHighlightedItemValue(null);
   }
   const clientSettings = useClientSettings(selectCommandPaletteClientSettings);
-  const { activityActive, toggleActivity } = useSidebarActivityToggle();
+  const {
+    activityActive,
+    toggleActivity,
+    supported: activitySupported = true,
+  } = useSidebarActivityToggle();
   const createProject = useAtomCommand(projectEnvironment.create, {
     reportFailure: false,
   });
@@ -1060,70 +1067,72 @@ function OpenCommandPaletteDialog(props: {
       });
     }
 
-    const orderedSources: ReadonlyArray<AddProjectRemoteSource> = [
-      "url",
-      ...sortAddProjectProviderSources(readinessBySource, offerSettingsFor(environmentId)),
-    ];
+    if (REMOTE_PROJECT_CLONE_SUPPORTED) {
+      const orderedSources: ReadonlyArray<AddProjectRemoteSource> = [
+        "url",
+        ...sortAddProjectProviderSources(readinessBySource, offerSettingsFor(environmentId)),
+      ];
 
-    for (const source of orderedSources) {
-      const label = addProjectRemoteSourceLabel(source);
-      const englishTitle = source === "url" ? "Git URL" : `${label} repository`;
-      const title =
-        source === "url" ? gt("Git URL") : gt("{provider} repository", { provider: label });
-      const description =
-        source === "url"
-          ? gt("Clone from a remote URL")
-          : gt("Clone {provider} {path}", {
-              provider: label,
-              path: addProjectRemoteSourcePathHint(source),
-            });
-      const readiness = readinessBySource(source);
-      const titleTrailingContent = readiness.ready ? undefined : (
-        <AddProjectSourceSetupBadge
-          hint={readiness.hint}
-          onOpenSettings={openSourceControlSettings}
-        />
-      );
+      for (const source of orderedSources) {
+        const label = addProjectRemoteSourceLabel(source);
+        const englishTitle = source === "url" ? "Git URL" : `${label} repository`;
+        const title =
+          source === "url" ? gt("Git URL") : gt("{provider} repository", { provider: label });
+        const description =
+          source === "url"
+            ? gt("Clone from a remote URL")
+            : gt("Clone {provider} {path}", {
+                provider: label,
+                path: addProjectRemoteSourcePathHint(source),
+              });
+        const readiness = readinessBySource(source);
+        const titleTrailingContent = readiness.ready ? undefined : (
+          <AddProjectSourceSetupBadge
+            hint={readiness.hint}
+            onOpenSettings={openSourceControlSettings}
+          />
+        );
 
-      if (!readiness.ready) {
+        if (!readiness.ready) {
+          sourceItems.push({
+            kind: "action",
+            value: `action:add-project:${environmentId}:${source}:not-ready`,
+            searchTerms: [
+              englishTitle,
+              "clone",
+              "remote",
+              "repository",
+              "repo",
+              "git",
+              label,
+              "setup required",
+            ],
+            searchNameCount: 1,
+            title,
+            description,
+            disabled: true,
+            icon: remoteProjectSourceIcon(source, ITEM_ICON_CLASS),
+            ...(titleTrailingContent ? { titleTrailingContent } : {}),
+            run: async () => {},
+          });
+          continue;
+        }
+
         sourceItems.push({
           kind: "action",
-          value: `action:add-project:${environmentId}:${source}:not-ready`,
-          searchTerms: [
-            englishTitle,
-            "clone",
-            "remote",
-            "repository",
-            "repo",
-            "git",
-            label,
-            "setup required",
-          ],
+          value: `action:add-project:${environmentId}:${source}`,
+          searchTerms: [englishTitle, "clone", "remote", "repository", "repo", "git", label],
           searchNameCount: 1,
           title,
           description,
-          disabled: true,
           icon: remoteProjectSourceIcon(source, ITEM_ICON_CLASS),
           ...(titleTrailingContent ? { titleTrailingContent } : {}),
-          run: async () => {},
+          keepOpen: true,
+          run: async () => {
+            startAddProjectClone(environmentId, source);
+          },
         });
-        continue;
       }
-
-      sourceItems.push({
-        kind: "action",
-        value: `action:add-project:${environmentId}:${source}`,
-        searchTerms: [englishTitle, "clone", "remote", "repository", "repo", "git", label],
-        searchNameCount: 1,
-        title,
-        description,
-        icon: remoteProjectSourceIcon(source, ITEM_ICON_CLASS),
-        ...(titleTrailingContent ? { titleTrailingContent } : {}),
-        keepOpen: true,
-        run: async () => {
-          startAddProjectClone(environmentId, source);
-        },
-      });
     }
 
     return [{ value: `sources:${environmentId}`, label: gt("Sources"), items: sourceItems }];
@@ -1221,15 +1230,17 @@ function OpenCommandPaletteDialog(props: {
     browserClaimPaletteItem(),
     ...rightPanelPaletteItems(routeThreadRef !== null),
   ];
-  actionItems.push({
-    kind: "action",
-    value: "action:toggle-sidebar-activity",
-    searchTerms: ["sidebar", "activity", "projects", "view", "bell"],
-    title: activityActive ? "Turn off activity view" : "View activity",
-    icon: <BellIcon className={ITEM_ICON_CLASS} />,
-    shortcutCommand: "sidebar.toggleActivity",
-    run: toggleActivity,
-  });
+  if (activitySupported) {
+    actionItems.push({
+      kind: "action",
+      value: "action:toggle-sidebar-activity",
+      searchTerms: ["sidebar", "activity", "projects", "view", "bell"],
+      title: activityActive ? "Turn off activity view" : "View activity",
+      icon: <BellIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "sidebar.toggleActivity",
+      run: toggleActivity,
+    });
+  }
 
   if (projects.length > 0) {
     const activeProjectTitle =
@@ -1363,7 +1374,9 @@ function OpenCommandPaletteDialog(props: {
       threadIdCopyAction(referenceThreadRef.threadId, <LinkIcon className={ITEM_ICON_CLASS} />),
     );
 
-  if (routeThreadRef !== null) {
+  // GOAT 2: SSH thread handoff is not wired yet; keep action gated until host handoff lands.
+  const sshThreadHandoffSupported: boolean = false;
+  if (routeThreadRef !== null && sshThreadHandoffSupported) {
     actionItems.push({
       kind: "action",
       value: "action:continue-on-ssh",
@@ -1441,7 +1454,10 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
-  if (activeThread !== null) {
+  // GOAT 2: hide "Restart agent session" until the host exposes a real session-restart RPC
+  // (stop_thread holds the queue rather than restarting the session cleanly).
+  const restartAgentSessionSupported = false;
+  if (restartAgentSessionSupported && activeThread !== null) {
     const thread = activeThread;
     actionItems.push({
       kind: "action",
@@ -1566,7 +1582,9 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
-  actionItems.push(changeThemeItem, changeAppearanceItem, changeStyleItem);
+  if (changeThemeItem !== null) actionItems.push(changeThemeItem);
+  actionItems.push(changeAppearanceItem);
+  if (changeStyleItem !== null) actionItems.push(changeStyleItem);
 
   // Apply intents after commit but before paint because they clear parent state and may navigate.
   const projectThreadItemCount = projectThreadItems.length;
@@ -1595,7 +1613,13 @@ function OpenCommandPaletteDialog(props: {
       case "change-theme":
         pushPaletteView({
           addonIcon: <PaletteIcon className={ADDON_ICON_CLASS} />,
-          groups: [{ value: "themes", label: "Change theme", items: [] }],
+          groups: [
+            {
+              value: changeThemeItem !== null ? "themes" : "appearance",
+              label: changeThemeItem !== null ? "Change theme" : "Change appearance",
+              items: [],
+            },
+          ],
         });
         return;
     }
@@ -1788,7 +1812,7 @@ function OpenCommandPaletteDialog(props: {
           buildPaletteRemoteSourceReadiness(sourceControlDiscovery.data),
         )
       : currentView?.groups[0]?.value === "themes"
-        ? changeThemeItem.groups
+        ? (changeThemeItem?.groups ?? changeAppearanceItem.groups)
         : currentView?.groups[0]?.value === "appearance"
           ? changeAppearanceItem.groups
           : (currentView?.groups ?? rootGroups);

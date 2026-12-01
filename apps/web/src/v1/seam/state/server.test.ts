@@ -1,11 +1,20 @@
-// v1 server.updateSettings in the seam (review 1 P1): what the host can store is sent and shown; anything else is
-// refused with what was not saved, and nothing changes.
-import { describe, expect, it } from "vitest";
+// @vitest-environment jsdom
+// v1 server.updateSettings & configValueAtom in the seam: what the host can store is sent and shown; anything else is
+// refused with what was not saved, and nothing changes. Desktop editors & revealInFinder feed configValueAtom reactively.
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { AtomRegistry } from "effect/reactivity";
 import { DEFAULT_SERVER_SETTINGS, ProviderInstanceId } from "@goat/contracts";
-import { goat2SettingsAtom, installProviderPort, type ProviderPort } from "../goat2/providerPort";
+import { goat2SettingsAtom, installProviderPort, type Goat2ProviderEntry, type ProviderPort } from "../goat2/providerPort";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
+import { resetDesktopEditorsCacheForTest } from "./shell";
 import { serverEnvironment } from "./server";
+
+afterEach(() => {
+  delete (window as { goat2Desktop?: unknown }).goat2Desktop;
+  resetDesktopEditorsCacheForTest();
+  installProviderPort(null);
+  vi.restoreAllMocks();
+});
 
 const setup = () => {
   const calls: Array<[string, unknown]> = [];
@@ -31,13 +40,25 @@ describe("seam updateSettings", () => {
     expect((await run({ patch: {}, providerInstanceMutation: { operation: "upsert", instanceId: "grok", instance: { driver: "grok", enabled: false } } }))._tag).toBe("Success");
     expect(calls).toEqual([["goat2.setProviderInstance", { instanceId: "grok", driver: "grok", enabled: false }]]);
   });
+  it("wires operation: remove to goat2.deleteProviderInstance and removes the instance locally", async () => {
+    const { calls, registry, run } = setup();
+    const grok = ProviderInstanceId.make("grok");
+    registry.set(goat2SettingsAtom, {
+      ...DEFAULT_SERVER_SETTINGS,
+      providerInstances: { [grok]: { driver: "grok", enabled: true } } as never,
+    });
+    const removal = await run({ patch: {}, providerInstanceMutation: { operation: "remove", instanceId: "grok" } });
+    expect(removal._tag, String((removal as unknown as { cause?: unknown }).cause)).toBe("Success");
+    expect(calls).toEqual([["goat2.deleteProviderInstance", { instanceId: "grok" }]]);
+    expect(registry.get(goat2SettingsAtom).providerInstances[grok]).toBeUndefined();
+  });
   it("settings the host does not store are refused, nothing sent or changed", async () => {
     const { calls, registry, run } = setup();
     const binary = await run({ patch: {}, providerInstanceMutation: { operation: "upsert", instanceId: "codex", instance: { driver: "codex", config: { binaryPath: "/opt/bin/codex" } } } });
     expect(binary._tag).toBe("Failure");
     expect(String((binary as unknown as { cause: unknown }).cause)).toMatch(/GOAT does not save this setting yet: providerInstances.codex/);
-    const removal = await run({ patch: {}, providerInstanceMutation: { operation: "remove", instanceId: "grok" } });
-    expect(String((removal as unknown as { cause: unknown }).cause)).toMatch(/Turn it off instead/);
+    const removeWithUnsupported = await run({ patch: { enableAssistantStreaming: false }, providerInstanceMutation: { operation: "remove", instanceId: "grok" } });
+    expect(removeWithUnsupported._tag).toBe("Failure");
     const other = await run({ patch: { enableAssistantStreaming: false } });
     expect(other._tag).toBe("Failure");
     expect(calls).toEqual([]);
@@ -81,5 +102,91 @@ describe("seam updateSettings", () => {
     const r = await run({ patch: {}, providerInstanceMutation: { operation: "upsert", instanceId: "grok", instance: { driver: "grok", enabled: false } } });
     expect(r._tag).toBe("Success");
     expect(registry.get(goat2SettingsAtom).providerInstances[grok]).toBeUndefined();
+  });
+});
+
+describe("seam configValueAtom desktop editors & revealInFinder", () => {
+  const sampleProvider: Goat2ProviderEntry = {
+    instanceId: "codex",
+    driver: "codex",
+    enabled: true,
+    probe: {
+      installed: true,
+      version: "1.0.0",
+      status: "ready",
+      auth: { status: "authenticated" },
+      models: [],
+      checkedAt: "2026-12-01T00:00:00.000Z",
+    },
+  };
+
+  it("populates availableEditors reactively when getAvailableEditors resolves and exposes shellRevealInFileManager", async () => {
+    let resolveEditors!: (value: { editors: string[]; revealKind: "finder" }) => void;
+    const editorsPromise = new Promise<{ editors: string[]; revealKind: "finder" }>((resolve) => {
+      resolveEditors = resolve;
+    });
+    (window as { goat2Desktop?: unknown }).goat2Desktop = {
+      platform: "darwin",
+      getAvailableEditors: vi.fn(() => editorsPromise),
+      revealInFinder: vi.fn(async () => {}),
+    };
+    resetDesktopEditorsCacheForTest();
+
+    installProviderPort({
+      subscribe: (listener) => {
+        listener([sampleProvider]);
+        return () => {};
+      },
+      watch: () => () => {},
+      call: async () => ({}),
+    });
+
+    const registry = AtomRegistry.make();
+    const seen: Array<{ editors: ReadonlyArray<string>; reveal?: boolean; kind?: string }> = [];
+    const unsubscribe = registry.subscribe(
+      serverEnvironment.configValueAtom(GOAT2_ENVIRONMENT_ID),
+      (config) => {
+        if (config) {
+          seen.push({
+            editors: config.availableEditors ?? [],
+            reveal: config.shellRevealInFileManager,
+            kind: config.shellRevealInFileManagerKind,
+          });
+        }
+      },
+      { immediate: true },
+    );
+
+    expect(seen.at(-1)).toEqual({ editors: [], reveal: true, kind: undefined });
+
+    resolveEditors({ editors: ["cursor", "vscode", "file-manager"], revealKind: "finder" });
+    await vi.waitFor(() => {
+      expect(seen.at(-1)).toEqual({
+        editors: ["cursor", "vscode", "file-manager"],
+        reveal: true,
+        kind: "finder",
+      });
+    });
+
+    unsubscribe();
+  });
+
+  it("sets shellRevealInFileManager to false and availableEditors to [] without a desktop bridge", () => {
+    resetDesktopEditorsCacheForTest();
+    installProviderPort({
+      subscribe: (listener) => {
+        listener([sampleProvider]);
+        return () => {};
+      },
+      watch: () => () => {},
+      call: async () => ({}),
+    });
+
+    const registry = AtomRegistry.make();
+    const config = registry.get(serverEnvironment.configValueAtom(GOAT2_ENVIRONMENT_ID));
+    expect(config).not.toBeNull();
+    expect(config?.availableEditors).toEqual([]);
+    expect(config?.shellRevealInFileManager).toBe(false);
+    expect(config?.shellRevealInFileManagerKind).toBeUndefined();
   });
 });

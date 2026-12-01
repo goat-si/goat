@@ -16,6 +16,8 @@ export type SettingsPath =
   | "/settings/diagnostics"
   | "/settings/developer"
   | "/settings/appearance"
+  | "/settings/computer-use"
+  | "/settings/permissions"
   | "/settings/notifications"
   | "/settings/machines"
   | "/settings/keybindings"
@@ -30,7 +32,8 @@ export type SettingsPath =
   | "/settings/storage"
   | "/settings/connections"
   | "/settings/beta"
-  | "/settings/archived";
+  | "/settings/archived"
+  | "/settings/about";
 
 export type SettingsSearchScope =
   | "environment"
@@ -85,6 +88,8 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/projects": msg("Project"),
   "/settings/general": msg("General"),
   "/settings/appearance": msg("Appearance"),
+  "/settings/computer-use": msg("Computer use"),
+  "/settings/permissions": msg("Permissions"),
   "/settings/notifications": msg("Notifications"),
   "/settings/machines": msg("Machines"),
   "/settings/keybindings": msg("Keybindings"),
@@ -101,6 +106,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/connections": msg("Connections"),
   "/settings/beta": msg("Beta"),
   "/settings/archived": msg("Archived Threads"),
+  "/settings/about": msg("About"),
 };
 
 const PROVIDER_ROWS = {
@@ -205,6 +211,7 @@ export const LIVE_SETTINGS_SEARCH_ITEMS: ReadonlyArray<SettingsSearchItem> = [
   { id: "general-browser-default-appearance", title: "Default browser appearance", to: "/settings/general", targetId: "browser-default-appearance", searchTerms: ["browser", "theme", "light", "dark", "color scheme"] },
   { id: "general-browser-recording", title: "Browser recording", to: "/settings/general", targetId: "browser-recording-fps", searchTerms: ["recording", "fps", "frame rate", "key presses", "mouse clicks"] },
   { id: "general-start-from-origin", title: "Start new worktrees from remote by default", to: "/settings/general", targetId: "start-from-origin", searchTerms: ["worktree", "git", "origin", "remote", "branch"] },
+  { id: "general-snooze-options", title: "Snooze options", to: "/settings/general", targetId: "snooze-options", searchTerms: ["snooze", "presets", "remind", "later", "schedule"] },
   { id: "general-text-generation-model", title: "Text generation model", to: "/settings/general", targetId: "text-generation-model", searchTerms: ["title", "model", "thread title", "background"] },
   { id: "general-thread-title-instructions", title: "Thread title instructions", to: "/settings/general", targetId: "thread-title-instructions", searchTerms: ["title", "prompt", "instructions"] },
   { id: "general-confirmations", title: "Confirmations", to: "/settings/general", targetId: "confirmations", searchTerms: ["confirm", "unpin", "archive", "delete", "side chat", "quit"] },
@@ -219,6 +226,57 @@ export const LIVE_SETTINGS_SEARCH_ITEMS: ReadonlyArray<SettingsSearchItem> = [
     title: "Appearance",
     to: "/settings/appearance",
     searchTerms: ["appearance", "theme", "dark", "light", "system", "contrast", "diff colors", "typography", "font", "motion"],
+  },
+  {
+    ...TYPOGRAPHY_ROWS["interface-font"],
+    to: "/settings/appearance",
+    targetId: "interface-font",
+    searchTerms: ["typography", "font", "family", "size", "system", "sans", "ui"],
+  },
+  {
+    ...TYPOGRAPHY_ROWS["prompt-font"],
+    to: "/settings/appearance",
+    targetId: "prompt-font",
+    searchTerms: ["typography", "font", "family", "size", "composer", "input", "prompt"],
+  },
+  {
+    ...TYPOGRAPHY_ROWS["code-font"],
+    to: "/settings/appearance",
+    targetId: "code-font",
+    searchTerms: ["typography", "font", "family", "size", "monospace", "code blocks", "diffs", "file previews"],
+  },
+  {
+    ...TYPOGRAPHY_ROWS["terminal-font"],
+    to: "/settings/appearance",
+    targetId: "terminal-font",
+    searchTerms: ["typography", "font", "family", "size", "monospace", "terminal", "output"],
+  },
+  {
+    ...TYPOGRAPHY_ROWS["font-smoothing"],
+    to: "/settings/appearance",
+    targetId: "font-smoothing",
+    macOnly: true,
+    searchTerms: ["typography", "font", "text", "grayscale", "anti aliasing", "antialiasing", "macos", "thin"],
+  },
+  {
+    ...TYPOGRAPHY_ROWS["word-wrap"],
+    to: "/settings/appearance",
+    targetId: "word-wrap",
+    searchTerms: ["typography", "long lines", "code blocks", "diffs", "file previews", "soft wrap"],
+  },
+  {
+    id: "computer-use",
+    title: "Computer use",
+    to: "/settings/computer-use",
+    searchTerms: ["computer use", "cua", "desktop", "helper", "allowed apps", "screen", "automation"],
+  },
+  {
+    id: "permissions",
+    title: "Permissions",
+    to: "/settings/permissions",
+    macOnly: true,
+    isVisible: () => typeof window !== "undefined" && window.goat2Desktop?.platform === "darwin",
+    searchTerms: ["permissions", "macos", "accessibility", "screen recording", "notifications", "automation", "input monitoring", "full disk access", "microphone", "system settings", "tcc"],
   },
   {
     id: "goat-bot",
@@ -307,6 +365,12 @@ export const LIVE_SETTINGS_SEARCH_ITEMS: ReadonlyArray<SettingsSearchItem> = [
     searchTerms: ["machines", "connections", "fleet", "remote", "pairing", "phone"],
   },
   {
+    id: "memory",
+    title: "Memory",
+    to: "/settings/memory",
+    searchTerms: ["memory", "notes", "user.md", "memory.md", "sync", "forget", "storage"],
+  },
+  {
     id: "archived",
     title: "Archived Threads",
     to: "/settings/archived",
@@ -332,6 +396,34 @@ export const LIVE_SETTINGS_SEARCH_ITEMS: ReadonlyArray<SettingsSearchItem> = [
       "snapshot",
       "debug",
     ],
+  },
+  {
+    id: "about",
+    title: "About",
+    to: "/settings/about",
+    targetId: "about",
+    searchTerms: ["about", "version", "updates", "build", "licenses", "open source", "icons", "credits"],
+  },
+  {
+    id: "app-version",
+    title: "Version",
+    to: "/settings/about",
+    targetId: "app-version",
+    searchTerms: ["about", "version", "build", "commit", "branch"],
+  },
+  {
+    id: "app-updates",
+    title: "Updates",
+    to: "/settings/about",
+    targetId: "app-updates",
+    searchTerms: ["about", "updates", "automatic updates", "release", "dev build"],
+  },
+  {
+    id: "open-source-licenses",
+    title: "Open source licenses",
+    to: "/settings/about",
+    targetId: "open-source-licenses",
+    searchTerms: ["about", "licenses", "open source", "notices", "credits", "dependencies"],
   },
 ];
 

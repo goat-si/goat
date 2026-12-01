@@ -12,6 +12,7 @@ import { HostClient } from "../../../../host/client.ts";
 import { memoryStorage } from "../../../../host/outbox.ts";
 import type { ConnectionState, Transport } from "../../../../host/transport.ts";
 import { createHostForgePort } from "./forgePort.ts";
+import { getWorkspaceMutationRevision } from "../files/hostFiles.ts";
 
 const SAMPLE_PR: PullRequestSummary = {
   host: "github.com",
@@ -236,6 +237,82 @@ describe("HostCapabilityFeed forge gating and real @goat2/contracts-rs forge wir
     stopSub();
     expect(h.sent.some((f) => f.type === "unsubscribe")).toBe(true);
 
+    unsub();
+  });
+
+  it("notifies subscribers and bumps workspace mutation revision on commit git actions", async () => {
+    const h = makeHarness();
+    h.open();
+    const port = createHostForgePort(h.client);
+    let notifications = 0;
+    const unsub = port.subscribe(() => {
+      notifications += 1;
+    });
+
+    const statusSub = h.sent.find((f) => f.type === "subscribe_host_status");
+    if (statusSub?.type === "subscribe_host_status") {
+      h.emit({ type: "host_status", subId: statusSub.subId, forge: true } as HostFrame);
+    }
+
+    const cwd = "/repo-commit-notify";
+    const versionBefore = port.getVersion();
+    const notificationsBefore = notifications;
+    const mutationBefore = getWorkspaceMutationRevision(cwd);
+
+    const commitPromise = port.runGitAction({ cwd, action: "commit", threadId: "t1" });
+    const commitFrame = h.sent.find((f) => f.type === "git_run_action");
+    expect(commitFrame).toMatchObject({ type: "git_run_action", cwd, action: "commit", threadId: "t1" });
+    if (commitFrame?.type === "git_run_action") {
+      h.emit({
+        type: "command_result",
+        reqId: commitFrame.reqId,
+        ok: true,
+        value: {
+          gitAction: {
+            action: "commit",
+            branch: { status: "skipped_not_requested" },
+            commit: { status: "created", commitSha: "def5678", subject: "chore: local commit" },
+            push: { status: "skipped_not_requested" },
+            pr: { status: "skipped_not_requested" },
+          },
+        },
+      });
+    }
+    await expect(commitPromise).resolves.toMatchObject({ action: "commit" });
+    expect(port.getVersion()).toBeGreaterThan(versionBefore);
+    expect(notifications).toBeGreaterThan(notificationsBefore);
+    expect(getWorkspaceMutationRevision(cwd)).toBeGreaterThan(mutationBefore);
+    unsub();
+  });
+
+  it("propagates subscribe_pull_request error frames to onError cleanly", () => {
+    const h = makeHarness();
+    h.open();
+    const port = createHostForgePort(h.client);
+    const unsub = port.subscribe(() => {});
+    const statusSub = h.sent.find((f) => f.type === "subscribe_host_status");
+    if (statusSub?.type === "subscribe_host_status") {
+      h.emit({ type: "host_status", subId: statusSub.subId, forge: true } as HostFrame);
+    }
+
+    const errors: Error[] = [];
+    const stopSub = port.subscribePullRequest(
+      { cwd: "/repo", pullRequest: { host: "github.com", repository: "goat-si/goat", number: 7712 } },
+      () => {},
+      (err) => errors.push(err),
+    );
+    const subFrame = h.sent.find((f) => f.type === "subscribe_pull_request");
+    expect(subFrame).toBeDefined();
+    if (subFrame?.type === "subscribe_pull_request") {
+      h.emit({ type: "error", subId: subFrame.subId, code: "not_available", message: "Forge token expired" });
+    }
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.message).toBe("Forge token expired");
+
+    const unsubBefore = h.sent.filter((f) => f.type === "unsubscribe").length;
+    stopSub();
+    // Refused subscription is already closed on the host; cleanup must not send an orphan unsubscribe.
+    expect(h.sent.filter((f) => f.type === "unsubscribe")).toHaveLength(unsubBefore);
     unsub();
   });
 });

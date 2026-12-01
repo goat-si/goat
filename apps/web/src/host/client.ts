@@ -187,6 +187,14 @@ type WorkspaceWatch = {
   subId: string | null;
   receive: (frame: WorkspaceWatchFrame) => void;
 };
+type PullRequestWatch = {
+  readonly cwd: string;
+  readonly pullRequest: import("@goat2/contracts-rs").PullRequestRef;
+  readonly threadId?: import("@goat2/contracts-rs").ThreadId;
+  subId: string | null;
+  readonly cb: (detail: import("@goat2/contracts-rs").PullRequestDetail) => void;
+  readonly onError?: (error: { readonly code: string; readonly message: string }) => void;
+};
 /** contracts limits::WORKSPACE_WATCH_DIRS_MAX: folders one subscription may watch (the nearest the root are kept). */
 export const WORKSPACE_WATCH_DIRS_MAX = 1024;
 function capWatch(directories: readonly string[]): string[] {
@@ -205,8 +213,8 @@ export class HostClient {
   private closedThreads: string[] = [];
   private watched = new Map<string, number>();
   private pending = new Map<string, (r: CommandResult) => void>();
-  /** vcs_diff / vcs_patch reads in flight (lane P3-D), by reqId: answered by their frame or an error naming it. */
-  private vcsPending = new Map<string, { resolve: (frame: VcsAnswer) => void; reject: (error: Error) => void }>();
+  /** vcs_diff / vcs_patch reads in flight (lane P3-D), by reqId: answered by their frame, an error naming it, or timeout. */
+  private vcsPending = new Map<string, { resolve: (frame: VcsAnswer) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   private agentPages = new Map<string, { resolve: ((page: FrameOf<HostFrame, "page">) => void) | null; reject: ((error: Error) => void) | null; timer?: ReturnType<typeof setTimeout> }>();
   private subCounter = 0;
   /** Thread subscriptions sent with a cursor whose thread_caught_up has not come yet (G28: their kept lines are checked
@@ -218,6 +226,7 @@ export class HostClient {
   /** Files tab folder watches (subscribe_workspace, lane P3-F): resubscribed with their latest set on reconnect. */
   private workspaceWatches = new Set<WorkspaceWatch>();
   private workspaceSubs = new Map<string, WorkspaceWatch>();
+  private workspaceChangeListeners = new Set<(cwd: string) => void>();
   private providerWatchers = new Set<(providers: ServerProviderEntry[]) => void>();
   private providersSubId: string | null = null;
   private providerRefusalWatchers = new Set<(message: string) => void>();
@@ -237,14 +246,8 @@ export class HostClient {
   private readonly hostCapability = new HostCapabilityFeed((frame) => this.send(frame), () => `host-status-${++this.subCounter}`);
   /** In-flight forward-compatible read reqIds settled immediately if an older host replies with unscoped `bad_frame`. */
   private readonly forwardReadReqIds = new Set<string>();
-  private readonly pullRequestWatches = new Set<{
-    readonly cwd: string;
-    readonly pullRequest: import("@goat2/contracts-rs").PullRequestRef;
-    readonly threadId?: import("@goat2/contracts-rs").ThreadId;
-    subId: string | null;
-    readonly cb: (detail: import("@goat2/contracts-rs").PullRequestDetail) => void;
-  }>();
-  private readonly pullRequestSubs = new Map<string, (detail: import("@goat2/contracts-rs").PullRequestDetail) => void>();
+  private readonly pullRequestWatches = new Set<PullRequestWatch>();
+  private readonly pullRequestSubs = new Map<string, PullRequestWatch>();
   /** Paired phones (lane R-E, phones.ts): subscribed only while host_status says the host serves phones. */
   private readonly phonesFeed = new PhonesFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`);
   /** Live memory status feed (MS-H subscribe_memory -> memory_status). */
@@ -276,6 +279,7 @@ export class HostClient {
   readonly outbox: Outbox;
   private readonly cache: CacheStorage | null;
   commandTimeoutMs = 15000;
+  vcsTimeoutMs = 30000;
   /** The current subscribe_cards was sent without a cursor (a cold start from the cache): the host answers "from the
    * start" with every current card and no cards_reset. Its cards replace the cached ones whatever their cardSeq (after
    * a host crash the index starts a new epoch whose cardSeqs begin low again), and cached cards and bots it does not
@@ -574,7 +578,10 @@ export class HostClient {
       }
       this.pending.clear();
       this.forwardReadReqIds.clear();
-      for (const { reject } of this.vcsPending.values()) reject(new Error("Lost the connection to the host before it answered."));
+      for (const { reject, timer } of this.vcsPending.values()) {
+        clearTimeout(timer);
+        reject(new Error("Lost the connection to the host before it answered."));
+      }
       this.vcsPending.clear();
       for (const waiter of this.agentPages.values()) { clearTimeout(waiter.timer); waiter.reject?.(new Error("Lost the connection to the host before it answered.")); }
       this.agentPages.clear();
@@ -651,10 +658,12 @@ export class HostClient {
 
   private applyFrame(frame: HostFrame) {
     if (frame.type === "vcs_diff" || frame.type === "vcs_patch" || (frame.type === "error" && frame.reqId !== undefined && this.vcsPending.has(frame.reqId))) {
-      const reqId = frame.reqId!;
+      const reqId = frame.reqId;
+      if (reqId === undefined) return;
       const waiter = this.vcsPending.get(reqId);
       if (!waiter) return;
       this.vcsPending.delete(reqId);
+      clearTimeout(waiter.timer);
       if (frame.type === "error") waiter.reject(new Error(frame.message || frame.code));
       else waiter.resolve(frame);
       return;
@@ -662,6 +671,9 @@ export class HostClient {
     if (frame.type === "workspace_watching" || frame.type === "workspace_changed" || (frame.type === "error" && frame.subId !== undefined && this.workspaceSubs.has(frame.subId))) {
       const watch = frame.subId === undefined ? undefined : this.workspaceSubs.get(frame.subId);
       watch?.receive(frame);
+      if (frame.type === "workspace_changed" && watch) {
+        for (const cb of [...this.workspaceChangeListeners]) cb(watch.cwd);
+      }
       return;
     }
     if (frame.type === "error" && frame.code === "terminal_error" && frame.subId === undefined && frame.reqId === undefined) {
@@ -745,8 +757,17 @@ export class HostClient {
     if (this.hostStatusFeed.onFrame(frame)) return;
     if (this.phonesFeed.onFrame(frame)) return;
     if (this.memoryFeed.onFrame(frame)) return;
+    if (frame.type === "error" && frame.subId !== undefined && this.pullRequestSubs.has(frame.subId)) {
+      const watch = this.pullRequestSubs.get(frame.subId);
+      this.pullRequestSubs.delete(frame.subId);
+      if (watch) {
+        if (watch.subId === frame.subId) watch.subId = null;
+        watch.onError?.({ code: frame.code, message: frame.message || frame.code });
+      }
+      return;
+    }
     if (frame.type === "pull_request_changed") {
-      this.pullRequestSubs.get(frame.subId)?.(frame.detail);
+      this.pullRequestSubs.get(frame.subId)?.cb(frame.detail);
       return;
     }
     if (frame.type === "command_result") {
@@ -1037,8 +1058,17 @@ export class HostClient {
   private vcsRequest(frame: FrameOf<ClientFrame, "vcs_diff" | "vcs_patch">): Promise<VcsAnswer> {
     if (this.snapshot.connection !== "open") return Promise.reject(new Error("Not connected to the host."));
     return new Promise((resolve, reject) => {
-      this.vcsPending.set(frame.reqId, { resolve, reject });
-      this.send(frame);
+      const timer = setTimeout(() => {
+        if (!this.vcsPending.delete(frame.reqId)) return;
+        reject(new Error("Timed out waiting for diff response from the host."));
+      }, this.vcsTimeoutMs);
+      this.vcsPending.set(frame.reqId, { resolve, reject, timer });
+      try {
+        this.send(frame);
+      } catch (error) {
+        if (this.vcsPending.delete(frame.reqId)) clearTimeout(timer);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
     });
   }
 
@@ -1107,6 +1137,12 @@ export class HostClient {
         if (this.workspaceSubs.delete(watch.subId) && this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: watch.subId });
       },
     };
+  }
+
+  /** Notifies listeners whenever any active workspace watch receives a `workspace_changed` frame for a folder. */
+  onWorkspaceChanged(cb: (cwd: string) => void): () => void {
+    this.workspaceChangeListeners.add(cb);
+    return () => { this.workspaceChangeListeners.delete(cb); };
   }
 
   private subscribeWorkspace(watch: WorkspaceWatch) {
@@ -1441,13 +1477,15 @@ export class HostClient {
       readonly threadId?: import("@goat2/contracts-rs").ThreadId;
     },
     cb: (detail: import("@goat2/contracts-rs").PullRequestDetail) => void,
+    onError?: (error: { readonly code: string; readonly message: string }) => void,
   ): () => void {
-    const watch = {
+    const watch: PullRequestWatch = {
       cwd: input.cwd,
       pullRequest: input.pullRequest,
       ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
-      subId: null as string | null,
+      subId: null,
       cb,
+      ...(onError !== undefined ? { onError } : {}),
     };
     this.pullRequestWatches.add(watch);
     if (this.snapshot.connection === "open") this.subscribePullRequestWatch(watch);
@@ -1460,16 +1498,10 @@ export class HostClient {
       }
     };
   }
-  private subscribePullRequestWatch(watch: {
-    readonly cwd: string;
-    readonly pullRequest: import("@goat2/contracts-rs").PullRequestRef;
-    readonly threadId?: import("@goat2/contracts-rs").ThreadId;
-    subId: string | null;
-    readonly cb: (detail: import("@goat2/contracts-rs").PullRequestDetail) => void;
-  }) {
+  private subscribePullRequestWatch(watch: PullRequestWatch) {
     const subId = `pr-${++this.subCounter}`;
     watch.subId = subId;
-    this.pullRequestSubs.set(subId, watch.cb);
+    this.pullRequestSubs.set(subId, watch);
     this.send({
       type: "subscribe_pull_request",
       subId,

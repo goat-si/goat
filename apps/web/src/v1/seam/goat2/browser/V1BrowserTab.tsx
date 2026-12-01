@@ -1,36 +1,28 @@
-// GOAT 2 Browser tab body (P3-B slice 1; plan D7-D9). The role of v1 apps/web/src/components/preview/PreviewView.tsx
-// @916b5ccc1b2 :860-1104 (render) and :158-360 (state and handlers), reduced to this slice: the lifted PreviewChromeRow
-// (Back / Forward / Refresh-Stop + PreviewAddressBar) and the lifted BrowserSurfaceSlot, where Goat2BrowserHost places
-// the tab's <webview>. Values and handler logic are v1's for a desktop (non-server) tab:
-// - navigation status, url, loading, back/forward, refresh disabled: PreviewView.tsx:190-200 (previewNavigationStatus);
-// - submit: handleSubmitUrl :246-256 (resolveAddressBarInput with the search engine from client settings,
-//   reportPreviewAddressError) -> navigateToResolvedUrl :211-219 (bridge.navigate on the tab). A tab without a page yet
-//   ("browser:new", plan D7) becomes a real tab on its first submit: a registry entry with the URL as its first page
-//   and rightPanelStore.openBrowser (v1 openUrlInPreview -> openBrowser, openFileInPreview.ts:99-100); the host then
-//   starts its guest at that URL;
-// - Back/Forward/Refresh/Stop: :270-282, :351-359; Stop is offered because GOAT 2's bridge has stopLoading;
-// - address tab results: v1 activatePreviewAddressTab (activate the tab's surface when it is still open);
-// - the address bar of a new tab takes focus (v1 focusUrlNonce, set when a new browser surface opens).
-// GOAT 2 additions: Ask (PRD browser.md: gray rounded pill at the right end of the address row) is passed as
-// trailingActions and hands the page to the thread's composer (onAsk); it is absent when the panel has no thread
-// composer.
-// Slice 2b: Capture (click = screenshot, Shift-click = record, click again = stop) is v1's handleCapture
-// (previewCapture.ts) with v1's props (:943-946: onCapture for a desktop tab, captureDisabled without desktop state or on
-// a failed load, recording while the tab's recording runs; recordingRuntimeTabId :127, :162-167). v1 shows its toasts
-// from one ToastProvider at the app root; the thread view has none, so the visible Browser tab mounts one beside its
-// content (one at a time: only the active tab is visible).
-// Not yet (plan D9): empty state, unreachable page, find bar, zoom indicator, ⋯ menu, annotate, picture-in-picture;
-// PreviewChromeRow renders nothing for the handlers it is not given.
-import type { ScopedThreadRef } from "@goat/contracts";
+// GOAT 2 Browser tab body (P3-B; plan D7-D9). The role of v1 apps/web/src/components/preview/PreviewView.tsx
+// @916b5ccc1b2: renders the lifted PreviewChromeRow (Back / Forward / Refresh-Stop + PreviewAddressBar + Capture +
+// PreviewMoreMenu + Ask), the lifted BrowserSurfaceSlot (where Goat2BrowserHost places the tab's <webview>),
+// ZoomIndicator, and PreviewUnreachable load-failure recovery surface.
+import { FILL_PREVIEW_VIEWPORT, type ScopedThreadRef } from "@goat/contracts";
 import { resolveAddressBarInput, resolveSearchUrlTemplate } from "@goat/shared/preview";
-import { useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 
 import { BrowserSurfaceSlot } from "../../../browser/BrowserSurfaceSlot";
+import { useBrowserDefaults } from "../../../browser/browserDefaults";
 import {
   findActiveBrowserRecordingRuntimeTabId,
   useActiveBrowserRecordingTabIds,
 } from "../../../browser/browserRecording";
+import { useBrowserSurfaceStore } from "../../../browser/browserSurfaceStore";
+import { commitBrowserViewportChange } from "../../../browser/browserViewportActions";
+import { resolveResponsiveBrowserViewportSize } from "../../../browser/browserViewportLayout";
+import { openEnvironmentUrlExternally } from "../../../browser/openEnvironmentUrl";
+import { useBrowserLayoutZoomFactor } from "../../../browser/useBrowserLayoutZoomFactor";
 import { PreviewChromeRow } from "../../../components/preview/PreviewChromeRow";
+import {
+  desktopPreviewAction,
+  subscribePreviewAction,
+  type PreviewAction,
+} from "../../../components/preview/previewActionBus";
 import { previewBridge } from "../../../components/preview/previewBridge";
 import { reportPreviewAddressError } from "../../../components/preview/previewAddressError";
 import { previewNavigationStatus } from "../../../components/preview/previewEmptyStateLogic";
@@ -41,8 +33,16 @@ import { getClientSettings } from "../../../hooks/useSettings";
 import { randomUUID } from "../../../lib/utils";
 import { type RightPanelSurface, useRightPanelStore } from "../../../rightPanelStore";
 import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
+import {
+  BROWSER_HISTORY_MAX_ENTRIES_PER_THREAD,
+  recordVisitForThread,
+  useThreadRecentHistory,
+} from "../../browserHistoryStore";
 import { goat2PreviewSnapshot, openGoat2BrowserTab, useGoat2ThreadBrowser } from "../../previewStateStore";
 import { goat2RuntimeTabId } from "./Goat2BrowserHost";
+import { PreviewMoreMenu, type PreviewMoreMenuActions } from "./PreviewMoreMenu";
+import { PreviewUnreachable } from "./PreviewUnreachable";
+import { ZoomIndicator } from "./ZoomIndicator";
 import { handlePreviewCapture } from "./previewCapture";
 
 /** The page Ask hands to the thread's composer. */
@@ -51,7 +51,30 @@ export interface Goat2BrowserAskPage {
   readonly title: string;
 }
 
-const NO_HISTORY: ReadonlyArray<{ url: string; title?: string }> = [];
+const FALLBACK_RESPONSIVE_VIEWPORT_SIZE = { width: 1024, height: 768 } as const;
+
+function resolveDesktopMenuPreviewAction(action: string): PreviewAction | undefined {
+  const mapped = desktopPreviewAction(action);
+  if (mapped) return mapped;
+  switch (action) {
+    case "preview.refresh":
+    case "refresh":
+      return "refresh";
+    case "preview.back":
+    case "back":
+      return "back";
+    case "preview.forward":
+    case "forward":
+      return "forward";
+    case "focus-url":
+    case "zoom-in":
+    case "zoom-out":
+    case "reset-zoom":
+      return action;
+    default:
+      return undefined;
+  }
+}
 
 interface V1BrowserTabProps {
   readonly threadRef: ScopedThreadRef;
@@ -79,6 +102,10 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
   const { threadRef, tabId, visible } = props;
   const hasAppRootToast = useHasAppRootToastProvider();
   const browser = useGoat2ThreadBrowser(threadRef);
+  const recentHistoryEntries = useThreadRecentHistory(
+    threadRef,
+    BROWSER_HISTORY_MAX_ENTRIES_PER_THREAD,
+  );
   const tab = tabId ? (browser.tabs[tabId] ?? null) : null;
   const runtimeTabId = tabId ? goat2RuntimeTabId(threadRef, tabId) : null;
   // v1 PreviewView.tsx:127, :162-167.
@@ -93,7 +120,8 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
   const snapshot = tab
     ? goat2PreviewSnapshot(threadRef.threadId, tab, null, tabId ? browser.viewportByTabId[tabId] : undefined)
     : null;
-  // v1 PreviewView.tsx:193-200.
+  // v1 PreviewView.tsx:192-211.
+  const layoutZoomFactor = useBrowserLayoutZoomFactor(desktopOverlay?.zoomFactor ?? 1);
   const navStatus = previewNavigationStatus(snapshot, desktopOverlay?.navStatus);
   const url = navStatus._tag === "Idle" ? "" : navStatus.url;
   const loading = navStatus._tag === "Loading" || (desktopOverlay?.loading ?? false);
@@ -102,8 +130,15 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
   const refreshDisabled = navStatus._tag === "Idle";
   const showEmptyState = navStatus._tag === "Idle";
   const isUnreachable = navStatus._tag === "LoadFailed"; // v1 :199
-  // v1 focusUrlNonce: a new tab's address bar takes focus when it opens.
-  const [focusUrlNonce] = useState<number | undefined>(() => (tabId === null ? 1 : undefined));
+  const viewport = snapshot?.viewport ?? FILL_PREVIEW_VIEWPORT;
+  const browserDefaults = useBrowserDefaults();
+  const panelRect = useBrowserSurfaceStore((state) =>
+    runtimeTabId ? (state.byTabId[runtimeTabId]?.rect ?? null) : null,
+  );
+  // v1 focusUrlNonce: a new tab's address bar takes focus when it opens, and preview.focusUrl increments it.
+  const [focusUrlNonce, setFocusUrlNonce] = useState<number | undefined>(() =>
+    tabId === null ? 1 : undefined,
+  );
 
   const navigateToResolvedUrl = async (resolvedUrl: string) => {
     if (tab && runtimeTabId && previewBridge) {
@@ -119,25 +154,118 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
     try {
       const resolved = resolveAddressBarInput(next, resolveSearchUrlTemplate(getClientSettings()));
       await navigateToResolvedUrl(resolved);
+      recordVisitForThread(threadRef, resolved);
     } catch (error) {
       reportPreviewAddressError(error);
     }
   };
   const handleRefresh = () => {
-    if (previewBridge && runtimeTabId) void previewBridge.refresh(runtimeTabId);
+    if (previewBridge && runtimeTabId) void previewBridge.refresh(runtimeTabId).catch(() => undefined);
   };
   const handleStopLoading = () => {
-    if (runtimeTabId) void previewBridge?.stopLoading?.(runtimeTabId);
+    if (runtimeTabId) void previewBridge?.stopLoading?.(runtimeTabId).catch(() => undefined);
   };
   const canStopLoading = Boolean(previewBridge?.stopLoading);
   const handleBack = () => {
-    if (previewBridge && runtimeTabId) void previewBridge.goBack(runtimeTabId);
+    if (previewBridge && runtimeTabId) void previewBridge.goBack(runtimeTabId).catch(() => undefined);
   };
   const handleForward = () => {
-    if (previewBridge && runtimeTabId) void previewBridge.goForward(runtimeTabId);
+    if (previewBridge && runtimeTabId) void previewBridge.goForward(runtimeTabId).catch(() => undefined);
+  };
+  const handleZoomIn = () => {
+    if (previewBridge && runtimeTabId) void previewBridge.zoomIn(runtimeTabId).catch(() => undefined);
+  };
+  const handleZoomOut = () => {
+    if (previewBridge && runtimeTabId) void previewBridge.zoomOut(runtimeTabId).catch(() => undefined);
+  };
+  const handleResetZoom = () => {
+    if (previewBridge && runtimeTabId) void previewBridge.resetZoom(runtimeTabId).catch(() => undefined);
+  };
+  const handleHardReload = () => {
+    if (previewBridge && runtimeTabId) void previewBridge.hardReload(runtimeTabId).catch(() => undefined);
+  };
+  const handleOpenDevTools = () => {
+    if (previewBridge && runtimeTabId) void previewBridge.openDevTools(runtimeTabId).catch(() => undefined);
+  };
+  const handleToggleAudioMuted = () => {
+    if (previewBridge && runtimeTabId) {
+      void previewBridge
+        .setAudioMuted(runtimeTabId, !(desktopOverlay?.audioMuted ?? false))
+        .catch(() => undefined);
+    }
+  };
+  const handleToggleDeviceToolbar = () => {
+    if (!runtimeTabId || !tabId) return;
+    const target = { threadRef, tabId, runtimeTabId };
+    if (viewport._tag !== "fill") {
+      void commitBrowserViewportChange(target, FILL_PREVIEW_VIEWPORT).catch(() => undefined);
+      return;
+    }
+    const nextViewport =
+      browserDefaults.viewport._tag !== "fill"
+        ? browserDefaults.viewport
+        : ({
+            _tag: "freeform",
+            ...(panelRect
+              ? resolveResponsiveBrowserViewportSize(panelRect, layoutZoomFactor)
+              : FALLBACK_RESPONSIVE_VIEWPORT_SIZE),
+          } as const);
+    void commitBrowserViewportChange(target, nextViewport).catch(() => undefined);
+  };
+  const handleOpenInBrowser = () => {
+    if (!url) return;
+    void openEnvironmentUrlExternally(threadRef.environmentId, url);
   };
   const handleCapture = (record: boolean) =>
     handlePreviewCapture({ bridge: previewBridge, runtimeTabId, tabId, threadRef, recordingRuntimeTabId }, record);
+
+  const onPreviewAction = useEffectEvent((action: PreviewAction) => {
+    switch (action) {
+      case "refresh":
+        handleRefresh();
+        return;
+      case "back":
+        handleBack();
+        return;
+      case "forward":
+        handleForward();
+        return;
+      case "focus-url":
+        setFocusUrlNonce((value) => (value ?? 0) + 1);
+        return;
+      case "zoom-in":
+        handleZoomIn();
+        return;
+      case "zoom-out":
+        handleZoomOut();
+        return;
+      case "reset-zoom":
+        handleResetZoom();
+        return;
+      case "find":
+      case "toggle-panel":
+        return;
+    }
+  });
+  // ratchet-allow react-effect-hooks -- subscribes to preview action bus and desktop menu-action IPC while this browser tab is visible
+  useEffect(() => {
+    if (!visible) return;
+    const unsubscribeAction = subscribePreviewAction((action) => onPreviewAction(action));
+    const unsubscribeGoat2Menu = window.goat2Desktop?.onMenuAction?.((action) => {
+      const previewAction = resolveDesktopMenuPreviewAction(action);
+      if (previewAction) onPreviewAction(previewAction);
+    });
+    const unsubscribeDesktopMenu = window.desktopBridge?.onMenuAction?.((action) => {
+      const previewAction = resolveDesktopMenuPreviewAction(action);
+      if (previewAction) onPreviewAction(previewAction);
+    });
+    return () => {
+      unsubscribeAction();
+      unsubscribeGoat2Menu?.();
+      unsubscribeDesktopMenu?.();
+    };
+  }, [visible]);
+
   const activateAddressTab = (targetTabId: string) => {
     const surface = props.surfaces.find((entry) => entry.kind === "preview" && entry.resourceId === targetTabId);
     if (!surface || !browser.tabs[targetTabId]) return false;
@@ -157,6 +285,25 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
     if (session.navStatus._tag === "Idle") return [];
     return [{ tabId: session.tabId, url: session.navStatus.url, title: session.navStatus.title }];
   });
+
+  const moreMenuActions: PreviewMoreMenuActions = {
+    hardReload: handleHardReload,
+    openDevTools: handleOpenDevTools,
+    zoomIn: handleZoomIn,
+    zoomOut: handleZoomOut,
+    resetZoom: handleResetZoom,
+    toggleAudioMuted: handleToggleAudioMuted,
+  };
+  const moreMenu = previewBridge && tabId ? (
+    <PreviewMoreMenu
+      enabled={runtimeTabId !== null && (desktopOverlay?.hasWebContents ?? false)}
+      actions={moreMenuActions}
+      zoomFactor={desktopOverlay?.zoomFactor ?? 1}
+      audioMuted={desktopOverlay?.audioMuted ?? false}
+      deviceToolbarVisible={viewport._tag !== "fill"}
+      onToggleDeviceToolbar={handleToggleDeviceToolbar}
+    />
+  ) : null;
   const onAsk = props.onAsk;
   const ask = onAsk ? (
     <Button
@@ -174,6 +321,12 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
       Ask
     </Button>
   ) : null;
+  const trailingActions = moreMenu || ask ? (
+    <>
+      {moreMenu}
+      {ask}
+    </>
+  ) : null;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background" data-preview-view data-goat2-browser-tab={tabId ?? "new"}>
@@ -182,7 +335,7 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
         threadRef={threadRef}
         tabId={tabId}
         tabs={addressTabs}
-        history={NO_HISTORY}
+        history={recentHistoryEntries}
         onActivateTab={activateAddressTab}
         url={url}
         loading={loading}
@@ -196,10 +349,11 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
         onStopLoading={canStopLoading ? handleStopLoading : undefined}
         onSubmit={(next) => void handleSubmitUrl(next)}
         onInvalidInput={(next) => void handleSubmitUrl(next)}
+        onOpenInBrowser={tabId && url ? handleOpenInBrowser : undefined}
         onCapture={previewBridge && tabId ? handleCapture : undefined}
         captureDisabled={!desktopOverlay || isUnreachable}
         recording={recordingRuntimeTabId !== null}
-        trailingActions={ask}
+        trailingActions={trailingActions}
       />
       <div className="relative min-h-0 flex-1 overflow-hidden">
         {runtimeTabId && snapshot && !showEmptyState ? (
@@ -207,7 +361,7 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
             <BrowserSurfaceSlot
               key={runtimeTabId}
               tabId={runtimeTabId}
-              visible={visible}
+              visible={visible && !isUnreachable}
               className="absolute inset-0 h-full w-full"
             />
           ) : (
@@ -217,6 +371,19 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
               </p>
             </div>
           )
+        ) : null}
+        {snapshot && desktopOverlay ? (
+          <ZoomIndicator zoomFactor={desktopOverlay.zoomFactor} />
+        ) : null}
+        {navStatus._tag === "LoadFailed" ? (
+          <div className="absolute inset-0 z-10 bg-background">
+            <PreviewUnreachable
+              url={navStatus.url}
+              code={navStatus.code}
+              description={navStatus.description}
+              onReload={handleRefresh}
+            />
+          </div>
         ) : null}
       </div>
       {visible && !hasAppRootToast ? <ToastProvider /> : null}

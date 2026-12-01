@@ -17,6 +17,7 @@ import * as Effect from "effect/Effect";
 import { AsyncResult, Atom } from "effect/reactivity";
 import type {
   EnvironmentId,
+  ProjectIconOverride,
   ProjectId,
   ProjectListEntriesInput,
   ProjectReadFileInput,
@@ -24,8 +25,11 @@ import type {
   ProjectWriteFileInput,
   ProjectWriteFileResult,
 } from "@goat/contracts";
-import type { AtomCommand } from "@goat/client-runtime/state/runtime";
+import type { AtomCommand, AtomCommandResult } from "@goat/client-runtime/state/runtime";
+import type { ClientFrame } from "@goat2/contracts-rs";
 
+import type { HostClient } from "../../../host/client.ts";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
 import {
   listWorkspaceEntries,
   readWorkspaceFile,
@@ -35,8 +39,63 @@ import {
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
 import { readNewThreadDraft, setGoat2HostProjects } from "../goat2/newThreadDraft";
 import { currentPalettePort, recordCreatedProjectAlias } from "../goat2/palette/palettePort";
+import { timelineHostAtom } from "../goat2/timeline/hostItems.ts";
 
 type Target<I> = { readonly environmentId: EnvironmentId; readonly input: I };
+
+export interface ProjectUpdateInput {
+  readonly projectId: ProjectId | string;
+  readonly title?: string;
+  readonly workspaceRoot?: string;
+  readonly faviconPath?: string | null;
+  readonly projectIcon?: ProjectIconOverride | null;
+  readonly pinned?: boolean;
+  readonly archived?: boolean;
+}
+
+type UpdateProjectFrame = Extract<ClientFrame, { readonly type: "update_project" }>;
+
+/** Sends `update_project` to the live GOAT 2 host and syncs the updated project into `newThreadDraft`. */
+export async function updateProjectOnHost(
+  client: Pick<HostClient, "command" | "getSnapshot">,
+  input: ProjectUpdateInput,
+): Promise<AtomCommandResult<void, Error>> {
+  if (client.getSnapshot().connection !== "open") {
+    return AsyncResult.failure(Cause.fail(new Error("Not connected to GOAT host.")));
+  }
+  const frame: Omit<UpdateProjectFrame, "reqId" | "clientRequestId"> = {
+    type: "update_project",
+    projectId: String(input.projectId),
+    ...(input.title !== undefined ? { title: input.title } : {}),
+    ...(input.workspaceRoot !== undefined ? { workspaceRoot: input.workspaceRoot } : {}),
+    ...(input.faviconPath !== undefined ? { faviconPath: input.faviconPath } : {}),
+    ...(input.projectIcon !== undefined
+      ? { projectIcon: input.projectIcon as Exclude<UpdateProjectFrame["projectIcon"], undefined> }
+      : {}),
+    ...(input.pinned !== undefined ? { pinned: input.pinned } : {}),
+    ...(input.archived !== undefined ? { archived: input.archived } : {}),
+  };
+  try {
+    const result = await client.command(frame);
+    if (!result.ok) {
+      return AsyncResult.failure(
+        Cause.fail(new Error(result.error?.message ?? "Failed to update project.")),
+      );
+    }
+    const updated = result.value?.project;
+    if (updated) {
+      const draft = readNewThreadDraft();
+      const exists = draft.hostProjects.some((project) => project.id === updated.id);
+      const nextProjects = exists
+        ? draft.hostProjects.map((project) => (project.id === updated.id ? updated : project))
+        : [...draft.hostProjects, updated];
+      setGoat2HostProjects(nextProjects, draft.projectsUnavailable);
+    }
+    return AsyncResult.success(undefined);
+  } catch (e) {
+    return AsyncResult.failure(Cause.fail(asError(e)));
+  }
+}
 
 const asError = (e: unknown) => (e instanceof Error ? e : new Error(String(e)));
 
@@ -140,7 +199,15 @@ export const projectEnvironment = {
   >,
   update: {
     label: "project:update",
-    run: async (_registry, _target: Target<unknown>) =>
-      AsyncResult.failure(Cause.fail(new Error("Updating projects from the palette is not available yet."))),
-  } satisfies AtomCommand<Target<unknown>, void, Error>,
+    run: async (_registry, target: Target<ProjectUpdateInput>) => {
+      if (target.environmentId !== GOAT2_ENVIRONMENT_ID) {
+        return AsyncResult.failure(Cause.fail(new Error("Unknown environment.")));
+      }
+      const client = appAtomRegistry.get(timelineHostAtom);
+      if (client === null) {
+        return AsyncResult.failure(Cause.fail(new Error("Not connected to GOAT host.")));
+      }
+      return updateProjectOnHost(client, target.input);
+    },
+  } satisfies AtomCommand<Target<ProjectUpdateInput>, void, Error>,
 };

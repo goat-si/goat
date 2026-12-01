@@ -27,6 +27,158 @@ import type {
 import type { HostClient } from "../../../../host/client.ts";
 import type { CommandBody } from "../../../../host/wire.ts";
 
+export const WORKSPACE_MUTATION_DEBOUNCE_MS = 250;
+
+type MutationListener = () => void;
+type SubscribeFn = (onStoreChange: MutationListener) => () => void;
+
+interface ClientWorkspaceWatchEntry {
+  refCount: number;
+  timer: ReturnType<typeof setTimeout> | null;
+  readonly close: () => void;
+}
+
+const mutationRevisions = new Map<string, number>();
+const mutationListeners = new Map<string, Set<MutationListener>>();
+const clientWatches = new WeakMap<HostClient, Map<string, ClientWorkspaceWatchEntry>>();
+const clientSubscribeCache = new WeakMap<HostClient, Map<string, SubscribeFn>>();
+const localSubscribeCache = new Map<string, SubscribeFn>();
+const noopMutationSubscribe: SubscribeFn = () => () => {};
+
+function normalizeWorkspaceKey(cwd: string): string {
+  return cwd.length > 1 ? cwd.replace(/\/+$/, "") : cwd;
+}
+
+/** Current monotonic workspace mutation revision for `cwd` (0 before any save, git action, or workspace_changed). */
+export function getWorkspaceMutationRevision(cwd: string | null | undefined): number {
+  if (!cwd) return 0;
+  return mutationRevisions.get(normalizeWorkspaceKey(cwd)) ?? 0;
+}
+
+/** Bumps the workspace mutation revision for `cwd` and notifies Changes/Git subscribers. */
+export function notifyWorkspaceMutation(cwd: string | null | undefined): number {
+  if (!cwd) return 0;
+  const key = normalizeWorkspaceKey(cwd);
+  const next = (mutationRevisions.get(key) ?? 0) + 1;
+  mutationRevisions.set(key, next);
+  const listeners = mutationListeners.get(key);
+  if (listeners) {
+    for (const listener of [...listeners]) listener();
+  }
+  return next;
+}
+
+function retainClientWatch(client: HostClient, cwd: string): () => void {
+  const key = normalizeWorkspaceKey(cwd);
+  let byKey = clientWatches.get(client);
+  if (byKey === undefined) {
+    byKey = new Map();
+    clientWatches.set(client, byKey);
+  }
+  let entry = byKey.get(key);
+  if (entry === undefined) {
+    const scheduleBump = () => {
+      if (!entry || entry.timer !== null) return;
+      entry.timer = setTimeout(() => {
+        if (!entry) return;
+        entry.timer = null;
+        notifyWorkspaceMutation(cwd);
+      }, WORKSPACE_MUTATION_DEBOUNCE_MS);
+    };
+    const watch =
+      typeof client.watchWorkspace === "function"
+        ? client.watchWorkspace(cwd, [""], (frame) => {
+            if (frame.type === "workspace_changed") scheduleBump();
+          })
+        : null;
+    const stopAny =
+      typeof client.onWorkspaceChanged === "function"
+        ? client.onWorkspaceChanged((changedCwd) => {
+            if (normalizeWorkspaceKey(changedCwd) === key) scheduleBump();
+          })
+        : null;
+    entry = {
+      refCount: 0,
+      timer: null,
+      close: () => {
+        if (entry && entry.timer !== null) {
+          clearTimeout(entry.timer);
+          entry.timer = null;
+        }
+        stopAny?.();
+        watch?.close();
+      },
+    };
+    byKey.set(key, entry);
+  }
+  entry.refCount += 1;
+  const active = entry;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    active.refCount -= 1;
+    if (active.refCount <= 0) {
+      active.close();
+      if (byKey.get(key) === active) byKey.delete(key);
+    }
+  };
+}
+
+/** Subscribes to workspace mutations for `cwd` (saves, git actions, and debounced `workspace_changed` when `client` is given). */
+export function subscribeWorkspaceMutation(
+  cwd: string,
+  listener: MutationListener,
+  client?: HostClient | null,
+): () => void {
+  const key = normalizeWorkspaceKey(cwd);
+  let listeners = mutationListeners.get(key);
+  if (listeners === undefined) {
+    listeners = new Set();
+    mutationListeners.set(key, listeners);
+  }
+  listeners.add(listener);
+  const releaseWatch = client ? retainClientWatch(client, cwd) : null;
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0 && mutationListeners.get(key) === listeners) {
+      mutationListeners.delete(key);
+    }
+    releaseWatch?.();
+  };
+}
+
+function stableMutationSubscriber(client: HostClient | null, cwd: string | null): SubscribeFn {
+  if (!cwd) return noopMutationSubscribe;
+  const key = normalizeWorkspaceKey(cwd);
+  if (client === null) {
+    const existing = localSubscribeCache.get(key);
+    if (existing !== undefined) return existing;
+    const sub: SubscribeFn = (listener) => subscribeWorkspaceMutation(cwd, listener, null);
+    localSubscribeCache.set(key, sub);
+    return sub;
+  }
+  let byKey = clientSubscribeCache.get(client);
+  if (byKey === undefined) {
+    byKey = new Map();
+    clientSubscribeCache.set(client, byKey);
+  }
+  const existing = byKey.get(key);
+  if (existing !== undefined) return existing;
+  const sub: SubscribeFn = (listener) => subscribeWorkspaceMutation(cwd, listener, client);
+  byKey.set(key, sub);
+  return sub;
+}
+
+/** Reactive workspace mutation counter for `cwd`: bumps on Files tab saves, git actions, and debounced `workspace_changed`. */
+export function useWorkspaceMutationRevision(client: HostClient | null, cwd: string | null): number {
+  return useSyncExternalStore(
+    stableMutationSubscriber(client, cwd),
+    () => getWorkspaceMutationRevision(cwd),
+    () => 0,
+  );
+}
+
 export type {
   ForgeProviderStatus,
   GitActionResult,
@@ -72,6 +224,7 @@ export interface ForgePort {
   subscribePullRequest(
     input: ForgePullRequestSubscribeInput,
     cb: (detail: PullRequestDetail) => void,
+    onError?: (error: Error) => void,
   ): () => void;
   listProviders?(cwd?: string): Promise<ReadonlyArray<ForgeProviderStatus>>;
 }
@@ -199,8 +352,9 @@ export function createHostForgePort(client: HostClient): ForgePort {
         if (gitAction.pr.summary) {
           prCache.delete(pullRequestKey(summaryToRef(gitAction.pr.summary)));
         }
-        notify();
       }
+      notify();
+      notifyWorkspaceMutation(input.cwd);
       return gitAction;
     },
     async getThreadPullRequest(input) {
@@ -263,13 +417,19 @@ export function createHostForgePort(client: HostClient): ForgePort {
         return answer;
       });
     },
-    subscribePullRequest(input, cb) {
+    subscribePullRequest(input, cb, onError) {
       if (!enabled) return () => {};
-      return client.subscribePullRequest(input, (detail) => {
-        cachePrDetail(detail, input.threadId);
-        cb(detail);
-        notify();
-      });
+      return client.subscribePullRequest(
+        input,
+        (detail) => {
+          cachePrDetail(detail, input.threadId);
+          cb(detail);
+          notify();
+        },
+        (error) => {
+          onError?.(new Error(error.message || error.code));
+        },
+      );
     },
     async listProviders(cwd) {
       if (!enabled) return [];

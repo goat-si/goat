@@ -12,7 +12,7 @@
 // 916b5ccc1b2) plus GOAT 2's recording.onPrivate (shared contract with the web half, 2026-11-29). Only a page main
 // trusts gets it (main answered goat2:host-info with a build), the same rule as goat2Host; main refuses every
 // other sender as well (preview/ipc.ts).
-const { contextBridge, ipcRenderer, webUtils } = require("electron") as typeof import("electron");
+const { contextBridge, ipcRenderer, webFrame, webUtils } = require("electron") as typeof import("electron");
 import type { DesktopThreadDeepLink } from "./app/deepLinks.ts";
 import type { PowerSaveBlockMode } from "./app/DesktopPowerGuard.ts";
 import type {
@@ -49,6 +49,7 @@ contextBridge.exposeInMainWorld(
 
 // v1 apps/desktop/src/ipc/channels.ts values; a sandboxed preload cannot import preview/channels.ts, so
 // preview/preloadChannels.test.ts keeps these equal to it.
+const MENU_ACTION_CHANNEL = "desktop:menu-action";
 const PREVIEW_CHANNELS = {
   PREVIEW_SET_FORWARDED_SHORTCUTS_CHANNEL: "desktop:preview-set-forwarded-shortcuts",
   PREVIEW_CREATE_TAB_CHANNEL: "desktop:preview-create-tab",
@@ -274,6 +275,15 @@ const trustedDesktopApi = Object.freeze({
     return () => ipcRenderer.removeListener("goat2:tray-action", wrapped);
   },
   preview,
+  onMenuAction: (listener: (action: string) => void): (() => void) => {
+    const wrappedListener = (_event: Electron.IpcRendererEvent, action: unknown) => {
+      if (typeof action !== "string") return;
+      listener(action);
+    };
+    ipcRenderer.on(MENU_ACTION_CHANNEL, wrappedListener);
+    return () => ipcRenderer.removeListener(MENU_ACTION_CHANNEL, wrappedListener);
+  },
+  getWindowZoomFactor: (): number => webFrame.getZoomFactor(),
   onSystemWake: (listener: (event: { reason: "suspend" | "resume" | "unlock-screen"; asleepMs: number | null }) => void): (() => void) => {
     const wrapped = (_event: Electron.IpcRendererEvent, payload: unknown) => {
       if (typeof payload !== "object" || payload === null) return;

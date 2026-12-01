@@ -8,6 +8,8 @@ import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
 import { currentGoat2InboxPort, currentGoat2InboxSource, type Goat2InboxResolve } from "../goat2/inbox/source";
 import { dockRequests, KNOWN_APPROVAL_DECISIONS, resolveBody } from "../goat2/dock/requests";
 import type * as DateTime from "effect/DateTime";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { timelineHostAtom } from "../goat2/timeline/hostItems.ts";
 import { recordLocalThreadOpen } from "./threadOpens";
 import { GOAT2_REFS_UNAVAILABLE } from "./vcs";
 
@@ -66,10 +68,32 @@ export const threadEnvironment: {
   }),
   stopSession: {
     label: "environment-data:commands:thread:stop-session",
-    run: async () =>
-      AsyncResult.failure(
-        Cause.fail(new Error("Restarting an agent session from the palette is not wired on this host yet.")),
-      ),
+    run: async (_registry, { environmentId, input }) => {
+      if (environmentId !== GOAT2_ENVIRONMENT_ID) {
+        return AsyncResult.failure(Cause.fail(new Error("Unknown environment.")));
+      }
+      const threadId =
+        input &&
+        typeof input === "object" &&
+        "threadId" in input &&
+        typeof (input as { readonly threadId?: unknown }).threadId === "string" &&
+        (input as { readonly threadId: string }).threadId.length > 0
+          ? (input as { readonly threadId: string }).threadId
+          : null;
+      if (threadId === null) {
+        return AsyncResult.failure(Cause.fail(new Error("Missing thread ID.")));
+      }
+      const client = appAtomRegistry.get(timelineHostAtom);
+      if (client === null || client.getSnapshot().connection !== "open") {
+        return AsyncResult.failure(Cause.fail(new Error("Not connected to GOAT host.")));
+      }
+      const result = await client.command({ type: "stop_thread", threadId });
+      return result.ok
+        ? AsyncResult.success(undefined)
+        : AsyncResult.failure(
+            Cause.fail(new Error(result.error?.message ?? "Failed to stop thread session.")),
+          );
+    },
   },
   updateMetadata: { label: "environment-data:commands:thread:update-metadata", run: async () => AsyncResult.failure(Cause.fail(new Error(GOAT2_REFS_UNAVAILABLE))) },
   visit: {

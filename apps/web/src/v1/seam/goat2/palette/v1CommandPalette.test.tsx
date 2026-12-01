@@ -677,7 +677,7 @@ describe("V1CommandPalette (G20 verbatim GOAT 1 CommandPalette)", () => {
     expect(openNewThread).toHaveBeenCalledTimes(1);
   });
 
-  it("exposes 'Toggle right panel' when activeThreadId is set and reports honest stopSession refusal", async () => {
+  it("exposes 'Toggle right panel' when activeThreadId is set and refuses stopSession cleanly when disconnected", async () => {
     const onToggleRightPanel = vi.fn();
     renderPalette({ activeThreadId: "thread-auth", onToggleRightPanel });
 
@@ -701,14 +701,14 @@ describe("V1CommandPalette (G20 verbatim GOAT 1 CommandPalette)", () => {
     });
     expect(onToggleRightPanel).toHaveBeenCalledTimes(1);
 
-    // Verify stopSession fails with an honest session-restart message rather than branch/refs error.
+    // Without a connected HostClient installed, stopSession fails cleanly with host connection error.
     const result = await threadEnvironment.stopSession.run(null as never, {
       environmentId: GOAT2_ENVIRONMENT_ID,
       input: { threadId: "thread-auth" },
     });
     expect(result._tag).toBe("Failure");
     if (result._tag === "Failure") {
-      expect(String(result.cause)).toContain("Restarting an agent session from the palette is not wired");
+      expect(String(result.cause)).toContain("Not connected to GOAT host.");
       expect(String(result.cause)).not.toContain("branch");
     }
   });

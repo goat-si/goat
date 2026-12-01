@@ -1291,6 +1291,7 @@ export declare const V1GitActionsControl: ComponentType<{
   readonly displayMode?: "toolbar" | "panel" | undefined;
   readonly compact?: boolean | undefined;
   readonly workspaceMutationId?: string | null | undefined;
+  readonly onOpenChanges?: (() => void) | undefined;
   readonly onOpenPullRequest?: ((pr: import("@goat2/contracts-rs").PullRequestSummary) => void) | undefined;
 }>;
 export declare const V1ThreadPrChip: ComponentType<{

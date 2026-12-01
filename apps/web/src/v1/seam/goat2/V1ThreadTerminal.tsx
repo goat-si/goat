@@ -35,6 +35,7 @@ export function shouldToggleThreadTerminalOnKeyDown(
   event: TerminalToggleKeyEventLike,
   options: {
     readonly threadId: string | null;
+    readonly hasWorkspaceFolder?: boolean | undefined;
     readonly terminalOpen: boolean;
     readonly terminalFocus: boolean;
     readonly confirmDialogActive?: boolean | undefined;
@@ -45,7 +46,14 @@ export function shouldToggleThreadTerminalOnKeyDown(
     readonly isDesktop?: boolean | undefined;
   },
 ): boolean {
-  if (options.threadId === null || event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229) {
+  if (
+    options.threadId === null ||
+    options.hasWorkspaceFolder === false ||
+    event.defaultPrevented ||
+    event.repeat ||
+    event.isComposing ||
+    event.keyCode === 229
+  ) {
     return false;
   }
   if (options.confirmDialogActive) return false;
@@ -164,10 +172,12 @@ export function V1ThreadTerminal({ threadId, cwd, composerArea = null }: {
   const handleAddTerminalContext = useTerminalContextInserter(threadId);
 
   const toggle = useEffectEvent((event: KeyboardEvent) => {
+    if (folder === null || threadId === null) return;
     const terminalFocus = isTerminalFocused();
     if (
       !shouldToggleThreadTerminalOnKeyDown(event, {
         threadId,
+        hasWorkspaceFolder: true,
         terminalOpen: open,
         terminalFocus,
         confirmDialogActive: isConfirmDialogActive(),
@@ -176,7 +186,7 @@ export function V1ThreadTerminal({ threadId, cwd, composerArea = null }: {
       return;
     }
     event.preventDefault();
-    toggleThreadTerminalDrawer(threadId!);
+    toggleThreadTerminalDrawer(threadId);
   });
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => toggle(event);

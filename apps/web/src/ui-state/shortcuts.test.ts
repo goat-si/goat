@@ -601,7 +601,7 @@ describe("W8-4 GOAT 1 daily shortcut parity & custom keybindings dispatch", () =
     state = { ...state, ui: { ...state.ui, threadId: "t1" } };
     const pinEvt = dispatchableEvent("P", { metaKey: true, shiftKey: true, code: "KeyP" });
     expect(dispatchDailyShortcut(pinEvt, baseDeps())).toBe(true);
-    expect(commands.at(-1)).toEqual({ type: "pin_thread", threadId: "t1" });
+    expect(commands.at(-1)).toEqual({ type: "pin_thread", threadId: "t1", orderKey: "n" });
 
     // 4. thread.settle toggles settle_thread (t1 unsettled) and unsettle_thread (t2 settled).
     const settleEvt = dispatchableEvent("S", { metaKey: true, shiftKey: true, code: "KeyS" });
@@ -663,7 +663,7 @@ describe("W8-4 GOAT 1 daily shortcut parity & custom keybindings dispatch", () =
     const uiPatches: Array<Partial<UiState>> = [];
     const deps = {
       state: {
-        ui: { ...DEFAULT_UI, mode: "threads" as const, threadId: "t1" },
+        ui: { ...DEFAULT_UI, mode: "threads" as const, threadId: "t1", threadsFoldOpen: true },
         rows: [],
         main: null,
         bot: null,
@@ -882,5 +882,65 @@ describe("W8-4 GOAT 1 daily shortcut parity & custom keybindings dispatch", () =
       settingsPath: "/settings/appearance",
       settingsSearch: {},
     });
+  });
+
+  it("cycles threads (Cmd+Shift+[/]) and jumps (Cmd+1..9) when sidebar DOM is collapsed, and honors confirmThreadUnpin", async () => {
+    // Ensure sidebar DOM list is NOT mounted (collapsed sidebar).
+    document.body.innerHTML = "";
+    const cards: Record<string, ThreadCard> = {
+      t1: makeCard("t1", { title: "Pinned", pinnedAt: "2026-12-01T10:00:00.000Z", pinOrderKey: "a", updatedAt: "2026-12-01T10:00:00.000Z" }),
+      t2: makeCard("t2", { title: "Second", updatedAt: "2026-12-01T11:00:00.000Z" }),
+      t3: makeCard("t3", { title: "Third", updatedAt: "2026-12-01T09:00:00.000Z" }),
+    };
+    const commands: unknown[] = [];
+    const patches: Array<Partial<UiState>> = [];
+    const confirmFn = vi.fn(async () => false);
+    const deps = {
+      state: {
+        ui: { ...DEFAULT_UI, mode: "threads" as const, threadId: "t1", threadsFoldOpen: true },
+        rows: [],
+        main: null,
+        bot: null,
+        cards,
+        projects: [],
+      },
+      client: {
+        command: vi.fn(async (cmd: unknown) => {
+          commands.push(cmd);
+          return { ok: true as const, value: undefined };
+        }),
+      } as never,
+      setUi: (patch: Partial<UiState> | ((prev: UiState) => Partial<UiState>)) => {
+        patches.push(typeof patch === "function" ? patch(DEFAULT_UI) : patch);
+      },
+      toggleSidebar: vi.fn(),
+      lookup: liveDailyShortcutLookup,
+      doc: document,
+      platform: "MacIntel",
+      confirmDialogActive: false,
+      getThreadConfirmations: () => ({
+        confirmThreadUnpin: true,
+        confirmThreadArchive: false,
+        confirmThreadDelete: false,
+      }),
+      confirmDialog: confirmFn,
+    };
+
+    // Cmd+Shift+] moves from t1 -> t2 even with no DOM sidebar list.
+    const nextEvt = dispatchableEvent("}", { metaKey: true, shiftKey: true, code: "BracketRight" });
+    expect(dispatchDailyShortcut(nextEvt, deps)).toBe(true);
+    expect(patches.at(-1)).toEqual({ mode: "threads", threadId: "t2", nativeAgent: null });
+
+    // Cmd+3 jumps to t3 (3rd derived sidebar thread) even with no DOM sidebar list.
+    const jump3Evt = dispatchableEvent("3", { metaKey: true, code: "Digit3" });
+    expect(dispatchDailyShortcut(jump3Evt, deps)).toBe(true);
+    expect(patches.at(-1)).toEqual({ mode: "threads", threadId: "t3", nativeAgent: null });
+
+    // Cmd+Shift+P on pinned t1 with confirmThreadUnpin=true asks confirmation and aborts when declined.
+    const unpinEvt = dispatchableEvent("P", { metaKey: true, shiftKey: true, code: "KeyP" });
+    expect(dispatchDailyShortcut(unpinEvt, deps)).toBe(true);
+    await Promise.resolve();
+    expect(confirmFn).toHaveBeenCalledTimes(1);
+    expect(commands).toEqual([]);
   });
 });

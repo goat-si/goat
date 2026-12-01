@@ -5,7 +5,9 @@
 import type { Project, ThreadCard } from "@goat2/contracts-rs";
 import {
   closeThreadRightPanelTab,
+  confirmDialog,
   copyThreadReferenceMarkdown,
+  getThreadConfirmations,
   hasFavoriteEditorBridge,
   isConfirmDialogActive,
   isDefaultKeybindingCommand,
@@ -18,10 +20,14 @@ import {
 import type { HostClient } from "../host/client.ts";
 import type { BotRowData } from "../host/store.ts";
 import { SETTINGS_GENERAL_PATH } from "../settings/SettingsMode.tsx";
+import { runWithThreadConfirmation, type ConfirmDialogFn, type ThreadConfirmationSettings } from "../threads/threadConfirmations.ts";
 import {
+  deriveSidebarThreadIds,
+  hasMountedSidebarThreadList,
   readDomShortcutContext,
   resolveAdjacentThreadId,
   resolveDailyShortcut,
+  topOfPinnedRunOrderKey,
   visibleSidebarThreadIds,
   type DailyShortcutLookup,
   type ShortcutKeyEventLike,
@@ -105,10 +111,42 @@ export interface DailyShortcutDispatchDeps {
   readonly hasFavoriteEditor?: (() => boolean) | undefined;
   readonly openFavoriteEditor?: ((cwd: string, projectRoot?: string) => Promise<boolean> | boolean) | undefined;
   readonly notifyError?: ((title: string, description?: string) => void) | undefined;
+  readonly getThreadConfirmations?: (() => ThreadConfirmationSettings) | undefined;
+  readonly confirmDialog?: ConfirmDialogFn | undefined;
 }
 
 export interface DispatchableKeyboardEvent extends ShortcutKeyEventLike {
   preventDefault(): void;
+}
+
+function resolveVisibleThreadIds(
+  doc: Document | null,
+  cur: DailyShortcutStateSnapshot,
+): string[] {
+  if (hasMountedSidebarThreadList(doc)) {
+    return visibleSidebarThreadIds(doc).filter((id) => Object.hasOwn(cur.cards, id));
+  }
+  return deriveSidebarThreadIds({
+    cards: cur.cards,
+    projects: cur.projects,
+    activeThreadId: cur.ui.threadId,
+    foldOpen: cur.ui.threadsFoldOpen ?? false,
+    snoozedOpen: cur.ui.snoozedShelfOpen ?? false,
+    readMarks: {
+      positions: cur.ui.readPositions ?? {},
+      firstSeen: cur.ui.firstSeenAnswers ?? {},
+      hostReadState: cur.ui.hostReadState ?? false,
+    },
+  });
+}
+
+function pinnedOrderKeysFromCards(cards: Readonly<Record<string, ThreadCard>>): ReadonlyArray<string | null | undefined> {
+  const keys: Array<string | null | undefined> = [];
+  for (const card of Object.values(cards)) {
+    if (card.kind === "bot" || card.archivedAt !== null || card.sideChatOf) continue;
+    if (card.pinnedAt != null) keys.push(card.pinOrderKey);
+  }
+  return keys;
 }
 
 function resolveFavoriteEditorTarget(
@@ -222,7 +260,7 @@ export function dispatchDailyShortcut(
     case "previous_thread":
     case "next_thread": {
       if (cur.ui.mode !== "threads") return false;
-      const visibleIds = visibleSidebarThreadIds(doc).filter((id) => Object.hasOwn(cur.cards, id));
+      const visibleIds = resolveVisibleThreadIds(doc, cur);
       const targetId = resolveAdjacentThreadId({
         threadIds: visibleIds,
         currentThreadId: cur.ui.threadId,
@@ -240,15 +278,32 @@ export function dispatchDailyShortcut(
       }
       event.preventDefault();
       const unpinning = activeCard.pinnedAt != null;
-      const cmd = unpinning
-        ? ({ type: "unpin_thread", threadId: activeCard.id } as const)
-        : ({ type: "pin_thread", threadId: activeCard.id } as const);
+      if (unpinning) {
+        runWithThreadConfirmation({
+          action: "unpin",
+          key: activeCard.id,
+          title: activeCard.title,
+          settings: (deps.getThreadConfirmations ?? getThreadConfirmations)(),
+          confirm: deps.confirmDialog ?? confirmDialog,
+          isDialogActive: () => deps.confirmDialogActive ?? isConfirmDialogActive(),
+          onConfirmed: () => {
+            void deps.client.command({ type: "unpin_thread", threadId: activeCard.id }).then((result) => {
+              if (!result.ok) {
+                notifyError("Failed to unpin thread", result.error?.message);
+              }
+            });
+          },
+        });
+        return true;
+      }
+      const orderKey = topOfPinnedRunOrderKey(pinnedOrderKeysFromCards(cur.cards));
+      const cmd =
+        orderKey !== null
+          ? ({ type: "pin_thread", threadId: activeCard.id, orderKey } as const)
+          : ({ type: "pin_thread", threadId: activeCard.id } as const);
       void deps.client.command(cmd).then((result) => {
         if (!result.ok) {
-          notifyError(
-            unpinning ? "Failed to unpin thread" : "Failed to pin thread",
-            result.error?.message,
-          );
+          notifyError("Failed to pin thread", result.error?.message);
         }
       });
       return true;
@@ -304,9 +359,9 @@ export function dispatchDailyShortcut(
       return true;
 
     case "jump_slot": {
-      // In Threads mode with visible thread rows, Cmd+1..9 jumps to the Nth thread (v1 THREAD_JUMP_KEYBINDING_COMMANDS).
+      // In Threads mode with visible thread rows (or derived collapsed-sidebar order), Cmd+1..9 jumps to the Nth thread.
       if (cur.ui.mode === "threads") {
-        const visibleIds = visibleSidebarThreadIds(doc).filter((id) => Object.hasOwn(cur.cards, id));
+        const visibleIds = resolveVisibleThreadIds(doc, cur);
         const targetId = visibleIds[action.index];
         if (targetId) {
           event.preventDefault();

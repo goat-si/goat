@@ -23,6 +23,13 @@ import * as Schema from "effect/Schema";
 
 import type { RecordingCompositorInput } from "../../../browser/recordingCompositor";
 
+declare module "../../../../env" {
+  interface Goat2DesktopBridge {
+    onMenuAction?(listener: (action: string) => void): () => void;
+    getWindowZoomFactor?(): number;
+  }
+}
+
 /** recording.onInput's event: v1 DesktopPreviewRecordingInputEvent with the GOAT 2 inputs (pointer-move, private). */
 export interface Goat2RecordingInputEvent {
   readonly tabId: string;

@@ -5,13 +5,21 @@
 // its own and one v1 cannot read is left out and logged (as the timeline does with an item v1 cannot decode), so one
 // newer project never empties the sidebar.
 import type { EnvironmentProject } from "@goat/client-runtime/state/models";
-import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts/settings";
+import {
+  DEFAULT_CLIENT_SETTINGS,
+  type SidebarProjectGroupingMode,
+  type SidebarProjectSortOrder,
+  type SidebarThreadSortOrder,
+} from "@goat/contracts/settings";
 import { OrchestrationProjectShell, type ProjectId } from "@goat/contracts";
+import { getThreadSortTimestamp, toSortableTimestamp, type ThreadSortInput } from "@goat/client-runtime/state/thread-sort";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type { Project as WireProject } from "@goat2/contracts-rs";
+import type { ProjectGroupingSettings } from "../../../logicalProject";
 import { buildSidebarProjectSnapshots, type SidebarProjectSnapshot } from "../../../sidebarProjectGrouping";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
+import type { Goat2SidebarCard } from "./cardShell";
 
 const decodeProject = Schema.decodeUnknownOption(Schema.toCodecJson(OrchestrationProjectShell));
 const projectCache = new WeakMap<ReadonlyArray<WireProject>, ReadonlyArray<EnvironmentProject>>();
@@ -42,19 +50,230 @@ export function environmentProjectsOf(projects: ReadonlyArray<WireProject>): Rea
   return out;
 }
 
-const SETTINGS = {
-  sidebarProjectGroupingMode: DEFAULT_CLIENT_SETTINGS.sidebarProjectGroupingMode,
-  sidebarProjectGroupingOverrides: DEFAULT_CLIENT_SETTINGS.sidebarProjectGroupingOverrides,
+type CardWithTimestamps = Goat2SidebarCard & {
+  readonly createdAt?: string | null | undefined;
+  readonly latestUserMessageAt?: string | null | undefined;
 };
-const groupCache = new WeakMap<ReadonlyArray<EnvironmentProject>, SidebarProjectSnapshot[]>();
 
-/** v1 useSidebarProjectGroups for GOAT 2's one environment (default grouping settings, scratch projects grouped). */
-export function sidebarProjectGroupsOf(projects: ReadonlyArray<EnvironmentProject>): SidebarProjectSnapshot[] {
+export interface SidebarProjectGroupsOptions {
+  readonly grouping?: ProjectGroupingSettings;
+  readonly sortOrder?: SidebarProjectSortOrder;
+  readonly cards?: Readonly<Record<string, Goat2SidebarCard>>;
+}
+
+interface GroupCacheEntry {
+  readonly mode: ProjectGroupingSettings["sidebarProjectGroupingMode"];
+  readonly overridesKey: string;
+  readonly sortOrder: SidebarProjectSortOrder;
+  readonly cards: Readonly<Record<string, Goat2SidebarCard>> | undefined;
+  readonly groups: SidebarProjectSnapshot[];
+}
+
+const groupCache = new WeakMap<ReadonlyArray<EnvironmentProject>, GroupCacheEntry>();
+
+function isProjectGroupingSettings(
+  options: ProjectGroupingSettings | SidebarProjectGroupsOptions | undefined,
+): options is ProjectGroupingSettings {
+  return options !== undefined && "sidebarProjectGroupingMode" in options;
+}
+
+function serializeGroupingOverrides(
+  overrides: Readonly<Record<string, string>> | undefined,
+): string {
+  if (!overrides) return "";
+  const entries = Object.entries(overrides);
+  if (entries.length === 0) return "";
+  entries.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+  return JSON.stringify(entries);
+}
+
+function sortProjectSnapshots(
+  projects: readonly SidebarProjectSnapshot[],
+  cards: Readonly<Record<string, Goat2SidebarCard>> | undefined,
+  sortOrder: SidebarProjectSortOrder,
+): SidebarProjectSnapshot[] {
+  if (sortOrder === "manual") return [...projects];
+  const groupKeyByProjectRef = new Map<string, string>(
+    projects.flatMap((project) =>
+      project.memberProjectRefs.map(
+        (ref) => [`${ref.environmentId}\0${ref.projectId}`, project.projectKey] as const,
+      ),
+    ),
+  );
+  const threadsByProjectKey = new Map<string, ThreadSortInput[]>();
+  if (cards) {
+    for (const rawCard of Object.values(cards)) {
+      const card = rawCard as CardWithTimestamps;
+      if (card.kind === "bot" || card.archivedAt !== null || card.sideChatOf || card.projectId === null) {
+        continue;
+      }
+      const key = groupKeyByProjectRef.get(`${GOAT2_ENVIRONMENT_ID}\0${card.projectId}`);
+      if (!key) continue;
+      const entry: ThreadSortInput = {
+        createdAt: card.createdAt ?? card.updatedAt,
+        updatedAt: card.updatedAt,
+        latestUserMessageAt: card.latestUserMessageAt ?? null,
+      };
+      const existing = threadsByProjectKey.get(key);
+      if (existing) existing.push(entry);
+      else threadsByProjectKey.set(key, [entry]);
+    }
+  }
+  const timestampOf = (project: SidebarProjectSnapshot): number => {
+    const projectThreads = threadsByProjectKey.get(project.projectKey) ?? [];
+    if (projectThreads.length > 0) {
+      return projectThreads.reduce(
+        (latest, thread) => Math.max(latest, getThreadSortTimestamp(thread, sortOrder)),
+        Number.NEGATIVE_INFINITY,
+      );
+    }
+    if (sortOrder === "created_at") {
+      return toSortableTimestamp(project.createdAt) ?? Number.NEGATIVE_INFINITY;
+    }
+    return toSortableTimestamp(project.updatedAt ?? project.createdAt) ?? Number.NEGATIVE_INFINITY;
+  };
+  return projects
+    .map((project) => ({ project, timestamp: timestampOf(project) }))
+    .sort((left, right) => {
+      const byTimestamp =
+        right.timestamp === left.timestamp ? 0 : right.timestamp > left.timestamp ? 1 : -1;
+      return (
+        byTimestamp ||
+        left.project.title.localeCompare(right.project.title) ||
+        left.project.projectKey.localeCompare(right.project.projectKey)
+      );
+    })
+    .map(({ project }) => project);
+}
+
+const CLIENT_SETTINGS_STORAGE_KEY = "goat2:v1-client-settings";
+
+function isGroupingMode(value: unknown): value is SidebarProjectGroupingMode {
+  return value === "repository" || value === "repository_path" || value === "separate";
+}
+
+function isProjectSortOrder(value: unknown): value is SidebarProjectSortOrder {
+  return value === "updated_at" || value === "created_at" || value === "manual";
+}
+
+function readFallbackSidebarProjectPrefs(): {
+  readonly grouping: ProjectGroupingSettings;
+  readonly sortOrder: SidebarProjectSortOrder;
+} {
+  const defaults = {
+    grouping: {
+      sidebarProjectGroupingMode: DEFAULT_CLIENT_SETTINGS.sidebarProjectGroupingMode,
+      sidebarProjectGroupingOverrides: DEFAULT_CLIENT_SETTINGS.sidebarProjectGroupingOverrides,
+    },
+    sortOrder: DEFAULT_CLIENT_SETTINGS.sidebarProjectSortOrder,
+  };
+  try {
+    if (typeof window === "undefined" || typeof window.localStorage === "undefined") return defaults;
+    const raw = window.localStorage.getItem(CLIENT_SETTINGS_STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return defaults;
+    const rec = parsed as Record<string, unknown>;
+    const mode = isGroupingMode(rec.sidebarProjectGroupingMode)
+      ? rec.sidebarProjectGroupingMode
+      : defaults.grouping.sidebarProjectGroupingMode;
+    const overrides: Record<string, SidebarProjectGroupingMode> = {};
+    if (typeof rec.sidebarProjectGroupingOverrides === "object" && rec.sidebarProjectGroupingOverrides !== null) {
+      for (const [k, v] of Object.entries(rec.sidebarProjectGroupingOverrides as Record<string, unknown>)) {
+        if (isGroupingMode(v)) overrides[k] = v;
+      }
+    }
+    const sortOrder = isProjectSortOrder(rec.sidebarProjectSortOrder)
+      ? rec.sidebarProjectSortOrder
+      : defaults.sortOrder;
+    return {
+      grouping: { sidebarProjectGroupingMode: mode, sidebarProjectGroupingOverrides: overrides },
+      sortOrder,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+/** v1 useSidebarProjectGroups for GOAT 2's one environment (honors sidebarProjectGroupingMode, overrides, and sidebarProjectSortOrder). */
+export function sidebarProjectGroupsOf(
+  projects: ReadonlyArray<EnvironmentProject>,
+  options?: ProjectGroupingSettings | SidebarProjectGroupsOptions,
+): SidebarProjectSnapshot[] {
+  const fallback =
+    options !== undefined &&
+    !isProjectGroupingSettings(options) &&
+    options.grouping !== undefined &&
+    options.sortOrder !== undefined
+      ? null
+      : readFallbackSidebarProjectPrefs();
+  const grouping = isProjectGroupingSettings(options)
+    ? options
+    : (options?.grouping ?? fallback?.grouping ?? {
+        sidebarProjectGroupingMode: DEFAULT_CLIENT_SETTINGS.sidebarProjectGroupingMode,
+        sidebarProjectGroupingOverrides: DEFAULT_CLIENT_SETTINGS.sidebarProjectGroupingOverrides,
+      });
+  const sortOrder = isProjectGroupingSettings(options)
+    ? (fallback?.sortOrder ?? DEFAULT_CLIENT_SETTINGS.sidebarProjectSortOrder)
+    : (options?.sortOrder ?? fallback?.sortOrder ?? DEFAULT_CLIENT_SETTINGS.sidebarProjectSortOrder);
+  const cards = isProjectGroupingSettings(options) ? undefined : options?.cards;
+  const overridesKey = serializeGroupingOverrides(grouping.sidebarProjectGroupingOverrides);
   const hit = groupCache.get(projects);
-  if (hit) return hit;
-  const groups = buildSidebarProjectSnapshots({ projects, settings: SETTINGS, groupScratchProjects: true, primaryEnvironmentId: GOAT2_ENVIRONMENT_ID, resolveEnvironmentLabel: () => null });
-  groupCache.set(projects, groups);
+  if (
+    hit &&
+    hit.mode === grouping.sidebarProjectGroupingMode &&
+    hit.overridesKey === overridesKey &&
+    hit.sortOrder === sortOrder &&
+    hit.cards === cards
+  ) {
+    return hit.groups;
+  }
+  const unsorted = buildSidebarProjectSnapshots({
+    projects,
+    settings: grouping,
+    groupScratchProjects: true,
+    primaryEnvironmentId: GOAT2_ENVIRONMENT_ID,
+    resolveEnvironmentLabel: () => null,
+  });
+  const groups = sortProjectSnapshots(unsorted, cards, sortOrder);
+  groupCache.set(projects, {
+    mode: grouping.sidebarProjectGroupingMode,
+    overridesKey,
+    sortOrder,
+    cards,
+    groups,
+  });
   return groups;
+}
+
+/** Sorts settled sidebar threads honoring Settings > General `sidebarThreadSortOrder` ("updated_at" | "created_at"). */
+export function sortSettledSidebarThreads<T extends { readonly id: string; readonly createdAt: string; readonly updatedAt: string }>(
+  threads: T[],
+  cardByKey: ReadonlyMap<string, Goat2SidebarCard>,
+  keyOf: (thread: T) => string,
+  sortOrder: SidebarThreadSortOrder,
+): void {
+  const timestampOf = (thread: T): number => {
+    const card = cardByKey.get(keyOf(thread)) as CardWithTimestamps | undefined;
+    if (sortOrder === "created_at") {
+      return (
+        toSortableTimestamp(card?.createdAt ?? undefined) ??
+        toSortableTimestamp(thread.createdAt) ??
+        toSortableTimestamp(thread.updatedAt) ??
+        Number.NEGATIVE_INFINITY
+      );
+    }
+    return (
+      toSortableTimestamp(card?.updatedAt ?? thread.updatedAt) ??
+      toSortableTimestamp(thread.updatedAt) ??
+      Number.NEGATIVE_INFINITY
+    );
+  };
+  threads.sort((a, b) => {
+    const diff = timestampOf(b) - timestampOf(a);
+    if (diff !== 0) return diff;
+    return b.updatedAt.localeCompare(a.updatedAt) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  });
 }
 
 /** The physical project keys (environment:project) a chosen scope covers; null = every project (v1 isInSidebarProjectScope). */

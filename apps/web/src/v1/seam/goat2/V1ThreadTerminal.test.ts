@@ -63,6 +63,17 @@ describe("V1ThreadTerminal live keybindings (terminal.toggle)", () => {
         platform: "MacIntel",
       }),
     ).toBe(false);
+
+    // No workspace folder -> never fires (prevents desyncing terminalOpen store state).
+    expect(
+      shouldToggleThreadTerminalOnKeyDown(keyEvent("j", { metaKey: true, code: "KeyJ" }), {
+        threadId: "t1",
+        hasWorkspaceFolder: false,
+        terminalOpen: false,
+        terminalFocus: false,
+        platform: "MacIntel",
+      }),
+    ).toBe(false);
   });
 
   it("honors custom terminal.toggle rebinds and unassigns from keybindingsStore immediately", () => {

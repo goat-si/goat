@@ -1,0 +1,136 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { ProjectId } from "@goat/contracts";
+import type { Project as WireProject } from "@goat2/contracts-rs";
+import { GOAT2_ENVIRONMENT_ID } from "./environment";
+import {
+  __resetNewThreadDraftForTests,
+  chooseNewThreadEnvMode,
+  GOAT2_SCRATCH_PROJECT_ID,
+  LAST_USED_PROJECT_STORAGE_KEY,
+  newThreadProject,
+  newThreadWorkspaceStrategy,
+  readNewThreadDraft,
+  resetNewThreadWorkspace,
+  setGoat2HostProjects,
+  setNewWorktreesStartFromOrigin,
+  targetNewThread,
+} from "./newThreadDraft";
+
+function makeProject(overrides: Partial<WireProject> & { id: string; title: string; workspaceRoot: string }): WireProject {
+  return {
+    defaultModelSelection: null,
+    scripts: [],
+    createdAt: "2026-11-01T00:00:00.000Z",
+    updatedAt: "2026-11-01T00:00:00.000Z",
+    ...overrides,
+  };
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  __resetNewThreadDraftForTests();
+});
+
+afterEach(() => {
+  localStorage.clear();
+  __resetNewThreadDraftForTests();
+});
+
+describe("newThreadDraft defaults & last-used project persistence", () => {
+  it("respects project.defaultThreadEnvMode on initial load, project switch, and post-send reset", () => {
+    const localProj = makeProject({
+      id: "proj-local",
+      title: "Local Repo",
+      workspaceRoot: "/tmp/local",
+      defaultThreadEnvMode: "local",
+      updatedAt: "2026-11-10T00:00:00.000Z",
+    });
+    const worktreeProj = makeProject({
+      id: "proj-wt",
+      title: "Worktree Repo",
+      workspaceRoot: "/tmp/wt",
+      defaultThreadEnvMode: "worktree",
+      updatedAt: "2026-11-20T00:00:00.000Z",
+    });
+
+    // Initial load selects newest project (proj-wt) and initializes to worktree with startFromOrigin = true.
+    setGoat2HostProjects([localProj, worktreeProj]);
+    expect(newThreadProject().id).toBe("proj-wt");
+    expect(readNewThreadDraft().workspace).toEqual({
+      envMode: "worktree",
+      branch: null,
+      worktreePath: null,
+      startFromOrigin: true,
+    });
+    expect(newThreadWorkspaceStrategy()).toEqual({
+      type: "worktree",
+      baseRef: "HEAD",
+      startFromOrigin: true,
+    });
+
+    // Host newWorktreesStartFromOrigin = false syncs into untouched worktree draft.
+    setNewWorktreesStartFromOrigin(false);
+    expect(readNewThreadDraft().workspace.startFromOrigin).toBe(false);
+
+    // Switching to localProj switches workspace to local.
+    targetNewThread({ environmentId: GOAT2_ENVIRONMENT_ID, projectId: ProjectId.make("proj-local") });
+    expect(readNewThreadDraft().workspace.envMode).toBe("local");
+
+    // Switching back to worktreeProj restores worktree default.
+    targetNewThread({ environmentId: GOAT2_ENVIRONMENT_ID, projectId: ProjectId.make("proj-wt") });
+    expect(readNewThreadDraft().workspace.envMode).toBe("worktree");
+    expect(readNewThreadDraft().workspace.startFromOrigin).toBe(false);
+
+    // User explicitly switches to local; a background projects refresh must not clobber it.
+    chooseNewThreadEnvMode("local");
+    expect(readNewThreadDraft().workspace.envMode).toBe("local");
+    setGoat2HostProjects([{ ...localProj }, { ...worktreeProj }]);
+    expect(readNewThreadDraft().workspace.envMode).toBe("local");
+
+    // After send (resetNewThreadWorkspace), draft returns to proj-wt's default (worktree).
+    resetNewThreadWorkspace();
+    expect(readNewThreadDraft().workspace.envMode).toBe("worktree");
+  });
+
+  it("persists last-used project ID in localStorage across reloads and falls back to newest updatedAt if removed", () => {
+    const older = makeProject({
+      id: "proj-older",
+      title: "Older",
+      workspaceRoot: "/tmp/older",
+      defaultThreadEnvMode: "worktree",
+      updatedAt: "2026-11-01T00:00:00.000Z",
+    });
+    const newer = makeProject({
+      id: "proj-newer",
+      title: "Newer",
+      workspaceRoot: "/tmp/newer",
+      defaultThreadEnvMode: "local",
+      updatedAt: "2026-11-30T00:00:00.000Z",
+    });
+
+    setGoat2HostProjects([older, newer]);
+    expect(newThreadProject().id).toBe("proj-newer");
+
+    // User switches to older project -> persisted to localStorage.
+    targetNewThread({ environmentId: GOAT2_ENVIRONMENT_ID, projectId: ProjectId.make("proj-older") });
+    expect(localStorage.getItem(LAST_USED_PROJECT_STORAGE_KEY)).toBe(JSON.stringify("proj-older"));
+
+    // Simulate reload: clear in-memory draft state while keeping localStorage.
+    __resetNewThreadDraftForTests();
+    setGoat2HostProjects([older, newer]);
+    expect(newThreadProject().id).toBe("proj-older");
+    expect(readNewThreadDraft().workspace.envMode).toBe("worktree");
+
+    // If persisted project is removed/archived, fall back to newest updatedAt.
+    __resetNewThreadDraftForTests();
+    setGoat2HostProjects([newer]);
+    expect(newThreadProject().id).toBe("proj-newer");
+    expect(readNewThreadDraft().workspace.envMode).toBe("local");
+
+    // Scratch selection does not overwrite persisted project ID.
+    targetNewThread({ environmentId: GOAT2_ENVIRONMENT_ID, projectId: GOAT2_SCRATCH_PROJECT_ID });
+    expect(newThreadProject().id).toBe(GOAT2_SCRATCH_PROJECT_ID);
+    expect(localStorage.getItem(LAST_USED_PROJECT_STORAGE_KEY)).toBe(JSON.stringify("proj-older"));
+  });
+});

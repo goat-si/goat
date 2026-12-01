@@ -1,0 +1,441 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat/shared/keybindings";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+// Provide a fake window.goat2Desktop BEFORE importing previewBridge / V1BrowserTab.
+const menuActionListeners = new Set<(action: string) => void>();
+const bridgeCalls: Array<[string, ...unknown[]]> = [];
+let windowZoomFactor = 1;
+
+const recordCall =
+  (name: string) =>
+  async (...args: unknown[]) => {
+    bridgeCalls.push([name, ...args]);
+  };
+
+const fakePreview = Object.freeze({
+  setForwardedShortcuts: recordCall("setForwardedShortcuts"),
+  createTab: recordCall("createTab"),
+  closeTab: recordCall("closeTab"),
+  registerWebview: recordCall("registerWebview"),
+  navigate: recordCall("navigate"),
+  goBack: recordCall("goBack"),
+  goForward: recordCall("goForward"),
+  refresh: recordCall("refresh"),
+  stopLoading: recordCall("stopLoading"),
+  zoomIn: recordCall("zoomIn"),
+  zoomOut: recordCall("zoomOut"),
+  resetZoom: recordCall("resetZoom"),
+  setZoomFactor: recordCall("setZoomFactor"),
+  hardReload: recordCall("hardReload"),
+  setAudioMuted: recordCall("setAudioMuted"),
+  openDevTools: recordCall("openDevTools"),
+  getPreviewConfig: async () => ({ partition: "persist:goat2-browser", webPreferences: "sandbox=yes" }),
+  onStateChange: () => () => undefined,
+  onOpenLink: () => () => undefined,
+  captureScreenshot: recordCall("captureScreenshot"),
+  revealArtifact: recordCall("revealArtifact"),
+  copyArtifactToClipboard: recordCall("copyArtifactToClipboard"),
+  recording: {
+    startScreencast: recordCall("startScreencast"),
+    stopScreencast: recordCall("stopScreencast"),
+    save: recordCall("save"),
+    onInput: () => () => undefined,
+    onPrivate: () => () => undefined,
+  },
+});
+
+(window as unknown as { goat2Desktop: unknown }).goat2Desktop = Object.freeze({
+  platform: "darwin",
+  preview: fakePreview,
+  onMenuAction: (listener: (action: string) => void) => {
+    menuActionListeners.add(listener);
+    return () => {
+      menuActionListeners.delete(listener);
+    };
+  },
+  getWindowZoomFactor: () => windowZoomFactor,
+});
+
+// jsdom lacks ResizeObserver and getAnimations by default; BrowserSurfaceSlot / Base UI use them.
+if (typeof globalThis.ResizeObserver === "undefined") {
+  globalThis.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+}
+if (typeof Element.prototype.getAnimations !== "function") {
+  Element.prototype.getAnimations = () => [];
+}
+
+const { dispatchPreviewAction } = await import("../../../components/preview/previewActionBus");
+const { useBrowserSurfaceStore } = await import("../../../browser/browserSurfaceStore");
+const { useBrowserLayoutZoomFactor } = await import("../../../browser/useBrowserLayoutZoomFactor");
+const { useRightPanelNewShortcut } = await import("../../../components/useRightPanelNewShortcut");
+const { useRightPanelStore } = await import("../../../rightPanelStore");
+const { V1Boundary } = await import("../../V1Boundary");
+const {
+  readThreadRecentHistory,
+  resetBrowserHistoryForTests,
+} = await import("../../browserHistoryStore");
+const {
+  applyPreviewDesktopState,
+  openGoat2BrowserTab,
+  readGoat2ThreadBrowser,
+  removeGoat2BrowserTabs,
+} = await import("../../previewStateStore");
+const { rightPanelThreadRef } = await import("../rightPanel/V1ThreadRightPanel");
+const { goat2RuntimeTabId } = await import("./Goat2BrowserHost");
+const { V1BrowserTab } = await import("./V1BrowserTab");
+
+const THREAD = "stream4-browser-controls";
+const ref = rightPanelThreadRef(THREAD);
+const cleanups: Array<() => void> = [];
+
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) cleanup();
+  useRightPanelStore.getState().removeThread(ref);
+  removeGoat2BrowserTabs(`${ref.environmentId}:${ref.threadId}`, ["tab-1"]);
+  resetBrowserHistoryForTests();
+  bridgeCalls.length = 0;
+  menuActionListeners.clear();
+  windowZoomFactor = 1;
+  vi.restoreAllMocks();
+});
+
+function emitMenuAction(action: string) {
+  for (const listener of [...menuActionListeners]) listener(action);
+}
+
+function mountBrowserTab(options: { readonly tabId: string | null; readonly visible?: boolean }) {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  cleanups.push(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+  const render = (visible = options.visible ?? true) => {
+    act(() => {
+      root.render(
+        <V1Boundary>
+          <V1BrowserTab
+            threadRef={ref}
+            tabId={options.tabId}
+            visible={visible}
+            surfaces={
+              options.tabId
+                ? [{ id: `browser:${options.tabId}`, kind: "preview", resourceId: options.tabId }]
+                : []
+            }
+          />
+        </V1Boundary>,
+      );
+    });
+  };
+  render(options.visible ?? true);
+  return { container, render };
+}
+
+function seedLoadedTab(tabId: string, patch: Partial<Parameters<typeof applyPreviewDesktopState>[2]> = {}) {
+  openGoat2BrowserTab(ref, tabId, "https://example.com/");
+  applyPreviewDesktopState(ref, tabId, {
+    hasWebContents: true,
+    navStatus: { _tag: "Success", url: "https://example.com/", title: "Example" },
+    canGoBack: true,
+    canGoForward: true,
+    loading: false,
+    zoomFactor: 1,
+    pictureInPicture: false,
+    colorScheme: "system",
+    audioMuted: false,
+    audible: false,
+    controller: "none",
+    favicon: null,
+    ...patch,
+  });
+}
+
+describe("V1BrowserTab controls, actions, recovery, and history", () => {
+  it("handles previewActionBus and goat2Desktop.onMenuAction only while visible", () => {
+    seedLoadedTab("tab-1");
+    const runtimeTabId = goat2RuntimeTabId(ref, "tab-1");
+    const { container, render } = mountBrowserTab({ tabId: "tab-1", visible: true });
+
+    act(() => {
+      dispatchPreviewAction("refresh");
+      dispatchPreviewAction("back");
+      dispatchPreviewAction("forward");
+      dispatchPreviewAction("zoom-in");
+      dispatchPreviewAction("zoom-out");
+      dispatchPreviewAction("reset-zoom");
+    });
+
+    expect(bridgeCalls).toEqual([
+      ["refresh", runtimeTabId],
+      ["goBack", runtimeTabId],
+      ["goForward", runtimeTabId],
+      ["zoomIn", runtimeTabId],
+      ["zoomOut", runtimeTabId],
+      ["resetZoom", runtimeTabId],
+    ]);
+
+    bridgeCalls.length = 0;
+    const urlInput = container.querySelector<HTMLInputElement>("[data-preview-url-input]")!;
+    expect(document.activeElement).not.toBe(urlInput);
+
+    act(() => {
+      emitMenuAction("preview.focusUrl");
+      emitMenuAction("preview.zoomIn");
+      emitMenuAction("preview.zoomOut");
+      emitMenuAction("preview.resetZoom");
+    });
+
+    expect(document.activeElement).toBe(urlInput);
+    expect(bridgeCalls).toEqual([
+      ["zoomIn", runtimeTabId],
+      ["zoomOut", runtimeTabId],
+      ["resetZoom", runtimeTabId],
+    ]);
+
+    // Hidden tabs ignore bus and menu actions.
+    bridgeCalls.length = 0;
+    render(false);
+    act(() => {
+      dispatchPreviewAction("refresh");
+      emitMenuAction("preview.zoomIn");
+    });
+    expect(bridgeCalls).toEqual([]);
+  });
+
+  it("opens the current URL externally via Open in system browser", () => {
+    seedLoadedTab("tab-1");
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    const { container } = mountBrowserTab({ tabId: "tab-1", visible: true });
+
+    const button = container.querySelector<HTMLButtonElement>('[aria-label="Open in system browser"]');
+    expect(button).not.toBeNull();
+    act(() => {
+      button!.click();
+    });
+    expect(openSpy).toHaveBeenCalledWith("https://example.com/", "_blank", "noopener,noreferrer");
+  });
+
+  it("wires PreviewMoreMenu controls (DevTools, Hard Reload, Zoom, Mute, Device Toolbar)", async () => {
+    seedLoadedTab("tab-1");
+    const runtimeTabId = goat2RuntimeTabId(ref, "tab-1");
+    const { container } = mountBrowserTab({ tabId: "tab-1", visible: true });
+
+    const trigger = container.querySelector<HTMLButtonElement>('[aria-label="Preview menu"]');
+    expect(trigger).not.toBeNull();
+    act(() => {
+      trigger!.click();
+    });
+
+    const clickMenuText = (label: string) => {
+      const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) =>
+        el.textContent?.includes(label),
+      );
+      expect(item, `expected menu item ${label}`).toBeTruthy();
+      act(() => {
+        item!.click();
+      });
+    };
+
+    clickMenuText("Hard reload");
+    expect(bridgeCalls).toContainEqual(["hardReload", runtimeTabId]);
+
+    act(() => trigger!.click());
+    clickMenuText("Open DevTools");
+    expect(bridgeCalls).toContainEqual(["openDevTools", runtimeTabId]);
+
+    act(() => trigger!.click());
+    clickMenuText("Mute tab");
+    expect(bridgeCalls).toContainEqual(["setAudioMuted", runtimeTabId, true]);
+
+    act(() => trigger!.click());
+    const zoomInBtn = document.querySelector<HTMLButtonElement>('[aria-label="Zoom in"]');
+    const zoomOutBtn = document.querySelector<HTMLButtonElement>('[aria-label="Zoom out"]');
+    const resetZoomBtn = document.querySelector<HTMLButtonElement>('[aria-label="Reset zoom"]');
+    expect(zoomInBtn).not.toBeNull();
+    expect(zoomOutBtn).not.toBeNull();
+    expect(resetZoomBtn).not.toBeNull();
+    act(() => {
+      zoomInBtn!.click();
+      zoomOutBtn!.click();
+      resetZoomBtn!.click();
+    });
+    expect(bridgeCalls).toContainEqual(["zoomIn", runtimeTabId]);
+    expect(bridgeCalls).toContainEqual(["zoomOut", runtimeTabId]);
+    expect(bridgeCalls).toContainEqual(["resetZoom", runtimeTabId]);
+
+    // Toggle device toolbar on -> sets non-fill viewport in previewStateStore (queued async).
+    clickMenuText("Show device toolbar");
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(readGoat2ThreadBrowser(ref).viewportByTabId["tab-1"]?._tag).toBe("freeform");
+
+    // Toggle device toolbar off -> returns to fill viewport.
+    act(() => trigger!.click());
+    clickMenuText("Hide device toolbar");
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(readGoat2ThreadBrowser(ref).viewportByTabId["tab-1"]?._tag).toBe("fill");
+  });
+
+  it("hides the webview surface and renders PreviewUnreachable recovery on LoadFailed", () => {
+    seedLoadedTab("tab-1", {
+      navStatus: {
+        _tag: "LoadFailed",
+        url: "http://localhost:4173/",
+        title: "",
+        code: -102,
+        description: "ERR_CONNECTION_REFUSED",
+      },
+    });
+    const runtimeTabId = goat2RuntimeTabId(ref, "tab-1");
+    const { container } = mountBrowserTab({ tabId: "tab-1", visible: true });
+
+    const unreachable = container.querySelector<HTMLElement>("[data-preview-unreachable]");
+    expect(unreachable).not.toBeNull();
+    expect(unreachable!.textContent).toContain("This site can’t be reached");
+    expect(unreachable!.textContent).toContain("localhost:4173");
+    expect(unreachable!.textContent).toContain("Connection refused");
+
+    // BrowserSurfaceSlot receives visible={false} while unreachable so raw Chromium error stays hidden.
+    expect(useBrowserSurfaceStore.getState().byTabId[runtimeTabId]?.visible ?? false).toBe(false);
+
+    const reloadBtn = [...unreachable!.querySelectorAll<HTMLButtonElement>("button")].find(
+      (btn) => btn.textContent?.trim() === "Reload",
+    );
+    expect(reloadBtn).toBeTruthy();
+    act(() => {
+      reloadBtn!.click();
+    });
+    expect(bridgeCalls).toContainEqual(["refresh", runtimeTabId]);
+  });
+
+  it("shows ZoomIndicator when desktopOverlay zoomFactor changes", () => {
+    seedLoadedTab("tab-1", { zoomFactor: 1 });
+    const { container } = mountBrowserTab({ tabId: "tab-1", visible: true });
+
+    const indicator = () => container.querySelector<HTMLElement>("[data-preview-zoom-indicator]");
+    expect(indicator()?.getAttribute("aria-hidden")).toBe("true");
+
+    act(() => {
+      seedLoadedTab("tab-1", { zoomFactor: 1.25 });
+    });
+    expect(indicator()?.getAttribute("aria-hidden")).toBe("false");
+    expect(indicator()?.textContent).toBe("125%");
+  });
+
+  it("records browser history visits on URL submit", async () => {
+    seedLoadedTab("tab-1");
+    const { container } = mountBrowserTab({ tabId: "tab-1", visible: true });
+
+    const form = container.querySelector("form")!;
+    const input = container.querySelector<HTMLInputElement>("[data-preview-url-input]")!;
+    const nativeSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    await act(async () => {
+      nativeSetter?.call(input, "https://docs.example.com/guide");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+    });
+
+    expect(readThreadRecentHistory(ref).map((entry) => entry.url)).toContain(
+      "https://docs.example.com/guide",
+    );
+  });
+
+  it("keeps browser:new chrome controls minimal with Ask last until a tab is created", () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    cleanups.push(() => {
+      act(() => root.unmount());
+      container.remove();
+    });
+    act(() => {
+      root.render(
+        <V1Boundary>
+          <V1BrowserTab threadRef={ref} tabId={null} visible surfaces={[]} onAsk={() => undefined} />
+        </V1Boundary>,
+      );
+    });
+    const row = container.querySelector<HTMLElement>("[data-surface-subheader]")!;
+    const controls = [...row.querySelectorAll<HTMLElement>("button, input")].filter(
+      (control) => control.getAttribute("aria-hidden") !== "true",
+    );
+    expect(
+      controls.map((control) => control.getAttribute("aria-label") ?? control.textContent?.trim()),
+    ).toEqual(["Back", "Forward", "Refresh", "Search or enter URL", "Ask"]);
+  });
+});
+
+describe("lifted desktop bridge consumers", () => {
+  it("useBrowserLayoutZoomFactor reads window.goat2Desktop.getWindowZoomFactor", () => {
+    windowZoomFactor = 1.5;
+    let computed = 0;
+    function Probe() {
+      computed = useBrowserLayoutZoomFactor(1.5);
+      return null;
+    }
+    const el = document.createElement("div");
+    document.body.append(el);
+    const root = createRoot(el);
+    cleanups.push(() => {
+      act(() => root.unmount());
+      el.remove();
+    });
+    act(() => root.render(<Probe />));
+    expect(computed).toBe(1);
+  });
+
+  it("useRightPanelNewShortcut opens the menu on window.goat2Desktop.onMenuAction('rightPanel.new')", () => {
+    let menuOpen = false;
+    function Probe() {
+      const refBtn = { current: null };
+      const state = useRightPanelNewShortcut(
+        {
+          open: true,
+          keybindings: DEFAULT_RESOLVED_KEYBINDINGS,
+          getShortcutContext: () => ({
+            terminalFocus: false,
+            terminalOpen: false,
+            previewFocus: false,
+            previewOpen: false,
+            isWeb: false,
+            isDesktop: true,
+          }),
+        },
+        [{ available: true }],
+        refBtn,
+      );
+      menuOpen = state.addSurfaceMenuOpen;
+      return null;
+    }
+    const el = document.createElement("div");
+    document.body.append(el);
+    const root = createRoot(el);
+    cleanups.push(() => {
+      act(() => root.unmount());
+      el.remove();
+    });
+    act(() => root.render(<Probe />));
+    expect(menuOpen).toBe(false);
+    act(() => emitMenuAction("rightPanel.new"));
+    expect(menuOpen).toBe(true);
+  });
+});

@@ -6,20 +6,43 @@
 // useProjects (seam state/entities) lists them with the scratch project.
 import type { EnvironmentProject } from "@goat/client-runtime/state/models";
 import { OrchestrationProjectShell, type ModelSelection, type ProjectId, type ScopedProjectRef, type ThreadId } from "@goat/contracts";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { useSyncExternalStore } from "react";
 import type { Project as WireProject, WorkspaceStrategy } from "@goat2/contracts-rs";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
-import { environmentProjectsOf } from "./sidebar/sidebarProjects";
 import { resolveNewDraftStartFromOrigin } from "../../lib/chatThreadActions";
 import { useRightPanelStore } from "../../rightPanelStore";
 
 export const GOAT2_NEW_THREAD_DRAFT_ID = "goat2-new-thread";
+/** Last-used project key persisted across reloads (matches GOAT 1 useHandleNewThread.ts:65). */
+export const LAST_USED_PROJECT_STORAGE_KEY = "goat:last-used-project:v1";
 /** The no-project folder: the host's default working folder (start_thread without cwd). */
 export const GOAT2_SCRATCH_ROOT = "~";
 export const GOAT2_SCRATCH_PROJECT_ID = "goat2-no-project" as ProjectId;
 
 const decodeProject = Schema.decodeUnknownSync(Schema.toCodecJson(OrchestrationProjectShell));
+const decodeProjectOption = Schema.decodeUnknownOption(Schema.toCodecJson(OrchestrationProjectShell));
+
+/** Decodes active host projects into v1 EnvironmentProjects without importing sidebarProjects (avoids circular hook deps). */
+function decodeHostProjects(projects: ReadonlyArray<WireProject>): ReadonlyArray<EnvironmentProject> {
+  const out: EnvironmentProject[] = [];
+  for (const project of projects) {
+    if (project.archivedAt || project.deletedAt) continue;
+    const selection = project.defaultModelSelection;
+    const normalized =
+      selection && selection.options === null
+        ? (() => {
+            const { options: _null, ...rest } = selection;
+            return { ...project, defaultModelSelection: rest };
+          })()
+        : project;
+    const decoded = decodeProjectOption(normalized);
+    if (Option.isNone(decoded)) continue;
+    out.push({ ...decoded.value, environmentId: GOAT2_ENVIRONMENT_ID });
+  }
+  return out;
+}
 const EPOCH = "1970-01-01T00:00:00.000Z";
 export const GOAT2_SCRATCH_PROJECT: EnvironmentProject = {
   ...decodeProject({ id: GOAT2_SCRATCH_PROJECT_ID, title: "No project", workspaceRoot: GOAT2_SCRATCH_ROOT, defaultModelSelection: null, scripts: [], createdAt: EPOCH, updatedAt: EPOCH }),
@@ -45,6 +68,60 @@ export interface NewThreadWorkspace {
   readonly startFromOrigin: boolean;
 }
 const LOCAL_WORKSPACE: NewThreadWorkspace = { envMode: "local", branch: null, worktreePath: null, startFromOrigin: false };
+/** The host's newWorktreesStartFromOrigin setting (HostSettings, lane C b48ce06; v1 default on, settings.ts:1307), kept
+ * current by NewThreadCanvas through HostClient.watchSettings. A host that has not answered, refuses the feed or predates
+ * the field leaves it at v1's default, true. */
+let newWorktreesStartFromOrigin = true;
+/** Tracks whether the person explicitly changed the draft's workspace controls since the last project switch/reset. */
+let workspaceExplicit = false;
+
+function sameWorkspace(left: NewThreadWorkspace, right: NewThreadWorkspace): boolean {
+  return (
+    left.envMode === right.envMode &&
+    left.branch === right.branch &&
+    left.worktreePath === right.worktreePath &&
+    left.startFromOrigin === right.startFromOrigin
+  );
+}
+
+function defaultWorkspaceForProject(project: EnvironmentProject): NewThreadWorkspace {
+  if (project.id === GOAT2_SCRATCH_PROJECT_ID) return LOCAL_WORKSPACE;
+  if (project.defaultThreadEnvMode === "worktree") {
+    return {
+      envMode: "worktree",
+      branch: null,
+      worktreePath: null,
+      startFromOrigin: resolveNewDraftStartFromOrigin({ envMode: "worktree", newWorktreesStartFromOrigin }),
+    };
+  }
+  return LOCAL_WORKSPACE;
+}
+
+function readPersistedLastUsedProjectId(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(LAST_USED_PROJECT_STORAGE_KEY);
+    if (!raw) return null;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return typeof parsed === "string" && parsed.trim().length > 0 ? parsed : null;
+    } catch {
+      return raw.trim().length > 0 ? raw : null;
+    }
+  } catch {
+    return null;
+  }
+}
+
+function writePersistedLastUsedProjectId(projectId: ProjectId): void {
+  if (typeof window === "undefined" || projectId === GOAT2_SCRATCH_PROJECT_ID) return;
+  try {
+    window.localStorage.setItem(LAST_USED_PROJECT_STORAGE_KEY, JSON.stringify(projectId));
+  } catch {
+    // Storage may be unavailable or full; keep session selection in memory.
+  }
+}
+
 let state: NewThreadDraftState = { projectId: null, logicalProjectKey: null, hostProjects: [], projectsUnavailable: null, workspace: LOCAL_WORKSPACE };
 const listeners = new Set<() => void>();
 function set(next: NewThreadDraftState) { state = next; for (const l of listeners) l(); }
@@ -52,10 +129,18 @@ const subscribe = (l: () => void) => { listeners.add(l); return () => { listener
 export const readNewThreadDraft = () => state;
 export function useNewThreadDraft(): NewThreadDraftState { return useSyncExternalStore(subscribe, readNewThreadDraft, readNewThreadDraft); }
 
+export function __resetNewThreadDraftForTests(): void {
+  newWorktreesStartFromOrigin = true;
+  workspaceExplicit = false;
+  listed = null;
+  sessionCache = null;
+  set({ projectId: null, logicalProjectKey: null, hostProjects: [], projectsUnavailable: null, workspace: LOCAL_WORKSPACE });
+}
+
 let listed: { from: ReadonlyArray<WireProject>; projects: ReadonlyArray<EnvironmentProject> } | null = null;
 /** v1's project list for GOAT 2: the host's projects, then the no-project folder. */
 export function listedProjects(): ReadonlyArray<EnvironmentProject> {
-  if (listed?.from !== state.hostProjects) listed = { from: state.hostProjects, projects: [...environmentProjectsOf(state.hostProjects), GOAT2_SCRATCH_PROJECT] };
+  if (listed?.from !== state.hostProjects) listed = { from: state.hostProjects, projects: [...decodeHostProjects(state.hostProjects), GOAT2_SCRATCH_PROJECT] };
   return listed.projects;
 }
 export function useListedProjects(): ReadonlyArray<EnvironmentProject> {
@@ -66,43 +151,65 @@ export function setGoat2HostProjects(projects: ReadonlyArray<WireProject>, unava
   if (projects === state.hostProjects && unavailable === state.projectsUnavailable) return;
   const before = newThreadProject(state).id;
   set({ ...state, hostProjects: projects, projectsUnavailable: unavailable });
-  // A newer project can become the default target (listedProjects reads the state just set): its workspace starts
-  // fresh, as on any project change.
-  if (newThreadProject(state).id !== before && state.workspace !== LOCAL_WORKSPACE) set({ ...state, workspace: LOCAL_WORKSPACE });
+  // A loaded/changed project (or updated project defaultThreadEnvMode while untouched) seeds the draft workspace from
+  // the project's defaultThreadEnvMode (ProjectsSettingsPage.tsx:467-489).
+  const after = newThreadProject(state);
+  const desired = defaultWorkspaceForProject(after);
+  if (after.id !== before) {
+    workspaceExplicit = false;
+    if (!sameWorkspace(state.workspace, desired)) set({ ...state, workspace: desired });
+  } else if (!workspaceExplicit && !sameWorkspace(state.workspace, desired)) {
+    set({ ...state, workspace: desired });
+  }
 }
 
 /** Targets the new thread at a project (v1 useNewThreadHandler / setLogicalProjectDraftThreadId). */
 export function targetNewThread(projectRef: ScopedProjectRef, logicalProjectKey: string | null = null) {
   // v1 opens the target project's own draft (DraftHeroHeadline.tsx:189-201), whose workspace starts from the project's
-  // defaults: GOAT 2's one draft starts its workspace fresh whenever the effective project changes.
+  // defaults: GOAT 2's one draft seeds its workspace from defaultThreadEnvMode whenever the effective project changes.
   const before = newThreadProject(state).id;
+  writePersistedLastUsedProjectId(projectRef.projectId);
   const next = { ...state, projectId: projectRef.projectId, logicalProjectKey };
-  set(newThreadProject(next).id === before ? next : { ...next, workspace: LOCAL_WORKSPACE });
+  const after = newThreadProject(next);
+  if (after.id === before) {
+    set(next);
+  } else {
+    workspaceExplicit = false;
+    set({ ...next, workspace: defaultWorkspaceForProject(after) });
+  }
 }
-/** The host's newWorktreesStartFromOrigin setting (HostSettings, lane C b48ce06; v1 default on, settings.ts:1307), kept
- * current by NewThreadCanvas through HostClient.watchSettings. A host that has not answered, refuses the feed or predates
- * the field leaves it at v1's default, true. */
-let newWorktreesStartFromOrigin = true;
 export function setNewWorktreesStartFromOrigin(value: boolean | undefined): void {
   newWorktreesStartFromOrigin = value ?? true;
+  if (!workspaceExplicit && state.workspace.envMode === "worktree") {
+    const startFromOrigin = resolveNewDraftStartFromOrigin({ envMode: "worktree", newWorktreesStartFromOrigin });
+    if (state.workspace.startFromOrigin !== startFromOrigin) {
+      set({ ...state, workspace: { ...state.workspace, startFromOrigin } });
+    }
+  }
 }
 /** v1's env mode change for a draft (useComposerSelection.ts:251-263): New worktree takes startFromOrigin from the
  * newWorktreesStartFromOrigin setting and drops a worktree path. */
 export function chooseNewThreadEnvMode(envMode: "local" | "worktree") {
+  workspaceExplicit = true;
   setNewThreadWorkspace({
     envMode,
     startFromOrigin: resolveNewDraftStartFromOrigin({ envMode, newWorktreesStartFromOrigin }),
     ...(envMode === "worktree" ? { worktreePath: null } : {}),
   });
 }
-/** v1 drops the draft after a send: the next new thread starts on the project checkout again, and its details card
- * opens again (v1 keys the card's visibility by draft, rightPanelStore.ts:1147 removeThread; GOAT 2 has one draft key). */
+/** v1 drops the draft after a send: the next new thread starts from the project's default workspace mode again, and its
+ * details card opens again (v1 keys the card's visibility by draft, rightPanelStore.ts:1147 removeThread). */
 export function resetNewThreadWorkspace() {
   useRightPanelStore.getState().removeThread({ environmentId: GOAT2_ENVIRONMENT_ID, threadId: GOAT2_NEW_THREAD_DRAFT_ID as ThreadId });
-  if (state.workspace !== LOCAL_WORKSPACE) set({ ...state, workspace: LOCAL_WORKSPACE });
+  const current = newThreadProject(state);
+  writePersistedLastUsedProjectId(current.id);
+  workspaceExplicit = false;
+  const desired = defaultWorkspaceForProject(current);
+  if (!sameWorkspace(state.workspace, desired)) set({ ...state, workspace: desired });
 }
 /** v1 setDraftThreadContext for the new thread's workspace (only the keys given change). */
 export function setNewThreadWorkspace(patch: Partial<NewThreadWorkspace>) {
+  workspaceExplicit = true;
   const workspace: { -readonly [K in keyof NewThreadWorkspace]: NewThreadWorkspace[K] } = { ...state.workspace };
   if (patch.envMode !== undefined) workspace.envMode = patch.envMode;
   if (patch.branch !== undefined) workspace.branch = patch.branch;
@@ -111,13 +218,22 @@ export function setNewThreadWorkspace(patch: Partial<NewThreadWorkspace>) {
   set({ ...state, workspace });
 }
 
-/** The project the new thread starts in: the chosen one, else the newest host project, else no project. GOAT 2
- * difference: v1 defaults to the last-used project (localStorage goat:last-used-project:v1), else the first in list
- * order (useHandleNewThread.ts:538-567); GOAT 2 keeps the choice for the app session and defaults to the newest. */
+/** The project the new thread starts in: the session-chosen one, else the persisted last-used project
+ * (localStorage goat:last-used-project:v1, matching v1 useHandleNewThread.ts:538-567), else the newest host project by
+ * updatedAt, else no project. */
 export function newThreadProject(s: NewThreadDraftState = state): EnvironmentProject {
   const projects = listedProjects();
   const chosen = s.projectId === null ? null : projects.find((p) => p.id === s.projectId);
   if (chosen) return chosen;
+  const persisted = readPersistedLastUsedProjectId();
+  if (persisted !== null) {
+    const restored = projects.find(
+      (p) =>
+        p.id !== GOAT2_SCRATCH_PROJECT_ID &&
+        (p.id === persisted || `${p.environmentId}:${p.id}` === persisted),
+    );
+    if (restored) return restored;
+  }
   const newest = projects.filter((p) => p.id !== GOAT2_SCRATCH_PROJECT_ID).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
   return newest ?? GOAT2_SCRATCH_PROJECT;
 }

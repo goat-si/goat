@@ -4,7 +4,11 @@ import { MonitorIcon, MoonIcon, PaletteIcon, SunIcon } from "~/components/solar"
 import { useCustomThemes } from "../hooks/useCustomThemes";
 import { useEnvironmentThemeDefinitions } from "../hooks/useEnvironmentTheme";
 import { updateClientSettings, useClientSettings } from "../hooks/useSettings";
-import { useTheme } from "../hooks/useTheme";
+import {
+  COLOR_PALETTES_SUPPORTED,
+  LIQUID_GLASS_SUPPORTED,
+  useTheme,
+} from "../hooks/useTheme";
 import { getThemeDefinition } from "../themePalette";
 import {
   ADDON_ICON_CLASS,
@@ -67,53 +71,55 @@ export function useCommandPaletteThemeItems() {
   const themeCards = useThemeCards();
   const appearancePreset = useClientSettings((settings) => settings.appearancePreset);
 
-  const changeThemeItem: CommandPaletteSubmenuItem = {
-    kind: "submenu",
-    value: "action:change-theme",
-    searchTerms: ["change theme", "appearance", "colors", "palette"],
-    title: "Change theme",
-    icon: <PaletteIcon className={ITEM_ICON_CLASS} />,
-    addonIcon: <PaletteIcon className={ADDON_ICON_CLASS} />,
-    shortcutCommand: "theme.select",
-    groups: [
-      {
-        value: "themes",
-        label: "Change theme",
-        items: themeCards.map(({ id, label, previews }) => ({
-          kind: "action",
-          value: id === null ? "theme:standard" : `theme:palette:${id}`,
-          title: label,
-          description: previews.length === 1 ? `For ${previews[0]!.mode} mode` : undefined,
-          searchTerms: [label, "theme", "appearance"],
-          icon: <PaletteIcon className={ITEM_ICON_CLASS} />,
-          titleTrailingContent: (
-            <span className="flex shrink-0 items-center gap-2">
-              {(themeHalves?.[resolvedTheme] ?? getThemeDefinition(theme)?.id ?? null) === id ? (
-                <span className="text-xs text-muted-foreground/70">Current</span>
-              ) : null}
-              <span className="flex items-center gap-1" aria-hidden>
-                {previews.map((preview) => (
-                  <ThemePreviewCircle
-                    key={preview.mode}
-                    colors={preview.colors}
-                    mode={preview.mode}
-                    className="size-3 border-0"
-                  />
-                ))}
-              </span>
-            </span>
-          ),
-          run: async () => {
-            const saved =
-              previews.length === 1 && id !== null
-                ? setThemeHalf(previews[0]!.mode, id)
-                : setTheme(id ?? appearanceMode);
-            if (!saved) notifyThemeSaveFailure();
+  const changeThemeItem: CommandPaletteSubmenuItem | null = COLOR_PALETTES_SUPPORTED
+    ? {
+        kind: "submenu",
+        value: "action:change-theme",
+        searchTerms: ["change theme", "appearance", "colors", "palette"],
+        title: "Change theme",
+        icon: <PaletteIcon className={ITEM_ICON_CLASS} />,
+        addonIcon: <PaletteIcon className={ADDON_ICON_CLASS} />,
+        shortcutCommand: "theme.select",
+        groups: [
+          {
+            value: "themes",
+            label: "Change theme",
+            items: themeCards.map(({ id, label, previews }) => ({
+              kind: "action",
+              value: id === null ? "theme:standard" : `theme:palette:${id}`,
+              title: label,
+              description: previews.length === 1 ? `For ${previews[0]!.mode} mode` : undefined,
+              searchTerms: [label, "theme", "appearance"],
+              icon: <PaletteIcon className={ITEM_ICON_CLASS} />,
+              titleTrailingContent: (
+                <span className="flex shrink-0 items-center gap-2">
+                  {(themeHalves?.[resolvedTheme] ?? getThemeDefinition(theme)?.id ?? null) === id ? (
+                    <span className="text-xs text-muted-foreground/70">Current</span>
+                  ) : null}
+                  <span className="flex items-center gap-1" aria-hidden>
+                    {previews.map((preview) => (
+                      <ThemePreviewCircle
+                        key={preview.mode}
+                        colors={preview.colors}
+                        mode={preview.mode}
+                        className="size-3 border-0"
+                      />
+                    ))}
+                  </span>
+                </span>
+              ),
+              run: async () => {
+                const saved =
+                  previews.length === 1 && id !== null
+                    ? setThemeHalf(previews[0]!.mode, id)
+                    : setTheme(id ?? appearanceMode);
+                if (!saved) notifyThemeSaveFailure();
+              },
+            })),
           },
-        })),
-      },
-    ],
-  };
+        ],
+      }
+    : null;
 
   const changeAppearanceItem: CommandPaletteSubmenuItem = {
     kind: "submenu",
@@ -145,22 +151,24 @@ export function useCommandPaletteThemeItems() {
     ],
   };
 
-  const changeStyleItem: CommandPaletteActionItem = {
-    kind: "action",
-    value: "action:change-style",
-    searchTerms: ["change style", "liquid glass", "transparent", "translucent", "frosted"],
-    title: "Toggle Liquid Glass",
-    description:
-      appearancePreset === "liquid-glass"
-        ? "Switch to Default style"
-        : "Switch to Liquid Glass style",
-    icon: <PaletteIcon className={ITEM_ICON_CLASS} />,
-    run: async () => {
-      await updateClientSettings({
-        appearancePreset: appearancePreset === "liquid-glass" ? "default" : "liquid-glass",
-      });
-    },
-  };
+  const changeStyleItem: CommandPaletteActionItem | null = LIQUID_GLASS_SUPPORTED
+    ? {
+        kind: "action",
+        value: "action:change-style",
+        searchTerms: ["change style", "liquid glass", "transparent", "translucent", "frosted"],
+        title: "Toggle Liquid Glass",
+        description:
+          appearancePreset === "liquid-glass"
+            ? "Switch to Default style"
+            : "Switch to Liquid Glass style",
+        icon: <PaletteIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          await updateClientSettings({
+            appearancePreset: appearancePreset === "liquid-glass" ? "default" : "liquid-glass",
+          });
+        },
+      }
+    : null;
 
   const themeEditorItem: CommandPaletteActionItem = {
     kind: "action",

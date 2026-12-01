@@ -17,8 +17,23 @@ import {
 
 import type { HostClient } from "../../../../host/client.ts";
 import { appAtomRegistry } from "../../../rpc/atomRegistry";
+import {
+  getWorkspaceMutationRevision,
+  notifyWorkspaceMutation,
+  subscribeWorkspaceMutation,
+  useWorkspaceMutationRevision,
+  WORKSPACE_MUTATION_DEBOUNCE_MS,
+} from "../forge/forgePort.ts";
 import { timelineHostAtom } from "../timeline/hostItems.ts";
 import type { ProjectTextFormat } from "@goat/contracts";
+
+export {
+  getWorkspaceMutationRevision,
+  notifyWorkspaceMutation,
+  subscribeWorkspaceMutation,
+  useWorkspaceMutationRevision,
+  WORKSPACE_MUTATION_DEBOUNCE_MS,
+};
 
 let filesClient: HostClient | null = null;
 
@@ -124,6 +139,7 @@ export async function writeWorkspaceFile(input: {
       failure: failureOf(answer.error),
     });
   }
+  notifyWorkspaceMutation(input.cwd);
   return written as unknown as ProjectWriteFileResult;
 }
 

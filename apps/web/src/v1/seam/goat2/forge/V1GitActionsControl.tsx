@@ -4,6 +4,7 @@
 // Commit / Push / Create PR dropdown menu, modal dialog, and default-branch confirmation dialog.
 // Strictly gated on host forge capability (`host_status.forge === true`, PART1.md rule 6).
 import { useEffect, useRef, useState } from "react";
+import { formatDiffCount } from "@goat/client-runtime/diff-count";
 import type {
   GitStackedAction,
   GitStatusResult,
@@ -12,6 +13,7 @@ import type {
 import {
   ChevronDownIcon,
   CloudUploadIcon,
+  FileDiffIcon,
   GitCommitIcon,
   GitPullRequestArrowIcon,
 } from "../../../components/solar";
@@ -45,7 +47,11 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/to
 import { cn } from "../../../lib/utils";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { V1Boundary } from "../../V1Boundary";
-import { useForgePort } from "./forgePort.ts";
+import {
+  notifyWorkspaceMutation,
+  useForgePort,
+  useWorkspaceMutationRevision,
+} from "./forgePort.ts";
 import {
   buildGitActionMenuItems,
   changeRequestShortLabel,
@@ -114,6 +120,78 @@ function QuickActionIcon({
   return <GitCommitIcon aria-hidden className={cls} />;
 }
 
+function ChangesAction({
+  insertions,
+  deletions,
+  isPanel,
+  onOpenChanges,
+}: {
+  readonly insertions: number;
+  readonly deletions: number;
+  readonly isPanel: boolean;
+  readonly onOpenChanges?: (() => void) | undefined;
+}) {
+  const plusLabel = `+${formatDiffCount(insertions)}`;
+  const minusLabel = `-${formatDiffCount(deletions)}`;
+  if (isPanel) {
+    return (
+      <ThreadDetailsControl
+        type="button"
+        variant="ghost"
+        size="sm"
+        part="row"
+        panel
+        data-changes-action=""
+        disabled={!onOpenChanges}
+        onClick={onOpenChanges}
+      >
+        <FileDiffIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} aria-hidden />
+        <span className={cn("flex-1 text-left", THREAD_DETAILS_PANEL_LABEL_CLASS)}>
+          Changes (Uncommitted)
+        </span>
+        <span className="flex items-center gap-1.5 font-mono text-xs tabular-nums">
+          <span className={insertions ? "text-diff-addition-foreground" : "text-muted-foreground"}>
+            {plusLabel}
+          </span>
+          <span className={deletions ? "text-diff-deletion-foreground" : "text-muted-foreground"}>
+            {minusLabel}
+          </span>
+        </span>
+      </ThreadDetailsControl>
+    );
+  }
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <ThreadDetailsControl
+            type="button"
+            variant="outline"
+            size="xs"
+            panel={false}
+            data-toolbar-control=""
+            data-changes-action=""
+            aria-label={`Open changes (${plusLabel} ${minusLabel})`}
+            disabled={!onOpenChanges}
+            onClick={onOpenChanges}
+          />
+        }
+      >
+        <FileDiffIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+        <span className="flex items-center gap-1 font-mono text-xs tabular-nums">
+          <span className={insertions ? "text-diff-addition-foreground" : "text-muted-foreground"}>
+            {plusLabel}
+          </span>
+          <span className={deletions ? "text-diff-deletion-foreground" : "text-muted-foreground"}>
+            {minusLabel}
+          </span>
+        </span>
+      </TooltipTrigger>
+      <TooltipPopup side="bottom">Changes (Uncommitted)</TooltipPopup>
+    </Tooltip>
+  );
+}
+
 export function V1GitActionsControl({
   threadId,
   activeThreadRef,
@@ -121,10 +199,12 @@ export function V1GitActionsControl({
   displayMode = "toolbar",
   compact = false,
   workspaceMutationId = null,
+  onOpenChanges,
   onOpenPullRequest,
 }: V1GitActionsControlProps) {
   const client = useOptionalHostClient();
   const { port, enabled, version } = useForgePort(client);
+  const workspaceMutationRevision = useWorkspaceMutationRevision(client, gitCwd);
   const resolvedThreadId = threadId ?? activeThreadRef?.threadId ?? null;
   const isPanel = displayMode === "panel";
   const panelAnchorRef = useRef<HTMLDivElement | null>(null);
@@ -192,7 +272,17 @@ export function V1GitActionsControl({
     return () => {
       cancelled = true;
     };
-  }, [enabled, gitCwd, resolvedThreadId, currentScope, workspaceMutationId, version, reloadTick, port]);
+  }, [
+    enabled,
+    gitCwd,
+    resolvedThreadId,
+    currentScope,
+    workspaceMutationId,
+    workspaceMutationRevision,
+    version,
+    reloadTick,
+    port,
+  ]);
 
   if (!enabled || !gitCwd) return null;
   if (gitStatus !== null && !gitStatus.isRepo) return null;
@@ -301,6 +391,7 @@ export function V1GitActionsControl({
       } else {
         toastManager.add({ type: "success", title: "Git action completed" });
       }
+      notifyWorkspaceMutation(gitCwd);
       setReloadTick((tick) => tick + 1);
     } catch (error: unknown) {
       toastManager.add({
@@ -527,6 +618,17 @@ export function V1GitActionsControl({
           </MenuPopup>
         </Menu>
       </ActionGroup>
+
+      {gitStatus !== null &&
+      gitStatus.isRepo &&
+      (isPanel || gitStatus.hasWorkingTreeChanges || onOpenChanges !== undefined) ? (
+        <ChangesAction
+          insertions={gitStatus.workingTree.insertions}
+          deletions={gitStatus.workingTree.deletions}
+          isPanel={isPanel}
+          onOpenChanges={onOpenChanges}
+        />
+      ) : null}
 
       {/* Commit / Push / Create PR dialog (v1 GitActionsControl.tsx:1106-1282) */}
       <Dialog
@@ -822,7 +924,7 @@ export function V1GitActionsControl({
 
   if (isPanel) return controls;
   return (
-    <V1Boundary style={{ display: "inline-flex", alignItems: "center", flexShrink: 0 }}>
+    <V1Boundary style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
       {controls}
     </V1Boundary>
   );

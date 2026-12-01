@@ -15,11 +15,8 @@ import type {
   ProjectSearchEntriesInput,
   ProjectSearchEntriesResult,
 } from "@goat/contracts";
-import * as Cause from "effect/Cause";
 
 import { searchWorkspaceEntries } from "../goat2/files/hostFiles.ts";
-
-const STUB_RUNNER_UNAVAILABLE_MESSAGE = "Not available in GOAT 2 yet.";
 
 export interface ChatFileLinkProject {
   readonly id: ProjectId;
@@ -40,11 +37,6 @@ export interface FindChatFileLinkMatchInput {
   readonly projects?: ReadonlyArray<ChatFileLinkProject> | undefined;
   readonly searchProjectEntries?: ChatFileLinkEntrySearcher | undefined;
   readonly getFilesystemMetadata?: unknown;
-}
-
-function isStubRunnerUnavailable(cause: Cause.Cause<Error>): boolean {
-  const squashed = Cause.squash(cause);
-  return squashed instanceof Error && squashed.message === STUB_RUNNER_UNAVAILABLE_MESSAGE;
 }
 
 function resolveSearchCwd(input: FindChatFileLinkMatchInput): string | null {
@@ -80,12 +72,7 @@ async function queryWorkspaceFiles(
         environmentId: input.environmentId,
         input: searchInput,
       });
-      if (result._tag === "Success") {
-        return result.value.entries;
-      }
-      if (!isStubRunnerUnavailable(result.cause)) {
-        return null;
-      }
+      return result._tag === "Success" ? result.value.entries : null;
     } catch {
       return null;
     }
