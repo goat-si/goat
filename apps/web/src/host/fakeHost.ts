@@ -11,6 +11,8 @@ import type { AttachmentUploadRequest, ChatAttachment, ComputerUsePermissions, F
 import { installFakeUploadXhr } from "./fakeUploadXhr.ts";
 import type { FakeProviders } from "./fakeProviders.ts";
 import { FakeTerminals } from "./fakeTerminals.ts";
+import { FakeMemory, type MemorySceneKind } from "./fakeMemory.ts";
+import { isMemoryCommandType } from "./memory.ts";
 import { listFakeRefs, type FakeRepo } from "./fakeRefs.ts";
 import { searchFakeThreads } from "./fakeSearch.ts";
 import { createProject, deleteProject, openProjectFolder, updateProject, type ProjectOutcome } from "./fakeProjects.ts";
@@ -274,6 +276,11 @@ export class FakeHost implements Transport {
     for (const subId of this.phoneSubs) this.emit({ type: "phone_pairing_ended", subId, pairingId, outcome });
   }
   private diskUsageSceneLevel: "ok" | "elevated" | "critical" | null = null;
+  private memory: FakeMemory | null = null;
+  enableMemoryScene(kind: MemorySceneKind = "memory"): FakeMemory {
+    this.memory = new FakeMemory(kind, { emit: (f) => this.emit(f as HostFrame), now: this.opts.now });
+    return this.memory;
+  }
   enableDiskUsageScene() { this.setDiskUsageSceneLevel("elevated"); }
   setDiskUsageSceneLevel(level: "ok" | "elevated" | "critical") {
     this.diskUsageSceneLevel = level;
@@ -510,6 +517,17 @@ export class FakeHost implements Transport {
     if (this.state !== "open") return;
     // The test log never keeps secrets: auth responses and environment values are recorded redacted.
     this.received.push(redactFrame(frame));
+    const raw = frame as unknown as { type: string; subId?: string; reqId?: string; clientRequestId?: string; [key: string]: unknown };
+    if (raw.type === "subscribe_memory" && typeof raw.subId === "string") {
+      if (this.memory) this.memory.subscribe(raw.subId);
+      else this.emit({ type: "error", code: "bad_frame", message: "not a valid subscribe_memory frame" } as HostFrame);
+      return;
+    }
+    if (isMemoryCommandType(raw.type) && typeof raw.reqId === "string") {
+      if (this.memory?.handleCommand(raw as { type: string; reqId: string; clientRequestId?: string; [key: string]: unknown })) return;
+      this.emit({ type: "error", code: "bad_frame", message: `not a valid ${raw.type} frame` } as HostFrame);
+      return;
+    }
     switch (frame.type) {
       case "subscribe_cards": {
         this.cardSubs.add(frame.subId);
@@ -552,6 +570,7 @@ export class FakeHost implements Transport {
         this.hostStatusSubs.delete(frame.subId);
         this.fleetSubs.delete(frame.subId);
         this.phoneSubs.delete(frame.subId);
+        this.memory?.unsubscribe(frame.subId);
         return;
       // The demo host has no inbox items or bot attention events; settings are served from memory.
       case "subscribe_inbox":
@@ -1445,6 +1464,7 @@ export class FakeHost implements Transport {
             };
           }
         }
+        this.memory?.applySettingsPatch(frame as unknown as { memoryEnabled?: boolean; memorySyncEnabled?: boolean });
         for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings, externalMcpInjectionEnabled: false });
         return this.ok({});
       }

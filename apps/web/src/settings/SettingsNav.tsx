@@ -8,7 +8,7 @@ import {
   ServerIcon, Settings2Icon, SnapShotIcon, FolderIcon,
 } from "../v1/components/solar/index.tsx";
 import { FAINT, INK, text } from "../providers/ui.tsx";
-import { SETTINGS_ABOUT_PATH, SETTINGS_APPEARANCE_PATH, SETTINGS_ARCHIVED_PATH, SETTINGS_COMPUTER_USE_PATH, SETTINGS_DEVELOPER_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_INTEGRATIONS_PATH, SETTINGS_KEYBINDINGS_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_PROJECTS_PATH, SETTINGS_STORAGE_PATH } from "./SettingsMode.tsx";
+import { SETTINGS_ABOUT_PATH, SETTINGS_APPEARANCE_PATH, SETTINGS_ARCHIVED_PATH, SETTINGS_COMPUTER_USE_PATH, SETTINGS_DEVELOPER_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_INTEGRATIONS_PATH, SETTINGS_KEYBINDINGS_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_PROJECTS_PATH, SETTINGS_STORAGE_PATH } from "./SettingsMode.tsx";
 
 import { SETTINGS_PERMISSIONS_PATH, permissionsAvailable } from "./PermissionsPage.tsx";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
@@ -32,7 +32,7 @@ export const SETTINGS_GROUPS: ReadonlyArray<{ label: string; sections: ReadonlyA
   { label: "Data", sections: [
     { path: SETTINGS_PROJECTS_PATH, label: "Projects", icon: FolderIcon, live: true },
     { path: SETTINGS_STORAGE_PATH, label: "Storage", icon: HardDriveIcon, live: true },
-    { path: "/settings/memory", label: "Memory", icon: BrainIcon, live: false },
+    { path: SETTINGS_MEMORY_PATH, label: "Memory", icon: BrainIcon, live: true },
     { path: SETTINGS_ARCHIVED_PATH, label: "Archived threads", icon: ArchiveIcon, live: true },
     { path: "/settings/snap-shot", label: "Snapshots", icon: SnapShotIcon, live: false },
   ] },

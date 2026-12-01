@@ -17,6 +17,8 @@ export const SETTINGS_ARCHIVED_PATH = "/settings/archived";
 export const SETTINGS_PROJECTS_PATH = "/settings/projects";
 /** Settings > Storage: worktree retention, cleanup preview panel, and manual cleanup (Neon W8). */
 export const SETTINGS_STORAGE_PATH = "/settings/storage";
+/** Settings > Memory: markdown memory browser/editor, storage budget, and multi-device sync status (Lane MS-W). */
+export const SETTINGS_MEMORY_PATH = "/settings/memory";
 /** Settings > Developer: live client & host diagnostics with redacted JSON copy (#6D). */
 export const SETTINGS_DEVELOPER_PATH = "/settings/developer";
 export const SETTINGS_ABOUT_PATH = "/settings/about";

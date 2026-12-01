@@ -6,7 +6,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useSyncExternalS
 import { desktopWakeups } from "./desktopWakeups.ts";
 import { HostClient, localStorageCache, type HostSnapshot } from "./client.ts";
 import { localStorageOutbox, memoryStorage } from "./outbox.ts";
-import { OfflineTransport, WebSocketTransport } from "./transport.ts";
+import { OfflineTransport, WebSocketTransport, type Transport } from "./transport.ts";
 import { FakeHost } from "./fakeHost.ts";
 import { FakeProviders, demoProviderEntries, firstRunProviderEntries } from "./fakeProviders.ts";
 import { DEMO_NOW, demoWorld, withExploredReads, withInterruptedRun, withMinimapTurns, withHtmlRender, withLiveCommand, withLostHtmlRender, withOmittedOutput, withPlanAndCompaction, withQueue, withWorktreeCleanup, withWorktreeRestore } from "./demoWorld.ts";
@@ -15,7 +15,7 @@ import { deriveThread, stoppedThread, streamingEntries, type DerivedThread, type
 export interface Goat2HostConfig { wsUrl: string | null; token: string; build?: { commit: string; branch: string; builtAt: string; dirty?: boolean } }
 declare global { interface Window { goat2Host?: Goat2HostConfig } }
 
-export interface HostContextValue { transport?: WebSocketTransport; client: HostClient; now: () => Date; desktop: boolean; build: Goat2HostConfig["build"] | null }
+export interface HostContextValue { transport?: WebSocketTransport; rawTransport?: Transport; client: HostClient; now: () => Date; desktop: boolean; build: Goat2HostConfig["build"] | null }
 const Ctx = createContext<HostContextValue | null>(null);
 
 export function createHostFromLocation(loc: Location = window.location): HostContextValue {
@@ -32,7 +32,7 @@ export function createHostFromLocation(loc: Location = window.location): HostCon
     const token = injected?.token ?? params.get("token") ?? "";
     const transport = new WebSocketTransport(url, token);
     const client = new HostClient(transport, { outbox: localStorageOutbox(), cache: localStorageCache(), demo: null });
-    return { client, transport, now: () => new Date(), desktop: injected !== undefined, build: injected?.build ?? null };
+    return { client, transport, rawTransport: transport, now: () => new Date(), desktop: injected !== undefined, build: injected?.build ?? null };
   }
   const fakeScene = params.get("fake");
   if (fakeScene === null && import.meta.env.VITE_GOAT2_MODE !== "prototype") {
@@ -55,6 +55,7 @@ export function createHostFromLocation(loc: Location = window.location): HostCon
   if (scene === "composer-attachments") fake.enableComposerAttachments();
   if (scene === "disk-usage") fake.enableDiskUsageScene();
   if (scene === "worktree-inventory" || scene === "worktree-inventory-no-remove") fake.enableWorktreeInventoryScene(scene === "worktree-inventory");
+  if (scene === "memory" || scene === "memory-conflict" || scene === "memory-full" || scene === "memory-sync-degraded") fake.enableMemoryScene(scene);
   if (frozen && typeof window !== "undefined") (window as unknown as { __goat2Fake?: FakeHost }).__goat2Fake = fake; // tests count frames
   // 12P-1 is a cold start: the host is not up yet, the UI draws the last session's cache.
   const cache = scene === "12P-1" || scene === "1N65-1" ? {
@@ -62,7 +63,7 @@ export function createHostFromLocation(loc: Location = window.location): HostCon
     save: () => {},
   } : null;
   const client = new HostClient(fake, { outbox: frozen ? memoryStorage() : localStorageOutbox("goat2.demo.outbox.v1"), cache, demo: scene });
-  return { client, now: frozen ? () => DEMO_NOW : () => new Date(), desktop: false, build: null };
+  return { client, rawTransport: fake, now: frozen ? () => DEMO_NOW : () => new Date(), desktop: false, build: null };
 }
 
 export function HostProvider({ value, children }: { value: HostContextValue; children: ReactNode }) {
