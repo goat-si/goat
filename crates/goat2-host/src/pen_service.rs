@@ -20,11 +20,20 @@ use tokio::sync::{mpsc, watch};
 
 use crate::api::WsHost;
 use crate::ws::WsOptions;
-use crate::ws::peer::{Peer, PeerAccess, PeerIo, accept_delivery, peer_router, serve_peers};
+use crate::ws::peer::{
+    Peer, PeerAccess, PeerCapability, PeerIo, accept_delivery, peer_router, serve_peers,
+};
 use crate::ws::phone::{PhoneGate, accept_phone_delivery, phone_router, serve_phones};
 
 /// The service name other hosts dial.
 pub const SERVICE: &str = "goat2";
+
+/// The Pen service name for the replicated Raft control plane (`goat2-raft`).
+///
+/// Pen service names (`goat2_mesh::pen::valid_service_name`) permit only lowercase ASCII letters,
+/// digits, and hyphens (`a-z`, `0-9`, `-`) and forbid dots (`.`), so the logical `goat2.raft`
+/// control-plane service registers on Pen as `goat2-raft` (`goat2_control::wire::SERVICE`).
+pub const RAFT_SERVICE: &str = crate::control_plane::RAFT_SERVICE;
 
 /// When no node runs here (or it is in no mesh), look again this much later; also the longest wait after a run ended.
 const RETRY: Duration = Duration::from_secs(30);
@@ -121,6 +130,9 @@ pub struct MeshParts {
     pub phones: Arc<crate::phones::Phones>,
     /// Optional fleet wake callback (wired to host scheduler touch so `subscribe_fleet` wakes immediately).
     pub on_change: Option<crate::pen_links::ChangeHook>,
+    /// Optional embedded Raft control plane. When present and active, this Pen service run also
+    /// registers [`RAFT_SERVICE`] (`goat2-raft`) and wires peer discovery and outbound dialing.
+    pub control_plane: Option<Arc<crate::control_plane::ControlPlaneHandle>>,
 }
 
 /// Runs the service until the returned task is aborted (host shutdown).
@@ -239,12 +251,96 @@ async fn session(
     }
     *mesh.current.lock().unwrap_or_else(|p| p.into_inner()) = pen_links.clone();
     let _current = ClearOnDrop(mesh.current.clone());
+    // Replicated Raft control plane over Pen service `goat2-raft` (logical `goat2.raft`).
+    // Degrades cleanly if `goat2-raft` cannot register so `goat2` card links stay healthy.
+    let active_cp = mesh
+        .control_plane
+        .as_ref()
+        .filter(|cp| cp.is_active())
+        .cloned();
+    let _detach_cp = active_cp
+        .as_ref()
+        .map(|cp| DetachControlPlaneOnDrop(cp.clone()));
+    let mut raft_reg = if let Some(cp) = &active_cp {
+        cp.sync_pen_snapshot(&first.members, &mesh.bindings);
+        cp.set_bindings(Some(mesh.bindings.clone()));
+        if let Some(binary) = crate::pen_links::pen_binary(node.channel) {
+            cp.attach_transport(
+                Arc::new(crate::control_plane::PenRaftDialer::new(
+                    node.clone(),
+                    binary,
+                    cp.peers(),
+                    mesh.bindings.clone(),
+                )),
+                Some(mesh.bindings.clone()),
+            );
+        }
+        let raft_key = ServiceKey::random();
+        let (raft_pin_tx, raft_pin) = watch::channel(goat2_mesh::pen::DeliveryPin {
+            channel: node.channel,
+            key: raft_key.clone(),
+            name: RAFT_SERVICE.into(),
+            mesh: first.mesh.clone(),
+            self_id: first.self_id.clone(),
+        });
+        match listen_deliveries(raft_pin).await {
+            Ok(raft_listener) => {
+                match register(node, RAFT_SERVICE, raft_listener.port, &raft_key).await {
+                    Ok(mut reg) => {
+                        let events = std::mem::replace(&mut reg.events, mpsc::channel(1).1);
+                        tracing::info!(
+                            mesh = %first.mesh,
+                            node = %first.self_id,
+                            service = RAFT_SERVICE,
+                            "pen service goat2-raft registered"
+                        );
+                        Some(RaftServiceSession {
+                            _pin_tx: raft_pin_tx,
+                            listener: raft_listener,
+                            events,
+                            _reg: reg,
+                        })
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            %err,
+                            service = RAFT_SERVICE,
+                            "pen service goat2-raft registration failed; continuing with goat2 only"
+                        );
+                        None
+                    }
+                }
+            }
+            Err(err) => {
+                tracing::warn!(
+                    %err,
+                    service = RAFT_SERVICE,
+                    "pen service goat2-raft delivery listener failed; continuing with goat2 only"
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
     let mut reopens = Reopens::default();
     loop {
+        let (mut raft_listener, mut raft_events) = match raft_reg.as_mut() {
+            Some(r) => (Some(&mut r.listener), Some(&mut r.events)),
+            None => (None, None),
+        };
         tokio::select! {
             delivery = listener.deliveries.recv() => {
                 let Some(delivery) = delivery else { return Ok("the delivery listener closed".into()) };
                 dispatch_delivery(delivery, &access, &mesh.phones, &pairings, &phone_streams, &peers);
+            }
+            delivery = recv_delivery(&mut raft_listener) => {
+                let Some(delivery) = delivery else {
+                    return Ok("the goat2-raft delivery listener closed".into());
+                };
+                if let Some(cp) = &active_cp {
+                    dispatch_raft_delivery(delivery, &access, cp);
+                }
             }
             snapshot = snapshots.snapshots.recv() => {
                 let Some(snapshot) = snapshot else {
@@ -275,6 +371,9 @@ async fn session(
                 if let Some(links) = &pen_links {
                     links.sync(&snapshot.members);
                 }
+                if let Some(cp) = &active_cp {
+                    cp.sync_pen_snapshot(&snapshot.members, &mesh.bindings);
+                }
             }
             event = events.recv() => match event {
                 // an invite that is used up or burned ends at the node; its waiting pairings end at expiry or answer
@@ -283,10 +382,96 @@ async fn session(
                 | Some(RegistrationEvent::InviteBurned { .. }) => {}
                 Some(RegistrationEvent::Replaced { .. }) | Some(RegistrationEvent::Closed) | None => return Ok("the registration ended".into()),
             },
+            event = recv_opt(&mut raft_events) => match event {
+                Some(RegistrationEvent::Line(_))
+                | Some(RegistrationEvent::InviteExhausted { .. })
+                | Some(RegistrationEvent::InviteBurned { .. }) => {}
+                Some(RegistrationEvent::Replaced { .. })
+                | Some(RegistrationEvent::Closed)
+                | None => return Ok("the goat2-raft registration ended".into()),
+            },
             // the node did not take the phone list: a broken registration stays broken, so register again
             () = mesh.phones.rejoin_wanted() => return Ok("the node did not take the phone list".into()),
         }
     }
+}
+
+struct RaftServiceSession {
+    _pin_tx: watch::Sender<goat2_mesh::pen::DeliveryPin>,
+    listener: DeliveryListener,
+    events: mpsc::Receiver<RegistrationEvent>,
+    _reg: Registration,
+}
+
+async fn recv_opt<T>(rx: &mut Option<&mut mpsc::Receiver<T>>) -> Option<T> {
+    match rx {
+        Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn recv_delivery(
+    listener: &mut Option<&mut DeliveryListener>,
+) -> Option<goat2_mesh::pen::Delivery> {
+    match listener {
+        Some(listener) => listener.deliveries.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Routes one proved Pen `goat2-raft` (`goat2.raft`) delivery strictly to the active Raft
+/// control plane:
+/// - Only `ServiceFrom::Member` is admitted (`Client` and `Pairing` are always dropped).
+/// - Caller must satisfy `PeerAccess::peer_may(caller, PeerCapability::ControlRaft)`.
+/// - Stream is wrapped in `goat2_control::wire::Prefixed` (preserving handshake `rest` bytes)
+///   and served via `ControlPlaneHandle::serve_verified_stream` with immediate revocation on
+///   member departure or session end.
+///
+/// Returns `true` if a handler task was spawned, `false` if refused/dropped.
+pub fn dispatch_raft_delivery(
+    delivery: goat2_mesh::pen::Delivery,
+    access: &Arc<PeerAccess>,
+    control_plane: &Arc<crate::control_plane::ControlPlaneHandle>,
+) -> bool {
+    if !control_plane.is_active() {
+        tracing::debug!("raft stream refused: control plane is not active");
+        return false;
+    }
+    let Some(caller) = delivery.identity.caller() else {
+        tracing::info!("raft stream refused: not a member delivery");
+        return false;
+    };
+    if delivery.identity.stream != RAFT_SERVICE {
+        tracing::warn!(
+            stream = %delivery.identity.stream,
+            expected = RAFT_SERVICE,
+            "raft stream refused: unexpected Pen service name"
+        );
+        return false;
+    }
+    if !access.peer_may(&caller.node_id, PeerCapability::ControlRaft) {
+        tracing::info!(
+            node = %caller.node_id,
+            "raft stream refused: not a mesh member or is this host"
+        );
+        return false;
+    }
+    let caller_node_id = caller.node_id.clone();
+    let revoked_node_id = caller_node_id.clone();
+    let cp = Arc::clone(control_plane);
+    let access = Arc::clone(access);
+    let stream = goat2_control::wire::Prefixed::new(delivery.rest, delivery.stream);
+    tracing::debug!(node = %caller_node_id, "raft stream accepted");
+    tokio::spawn(async move {
+        let revoked = async move {
+            access
+                .wait_revoked(&revoked_node_id, PeerCapability::ControlRaft)
+                .await;
+        };
+        cp.serve_verified_stream(caller_node_id, stream, revoked)
+            .await;
+    });
+    true
 }
 
 /// Routes one proved Pen delivery strictly by its `ServiceFrom` variant:
@@ -364,6 +549,15 @@ struct DetachOnDrop(Arc<crate::phones::Phones>);
 impl Drop for DetachOnDrop {
     fn drop(&mut self) {
         self.0.detach();
+    }
+}
+
+struct DetachControlPlaneOnDrop(Arc<crate::control_plane::ControlPlaneHandle>);
+
+impl Drop for DetachControlPlaneOnDrop {
+    fn drop(&mut self) {
+        self.0.detach_transport();
+        self.0.clear_pen_snapshot();
     }
 }
 
@@ -554,6 +748,7 @@ mod tests {
             current: Arc::new(std::sync::Mutex::new(None)),
             phones: phones.clone(),
             on_change: None,
+            control_plane: None,
         };
         let run = spawn(Arc::new(host), data.clone(), WsOptions::default(), mesh);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -799,5 +994,314 @@ mod tests {
             assert!(!gate.is_closed());
         }
         assert!(gate.is_closed());
+    }
+
+    /// Build a valid length-prefixed JSON wire frame carrying one `RaftRequest` (PreVote from
+    /// `sender_node_id`).
+    fn encode_prevote_frame(frame_id: u64, sender_node_id: u64) -> Vec<u8> {
+        let req_val = serde_json::json!({
+            "lineage": { "n": 1, "id": "" },
+            "rpc": {
+                "type": "preVote",
+                "body": {
+                    "vote": {
+                        "leader_id": { "term": 1, "node_id": sender_node_id },
+                        "committed": false
+                    },
+                    "last_log_id": null,
+                    "leadership_transfer_from": null
+                }
+            }
+        });
+        let req: crate::control_plane::RaftRequest =
+            serde_json::from_value(req_val).expect("valid RaftRequest");
+        assert_eq!(req.sender(), sender_node_id);
+        let body = serde_json::to_vec(&serde_json::json!({
+            "id": frame_id,
+            "req": req,
+        }))
+        .unwrap();
+        let mut wire = (body.len() as u32).to_be_bytes().to_vec();
+        wire.extend_from_slice(&body);
+        wire
+    }
+
+    #[tokio::test]
+    async fn dispatch_raft_delivery_admits_verified_member_and_rejects_client_and_non_member() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let dir = tempfile::tempdir().unwrap();
+        let cp = crate::control_plane::ControlPlaneHandle::start(
+            crate::control_plane::ControlPlaneConfig::standalone(
+                dir.path().to_path_buf(),
+                "machine-1".into(),
+            ),
+        )
+        .await
+        .unwrap();
+        cp.wait_for_leader(Duration::from_secs(10)).await.unwrap();
+
+        let key = ServiceKey::random();
+        let mesh = "mmmmmmmmmmmmmmmmmmmmmmmmmm";
+        let self_id = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let member_id = "cccccccccccccccccccccccccc";
+        let outsider_id = "dddddddddddddddddddddddddd";
+        let phone_id = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let key_a = "ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY";
+        let key_b = "iIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIg";
+
+        cp.peers().upsert_peer(crate::control_plane::PeerEndpoint {
+            node_id: 2,
+            machine_id: "machine-2".into(),
+            pen_node_id: member_id.into(),
+            noise_pub: None,
+        });
+
+        let (_pin_tx, pin) = watch::channel(goat2_mesh::pen::DeliveryPin {
+            channel: PenChannel::Release,
+            key: key.clone(),
+            name: RAFT_SERVICE.into(),
+            mesh: mesh.into(),
+            self_id: self_id.into(),
+        });
+        let mut listener = listen_deliveries(pin).await.unwrap();
+        let access = PeerAccess::new(self_id);
+        access.set_members(
+            [self_id.to_owned(), member_id.to_owned()]
+                .into_iter()
+                .collect(),
+        );
+
+        // 1. Phone client delivery on goat2-raft is always refused.
+        let client_j = format!(
+            r#"{{"v":1,"mesh":"{mesh}","self":"{self_id}","client":{{"id":"{phone_id}","noisePub":"{key_a}"}},"stream":"{RAFT_SERVICE}"}}"#
+        );
+        let _s1 = prove_loopback(
+            listener.port,
+            PenChannel::Release,
+            &key,
+            RAFT_SERVICE,
+            &client_j,
+        )
+        .await;
+        let delivery = listener.deliveries.recv().await.unwrap();
+        assert!(
+            !dispatch_raft_delivery(delivery, &access, &cp),
+            "Client delivery must be refused on goat2-raft"
+        );
+
+        // 2. Non-member and self deliveries are refused.
+        let outsider_j = format!(
+            r#"{{"v":1,"mesh":"{mesh}","self":"{self_id}","caller":{{"nodeId":"{outsider_id}","signPub":"{key_a}","noisePub":"{key_b}","name":"outsider"}},"stream":"{RAFT_SERVICE}"}}"#
+        );
+        let _s2 = prove_loopback(
+            listener.port,
+            PenChannel::Release,
+            &key,
+            RAFT_SERVICE,
+            &outsider_j,
+        )
+        .await;
+        let delivery = listener.deliveries.recv().await.unwrap();
+        assert!(
+            !dispatch_raft_delivery(delivery, &access, &cp),
+            "Non-member delivery must be refused on goat2-raft"
+        );
+
+        let self_j = format!(
+            r#"{{"v":1,"mesh":"{mesh}","self":"{self_id}","caller":{{"nodeId":"{self_id}","signPub":"{key_a}","noisePub":"{key_b}","name":"self-host"}},"stream":"{RAFT_SERVICE}"}}"#
+        );
+        let _s3 = prove_loopback(
+            listener.port,
+            PenChannel::Release,
+            &key,
+            RAFT_SERVICE,
+            &self_j,
+        )
+        .await;
+        let delivery = listener.deliveries.recv().await.unwrap();
+        assert!(
+            !dispatch_raft_delivery(delivery, &access, &cp),
+            "Self delivery must be refused on goat2-raft"
+        );
+
+        // 3. Inactive control plane fails closed even for a verified member.
+        let member_j = format!(
+            r#"{{"v":1,"mesh":"{mesh}","self":"{self_id}","caller":{{"nodeId":"{member_id}","signPub":"{key_a}","noisePub":"{key_b}","name":"peer-2"}},"stream":"{RAFT_SERVICE}"}}"#
+        );
+        let disabled_cp = crate::control_plane::ControlPlaneHandle::disabled();
+        let _s4 = prove_loopback(
+            listener.port,
+            PenChannel::Release,
+            &key,
+            RAFT_SERVICE,
+            &member_j,
+        )
+        .await;
+        let delivery = listener.deliveries.recv().await.unwrap();
+        assert!(
+            !dispatch_raft_delivery(delivery, &access, &disabled_cp),
+            "Disabled control plane must fail closed"
+        );
+
+        // 4. Verified member delivery roundtrips a real framed RaftRequest -> RaftResponse over Prefixed.
+        let mut s5 = prove_loopback(
+            listener.port,
+            PenChannel::Release,
+            &key,
+            RAFT_SERVICE,
+            &member_j,
+        )
+        .await;
+        let frame_bytes = encode_prevote_frame(42, 2);
+        s5.write_all(&frame_bytes).await.unwrap();
+        s5.flush().await.unwrap();
+
+        let delivery = listener.deliveries.recv().await.unwrap();
+        assert!(
+            dispatch_raft_delivery(delivery, &access, &cp),
+            "Verified member delivery must be admitted"
+        );
+
+        let len = tokio::time::timeout(Duration::from_secs(5), s5.read_u32())
+            .await
+            .expect("reply length timeout")
+            .expect("reply length read") as usize;
+        let mut buf = vec![0u8; len];
+        tokio::time::timeout(Duration::from_secs(5), s5.read_exact(&mut buf))
+            .await
+            .expect("reply body timeout")
+            .expect("reply body read");
+        let reply_json: serde_json::Value = serde_json::from_slice(&buf).unwrap();
+        assert_eq!(reply_json["id"], 42);
+        let res: crate::control_plane::RaftResponse =
+            serde_json::from_value(reply_json["res"].clone()).expect("valid RaftResponse");
+        assert!(
+            matches!(res, crate::control_plane::RaftResponse::Reply(_)),
+            "expected RaftResponse::Reply, got {res:?}"
+        );
+
+        drop(s5);
+        cp.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fake_pen_registers_goat2_raft_when_control_plane_is_active() {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+
+        let dir = tempfile::Builder::new()
+            .prefix("rdpenraft")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let data = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir_all(data.join("pen")).unwrap();
+        std::fs::write(data.join("pen/channel"), "release\n").unwrap();
+        let listener = tokio::net::UnixListener::bind(data.join("pen/control.sock")).unwrap();
+
+        let (reg_tx, mut reg_rx) = mpsc::unbounded_channel::<String>();
+        let fake_node = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let reg_tx = reg_tx.clone();
+                tokio::spawn(async move {
+                    let mut r = BufReader::new(stream);
+                    let mut line = String::new();
+                    if r.read_line(&mut line).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let op: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    if op["op"] == "watch.snapshot" {
+                        let snap = snapshot_line(1, "https://relay.example");
+                        if r.get_mut().write_all(snap.as_bytes()).await.is_err() {
+                            return;
+                        }
+                        let mut rest = String::new();
+                        while r.read_line(&mut rest).await.unwrap_or(0) > 0 {}
+                    } else if op["op"] == "service.register" {
+                        let name = op["name"].as_str().unwrap_or("").to_owned();
+                        let _ = reg_tx.send(name.clone());
+                        let answer = serde_json::json!({
+                            "t": "registered",
+                            "id": format!("reg-{name}"),
+                            "name": name,
+                            "port": op["port"],
+                        });
+                        if r.get_mut()
+                            .write_all(format!("{answer}\n").as_bytes())
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                        loop {
+                            let mut next = String::new();
+                            if r.read_line(&mut next).await.unwrap_or(0) == 0 {
+                                return;
+                            }
+                            let v: serde_json::Value = serde_json::from_str(&next).unwrap();
+                            let answer = serde_json::json!({"t": "clients", "gen": v["gen"]});
+                            if r.get_mut()
+                                .write_all(format!("{answer}\n").as_bytes())
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        let cp = crate::control_plane::ControlPlaneHandle::start(
+            crate::control_plane::ControlPlaneConfig::standalone(data.clone(), "machine-1".into()),
+        )
+        .await
+        .unwrap();
+        cp.wait_for_leader(Duration::from_secs(10)).await.unwrap();
+
+        let (store, _) = crate::store::LaneAStore::open_unsynced(&data).unwrap();
+        let host = crate::core::Host::open(
+            crate::core::HostOptions::new(data.clone(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+            crate::stall::StallRecorder::open(&data).unwrap(),
+        )
+        .unwrap();
+        let phones = Arc::new(crate::phones::Phones::in_memory());
+        let mesh = MeshParts {
+            links: crate::remote_links::RemoteLinks::new(),
+            bindings: Arc::new(crate::pen_links::Bindings::load(&data)),
+            alerts: Arc::new(Default::default()),
+            current: Arc::new(std::sync::Mutex::new(None)),
+            phones,
+            on_change: None,
+            control_plane: Some(cp.clone()),
+        };
+
+        let run = spawn(Arc::new(host), data.clone(), WsOptions::default(), mesh);
+        let mut seen = BTreeSet::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while seen.len() < 2 {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let name = tokio::time::timeout(remaining, reg_rx.recv())
+                .await
+                .expect("timed out waiting for Pen service registrations")
+                .expect("fake Pen node closed");
+            seen.insert(name);
+        }
+
+        assert!(seen.contains(SERVICE), "expected {SERVICE} in {seen:?}");
+        assert!(
+            seen.contains(RAFT_SERVICE),
+            "expected {RAFT_SERVICE} in {seen:?}"
+        );
+
+        run.abort();
+        fake_node.abort();
+        cp.shutdown().await;
     }
 }

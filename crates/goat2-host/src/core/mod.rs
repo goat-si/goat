@@ -547,6 +547,8 @@ pub(crate) struct Inner {
     pub remote_links: OnceLock<Arc<crate::remote_links::RemoteLinks>>,
     /// This host's Pen service goat2 (R-D S14): stopped on shutdown.
     pub pen_service: OnceLock<tokio::task::JoinHandle<()>>,
+    /// This host's embedded Raft control plane (`goat2-control`): stopped on shutdown.
+    pub control_plane: OnceLock<Arc<crate::control_plane::ControlPlaneHandle>>,
     /// The test-only overflow trigger (set only under the mesh test switch).
     pub overflow_trigger: OnceLock<Arc<crate::ws::OverflowTrigger>>,
     /// The current Pen service run's member links (R-D S16): set while a run is in a mesh.
@@ -1006,6 +1008,7 @@ impl Host {
                 fleet_work: Mutex::new(None),
                 remote_links: OnceLock::new(),
                 pen_service: OnceLock::new(),
+                control_plane: OnceLock::new(),
                 overflow_trigger: OnceLock::new(),
                 pen_links: pen_links.clone(),
                 remote_dispatch: crate::mcp::remote_dispatch::RemoteDispatchService::open(
@@ -1550,6 +1553,15 @@ impl Host {
         self.inner.remote_dispatch.clone()
     }
 
+    /// Access this host's embedded Raft control plane (returns a disabled handle if not started).
+    pub fn control_plane(&self) -> Arc<crate::control_plane::ControlPlaneHandle> {
+        self.inner
+            .control_plane
+            .get()
+            .cloned()
+            .unwrap_or_else(crate::control_plane::ControlPlaneHandle::disabled)
+    }
+
     /// Stop every engine process (app quit).
     pub async fn shutdown(&self) {
         let _shutdown = self.inner.shutdown_lock.lock().await;
@@ -1561,6 +1573,9 @@ impl Host {
         }
         if let Some(service) = self.inner.pen_service.get() {
             service.abort();
+        }
+        if let Some(control_plane) = self.inner.control_plane.get() {
+            Box::pin(control_plane.shutdown()).await;
         }
         let sessions: Vec<_> = {
             let mut sessions = self.inner.sessions.lock().expect("sessions");

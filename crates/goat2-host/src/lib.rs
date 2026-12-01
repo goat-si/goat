@@ -28,6 +28,7 @@ pub mod cli;
 pub mod config;
 pub mod connect;
 pub mod control;
+pub mod control_plane;
 pub mod core;
 pub mod cua;
 pub mod cursor;

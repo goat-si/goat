@@ -220,6 +220,7 @@ pub enum PeerCapability {
     ReadUsage,
     RemoteDispatch,
     MemorySync,
+    ControlRaft,
 }
 
 /// The one place that decides what a peer may do: today any other member of this mesh (same owner's devices,
@@ -258,8 +259,22 @@ impl PeerAccess {
             | PeerCapability::ReadHostStatus
             | PeerCapability::ReadUsage
             | PeerCapability::RemoteDispatch
-            | PeerCapability::MemorySync => {
+            | PeerCapability::MemorySync
+            | PeerCapability::ControlRaft => {
                 node_id != self.self_id && self.members.borrow().contains(node_id)
+            }
+        }
+    }
+
+    /// Resolves when `node_id` loses `capability` (leaves the mesh or the session ends).
+    pub async fn wait_revoked(&self, node_id: &str, capability: PeerCapability) {
+        let mut members = self.members.subscribe();
+        loop {
+            if !self.peer_may(node_id, capability) {
+                return;
+            }
+            if members.changed().await.is_err() {
+                return;
             }
         }
     }

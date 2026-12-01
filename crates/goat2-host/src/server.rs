@@ -1109,6 +1109,17 @@ async fn start_inner(
         .phones
         .get_or_init(|| Arc::new(crate::phones::Phones::load(&data_dir)))
         .clone();
+    // This host's embedded Raft control plane (`goat2-control`): opt-in / resume-if-present so
+    // standalone local hosts start with zero overhead and fail closed if superseded.
+    let control_machine_id =
+        goat2_fleet::identity::device_id(&data_dir, || uuid::Uuid::new_v4().to_string())
+            .unwrap_or_else(|_| "local".to_owned());
+    let control_plane = Box::pin(crate::control_plane::ControlPlaneHandle::start(
+        crate::control_plane::ControlPlaneConfig::from_env(data_dir.clone(), control_machine_id),
+    ))
+    .await
+    .map_err(|e| format!("control plane: {e}"))?;
+    let _ = host.inner.control_plane.set(control_plane.clone());
     // This host's Pen service goat2 (R-D S14): other machines of its mesh read its cards over Pen.
     let sched_touch = host.inner.sched.clone();
     let _ = host.inner.pen_service.set(crate::pen_service::spawn(
@@ -1122,6 +1133,7 @@ async fn start_inner(
             current: host.inner.pen_links.clone(),
             phones,
             on_change: Some(Arc::new(move || sched_touch.touch())),
+            control_plane: Some(control_plane.clone()),
         },
     ));
 
@@ -1141,17 +1153,23 @@ async fn start_inner(
     let http_guard = crate::http_guard::HttpGuard::for_server(port);
     let ws_tickets = crate::auth::ws_ticket::WsTicketStore::default();
     let health_lifecycle = lifecycle.clone();
+    let health_control_plane = control_plane.clone();
     let app = Router::new()
         .route(
             "/health",
             get(move || {
                 let mut health = health.clone();
-                health["owner"] = json!(if health_lifecycle.detached() {
-                    HostOwner::Service
-                } else {
-                    HostOwner::App
-                });
-                async move { axum::Json(health) }
+                let detached = health_lifecycle.detached();
+                let health_control_plane = health_control_plane.clone();
+                async move {
+                    health["owner"] = json!(if detached {
+                        HostOwner::Service
+                    } else {
+                        HostOwner::App
+                    });
+                    health["controlPlane"] = json!(health_control_plane.health_snapshot().await);
+                    axum::Json(health)
+                }
             }),
         )
         .merge(crate::auth::ws_ticket::router(
