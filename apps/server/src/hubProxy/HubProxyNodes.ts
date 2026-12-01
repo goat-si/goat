@@ -144,7 +144,7 @@ export const layerFromHubNodes = Layer.effect(
       // An unreadable node list serves nothing rather than a stale destination.
       get: Effect.fn("HubProxyNodes.get")(function* (nodeId: string) {
         const cached = lookupCached(nodeId);
-        if (cached !== undefined) return cached;
+        if (cached !== undefined && Option.isSome(cached)) return cached;
         return yield* hubNodes.get(nodeId).pipe(
           Effect.map(Option.map(toProxyNode)),
           Effect.orElseSucceed(() => Option.none()),

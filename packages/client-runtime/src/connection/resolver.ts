@@ -434,6 +434,7 @@ export const make = Effect.gen(function* () {
       response: HttpClientResponse.HttpClientResponse,
     ) {
       if (response.status === 401 || response.status === 403) {
+        penTransport.value.markAuthRefused(profile.nodeId);
         return yield* new ConnectionBlockedError({
           reason: "authentication",
           detail: `${target.label} refused this device's Pen key.`,
@@ -522,6 +523,7 @@ export const make = Effect.gen(function* () {
         actual: descriptor.environmentId,
       });
     }
+    penTransport.value.clearAuthRefused(profile.nodeId);
     penTransport.value.setPeerBearerToken(profile.nodeId, issued.token);
     const socketUrl = new URL(`${wsBaseUrl}/ws`);
     appendClientConnectionParams(socketUrl, presentation.metadata, "direct");

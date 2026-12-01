@@ -566,6 +566,17 @@ it.effect(
       expect(Option.isSome(yield* proxyNodes.get("node-1"))).toBe(true);
       expect(getCalls).toBe(0);
 
+      // A cache miss falls back to HubNodes.get so a newly added node never gets a false 404.
+      const addedNode: HubNode = {
+        ...nodeRecord,
+        nodeId: HubNodeId.make("node-2"),
+        label: "Node 2",
+      };
+      liveNode = addedNode;
+      expect(Option.isSome(yield* proxyNodes.get("node-2"))).toBe(true);
+      expect(getCalls).toBe(1);
+      liveNode = nodeRecord;
+
       // A silent refresh failure published on readFailures clears the cache immediately.
       // Offering a second sentinel ensures the consumer finished running clearCache for the first.
       liveNode = undefined;
@@ -573,7 +584,7 @@ it.effect(
       yield* Queue.offer(readFailureQueue, undefined);
       yield* Deferred.await(readFailureProcessed);
       expect(Option.isNone(yield* proxyNodes.get("node-1"))).toBe(true);
-      expect(getCalls).toBe(1);
+      expect(getCalls).toBe(2);
 
       // Ending or failing changes stream clears cache immediately.
       const streamFailed = yield* Deferred.make<void>();
@@ -596,6 +607,6 @@ it.effect(
       const failingProxyNodes = Context.get(failingBuilt, HubProxyNodes.HubProxyNodes);
       yield* Deferred.await(streamFailed);
       expect(Option.isNone(yield* failingProxyNodes.get("node-1"))).toBe(true);
-      expect(getCalls).toBe(2);
+      expect(getCalls).toBe(3);
     }).pipe(Effect.scoped),
 );

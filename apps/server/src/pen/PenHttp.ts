@@ -426,15 +426,21 @@ export const layerPenPhoneRoutes = Layer.unwrap(
         if (connectionOf(request)?.kind !== "main") return empty(404);
         const authed = yield* authenticateMainRequest(auth, request);
         if (!authed.ok) return authed.response;
-        if (!canResolveHumanStep(sessionResolver(authed.session), "person_only")) {
+        const isDirectAdmin =
+          canResolveHumanStep(sessionResolver(authed.session), "person_only") &&
+          authed.session.subject !== "hub-proxy" &&
+          request.headers[PEN_ENROLL_PROXIED_HEADER] !== "1" &&
+          authed.session.scopes.includes(AuthSettingsWriteScope);
+        const isAllowedSelfRevoker =
+          authed.session.principalKind === "person" ||
+          authed.session.principalKind === "proxied_person" ||
+          authed.session.subject === "hub-proxy";
+        if (!isDirectAdmin && !isAllowedSelfRevoker) {
           return noStoreJson(
-            { code: "forbidden", message: "Only a person session can revoke phone clients." },
-            403,
-          );
-        }
-        if (!authed.session.scopes.includes(AuthSettingsWriteScope)) {
-          return noStoreJson(
-            { code: "insufficient_scope", requiredScope: AuthSettingsWriteScope },
+            {
+              code: "forbidden",
+              message: "Only a person or hub-proxy session can revoke phone clients.",
+            },
             403,
           );
         }
@@ -443,14 +449,21 @@ export const layerPenPhoneRoutes = Layer.unwrap(
         if (deviceId.length === 0) {
           return noStoreJson({ code: "not_found", message: "Phone client not found." }, 404);
         }
-        return yield* phone.revokeClient(deviceId).pipe(
-          Effect.map((revoked) =>
-            revoked
-              ? noStoreJson({ revoked: true }, 200)
-              : noStoreJson({ code: "not_found", message: "Phone client not found." }, 404),
-          ),
-          Effect.catchTags({ PenPhoneError: (error) => Effect.succeed(phoneErrorResponse(error)) }),
-        );
+        return yield* phone
+          .revokeClientForCaller(deviceId, {
+            canRevokeAny: isDirectAdmin,
+            sessionId: authed.session.sessionId,
+          })
+          .pipe(
+            Effect.map((revoked) =>
+              revoked
+                ? noStoreJson({ revoked: true }, 200)
+                : noStoreJson({ code: "not_found", message: "Phone client not found." }, 404),
+            ),
+            Effect.catchTags({
+              PenPhoneError: (error) => Effect.succeed(phoneErrorResponse(error)),
+            }),
+          );
       }),
     );
 

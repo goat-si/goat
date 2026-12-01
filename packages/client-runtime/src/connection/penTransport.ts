@@ -58,6 +58,9 @@ export interface PenTransportRegistryService {
   readonly unregisterPeer: (nodeId: string) => Effect.Effect<void>;
   readonly setPeerBearerToken: (nodeId: string, token: string | null) => void;
   readonly getPeerBearerToken: (nodeId: string) => string | undefined;
+  readonly markAuthRefused: (nodeId: string) => void;
+  readonly isAuthRefused: (nodeId: string) => boolean;
+  readonly clearAuthRefused: (nodeId: string) => void;
   readonly isPenUrl: (url: string) => boolean;
   readonly fetch: typeof globalThis.fetch;
   readonly fetchToSink: (
@@ -230,6 +233,7 @@ export function makePenTransportRegistry(
     options.baseWebSocketConstructor ?? defaultBaseWebSocketConstructor;
   const peers = new Map<string, RegisteredPenPeer>();
   const bearerTokens = new Map<string, string>();
+  const authRefused = new Set<string>();
 
   const registerPeer = (peer: PenPeerRegistration): Effect.Effect<void, PenTransportConfigError> =>
     Effect.try({
@@ -305,6 +309,7 @@ export function makePenTransportRegistry(
       const normalized = nodeId.toLowerCase();
       peers.delete(normalized);
       bearerTokens.delete(normalized);
+      authRefused.delete(normalized);
     });
 
   const setPeerBearerToken = (nodeId: string, token: string | null): void => {
@@ -315,6 +320,16 @@ export function makePenTransportRegistry(
 
   const getPeerBearerToken = (nodeId: string): string | undefined =>
     bearerTokens.get(nodeId.toLowerCase());
+
+  const markAuthRefused = (nodeId: string): void => {
+    authRefused.add(nodeId.toLowerCase());
+  };
+
+  const isAuthRefused = (nodeId: string): boolean => authRefused.has(nodeId.toLowerCase());
+
+  const clearAuthRefused = (nodeId: string): void => {
+    authRefused.delete(nodeId.toLowerCase());
+  };
 
   const penFetchDispatcher: typeof globalThis.fetch = ((input: FetchInput, init?: RequestInit) => {
     const url = requestUrl(input);
@@ -376,6 +391,9 @@ export function makePenTransportRegistry(
     unregisterPeer,
     setPeerBearerToken,
     getPeerBearerToken,
+    markAuthRefused,
+    isAuthRefused,
+    clearAuthRefused,
     isPenUrl,
     fetch: penFetchDispatcher,
     fetchToSink,

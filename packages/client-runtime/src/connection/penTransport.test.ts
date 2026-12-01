@@ -518,4 +518,93 @@ describe("PenTransportRegistry", () => {
         expect(routeCheck).toBe("silent");
       }),
   );
+
+  it.effect(
+    "marks Pen peer auth-refused on 401/403 from POST /api/pen/client/session and clears it on success",
+    () =>
+      Effect.gen(function* () {
+        const serverKeys = generateX25519(deterministicRandom(21));
+        const clientKeys = generateX25519(deterministicRandom(22));
+        const serverNoisePub = toBase64Url(serverKeys.publicKey);
+        const clientSecretKey = toBase64Url(clientKeys.privateKey);
+        const clientPublicKey = toBase64Url(clientKeys.publicKey);
+
+        let sessionStatus = 403;
+        const penLayer = layerPenTransportRegistry({
+          relaySocketFactory: () => {
+            throw new Error("unused");
+          },
+          openPeerStream: async () => {
+            const fake = makeFakePenStream((raw) => {
+              const firstLine = raw.split("\r\n", 1)[0] ?? "";
+              if (firstLine.startsWith("POST /api/pen/client/session ")) {
+                return sessionStatus === 200
+                  ? [httpJsonResponse(200, { token: "pen-bearer-healed" })]
+                  : [httpJsonResponse(sessionStatus, { code: "forbidden" })];
+              }
+              if (firstLine.startsWith("GET /.well-known/goat/environment ")) {
+                return [
+                  httpJsonResponse(200, {
+                    environmentId: ENVIRONMENT_ID,
+                    label: "Pen Desk",
+                    platform: { os: "darwin", arch: "arm64" },
+                    serverVersion: "0.9.0",
+                    orchestrationProtocolVersion: ORCHESTRATION_PROTOCOL_VERSION,
+                    capabilities: {},
+                  }),
+                ];
+              }
+              return [httpJsonResponse(404, { error: "not-found" })];
+            });
+            return fake.stream;
+          },
+        });
+
+        const target = new PenConnectionTarget({
+          environmentId: ENVIRONMENT_ID,
+          label: "Pen Desk",
+          connectionId: CONNECTION_ID,
+        });
+        const profile = new PenConnectionProfile({
+          connectionId: CONNECTION_ID,
+          environmentId: ENVIRONMENT_ID,
+          label: "Pen Desk",
+          nodeId: NODE_ID,
+          serverNoisePub,
+          relays: ["wss://pen-relay.pos090001.workers.dev"],
+          deviceId: "device-pen-1",
+        });
+        const credential = new PenConnectionCredential({
+          clientSecretKey,
+          clientPublicKey,
+          deviceId: "device-pen-1",
+        });
+        const baseDeps = yield* makeDependencies({
+          profiles: [profile],
+          credentials: [[CONNECTION_ID, credential]],
+        });
+        const fullLayer = ConnectionResolver.layer.pipe(
+          Layer.provide(Layer.mergeAll(baseDeps, penLayer)),
+          Layer.provideMerge(penLayer),
+        );
+        const entry = catalogEntry(target, Option.some(profile));
+
+        yield* Effect.gen(function* () {
+          const resolver = yield* ConnectionResolver.ConnectionResolver;
+          const penTransport = yield* PenTransportRegistry;
+
+          const err = yield* resolver.prepare(entry).pipe(Effect.flip);
+          expect(err).toMatchObject({ _tag: "ConnectionBlockedError", reason: "authentication" });
+          expect(penTransport.isAuthRefused(NODE_ID)).toBe(true);
+
+          sessionStatus = 200;
+          const prepared = yield* resolver.prepare(entry);
+          expect(prepared.httpAuthorization).toEqual({
+            _tag: "Bearer",
+            token: "pen-bearer-healed",
+          });
+          expect(penTransport.isAuthRefused(NODE_ID)).toBe(false);
+        }).pipe(Effect.provide(fullLayer));
+      }),
+  );
 });

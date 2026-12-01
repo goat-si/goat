@@ -8,6 +8,7 @@ import {
   AuthOrchestrationReadScope,
   AuthTokenExchangeGrantType,
   HUB_PROXY_NODE_SCOPE_CEILING,
+  type AuthSessionId,
   type EnvironmentId,
 } from "@goat/contracts";
 import * as Clock from "effect/Clock";
@@ -32,10 +33,12 @@ import {
 } from "effect/http";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as SessionStore from "../auth/SessionStore.ts";
 import { expectingPen } from "../hubNodes/PenManagedRoutes.ts";
 import { parseLinkTarget } from "../linkedHosts/LinkedHosts.ts";
 import { SshRemoteDispatch } from "../sshRemote/SshRemoteDispatch.ts";
 import { HubProxyNodes, routeKey, type HubProxyNode, type HubProxyRoute } from "./HubProxyNodes.ts";
+import { makePenEnrollmentTracker } from "./penEnrollmentTracker.ts";
 import { makeSnapshotBuffer } from "./snapshotBuffer.ts";
 
 export class HubProxyError extends Data.TaggedError("HubProxyError")<{
@@ -89,6 +92,7 @@ interface CachedSession {
 }
 
 interface NodeState {
+  readonly nodeId: string;
   generation: number;
   routeKey: string | undefined;
   revoked: Deferred.Deferred<void>;
@@ -216,6 +220,13 @@ export class HubProxySessions extends Context.Service<
     ) => Effect.Effect<void>;
     /** Counts an open relay; while any is open the hub refreshes its snapshot of the node. */
     readonly trackRelay: (nodeId: string) => Effect.Effect<void, never, Scope.Scope>;
+    /** Tracks a phone Pen enrollment so revoking the hub session revokes it on the node. */
+    readonly trackPenEnrollment: (input: {
+      readonly hubSessionId: AuthSessionId;
+      readonly nodeId: string;
+      readonly deviceId: string;
+      readonly scopes?: ReadonlyArray<AuthEnvironmentScope>;
+    }) => Effect.Effect<void>;
     /** Bounds uploads streaming to one node at a time. */
     readonly uploadSlots: (nodeId: string) => Effect.Effect<Semaphore.Semaphore>;
   }
@@ -226,13 +237,16 @@ export const make = Effect.gen(function* () {
   const ssh = yield* SshRemoteDispatch;
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   const http = yield* HttpClient.HttpClient;
+  const sessionStore = yield* Effect.serviceOption(SessionStore.SessionStore);
   const layerScope = yield* Effect.scope;
   const states = new Map<string, NodeState>();
+  let cleanupTrackedPenEnrollments: (nodeId: string) => Effect.Effect<void> = () => Effect.void;
 
   const stateFor = Effect.fn("HubProxySessions.stateFor")(function* (nodeId: string) {
     const existing = states.get(nodeId);
     if (existing !== undefined) return existing;
     const created: NodeState = {
+      nodeId,
       generation: 0,
       routeKey: undefined,
       revoked: yield* Deferred.make<void>(),
@@ -258,6 +272,7 @@ export const make = Effect.gen(function* () {
     state.linkedSessions.clear();
     state.linkedSessionsByRequested.clear();
     state.snapshot = undefined;
+    yield* cleanupTrackedPenEnrollments(state.nodeId);
     yield* Deferred.succeed(previous, undefined);
   });
 
@@ -828,6 +843,20 @@ export const make = Effect.gen(function* () {
         }),
     ).pipe(Effect.asVoid);
 
+  const penEnrollmentTracker = makePenEnrollmentTracker({
+    sessionStore,
+    layerScope,
+    upstreamTimeout: UPSTREAM_TIMEOUT,
+    peekForScopes,
+    peek,
+    open,
+    invalidate,
+    sendScoped,
+  });
+  cleanupTrackedPenEnrollments = penEnrollmentTracker.cleanupNode;
+  const trackPenEnrollment: HubProxySessions["Service"]["trackPenEnrollment"] =
+    penEnrollmentTracker.track;
+
   // Removal or a route change ends every session and socket of that node.
   yield* nodes.changes.pipe(
     Stream.runForEach(() =>
@@ -863,6 +892,7 @@ export const make = Effect.gen(function* () {
     snapshot,
     recordSnapshot,
     trackRelay,
+    trackPenEnrollment,
     uploadSlots: (nodeId) => Effect.map(stateFor(nodeId), (state) => state.uploads),
   });
 });

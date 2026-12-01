@@ -141,6 +141,10 @@ const encodeSessionState = Schema.encodeEffect(AuthSessionState);
 const encodeWebSocketTicket = Schema.encodeEffect(AuthWebSocketTicketResult);
 const encodeJsonString = Schema.encodeSync(Schema.fromJsonString(Schema.String));
 const decodeSnapshotShell = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
+const PenEnrollResponseDeviceId = Schema.Struct({ deviceId: Schema.String });
+const decodePenEnrollDeviceId = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(PenEnrollResponseDeviceId),
+);
 
 const unavailableResponse = (message: string) =>
   HttpServerResponse.jsonUnsafe({ code: "hub_node_unavailable", message }, { status: 503 });
@@ -382,6 +386,7 @@ const proxyRead = Effect.fn("HubProxyHttp.proxyRead")(function* (
 
 const proxyPenEnroll = Effect.fn("HubProxyHttp.proxyPenEnroll")(function* (
   request: HttpServerRequest.HttpServerRequest,
+  session: EnvironmentAuth.AuthenticatedSession,
   nodeId: string,
   path: string,
   scopes: ReadonlyArray<AuthEnvironmentScope>,
@@ -443,6 +448,17 @@ const proxyPenEnroll = Effect.fn("HubProxyHttp.proxyPenEnroll")(function* (
       if (response.status === 401) {
         yield* sessions.invalidate(nodeId, upstream.token);
         if (!retried) return yield* attempt(true);
+      }
+      if (response.status === 200 && response.text.length <= PEN_ENROLL_MAX_BYTES) {
+        const enrolled = yield* decodePenEnrollDeviceId(response.text).pipe(Effect.option);
+        if (Option.isSome(enrolled) && enrolled.value.deviceId.trim().length > 0) {
+          yield* sessions.trackPenEnrollment({
+            hubSessionId: session.sessionId,
+            nodeId,
+            deviceId: enrolled.value.deviceId,
+            scopes: upstream.scopes,
+          });
+        }
       }
       const contentType = response.headers["content-type"] ?? "application/json";
       const headers: Record<string, string> = {
@@ -673,7 +689,7 @@ const handler = Effect.gen(function* () {
     if (!limitedScopes.includes(AuthOrchestrationReadScope)) {
       return yield* failEnvironmentScopeRequired(AuthOrchestrationReadScope);
     }
-    return yield* proxyPenEnroll(request, target.nodeId, path, limitedScopes).pipe(
+    return yield* proxyPenEnroll(request, session, target.nodeId, path, limitedScopes).pipe(
       Effect.catchTags({ HubProxyError: (error) => Effect.succeed(errorResponse(error)) }),
     );
   }

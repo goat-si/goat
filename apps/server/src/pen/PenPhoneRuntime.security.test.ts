@@ -824,5 +824,32 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCryptoLayer.layer))(
           expect(clients.some((c) => c.id === existing.deviceId)).toBe(true);
         }).pipe(Effect.scoped),
     );
+
+    it.effect(
+      "rolls back persisted client store when daemon setClients fails during enrollClient",
+      () =>
+        Effect.gen(function* () {
+          const h = yield* phoneHarness();
+          yield* h.pushView(readyView(1));
+          yield* Queue.take(h.stateChanges);
+          const reg = h.registrations[0]!;
+
+          const admin = yield* h.auth.issueSession({ scopes: [...AuthStandardClientScopes] });
+          const phoneKey = encodeKey32(NodeCrypto.randomBytes(32));
+          reg.failNextSetClients = true;
+          const res = yield* callMain(
+            h.mainPort,
+            "POST",
+            "/api/pen/clients/enroll",
+            {
+              authorization: `Bearer ${admin.token}`,
+              "content-type": "application/json",
+            },
+            JSON.stringify({ noisePub: phoneKey, label: "Rollback Phone" }),
+          );
+          expect(res.status).toBe(503);
+          expect(yield* h.phone.listClients()).toEqual([]);
+        }).pipe(Effect.scoped),
+    );
   },
 );

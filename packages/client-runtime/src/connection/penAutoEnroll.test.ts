@@ -15,6 +15,7 @@ import * as ClientCapabilities from "../platform/capabilities.ts";
 import { layerRemoteHttpClient } from "../rpc/http.ts";
 import {
   BearerConnectionProfile,
+  HubProxyConnectionProfile,
   PenConnectionCredential,
   PenConnectionProfile,
   type ConnectionCatalogEntry,
@@ -24,7 +25,10 @@ import {
 import { ConnectionCredentialStore } from "./credentialStore.ts";
 import {
   BearerConnectionTarget,
+  ConnectionBlockedError,
+  HubProxyConnectionTarget,
   PenConnectionTarget,
+  hubProxyConnectionId,
   penClientConnectionId,
   type PreparedConnection,
 } from "./model.ts";
@@ -34,7 +38,9 @@ import {
   penEndpointMatchesEntry,
   watchPenAutoEnroll,
 } from "./penAutoEnroll.ts";
+import { PenTransportRegistry, makePenTransportRegistry } from "./penTransport.ts";
 import { EnvironmentRegistry } from "./registry.ts";
+import { connectionRoutes } from "./routes.ts";
 import { makeHarness } from "./registry.testkit.ts";
 
 const ENVIRONMENT_ID = EnvironmentId.make("env-auto-1");
@@ -437,6 +443,146 @@ describe("Pen auto-enrollment", () => {
           );
           expect(Option.isSome(enrolledEntry)).toBe(true);
           expect(primaryEndpointCalls).toBe(2);
+
+          yield* Fiber.interrupt(watcher);
+        }).pipe(Effect.provide(envLayer));
+      }),
+  );
+
+  it.effect(
+    "re-enrolls automatically and clears refusal when a previously enrolled Pen route gets auth-refused and reconnects over Direct/HubProxy",
+    () =>
+      Effect.gen(function* () {
+        let enrollCalls = 0;
+        const firstEnrolled = yield* Deferred.make<void>();
+        const secondEnrolled = yield* Deferred.make<void>();
+        const configWithPen = {
+          environment: {
+            environmentId: ENVIRONMENT_ID,
+            label: "Work Mac",
+            platform: { os: "darwin", arch: "arm64" },
+            capabilities: {},
+          },
+          penClientEndpoint: ENDPOINT,
+        } as unknown as ServerConfig;
+
+        let penRefuseActive = false;
+        const penTransport = makePenTransportRegistry({
+          relaySocketFactory: () => {
+            throw new Error("unused");
+          },
+        });
+        const hubEnvId = EnvironmentId.make("hub-env-1");
+        const hubRouteConnectionId = hubProxyConnectionId(hubEnvId, "node-1");
+        const hubTarget = new HubProxyConnectionTarget({
+          environmentId: ENVIRONMENT_ID,
+          label: "Work Mac",
+          connectionId: hubRouteConnectionId,
+        });
+        const hubProfile = new HubProxyConnectionProfile({
+          connectionId: hubRouteConnectionId,
+          environmentId: ENVIRONMENT_ID,
+          label: "Work Mac",
+          hubEnvironmentId: hubEnvId,
+          hubConnectionId: "hub-conn-1",
+          nodeId: "node-1",
+        });
+
+        const harness = yield* makeHarness([hubTarget], [hubProfile], [], {
+          directEndpoints: [],
+          configEvents: Stream.make({
+            version: 1 as const,
+            type: "snapshot" as const,
+            config: configWithPen,
+          }),
+          prepareRoute: (target) => {
+            if (penRefuseActive && target._tag === "PenConnectionTarget") {
+              penTransport.markAuthRefused(NODE_ID);
+              return new ConnectionBlockedError({
+                reason: "authentication",
+                detail: "Work Mac refused this device's Pen key.",
+                hop: "server",
+                via: "direct",
+                httpStatus: 403,
+              });
+            }
+            return undefined;
+          },
+        });
+
+        const credentials = new Map<string, ConnectionCredential>();
+
+        const httpLayer = layerRemoteHttpClient((async () => {
+          enrollCalls += 1;
+          const deviceId = `pen-dev-${enrollCalls}`;
+          if (enrollCalls === 1) Deferred.doneUnsafe(firstEnrolled, Exit.void);
+          if (enrollCalls === 2) {
+            penRefuseActive = false;
+            Deferred.doneUnsafe(secondEnrolled, Exit.void);
+          }
+          return new Response(JSON.stringify({ deviceId }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }) as typeof fetch);
+
+        const envLayer = Layer.mergeAll(
+          harness.layer,
+          httpLayer,
+          Layer.succeed(PenTransportRegistry, penTransport),
+          Layer.succeed(ConnectionCredentialStore, {
+            get: (id) => Effect.sync(() => Option.fromUndefinedOr(credentials.get(id))),
+            put: (id, cred) =>
+              Effect.sync(() => {
+                credentials.set(id, cred);
+              }),
+            remove: (id) =>
+              Effect.sync(() => {
+                credentials.delete(id);
+              }),
+          }),
+          Layer.succeed(ClientCapabilities.ClientPresentation, { metadata: { surface: "mobile" } }),
+        );
+
+        yield* Effect.gen(function* () {
+          const registry = yield* EnvironmentRegistry;
+          yield* registry.start;
+          const watcher = yield* watchPenAutoEnroll.pipe(Effect.forkScoped);
+
+          // Initial enrollment succeeds and installs the Pen route.
+          yield* Deferred.await(firstEnrolled);
+          const firstEntry = yield* SubscriptionRef.changes(registry.entries).pipe(
+            Stream.map((entries) => entries.get(ENVIRONMENT_ID)),
+            Stream.filter(
+              (entry): entry is ConnectionCatalogEntry =>
+                entry !== undefined && penEndpointMatchesEntry(entry, ENDPOINT),
+            ),
+            Stream.runHead,
+          );
+          expect(Option.isSome(firstEntry)).toBe(true);
+          expect(enrollCalls).toBe(1);
+
+          // Simulate Pen route returning 403 auth refusal -> driver falls back to Direct -> self-heals!
+          penRefuseActive = true;
+          yield* registry.reconnect(ENVIRONMENT_ID);
+
+          // Self-healing auto-enroll bypasses penEndpointMatchesEntry + succeeded cache and re-enrolls.
+          yield* Deferred.await(secondEnrolled);
+          const healedEntry = yield* SubscriptionRef.changes(registry.entries).pipe(
+            Stream.map((entries) => entries.get(ENVIRONMENT_ID)),
+            Stream.filter((entry): entry is ConnectionCatalogEntry => {
+              if (entry === undefined) return false;
+              const penRoute = connectionRoutes(entry).find(
+                (route) => route.target._tag === "PenConnectionTarget",
+              );
+              const profile = penRoute ? Option.getOrNull(penRoute.profile) : null;
+              return profile?._tag === "PenConnectionProfile" && profile.deviceId === "pen-dev-2";
+            }),
+            Stream.runHead,
+          );
+          expect(Option.isSome(healedEntry)).toBe(true);
+          expect(enrollCalls).toBe(2);
+          expect(penTransport.isAuthRefused(NODE_ID)).toBe(false);
 
           yield* Fiber.interrupt(watcher);
         }).pipe(Effect.provide(envLayer));

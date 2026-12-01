@@ -24,7 +24,7 @@ import {
 } from "./catalog.ts";
 import { ConnectionCredentialStore } from "./credentialStore.ts";
 import { PenConnectionTarget, penClientConnectionId, type PreparedConnection } from "./model.ts";
-import { defaultPenRandom } from "./penTransport.ts";
+import { PenTransportRegistry, defaultPenRandom } from "./penTransport.ts";
 import { EnvironmentRegistry } from "./registry.ts";
 import { connectionRoutes } from "./routes.ts";
 import { EnvironmentSupervisor } from "./supervisor.ts";
@@ -89,16 +89,18 @@ export const enrollEnvironmentOverPen = Effect.fn("PenAutoEnroll.enrollEnvironme
     readonly prepared: PreparedConnection;
     readonly endpoint: ServerPenClientEndpoint;
     readonly random?: Random;
+    readonly forceReenroll?: boolean;
   }) {
     const registry = yield* EnvironmentRegistry;
     const credentials = yield* ConnectionCredentialStore;
     const httpClient = yield* HttpClient.HttpClient;
     const presentation = yield* ClientCapabilities.ClientPresentation;
     const signer = yield* Effect.serviceOption(ManagedRelayDpopSigner);
+    const penTransport = yield* Effect.serviceOption(PenTransportRegistry);
 
     const normalizedRelays = normalizeEndpointRelays(input.endpoint.relays);
     if (normalizedRelays.length === 0) return false;
-    if (penEndpointMatchesEntry(input.entry, input.endpoint)) return false;
+    if (!input.forceReenroll && penEndpointMatchesEntry(input.entry, input.endpoint)) return false;
 
     const connectionId = penClientConnectionId(input.endpoint.nodeId);
     const existingCredential = yield* credentials
@@ -169,8 +171,15 @@ export const enrollEnvironmentOverPen = Effect.fn("PenAutoEnroll.enrollEnvironme
 
     // `registry.register` closes the active supervisor scope before updating `entries`, which
     // triggers `watchPenAutoEnroll`'s `switchMap` to cancel the active config stream. Keep the
-    // registration commit uninterruptible so it cannot cancel itself mid-commit.
-    return yield* Effect.uninterruptible(registry.register(registration));
+    // registration commit uninterruptible so it cannot cancel itself mid-commit, and clear any
+    // prior auth refusal before `entries` updates and the new supervisor starts.
+    return yield* Effect.uninterruptible(
+      Effect.sync(() => {
+        if (Option.isSome(penTransport)) {
+          penTransport.value.clearAuthRefused(input.endpoint.nodeId);
+        }
+      }).pipe(Effect.andThen(registry.register(registration))),
+    );
   },
 );
 
@@ -178,6 +187,7 @@ const PEN_AUTO_ENROLL_RETRY_COOLDOWN_MS = 60_000;
 
 export const watchPenAutoEnroll = Effect.gen(function* () {
   const registry = yield* EnvironmentRegistry;
+  const penTransport = yield* Effect.serviceOption(PenTransportRegistry);
   const watchers = new Map<EnvironmentId, Fiber.Fiber<void>>();
   const succeeded = new Set<string>();
   const failedUntilMs = new Map<string, number>();
@@ -185,6 +195,7 @@ export const watchPenAutoEnroll = Effect.gen(function* () {
   const handleConfig = Effect.fn("PenAutoEnroll.handleConfig")(function* (
     environmentId: EnvironmentId,
     prepared: PreparedConnection,
+    refusedRouteIds: ReadonlyArray<string>,
     config: ServerConfig,
   ) {
     const endpoint = config.penClientEndpoint;
@@ -192,9 +203,18 @@ export const watchPenAutoEnroll = Effect.gen(function* () {
     const entries = yield* SubscriptionRef.get(registry.entries);
     const entry = entries.get(environmentId);
     if (entry === undefined || !entry.enabled) return;
-    if (penEndpointMatchesEntry(entry, endpoint)) return;
+    const penRouteId = penClientConnectionId(endpoint.nodeId);
+    const penRefused =
+      prepared.target._tag !== "PenConnectionTarget" &&
+      (refusedRouteIds.includes(penRouteId) ||
+        (Option.isSome(penTransport) && penTransport.value.isAuthRefused(endpoint.nodeId)));
+    if (!penRefused && penEndpointMatchesEntry(entry, endpoint)) return;
     const key = penAutoEnrollAttemptKey(environmentId, endpoint);
-    if (succeeded.has(key)) return;
+    if (penRefused) {
+      succeeded.delete(key);
+    } else if (succeeded.has(key)) {
+      return;
+    }
     const now = yield* Clock.currentTimeMillis;
     const retryAfter = failedUntilMs.get(key);
     if (retryAfter !== undefined && now < retryAfter) return;
@@ -203,6 +223,7 @@ export const watchPenAutoEnroll = Effect.gen(function* () {
       entry,
       prepared,
       endpoint,
+      forceReenroll: penRefused,
     }).pipe(
       Effect.catch((error) =>
         Effect.logDebug("Pen client auto-enrollment skipped.", {
@@ -234,17 +255,28 @@ export const watchPenAutoEnroll = Effect.gen(function* () {
               Stream.mapEffect(() =>
                 Effect.gen(function* () {
                   const state = yield* SubscriptionRef.get(supervisor.state);
-                  return state.phase === "connected"
-                    ? yield* SubscriptionRef.get(supervisor.session)
-                    : Option.none();
+                  if (state.phase !== "connected") return Option.none();
+                  const session = yield* SubscriptionRef.get(supervisor.session);
+                  return Option.map(session, (value) => ({
+                    session: value,
+                    refusedRouteIds: state.refusedRouteIds,
+                  }));
                 }),
               ),
-              Stream.changesWith(
-                (left, right) => Option.getOrNull(left) === Option.getOrNull(right),
-              ),
+              Stream.changesWith((left, right) => {
+                const l = Option.getOrNull(left);
+                const r = Option.getOrNull(right);
+                return (
+                  l === r ||
+                  (l !== null &&
+                    r !== null &&
+                    l.session === r.session &&
+                    l.refusedRouteIds === r.refusedRouteIds)
+                );
+              }),
               Stream.switchMap((current) => {
                 if (Option.isNone(current)) return Stream.empty;
-                const session = current.value;
+                const { session, refusedRouteIds } = current.value;
                 return Stream.unwrap(
                   Effect.gen(function* () {
                     const prepared = yield* SubscriptionRef.get(supervisor.prepared);
@@ -259,7 +291,7 @@ export const watchPenAutoEnroll = Effect.gen(function* () {
                       ),
                       Stream.changesWith((left, right) => left === right),
                       Stream.mapEffect((config) =>
-                        handleConfig(environmentId, prepared.value, config),
+                        handleConfig(environmentId, prepared.value, refusedRouteIds, config),
                       ),
                       Stream.catch(() => Stream.empty),
                     );

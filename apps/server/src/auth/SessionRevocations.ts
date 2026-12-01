@@ -20,7 +20,7 @@ export type SessionRevocationEvent =
 export const make = Effect.fn("SessionRevocations.make")(function* (
   authSessions: AuthSessions.AuthSessionRepository["Service"],
 ) {
-  const pubSub = yield* PubSub.unbounded<SessionRevocationEvent>();
+  const pubSub = yield* PubSub.sliding<SessionRevocationEvent>(256);
 
   const lookupPenBindingSignPub = (sessionId: AuthSessionId) =>
     authSessions.getById({ sessionId }).pipe(

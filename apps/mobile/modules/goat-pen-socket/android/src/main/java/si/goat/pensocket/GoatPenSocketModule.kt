@@ -47,6 +47,10 @@ class GoatPenSocketModule : Module() {
     )
     .build()
 
+  private companion object {
+    private val LOOPBACK_HOSTS = setOf("127.0.0.1", "localhost", "::1", "[::1]")
+  }
+
   private val sockets = ConcurrentHashMap<Int, SocketSlot>()
 
   override fun definition() = ModuleDefinition {
@@ -61,8 +65,21 @@ class GoatPenSocketModule : Module() {
         throw CodedException("InvalidUrl", "Invalid Pen WebSocket URL: $url", null)
       }
       val scheme = uri.scheme?.lowercase()
-      if ((scheme != "wss" && scheme != "ws") || uri.host.isNullOrEmpty()) {
+      val host = uri.host?.lowercase()
+      if ((scheme != "wss" && scheme != "ws") || host.isNullOrEmpty()) {
         throw CodedException("InvalidUrl", "Invalid Pen WebSocket URL: $url", null)
+      }
+      if (scheme == "ws" && host !in LOOPBACK_HOSTS) {
+        sockets.remove(id)?.let { previous ->
+          previous.closed.set(true)
+          previous.webSocket?.cancel()
+        }
+        val message = "Plaintext ws:// is only allowed for loopback hosts"
+        client.dispatcher.executorService.execute {
+          sendEvent("error", mapOf("id" to id, "message" to message))
+          sendEvent("close", mapOf("id" to id, "code" to 1006, "reason" to message))
+        }
+        return@Function
       }
 
       val slot = SocketSlot()

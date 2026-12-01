@@ -98,6 +98,13 @@ export class PenPhoneRuntime extends Context.Service<
     readonly listenerPort: Effect.Effect<number | undefined>;
     readonly listClients: () => Effect.Effect<ReadonlyArray<PenPhoneClientSummary>>;
     readonly revokeClient: (deviceId: string) => Effect.Effect<boolean, PenPhoneError>;
+    readonly revokeClientForCaller: (
+      deviceId: string,
+      caller: {
+        readonly canRevokeAny: boolean;
+        readonly sessionId: AuthSessionId;
+      },
+    ) => Effect.Effect<boolean, PenPhoneError>;
     readonly enrollClient: (input: {
       readonly noisePub: string;
       readonly label?: string;
@@ -619,7 +626,6 @@ export const make = Effect.fn("PenPhoneRuntime.make")(function* (
         },
       ];
     }
-    yield* pushClientsToRegistration(live, nextClients);
     yield* secrets.set(PEN_PHONE_CLIENTS_SECRET, encodePersistedClients(nextClients)).pipe(
       Effect.mapError(
         () =>
@@ -627,6 +633,11 @@ export const make = Effect.fn("PenPhoneRuntime.make")(function* (
             code: "unavailable",
             message: "Could not persist paired phone client.",
           }),
+      ),
+    );
+    yield* pushClientsToRegistration(live, nextClients).pipe(
+      Effect.tapError(() =>
+        secrets.set(PEN_PHONE_CLIENTS_SECRET, encodePersistedClients(current)).pipe(Effect.ignore),
       ),
     );
     yield* Ref.set(clientsRef, nextClients);
@@ -690,6 +701,27 @@ export const make = Effect.fn("PenPhoneRuntime.make")(function* (
     "PenPhoneRuntime.revokeClient",
   )(function* (deviceId) {
     return yield* lock.withPermits(1)(revokeClientLocked(deviceId));
+  });
+
+  const revokeClientForCaller: PenPhoneRuntime["Service"]["revokeClientForCaller"] = Effect.fn(
+    "PenPhoneRuntime.revokeClientForCaller",
+  )(function* (deviceId, caller) {
+    return yield* lock.withPermits(1)(
+      Effect.gen(function* () {
+        if (!caller.canRevokeAny) {
+          const current = yield* Ref.get(clientsRef);
+          const existing = current.find((client) => client.id === deviceId);
+          if (existing === undefined || existing.enrolledBySessionId !== caller.sessionId) {
+            return yield* new PenPhoneError({
+              code: "forbidden",
+              message:
+                "Only the session that enrolled this phone client or an admin session can revoke it.",
+            });
+          }
+        }
+        return yield* revokeClientLocked(deviceId);
+      }),
+    );
   });
 
   const handleRevocationEvent = Effect.fn("PenPhoneRuntime.handleRevocationEvent")(function* (
@@ -846,6 +878,7 @@ export const make = Effect.fn("PenPhoneRuntime.make")(function* (
     listenerPort: Ref.get(liveRef).pipe(Effect.map((live) => live?.port)),
     listClients: Effect.fn("PenPhoneRuntime.listClients")(() => Ref.get(clientsRef)),
     revokeClient,
+    revokeClientForCaller,
     enrollClient,
     issueClientSession,
     ...pairing,
