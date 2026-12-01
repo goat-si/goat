@@ -467,52 +467,52 @@ export const makePenEnrollmentTracker = Effect.fn("HubProxySessions.makePenEnrol
     });
 
     // Startup replay: reload persisted records, resume pending revocations, and re-arm session watchers.
-    const stored = yield* deps.secrets
-      .get(PEN_ENROLLMENTS_SECRET_NAME)
-      .pipe(
+    if (Option.isSome(deps.sessionStore)) {
+      const stored = yield* deps.secrets.get(PEN_ENROLLMENTS_SECRET_NAME).pipe(
         Effect.catch((error) =>
-          Effect.logWarning("Failed to read persisted Pen enrollments on startup.", { error }).pipe(
-            Effect.as(Option.none<Uint8Array>()),
-          ),
-        ),
-      );
-    if (Option.isSome(stored)) {
-      const decoded = yield* decodePersistedEnrollments(
-        new TextDecoder().decode(stored.value),
-      ).pipe(
-        Effect.asSome,
-        Effect.catch((error) =>
-          Effect.logWarning("Failed to decode persisted Pen enrollments on startup.", {
+          Effect.logWarning("Failed to read persisted Pen enrollments on startup.", {
             error,
-          }).pipe(Effect.as(Option.none<ReadonlyArray<PersistedPenEnrollment>>())),
+          }).pipe(Effect.as(Option.none<Uint8Array>())),
         ),
       );
-      if (Option.isSome(decoded)) {
-        const pendingOnStartup: Array<TrackedRecord> = [];
-        const activeSessionsOnStartup = new Set<AuthSessionId>();
-        for (const item of decoded.value) {
-          const key = recordKey(item.nodeId, item.deviceId);
-          const record: TrackedRecord = {
-            hubSessionId: item.hubSessionId,
-            nodeId: item.nodeId,
-            deviceId: item.deviceId,
-            scopes: item.scopes.length > 0 ? [...item.scopes] : [AuthOrchestrationReadScope],
-            pendingRevoke: item.pendingRevoke === true,
-          };
-          records.set(key, record);
-        }
-        for (const record of records.values()) {
-          if (record.pendingRevoke) {
-            pendingOnStartup.push(record);
-          } else {
-            activeSessionsOnStartup.add(record.hubSessionId);
+      if (Option.isSome(stored)) {
+        const decoded = yield* decodePersistedEnrollments(
+          new TextDecoder().decode(stored.value),
+        ).pipe(
+          Effect.asSome,
+          Effect.catch((error) =>
+            Effect.logWarning("Failed to decode persisted Pen enrollments on startup.", {
+              error,
+            }).pipe(Effect.as(Option.none<ReadonlyArray<PersistedPenEnrollment>>())),
+          ),
+        );
+        if (Option.isSome(decoded)) {
+          const pendingOnStartup: Array<TrackedRecord> = [];
+          const activeSessionsOnStartup = new Set<AuthSessionId>();
+          for (const item of decoded.value) {
+            const key = recordKey(item.nodeId, item.deviceId);
+            const record: TrackedRecord = {
+              hubSessionId: item.hubSessionId,
+              nodeId: item.nodeId,
+              deviceId: item.deviceId,
+              scopes: item.scopes.length > 0 ? [...item.scopes] : [AuthOrchestrationReadScope],
+              pendingRevoke: item.pendingRevoke === true,
+            };
+            records.set(key, record);
           }
-        }
-        for (const record of pendingOnStartup) {
-          yield* startRevokeLoop(record);
-        }
-        for (const hubSessionId of activeSessionsOnStartup) {
-          yield* ensureSessionWatcher(hubSessionId);
+          for (const record of records.values()) {
+            if (record.pendingRevoke) {
+              pendingOnStartup.push(record);
+            } else {
+              activeSessionsOnStartup.add(record.hubSessionId);
+            }
+          }
+          for (const record of pendingOnStartup) {
+            yield* startRevokeLoop(record);
+          }
+          for (const hubSessionId of activeSessionsOnStartup) {
+            yield* ensureSessionWatcher(hubSessionId);
+          }
         }
       }
     }
