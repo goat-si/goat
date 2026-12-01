@@ -20,4 +20,8 @@ await signApplication({
   identityValidation: false,
   batchCodesignCalls: true,
   optionsForFile: () => ({ entitlements, hardenedRuntime: true }),
+  // The computer use helper (Contents/Helpers) comes signed by scripts/build-computer-use-helper.sh
+  // and must keep that signature: re-signing it would make macOS treat it as a new app and drop its
+  // Accessibility and Screen Recording grants. The app's own seal still covers it as nested code.
+  ignore: (file: string) => file.startsWith(`${app.replace(/\/+$/, "")}/Contents/Helpers/`),
 });

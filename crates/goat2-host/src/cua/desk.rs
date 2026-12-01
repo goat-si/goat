@@ -61,6 +61,16 @@ pub fn resume_request_id(thread: &ThreadId, run: &RunId, paused_at: i64) -> Requ
     ))
 }
 
+/// The "allow computer use" request's id (G36): one per thread and run. Deterministic, so the
+/// screen dispatcher derives the needs_human handoff from a call's thread and run when the
+/// engine refuses computer_use_permission_pending (agreed with P3-S, no port change).
+pub fn permission_request_id(thread: &ThreadId, run: &RunId) -> RequestId {
+    RequestId::new(format!(
+        "cua_{}",
+        crate::util::stable_id(&[thread.as_str(), "cua.permissions", run.as_str()])
+    ))
+}
+
 fn attempt_id(base: &RequestId, attempt: u32) -> RequestId {
     if attempt == 0 {
         base.clone()
@@ -268,6 +278,18 @@ impl ApprovalDesk for HostDesk {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_permission_request_per_thread_and_run() {
+        let t = ThreadId::new("t");
+        let r = RunId::new("r");
+        let id = permission_request_id(&t, &r);
+        assert!(is_desk_request(&id));
+        assert_eq!(id, permission_request_id(&t, &r));
+        assert_ne!(id, permission_request_id(&t, &RunId::new("r2")));
+        assert_ne!(id, permission_request_id(&ThreadId::new("t2"), &r));
+        assert_ne!(id, request_id(&t, &r, "cua.permissions"));
+    }
 
     #[test]
     fn one_resume_request_per_thread_run_and_pause() {

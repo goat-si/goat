@@ -200,6 +200,25 @@ prepare_devbuild() {
 
 
 # Installs the .app at $1 (stamp already checked) to /Applications, quitting and relaunching a running one.
+# The embedded computer use helper (lane P3-U, G36) must be the build the app was stamped with: its
+# bundle id, the code directory hash and driver version stamped into the app's Info.plist before
+# signing (GOAT2ComputerUseHelperCDHash, GOAT2CuaDriverVersion), a strict deep signature, and that
+# driver. Checked on the build host after signing and again on the installing Mac after the copy.
+cu_helper_check() {
+  local app="$1" helper id cdhash want_cdhash want_driver driver
+  helper="$(find "$app/Contents/Helpers" -maxdepth 1 -name '*.app' 2>/dev/null | head -1)"
+  want_cdhash="$(/usr/libexec/PlistBuddy -c 'Print :GOAT2ComputerUseHelperCDHash' "$app/Contents/Info.plist" 2>/dev/null || true)"
+  want_driver="$(/usr/libexec/PlistBuddy -c 'Print :GOAT2CuaDriverVersion' "$app/Contents/Info.plist" 2>/dev/null || true)"
+  [[ -n "$helper" && -n "$want_cdhash" && -n "$want_driver" ]] || {
+    echo "the app carries no computer use helper or no helper stamp: not installing" >&2; return 1; }
+  id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$helper/Contents/Info.plist" 2>/dev/null || true)"
+  cdhash="$(codesign -dvvv "$helper" 2>&1 | sed -n 's/^CDHash=//p')"
+  driver="$(env -i "$helper/Contents/Resources/cua-driver/cua-driver" --version 2>&1 || true)"
+  [[ "$id" == "si.goat.goat2.dev.computer-use" && "$cdhash" == "$want_cdhash" \
+    && "$driver" == "cua-driver $want_driver" ]] && codesign --verify --strict --deep "$helper" \
+    || { echo "the embedded computer use helper is '$id' cdhash '$cdhash' driver '$driver' (expected si.goat.goat2.dev.computer-use, $want_cdhash, cua-driver $want_driver) or does not verify: not installing" >&2; return 1; }
+}
+
 install_app() {
   local src="$1" stamp="$2"
   local target="$INSTALL_DIR/$APP_NAME.app"
@@ -313,6 +332,7 @@ if [[ $INSTALL == 1 ]]; then
     # Files copied off another machine can carry quarantine; macOS would then refuse the ad-hoc app.
     xattr -cr "$FETCHED"
     codesign --verify --deep --strict "$FETCHED"
+    cu_helper_check "$FETCHED" || exit 1
     STAMP="$(/usr/libexec/PlistBuddy -c 'Print :GOAT2Commit' "$FETCHED/Contents/Info.plist")"
     STAMP_DIRTY="$(/usr/libexec/PlistBuddy -c 'Print :GOAT2Dirty' "$FETCHED/Contents/Info.plist")"
     if [[ "$STAMP" != "$SHA" || "$STAMP_DIRTY" != "false" ]]; then
@@ -473,6 +493,20 @@ echo "==> goat-cu cua-driver $CUA_DRIVER_VERSION"
 CUA_DRIVER_BIN="$("$REPO/scripts/fetch-cua-driver.sh")" \
   || { echo "the pinned cua-driver could not be fetched and proved: not building $APP_NAME" >&2; exit 1; }
 CUA_DRIVER_DIR="$(dirname "$CUA_DRIVER_BIN")"
+# Lane P3-U computer use helper (G36, owner 2026-12-01): "GOAT 2 Computer Use (Dev)" holds computer
+# use's Accessibility and Screen Recording grants and runs the pinned driver as its child (v1's GOAT
+# Computer Use.app, ADR-0023). scripts/build-computer-use-helper.sh builds it from
+# apps/desktop/native/computer-use-helper, signs it ad-hoc, and caches it by input hash in
+# ~/.cache/goat2/computer-use-helper/dev/, so an unchanged helper keeps its signature (and so its
+# grants) across GOAT 2 (Dev) rebuilds. It runs in place from Contents/Helpers (v1 runs ad-hoc
+# helpers in place) and is never re-signed by the app signing below.
+echo "==> computer use helper"
+CU_HELPER="$("$REPO/scripts/build-computer-use-helper.sh" --channel dev)" \
+  || { echo "the computer use helper could not be built: not building $APP_NAME" >&2; exit 1; }
+CU_HELPER_NAME="$(basename "$CU_HELPER")"
+CU_HELPER_ID="si.goat.goat2.dev.computer-use"
+CU_HELPER_CDHASH="$(codesign -dvvv "$CU_HELPER" 2>&1 | sed -n 's/^CDHash=//p')"
+[[ -n "$CU_HELPER_CDHASH" ]] || { echo "the computer use helper has no code directory hash: not building $APP_NAME" >&2; exit 1; }
 
 OUT="$REPO/build/goat2-dev"
 APP="$OUT/$APP_NAME.app"
@@ -500,6 +534,8 @@ plist "Delete :ElectronAsarIntegrity" "$INFO" 2>/dev/null || true
 plist "Add :GOAT2Commit string $SHA" "$INFO"
 plist "Add :GOAT2Dirty bool $DIRTY" "$INFO"
 plist "Add :GOAT2Branch string $BRANCH" "$INFO"
+plist "Add :GOAT2ComputerUseHelperCDHash string $CU_HELPER_CDHASH" "$INFO"
+plist "Add :GOAT2CuaDriverVersion string $CUA_DRIVER_VERSION" "$INFO"
 # Info.plist keys lifted from v1 scripts/build-desktop-artifact.ts (mac.extendInfo, mac.protocols)
 # and scripts/lib/mac-command-usage-descriptions.ts, with "GOAT" read as this app. Left out: the
 # web-browser document types and http/https handlers (no in-app browser in GOAT 2 yet) and the
@@ -558,6 +594,8 @@ cp "$HC_STAGE/LICENSE" "$HC_STAGE/THIRD-PARTY-NOTICES" "$RES/herdr-core/"
 install -m 755 "$CUA_DRIVER_BIN" "$RES/bin/cua-driver"
 mkdir -p "$RES/cua-driver"
 cp "$CUA_DRIVER_DIR/LICENSE" "$CUA_DRIVER_DIR/THIRD_PARTY_NOTICES.md" "$RES/cua-driver/"
+mkdir -p "$APP/Contents/Helpers"
+ditto "$CU_HELPER" "$APP/Contents/Helpers/$CU_HELPER_NAME"
 mkdir -p "$RES/engine-helper"
 cp "$HELPER_DEPLOY/package.json" "$RES/engine-helper/package.json"
 ditto "$HELPER_DEPLOY/dist" "$RES/engine-helper/dist"
@@ -595,6 +633,9 @@ HC_CHECK="$(env -i "$RES/bin/hc" --version 2>&1 || true)"
 CUA_CHECK="$(env -i "$RES/bin/cua-driver" --version 2>&1)" && [[ "$CUA_CHECK" == "cua-driver $CUA_DRIVER_VERSION" ]] \
   && codesign --verify --strict "$RES/bin/cua-driver" \
   || { echo "the bundled cua-driver reports '$CUA_CHECK' (expected 'cua-driver $CUA_DRIVER_VERSION') or is unsigned: not installing $APP_NAME" >&2; exit 1; }
+# The computer use helper must be the cached build, untouched by the app signing (same bundle id,
+# same code directory hash), intact (strict, deep), and carry the pinned driver.
+cu_helper_check "$APP" || exit 1
 # The screen-cell child must sit beside goat2-host, executable and signed with the bundle.
 [[ -x "$RES/bin/goat2-screen-cell" ]] && codesign --verify --strict "$RES/bin/goat2-screen-cell" \
   || { echo "the bundled goat2-screen-cell is missing or unsigned: not installing $APP_NAME" >&2; exit 1; }
