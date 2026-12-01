@@ -3037,6 +3037,8 @@ mod shutdown_tests {
         };
         let source = ThreadId::new("cleanup-source");
         store.create(&source, created.clone()).unwrap();
+        let send_source = ThreadId::new("cleanup-independent-send");
+        store.create(&send_source, created.clone()).unwrap();
         let key = "cleanup-stalled-key";
         let digest: String = Sha256::digest(key.as_bytes())
             .iter()
@@ -3101,10 +3103,19 @@ mod shutdown_tests {
         tokio::time::timeout(PAUSED_BOUND, pause.ready.notified())
             .await
             .expect("cleanup reached stalled git boundary");
-        let frame = serde_json::from_value(serde_json::json!({"type":"send_input", "reqId":"r", "clientRequestId":"independent-send", "threadId":source, "text":"hello", "mode":"followup"})).unwrap();
+        let frame = serde_json::from_value(serde_json::json!({"type":"send_input", "reqId":"r", "clientRequestId":"independent-send", "threadId":send_source, "text":"hello", "mode":"followup"})).unwrap();
         let result = tokio::time::timeout(PAUSED_BOUND, host.command(frame)).await;
         assert!(result.is_ok(), "send_input waited on stalled cleanup");
         assert!(result.unwrap().is_ok());
+        tokio::time::timeout(PAUSED_BOUND, async {
+            loop {
+                let lines = host.inner.store.read_after(&send_source, 0).unwrap();
+                if lines.iter().any(|line| matches!(&line.event, goat2_contracts::LogEvent::RunFinished(f) if f.outcome == goat2_contracts::RunOutcome::Completed)) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }).await.expect("independent send finished while cleanup was stalled");
         let waiting_ready = Arc::new(tokio::sync::Notify::new());
         CLAIM_WAIT_READY
             .lock()
@@ -3142,7 +3153,9 @@ mod shutdown_tests {
             .await
             .expect("same-key fork is released")
             .unwrap();
-        assert_eq!(reply.unwrap_err().reason, "not_available");
+        let error = reply.unwrap_err();
+        assert_eq!(error.reason, "not_available");
+        assert_eq!(error.message, "no eligible finished source run");
         assert!(host.inner.fork_cleanup_claims.lock().unwrap().is_empty());
         host.shutdown().await;
         GIT_DEADLINES.lock().unwrap().remove(dir.path());
