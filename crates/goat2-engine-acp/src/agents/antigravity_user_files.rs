@@ -146,27 +146,58 @@ fn link_rule_file(link: &Path, target: &Path) -> std::io::Result<()> {
 
 /// v1 `copyAntigravityUserRuleFiles` (antigravityUserRules.ts:13-64), for Windows where a link
 /// needs elevation: copies refresh each launch, and the record of each copy keeps a file the
-/// profile owns or edited untouched.
+/// profile owns or edited untouched. Never writes through a symlink or overwrites non-UTF-8 or
+/// unreadable profile files.
 pub fn copy_user_rule_files(profile: &Path, source: &Path) -> Vec<&'static str> {
     let mut warnings = Vec::new();
     let record = profile.join(RULE_COPIES_RECORD);
-    let read = |path: &Path| std::fs::read_to_string(path).ok();
-    let mut copies: BTreeMap<String, String> = read(&record)
+    let mut copies: BTreeMap<String, String> = std::fs::symlink_metadata(&record)
+        .ok()
+        .filter(|meta| !meta.file_type().is_symlink() && meta.is_file())
+        .and_then(|_| std::fs::read_to_string(&record).ok())
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default();
     for name in USER_RULE_FILES {
         let copy = profile.join(name);
-        let current = read(&copy);
-        if current.is_some() && current.as_ref() != copies.get(name) {
+        // Never traverse a symlinked subdirectory inside the profile (e.g. `config/`).
+        if let Some(parent) = copy.parent()
+            && parent != profile
+            && is_link(parent)
+        {
             copies.remove(name);
             continue;
         }
-        let Some(text) = read(&source.join(name)) else {
-            if current.is_some() && std::fs::remove_file(&copy).is_err() {
-                warnings.push("Antigravity user rules are not copied into the profile.");
+        let has_managed_copy = match std::fs::symlink_metadata(&copy) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Ok(meta) if !meta.file_type().is_symlink() && meta.is_file() => {
+                match std::fs::read_to_string(&copy) {
+                    Ok(text) if copies.get(name) == Some(&text) => true,
+                    // Edited, profile-owned, non-UTF-8 (e.g. UTF-16), or unreadable: preserve.
+                    Ok(_) | Err(_) => {
+                        copies.remove(name);
+                        continue;
+                    }
+                }
             }
-            copies.remove(name);
-            continue;
+            // Symlink (dangling or live), directory, special file, or metadata error: never touch.
+            Ok(_) | Err(_) => {
+                copies.remove(name);
+                continue;
+            }
+        };
+        let text = match std::fs::read_to_string(source.join(name)) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if has_managed_copy && std::fs::remove_file(&copy).is_err() {
+                    warnings.push("Antigravity user rules are not copied into the profile.");
+                }
+                copies.remove(name);
+                continue;
+            }
+            Err(_) => {
+                warnings.push("Antigravity user rules are not copied into the profile.");
+                continue;
+            }
         };
         let written = copy
             .parent()
@@ -179,9 +210,17 @@ pub fn copy_user_rule_files(profile: &Path, source: &Path) -> Vec<&'static str> 
             Err(_) => warnings.push("Antigravity user rules are not copied into the profile."),
         }
     }
-    let written = serde_json::to_string(&copies)
-        .map_err(std::io::Error::other)
-        .and_then(|text| std::fs::write(&record, text));
+    let record_blocked = std::fs::symlink_metadata(&record)
+        .is_ok_and(|meta| meta.file_type().is_symlink() || !meta.is_file());
+    let written = if record_blocked {
+        Err(std::io::Error::other(
+            "rule copy record is not a regular file",
+        ))
+    } else {
+        serde_json::to_string(&copies)
+            .map_err(std::io::Error::other)
+            .and_then(|text| std::fs::write(&record, text))
+    };
     if written.is_err() {
         warnings.push("Antigravity rule copy record could not be written.");
     }
@@ -547,6 +586,86 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(fresh.join("AGENTS.md")).unwrap(),
             "mine"
+        );
+    }
+
+    /// Review P1: Windows rule copies never write through symlinks (dangling, live, or record) and
+    /// never overwrite non-UTF-8 / UTF-16 profile files or delete copies on unreadable sources.
+    #[test]
+    fn windows_copies_preserve_non_utf8_and_unreadable_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("gemini");
+        let profile = dir.path().join("profile");
+        std::fs::create_dir_all(&profile).unwrap();
+
+        // UTF-16LE profile-owned file must never be mistaken for absent and overwritten.
+        let utf16 = [0xFFu8, 0xFE, b'm', 0, b'i', 0, b'n', 0, b'e', 0];
+        std::fs::write(profile.join("AGENTS.md"), utf16).unwrap();
+        write(&source.join("AGENTS.md"), "from-source");
+        write(&source.join("GEMINI.md"), "g1");
+        copy_user_rule_files(&profile, &source);
+        assert_eq!(std::fs::read(profile.join("AGENTS.md")).unwrap(), utf16);
+        assert_eq!(
+            std::fs::read_to_string(profile.join("GEMINI.md")).unwrap(),
+            "g1"
+        );
+
+        // If the source becomes non-UTF-8, warn and leave GOAT's existing copy alone.
+        std::fs::write(source.join("GEMINI.md"), [0xFFu8, 0xFE, b'x', 0]).unwrap();
+        let warnings = copy_user_rule_files(&profile, &source);
+        assert!(!warnings.is_empty());
+        assert_eq!(
+            std::fs::read_to_string(profile.join("GEMINI.md")).unwrap(),
+            "g1"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn windows_copies_never_write_through_or_remove_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("gemini");
+        let profile = dir.path().join("profile");
+        std::fs::create_dir_all(profile.join("config")).unwrap();
+
+        // 1. Dangling symlink at copy path: target outside profile must never be created.
+        let outside_dangling = dir.path().join("outside-dangling.md");
+        std::os::unix::fs::symlink(&outside_dangling, profile.join("AGENTS.md")).unwrap();
+        write(&source.join("AGENTS.md"), "from-source");
+
+        // 2. Live symlink at copy path whose content matches the saved copy record: must never be
+        //    written through on source update or unlinked when source disappears.
+        let outside_live = dir.path().join("outside-live.json");
+        std::fs::write(&outside_live, "v1").unwrap();
+        std::os::unix::fs::symlink(&outside_live, profile.join("config/skills.json")).unwrap();
+        write(
+            &profile.join(RULE_COPIES_RECORD),
+            r#"{"config/skills.json":"v1"}"#,
+        );
+        write(&source.join("config/skills.json"), "v2");
+
+        copy_user_rule_files(&profile, &source);
+        assert!(!outside_dangling.exists());
+        assert!(is_link(&profile.join("AGENTS.md")));
+        assert_eq!(std::fs::read_to_string(&outside_live).unwrap(), "v1");
+        assert!(is_link(&profile.join("config/skills.json")));
+
+        std::fs::remove_file(source.join("config/skills.json")).unwrap();
+        copy_user_rule_files(&profile, &source);
+        assert!(is_link(&profile.join("config/skills.json")));
+        assert_eq!(std::fs::read_to_string(&outside_live).unwrap(), "v1");
+
+        // 3. Symlink at the copy-record path must never be written through.
+        let outside_record = dir.path().join("outside-record.json");
+        std::fs::remove_file(profile.join(RULE_COPIES_RECORD)).unwrap();
+        std::os::unix::fs::symlink(&outside_record, profile.join(RULE_COPIES_RECORD)).unwrap();
+        let warnings = copy_user_rule_files(&profile, &source);
+        assert!(!outside_record.exists());
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("rule copy record could not be written")),
+            "{warnings:?}"
         );
     }
 }
