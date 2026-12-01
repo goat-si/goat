@@ -173,7 +173,6 @@ import {
 } from "./canonicalPreparation.ts";
 import { healthyServingEntry, makeAppServerSessionFallback } from "./sessionFallback.ts";
 import {
-  SshPreparationAdmission,
   SshPreparationPriority,
   SshPreparationWaitObserver,
   type SshPreparationStats,
@@ -3500,13 +3499,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     if (closed || ensureSuperseded(ticket) || generations.get(knownKey) !== requestGeneration)
       return yield* supersededPreparation();
     if (requestOptions?.installation !== "existing-only") yield* startRetry;
-    const baseResolved = yield* Effect.flatMap(SshPreparationAdmission, (admission) =>
-      admission.admit(
-        knownKey,
-        resolveSshTarget(target.alias || target.hostname, target),
-        "host-download",
-      ),
-    ).pipe(
+    const baseResolved = yield* resolveSshTarget(target.alias || target.hostname, target).pipe(
       Effect.tapError((error) =>
         Effect.suspend(() =>
           !closed && !ensureSuperseded(ticket) && generations.get(knownKey) === requestGeneration
@@ -3588,13 +3581,8 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
       reuseWhileRefreshPending: requestOptions?.reuseWhileRefreshPending === true,
     };
     const onHostAnswered = yield* SshHostAnswered;
-    const canonicalHostKey = existingOnly(preparationOptions)
-      ? undefined
-      : yield* resolveCanonicalHostKey(resolvedTarget, options.resolveCanonicalHostKey);
     const requestedVersionKey =
       runner?.archiveVersion?.trim() ?? runner?.nodeScriptPath?.trim() ?? "";
-    const canonicalPrepKey =
-      canonicalHostKey === undefined ? undefined : `${canonicalHostKey}\0${requestedVersionKey}`;
     const admissionLane = preparationAdmissionLane(runner, preparationOptions);
     const context = (yield* Effect.context<SshEnvironmentEffectContext>()).pipe(
       Context.omit(Scope.Scope, SshHostAnswered, SshReconnectCost),
@@ -3630,8 +3618,21 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
           );
         }).pipe(Effect.provide(context)),
       prepare: (report) =>
-        canonicalPreparations
-          .run(
+        Effect.gen(function* () {
+          const skipCanonicalCoalescing =
+            existingOnly(preparationOptions) ||
+            (healthyServingEntry(tunnels, key) !== undefined &&
+              preparationOptions.refreshRuntime !== true &&
+              preparationOptions.confirmReplacement !== true &&
+              !pendingReplacements.has(key));
+          const canonicalHostKey = skipCanonicalCoalescing
+            ? undefined
+            : yield* resolveCanonicalHostKey(resolvedTarget, options.resolveCanonicalHostKey);
+          const canonicalPrepKey =
+            canonicalHostKey === undefined
+              ? undefined
+              : `${canonicalHostKey}\0${requestedVersionKey}`;
+          return yield* canonicalPreparations.run(
             canonicalPrepKey,
             () => (generations.get(key) ?? 0) === admittedGeneration,
             withAdmittedTargetLock(
@@ -3726,18 +3727,18 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
               }),
               admissionLane,
             ),
-          )
-          .pipe(
-            withReconnectCost,
-            Effect.provideService(SshHostAnswered, report.onHostAnswered),
-            Effect.provideService(SshReconnectCost, null),
-            Effect.provide(context),
-            Effect.annotateLogs({
-              key,
-              generation: admittedGeneration,
-              operationId: report.operationId,
-            }),
-          ),
+          );
+        }).pipe(
+          withReconnectCost,
+          Effect.provideService(SshHostAnswered, report.onHostAnswered),
+          Effect.provideService(SshReconnectCost, null),
+          Effect.provide(context),
+          Effect.annotateLogs({
+            key,
+            generation: admittedGeneration,
+            operationId: report.operationId,
+          }),
+        ),
     });
     return yield* finishEnsureEnvironment(lease.value, ticket, requestOptions);
   });
@@ -4319,7 +4320,8 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     });
     const lockFreeFastPath =
       sessionOptions.requireReady !== true &&
-      (existingOnly(sessionOptions) || healthyServingEntry(tunnels, key) !== undefined);
+      (existingOnly(sessionOptions) ||
+        (!pendingReplacements.has(key) && healthyServingEntry(tunnels, key) !== undefined));
     return yield* (
       sessionOptions.requireReady === true
         ? withIdleTargetLock(key, target, issueWith(false))
@@ -4387,7 +4389,10 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
             }),
         ),
       );
-    if (existingOnly(sessionOptions) || healthyServingEntry(tunnels, key) !== undefined) {
+    if (
+      existingOnly(sessionOptions) ||
+      (!pendingReplacements.has(key) && healthyServingEntry(tunnels, key) !== undefined)
+    ) {
       return yield* issueWith(true);
     }
     return yield* withTargetLock(key, issueWith(false));

@@ -402,18 +402,46 @@ describe("runWhenIdle", () => {
 });
 
 describe("shouldStageServerBeforeUpdate", () => {
-  it("stages any server advertising serverUpdateStaging unless already pre-staged", () => {
+  it("stages boot-service servers waiting on providers or running threads unless already pre-staged", () => {
     expect(
-      shouldStageServerBeforeUpdate({ serverUpdateStaging: true, alreadyPreStaged: false }),
+      shouldStageServerBeforeUpdate({
+        selfUpdate: "boot-service",
+        waitingBeforeActivation: true,
+        serverUpdateStaging: true,
+        alreadyPreStaged: false,
+      }),
     ).toBe(true);
     expect(
-      shouldStageServerBeforeUpdate({ serverUpdateStaging: true, alreadyPreStaged: true }),
+      shouldStageServerBeforeUpdate({
+        selfUpdate: "boot-service",
+        waitingBeforeActivation: true,
+        serverUpdateStaging: true,
+        alreadyPreStaged: true,
+      }),
     ).toBe(false);
     expect(
-      shouldStageServerBeforeUpdate({ serverUpdateStaging: false, alreadyPreStaged: false }),
+      shouldStageServerBeforeUpdate({
+        selfUpdate: "boot-service",
+        waitingBeforeActivation: false,
+        serverUpdateStaging: true,
+        alreadyPreStaged: false,
+      }),
     ).toBe(false);
     expect(
-      shouldStageServerBeforeUpdate({ serverUpdateStaging: undefined, alreadyPreStaged: false }),
+      shouldStageServerBeforeUpdate({
+        selfUpdate: "desktop-managed",
+        waitingBeforeActivation: true,
+        serverUpdateStaging: true,
+        alreadyPreStaged: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldStageServerBeforeUpdate({
+        selfUpdate: "boot-service",
+        waitingBeforeActivation: true,
+        serverUpdateStaging: false,
+        alreadyPreStaged: false,
+      }),
     ).toBe(false);
   });
 });

@@ -206,6 +206,15 @@ describe("formatPreStageProgress", () => {
         inFlight: 0,
       }),
     ).toBe("20/20 hosts prepared");
+    expect(
+      formatPreStageProgress({
+        version: "0.0.51",
+        total: 3,
+        prepared: 1,
+        failed: 2,
+        inFlight: 0,
+      }),
+    ).toBe("1/3 hosts prepared (2 failed)");
   });
 });
 

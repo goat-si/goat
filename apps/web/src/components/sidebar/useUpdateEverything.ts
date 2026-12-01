@@ -366,6 +366,8 @@ export function useUpdateEverything(
           const serverUpdateStaging = machines.find((machine) => machine.environmentId === key)
             ?.serverConfig?.environment.capabilities.serverUpdateStaging;
           const stage = shouldStageServerBeforeUpdate({
+            selfUpdate: server.selfUpdate,
+            waitingBeforeActivation: providerIds.size > 0 || (runningThreads.get(key) ?? 0) > 0,
             serverUpdateStaging,
             alreadyPreStaged: isEnvironmentPreStaged(key, server.targetVersion),
           })

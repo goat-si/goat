@@ -265,7 +265,7 @@ function SidebarUpdateControl({ placement }: { placement: SidebarUpdatePlacement
   const downloadedVersion =
     isElectron && state?.status === "downloaded" ? state.downloadedVersion : null;
   const preStageProgress = useUpdatePreStaging(downloadedVersion);
-  const preStageLabel = formatPreStageProgress(preStageProgress);
+  const preStageLabel = formatPreStageProgress(preStageProgress, gt);
   const everything = useUpdateEverything(localUpdateVersion, state?.channel ?? null);
   const checkProviderUpdates = useCheckProviderUpdates();
   const runsEverything = everything.hasUpdates && !isDownloading;

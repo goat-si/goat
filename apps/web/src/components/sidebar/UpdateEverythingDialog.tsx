@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { useGT } from "gt-react";
 import type { EnvironmentId, OpenCodexUpdateStatus } from "@goat/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
@@ -184,7 +185,8 @@ export function UpdateDialogView({
   readonly checkFailures?: ReadonlyArray<string>;
   readonly preStageProgress?: UpdatePreStagingProgress | null;
 }) {
-  const preStageLabel = formatPreStageProgress(preStageProgress);
+  const gt = useGT();
+  const preStageLabel = formatPreStageProgress(preStageProgress, gt);
   const tabs: Record<UpdateTab, UpdateDialogTab> = { app, runtimes };
   const [tab, setTab] = useState<UpdateTab>(() =>
     selectedRows(app, new Set()).length === 0 && selectedRows(runtimes, new Set()).length > 0

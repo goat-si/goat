@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { gtFallback } from "gt-react";
 import {
   connectionRoutes,
   penRouteOwner,
@@ -20,6 +21,7 @@ import { useCliReleasePublished } from "~/state/npmRelease";
 import { environmentUpdateStatesAtom, serverEnvironment } from "~/state/server";
 import { environmentSessionStatesAtom } from "~/state/session";
 import { resolveServerSelfUpdateCapability, resolveVersionMismatch } from "~/versionSkew";
+import type { DesktopUpdateTranslate } from "../desktopUpdate.logic";
 import { canUpdateServer } from "../ServerUpdateAction";
 import { savedConnectionSshRoute } from "../settings/ConnectionsSettings.logic";
 
@@ -148,10 +150,25 @@ export function collectPreStageTargets(
   return targets;
 }
 
-export function formatPreStageProgress(progress: UpdatePreStagingProgress | null): string | null {
+export function formatPreStageProgress(
+  progress: UpdatePreStagingProgress | null,
+  gt: DesktopUpdateTranslate = gtFallback,
+): string | null {
   if (progress === null || progress.total === 0) return null;
-  const noun = progress.total === 1 ? "host" : "hosts";
-  return `${progress.prepared}/${progress.total} ${noun} prepared`;
+  const base =
+    progress.total === 1
+      ? gt("{prepared}/{total} host prepared", {
+          prepared: progress.prepared,
+          total: progress.total,
+        })
+      : gt("{prepared}/{total} hosts prepared", {
+          prepared: progress.prepared,
+          total: progress.total,
+        });
+  if (progress.failed > 0 && progress.inFlight === 0) {
+    return gt("{base} ({failed} failed)", { base, failed: progress.failed });
+  }
+  return base;
 }
 
 interface PreStageHostRecord {

@@ -345,10 +345,17 @@ export function updateButtonLabel(count: number): string {
 }
 
 export function shouldStageServerBeforeUpdate(input: {
+  readonly selfUpdate: ServerUpdateTarget["selfUpdate"];
+  readonly waitingBeforeActivation: boolean;
   readonly serverUpdateStaging: boolean | undefined;
   readonly alreadyPreStaged: boolean;
 }): boolean {
-  return input.serverUpdateStaging === true && !input.alreadyPreStaged;
+  return (
+    input.selfUpdate === "boot-service" &&
+    input.waitingBeforeActivation &&
+    input.serverUpdateStaging === true &&
+    !input.alreadyPreStaged
+  );
 }
 
 /**

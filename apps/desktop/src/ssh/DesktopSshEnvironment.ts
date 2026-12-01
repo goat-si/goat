@@ -361,32 +361,35 @@ export const make = Effect.gen(function* () {
 });
 
 export const layer = (options: DesktopSshEnvironmentLayerOptions = {}) =>
-  Layer.effect(DesktopSshEnvironment, make).pipe(
-    Layer.provide(
-      // The remote server is shared with other clients (agent dispatch, other
-      // desktops) and owns their running threads, so closing this app's tunnel
-      // never stops it.
-      SshTunnel.SshEnvironmentManager.layer({
-        leaveRemoteServerRunning: true,
-        ...(options.resolveCliRunner === undefined
-          ? {}
-          : { resolveCliRunner: options.resolveCliRunner }),
-        resolveCanonicalHostKey: (target) =>
-          Effect.gen(function* () {
-            const alias = target.alias.trim();
-            if (alias === "") return undefined;
-            const exact = PEN_EXACT_ALIAS.exec(alias);
-            if (exact !== null) return `pen-node:${exact[1]}`;
-            const penMembers = yield* DesktopPenMembers.DesktopPenMembers;
-            const state = yield* penMembers.state.pipe(Effect.orElseSucceed(() => undefined));
-            if (state?.kind !== "ready") return undefined;
-            const member = state.members.find(
-              (entry) =>
-                `pen-${entry.nodeId}` === alias ||
-                (entry.name.trim() !== "" && `pen-${entry.name.trim()}` === alias),
-            );
-            return member === undefined ? undefined : `pen-node:${member.nodeId}`;
+  Layer.unwrap(
+    Effect.map(DesktopPenMembers.DesktopPenMembers, (penMembers) =>
+      Layer.effect(DesktopSshEnvironment, make).pipe(
+        Layer.provide(
+          // The remote server is shared with other clients (agent dispatch, other
+          // desktops) and owns their running threads, so closing this app's tunnel
+          // never stops it.
+          SshTunnel.SshEnvironmentManager.layer({
+            leaveRemoteServerRunning: true,
+            ...(options.resolveCliRunner === undefined
+              ? {}
+              : { resolveCliRunner: options.resolveCliRunner }),
+            resolveCanonicalHostKey: (target) =>
+              Effect.gen(function* () {
+                const alias = target.alias.trim();
+                if (alias === "") return undefined;
+                const exact = PEN_EXACT_ALIAS.exec(alias);
+                if (exact !== null) return `pen-node:${exact[1]}`;
+                const state = yield* penMembers.state.pipe(Effect.orElseSucceed(() => undefined));
+                if (state?.kind !== "ready") return undefined;
+                const member = state.members.find(
+                  (entry) =>
+                    `pen-${entry.nodeId}` === alias ||
+                    (entry.name.trim() !== "" && `pen-${entry.name.trim()}` === alias),
+                );
+                return member === undefined ? undefined : `pen-node:${member.nodeId}`;
+              }),
           }),
-      }),
+        ),
+      ),
     ),
   );

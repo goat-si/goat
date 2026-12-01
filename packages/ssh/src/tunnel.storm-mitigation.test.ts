@@ -15,6 +15,7 @@ import { HttpClient } from "effect/http";
 import { ChildProcessSpawner } from "effect/process";
 
 import * as SshAuth from "./auth.ts";
+import { makeCanonicalPreparations, preparationAdmissionLane } from "./canonicalPreparation.ts";
 import { makeSshPreparationAdmission, SshPreparationAdmission } from "./preparationAdmission.ts";
 import {
   ARCHIVE,
@@ -492,5 +493,69 @@ describe("SSH update storm mitigations", () => {
           Effect.scoped,
         );
       }).pipe(Effect.provide(nodeLayer), Effect.scoped),
+  );
+
+  it.effect(
+    "keeps interruption enabled for a canonical preparation waiter after it becomes the holder",
+    () =>
+      Effect.gen(function* () {
+        const gate = makeCanonicalPreparations(() => false);
+        const releaseFirst = yield* Deferred.make<void>();
+        const secondStarted = yield* Deferred.make<void>();
+        const first = yield* gate
+          .run("pen-node:a", () => true, Deferred.await(releaseFirst))
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        const second = yield* gate
+          .run(
+            "pen-node:a",
+            () => true,
+            Deferred.succeed(secondStarted, undefined).pipe(Effect.andThen(Effect.never)),
+          )
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.succeed(releaseFirst, undefined);
+        yield* Fiber.join(first);
+        yield* Deferred.await(secondStarted);
+        // Must interrupt immediately rather than hanging in an uninterruptible retry mask.
+        yield* Fiber.interrupt(second);
+        // After interruption, the canonical key must be released for subsequent callers.
+        const next = yield* gate.run("pen-node:a", () => true, Effect.succeed("ok"));
+        assert.equal(next, "ok");
+      }),
+  );
+
+  it.effect(
+    "routes mirrors and unpublishable versions to upload lane instead of holding host-download slots",
+    () =>
+      Effect.sync(() => {
+        assert.equal(
+          preparationAdmissionLane({
+            hostDownload: true,
+            archiveVersion: "0.1.18-nightly.20261201.425",
+          }),
+          "host-download",
+        );
+        assert.equal(
+          preparationAdmissionLane({
+            hostDownload: true,
+            archiveVersion: "0.1.18-nightly.20261201.425",
+            releaseBaseUrl: "https://mirror.example.com",
+          }),
+          "upload",
+        );
+        assert.equal(
+          preparationAdmissionLane({
+            hostDownload: true,
+            archiveVersion: "0.0.0-dev",
+          }),
+          "upload",
+        );
+        assert.equal(
+          preparationAdmissionLane(
+            { hostDownload: false, archiveVersion: "0.0.0-dev" },
+            { installation: "existing-only" },
+          ),
+          "host-download",
+        );
+      }),
   );
 });

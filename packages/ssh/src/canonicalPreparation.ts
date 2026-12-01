@@ -1,4 +1,5 @@
 import type { DesktopSshEnvironmentTarget } from "@goat/contracts";
+import { isPublishableCliReleaseVersion } from "@goat/shared/cliRelease";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 
@@ -16,10 +17,17 @@ export type CanonicalHostKeyResolver = (
 export const preparationAdmissionLane = (
   runner: RemoteGoatRunnerOptions | undefined,
   requestOptions?: { readonly installation?: "existing-only" },
-): SshPreparationLane =>
-  runner?.hostDownload === true || existingOnly(runner) || existingOnly(requestOptions)
-    ? "host-download"
-    : "upload";
+): SshPreparationLane => {
+  if (existingOnly(runner) || existingOnly(requestOptions)) return "host-download";
+  if (
+    runner?.hostDownload === true &&
+    (runner.releaseBaseUrl?.trim() ?? "") === "" &&
+    isPublishableCliReleaseVersion(runner.archiveVersion?.trim() ?? "")
+  ) {
+    return "host-download";
+  }
+  return "upload";
+};
 
 export const resolveCanonicalHostKey = Effect.fn("ssh/canonicalPreparation.resolveKey")(function* (
   resolvedTarget: DesktopSshEnvironmentTarget,
@@ -51,13 +59,20 @@ export function makeCanonicalPreparations(isClosed: () => boolean) {
     effect: Effect.Effect<A, E, R>,
   ): Effect.Effect<A, E | SshEnsureSupersededError, R> => {
     if (canonicalPrepKey === undefined) return effect;
-    return Effect.uninterruptibleMask((restore) =>
-      Effect.suspend(() => {
+    return Effect.suspend(() => {
+      if (isClosed() || !isCurrent()) return Effect.fail(supersededPreparation());
+      const existing = active.get(canonicalPrepKey);
+      if (existing !== undefined) {
+        return Deferred.await(existing).pipe(
+          Effect.andThen(run(canonicalPrepKey, isCurrent, effect)),
+        );
+      }
+      return Effect.uninterruptibleMask((restore) => {
         if (isClosed() || !isCurrent()) return Effect.fail(supersededPreparation());
-        const existing = active.get(canonicalPrepKey);
-        if (existing !== undefined) {
-          return restore(Deferred.await(existing)).pipe(
-            Effect.andThen(run(canonicalPrepKey, isCurrent, effect)),
+        const raced = active.get(canonicalPrepKey);
+        if (raced !== undefined) {
+          return restore(
+            Deferred.await(raced).pipe(Effect.andThen(run(canonicalPrepKey, isCurrent, effect))),
           );
         }
         const done = Deferred.makeUnsafe<void>();
@@ -69,8 +84,8 @@ export function makeCanonicalPreparations(isClosed: () => boolean) {
             }).pipe(Effect.andThen(Deferred.succeed(done, undefined))),
           ),
         );
-      }),
-    );
+      });
+    });
   };
   return { run };
 }

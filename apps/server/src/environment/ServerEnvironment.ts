@@ -250,25 +250,26 @@ export const make = Effect.gen(function* () {
   const readSshRuntimeStaging =
     serverSelfUpdate !== null
       ? Effect.succeed(false)
-      : Option.isSome(sshRuntime)
-        ? sshRuntime.value.supported
-          ? sshRuntime.value.owned.pipe(Effect.orElseSucceed(() => false))
-          : Effect.succeed(false)
-        : fallbackSshSupported
-          ? Effect.all([
-              fileSystem
-                .readFileString(path.join(sshLaunchStateDir, "pid"))
-                .pipe(Effect.orElseSucceed(() => undefined)),
-              fileSystem
-                .readFileString(path.join(sshLaunchStateDir, "managed"))
-                .pipe(Effect.orElseSucceed(() => undefined)),
-            ]).pipe(
-              Effect.map(
-                ([pidFile, managed]) =>
-                  pidFile?.trim() === String(process.pid) && managed?.trim() === "managed",
-              ),
-            )
-          : Effect.succeed(false);
+      : (Option.isSome(sshRuntime)
+          ? sshRuntime.value.supported
+            ? sshRuntime.value.owned.pipe(Effect.orElseSucceed(() => false))
+            : Effect.succeed(false)
+          : fallbackSshSupported
+            ? Effect.all([
+                fileSystem
+                  .readFileString(path.join(sshLaunchStateDir, "pid"))
+                  .pipe(Effect.orElseSucceed(() => undefined)),
+                fileSystem
+                  .readFileString(path.join(sshLaunchStateDir, "managed"))
+                  .pipe(Effect.orElseSucceed(() => undefined)),
+              ]).pipe(
+                Effect.map(
+                  ([pidFile, managed]) =>
+                    pidFile?.trim() === String(process.pid) && managed?.trim() === "managed",
+                ),
+              )
+            : Effect.succeed(false)
+        ).pipe(Effect.timeoutOption("500 millis"), Effect.map(Option.getOrElse(() => false)));
   // The desktop reports whether it can install updates; requests travel over its control fd.
   const desktopAppUpdate =
     serverSelfUpdate === "desktop-managed" &&
