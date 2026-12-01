@@ -1,4 +1,4 @@
-import type { MemoryStatus } from "../../host/memory.ts";
+import type { MemoryStatusSnapshot } from "../../host/memory.ts";
 import { Button, FAINT, INK, LINE, MUTED, Toggle, text } from "../../providers/ui.tsx";
 import {
   derivePeerRows,
@@ -8,7 +8,7 @@ import {
 } from "./memoryViewModel.ts";
 
 export interface MemorySyncPanelProps {
-  readonly status: MemoryStatus;
+  readonly status: MemoryStatusSnapshot;
   readonly nowMs?: number | undefined;
   readonly disconnected?: boolean | undefined;
   readonly toggleSaving: boolean;
@@ -87,17 +87,9 @@ export function MemorySyncPanel({
   onRebuildIndex,
   onOpenConflicts,
 }: MemorySyncPanelProps) {
-  const peerRows = derivePeerRows(status.peers, nowMs);
-  const indexInfo = describeIndexState(status.index);
-  const lastCleanupLabel = status.lastGcAt ? formatRelativeMemoryTime(status.lastGcAt, nowMs) : null;
-  const lastIndexLabel = status.lastIndexBuildAt
-    ? formatRelativeMemoryTime(status.lastIndexBuildAt, nowMs)
-    : null;
-  const progress = status.index.progress;
-  const buildingLabel =
-    progress && progress.total > 0
-      ? `Building search index (${progress.done} / ${progress.total})`
-      : "Building search index…";
+  const peerRows = derivePeerRows(status.sync.peers, nowMs);
+  const indexInfo = describeIndexState(status.indexState, status.indexError);
+  const updatedLabel = formatRelativeMemoryTime(status.updatedAt, nowMs);
 
   return (
     <section
@@ -128,7 +120,7 @@ export function MemorySyncPanel({
         />
       </div>
 
-      {status.conflicts > 0 ? (
+      {status.conflictCount > 0 ? (
         <div
           role="status"
           data-memory-conflicts-alert=""
@@ -145,12 +137,12 @@ export function MemorySyncPanel({
           }}
         >
           <span style={text(12, "var(--goat2-status-warn, #C27A0E)", 500)}>
-            {status.conflicts === 1
+            {status.conflictCount === 1
               ? "1 file has conflicting edits across devices."
-              : `${status.conflicts} files have conflicting edits across devices.`}
+              : `${status.conflictCount} files have conflicting edits across devices.`}
           </span>
           <Button onClick={onOpenConflicts}>
-            Review conflicts ({status.conflicts})
+            Review conflicts ({status.conflictCount})
           </Button>
         </div>
       ) : null}
@@ -179,17 +171,15 @@ export function MemorySyncPanel({
               {status.deviceId}
             </code>
 
-            {lastCleanupLabel ? (
-              <>
-                <span style={text(12, FAINT)}>Last cleanup</span>
-                <span style={text(12, MUTED)}>{lastCleanupLabel}</span>
-              </>
-            ) : null}
+            <span style={text(12, FAINT)}>Status updated</span>
+            <span style={text(12, MUTED)}>{updatedLabel}</span>
 
-            {lastIndexLabel ? (
+            {status.sync.snapshotNeeded ? (
               <>
-                <span style={text(12, FAINT)}>Last indexed</span>
-                <span style={text(12, MUTED)}>{lastIndexLabel}</span>
+                <span style={text(12, FAINT)}>Sync refresh</span>
+                <span style={text(12, "var(--goat2-status-warn, #C27A0E)", 500)}>
+                  A full refresh is needed for one or more devices.
+                </span>
               </>
             ) : null}
           </div>
@@ -241,7 +231,7 @@ export function MemorySyncPanel({
                     </tr>
                   ) : (
                     peerRows.map((peer) => (
-                      <tr key={peer.nodeId} data-memory-peer-row={peer.deviceId}>
+                      <tr key={peer.key} data-memory-peer-row={peer.deviceId}>
                         <td style={{ padding: "9px 8px 9px 0", borderBottom: `1px solid ${LINE}`, verticalAlign: "top" }}>
                           <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
                             <span style={text(12, INK, 500)}>{peer.name}</span>
@@ -318,45 +308,32 @@ export function MemorySyncPanel({
             data-memory-index-progress=""
             style={{
               display: "flex",
-              flexDirection: "column",
-              gap: 5,
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
               backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
               border: "1px solid var(--goat2-border, #ECECEC)",
               borderRadius: 8,
               padding: "8px 10px",
             }}
           >
-            <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-              <span style={text(12, INK, 500)}>{buildingLabel}</span>
-              {indexInfo.progressPercent !== null ? (
-                <span style={text(12, MUTED)}>{indexInfo.progressPercent}%</span>
-              ) : null}
-            </div>
-            {indexInfo.progressPercent !== null ? (
-              <div
-                role="progressbar"
-                aria-label="Search index rebuild progress"
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={indexInfo.progressPercent}
-                style={{
-                  width: "100%",
-                  height: 6,
-                  borderRadius: 999,
-                  backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-                  overflow: "hidden",
-                }}
-              >
-                <div
-                  style={{
-                    width: `${indexInfo.progressPercent}%`,
-                    height: "100%",
-                    borderRadius: 999,
-                    backgroundColor: "var(--goat2-accent-blue, #0169CC)",
-                  }}
-                />
-              </div>
-            ) : null}
+            <span style={text(12, INK, 500)}>Building search index…</span>
+          </div>
+        ) : null}
+
+        {indexInfo.isError ? (
+          <div
+            role="alert"
+            data-memory-index-error=""
+            style={{
+              backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+              border: "1px solid var(--goat2-danger, #D83A3A)",
+              borderRadius: 8,
+              padding: "8px 10px",
+              ...text(12, "var(--goat2-danger, #D83A3A)", 500),
+            }}
+          >
+            {indexInfo.errorText ?? "Search index needs to be rebuilt."}
           </div>
         ) : null}
 

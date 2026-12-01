@@ -1,9 +1,9 @@
-import type { MemoryStatus } from "../../host/memory.ts";
+import type { MemoryStatusSnapshot } from "../../host/memory.ts";
 import { INK, MUTED, text } from "../../providers/ui.tsx";
 import { deriveStorageMeters, type MemoryStorageBarItem } from "./memoryViewModel.ts";
 
 export interface MemoryStorageMeterProps {
-  readonly status: MemoryStatus;
+  readonly status: MemoryStatusSnapshot;
 }
 
 function barFillColor(tone: MemoryStorageBarItem["tone"]): string {

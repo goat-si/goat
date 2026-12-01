@@ -1,12 +1,17 @@
 import { useState, type CSSProperties } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import type { MemoryReadFileResult } from "../../host/memory.ts";
+import type { MemoryFileDocument } from "../../host/memory.ts";
 import { Button, FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
-import { extractMarkdownHistoryLines, formatRelativeMemoryTime } from "./memoryViewModel.ts";
+import {
+  extractMarkdownHistoryLines,
+  formatMemoryBytes,
+  formatRelativeMemoryTime,
+  summarizeHistoryEntry,
+} from "./memoryViewModel.ts";
 
 export interface MemoryFileViewProps {
-  readonly file: MemoryReadFileResult | null;
+  readonly file: MemoryFileDocument | null;
   readonly loading: boolean;
   readonly loadingHistory: boolean;
   readonly error: string | null;
@@ -15,7 +20,8 @@ export interface MemoryFileViewProps {
   readonly onToggleHistory: () => void;
   readonly onEdit: () => void;
   readonly onForgetFile: () => void;
-  readonly onForgetHistoryLine: (lineText: string, entryId?: string) => void;
+  readonly onForgetHistoryLine: (sentence: string) => void;
+  readonly onSelectFile?: ((path: string) => void) | undefined;
 }
 
 const REMARK_PLUGINS = [remarkGfm];
@@ -181,6 +187,7 @@ export function MemoryFileView({
   onEdit,
   onForgetFile,
   onForgetHistoryLine,
+  onSelectFile,
 }: MemoryFileViewProps) {
   const [activeHistoryId, setActiveHistoryId] = useState<string | null>(null);
 
@@ -251,7 +258,8 @@ export function MemoryFileView({
             {file.path}
           </code>
           <span style={text(12, FAINT)}>
-            Updated {updatedLabel} · {file.updatedBy}
+            Updated {updatedLabel} · {formatMemoryBytes(file.bytes)} ·{" "}
+            {file.synced ? "Synced" : "Local only"}
           </span>
         </div>
 
@@ -301,21 +309,37 @@ export function MemoryFileView({
         </div>
       ) : null}
 
-      {file.truncated ? (
-        <div
-          role="status"
-          data-memory-file-truncated=""
-          style={{
-            backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-            border: "1px solid var(--goat2-status-warn, #C27A0E)",
-            borderRadius: 8,
-            padding: "8px 10px",
-            ...text(12, "var(--goat2-status-warn, #C27A0E)"),
-          }}
-        >
-          This page was truncated for display. Open Edit to view or shorten it carefully.
-        </div>
-      ) : null}
+      {file.conflicts.length > 0 ? (() => {
+        const firstConflict = file.conflicts[0];
+        return (
+          <div
+            role="status"
+            data-memory-file-conflicts=""
+            style={{
+              backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+              border: "1px solid var(--goat2-status-warn, #C27A0E)",
+              borderRadius: 8,
+              padding: "8px 10px",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+              flexWrap: "wrap",
+            }}
+          >
+            <span style={text(12, "var(--goat2-status-warn, #C27A0E)", 500)}>
+              {file.conflicts.length === 1
+                ? "1 conflicting copy exists from another device."
+                : `${file.conflicts.length} conflicting copies exist from other devices.`}
+            </span>
+            {onSelectFile && firstConflict ? (
+              <Button onClick={() => onSelectFile(firstConflict)}>
+                Open conflict copy
+              </Button>
+            ) : null}
+          </div>
+        );
+      })() : null}
 
       <div data-memory-markdown-body="" style={{ minWidth: 0 }}>
         <Markdown remarkPlugins={REMARK_PLUGINS} components={MARKDOWN_COMPONENTS}>
@@ -425,68 +449,45 @@ export function MemoryFileView({
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
               {savedHistoryEntries.map((entry) => {
-                const rowKey = `saved:${entry.id}`;
-                const highlighted = activeHistoryId === rowKey;
-                const targetLine = entry.lineText ?? entry.summary;
+                const summaryLine = summarizeHistoryEntry(entry);
                 return (
                   <div
-                    key={entry.id}
-                    data-memory-history-entry={entry.id}
-                    onMouseEnter={() => setActiveHistoryId(rowKey)}
-                    onMouseLeave={() => setActiveHistoryId((current) => (current === rowKey ? null : current))}
+                    key={entry.revision}
+                    data-memory-history-entry={entry.revision}
                     style={{
                       display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 10,
+                      flexDirection: "column",
+                      gap: 3,
                       padding: "7px 10px",
                       borderRadius: 8,
                       border: "1px solid var(--goat2-border, #ECECEC)",
-                      backgroundColor: highlighted
-                        ? "var(--goat2-surface-muted, #F3F3F3)"
-                        : "var(--goat2-surface-subtle, #FAFAFA)",
+                      backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
                     }}
                   >
-                    <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
-                      <span style={{ ...text(12, INK), overflowWrap: "anywhere" }}>
-                        {entry.lineText ?? entry.summary}
-                      </span>
-                      <span style={text(11, FAINT)}>
-                        {formatRelativeMemoryTime(entry.updatedAt, nowMs)} · {entry.updatedBy}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      aria-label="Forget history line"
-                      data-memory-forget-history-entry={entry.id}
-                      onFocus={() => setActiveHistoryId(rowKey)}
-                      onBlur={() => setActiveHistoryId((current) => (current === rowKey ? null : current))}
-                      onClick={() => onForgetHistoryLine(targetLine, entry.id)}
+                    <div
                       style={{
-                        all: "unset",
-                        boxSizing: "border-box",
-                        display: "inline-flex",
+                        display: "flex",
                         alignItems: "center",
-                        height: 24,
-                        paddingInline: 8,
-                        borderRadius: 6,
-                        cursor: "pointer",
-                        flexShrink: 0,
-                        opacity: highlighted ? 1 : 0.72,
-                        boxShadow: highlighted
-                          ? "var(--goat2-danger, #D83A3A) 0px 0px 0px 1px inset"
-                          : "var(--goat2-border-strong, #DADADA) 0px 0px 0px 1px inset",
+                        justifyContent: "space-between",
+                        gap: 8,
+                        flexWrap: "wrap",
                       }}
                     >
-                      <span
+                      <code
                         style={{
-                          ...text(11, highlighted ? "var(--goat2-danger, #D83A3A)" : MUTED, 500),
-                          whiteSpace: "nowrap",
+                          ...text(11, INK, 600),
+                          fontFamily: "var(--font-mono, ui-monospace, monospace)",
                         }}
                       >
-                        Forget…
+                        {entry.revision}
+                      </code>
+                      <span style={text(11, FAINT)}>
+                        {formatRelativeMemoryTime(entry.at, nowMs)} · {entry.actor}
                       </span>
-                    </button>
+                    </div>
+                    <span style={{ ...text(12, MUTED), overflowWrap: "anywhere" }}>
+                      {summaryLine}
+                    </span>
                   </div>
                 );
               })}

@@ -1,16 +1,16 @@
 import { useEffect, useRef, useState } from "react";
+import type { MemoryFileKind } from "../../host/memory.ts";
 import { Button, FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
 import { evaluateFileSize, needsShrinkConfirmation } from "./memoryViewModel.ts";
 
 export interface MemoryEditConflict {
   readonly currentRevision: string;
   readonly currentContent: string;
-  readonly currentUpdatedBy: string;
-  readonly currentUpdatedAt: string;
 }
 
 export interface MemoryEditorProps {
   readonly path: string;
+  readonly kind?: MemoryFileKind | undefined;
   readonly initialContent: string;
   readonly saving: boolean;
   readonly error: string | null;
@@ -29,6 +29,7 @@ export interface MemoryEditorProps {
 
 export function MemoryEditor({
   path,
+  kind,
   initialContent,
   saving,
   error,
@@ -52,7 +53,7 @@ export function MemoryEditor({
     onDirtyChange?.(next !== baseContent);
   };
 
-  const sizeInfo = evaluateFileSize(path, draft);
+  const sizeInfo = evaluateFileSize(path, draft, kind);
   const showShrinkPrompt = requireShrinkConfirm || localShrinkPrompt;
   const canSave = !saving && !sizeInfo.overCap && conflict === null;
 
@@ -189,38 +190,48 @@ export function MemoryEditor({
         </div>
       ) : null}
 
-      {conflict ? (
-        <div
-          role="alert"
-          data-memory-conflict-banner=""
-          style={{
-            backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-            border: "1px solid var(--goat2-status-warn, #C27A0E)",
-            borderRadius: 10,
-            padding: "12px 14px",
-            display: "flex",
-            flexDirection: "column",
-            gap: 10,
-          }}
-        >
-          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-            <div style={text(13, "var(--goat2-status-warn, #C27A0E)", 600)}>
-              Changed on {conflict.currentUpdatedBy || "another device"} while you were editing
+      {conflict ? (() => {
+        const deletedRemotely =
+          conflict.currentRevision === "" && conflict.currentContent === "";
+        return (
+          <div
+            role="alert"
+            data-memory-conflict-banner=""
+            style={{
+              backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+              border: "1px solid var(--goat2-status-warn, #C27A0E)",
+              borderRadius: 10,
+              padding: "12px 14px",
+              display: "flex",
+              flexDirection: "column",
+              gap: 10,
+            }}
+          >
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <div style={text(13, "var(--goat2-status-warn, #C27A0E)", 600)}>
+                {deletedRemotely
+                  ? "Deleted on another device while you were editing"
+                  : "Changed on another device while you were editing"}
+              </div>
+              <div style={text(12, MUTED)}>
+                {deletedRemotely
+                  ? "This page was removed while you were editing. Keep your edits to recreate it, or cancel."
+                  : "Load the latest version from that device, or keep your edits and save them on top."}
+              </div>
             </div>
-            <div style={text(12, MUTED)}>
-              Load the latest version from that device, or keep your edits and save them on top.
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              {!deletedRemotely ? (
+                <Button disabled={saving} onClick={handleLoadTheirs}>
+                  Load theirs
+                </Button>
+              ) : null}
+              <Button primary disabled={saving || sizeInfo.overCap} onClick={handleKeepMine}>
+                Keep mine
+              </Button>
             </div>
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <Button disabled={saving} onClick={handleLoadTheirs}>
-              Load theirs
-            </Button>
-            <Button primary disabled={saving || sizeInfo.overCap} onClick={handleKeepMine}>
-              Keep mine
-            </Button>
-          </div>
-        </div>
-      ) : null}
+        );
+      })() : null}
 
       {showShrinkPrompt ? (
         <div

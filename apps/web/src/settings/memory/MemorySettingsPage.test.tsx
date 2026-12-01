@@ -7,6 +7,7 @@ import { DEMO_NOW, demoWorld } from "../../host/demoWorld.ts";
 import { FakeHost } from "../../host/fakeHost.ts";
 import type { MemorySceneKind } from "../../host/fakeMemory.ts";
 import { HostProvider } from "../../host/HostProvider.tsx";
+import { MEMORY_SHRINK_GATE_MIN_BYTES } from "../../host/memory.ts";
 import { memoryStorage } from "../../host/outbox.ts";
 import { SETTINGS_MEMORY_PATH } from "../SettingsMode.tsx";
 import { SETTINGS_GROUPS, settingsSection } from "../SettingsNav.tsx";
@@ -122,7 +123,7 @@ function setNativeInputValue(
   element.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
-describe("Settings > Memory wiring and UI", () => {
+describe("Settings > Memory wiring and UI (1:1 MS-H contracts)", () => {
   it("registers Memory as a live section under Data in SettingsNav", () => {
     const section = settingsSection(SETTINGS_MEMORY_PATH);
     expect(section).not.toBeNull();
@@ -134,16 +135,17 @@ describe("Settings > Memory wiring and UI", () => {
     );
   });
 
-  it("handles older hosts without memory support calmly", async () => {
-    const { container } = await renderMemoryPage();
+  it("handles hosts without memory support calmly", async () => {
+    const { container, fake } = await renderMemoryPage();
+    expect(fake.received.some((f) => f.type === "subscribe_memory")).toBe(true);
     expect(container.querySelector("[data-memory-unavailable]")).not.toBeNull();
     expect(container.textContent).toContain("Memory is not available on this host yet.");
     expect(containsForbiddenJargon(container.textContent ?? "")).toBe(false);
   });
 
-  it("renders scene 'memory' end-to-end: toggle, tree, viewer, history forget, editor caps/shrink/Cmd+S, search, storage, sync actions", async () => {
+  it("renders scene 'memory' end-to-end with exact contract frames: toggle, tree, viewer, history forget, editor caps/shrink/Cmd+S, search, storage, sync actions", async () => {
     const onOpenThread = vi.fn();
-    const { container } = await renderMemoryPage("memory", { onOpenThread });
+    const { container, fake, memory } = await renderMemoryPage("memory", { onOpenThread });
 
     expect(container.textContent).toContain("Memory");
     expect(container.textContent).toContain(
@@ -154,7 +156,7 @@ describe("Settings > Memory wiring and UI", () => {
     );
     expect(containsForbiddenJargon(container.textContent ?? "")).toBe(false);
 
-    // Header switch toggles memoryEnabled
+    // Header switch toggles HostSettings.memoryEnabled via update_settings
     const enableSwitch = container.querySelector<HTMLButtonElement>(
       'button[role="switch"][aria-label="Use GOAT memory in conversations"]',
     );
@@ -164,6 +166,9 @@ describe("Settings > Memory wiring and UI", () => {
       await new Promise((resolve) => setTimeout(resolve, 35));
     });
     expect(enableSwitch?.getAttribute("aria-checked")).toBe("false");
+    expect(
+      fake.received.some((f) => f.type === "update_settings" && f.memoryEnabled === false),
+    ).toBe(true);
 
     // Re-enable memory
     await act(async () => {
@@ -171,6 +176,25 @@ describe("Settings > Memory wiring and UI", () => {
       await new Promise((resolve) => setTimeout(resolve, 35));
     });
     expect(enableSwitch?.getAttribute("aria-checked")).toBe("true");
+
+    // Sync switch toggles HostSettings.memorySyncEnabled via update_settings
+    const syncSwitch = container.querySelector<HTMLButtonElement>(
+      'button[role="switch"][aria-label="Sync across your devices"]',
+    );
+    expect(syncSwitch?.getAttribute("aria-checked")).toBe("true");
+    await act(async () => {
+      syncSwitch?.click();
+      await new Promise((resolve) => setTimeout(resolve, 35));
+    });
+    expect(syncSwitch?.getAttribute("aria-checked")).toBe("false");
+    expect(
+      fake.received.some((f) => f.type === "update_settings" && f.memorySyncEnabled === false),
+    ).toBe(true);
+    await act(async () => {
+      syncSwitch?.click();
+      await new Promise((resolve) => setTimeout(resolve, 35));
+    });
+    expect(syncSwitch?.getAttribute("aria-checked")).toBe("true");
 
     // L1 files and folders visible, USER.md auto-selected
     expect(container.textContent).toContain("USER.md");
@@ -180,15 +204,27 @@ describe("Settings > Memory wiring and UI", () => {
     expect(container.textContent).toContain("Concepts");
     expect(container.textContent).toContain("User Preferences");
 
-    // History toggle + Forget history line flow
+    // History toggle sends memory_read_file with includeHistory: true; saved revision rows are read-only
+    // (no destructive Forget button that could widen scope across snapshots or sources).
     const historyBtn = findButtonContaining(container, "History");
     expect(historyBtn).not.toBeNull();
     await act(async () => {
       historyBtn?.click();
       await new Promise((resolve) => setTimeout(resolve, 35));
     });
+    expect(
+      fake.received.some(
+        (f) => f.type === "memory_read_file" && f.path === "USER.md" && f.includeHistory === true,
+      ),
+    ).toBe(true);
+    const historyPanel = container.querySelector("[data-memory-history-panel]");
+    expect(historyPanel).not.toBeNull();
+    expect(historyPanel?.querySelectorAll("[data-memory-history-entry]").length).toBeGreaterThan(0);
+    expect(historyPanel?.querySelector("button")).toBeNull();
+
+    // Markdown ## History line Forget sends ONLY { path, sentence } with NO sourceId
     const forgetHistoryBtn = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Forget history line"]',
+      '[data-memory-history-lines] button[aria-label="Forget history line"]',
     );
     expect(forgetHistoryBtn).not.toBeNull();
     await act(async () => {
@@ -203,6 +239,27 @@ describe("Settings > Memory wiring and UI", () => {
       await new Promise((resolve) => setTimeout(resolve, 45));
     });
     expect(container.querySelector('[role="dialog"]')).toBeNull();
+    const forgetFrame = fake.received.find(
+      (f): f is Extract<typeof f, { type: "memory_forget" }> =>
+        f.type === "memory_forget" && f.path === "USER.md",
+    );
+    expect(forgetFrame).toBeDefined();
+    expect(typeof forgetFrame?.sentence).toBe("string");
+    expect(forgetFrame?.sourceId).toBeUndefined();
+
+    // Seed USER.md above MEMORY_SHRINK_GATE_MIN_BYTES (4 KiB) to test cap + >4 KiB shrink gate
+    memory?.simulateRemoteEdit(
+      "USER.md",
+      `# User Preferences\n\n${"Notes line for shrink gate.\n".repeat(Math.ceil((MEMORY_SHRINK_GATE_MIN_BYTES + 400) / 28))}`,
+    );
+    await act(async () => {
+      findButtonContaining(container, "MEMORY.md")?.click();
+      await new Promise((resolve) => setTimeout(resolve, 35));
+    });
+    await act(async () => {
+      findButtonContaining(container, "USER.md")?.click();
+      await new Promise((resolve) => setTimeout(resolve, 35));
+    });
 
     // Open Editor on USER.md: over-cap disables Save with "Too long by ..."
     const editBtn = findButton(container, "Edit");
@@ -221,7 +278,7 @@ describe("Settings > Memory wiring and UI", () => {
     expect(container.querySelector("[data-memory-cap-error]")?.textContent).toContain("Too long by");
     expect(findButton(container, "Save")?.disabled).toBe(true);
 
-    // Shrink-gate confirmation when removing most of the page
+    // Shrink-gate confirmation when removing >50% of a >4 KiB page
     await act(async () => {
       if (textarea) setNativeInputValue(textarea, "# Short\n");
     });
@@ -236,6 +293,11 @@ describe("Settings > Memory wiring and UI", () => {
     });
     expect(container.querySelector("[data-memory-editor]")).toBeNull();
     expect(container.textContent).toContain("Short");
+    expect(
+      fake.received.some(
+        (f) => f.type === "memory_write_file" && f.path === "USER.md" && f.allowShrink === true,
+      ),
+    ).toBe(true);
 
     // Cmd+S save shortcut on MEMORY.md
     const memoryFileBtn = findButtonContaining(container, "MEMORY.md");
@@ -263,7 +325,7 @@ describe("Settings > Memory wiring and UI", () => {
     expect(container.querySelector("[data-memory-editor]")).toBeNull();
     expect(container.textContent).toContain("Saved via keyboard shortcut.");
 
-    // Search panel: hit + empty state
+    // Search panel: hit + empty state + scannedFiles count
     const searchInput = container.querySelector<HTMLInputElement>(
       'input[aria-label="Search memory"]',
     );
@@ -276,6 +338,7 @@ describe("Settings > Memory wiring and UI", () => {
       await new Promise((resolve) => setTimeout(resolve, 35));
     });
     expect(container.textContent).toContain("people/alex.md");
+    expect(container.querySelector("[data-memory-search-meta]")?.textContent).toContain("Searched");
 
     await act(async () => {
       if (searchInput) setNativeInputValue(searchInput, "zzznomatch999");
@@ -298,7 +361,7 @@ describe("Settings > Memory wiring and UI", () => {
     expect(container.textContent).toContain("Search index");
     expect(container.textContent).toContain("Sync queue");
 
-    // Sync actions: Sync now, Compact with freed-bytes toast, Rebuild search index
+    // Sync actions: Sync now, Compact with reclaimedBytes toast, Rebuild search index
     await act(async () => {
       findButton(container, "Sync now")?.click();
       await new Promise((resolve) => setTimeout(resolve, 35));
@@ -319,7 +382,9 @@ describe("Settings > Memory wiring and UI", () => {
       findButton(container, "Rebuild search index")?.click();
       await new Promise((resolve) => setTimeout(resolve, 35));
     });
-    expect(container.querySelector("[data-memory-index-progress]")).not.toBeNull();
+    expect(container.querySelector("[data-memory-sync-notice]")?.textContent).toContain(
+      "Rebuilt search index",
+    );
 
     // Final jargon check after all dynamic updates
     expect(containsForbiddenJargon(container.textContent ?? "")).toBe(false);
@@ -328,7 +393,6 @@ describe("Settings > Memory wiring and UI", () => {
   it("renders scene 'memory-conflict': review conflicts jump, conflict banner, Load theirs, and Keep mine", async () => {
     const { container } = await renderMemoryPage("memory-conflict");
 
-    // Conflicts alert link jumps to conflicts/ file
     const reviewConflictsBtn = findButtonContaining(container, "Review conflicts (1)");
     expect(reviewConflictsBtn).not.toBeNull();
     await act(async () => {
@@ -337,11 +401,12 @@ describe("Settings > Memory wiring and UI", () => {
     });
     expect(container.textContent).toContain("conflicts/");
 
-    // Switch back to USER.md and trigger a save conflict
     await act(async () => {
       findButtonContaining(container, "USER.md")?.click();
       await new Promise((resolve) => setTimeout(resolve, 40));
     });
+    expect(container.querySelector("[data-memory-file-conflicts]")).not.toBeNull();
+
     await act(async () => {
       findButton(container, "Edit")?.click();
     });
@@ -360,10 +425,9 @@ describe("Settings > Memory wiring and UI", () => {
     const conflictBanner = container.querySelector("[data-memory-conflict-banner]");
     expect(conflictBanner).not.toBeNull();
     expect(conflictBanner?.textContent).toContain(
-      "Changed on Mac Studio while you were editing",
+      "Changed on another device while you were editing",
     );
 
-    // Keep mine overwrites using the current revision and closes editor
     await act(async () => {
       findButton(container, "Keep mine")?.click();
       await new Promise((resolve) => setTimeout(resolve, 45));
@@ -409,7 +473,6 @@ describe("Settings > Memory wiring and UI", () => {
       "Memory is full. Forget items or shorten pages to save more. Forgetting always works.",
     );
 
-    // Growing a page is refused while full
     await act(async () => {
       findButton(container, "Edit")?.click();
     });
@@ -428,7 +491,6 @@ describe("Settings > Memory wiring and UI", () => {
     expect(container.querySelector("[data-memory-editor]")).not.toBeNull();
     expect(container.textContent).toContain("Memory is full");
 
-    // Cancel edit and forget a non-L1 file — always succeeds!
     await act(async () => {
       findButton(container, "Cancel")?.click();
     });
@@ -450,18 +512,15 @@ describe("Settings > Memory wiring and UI", () => {
     expect(containsForbiddenJargon(container.textContent ?? "")).toBe(false);
   });
 
-  it("renders scene 'memory-sync-degraded': amber files bar, incomplete search notice, index progress, and all 6 peer states", async () => {
+  it("renders scene 'memory-sync-degraded': amber files bar, incomplete search notice, building index, and all 7 peer states", async () => {
     const { container } = await renderMemoryPage("memory-sync-degraded");
 
-    // Amber (> 32 MB) storage bar on Memory files
     const filesBar = container.querySelector('[data-memory-storage-bar="files"]');
     expect(filesBar?.getAttribute("data-memory-storage-tone")).toBe("warn");
 
-    // Live index build progress in sync panel
     const progress = container.querySelector("[data-memory-index-progress]");
-    expect(progress?.textContent).toContain("Building search index (42 / 120)");
+    expect(progress?.textContent).toContain("Building search index");
 
-    // Search returns incomplete notice
     const searchInput = container.querySelector<HTMLInputElement>(
       'input[aria-label="Search memory"]',
     );
@@ -476,7 +535,6 @@ describe("Settings > Memory wiring and UI", () => {
       "Search may be incomplete (index still building)",
     );
 
-    // All 6 human-readable peer states are rendered
     const peerStates = Array.from(container.querySelectorAll("[data-memory-peer-state]")).map(
       (el) => ({
         state: el.getAttribute("data-memory-peer-state"),
@@ -484,20 +542,22 @@ describe("Settings > Memory wiring and UI", () => {
       }),
     );
     expect(peerStates.map((p) => p.state)).toEqual([
-      "in_sync",
-      "catching_up",
-      "offline",
-      "needs_snapshot",
-      "refused",
-      "departed",
+      "caught_up",
+      "idle",
+      "connecting",
+      "syncing",
+      "snapshot_required",
+      "error",
+      "disabled",
     ]);
     expect(peerStates.map((p) => p.label)).toEqual([
       "Up to date",
-      "Catching up",
-      "Offline",
+      "Idle",
+      "Connecting",
+      "Syncing",
       "Needs full refresh",
-      "Sync declined",
-      "Removed",
+      "Sync error",
+      "Disabled",
     ]);
 
     await flush(10);
@@ -508,7 +568,6 @@ describe("Settings > Memory wiring and UI", () => {
     const { container, fake, memory } = await renderMemoryPage("memory");
     expect(memory).not.toBeNull();
 
-    // Open editor on USER.md and type a local change
     await act(async () => {
       findButton(container, "Edit")?.click();
     });
@@ -522,18 +581,16 @@ describe("Settings > Memory wiring and UI", () => {
       }
     });
 
-    // Drop connection, apply a remote edit from Mac Studio, and reconnect
     await act(async () => {
       fake.drop();
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
-    // While disconnected, sync panel actions are disabled
     expect(findButton(container, "Sync now")?.disabled).toBe(true);
 
     memory?.simulateRemoteEdit(
       "USER.md",
       "# User Preferences\n\n- Remote edit made on Mac Studio while offline.\n",
-      "Mac Studio",
+      "sync:mac-studio-desk",
     );
 
     await act(async () => {
@@ -541,14 +598,13 @@ describe("Settings > Memory wiring and UI", () => {
       await new Promise((resolve) => setTimeout(resolve, 45));
     });
 
-    // Pressing Save MUST detect the conflict against the pinned baseRevision
     await act(async () => {
       findButton(container, "Save")?.click();
       await new Promise((resolve) => setTimeout(resolve, 45));
     });
     const conflictBanner = container.querySelector("[data-memory-conflict-banner]");
     expect(conflictBanner).not.toBeNull();
-    expect(conflictBanner?.textContent).toContain("Changed on Mac Studio while you were editing");
+    expect(conflictBanner?.textContent).toContain("Changed on another device while you were editing");
   });
 
   it("guards unsaved drafts when switching files and blocks auto-loading remote markdown images", async () => {
@@ -556,7 +612,7 @@ describe("Settings > Memory wiring and UI", () => {
     memory?.simulateRemoteEdit(
       "USER.md",
       "# User Preferences\n\n![tracking pixel](https://evil.example/pixel.png)\n",
-      "MacBook Pro",
+      "ui",
     );
     await act(async () => {
       findButtonContaining(container, "MEMORY.md")?.click();
@@ -567,13 +623,11 @@ describe("Settings > Memory wiring and UI", () => {
       await new Promise((resolve) => setTimeout(resolve, 35));
     });
 
-    // Remote image must not render an <img> element that auto-fetches over the network
     expect(container.querySelector("[data-memory-markdown-body] img")).toBeNull();
     expect(container.querySelector("[data-memory-blocked-image]")?.textContent).toContain(
       "Image: tracking pixel",
     );
 
-    // Dirty draft triggers discard confirmation instead of silent loss
     await act(async () => {
       findButton(container, "Edit")?.click();
     });
@@ -589,7 +643,6 @@ describe("Settings > Memory wiring and UI", () => {
     expect(container.querySelector("[data-memory-discard-confirm]")).not.toBeNull();
     expect(container.querySelector("[data-memory-editor]")).not.toBeNull();
 
-    // Confirming discard switches cleanly to MEMORY.md
     await act(async () => {
       findButton(container, "Discard changes")?.click();
       await new Promise((resolve) => setTimeout(resolve, 40));

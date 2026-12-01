@@ -1,14 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
-  MEMORY_FILES_BUDGET_BYTES,
+  MEMORY_EPISODIC_SHARD_MAX_BYTES,
+  MEMORY_FILES_HARD_BYTES,
   MEMORY_FILES_TARGET_BYTES,
-  MEMORY_L1_CAP_BYTES,
-  MEMORY_PAGE_CAP_BYTES,
-  MEMORY_SYNC_QUEUE_CAP_BYTES,
+  MEMORY_L1_FILE_MAX_BYTES,
+  MEMORY_PAGE_MAX_BYTES,
+  MEMORY_SHRINK_GATE_MIN_BYTES,
+  MEMORY_SYNC_JOURNAL_HARD_BYTES,
+  MEMORY_SYNC_JOURNAL_TARGET_BYTES,
   type MemoryFileEntry,
-  type MemoryPeerState,
-  type MemoryPeerStatus,
-  type MemoryStatus,
+  type MemoryStatusSnapshot,
+  type MemorySyncPeerState,
+  type MemorySyncPeerStatus,
 } from "../../host/memory.ts";
 import {
   MEMORY_FULL_BANNER,
@@ -25,50 +28,50 @@ import {
   groupMemoryFiles,
   isL1MemoryFile,
   needsShrinkConfirmation,
+  summarizeHistoryEntry,
   utf8ByteLength,
 } from "./memoryViewModel.ts";
 
-function makeStatus(overrides?: Partial<MemoryStatus>): MemoryStatus {
+function makeStatus(overrides?: Partial<MemoryStatusSnapshot>): MemoryStatusSnapshot {
   return {
     enabled: true,
     syncEnabled: true,
     deviceId: "macbook-pro",
-    files: {
-      count: 10,
-      bytes: 18 * 1024 * 1024,
-      targetBytes: MEMORY_FILES_TARGET_BYTES,
-      budgetBytes: MEMORY_FILES_BUDGET_BYTES,
-    },
-    history: {
-      bytes: 4 * 1024 * 1024,
-      capBytes: 16 * 1024 * 1024,
-    },
-    index: {
-      state: "ready",
-      bytes: 2 * 1024 * 1024,
-      rows: 120,
-      progress: null,
-    },
-    journal: {
-      bytes: 1 * 1024 * 1024,
-      targetBytes: 16 * 1024 * 1024,
-      capBytes: MEMORY_SYNC_QUEUE_CAP_BYTES,
-      pendingOps: 0,
-      oldestUnackedAt: null,
-      snapshotNeeded: false,
+    fileCount: 10,
+    conflictCount: 0,
+    tombstoneCount: 0,
+    indexState: "ready",
+    budget: {
+      filesBytes: 18 * 1024 * 1024,
+      filesTargetBytes: MEMORY_FILES_TARGET_BYTES,
+      filesHardBytes: MEMORY_FILES_HARD_BYTES,
+      historyBytes: 2 * 1024 * 1024,
+      indexBytes: 2 * 1024 * 1024,
+      syncJournalBytes: 1 * 1024 * 1024,
+      syncJournalTargetBytes: MEMORY_SYNC_JOURNAL_TARGET_BYTES,
+      syncJournalHardBytes: MEMORY_SYNC_JOURNAL_HARD_BYTES,
       inboxOps: 0,
       inboxBytes: 0,
+      overTarget: false,
+      overHardCap: false,
     },
-    peers: [],
-    conflicts: 0,
-    lastGcAt: null,
-    lastIndexBuildAt: null,
+    sync: {
+      enabled: true,
+      protocolVersion: 1,
+      localSeq: 42,
+      journalOps: 42,
+      journalBytes: 1 * 1024 * 1024,
+      inboxOps: 0,
+      snapshotNeeded: false,
+      peers: [],
+    },
+    updatedAt: "2026-12-01T15:00:00Z",
     ...overrides,
   };
 }
 
 describe("memoryViewModel sizing and shrink helpers", () => {
-  it("measures multi-byte UTF-8 accurately and enforces L1 (8 KB) vs page (64 KB) caps", () => {
+  it("measures multi-byte UTF-8 accurately and enforces L1 (8 KB), page (64 KB), and episodic (256 KB) caps", () => {
     expect(utf8ByteLength("abc")).toBe(3);
     expect(utf8ByteLength("こんにちは")).toBe(15);
     expect(utf8ByteLength("🚀")).toBe(4);
@@ -78,10 +81,10 @@ describe("memoryViewModel sizing and shrink helpers", () => {
     expect(isL1MemoryFile("TAXONOMY.md")).toBe(true);
     expect(isL1MemoryFile("projects/goat2.md")).toBe(false);
 
-    expect(fileByteCap("USER.md")).toBe(MEMORY_L1_CAP_BYTES);
-    expect(fileByteCap("projects/goat2.md")).toBe(MEMORY_PAGE_CAP_BYTES);
+    expect(fileByteCap("USER.md")).toBe(MEMORY_L1_FILE_MAX_BYTES);
+    expect(fileByteCap("projects/goat2.md")).toBe(MEMORY_PAGE_MAX_BYTES);
+    expect(fileByteCap("episodic/2026-12-01.md")).toBe(MEMORY_EPISODIC_SHARD_MAX_BYTES);
 
-    // 2050 4-byte emoji = 8200 bytes > 8192 bytes (over by 8 B) even though UTF-16 length is 4100.
     const overL1 = evaluateFileSize("USER.md", "🚀".repeat(2050));
     expect(overL1.bytes).toBe(8200);
     expect(overL1.overCap).toBe(true);
@@ -94,11 +97,11 @@ describe("memoryViewModel sizing and shrink helpers", () => {
     expect(okPage.label).toBe("1 KB / 64 KB");
   });
 
-  it("detects large shrink edits requiring confirmation", () => {
-    const longText = "a".repeat(400);
-    expect(needsShrinkConfirmation(longText, "a".repeat(199))).toBe(true);
-    expect(needsShrinkConfirmation(longText, "a".repeat(200))).toBe(false);
-    expect(needsShrinkConfirmation("a".repeat(180), "")).toBe(false);
+  it("matches goat2-memory >4 KiB and >50% drop shrink gate exactly", () => {
+    const aboveGate = "a".repeat(MEMORY_SHRINK_GATE_MIN_BYTES + 100);
+    expect(needsShrinkConfirmation(aboveGate, "a".repeat(1000))).toBe(true);
+    expect(needsShrinkConfirmation(aboveGate, "a".repeat(2100))).toBe(false);
+    expect(needsShrinkConfirmation("a".repeat(MEMORY_SHRINK_GATE_MIN_BYTES), "")).toBe(false);
   });
 
   it("formats bytes and relative timestamps cleanly", () => {
@@ -118,24 +121,27 @@ describe("memoryViewModel sizing and shrink helpers", () => {
   });
 });
 
-describe("groupMemoryFiles and extractMarkdownHistoryLines", () => {
+describe("groupMemoryFiles, extractMarkdownHistoryLines, and summarizeHistoryEntry", () => {
   it("groups files in canonical order with Core first, Conflicts highlighted, and sorted children", () => {
-    const entry = (path: string): MemoryFileEntry => ({
+    const entry = (path: string, kind: MemoryFileEntry["kind"]): MemoryFileEntry => ({
       path,
+      kind,
       bytes: 120,
       revision: "rev-1",
       updatedAt: "2026-12-01T14:00:00Z",
-      updatedBy: "MacBook Pro",
+      synced: kind !== "thread",
+      virtualMerged: false,
+      hasConflict: false,
     });
     const groups = groupMemoryFiles([
-      entry("threads/b.md"),
-      entry("TAXONOMY.md"),
-      entry("conflicts/USER.md.conflict-mac.md"),
-      entry("projects/z.md"),
-      entry("USER.md"),
-      entry("projects/a.md"),
-      entry("MEMORY.md"),
-      entry("misc-note.md"),
+      entry("threads/b.md", "thread"),
+      entry("TAXONOMY.md", "l1"),
+      entry("conflicts/user-md/1764598080000-0-mac.md", "conflict"),
+      entry("projects/z.md", "project"),
+      entry("USER.md", "l1"),
+      entry("projects/a.md", "project"),
+      entry("MEMORY.md", "l1"),
+      entry("misc-note.md", "concept"),
     ]);
 
     expect(groups.map((g) => g.id)).toEqual(["core", "conflicts", "projects", "threads", "other"]);
@@ -144,7 +150,7 @@ describe("groupMemoryFiles and extractMarkdownHistoryLines", () => {
     expect(groups[2]?.files.map((f) => f.path)).toEqual(["projects/a.md", "projects/z.md"]);
   });
 
-  it("extracts bullet and numbered entries under ## History and stops at the next section", () => {
+  it("extracts bullet and numbered entries under ## History and summarizes MemoryHistoryEntry cleanly", () => {
     const markdown = [
       "# User Preferences",
       "- Not a history item",
@@ -158,12 +164,20 @@ describe("groupMemoryFiles and extractMarkdownHistoryLines", () => {
       "- Should not be included",
     ].join("\n");
 
-    const lines = extractMarkdownHistoryLines(markdown);
-    expect(lines).toEqual([
+    expect(extractMarkdownHistoryLines(markdown)).toEqual([
       { id: "history-line-5", text: "2026-11-28: First entry" },
       { id: "history-line-6", text: "2026-11-29: Second entry" },
       { id: "history-line-7", text: "2026-11-30: Third entry" },
     ]);
+
+    expect(
+      summarizeHistoryEntry({
+        revision: "rev-2",
+        at: "2026-12-01T12:00:00Z",
+        actor: "ui",
+        content: "# Heading\n- Prefers concise summaries.\n",
+      }),
+    ).toBe("Prefers concise summaries.");
   });
 });
 
@@ -180,100 +194,100 @@ describe("deriveStorageMeters, peers, index state, and jargon guard", () => {
     expect(normal.isBudgetFull).toBe(false);
     expect(normal.fullBannerText).toBeNull();
 
-    const overTarget = deriveStorageMeters(
-      makeStatus({
-        files: {
-          count: 42,
-          bytes: 40 * 1024 * 1024,
-          targetBytes: MEMORY_FILES_TARGET_BYTES,
-          budgetBytes: MEMORY_FILES_BUDGET_BYTES,
-        },
-      }),
-    );
+    const base = makeStatus();
+    const overTarget = deriveStorageMeters({
+      ...base,
+      fileCount: 42,
+      budget: {
+        ...base.budget,
+        filesBytes: 40 * 1024 * 1024,
+        overTarget: true,
+        overHardCap: false,
+      },
+    });
     expect(overTarget.bars[0]?.tone).toBe("warn");
     expect(overTarget.isBudgetFull).toBe(false);
 
-    const full = deriveStorageMeters(
-      makeStatus({
-        files: {
-          count: 80,
-          bytes: MEMORY_FILES_BUDGET_BYTES,
-          targetBytes: MEMORY_FILES_TARGET_BYTES,
-          budgetBytes: MEMORY_FILES_BUDGET_BYTES,
-        },
-      }),
-    );
+    const full = deriveStorageMeters({
+      ...base,
+      fileCount: 80,
+      budget: {
+        ...base.budget,
+        filesBytes: MEMORY_FILES_HARD_BYTES,
+        overTarget: true,
+        overHardCap: true,
+      },
+    });
     expect(full.bars[0]?.tone).toBe("full");
     expect(full.isBudgetFull).toBe(true);
     expect(full.fullBannerText).toBe(MEMORY_FULL_BANNER);
   });
 
-  it("describes all 6 peer states and index states in plain language without forbidden jargon", () => {
-    const allStates: readonly MemoryPeerState[] = [
-      "in_sync",
-      "catching_up",
-      "offline",
-      "needs_snapshot",
-      "refused",
-      "departed",
+  it("describes all 7 peer states and all 4 index states in plain language without forbidden jargon", () => {
+    const allStates: readonly MemorySyncPeerState[] = [
+      "caught_up",
+      "idle",
+      "connecting",
+      "syncing",
+      "snapshot_required",
+      "error",
+      "disabled",
     ];
-    const peers: MemoryPeerStatus[] = allStates.map((state, idx) => ({
-      nodeId: `node-${idx}`,
+    const peers: MemorySyncPeerStatus[] = allStates.map((state, idx) => ({
       deviceId: `dev-${idx}`,
+      nodeId: `node-${idx}`,
       name: `Device ${idx}`,
       state,
-      lastSyncAt: "2026-12-01T14:30:00Z",
-      behindOps: idx === 1 ? 5 : 0,
-      aheadOps: idx === 1 ? 2 : 0,
-      lastError: state === "refused" ? "Sync was declined by this device." : null,
+      lastSeenAt: "2026-12-01T14:30:00Z",
+      lastSyncedAt: "2026-12-01T14:30:00Z",
+      pendingOps: state === "syncing" ? 5 : 0,
+      snapshotNeeded: state === "snapshot_required",
+      ...(state === "error" ? { lastError: "Sync was declined by this device." } : {}),
     }));
 
     const rows = derivePeerRows(peers, Date.parse("2026-12-01T15:00:00Z"));
-    expect(rows).toHaveLength(6);
+    expect(rows).toHaveLength(7);
     for (const state of allStates) {
       const desc = describePeerState(state);
       expect(desc.label.length).toBeGreaterThan(0);
       expect(containsForbiddenJargon(desc.label)).toBe(false);
     }
-    expect(rows[1]?.syncSummary).toBe("5 changes to send · 2 changes to receive");
-    expect(rows[4]?.errorText).toBe("Sync was declined by this device.");
+    expect(rows[3]?.syncSummary).toBe("5 changes pending");
+    expect(rows[5]?.errorText).toBe("Sync was declined by this device.");
 
-    const building = describeIndexState({
-      state: "building",
-      bytes: 1024,
-      rows: 20,
-      progress: { done: 42, total: 120 },
+    expect(describeIndexState("ready")).toEqual({
+      label: "Ready",
+      isBuilding: false,
+      isError: false,
+      errorText: null,
     });
-    expect(building).toEqual({
-      label: "Indexing (35%)",
-      isBuilding: true,
-      progressPercent: 35,
+    expect(describeIndexState("building").isBuilding).toBe(true);
+    expect(describeIndexState("stale").label).toBe("Needs refresh");
+    expect(describeIndexState("error", "Corrupt index")).toEqual({
+      label: "Needs rebuild",
+      isBuilding: false,
+      isError: true,
+      errorText: "Corrupt index",
     });
-    expect(describeIndexState({ state: "ready", bytes: 1024, rows: 20 }).label).toBe("Ready");
-    expect(describeIndexState({ state: "missing", bytes: 0, rows: 0 }).label).toBe("Needs rebuild");
 
-    // Verify zero internal jargon across all derived labels and details.
-    const degradedMeters = deriveStorageMeters(
-      makeStatus({
-        files: {
-          count: 50,
-          bytes: MEMORY_FILES_BUDGET_BYTES,
-          targetBytes: MEMORY_FILES_TARGET_BYTES,
-          budgetBytes: MEMORY_FILES_BUDGET_BYTES,
-        },
-        index: { state: "building", bytes: 2_000_000, rows: 50, progress: { done: 10, total: 50 } },
-        journal: {
-          bytes: 24 * 1024 * 1024,
-          targetBytes: 16 * 1024 * 1024,
-          capBytes: MEMORY_SYNC_QUEUE_CAP_BYTES,
-          pendingOps: 19,
-          oldestUnackedAt: "2026-12-01T13:00:00Z",
-          snapshotNeeded: true,
-          inboxOps: 2,
-          inboxBytes: 4096,
-        },
-      }),
-    );
+    const base = makeStatus();
+    const degradedMeters = deriveStorageMeters({
+      ...base,
+      fileCount: 50,
+      indexState: "building",
+      budget: {
+        ...base.budget,
+        filesBytes: MEMORY_FILES_HARD_BYTES,
+        overTarget: true,
+        overHardCap: true,
+        syncJournalBytes: 24 * 1024 * 1024,
+      },
+      sync: {
+        ...base.sync,
+        snapshotNeeded: true,
+        peers,
+      },
+    });
 
     const allStrings: string[] = [
       ...degradedMeters.bars.flatMap((bar) => [bar.label, bar.detail]),
@@ -284,7 +298,6 @@ describe("deriveStorageMeters, peers, index state, and jargon guard", () => {
         row.lastSyncLabel,
         ...(row.errorText ? [row.errorText] : []),
       ]),
-      building.label,
     ];
 
     for (const text of allStrings) {

@@ -1,4 +1,4 @@
-// Settings > Memory + Pen 2 Sync Status (Lane MS-W).
+// Settings > Memory + Pen 2 Sync Status (Lane MS-W wired 1:1 to MS-H `@goat2/contracts-rs`).
 // Renders calm file-based memory browsing, editing, search, forget flows, storage meters,
 // and device sync status inside the V1Boundary.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -14,10 +14,9 @@ import {
   memorySyncNow,
   memoryWriteFile,
   updateMemorySettings,
-  watchMemoryStatus,
+  type MemoryFileDocument,
   type MemoryFileEntry,
-  type MemoryForgetSelector,
-  type MemoryReadFileResult,
+  type MemoryScope,
   type MemorySearchResult,
   type MemoryStatusFeed,
 } from "../host/memory.ts";
@@ -26,7 +25,7 @@ import { SETTINGS_MEMORY_PATH, SETTINGS_PROVIDERS_PATH } from "./SettingsMode.ts
 import { MemoryEditor, type MemoryEditConflict } from "./memory/MemoryEditor.tsx";
 import { MemoryFileTree } from "./memory/MemoryFileTree.tsx";
 import { MemoryFileView } from "./memory/MemoryFileView.tsx";
-import { MemoryForgetDialog, type MemoryForgetTarget } from "./memory/MemoryForgetDialog.tsx";
+import { MemoryForgetDialog, type MemoryForgetDialogTarget } from "./memory/MemoryForgetDialog.tsx";
 import { MemorySearchPanel } from "./memory/MemorySearchPanel.tsx";
 import { MemoryStorageMeter } from "./memory/MemoryStorageMeter.tsx";
 import { MemorySyncPanel } from "./memory/MemorySyncPanel.tsx";
@@ -72,7 +71,6 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
   const [headerError, setHeaderError] = useState<string | null>(null);
 
   const [files, setFiles] = useState<readonly MemoryFileEntry[]>([]);
-  const [filesTruncated, setFilesTruncated] = useState(false);
   const [filesLoading, setFilesLoading] = useState(false);
   const [filesError, setFilesError] = useState<string | null>(null);
   const [filesReloadNonce, setFilesReloadNonce] = useState(0);
@@ -82,7 +80,7 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
   );
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
 
-  const [activeFile, setActiveFile] = useState<MemoryReadFileResult | null>(null);
+  const [activeFile, setActiveFile] = useState<MemoryFileDocument | null>(null);
   const [fileLoading, setFileLoading] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
@@ -98,14 +96,14 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
   const [editConflict, setEditConflict] = useState<MemoryEditConflict | null>(null);
   const [requireShrinkConfirm, setRequireShrinkConfirm] = useState(false);
 
-  const [forgetTarget, setForgetTarget] = useState<MemoryForgetTarget | null>(null);
+  const [forgetTarget, setForgetTarget] = useState<MemoryForgetDialogTarget | null>(null);
   const [forgetting, setForgetting] = useState(false);
   const [forgetError, setForgetError] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState("");
   const [activeSearchQuery, setActiveSearchQuery] = useState("");
+  const [searchScope, setSearchScope] = useState<MemoryScope | "all">("all");
   const [searchLoading, setSearchLoading] = useState(false);
-  const [searchLoadingMore, setSearchLoadingMore] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [searchResult, setSearchResult] = useState<MemorySearchResult | null>(null);
 
@@ -129,8 +127,8 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
     return () => setV1Location({ pathname: SETTINGS_PROVIDERS_PATH });
   }, []);
 
-  // oxlint-disable-next-line goat/react-effect-budget -- Subscribe to live host memory_status push frames while Settings > Memory is mounted.
-  useEffect(() => watchMemoryStatus(memoryTransport, setFeed), [memoryTransport]);
+  // oxlint-disable-next-line goat/react-effect-budget -- Subscribe to live host memory_status push frames via HostClient while Settings > Memory is mounted.
+  useEffect(() => client.watchMemoryStatus(setFeed), [client]);
 
   const statusReady = feed.state === "ready" && feed.status !== null;
 
@@ -140,21 +138,20 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
     const seq = ++filesReqSeq.current;
     setFilesLoading(true);
     setFilesError(null);
-    void memoryListFiles(client, undefined, memoryTransport).then((outcome) => {
+    void memoryListFiles(client, { includeConflicts: true }, memoryTransport).then((outcome) => {
       if (filesReqSeq.current !== seq) return;
       setFilesLoading(false);
       if (!outcome.ok) {
         setFilesError(outcome.message);
         return;
       }
-      setFiles(outcome.value.files);
-      setFilesTruncated(outcome.value.truncated);
-      const nextSelected = chooseInitialFile(outcome.value.files, selectedPathRef.current);
+      setFiles(outcome.value);
+      const nextSelected = chooseInitialFile(outcome.value, selectedPathRef.current);
       if (nextSelected !== selectedPathRef.current) {
         setSelectedPath(nextSelected);
       }
     });
-  }, [client, statusReady, filesReloadNonce]);
+  }, [client, memoryTransport, statusReady, filesReloadNonce]);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Read selected memory file contents and optional history from host when selection changes; paused while editing so reconnects cannot move the pinned edit base revision.
   useEffect(() => {
@@ -169,17 +166,19 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
     const seq = ++fileReqSeq.current;
     setFileLoading(true);
     setFileError(null);
-    void memoryReadFile(client, { path: selectedPath, history: showHistory }, memoryTransport).then(
-      (outcome) => {
-        if (fileReqSeq.current !== seq) return;
-        setFileLoading(false);
-        if (!outcome.ok) {
-          setFileError(outcome.message);
-          return;
-        }
-        setActiveFile(outcome.value);
-      },
-    );
+    void memoryReadFile(
+      client,
+      { path: selectedPath, includeHistory: showHistory },
+      memoryTransport,
+    ).then((outcome) => {
+      if (fileReqSeq.current !== seq) return;
+      setFileLoading(false);
+      if (!outcome.ok) {
+        setFileError(outcome.message);
+        return;
+      }
+      setActiveFile(outcome.value);
+    });
   }, [client, memoryTransport, statusReady, selectedPath, showHistory, fileReloadNonce, editing]);
 
   const status = feed.status;
@@ -265,11 +264,12 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
     setEditError(null);
     setEditConflict(null);
     setRequireShrinkConfirm(false);
+    setFileReloadNonce((n) => n + 1);
   };
 
   const submitFileWrite = (
     path: string,
-    baseRevision: string,
+    baseRevision: string | undefined,
     content: string,
     allowShrink?: boolean,
   ) => {
@@ -280,7 +280,7 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
       client,
       {
         path,
-        baseRevision,
+        ...(baseRevision !== undefined ? { baseRevision } : {}),
         content,
         ...(allowShrink !== undefined ? { allowShrink } : {}),
       },
@@ -308,14 +308,12 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
         setEditConflict({
           currentRevision: outcome.value.currentRevision,
           currentContent: outcome.value.currentContent,
-          currentUpdatedBy: outcome.value.currentUpdatedBy ?? "",
-          currentUpdatedAt: outcome.value.currentUpdatedAt ?? "",
         });
         setRequireShrinkConfirm(false);
         return;
       }
-      if (outcome.value.status === "shrink_confirmation_required") {
-        setEditBaseRevision(baseRevision);
+      if (outcome.value.status === "shrink_refused") {
+        setEditBaseRevision(baseRevision ?? null);
         setEditConflict(null);
         setRequireShrinkConfirm(true);
       }
@@ -338,13 +336,6 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
     setEditBaseContent(editConflict.currentContent);
     setEditorDirty(false);
     setPendingDiscardPath(null);
-    setActiveFile({
-      ...activeFile,
-      revision: editConflict.currentRevision,
-      content: editConflict.currentContent,
-      updatedBy: editConflict.currentUpdatedBy || activeFile.updatedBy,
-      updatedAt: editConflict.currentUpdatedAt || activeFile.updatedAt,
-    });
     setEditConflict(null);
     setEditError(null);
     setRequireShrinkConfirm(false);
@@ -352,8 +343,9 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
 
   const handleKeepMine = (content: string) => {
     if (!activeFile || !editConflict) return;
-    setEditBaseRevision(editConflict.currentRevision);
-    submitFileWrite(activeFile.path, editConflict.currentRevision, content);
+    const nextBase = editConflict.currentRevision.length > 0 ? editConflict.currentRevision : undefined;
+    setEditBaseRevision(nextBase ?? null);
+    submitFileWrite(activeFile.path, nextBase, content);
   };
 
   const handleOpenForgetFile = () => {
@@ -362,32 +354,29 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
     setForgetTarget({ kind: "file", path: activeFile.path });
   };
 
-  const handleOpenForgetHistoryLine = (lineText: string, entryId?: string) => {
+  const handleOpenForgetHistoryLine = (sentence: string) => {
     if (!activeFile) return;
     setForgetError(null);
     setForgetTarget({
-      kind: "history_line",
+      kind: "sentence",
       path: activeFile.path,
-      lineText,
-      ...(entryId !== undefined ? { entryId } : {}),
+      sentence,
     });
   };
 
-  const handleConfirmForget = (target: MemoryForgetTarget) => {
+  const handleConfirmForget = (target: MemoryForgetDialogTarget) => {
     if (forgetting) return;
     setForgetting(true);
     setForgetError(null);
-    const selector: MemoryForgetSelector =
+    const input =
       target.kind === "file"
-        ? { kind: "file", path: target.path }
+        ? { path: target.path }
         : {
-            kind: "history_line",
             path: target.path,
-            lineText: target.lineText,
-            ...(target.entryId !== undefined ? { entryId: target.entryId } : {}),
+            sentence: target.sentence,
           };
 
-    void memoryForget(client, selector, memoryTransport).then((outcome) => {
+    void memoryForget(client, input, memoryTransport).then((outcome) => {
       setForgetting(false);
       if (!outcome.ok) {
         setForgetError(outcome.message);
@@ -407,14 +396,21 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
     });
   };
 
-  const handleSearchSubmit = (query: string) => {
+  const handleSearchSubmit = (query: string, scope: MemoryScope | "all") => {
     const trimmed = query.trim();
     if (trimmed.length === 0) return;
     const seq = ++searchReqSeq.current;
     setActiveSearchQuery(trimmed);
     setSearchLoading(true);
     setSearchError(null);
-    void memorySearch(client, { query: trimmed }, memoryTransport).then((outcome) => {
+    void memorySearch(
+      client,
+      {
+        query: trimmed,
+        ...(scope !== "all" ? { scope } : {}),
+      },
+      memoryTransport,
+    ).then((outcome) => {
       if (searchReqSeq.current !== seq) return;
       setSearchLoading(false);
       if (!outcome.ok) {
@@ -425,45 +421,11 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
     });
   };
 
-  const handleSearchLoadMore = () => {
-    const cursor = searchResult?.nextCursor;
-    if (!cursor || searchLoadingMore || activeSearchQuery.length === 0) return;
-    const seq = ++searchReqSeq.current;
-    setSearchLoadingMore(true);
-    setSearchError(null);
-    void memorySearch(client, { query: activeSearchQuery, cursor }, memoryTransport).then((outcome) => {
-      if (searchReqSeq.current !== seq) return;
-      setSearchLoadingMore(false);
-      if (!outcome.ok) {
-        setSearchError(outcome.message);
-        return;
-      }
-      setSearchResult((prev) => {
-        if (!prev) return outcome.value;
-        const seenThreads = new Set(prev.relatedThreads.map((t) => t.threadId));
-        const mergedThreads = [
-          ...prev.relatedThreads,
-          ...outcome.value.relatedThreads.filter((t) => !seenThreads.has(t.threadId)),
-        ];
-        return {
-          hits: [...prev.hits, ...outcome.value.hits],
-          incomplete: outcome.value.incomplete,
-          incompleteReasons: outcome.value.incompleteReasons,
-          ...(outcome.value.nextCursor !== undefined
-            ? { nextCursor: outcome.value.nextCursor }
-            : {}),
-          relatedThreads: mergedThreads,
-        };
-      });
-    });
-  };
-
   const handleSearchClear = () => {
     searchReqSeq.current += 1;
     setSearchQuery("");
     setActiveSearchQuery("");
     setSearchLoading(false);
-    setSearchLoadingMore(false);
     setSearchError(null);
     setSearchResult(null);
   };
@@ -485,13 +447,18 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
     setSyncingNow(true);
     setSyncActionError(null);
     setSyncNotice(null);
-    void memorySyncNow(client, memoryTransport).then((outcome) => {
+    void memorySyncNow(client, undefined, memoryTransport).then((outcome) => {
       setSyncingNow(false);
       if (!outcome.ok) {
         setSyncActionError(outcome.message);
         return;
       }
-      setSyncNotice(outcome.value.started ? "Sync started." : "Already up to date.");
+      setFeed((prev) => ({
+        state: prev.state === "disconnected" ? prev.state : "ready",
+        status: outcome.value,
+        message: null,
+      }));
+      setSyncNotice("Sync started.");
       setFilesReloadNonce((n) => n + 1);
     });
   };
@@ -508,8 +475,8 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
         return;
       }
       setCompactMessage(
-        outcome.value.freedBytes > 0
-          ? `Compacted memory — freed ${formatMemoryBytes(outcome.value.freedBytes)}`
+        outcome.value.reclaimedBytes > 0
+          ? `Compacted memory — freed ${formatMemoryBytes(outcome.value.reclaimedBytes)}`
           : "Compacted memory — already compact",
       );
       setFilesReloadNonce((n) => n + 1);
@@ -528,14 +495,18 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
         return;
       }
       setSyncNotice(
-        outcome.value.started ? "Search index rebuild started." : "Search index is already rebuilding.",
+        outcome.value.indexState === "building"
+          ? "Search index rebuild started."
+          : `Rebuilt search index (${outcome.value.indexedFiles} ${outcome.value.indexedFiles === 1 ? "file" : "files"}).`,
       );
     });
   };
 
   const handleOpenConflicts = () => {
     ensureFolderOpen("conflicts/");
-    const firstConflict = files.find((entry) => entry.path.startsWith("conflicts/"));
+    const firstConflict = files.find(
+      (entry) => entry.kind === "conflict" || entry.path.startsWith("conflicts/"),
+    );
     if (firstConflict) {
       handleSelectFile(firstConflict.path);
     }
@@ -659,15 +630,15 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
             <MemorySearchPanel
               query={searchQuery}
               activeQuery={activeSearchQuery}
+              scope={searchScope}
               loading={searchLoading}
-              loadingMore={searchLoadingMore}
               error={searchError}
               result={searchResult}
               nowMs={nowMs}
               onQueryChange={setSearchQuery}
+              onScopeChange={setSearchScope}
               onSubmit={handleSearchSubmit}
               onClear={handleSearchClear}
-              onLoadMore={handleSearchLoadMore}
               onSelectFile={handleSelectFile}
               onOpenThread={onOpenThread}
             />
@@ -703,7 +674,6 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
                   files={files}
                   selectedPath={selectedPath}
                   loading={filesLoading}
-                  truncated={filesTruncated}
                   expandedFolders={expandedFolders}
                   onToggleFolder={handleToggleFolder}
                   onSelectFile={handleSelectFile}
@@ -722,6 +692,7 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
                   <MemoryEditor
                     key={activeFile.path}
                     path={activeFile.path}
+                    kind={activeFile.kind}
                     initialContent={editBaseContent}
                     saving={savingEdit}
                     error={editError}
@@ -749,6 +720,7 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
                     onEdit={handleStartEdit}
                     onForgetFile={handleOpenForgetFile}
                     onForgetHistoryLine={handleOpenForgetHistoryLine}
+                    onSelectFile={handleSelectFile}
                   />
                 )}
               </div>

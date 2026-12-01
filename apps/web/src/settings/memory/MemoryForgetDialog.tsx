@@ -1,21 +1,20 @@
 import { useEffect, useId } from "react";
 import { Button, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
 
-export type MemoryForgetTarget =
+export type MemoryForgetDialogTarget =
   | { readonly kind: "file"; readonly path: string }
   | {
-      readonly kind: "history_line";
+      readonly kind: "sentence";
       readonly path: string;
-      readonly lineText: string;
-      readonly entryId?: string | undefined;
+      readonly sentence: string;
     };
 
 export interface MemoryForgetDialogProps {
-  readonly target: MemoryForgetTarget | null;
+  readonly target: MemoryForgetDialogTarget | null;
   readonly busy: boolean;
   readonly error: string | null;
   readonly onCancel: () => void;
-  readonly onConfirm: (target: MemoryForgetTarget) => void;
+  readonly onConfirm: (target: MemoryForgetDialogTarget) => void;
 }
 
 export function MemoryForgetDialog({
@@ -104,7 +103,7 @@ export function MemoryForgetDialog({
           >
             {target.path}
           </code>
-          {target.kind === "history_line" ? (
+          {target.kind === "sentence" ? (
             <blockquote
               style={{
                 margin: 0,
@@ -114,7 +113,7 @@ export function MemoryForgetDialog({
                 overflowWrap: "anywhere",
               }}
             >
-              “{target.lineText}”
+              “{target.sentence}”
             </blockquote>
           ) : null}
         </div>

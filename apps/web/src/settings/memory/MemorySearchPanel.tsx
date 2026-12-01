@@ -1,50 +1,65 @@
 import type { FormEvent } from "react";
-import type { MemorySearchResult } from "../../host/memory.ts";
+import type { MemoryIncompleteReason, MemoryScope, MemorySearchResult } from "../../host/memory.ts";
 import { Button, FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
 import { formatRelativeMemoryTime } from "./memoryViewModel.ts";
 
 export interface MemorySearchPanelProps {
   readonly query: string;
   readonly activeQuery: string;
+  readonly scope: MemoryScope | "all";
   readonly loading: boolean;
-  readonly loadingMore: boolean;
   readonly error: string | null;
   readonly result: MemorySearchResult | null;
   readonly nowMs?: number | undefined;
   readonly onQueryChange: (next: string) => void;
-  readonly onSubmit: (query: string) => void;
+  readonly onScopeChange: (next: MemoryScope | "all") => void;
+  readonly onSubmit: (query: string, scope: MemoryScope | "all") => void;
   readonly onClear: () => void;
-  readonly onLoadMore: () => void;
   readonly onSelectFile: (path: string) => void;
   readonly onOpenThread?: ((threadId: string) => void) | undefined;
 }
 
-function incompleteNoticeText(reasons: readonly string[]): string {
-  if (reasons.length === 0) {
+const SCOPE_OPTIONS: ReadonlyArray<{ readonly value: MemoryScope | "all"; readonly label: string }> = [
+  { value: "all", label: "All" },
+  { value: "user", label: "User" },
+  { value: "project", label: "Projects" },
+  { value: "thread", label: "Threads" },
+];
+
+function incompleteNoticeText(reasons: readonly MemoryIncompleteReason[]): string {
+  if (reasons.includes("index_building")) {
     return "Search may be incomplete (index still building)";
   }
-  const hasIndexReason = reasons.some((reason) => {
-    const lower = reason.toLowerCase();
-    return lower.includes("index") || lower.includes("build") || lower.includes("missing");
-  });
-  if (hasIndexReason) {
-    return "Search may be incomplete (index still building)";
+  if (reasons.includes("index_unavailable")) {
+    return "Search may be incomplete (search index unavailable)";
   }
-  return "Search may be incomplete (time or size limit reached)";
+  if (reasons.includes("time_budget") || reasons.includes("byte_budget")) {
+    return "Search may be incomplete (time or size limit reached)";
+  }
+  if (reasons.includes("result_cap")) {
+    return "Showing top matches (result limit reached)";
+  }
+  return "Search may be incomplete";
+}
+
+function threadIdFromPath(path: string): string | null {
+  if (!path.startsWith("threads/") || !path.endsWith(".md")) return null;
+  const id = path.slice("threads/".length, -".md".length).trim();
+  return id.length > 0 ? id : null;
 }
 
 export function MemorySearchPanel({
   query,
   activeQuery,
+  scope,
   loading,
-  loadingMore,
   error,
   result,
   nowMs,
   onQueryChange,
+  onScopeChange,
   onSubmit,
   onClear,
-  onLoadMore,
   onSelectFile,
   onOpenThread,
 }: MemorySearchPanelProps) {
@@ -57,7 +72,7 @@ export function MemorySearchPanel({
       onClear();
       return;
     }
-    onSubmit(trimmed);
+    onSubmit(trimmed, scope);
   };
 
   return (
@@ -102,6 +117,34 @@ export function MemorySearchPanel({
             outline: "none",
           }}
         />
+        <select
+          aria-label="Search scope"
+          data-memory-search-scope=""
+          value={scope}
+          onChange={(event) => {
+            const next = event.target.value as MemoryScope | "all";
+            onScopeChange(next);
+            if (trimmed.length > 0 && hasSearch) {
+              onSubmit(trimmed, next);
+            }
+          }}
+          style={{
+            boxSizing: "border-box",
+            height: 32,
+            padding: "0 8px",
+            borderRadius: 8,
+            border: "1px solid var(--goat2-border-strong, #DADADA)",
+            backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+            ...text(12, INK, 500),
+            cursor: "pointer",
+          }}
+        >
+          {SCOPE_OPTIONS.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
         <button
           type="submit"
           disabled={loading || trimmed.length === 0}
@@ -170,138 +213,95 @@ export function MemorySearchPanel({
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
               {result.hits.map((hit, index) => {
-                const updatedLabel = hit.updatedAt
-                  ? formatRelativeMemoryTime(hit.updatedAt, nowMs)
-                  : null;
+                const updatedLabel = formatRelativeMemoryTime(hit.updatedAt, nowMs);
+                const lineLabel =
+                  hit.endLine > hit.line ? `Lines ${hit.line}–${hit.endLine}` : `Line ${hit.line}`;
+                const threadId = hit.kind === "thread" ? threadIdFromPath(hit.path) : null;
                 return (
-                  <button
-                    key={`${hit.path}:${hit.line ?? index}:${index}`}
-                    type="button"
-                    data-memory-search-hit={hit.path}
-                    onClick={() => onSelectFile(hit.path)}
+                  <div
+                    key={`${hit.path}:${hit.line}:${index}`}
                     style={{
-                      all: "unset",
-                      boxSizing: "border-box",
                       display: "flex",
-                      flexDirection: "column",
-                      gap: 4,
-                      padding: "8px 10px",
-                      borderRadius: 8,
-                      border: "1px solid var(--goat2-border, #ECECEC)",
-                      backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-                      cursor: "pointer",
-                      textAlign: "left",
+                      alignItems: "stretch",
+                      gap: 6,
                     }}
                   >
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 8,
-                        flexWrap: "wrap",
-                      }}
-                    >
-                      <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flexWrap: "wrap" }}>
-                        <code
-                          style={{
-                            ...text(12, INK, 600),
-                            fontFamily: "var(--font-mono, ui-monospace, monospace)",
-                            overflowWrap: "anywhere",
-                          }}
-                        >
-                          {hit.path}
-                        </code>
-                        {hit.heading ? (
-                          <span style={text(11, MUTED)}>{hit.heading}</span>
-                        ) : null}
-                        {typeof hit.line === "number" ? (
-                          <span style={text(11, FAINT)}>Line {hit.line}</span>
-                        ) : null}
-                      </div>
-                      {updatedLabel ? (
-                        <span style={{ ...text(11, FAINT), whiteSpace: "nowrap" }}>
-                          {updatedLabel}
-                        </span>
-                      ) : null}
-                    </div>
-                    <div style={{ ...text(12, MUTED), overflowWrap: "anywhere" }}>
-                      {hit.snippet}
-                    </div>
-                  </button>
-                );
-              })}
-
-              {result.nextCursor ? (
-                <div style={{ display: "flex", justifyContent: "flex-start", paddingTop: 2 }}>
-                  <Button disabled={loadingMore} onClick={onLoadMore}>
-                    {loadingMore ? "Loading…" : "Show more results"}
-                  </Button>
-                </div>
-              ) : null}
-            </div>
-          )}
-
-          {result.relatedThreads.length > 0 ? (
-            <div
-              data-memory-related-threads=""
-              style={{
-                display: "flex",
-                flexDirection: "column",
-                gap: 6,
-                paddingTop: 8,
-                borderTop: `1px solid ${LINE}`,
-              }}
-            >
-              <div style={{ ...text(11, FAINT, 600), letterSpacing: "0.02em", textTransform: "uppercase" }}>
-                Related conversations
-              </div>
-              <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                {result.relatedThreads.map((thread) => {
-                  const updatedLabel = thread.updatedAt
-                    ? formatRelativeMemoryTime(thread.updatedAt, nowMs)
-                    : null;
-                  return (
                     <button
-                      key={thread.threadId}
                       type="button"
-                      disabled={!onOpenThread}
-                      onClick={() => onOpenThread?.(thread.threadId)}
+                      data-memory-search-hit={hit.path}
+                      onClick={() => onSelectFile(hit.path)}
                       style={{
                         all: "unset",
                         boxSizing: "border-box",
+                        flex: "1 1 0%",
+                        minWidth: 0,
                         display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 10,
-                        padding: "6px 8px",
-                        borderRadius: 6,
+                        flexDirection: "column",
+                        gap: 4,
+                        padding: "8px 10px",
+                        borderRadius: 8,
+                        border: "1px solid var(--goat2-border, #ECECEC)",
                         backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-                        cursor: onOpenThread ? "pointer" : "default",
+                        cursor: "pointer",
                         textAlign: "left",
                       }}
                     >
-                      <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
-                        <span style={{ ...text(12, INK, 500), overflowWrap: "anywhere" }}>
-                          {thread.title}
-                        </span>
-                        {thread.snippet ? (
-                          <span style={{ ...text(11, MUTED), overflowWrap: "anywhere" }}>
-                            {thread.snippet}
-                          </span>
-                        ) : null}
-                      </div>
-                      {updatedLabel ? (
-                        <span style={{ ...text(11, FAINT), whiteSpace: "nowrap", flexShrink: 0 }}>
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 8,
+                          flexWrap: "wrap",
+                        }}
+                      >
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flexWrap: "wrap" }}>
+                          <code
+                            style={{
+                              ...text(12, INK, 600),
+                              fontFamily: "var(--font-mono, ui-monospace, monospace)",
+                              overflowWrap: "anywhere",
+                            }}
+                          >
+                            {hit.path}
+                          </code>
+                          <span style={text(11, FAINT)}>{lineLabel}</span>
+                          {hit.matchKind === "exact" ? (
+                            <span
+                              style={{
+                                backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
+                                border: "1px solid var(--goat2-border, #ECECEC)",
+                                borderRadius: 999,
+                                padding: "0 6px",
+                                ...text(11, MUTED, 600),
+                              }}
+                            >
+                              Exact
+                            </span>
+                          ) : null}
+                        </div>
+                        <span style={{ ...text(11, FAINT), whiteSpace: "nowrap" }}>
                           {updatedLabel}
                         </span>
-                      ) : null}
+                      </div>
+                      <div style={{ ...text(12, MUTED), overflowWrap: "anywhere" }}>
+                        {hit.excerpt}
+                      </div>
                     </button>
-                  );
-                })}
+                    {threadId && onOpenThread ? (
+                      <Button onClick={() => onOpenThread(threadId)}>
+                        Open thread
+                      </Button>
+                    ) : null}
+                  </div>
+                );
+              })}
+
+              <div data-memory-search-meta="" style={text(11, FAINT)}>
+                Searched {result.scannedFiles} {result.scannedFiles === 1 ? "file" : "files"}
               </div>
             </div>
-          ) : null}
+          )}
         </div>
       ) : null}
     </section>

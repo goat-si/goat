@@ -12,7 +12,6 @@ import { installFakeUploadXhr } from "./fakeUploadXhr.ts";
 import type { FakeProviders } from "./fakeProviders.ts";
 import { FakeTerminals } from "./fakeTerminals.ts";
 import { FakeMemory, type MemorySceneKind } from "./fakeMemory.ts";
-import { isMemoryCommandType } from "./memory.ts";
 import { listFakeRefs, type FakeRepo } from "./fakeRefs.ts";
 import { searchFakeThreads } from "./fakeSearch.ts";
 import { createProject, deleteProject, openProjectFolder, updateProject, type ProjectOutcome } from "./fakeProjects.ts";
@@ -188,6 +187,8 @@ export class FakeHost implements Transport {
     autoResumeLimitedThreads: false,
     keepAwakeWhileAgentsWork: true,
     computerUseEnabled: true,
+    memoryEnabled: true,
+    memorySyncEnabled: false,
   };
   /** In-memory secret store for FakeHost external MCP servers (never emitted on settings frames). */
   private mcpSecrets = new Map<string, string>();
@@ -278,7 +279,13 @@ export class FakeHost implements Transport {
   private diskUsageSceneLevel: "ok" | "elevated" | "critical" | null = null;
   private memory: FakeMemory | null = null;
   enableMemoryScene(kind: MemorySceneKind = "memory"): FakeMemory {
-    this.memory = new FakeMemory(kind, { emit: (f) => this.emit(f as HostFrame), now: this.opts.now });
+    this.memory = new FakeMemory(kind, { emit: (f) => this.emit(f), now: this.opts.now });
+    const status = this.memory.getStatus();
+    this.settings = {
+      ...this.settings,
+      memoryEnabled: status.enabled,
+      memorySyncEnabled: status.syncEnabled,
+    };
     return this.memory;
   }
   enableDiskUsageScene() { this.setDiskUsageSceneLevel("elevated"); }
@@ -517,17 +524,6 @@ export class FakeHost implements Transport {
     if (this.state !== "open") return;
     // The test log never keeps secrets: auth responses and environment values are recorded redacted.
     this.received.push(redactFrame(frame));
-    const raw = frame as unknown as { type: string; subId?: string; reqId?: string; clientRequestId?: string; [key: string]: unknown };
-    if (raw.type === "subscribe_memory" && typeof raw.subId === "string") {
-      if (this.memory) this.memory.subscribe(raw.subId);
-      else this.emit({ type: "error", code: "bad_frame", message: "not a valid subscribe_memory frame" } as HostFrame);
-      return;
-    }
-    if (isMemoryCommandType(raw.type) && typeof raw.reqId === "string") {
-      if (this.memory?.handleCommand(raw as { type: string; reqId: string; clientRequestId?: string; [key: string]: unknown })) return;
-      this.emit({ type: "error", code: "bad_frame", message: `not a valid ${raw.type} frame` } as HostFrame);
-      return;
-    }
     switch (frame.type) {
       case "subscribe_cards": {
         this.cardSubs.add(frame.subId);
@@ -674,8 +670,9 @@ export class FakeHost implements Transport {
       case "permission_guide_reply":
       case "screen_tab_event":
         return;
-      // Memory frames are answered by the memory scene above, before this switch.
       case "subscribe_memory":
+        if (this.memory) this.memory.subscribe(frame.subId);
+        else this.emit({ type: "error", subId: frame.subId, code: "not_available", message: "memory is not available on this host" });
         return;
       default:
         this.command(frame);
@@ -1467,7 +1464,16 @@ export class FakeHost implements Transport {
             };
           }
         }
-        this.memory?.applySettingsPatch(frame as unknown as { memoryEnabled?: boolean; memorySyncEnabled?: boolean });
+        if (frame.memoryEnabled !== undefined) {
+          this.settings = { ...this.settings, memoryEnabled: frame.memoryEnabled };
+        }
+        if (frame.memorySyncEnabled !== undefined) {
+          this.settings = { ...this.settings, memorySyncEnabled: frame.memorySyncEnabled };
+        }
+        this.memory?.applySettingsPatch({
+          ...(frame.memoryEnabled !== undefined ? { memoryEnabled: frame.memoryEnabled } : {}),
+          ...(frame.memorySyncEnabled !== undefined ? { memorySyncEnabled: frame.memorySyncEnabled } : {}),
+        });
         for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings, externalMcpInjectionEnabled: false });
         return this.ok({});
       }
@@ -1641,7 +1647,8 @@ export class FakeHost implements Transport {
         return this.unavailable("fake_host_unsupported", "unavailable", "The demo host does not serve mark_read.");
       case "list_bot_notes":
       case "write_bot_notes":
-      // Memory commands are answered by the memory scene in send(), before they reach here.
+        // Not simulated: the demo host says so instead of pretending the command worked.
+        return this.unavailable("fake_host_unsupported", "unavailable", `The demo host does not serve ${frame.type}.`);
       case "memory_list_files":
       case "memory_read_file":
       case "memory_write_file":
@@ -1650,8 +1657,8 @@ export class FakeHost implements Transport {
       case "memory_sync_now":
       case "memory_compact":
       case "memory_rebuild_index":
-        // Not simulated: the demo host says so instead of pretending the command worked.
-        return this.unavailable("fake_host_unsupported", "unavailable", `The demo host does not serve ${frame.type}.`);
+        if (this.memory) return this.memory.handleCommand(frame);
+        return this.unavailable("not_available", "unavailable", "Memory is not available on this host yet.");
     }
   }
 

@@ -11,6 +11,7 @@ import type { ClientFrame, CommandBody, CommandResult, DiffList, DiffPatch, Fram
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
 import type { AttachmentUploadRequest, AttachmentUploadUrl, CommandError, FleetSnapshot, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
 import { PhonesFeedController, type PhonesFeed } from "./phones.ts";
+import { MemoryStatusFeedController, type MemoryStatusFeed } from "./memory.ts";
 import { hostHttpBase } from "./hostHttpBase.ts";
 import {
   isUnsupportedCommandError,
@@ -245,6 +246,8 @@ export class HostClient {
   private readonly pullRequestSubs = new Map<string, (detail: import("@goat2/contracts-rs").PullRequestDetail) => void>();
   /** Paired phones (lane R-E, phones.ts): subscribed only while host_status says the host serves phones. */
   private readonly phonesFeed = new PhonesFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`);
+  /** Live memory status feed (MS-H subscribe_memory -> memory_status). */
+  private readonly memoryFeed = new MemoryStatusFeedController((frame) => this.send(frame), () => `memory-${++this.subCounter}`);
   // C5-37 storage cleanup feed (P5-W serves it): ready once the host answers subscribe_storage_cleanup with a report
   // frame; a host without it refuses the subscription (not_available), and the cleanup UI stays absent.
   private cleanupWatchers = new Set<(feed: StorageCleanupFeed) => void>();
@@ -291,6 +294,7 @@ export class HostClient {
     transport.onState((s) => this.onState(s));
     transport.onFrame((f) => this.onFrame(f));
     if (transport.state === "open") this.onState("open");
+    else if (transport.state === "closed") this.memoryFeed.onClosed();
   }
 
   // Cards (owner 2026-11-30, perf.md #14 / P5-N): card_changed / card_removed go into a private draft map, copied on its
@@ -523,6 +527,7 @@ export class HostClient {
       if (this.projectWatchers.size > 0) this.subscribeProjects();
       if (this.fleetWatchers.size > 0) this.subscribeFleet();
       this.phonesFeed.onOpen();
+      this.memoryFeed.onOpen();
       this.hostCapability.onOpen();
       this.hostStatusFeed.onOpen();
       if (this.settingsWatchers.size > 0) this.subscribeSettings();
@@ -534,6 +539,7 @@ export class HostClient {
       this.cleanupSubId = null;
       this.setCleanupFeed(NO_STORAGE_CLEANUP);
       this.phonesFeed.onClosed();
+      this.memoryFeed.onClosed();
       this.hostCapability.onClosed();
       this.hostStatusFeed.onClosed();
       // The providers subscription ends with the connection: its list stays as history, a refusal does not carry over.
@@ -723,6 +729,7 @@ export class HostClient {
     if (this.hostCapability.onFrame(frame)) return;
     if (this.hostStatusFeed.onFrame(frame)) return;
     if (this.phonesFeed.onFrame(frame)) return;
+    if (this.memoryFeed.onFrame(frame)) return;
     if (frame.type === "pull_request_changed") {
       this.pullRequestSubs.get(frame.subId)?.(frame.detail);
       return;
@@ -1438,6 +1445,11 @@ export class HostClient {
   /** Paired phones and waiting pairings (phones.ts); the latest feed is replayed to a new watcher. */
   watchPhones(cb: (feed: PhonesFeed) => void): () => void {
     return this.phonesFeed.watch(cb);
+  }
+
+  /** Live memory and multi-device sync status (subscribe_memory -> memory_status). */
+  watchMemoryStatus(cb: (feed: MemoryStatusFeed) => void): () => void {
+    return this.memoryFeed.watch(cb);
   }
 
   /** The host's settings (settings frame): the latest now, if any, then every change; null while unknown or when the host

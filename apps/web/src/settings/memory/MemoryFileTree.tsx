@@ -177,8 +177,23 @@ export function MemoryFileTree({
                           >
                             {displayFileName(file.path, group.prefix)}
                           </span>
-                          <span style={{ ...text(11, FAINT), whiteSpace: "nowrap", flexShrink: 0 }}>
-                            {formatMemoryBytes(file.bytes)}
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                            {file.hasConflict ? (
+                              <span
+                                aria-label="Has conflict"
+                                data-memory-file-conflict-dot=""
+                                style={{
+                                  width: 6,
+                                  height: 6,
+                                  borderRadius: 999,
+                                  backgroundColor: "var(--goat2-status-warn, #C27A0E)",
+                                  flexShrink: 0,
+                                }}
+                              />
+                            ) : null}
+                            <span style={{ ...text(11, FAINT), whiteSpace: "nowrap" }}>
+                              {formatMemoryBytes(file.bytes)}
+                            </span>
                           </span>
                         </button>
                       );
