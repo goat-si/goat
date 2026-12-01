@@ -4,7 +4,13 @@
 // folds under a launcher plus every visible row on its launcher's subagent-owner chain (a superset of what v1's
 // resolveRow can reach, so every fold edge is decided by v1's own code). With 10,000 threads and few launches the full
 // fold took ~15 ms per sidebar update. Equivalence with v1's full fold: launchFoldFamilies.test.ts.
-import { foldLaunchedThreads, foldsUnderLauncherRow, type LaunchFold, type LaunchFoldThread } from "@goat/client-runtime/state/launch-fold";
+import {
+  foldLaunchedThreads,
+  foldsUnderLauncherRow,
+  LAUNCH_GROUP_CHILD_LIMIT,
+  type LaunchFold,
+  type LaunchFoldThread,
+} from "@goat/client-runtime/state/launch-fold";
 import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
 import { launchStateOfLift, ownLaunchLift, type LaunchChildState } from "@goat/shared/threadLaunchState";
 
@@ -68,4 +74,68 @@ export function foldLaunchedThreadsByFamily<T extends LaunchFoldThread>(input: F
     stateByKey,
     unseenKeys: sub.unseenKeys,
   };
+}
+
+/** True when a launched child thread needs user attention (pending approval, input, or lifted attention state). */
+export function launchChildNeedsAttention<T extends LaunchFoldThread>(
+  thread: T,
+  stateByKey?: ReadonlyMap<string, LaunchChildState>,
+  keyOf: (thread: Pick<LaunchFoldThread, "environmentId" | "id">) => string = defaultKeyOf,
+): boolean {
+  return (
+    thread.hasPendingApprovals ||
+    thread.hasPendingUserInput ||
+    stateByKey?.get(keyOf(thread)) === "attention"
+  );
+}
+
+export interface ShownLaunchChildrenOptions<T extends LaunchFoldThread> {
+  readonly expanded: boolean;
+  readonly showAll?: boolean;
+  readonly routeKeys?: ReadonlySet<string>;
+  /** Precomputed base slice from useLaunchGroups.shownChildren(parentKey), preserving showAll and route reveal. */
+  readonly baseShown?: readonly T[];
+  readonly stateByKey?: ReadonlyMap<string, LaunchChildState>;
+  readonly keyOf?: (thread: Pick<LaunchFoldThread, "environmentId" | "id">) => string;
+  readonly limit?: number;
+}
+
+/**
+ * Children rendered inside a launch group: preserves the collapsible fold and 5-item cap for normal
+ * children while exempting every child needing user attention (`needs_you`). Preserves order with zero duplicates.
+ */
+export function shownLaunchChildrenWithAttention<T extends LaunchFoldThread>(
+  children: readonly T[],
+  options: ShownLaunchChildrenOptions<T>,
+): readonly T[] {
+  if (!options.expanded) return [];
+  if (options.showAll) return children;
+  const keyOf = options.keyOf ?? defaultKeyOf;
+  if (options.baseShown !== undefined) {
+    if (options.baseShown.length >= children.length) return children;
+    const baseKeys = new Set(options.baseShown.map(keyOf));
+    const shown: T[] = [];
+    for (const child of children) {
+      if (baseKeys.has(keyOf(child)) || launchChildNeedsAttention(child, options.stateByKey, keyOf)) {
+        shown.push(child);
+      }
+    }
+    return shown;
+  }
+  const limit = options.limit ?? LAUNCH_GROUP_CHILD_LIMIT;
+  const routeKeys = options.routeKeys;
+  const routeIndex =
+    routeKeys === undefined || routeKeys.size === 0
+      ? -1
+      : children.findIndex((child) => routeKeys.has(keyOf(child)));
+  const baseLimit = Math.max(limit, routeIndex + 1);
+  const shown: T[] = [];
+  for (let index = 0; index < children.length; index++) {
+    const child = children[index];
+    if (child === undefined) continue;
+    if (index < baseLimit || launchChildNeedsAttention(child, options.stateByKey, keyOf)) {
+      shown.push(child);
+    }
+  }
+  return shown;
 }

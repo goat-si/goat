@@ -11,7 +11,7 @@
 // v1 hides it. New thread stays enabled without projects (GOAT 2 threads may start without one; v1 disables it at
 // Sidebar.tsx:2782). Thread search matches titles and live host messages via useThreadSearch (v1 Sidebar.tsx:1095-1140,
 // SidebarSearchResultRow). Project settings opens `/settings/projects` through the GOAT 2 v1 navigator with the chosen
-// project pre-selected. The scope lives for the app session (v1 persists it).
+// project pre-selected. The scope persists in localStorage across reloads.
 import { useRef, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { Project as WireProject } from "@goat2/contracts-rs";
 import { ThreadId } from "@goat/contracts";
@@ -39,16 +39,83 @@ interface SidebarSearchState {
   readonly scopeKeys: ReadonlyArray<string>;
 }
 
-let state: SidebarSearchState = { query: "", highlight: null, results: [], scopeKeys: [] };
+export const SIDEBAR_PROJECT_SCOPE_STORAGE_KEY = "goat2:sidebar:project-scope";
+
+function normalizeScopeKeys(keys: ReadonlyArray<string>): ReadonlyArray<string> {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const key of keys) {
+    if (typeof key !== "string" || key.trim().length === 0 || seen.has(key)) continue;
+    seen.add(key);
+    out.push(key);
+  }
+  return out;
+}
+
+function sameScopeKeys(a: ReadonlyArray<string>, b: ReadonlyArray<string>): boolean {
+  return a.length === b.length && a.every((key, index) => key === b[index]);
+}
+
+export function readPersistedSidebarScopeKeys(): ReadonlyArray<string> {
+  try {
+    if (typeof window === "undefined" || typeof window.localStorage === "undefined") return [];
+    const raw = window.localStorage.getItem(SIDEBAR_PROJECT_SCOPE_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return normalizeScopeKeys(parsed.filter((item): item is string => typeof item === "string"));
+  } catch {
+    return [];
+  }
+}
+
+export function writePersistedSidebarScopeKeys(keys: ReadonlyArray<string>): void {
+  const normalized = normalizeScopeKeys(keys);
+  try {
+    if (typeof window === "undefined" || typeof window.localStorage === "undefined") return;
+    if (normalized.length === 0) {
+      window.localStorage.removeItem(SIDEBAR_PROJECT_SCOPE_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(SIDEBAR_PROJECT_SCOPE_STORAGE_KEY, JSON.stringify(normalized));
+    }
+  } catch {
+    // Storage unavailable (private mode, quota exceeded, or SSR).
+  }
+}
+
+let state: SidebarSearchState = {
+  query: "",
+  highlight: null,
+  results: [],
+  scopeKeys: readPersistedSidebarScopeKeys(),
+};
 let resultFinds: ReadonlyMap<string, PendingThreadFind> = new Map();
 const listeners = new Set<() => void>();
+let listeningToStorage = false;
+function handleScopeStorageEvent(event: StorageEvent) {
+  if (event.key !== null && event.key !== SIDEBAR_PROJECT_SCOPE_STORAGE_KEY) return;
+  hydrateThreadSidebarScopeFromStorage();
+}
 function set(patch: Partial<SidebarSearchState>) {
   const next = { ...state, ...patch };
   if (Object.keys(patch).every((k) => next[k as keyof SidebarSearchState] === state[k as keyof SidebarSearchState])) return;
   state = next;
   for (const l of listeners) l();
 }
-const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
+const subscribe = (l: () => void) => {
+  listeners.add(l);
+  if (!listeningToStorage && typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("storage", handleScopeStorageEvent);
+    listeningToStorage = true;
+  }
+  return () => {
+    listeners.delete(l);
+    if (listeners.size === 0 && listeningToStorage && typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+      window.removeEventListener("storage", handleScopeStorageEvent);
+      listeningToStorage = false;
+    }
+  };
+};
 export function useThreadSidebarSearch(): SidebarSearchState {
   return useSyncExternalStore(subscribe, () => state, () => state);
 }
@@ -82,8 +149,23 @@ export function openSidebarSearchResult(
     );
   }
 }
+/** Updates the active sidebar project scope in memory and persists it to localStorage. */
+export function setThreadSidebarScopeKeys(keys: ReadonlyArray<string>): void {
+  const normalized = normalizeScopeKeys(keys);
+  writePersistedSidebarScopeKeys(normalized);
+  if (sameScopeKeys(state.scopeKeys, normalized)) return;
+  set({ scopeKeys: normalized });
+}
+/** Re-reads the persisted sidebar project scope from localStorage into the store. */
+export function hydrateThreadSidebarScopeFromStorage(): ReadonlyArray<string> {
+  const persisted = readPersistedSidebarScopeKeys();
+  if (!sameScopeKeys(state.scopeKeys, persisted)) {
+    set({ scopeKeys: persisted });
+  }
+  return persisted;
+}
 /** v1 writes a widened scope back (Sidebar.tsx:944-955). */
-export function clearThreadSidebarScope() { set({ scopeKeys: [] }); }
+export function clearThreadSidebarScope() { setThreadSidebarScopeKeys([]); }
 export const activeResultIndex = (s: SidebarSearchState) => Math.max(0, s.highlight === null ? 0 : s.results.indexOf(s.highlight));
 /** v1 SidebarRouteReveal: only a route change may widen the chosen scope to list the open thread. */
 export const threadSidebarRouteReveal: SidebarRouteReveal = { observedKey: null, pendingKey: null };
@@ -151,7 +233,7 @@ export function ThreadSidebarHeader(props: {
       projectGroups={groups}
       scopedProjectGroups={scoped}
       projectScopeKeys={search.scopeKeys}
-      setProjectScopeKeys={(keys) => set({ scopeKeys: keys })}
+      setProjectScopeKeys={setThreadSidebarScopeKeys}
       openProjectSettings={(project) => {
         void navigate({ to: "/settings/projects", search: { projectId: project.id } });
       }}

@@ -5,7 +5,11 @@ import { resolveThreadPriorityRank } from "@goat/client-runtime/state/thread-lis
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import { demoWorld } from "../../../../host/demoWorld.ts";
 import { cardShell, type Goat2SidebarCard } from "./cardShell.ts";
-import { foldLaunchedThreadsByFamily } from "./launchFoldFamilies.ts";
+import {
+  foldLaunchedThreadsByFamily,
+  launchChildNeedsAttention,
+  shownLaunchChildrenWithAttention,
+} from "./launchFoldFamilies.ts";
 
 const shape = (fold: LaunchFold<EnvironmentThreadShell>) => ({
   roots: fold.roots.map((t) => t.id),
@@ -94,4 +98,190 @@ it("folds worker children under their visible parent with approval lift, and kee
   expect(fold.folded.map((t) => t.id)).toEqual(["w1"]);
   expect(fold.childrenByParentKey.get(parentKey)?.map((t) => t.id)).toEqual(["w1"]);
   expect(fold.liftByKey.get(parentKey)).toBe("approval");
+});
+
+function makeChildShells(
+  specs: ReadonlyArray<{
+    readonly id: string;
+    readonly status: Goat2SidebarCard["status"];
+    readonly needsYou?: Goat2SidebarCard["needsYou"];
+  }>,
+): {
+  readonly shells: readonly EnvironmentThreadShell[];
+  readonly stateByKey: ReadonlyMap<string, "attention" | "working" | "finished">;
+  readonly keyOf: (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => string;
+} {
+  const base = Object.values(demoWorld().threads).find((t) => t.card.kind === "user")!.card as unknown as Goat2SidebarCard;
+  const parent: Goat2SidebarCard = { ...base, id: "p-root", kind: "user", botId: null, title: "Parent", parent: null, status: "idle", needsYou: null, pinnedAt: undefined };
+  const cards: Record<string, Goat2SidebarCard> = { [parent.id]: parent };
+  for (let i = 0; i < specs.length; i++) {
+    const spec = specs[i]!;
+    cards[spec.id] = {
+      ...base,
+      id: spec.id,
+      kind: "worker",
+      botId: null,
+      title: spec.id,
+      parent: { threadId: parent.id },
+      status: spec.status,
+      needsYou: spec.needsYou ?? null,
+      pinnedAt: undefined,
+      updatedAt: new Date(Date.UTC(2026, 10, 30, 12, specs.length - i)).toISOString(),
+    };
+  }
+  const keyOf = (t: Pick<EnvironmentThreadShell, "environmentId" | "id">) => `${t.environmentId}:${t.id}`;
+  const shells = specs.map((spec) => cardShell(cards[spec.id]!, cards)!);
+  const stateByKey = new Map<string, "attention" | "working" | "finished">(
+    specs.map((spec, idx) => [
+      keyOf(shells[idx]!),
+      spec.status === "needs_you" ? "attention" : spec.status === "running" ? "working" : "finished",
+    ]),
+  );
+  return { shells, stateByKey, keyOf };
+}
+
+it("launchChildNeedsAttention detects pending approvals, user input, and attention state", () => {
+  const { shells, stateByKey, keyOf } = makeChildShells([
+    { id: "c-approval", status: "needs_you", needsYou: { kind: "approval", summary: "Run?" } },
+    { id: "c-question", status: "needs_you", needsYou: { kind: "question", summary: "Which branch?" } },
+    { id: "c-finished", status: "idle" },
+  ]);
+  expect(launchChildNeedsAttention(shells[0]!)).toBe(true);
+  expect(launchChildNeedsAttention(shells[1]!)).toBe(true);
+  expect(launchChildNeedsAttention(shells[2]!)).toBe(false);
+  // Also honors lifted attention state via stateByKey even when the shell itself has no direct flag.
+  const liftedState = new Map<string, "attention" | "working" | "finished">([
+    ...stateByKey,
+    [keyOf(shells[2]!), "attention"],
+  ]);
+  expect(launchChildNeedsAttention(shells[2]!, liftedState, keyOf)).toBe(true);
+});
+
+it("shownLaunchChildrenWithAttention keeps collapsed groups empty even with needs_you children", () => {
+  const { shells, stateByKey, keyOf } = makeChildShells([
+    { id: "n1", status: "needs_you", needsYou: { kind: "approval", summary: "Approve" } },
+    { id: "n2", status: "needs_you", needsYou: { kind: "question", summary: "Ask" } },
+  ]);
+  expect(
+    shownLaunchChildrenWithAttention(shells, {
+      expanded: false,
+      showAll: false,
+      routeKeys: new Set(),
+      stateByKey,
+      keyOf,
+    }),
+  ).toEqual([]);
+  expect(
+    shownLaunchChildrenWithAttention(shells, {
+      expanded: false,
+      baseShown: shells,
+      stateByKey,
+      keyOf,
+    }),
+  ).toEqual([]);
+});
+
+it("shownLaunchChildrenWithAttention shows all 7 needs_you children without capping at 5 and hides only the 3 finished children", () => {
+  const { shells, stateByKey, keyOf } = makeChildShells([
+    { id: "n1", status: "needs_you", needsYou: { kind: "approval", summary: "1" } },
+    { id: "n2", status: "needs_you", needsYou: { kind: "approval", summary: "2" } },
+    { id: "n3", status: "needs_you", needsYou: { kind: "question", summary: "3" } },
+    { id: "n4", status: "needs_you", needsYou: { kind: "approval", summary: "4" } },
+    { id: "n5", status: "needs_you", needsYou: { kind: "approval", summary: "5" } },
+    { id: "n6", status: "needs_you", needsYou: { kind: "question", summary: "6" } },
+    { id: "n7", status: "needs_you", needsYou: { kind: "approval", summary: "7" } },
+    { id: "f1", status: "idle" },
+    { id: "f2", status: "idle" },
+    { id: "f3", status: "idle" },
+  ]);
+  const direct = shownLaunchChildrenWithAttention(shells, {
+    expanded: true,
+    showAll: false,
+    routeKeys: new Set(),
+    stateByKey,
+    keyOf,
+  });
+  expect(direct.map((t) => t.id)).toEqual(["n1", "n2", "n3", "n4", "n5", "n6", "n7"]);
+
+  // Same result when called with useLaunchGroups's 5-item baseShown slice.
+  const viaBase = shownLaunchChildrenWithAttention(shells, {
+    expanded: true,
+    baseShown: shells.slice(0, 5),
+    stateByKey,
+    keyOf,
+  });
+  expect(viaBase.map((t) => t.id)).toEqual(["n1", "n2", "n3", "n4", "n5", "n6", "n7"]);
+});
+
+it("shownLaunchChildrenWithAttention includes needs_you children past index 4 in original order with zero duplicates, preserves 5-item base window, showAll, and route reveal", () => {
+  const { shells, stateByKey, keyOf } = makeChildShells([
+    { id: "w1", status: "idle" },
+    { id: "w2", status: "idle" },
+    { id: "w3", status: "idle" },
+    { id: "w4", status: "idle" },
+    { id: "w5", status: "idle" },
+    { id: "late-n1", status: "needs_you", needsYou: { kind: "approval", summary: "Late 1" } },
+    { id: "w6", status: "idle" },
+    { id: "w7-route", status: "idle" },
+    { id: "late-n2", status: "needs_you", needsYou: { kind: "question", summary: "Late 2" } },
+  ]);
+  // Mixed order: base 5 + late-n1 + late-n2, zero duplicates, original order.
+  const mixed = shownLaunchChildrenWithAttention(shells, {
+    expanded: true,
+    showAll: false,
+    routeKeys: new Set(),
+    stateByKey,
+    keyOf,
+  });
+  expect(mixed.map((t) => t.id)).toEqual(["w1", "w2", "w3", "w4", "w5", "late-n1", "late-n2"]);
+
+  // Open route child at index 7 keeps 0..7 plus late-n2 at index 8.
+  const withRoute = shownLaunchChildrenWithAttention(shells, {
+    expanded: true,
+    showAll: false,
+    routeKeys: new Set([keyOf(shells[7]!)]),
+    stateByKey,
+    keyOf,
+  });
+  expect(withRoute.map((t) => t.id)).toEqual([
+    "w1",
+    "w2",
+    "w3",
+    "w4",
+    "w5",
+    "late-n1",
+    "w6",
+    "w7-route",
+    "late-n2",
+  ]);
+
+  // showAll returns every child unchanged.
+  const allShown = shownLaunchChildrenWithAttention(shells, {
+    expanded: true,
+    showAll: true,
+    routeKeys: new Set(),
+    stateByKey,
+    keyOf,
+  });
+  expect(allShown).toBe(shells);
+
+  // 2 needs_you + 6 finished -> base cap of 5 shows 2 needs_you + 3 finished, hiding 3.
+  const smallAttention = makeChildShells([
+    { id: "a1", status: "needs_you", needsYou: { kind: "approval", summary: "1" } },
+    { id: "a2", status: "needs_you", needsYou: { kind: "approval", summary: "2" } },
+    { id: "d1", status: "idle" },
+    { id: "d2", status: "idle" },
+    { id: "d3", status: "idle" },
+    { id: "d4", status: "idle" },
+    { id: "d5", status: "idle" },
+    { id: "d6", status: "idle" },
+  ]);
+  const shown5 = shownLaunchChildrenWithAttention(smallAttention.shells, {
+    expanded: true,
+    showAll: false,
+    routeKeys: new Set(),
+    stateByKey: smallAttention.stateByKey,
+    keyOf: smallAttention.keyOf,
+  });
+  expect(shown5.map((t) => t.id)).toEqual(["a1", "a2", "d1", "d2", "d3"]);
 });

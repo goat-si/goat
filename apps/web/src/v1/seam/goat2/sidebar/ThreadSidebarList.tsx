@@ -69,7 +69,7 @@ import { createSidebarListMotion } from "../../../components/Sidebar.motion.ts";
 import { SIDEBAR_DRAG_DISTANCE, SidebarPointerSensor } from "../../../components/Sidebar.pointer.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { cardShell, isSidebarLaunchedWorker, projectFolderOf, type Goat2SidebarCard } from "./cardShell.ts";
-import { foldLaunchedThreadsByFamily } from "./launchFoldFamilies.ts";
+import { foldLaunchedThreadsByFamily, shownLaunchChildrenWithAttention } from "./launchFoldFamilies.ts";
 import { InThreadSidebar } from "./inThreadSidebar.ts";
 import { showContextMenuFallback } from "../../../contextMenuFallback.ts";
 import { CustomSnoozeDialogHost, requestCustomSnooze } from "../../../components/CustomSnoozeDialog.tsx";
@@ -550,6 +550,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   // v1 useLaunchGroups (lifted): expansion remembered across sessions, the open thread's groups opened (and written so
   // they stay open), a collapse on the open thread's path held until the route changes, "+N more" for the session.
   const groups = useLaunchGroups(fold, activeKey);
+  const shownChildrenOf = (parentKey: string) =>
+    shownLaunchChildrenWithAttention(fold.childrenByParentKey.get(parentKey) ?? [], { expanded: groups.isExpanded(parentKey), baseShown: groups.shownChildren(parentKey), stateByKey: fold.stateByKey, keyOf });
   const navigate = useNavigate();
   const [renaming, setRenaming] = useState<{ key: string; title: string } | null>(null);
   // v1 Sidebar.tsx:2436-2690 (handleThreadContextMenu): build the menu, show it, run the picked action.
@@ -674,7 +676,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
               parentKey={key}
               threads={children}
               stateByKey={fold.stateByKey}
-              shownChildren={groups.shownChildren(key)}
+              shownChildren={shownChildrenOf(key)}
               expanded={expanded}
               onToggle={groups.toggle}
               onShowAll={groups.showAll}
@@ -833,7 +835,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         drawnKeys.add(key);
       }
       if (fold.childrenByParentKey.has(key) && groups.isExpanded(key)) {
-        for (const child of groups.shownChildren(key)) drawn(child, true);
+        for (const child of shownChildrenOf(key)) drawn(child, true);
       }
     };
     for (const root of renderedRoots) drawn(root, !virtualized);

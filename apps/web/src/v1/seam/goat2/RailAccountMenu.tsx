@@ -3,6 +3,11 @@
 // Settings with shortcut hint, Keyboard shortcuts, live 3-way Theme picker synced with Settings › Appearance via
 // useTheme(), and a clickable build row opening Settings › About); the full 14-item Settings sidebar lives inside
 // Settings mode.
+import { useState, useSyncExternalStore } from "react";
+import type { FleetMachine } from "@goat2/contracts-rs";
+import type { HostClient } from "../../../host/client";
+import { useOptionalHostClient } from "../../../host/HostProvider";
+import type { ConnectionState } from "../../../host/transport";
 import {
   InfoIcon,
   KeyboardIcon,
@@ -35,10 +40,165 @@ const ABOUT_SETTINGS_PATH = "/settings/about";
 
 const DEFAULT_IDENTITY_NAME = "Local mode";
 const DEFAULT_IDENTITY_SUBTITLE = "Settings & preferences";
+const DEFAULT_HOST_NAME = "Local host";
+
+export type RailAccountConnectionTone = "connected" | "connecting" | "attention" | "offline";
+
+export interface AccountHostStatus {
+  readonly connection: ConnectionState;
+  readonly everConnected: boolean;
+  readonly demo: string | null;
+}
 
 export interface RailAccountIdentity {
   readonly name: string;
   readonly subtitle?: string | undefined;
+}
+
+export interface DerivedRailAccountIdentity {
+  readonly name: string;
+  readonly subtitle: string;
+  readonly connectionTone: RailAccountConnectionTone | null;
+}
+
+export interface DeriveRailAccountIdentityInput {
+  readonly identity?: RailAccountIdentity | null | undefined;
+  readonly hostStatus: AccountHostStatus | null;
+  readonly localMachine: FleetMachine | null;
+}
+
+const CONNECTION_DOT_CLASS: Record<RailAccountConnectionTone, string> = {
+  connected: "bg-emerald-500",
+  connecting: "bg-amber-500",
+  attention: "bg-amber-500",
+  offline: "bg-muted-foreground/50",
+};
+
+const noopSubscribe = () => () => {};
+const getNullHostStatus = (): AccountHostStatus | null => null;
+const getNullLocalMachine = (): FleetMachine | null => null;
+const hostStatusCache = new WeakMap<HostClient, AccountHostStatus>();
+function readAccountHostStatus(client: HostClient): AccountHostStatus {
+  const snap = client.getSnapshot();
+  const everConnected = snap.everConnected === true;
+  const prev = hostStatusCache.get(client);
+  if (
+    prev !== undefined &&
+    prev.connection === snap.connection &&
+    prev.everConnected === everConnected &&
+    prev.demo === snap.demo
+  ) {
+    return prev;
+  }
+  const next: AccountHostStatus = {
+    connection: snap.connection,
+    everConnected,
+    demo: snap.demo,
+  };
+  hostStatusCache.set(client, next);
+  return next;
+}
+
+interface FleetClientStore {
+  localMachine: FleetMachine | null;
+  readonly listeners: Set<() => void>;
+  stopWatch: (() => void) | null;
+  readonly subscribe: (onStoreChange: () => void) => () => void;
+}
+
+const fleetStoreCache = new WeakMap<HostClient, FleetClientStore>();
+
+function getFleetClientStore(client: HostClient): FleetClientStore {
+  const existing = fleetStoreCache.get(client);
+  if (existing !== undefined) return existing;
+  const store: FleetClientStore = {
+    localMachine: null,
+    listeners: new Set(),
+    stopWatch: null,
+    subscribe: (onStoreChange: () => void) => {
+      store.listeners.add(onStoreChange);
+      if (store.stopWatch === null) {
+        store.stopWatch = client.watchFleet((feed) => {
+          const next = feed.snapshot?.machines[0] ?? null;
+          if (next !== null && store.localMachine !== next) {
+            store.localMachine = next;
+            for (const listener of [...store.listeners]) listener();
+          }
+        });
+      }
+      return () => {
+        store.listeners.delete(onStoreChange);
+        if (store.listeners.size === 0 && store.stopWatch !== null) {
+          const stop = store.stopWatch;
+          store.stopWatch = null;
+          stop();
+        }
+      };
+    },
+  };
+  fleetStoreCache.set(client, store);
+  return store;
+}
+
+function getFleetSubscribe(client: HostClient): (onStoreChange: () => void) => () => void {
+  return getFleetClientStore(client).subscribe;
+}
+
+function readCachedLocalMachine(client: HostClient): FleetMachine | null {
+  return fleetStoreCache.get(client)?.localMachine ?? null;
+}
+
+export function deriveRailAccountIdentity(
+  input: DeriveRailAccountIdentityInput,
+): DerivedRailAccountIdentity {
+  const explicitName = input.identity?.name?.trim() ?? "";
+  const machineName = input.localMachine?.status.machine.name?.trim() ?? "";
+  const name =
+    explicitName.length > 0
+      ? explicitName
+      : machineName.length > 0
+        ? machineName
+        : input.hostStatus !== null
+          ? DEFAULT_HOST_NAME
+          : DEFAULT_IDENTITY_NAME;
+
+  const explicitSubtitle = input.identity?.subtitle?.trim() ?? "";
+  if (explicitSubtitle.length > 0) {
+    return { name, subtitle: explicitSubtitle, connectionTone: null };
+  }
+
+  const hostStatus = input.hostStatus;
+  if (hostStatus === null) {
+    return { name, subtitle: DEFAULT_IDENTITY_SUBTITLE, connectionTone: null };
+  }
+
+  if (hostStatus.connection === "open") {
+    if (hostStatus.demo !== null) {
+      return { name, subtitle: "Demo · Connected", connectionTone: "connected" };
+    }
+    const machineState = input.localMachine?.status.state;
+    if (machineState === "blocked") {
+      return { name, subtitle: "Needs attention", connectionTone: "attention" };
+    }
+    if (machineState === "update_needed") {
+      return { name, subtitle: "Connected · Update available", connectionTone: "attention" };
+    }
+    return { name, subtitle: "Connected", connectionTone: "connected" };
+  }
+
+  if (hostStatus.connection === "connecting") {
+    return {
+      name,
+      subtitle: hostStatus.everConnected ? "Reconnecting…" : "Connecting…",
+      connectionTone: "connecting",
+    };
+  }
+
+  return {
+    name,
+    subtitle: hostStatus.everConnected ? "Disconnected" : "Offline",
+    connectionTone: "offline",
+  };
 }
 
 export interface RailAccountMenuProps {
@@ -84,10 +244,21 @@ export function RailAccountMenu({
   onOpen,
 }: RailAccountMenuProps) {
   const { theme, resolvedTheme, setTheme } = useTheme();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const client = useOptionalHostClient();
+  const hostStatus = useSyncExternalStore(
+    client ? client.subscribe : noopSubscribe,
+    client ? () => readAccountHostStatus(client) : getNullHostStatus,
+    client ? () => readAccountHostStatus(client) : getNullHostStatus,
+  );
+  const localMachine = useSyncExternalStore(
+    client && menuOpen ? getFleetSubscribe(client) : noopSubscribe,
+    client ? () => readCachedLocalMachine(client) : getNullLocalMachine,
+    client ? () => readCachedLocalMachine(client) : getNullLocalMachine,
+  );
   const primarySettingsPath =
     settingsPath && settingsPath.trim().length > 0 ? settingsPath : DEFAULT_SETTINGS_PATH;
-  const displayName = identity?.name?.trim() || DEFAULT_IDENTITY_NAME;
-  const displaySubtitle = identity?.subtitle?.trim() || DEFAULT_IDENTITY_SUBTITLE;
+  const derivedIdentity = deriveRailAccountIdentity({ identity, hostStatus, localMachine });
   const isMac = isEffectiveMacPlatform(platform);
   const settingsShortcut = isMac ? "⌘," : "Ctrl+,";
   const settingsAriaKeyShortcut = isMac ? "Meta+," : "Control+,";
@@ -100,7 +271,7 @@ export function RailAccountMenu({
 
   return (
     <V1Boundary data-rail-account="" style={{ display: "contents" }}>
-      <Menu>
+      <Menu open={menuOpen} onOpenChange={(open) => setMenuOpen(open)}>
         <MenuTrigger
           render={
             <button
@@ -136,13 +307,20 @@ export function RailAccountMenu({
                 data-rail-account-name=""
                 className="truncate text-sm font-medium leading-tight text-foreground"
               >
-                {displayName}
+                {derivedIdentity.name}
               </div>
               <div
                 data-rail-account-subtitle=""
-                className="truncate text-xs leading-tight text-muted-foreground"
+                className="flex items-center gap-1.5 text-xs leading-tight text-muted-foreground"
               >
-                {displaySubtitle}
+                {derivedIdentity.connectionTone !== null ? (
+                  <span
+                    aria-hidden="true"
+                    data-rail-account-connection={derivedIdentity.connectionTone}
+                    className={`size-1.5 shrink-0 rounded-full ${CONNECTION_DOT_CLASS[derivedIdentity.connectionTone]}`}
+                  />
+                ) : null}
+                <span className="truncate">{derivedIdentity.subtitle}</span>
               </div>
             </div>
           </div>
