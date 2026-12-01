@@ -25,11 +25,17 @@ pub const MAX_RECEIPT_ENTRIES_PER_TURN: usize = 64;
 /// Maximum number of Unicode scalar values kept in any receipt entry excerpt.
 pub const MAX_RECEIPT_EXCERPT_CHARS: usize = 240;
 
+/// Maximum number of Unicode scalar values kept in a receipt entry's query field.
+pub const MAX_RECEIPT_QUERY_CHARS: usize = 256;
+
+/// Maximum number of Unicode scalar values kept in a receipt entry's path, source, or ID fields.
+pub const MAX_RECEIPT_PATH_CHARS: usize = 512;
+
 /// Maximum number of turn receipts retained per thread.
-pub const MAX_RECEIPT_TURNS_PER_THREAD: usize = 128;
+pub const MAX_RECEIPT_TURNS_PER_THREAD: usize = 64;
 
 /// Maximum number of distinct threads retained in memory simultaneously.
-pub const MAX_RECEIPT_THREADS: usize = 512;
+pub const MAX_RECEIPT_THREADS: usize = 256;
 
 /// Fallback turn identifier used when no active turn is bound to a thread.
 pub const DEFAULT_TURN_ID: &str = "default";
@@ -483,6 +489,48 @@ impl TurnMemoryReceiptStore {
         state.threads.remove(thread_id);
     }
 
+    /// Scrubs excerpts and matching IDs from retained receipts for `thread_id` after a forget
+    /// operation so forgotten content does not linger in in-memory turn receipts.
+    pub fn scrub_forgotten(
+        &self,
+        thread_id: &ThreadId,
+        forgotten_memory_id: Option<&str>,
+        removed_files: &[String],
+        updated_files: &[String],
+    ) {
+        let target_mem_id = forgotten_memory_id.map(str::trim).filter(|s| !s.is_empty());
+        if target_mem_id.is_none() && removed_files.is_empty() && updated_files.is_empty() {
+            return;
+        }
+        let mut state = self.lock_state();
+        let Some(thread) = state.threads.get_mut(thread_id) else {
+            return;
+        };
+        for receipt in thread.turns.values_mut() {
+            for entry in &mut receipt.entries {
+                if entry.kind == TurnMemoryEntryKind::Forgotten {
+                    continue;
+                }
+                let matches_mem =
+                    target_mem_id.is_some() && entry.memory_id.as_deref() == target_mem_id;
+                let matches_path = entry.path.as_deref().is_some_and(|p| {
+                    removed_files.iter().any(|r| r == p) || updated_files.iter().any(|u| u == p)
+                });
+                if matches_mem || matches_path {
+                    entry.excerpt = None;
+                }
+            }
+            if let Some(mid) = target_mem_id {
+                receipt.recalled_ids.retain(|id| id != mid);
+            }
+            if !removed_files.is_empty() {
+                receipt
+                    .recalled_ids
+                    .retain(|id| !removed_files.iter().any(|r| r == id));
+            }
+        }
+    }
+
     /// Persists all retained receipts for `thread_id` under
     /// `<memory_root>/.receipts/<sanitized_thread_id>.json` using symlink-safe atomic rename.
     pub fn save_thread_receipts(
@@ -647,18 +695,25 @@ fn normalize_entry(mut entry: TurnMemoryReceiptEntry, now: &str) -> TurnMemoryRe
     if entry.recorded_at.trim().is_empty() {
         entry.recorded_at = now.to_owned();
     }
-    entry.memory_id = clean_opt_str(entry.memory_id.as_deref());
-    entry.path = clean_opt_str(entry.path.as_deref());
-    entry.scope = clean_opt_str(entry.scope.as_deref());
-    entry.source = clean_opt_str(entry.source.as_deref());
-    entry.query = clean_opt_str(entry.query.as_deref());
-    entry.revision_id = clean_opt_str(entry.revision_id.as_deref());
+    entry.memory_id = clean_bounded_opt_str(entry.memory_id.as_deref(), MAX_RECEIPT_PATH_CHARS);
+    entry.path = clean_bounded_opt_str(entry.path.as_deref(), MAX_RECEIPT_PATH_CHARS);
+    entry.scope = clean_bounded_opt_str(entry.scope.as_deref(), MAX_RECEIPT_QUERY_CHARS);
+    entry.source = clean_bounded_opt_str(entry.source.as_deref(), MAX_RECEIPT_PATH_CHARS);
+    entry.query = clean_bounded_opt_str(entry.query.as_deref(), MAX_RECEIPT_QUERY_CHARS);
+    entry.revision_id =
+        clean_bounded_opt_str(entry.revision_id.as_deref(), MAX_RECEIPT_QUERY_CHARS);
     entry.excerpt = entry
         .excerpt
         .as_deref()
         .map(|text| truncate_excerpt(text, MAX_RECEIPT_EXCERPT_CHARS))
         .filter(|text| !text.is_empty());
     entry
+}
+
+fn clean_bounded_opt_str(value: Option<&str>, max_chars: usize) -> Option<String> {
+    let raw = clean_opt_str(value)?;
+    let bounded = truncate_excerpt(&raw, max_chars);
+    (!bounded.is_empty()).then_some(bounded)
 }
 
 fn push_entry_to_receipt(

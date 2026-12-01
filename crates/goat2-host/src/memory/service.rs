@@ -595,10 +595,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let svc = MemoryService::open(dir.path().to_path_buf(), "dev-test", true, false)
             .expect("open service");
-        let caller = test_caller("thread-receipt-e2e", "run-1");
-        svc.begin_turn_receipt(&caller.thread_id, "turn-alpha");
+        let caller = test_caller("thread-receipt-e2e", "run-alpha");
 
-        // 1. Remember a durable fact -> Write receipt captured.
+        // 1. Remember a durable fact -> Write receipt captured under caller.run_id.
         let rem = mcp::handle_remember(
             &svc,
             &caller,
@@ -607,7 +606,7 @@ mod tests {
                 text: "Always prefer deterministic builds for release pipelines.".into(),
                 memory_id: Some("pref-det".into()),
                 project_key: None,
-                source_id: Some("turn-alpha".into()),
+                source_id: Some("run-alpha".into()),
                 provenance: Some("verified".into()),
                 client_request_id: None,
             },
@@ -616,11 +615,11 @@ mod tests {
         .await;
         assert!(matches!(rem, SurfaceResult::Ok { .. }));
 
-        // 2. Context injection with receipt -> Provided receipt captured.
+        // 2. Context injection with receipt -> Provided receipt captured under same run_id.
         let block = session_memory_block_with_receipt(
             &svc,
             &caller.thread_id,
-            Some("turn-alpha"),
+            Some(caller.run_id.as_str()),
             true,
             &ThreadKind::User,
             LaunchMemoryCeiling::KindDefault,
@@ -686,16 +685,24 @@ mod tests {
         assert!(matches!(forget, SurfaceResult::Ok { .. }));
 
         let receipt = svc
-            .turn_receipt(&caller.thread_id, "turn-alpha")
-            .expect("turn receipt");
+            .turn_receipt(&caller.thread_id, "run-alpha")
+            .expect("turn receipt keyed by caller.run_id");
         let kinds: Vec<TurnMemoryEntryKind> = receipt.entries.iter().map(|e| e.kind).collect();
         assert!(kinds.contains(&TurnMemoryEntryKind::Provided));
         assert!(kinds.contains(&TurnMemoryEntryKind::Recalled));
         assert!(kinds.contains(&TurnMemoryEntryKind::Read));
         assert!(kinds.contains(&TurnMemoryEntryKind::Write));
         assert!(kinds.contains(&TurnMemoryEntryKind::Forgotten));
-        assert!(receipt.recalled_ids.iter().any(|id| id == "MEMORY.md"));
         assert!(receipt.written_ids.iter().any(|id| id == "pref-det"));
+        // Excerpts of forgotten memory_id must be scrubbed from earlier receipt entries.
+        assert!(
+            receipt
+                .entries
+                .iter()
+                .filter(|e| e.memory_id.as_deref() == Some("pref-det"))
+                .all(|e| e.excerpt.is_none()),
+            "forgotten memory excerpt must be scrubbed from retained receipt"
+        );
         assert!(
             !receipt
                 .entries
@@ -704,7 +711,7 @@ mod tests {
         );
 
         let envelope = to_turn_memory_envelope(&receipt);
-        assert_eq!(envelope["turnMemory"]["turnId"], "turn-alpha");
+        assert_eq!(envelope["turnMemory"]["turnId"], "run-alpha");
         assert!(
             !envelope["turnMemory"]["entries"]
                 .as_array()

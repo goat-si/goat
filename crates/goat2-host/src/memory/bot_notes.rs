@@ -26,6 +26,7 @@ use thiserror::Error;
 use unicode_general_category::{GeneralCategory as Gc, get_general_category};
 use unicode_normalization::UnicodeNormalization;
 
+use crate::bot::mcp::NOTES_LOCK;
 use crate::bot::notes::{self, NOTES_SCAN_BYTES, WriteError};
 
 /// Maximum allowed length for a bot identifier.
@@ -284,6 +285,10 @@ pub struct UnifiedBotNotesStore {
 
 impl UnifiedBotNotesStore {
     /// Opens (and initializes if needed) the unified bot-notes store rooted at `data_dir`.
+    ///
+    /// Derived SQLite initialization failures are non-fatal on open so a momentarily busy or
+    /// missing derived index never blocks host memory startup; operations lazily open/rebuild
+    /// the index on demand.
     pub fn open(data_dir: PathBuf) -> Result<Self, BotNotesError> {
         ensure_dir_no_symlinks(&data_dir, Path::new(INDEX_REL_DIR)).map_err(map_memory_err)?;
         let index_db_path =
@@ -293,7 +298,9 @@ impl UnifiedBotNotesStore {
             index_db_path,
             lock: Mutex::new(()),
         };
-        let _conn = store.open_index_db()?;
+        if let Err(err) = store.open_index_db() {
+            tracing::warn!(%err, "deferred derived bot-notes index initialization");
+        }
         Ok(store)
     }
 
@@ -323,10 +330,11 @@ impl UnifiedBotNotesStore {
 
         match open_and_init_db(&db_path) {
             Ok(conn) => Ok(conn),
-            Err(_) => {
+            Err(err) if is_corruption_error(&err) => {
                 remove_sqlite_files(&db_path);
                 open_and_init_db(&db_path)
             }
+            Err(err) => Err(err),
         }
     }
 
@@ -334,6 +342,7 @@ impl UnifiedBotNotesStore {
     /// revision has drifted or the index database was removed.
     pub fn list_bot_notes(&self, bot_id: &str) -> Result<ChannelListBotNotesResult, BotNotesError> {
         validate_bot_id(bot_id)?;
+        let _notes_guard = NOTES_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let _guard = self.lock_store();
         let path = self.resolve_notes_path(bot_id)?;
         let listed = notes::list(&path)?;
@@ -355,6 +364,7 @@ impl UnifiedBotNotesStore {
             return Err(BotNotesError::SecretRefused { rules });
         }
 
+        let _notes_guard = NOTES_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let _guard = self.lock_store();
         let path = self.resolve_notes_path(bot_id)?;
         notes::write(&path, text, expected_revision).map_err(|err| match err {
@@ -382,6 +392,7 @@ impl UnifiedBotNotesStore {
         validate_bot_id(bot_id)?;
         let scope = bot_scope_key(bot_id);
 
+        let _notes_guard = NOTES_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let _guard = self.lock_store();
         let path = self.resolve_notes_path(bot_id)?;
         let listed = notes::list(&path)?;
@@ -560,6 +571,21 @@ fn map_memory_err(err: MemoryError) -> BotNotesError {
     match err {
         MemoryError::SymlinkRefused { path } => BotNotesError::SymlinkRefused { path },
         other => BotNotesError::Memory(other),
+    }
+}
+
+fn is_corruption_error(err: &BotNotesError) -> bool {
+    let BotNotesError::Sqlite(sql_err) = err else {
+        return false;
+    };
+    match sql_err {
+        rusqlite::Error::SqliteFailure(code, _) => matches!(
+            code.code,
+            rusqlite::ErrorCode::DatabaseCorrupt
+                | rusqlite::ErrorCode::NotADatabase
+                | rusqlite::ErrorCode::SchemaChanged
+        ),
+        _ => false,
     }
 }
 

@@ -191,7 +191,7 @@ pub async fn handle_search(
                 .retain(|hit| !hit.path.starts_with("threads/") || hit.path == own_thread_path);
             service.receipts().record_search(
                 &caller.thread_id,
-                None,
+                caller_turn_id(caller),
                 &query_for_receipt,
                 scope_for_receipt,
                 &res.hits,
@@ -231,7 +231,7 @@ pub async fn handle_read(
         Ok(doc) => {
             service
                 .receipts()
-                .record_read(&caller.thread_id, None, &doc);
+                .record_read(&caller.thread_id, caller_turn_id(caller), &doc);
             to_ok_value(&doc)
         }
         Err(e) => map_memory_error(e),
@@ -269,7 +269,7 @@ pub async fn handle_edit(
         Ok(res) => {
             service.receipts().record_write(
                 &caller.thread_id,
-                None,
+                caller_turn_id(caller),
                 None,
                 &res.path,
                 None,
@@ -320,7 +320,7 @@ pub async fn handle_remember(
         Ok(res) => {
             service.receipts().record_write(
                 &caller.thread_id,
-                None,
+                caller_turn_id(caller),
                 Some(&res.memory_id),
                 &res.path,
                 Some(scope_label(res.scope)),
@@ -363,6 +363,7 @@ pub async fn handle_forget(
             false,
         );
     }
+    let forgotten_memory_id = args.memory_id.clone();
     let req = ForgetRequest {
         memory_id: args.memory_id,
         sentence: args.sentence,
@@ -373,9 +374,17 @@ pub async fn handle_forget(
     };
     match service.forget(req).await {
         Ok(res) => {
+            if !res.noop {
+                service.receipts().scrub_forgotten(
+                    &caller.thread_id,
+                    forgotten_memory_id.as_deref(),
+                    &res.removed_files,
+                    &res.updated_files,
+                );
+            }
             service
                 .receipts()
-                .record_forget(&caller.thread_id, None, &res);
+                .record_forget(&caller.thread_id, caller_turn_id(caller), &res);
             to_ok_value(&res)
         }
         Err(e) => map_memory_error(e),
@@ -446,6 +455,11 @@ pub fn derive_project_key(
         return format!("local-{}", sanitize_key(name));
     }
     format!("local-{}", sanitize_key(thread_id.as_str()))
+}
+
+fn caller_turn_id(caller: &Caller) -> Option<&str> {
+    let raw = caller.run_id.as_str().trim();
+    (!raw.is_empty()).then_some(raw)
 }
 
 fn scope_label(scope: MemoryScope) -> &'static str {
