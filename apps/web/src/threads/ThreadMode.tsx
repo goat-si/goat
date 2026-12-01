@@ -9,7 +9,7 @@ import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
 import { useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { confirmDialog, reviewComments as lineComments, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, resetNewThreadWorkspace, sideChat, ThreadSidebarHeader, ThreadHeaderBreadcrumb, ThreadSidebarList, ThreadTitlebarControls, useNewThreadTarget, prepareThreadShells, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadDetailsPopover, V1ThreadNotesButton, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline, type V1ComposerEditorHandle } from "@v1/surfaces";
+import { confirmDialog, reviewComments as lineComments, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, resetNewThreadWorkspace, sideChat, SidebarResizeHandle, ThreadSidebarHeader, ThreadHeaderBreadcrumb, ThreadSidebarList, ThreadTitlebarControls, useNewThreadTarget, prepareThreadShells, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadDetailsPopover, V1ThreadNotesButton, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline, type V1ComposerEditorHandle } from "@v1/surfaces";
 import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
@@ -195,9 +195,11 @@ const visits = new ReadVisits<ReadPosition>();
 /** Refusal reasons meaning the host does not serve mark_read at all (lane C: unavailable/not_available; the demo host). */
 const HOST_WITHOUT_READ_STATE = new Set(["not_available", "fake_host_unsupported"]);
 
-export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
+export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, sidebarOpen: sidebarOpenProp, sidebarOverlay = false, onDismissOverlay }: {
   ui: UiState; setUi: (p: Partial<UiState> | ((s: UiState) => Partial<UiState>)) => void; rail: ReactNode; lights: ReactNode; stamp: ReactNode; toggleSidebar: () => void;
+  sidebarOpen?: boolean; sidebarOverlay?: boolean; onDismissOverlay?: () => void;
 }) {
+  const effectiveSidebarOpen = sidebarOpenProp ?? ui.sidebarOpen;
   // Only what the sidebar and header read (not streamed text): useHostSelector re-renders on these alone.
   // Settled, not just caught up (R-D): while a machine's cards are sent again after its reset, an open thread of that
   // machine is missing for a moment and must show as opening, never as a new-thread draft.
@@ -270,7 +272,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
   }, [ui.threadId, selectedLoaded]);
   const parentColumn = useRef<HTMLDivElement>(null);
   const parentScroll = useRef<{ threadId: string; offset: number } | null>(null);
-  const open = (id: string) => { setUi({ threadId: id, nativeAgent: null }); };
+  const open = (id: string) => { setUi({ threadId: id, nativeAgent: null }); if (sidebarOverlay) onDismissOverlay?.(); };
   const openAgent = useCallback((agent: AgentEntry) => {
     if (agent.origin === "app_owned" && agent.childThreadId) setUi({ threadId: agent.childThreadId, nativeAgent: null });
     else if (agent.origin === "provider_native") {
@@ -433,7 +435,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
       });
     });
   };
-  const sidebar = ui.sidebarOpen ? (
+  const sidebar = effectiveSidebarOpen ? (
     <P.ThreadSidebarCol
       top={<>
         <div style={{ height: 40, flexShrink: 0 }} aria-hidden="true" />
@@ -442,7 +444,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
       </>}
       search={<V1Boundary data-thread-sidebar-header="" style={{ padding: 8 }}>
         {/* v1's top row (SidebarThreadHeader): search, the project filter (when there are projects) and new thread. */}
-        <ThreadSidebarHeader projects={hostProjects.projects} projectsUnavailable={hostProjects.unavailable} onNewThread={() => setUi({ threadId: null })} onOpenThread={open} />
+        <ThreadSidebarHeader projects={hostProjects.projects} projectsUnavailable={hostProjects.unavailable} onNewThread={() => { setUi({ threadId: null }); if (sidebarOverlay) onDismissOverlay?.(); }} onOpenThread={open} />
       </V1Boundary>}
       list={<V1Boundary data-thread-sidebar-list="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, overflowY: "auto" }}>
         {/* Decisions are listed only in the rail Inbox (owner 2026-11-29), so v1's decision row is not drawn here. */}
@@ -474,8 +476,22 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
       </V1Boundary>}
     />
   ) : null;
+  const inlineSidebarOpen = effectiveSidebarOpen && !sidebarOverlay;
   return (
-    <ThreadFrame rail={rail} lights={lights} sidebar={sidebar} stamp={stamp} sidebarWidth={ui.sidebarOpen ? sidebarWidth.width : 0} headerInset={ui.sidebarOpen ? undefined : sidebarWidth.collapsedInset}
+    <ThreadFrame rail={rail} lights={lights} sidebar={sidebar} stamp={stamp}
+      sidebarWidth={effectiveSidebarOpen ? sidebarWidth.width : 0}
+      sidebarOverlay={sidebarOverlay && effectiveSidebarOpen}
+      onDismissOverlay={onDismissOverlay}
+      sidebarResizeHandle={inlineSidebarOpen ? (
+        <SidebarResizeHandle
+          width={sidebarWidth.width}
+          minWidth={sidebarWidth.minWidth}
+          maxWidth={sidebarWidth.maxWidth}
+          onCommitWidth={sidebarWidth.setWidth}
+          onReset={sidebarWidth.resetWidth}
+        />
+      ) : null}
+      headerInset={inlineSidebarOpen ? undefined : sidebarWidth.collapsedInset}
       rowRef={setWorkspaceRow} panelInline={panelInline} chatAway={panelInline && rightPanel.maximized}
       rightPanel={<V1Boundary data-right-panel-column="" style={{ display: "flex", flex: panelInline && rightPanel.maximized ? "1 1 0%" : "none", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
         <V1ThreadRightPanel threadId={ui.threadId} cwd={selected?.engine.cwd ?? null} container={workspaceRow} onOpenThread={open}
@@ -494,8 +510,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
       </V1Boundary>}
       toggle={<V1Boundary style={{ display: "contents", ["--workspace-topbar-height" as string]: "28px" }}>
         {sidebarWidth.probe}
-        <ThreadTitlebarControls sidebarOpen={ui.sidebarOpen} onToggleSidebar={toggleSidebar} onOpenGoat={() => setUi({ mode: "bots", botId: "main", panelThreadId: null })}
-          {...(ui.sidebarOpen ? { width: RAIL + sidebarWidth.width - TITLEBAR_LEFT - 12, bell: { count: bellCount, props: plannedProps("notifications") as HTMLAttributes<HTMLButtonElement> } } : {})} />
+        <ThreadTitlebarControls sidebarOpen={effectiveSidebarOpen} onToggleSidebar={toggleSidebar} onOpenGoat={() => setUi({ mode: "bots", botId: "main", panelThreadId: null })}
+          {...(effectiveSidebarOpen ? { width: RAIL + sidebarWidth.width - TITLEBAR_LEFT - 12, bell: { count: bellCount, props: plannedProps("notifications") as HTMLAttributes<HTMLButtonElement> } } : {})} />
       </V1Boundary>}
       notes={<V1ThreadNotesButton />}
       bottom={btn("Toggle terminal drawer", terminalDrawer.toggle, {
@@ -507,7 +523,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
       threadPanel={selected ? <V1ThreadDetailsPopover key={selected.id} threadId={selected.id} card={selected} cards={snap.cards}
         agents={<V1AgentsDetailsSection threadId={selected.id} card={selected} cards={snap.cards} onOpenThread={open} />} /> : !opening ? <NewThreadDetailsToggle /> : undefined}
       header={selected ? <ThreadHeaderBreadcrumb project={threadProjectLabel(selected, hostProjects.projects)} title={nativePlace ? (nativeAgent ? agentName(nativeAgent) : "Agent") : selected.title} parent={nativePlace ? { threadId: selected.id, title: selected.title } : selected.parent ? { threadId: selected.parent.threadId, title: snap.cards[selected.parent.threadId]?.title ?? "Parent thread" } : null} onOpenThread={open} /> : null}
-      main={<div data-chat-column="" style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", color: "var(--goat2-ink, #0D0D0D)", display: "flex", flexDirection: "column", height: "100%", minHeight: 0, overflow: "clip", position: "relative", width: "100%" }}>
+      main={<div data-chat-column="" style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", color: "var(--goat2-ink, #0D0D0D)", containerType: "inline-size", display: "flex", flexDirection: "column", height: "100%", minHeight: 0, minWidth: 0, overflow: "clip", position: "relative", width: "100%" }}>
         {/* An open thread whose card has not arrived yet (cold start without a cache, or after cards_reset): a blank pane
             until the cards catch up, never the new-thread hero; once caught up a thread id with no card is a new thread. */}
         <div ref={parentColumn} onScrollCapture={(event) => {
@@ -898,14 +914,14 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
     ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{(composer.hasContent || editing || reviewComments.length > 0) && send}<P.ComposerStop button={btn("Stop", () => void run({ type: "stop_thread", threadId: card.id }))} /></div>
     : toMain ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{send}</div> : send;
   return (
-    <div data-thread-main="" style={{ boxSizing: "border-box", display: "flex", flex: 1, flexDirection: "column", minHeight: 0, overflow: "clip", width: "100%" }}>
+    <div data-thread-main="" style={{ boxSizing: "border-box", containerType: "inline-size", display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "clip", width: "100%" }}>
       {/* v1 ChatView's conversation area (ChatView.tsx:3458-3461) holds v1's MessagesTimeline, which scrolls, pins
           to the end and pages older history itself. */}
       {card && view && empty !== undefined && agents.counts.total === 0 && agents.nativeAgentsDropped === 0 && outbox.length === 0 && !view.lines.some((line) => line.type === "input.accepted")
         && (view.caughtUp || card.latestAnswerExcerpt === "") ? empty : card && view ? (
         // v1 CSS is scoped to [data-v1] descendants, so the boundary itself is laid out inline.
-        <V1Boundary data-timeline={card.id} style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0 }}>
-          <div className="relative flex min-h-0 flex-1 flex-col bg-background">
+        <V1Boundary data-timeline={card.id} style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0 }}>
+          <div className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background">
           <V1ThreadTimeline parentThreadLink={card.parent ? { threadId: card.parent.threadId, title: parentCard?.title ?? "Parent thread" } : null} enableFind threadId={card.id} lines={view.lines} streaming={fenced ? NO_STREAMING : view.streaming} stopped={fenced} streamKinds={view.streamKinds} running={fenced ? NO_RUNNING : view.running} onOpenThread={onStarted}
             conversationSubagents={agents.entries}
             {...(sideChatOf === undefined ? { onOpenAgentsPanel: (selectedAgentKey?: string) => agentPanel.openAgents(selectedAgentKey) } : {})}
@@ -943,12 +959,12 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
         </div>
       )}
       <>
-        <StatusBanners items={statusBanners} maxWidth={672} paddingInline={48} />
-        {notice && <div role="alert" data-side-chat-notice="" style={{ maxWidth: 672, margin: "0 auto 6px", padding: "0 48px", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
+        <StatusBanners items={statusBanners} maxWidth={672} paddingInline="clamp(16px, 4.5cqi, 48px)" />
+        {notice && <div role="alert" data-side-chat-notice="" style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
           {notice.text} · <span {...(btn("Dismiss", notice.dismiss) as object)} style={{ textDecoration: "underline" }}>Dismiss</span>
         </div>}
-        {dock.error && <div role="alert" style={{ maxWidth: 672, margin: "0 auto 6px", padding: "0 48px", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>{dock.error}</div>}
-        {(error || editing) && <div role={error ? "alert" : undefined} style={{ maxWidth: 672, margin: "0 auto 6px", padding: "0 48px", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
+        {dock.error && <div role="alert" style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>{dock.error}</div>}
+        {(error || editing) && <div role={error ? "alert" : undefined} style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
           {error ?? <>Editing a queued message · <span {...(btn("Cancel editing", () => { setEditing(null); setEditingBlocks(""); setEditingDraft(""); }) as object)} style={{ textDecoration: "underline" }}>Cancel</span></>}
         </div>}
         <V1ThreadComposer

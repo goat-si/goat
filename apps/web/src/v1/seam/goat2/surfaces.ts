@@ -40,6 +40,16 @@ import { prepareThreadShells as prepareShells } from "./sidebar/cardShell.ts";
 import { RailAccountMenu as AccountMenu } from "./RailAccountMenu.tsx";
 import { ThreadHeaderBreadcrumb as HeaderBreadcrumb } from "./ThreadHeaderBreadcrumb.tsx";
 import { ThreadTitlebarControls as TitlebarControls, useThreadSidebarWidth as useSidebarWidth } from "./ThreadSidebarTopBar.tsx";
+import { SidebarResizeHandle as ResizeHandle } from "./sidebar/SidebarResizeHandle.tsx";
+import { RailMorePopover as MorePopover } from "./sidebar/RailMorePopover.tsx";
+import {
+  GOAT2_RAIL_DESTINATIONS as RAIL_DESTINATIONS,
+  isGoat2RailCustomized as isRailCustomized,
+  moveGoat2RailDestination as moveRailDest,
+  resetGoat2RailPrefs as resetRailPrefsFn,
+  resolveGoat2RailDestinations as resolveRailDests,
+  setGoat2RailDestinationShown as setRailDestShown,
+} from "./sidebar/railPrefs.ts";
 import { ThreadSidebarList as SidebarList } from "./sidebar/ThreadSidebarList.tsx";
 import { ThreadSidebarHeader as SidebarHeader } from "./sidebar/ThreadSidebarHeader.tsx";
 import { NewThreadHero as Hero, useNewThreadTarget as useNewTarget, usePublishHostProjects as usePublishProjects } from "./NewThreadHero.tsx";
@@ -89,6 +99,14 @@ export const RailAccountMenu: typeof Api.RailAccountMenu = AccountMenu;
 export const ThreadHeaderBreadcrumb: typeof Api.ThreadHeaderBreadcrumb = HeaderBreadcrumb;
 export const ThreadTitlebarControls: typeof Api.ThreadTitlebarControls = TitlebarControls;
 export const useThreadSidebarWidth: typeof Api.useThreadSidebarWidth = useSidebarWidth;
+export const SidebarResizeHandle: typeof Api.SidebarResizeHandle = ResizeHandle;
+export const RailMorePopover: typeof Api.RailMorePopover = MorePopover;
+export const GOAT2_RAIL_DESTINATIONS: typeof Api.GOAT2_RAIL_DESTINATIONS = RAIL_DESTINATIONS;
+export const resolveGoat2RailDestinations: typeof Api.resolveGoat2RailDestinations = resolveRailDests;
+export const setGoat2RailDestinationShown: typeof Api.setGoat2RailDestinationShown = setRailDestShown;
+export const moveGoat2RailDestination: typeof Api.moveGoat2RailDestination = moveRailDest;
+export const isGoat2RailCustomized: typeof Api.isGoat2RailCustomized = isRailCustomized;
+export const resetGoat2RailPrefs: typeof Api.resetGoat2RailPrefs = resetRailPrefsFn;
 export const ThreadSidebarList: typeof Api.ThreadSidebarList = SidebarList;
 export const ThreadSidebarHeader: typeof Api.ThreadSidebarHeader = SidebarHeader;
 export const NewThreadHero: typeof Api.NewThreadHero = Hero;

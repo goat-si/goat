@@ -47,12 +47,20 @@ import { SidebarLaunchGroup } from "../../../components/sidebar/SidebarLaunchGro
 import { useLaunchGroups } from "../../../components/sidebar/useLaunchGroups.ts";
 import { pinOrderKeyBetween, planPinnedReorder, sortPinnedThreadsByOrderKey } from "@goat/client-runtime/state/thread-sort";
 import { snoozeWakeLabel, type SnoozePreset } from "@goat/client-runtime/state/thread-settled";
+import {
+  nextShownOrder,
+  threadSearchMatchKey,
+  threadSearchSubject,
+  type ShownOrder,
+} from "@goat/client-runtime/state/thread-search";
+import { foldSearchQuery, rankMessageMatches } from "@goat/shared/paletteSearch";
 import { projectSettledLaunchShelf } from "../../../components/sidebar/settledLaunchShelf.ts";
 import { SidebarSectionHeader } from "../../../components/sidebar/SidebarListMarkers.tsx";
 import { SidebarPriorityHeader } from "../../../components/sidebar/SidebarPriorityHeader.tsx";
 import { searchSidebarThreads, sortPriorityThreadsForSidebar, type SidebarSection } from "../../../components/Sidebar.logic.ts";
 import { isInSidebarProjectScope } from "../../../components/sidebar/projectScope.ts";
 import { completeSidebarRouteReveal, resolveSidebarRouteReveal } from "../../../components/sidebar/routeReveal.ts";
+import { useThreadSearch } from "../../state/queries.ts";
 import type { Project as WireProject } from "@goat2/contracts-rs";
 import {
   activeResultIndex,
@@ -79,6 +87,7 @@ import { openSubagent } from "./subagentIndex.ts";
 import "./sidebar.css";
 
 const DND_MODIFIERS = [restrictToVerticalAxis, restrictToFirstScrollableAncestor];
+const SEARCH_ENVIRONMENT_IDS = [GOAT2_ENVIRONMENT_ID] as const;
 /** A row's wake time for the Snoozed shelf's order (v1 firstValidTimestampMs: no valid time sorts last). */
 const wakeMs = (thread: Pick<EnvironmentThreadShell, "snoozedUntil">) => {
   const at = thread.snoozedUntil == null ? Number.NaN : Date.parse(thread.snoozedUntil);
@@ -360,9 +369,11 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const activeKey = routeOwnerId ? scopedThreadKey(scopeThreadRef(GOAT2_ENVIRONMENT_ID, routeOwnerId as never)) : null;
   const openChildShell = openedChild ? cardShell(openedChild.child, cards) : null;
   // The header's project scope (v1 projectScopeKeys) arranges finished history; active work stays listed
-  // (v1 isInSidebarProjectScope). Search lists v1's title matches over the same rows (Sidebar.tsx:1125-1126).
+  // (v1 isInSidebarProjectScope). Search combines v1's title matches with live host message matches (Sidebar.tsx:1095-1140).
   const search = useThreadSidebarSearch();
   const isSearching = search.query.trim().length > 0;
+  const threadSearch = useThreadSearch(SEARCH_ENVIRONMENT_IDS, isSearching ? search.query : "");
+  const [shownMessageOrder, setShownMessageOrder] = useState<ShownOrder | null>(null);
   const hostProjects = environmentProjectsOf(props.projects ?? NO_PROJECTS);
   const projectGroups = sidebarProjectGroupsOf(hostProjects);
   const chosenKeys = scopedProjectKeysOf(projectGroups, search.scopeKeys);
@@ -391,11 +402,52 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     if (isSearching || threadSidebarRouteReveal.pendingKey !== activeKey) return;
     if (activeKey !== null && shells.some((thread) => keyOf(thread) === activeKey)) completeSidebarRouteReveal(threadSidebarRouteReveal);
   });
+  const nowMs = Date.parse(now);
   const visible = scopedKeys === null ? shells : shells.filter((thread) => isInSidebarProjectScope(thread, scopedKeys));
-  const searchResults = isSearching ? searchSidebarThreads(visible, search.query).titleMatches : [];
+  const threadByMatchKey = new Map(
+    visible.map((thread) => [
+      threadSearchMatchKey({ environmentId: thread.environmentId, threadId: thread.id }),
+      thread,
+    ] as const),
+  );
+  const rankedServerMatches =
+    !isSearching || threadSearch.matches.length === 0
+      ? []
+      : rankMessageMatches(
+          threadSearch.matches,
+          (match) => {
+            const thread = threadByMatchKey.get(threadSearchMatchKey(match));
+            return thread ? threadSearchSubject(thread, null) : undefined;
+          },
+          foldSearchQuery(search.query),
+          nowMs,
+          { picks: false },
+        );
+  const serverMatchByKey = new Map(
+    rankedServerMatches.map((match) => [threadSearchMatchKey(match), match] as const),
+  );
+  const messageOrder = nextShownOrder(
+    shownMessageOrder,
+    threadSearch.query,
+    [...serverMatchByKey.keys()],
+    Number.POSITIVE_INFINITY,
+  );
+  if (messageOrder !== shownMessageOrder) setShownMessageOrder(messageOrder);
+  const { titleMatches: threadTitleResults, contentMatches: threadContentResults } = isSearching
+    ? searchSidebarThreads(visible, search.query, new Set(messageOrder.keys))
+    : { titleMatches: [], contentMatches: [] };
+  const searchResults = isSearching ? [...threadTitleResults, ...threadContentResults] : [];
+  // v1 Sidebar.tsx:1127-1137: only rows listed for their messages show a message excerpt.
+  const threadSearchMatchByKey = new Map(
+    threadContentResults.flatMap((thread) => {
+      const matchKey = threadSearchMatchKey({ environmentId: thread.environmentId, threadId: thread.id });
+      const match = serverMatchByKey.get(matchKey);
+      return match ? [[matchKey, match] as const] : [];
+    }),
+  );
   const searchResultIds = searchResults.map((thread) => thread.id as string);
   const searchResultsKey = searchResultIds.join("\n");
-  useEffect(() => { publishThreadSidebarResults(searchResultsKey ? searchResultsKey.split("\n") : []); }, [searchResultsKey]);
+  useLayoutEffect(() => { publishThreadSidebarResults(searchResultsKey ? searchResultsKey.split("\n") : []); }, [searchResultsKey]);
   const fold = foldLaunchedThreadsByFamily({ visible, all: shells, now, unseen: (thread) => ownRank(thread) === 2 }, keyOf);
 
   const activeRootKey = launchRootKey(fold, activeKey);
@@ -408,7 +460,6 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   // rank them while being read); a failed read restores its row through markPriorityRead.
   const releasingKeys = useRef(new Map<string, number>());
   const [, setReleaseVersion] = useState(0);
-  const nowMs = Date.parse(now);
   const rankOf = new Map<string, ThreadPriorityRank>();
   const pinned: EnvironmentThreadShell[] = [];
   const priority: EnvironmentThreadShell[] = [];
@@ -831,8 +882,13 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
                   isHighlighted={activeResultIndex(search) === index}
                   isRouteActive={key === activeKey}
                   resultId={`sidebar-thread-search-result-${index}`}
-                  searchMatch={null}
+                  searchMatch={
+                    threadSearchMatchByKey.get(
+                      threadSearchMatchKey({ environmentId: thread.environmentId, threadId: thread.id }),
+                    ) ?? null
+                  }
                   searchQuery={search.query}
+                  searchMatchQuery={threadSearch.query}
                   onHighlight={() => setThreadSidebarHighlight(thread.id as string)}
                   onSelect={() => { clearThreadSidebarSearch(); props.onOpenThread(thread.id as string); }}
                   onContextMenu={(_ref, position) => openMenu(key, position, true)}
@@ -842,7 +898,13 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
             })}
           </ul>
         ) : (
-          <p role="status" className="px-2 py-6 text-center text-xs text-sidebar-muted-foreground">No threads found</p>
+          <p role="status" className="px-2 py-6 text-center text-xs text-sidebar-muted-foreground">
+            {threadSearch.isPending
+              ? "Searching thread messages…"
+              : threadSearch.failed
+                ? "Couldn't search thread messages."
+                : "No threads found"}
+          </p>
         )
       ) : (
       <SortableContext items={pinnedSortable} strategy={verticalListSortingStrategy}>

@@ -10,8 +10,9 @@ import { useMemo, useState } from "react";
 
 import { SETTINGS_MACHINES_PATH } from "../settings/MachinesSettingsPage.tsx";
 
-export function FleetMode(props: { readonly ui: UiState; readonly setUi: UiStore["set"]; readonly top: ReactNode; readonly rail: ReactNode }) {
-  const { ui, setUi } = props;
+export function FleetMode(props: { readonly ui: UiState; readonly setUi: UiStore["set"]; readonly top: ReactNode; readonly rail: ReactNode; readonly sidebarOpen?: boolean; readonly wrapSidebar?: (content: ReactNode) => ReactNode; readonly onDismissOverlay?: (() => void) | undefined }) {
+  const { ui, setUi, onDismissOverlay } = props;
+  const effectiveSidebarOpen = props.sidebarOpen ?? ui.sidebarOpen;
   const feed = useFleetFeed();
   const [selected, setSelected] = useState<string | null>(null);
   const actions = useMachineActions();
@@ -22,13 +23,20 @@ export function FleetMode(props: { readonly ui: UiState; readonly setUi: UiStore
       onOpenSettings={(alert) => setUi({ mode: "settings", settingsPath: SETTINGS_MACHINES_PATH, settingsSearch: { machine: alert.machine.nodeId } })} />),
   [alerts, actions, setUi]);
   // Settings configures, the rail operates (Paper rule board): a row's "Settings…" opens that machine's page.
-  const openSettings = (machineId?: string) =>
+  const openSettings = (machineId?: string) => {
+    onDismissOverlay?.();
     setUi({ mode: "settings", settingsPath: SETTINGS_MACHINES_PATH, settingsSearch: machineId === undefined ? {} : { machine: machineId } });
-  const sidebar = ui.sidebarOpen
-    ? <V1Boundary data-fleet-sidebar="" style={{ display: "flex", height: "100%" }}>
-      <V1FleetSidebar snapshot={feed.snapshot} live={feed.live} unavailable={feed.unavailable} selectedMachineId={selected} onSelectMachine={setSelected} onOpenSettings={() => openSettings()} />
+  };
+  const selectMachine = (machineId: string | null) => {
+    setSelected(machineId);
+    onDismissOverlay?.();
+  };
+  const rawSidebar = effectiveSidebarOpen
+    ? <V1Boundary data-fleet-sidebar="" style={{ display: "flex", height: "100%", width: "100%", minWidth: 0 }}>
+      <V1FleetSidebar snapshot={feed.snapshot} live={feed.live} unavailable={feed.unavailable} selectedMachineId={selected} onSelectMachine={selectMachine} onOpenSettings={() => openSettings()} />
     </V1Boundary>
     : null;
+  const sidebar = rawSidebar && props.wrapSidebar ? props.wrapSidebar(rawSidebar) : rawSidebar;
   return (
     <P.Frame top={props.top} rail={props.rail} sidebar={sidebar}
       main={<V1Boundary data-fleet-main="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, height: "100%" }}>

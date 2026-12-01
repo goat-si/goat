@@ -1,0 +1,621 @@
+// @vitest-environment jsdom
+import fs from "node:fs";
+import path from "node:path";
+import { act, createElement, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  isGoat2RailCustomized,
+  RailMorePopover,
+  resolveGoat2RailDestinations,
+  SidebarResizeHandle,
+  useThreadSidebarWidth,
+} from "@v1/surfaces";
+import {
+  addToRail,
+  moveRailItem,
+  removeFromRail,
+  resetRailPrefs,
+  setRailItemShown,
+  UiStore,
+} from "./uiState.ts";
+import { readDomShortcutContext, resolveDailyShortcut } from "./shortcuts.ts";
+import { NARROW_VIEWPORT_QUERY, useResponsiveSidebar } from "./useNarrowViewport.ts";
+import { ThreadFrame } from "../threads/ThreadFrame.tsx";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+let cleanup: (() => void) | null = null;
+
+function render(node: ReturnType<typeof createElement>) {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  act(() => root.render(node));
+  cleanup = () => {
+    act(() => root.unmount());
+    host.remove();
+  };
+  return host;
+}
+
+function createMatchMediaController(initialMatches: boolean) {
+  let matches = initialMatches;
+  const listeners = new Set<() => void>();
+  const mql = {
+    get matches() {
+      return matches;
+    },
+    media: NARROW_VIEWPORT_QUERY,
+    onchange: null,
+    addEventListener: (_type: string, cb: () => void) => listeners.add(cb),
+    removeEventListener: (_type: string, cb: () => void) => listeners.delete(cb),
+    addListener: (cb: () => void) => listeners.add(cb),
+    removeListener: (cb: () => void) => listeners.delete(cb),
+    dispatchEvent: () => true,
+  };
+  const stub = vi.fn().mockImplementation((query: string) => {
+    if (query === NARROW_VIEWPORT_QUERY) return mql;
+    return {
+      matches: false,
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => true,
+    };
+  });
+  Object.defineProperty(window, "matchMedia", { writable: true, configurable: true, value: stub });
+  return {
+    setMatches(next: boolean) {
+      matches = next;
+      act(() => {
+        for (const listener of listeners) listener();
+      });
+    },
+  };
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+  Object.defineProperty(window, "innerWidth", { writable: true, configurable: true, value: 1440 });
+});
+
+afterEach(() => {
+  cleanup?.();
+  cleanup = null;
+  document.body.innerHTML = "";
+  vi.restoreAllMocks();
+});
+
+describe("G23 Item B: resizable second sidebar (useThreadSidebarWidth + SidebarResizeHandle)", () => {
+  it("clamps width using v1's 640px main-content reserve (capped at 480px), persists to localStorage, and resets to 256", () => {
+    let latest: ReturnType<typeof useThreadSidebarWidth> | null = null;
+    function Harness() {
+      latest = useThreadSidebarWidth({ insetLeft: 47, railWidth: 44, bellCount: 0 });
+      return createElement("div", { "data-width": latest.width }, latest.probe);
+    }
+
+    render(createElement(Harness));
+    expect(latest).not.toBeNull();
+    expect(latest!.width).toBe(256);
+    expect(latest!.minWidth).toBeGreaterThanOrEqual(180);
+    expect(latest!.maxWidth).toBe(480);
+
+    // Persists clamped value.
+    act(() => latest!.setWidth(360));
+    expect(latest!.width).toBe(360);
+    expect(window.localStorage.getItem("chat_thread_sidebar_width")).toBe("360");
+
+    // Clamps above maxWidth (480) and below minWidth (180).
+    act(() => latest!.setWidth(999));
+    expect(latest!.width).toBe(480);
+    expect(window.localStorage.getItem("chat_thread_sidebar_width")).toBe("480");
+
+    act(() => latest!.setWidth(90));
+    expect(latest!.width).toBe(latest!.minWidth);
+
+    // Matches v1 resolveThreadSidebarMaximumWidth on 900px (900 - 44 - 640 = 216) and 1024px (1024 - 44 - 640 = 340).
+    Object.defineProperty(window, "innerWidth", { writable: true, configurable: true, value: 900 });
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(latest!.maxWidth).toBe(216);
+
+    Object.defineProperty(window, "innerWidth", { writable: true, configurable: true, value: 1024 });
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(latest!.maxWidth).toBe(340);
+    act(() => latest!.setWidth(450));
+    expect(latest!.width).toBe(340);
+
+    // Double-click / resetWidth restores 256px.
+    act(() => latest!.resetWidth());
+    expect(latest!.width).toBe(256);
+    expect(window.localStorage.getItem("chat_thread_sidebar_width")).toBe("256");
+  });
+
+  it("keeps last written width in memory fallback when localStorage.setItem throws (private mode)", () => {
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("QuotaExceededError", "QuotaExceededError");
+    });
+
+    let latest: ReturnType<typeof useThreadSidebarWidth> | null = null;
+    function Harness() {
+      latest = useThreadSidebarWidth({ insetLeft: 0, railWidth: 44, bellCount: 0, minWidth: 208 });
+      return createElement("div", { "data-width": latest.width });
+    }
+
+    render(createElement(Harness));
+    expect(latest!.minWidth).toBe(208);
+    expect(latest!.width).toBe(256);
+
+    act(() => latest!.setWidth(332));
+    expect(setItemSpy).toHaveBeenCalled();
+    expect(latest!.width).toBe(332);
+
+    act(() => latest!.resetWidth());
+    expect(latest!.width).toBe(256);
+  });
+
+  it("supports accessible separator attrs, keyboard ArrowLeft/ArrowRight (16px step), Home reset, and double-click reset", () => {
+    const onCommitWidth = vi.fn();
+    const onReset = vi.fn();
+    const host = render(
+      createElement(
+        "div",
+        { "data-shell-root": "" },
+        createElement(SidebarResizeHandle, {
+          width: 280,
+          minWidth: 180,
+          maxWidth: 480,
+          onCommitWidth,
+          onReset,
+        }),
+      ),
+    );
+
+    const sep = host.querySelector<HTMLDivElement>('[role="separator"][data-sidebar-resize-handle]');
+    expect(sep).not.toBeNull();
+    expect(sep?.getAttribute("aria-orientation")).toBe("vertical");
+    expect(sep?.getAttribute("aria-label")).toBe("Resize sidebar");
+    expect(sep?.getAttribute("aria-valuenow")).toBe("280");
+    expect(sep?.getAttribute("aria-valuemin")).toBe("180");
+    expect(sep?.getAttribute("aria-valuemax")).toBe("480");
+
+    act(() => {
+      sep!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    });
+    expect(onCommitWidth).toHaveBeenLastCalledWith(296);
+
+    act(() => {
+      sep!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+    });
+    expect(onCommitWidth).toHaveBeenLastCalledWith(264);
+
+    act(() => {
+      sep!.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+    });
+    expect(onReset).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      sep!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    });
+    expect(onReset).toHaveBeenCalledTimes(2);
+  });
+
+  it("mutates [data-thread-frame] --goat2-sidebar-width directly during live drag in ThreadMode (never shadowed by [data-shell-root])", () => {
+    const onCommitWidth = vi.fn();
+    const rafCallbacks: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+
+    const host = render(
+      createElement(
+        "div",
+        { "data-shell-root": "", style: { ["--goat2-sidebar-width" as string]: "256px" } },
+        createElement(ThreadFrame, {
+          rail: createElement("div"),
+          main: createElement("div"),
+          header: createElement("div"),
+          lights: null,
+          sidebar: createElement("div"),
+          toggle: createElement("div"),
+          bottom: {},
+          panel: {},
+          stamp: null,
+          sidebarWidth: 256,
+          sidebarResizeHandle: createElement(SidebarResizeHandle, {
+            width: 256,
+            minWidth: 180,
+            maxWidth: 480,
+            onCommitWidth,
+            onReset: () => {},
+          }),
+        }),
+      ),
+    );
+
+    const threadFrame = host.querySelector<HTMLDivElement>("[data-thread-frame]")!;
+    const sep = host.querySelector<HTMLDivElement>("[data-sidebar-resize-handle]")!;
+    sep.setPointerCapture = vi.fn();
+    sep.hasPointerCapture = vi.fn(() => true);
+    sep.releasePointerCapture = vi.fn();
+
+    const makePointerEvent = (type: string, clientX: number) => {
+      const ev = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX });
+      Object.defineProperty(ev, "pointerId", { value: 1 });
+      return ev;
+    };
+
+    act(() => {
+      sep.dispatchEvent(makePointerEvent("pointerdown", 300));
+      sep.dispatchEvent(makePointerEvent("pointermove", 364));
+      for (const cb of rafCallbacks.splice(0)) cb(16);
+    });
+
+    // Live drag updates [data-thread-frame] directly before pointerup!
+    expect(threadFrame.style.getPropertyValue("--goat2-sidebar-width")).toBe("320px");
+    expect(sep.getAttribute("aria-valuenow")).toBe("320");
+    expect(onCommitWidth).not.toHaveBeenCalled();
+
+    act(() => {
+      sep.dispatchEvent(makePointerEvent("pointerup", 364));
+    });
+    expect(onCommitWidth).toHaveBeenCalledWith(320);
+  });
+});
+
+describe("G23 Item C: narrow-window (< 768px) auto-collapse + overlay drawer", () => {
+  it("auto-collapses inline sidebar below 768px without mutating desktop preference, toggles overlay, dismisses on Escape, and restores on widen", () => {
+    const mm = createMatchMediaController(false);
+    let desktopOpen = true;
+    const toggleDesktop = vi.fn(() => {
+      desktopOpen = !desktopOpen;
+    });
+    let state: ReturnType<typeof useResponsiveSidebar> | null = null;
+
+    function Harness({ open }: { open: boolean }) {
+      state = useResponsiveSidebar(open, toggleDesktop);
+      return createElement("div", {
+        "data-narrow": String(state.isNarrow),
+        "data-inline": String(state.inlineOpen),
+        "data-overlay": String(state.overlayOpen),
+      });
+    }
+
+    const host = render(createElement(Harness, { open: desktopOpen }));
+    expect(state!.isNarrow).toBe(false);
+    expect(state!.inlineOpen).toBe(true);
+    expect(state!.overlayOpen).toBe(false);
+    expect(state!.effectiveOpen).toBe(true);
+
+    // Narrow below 768px -> inline auto-collapses, desktop preference untouched.
+    mm.setMatches(true);
+    expect(state!.isNarrow).toBe(true);
+    expect(state!.inlineOpen).toBe(false);
+    expect(state!.overlayOpen).toBe(false);
+    expect(state!.effectiveOpen).toBe(false);
+    expect(toggleDesktop).not.toHaveBeenCalled();
+
+    // Toggling while narrow opens overlay drawer instead of mutating desktopOpen.
+    act(() => state!.toggle());
+    expect(state!.overlayOpen).toBe(true);
+    expect(state!.inlineOpen).toBe(false);
+    expect(state!.effectiveOpen).toBe(true);
+    expect(toggleDesktop).not.toHaveBeenCalled();
+
+    // Pressing Escape dismisses overlay drawer.
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(state!.overlayOpen).toBe(false);
+    expect(state!.effectiveOpen).toBe(false);
+
+    // Re-open overlay, then widen back >= 768px -> overlay closes and desktopOpen (true) is restored!
+    act(() => state!.toggle());
+    expect(state!.overlayOpen).toBe(true);
+    mm.setMatches(false);
+    expect(state!.isNarrow).toBe(false);
+    expect(state!.overlayOpen).toBe(false);
+    expect(state!.inlineOpen).toBe(true);
+    expect(state!.effectiveOpen).toBe(true);
+    expect(host.querySelector("[data-inline='true']")).not.toBeNull();
+  });
+
+  it("blocks stop_turn on Escape while [data-sidebar-overlay='true'] or [data-right-panel-overlay='true'] is mounted", () => {
+    for (const attr of ["data-sidebar-overlay", "data-right-panel-overlay"] as const) {
+      document.body.innerHTML = "";
+      const overlay = document.createElement("div");
+      overlay.setAttribute(attr, "true");
+      document.body.appendChild(overlay);
+
+      const escapeEvent = new KeyboardEvent("keydown", { key: "Escape", bubbles: true });
+      const ctx = readDomShortcutContext(
+        { target: document.body },
+        { confirmDialogActive: false, canStopTurn: true, platform: "MacIntel", doc: document },
+      );
+      expect(ctx.hasOverlay).toBe(true);
+      expect(resolveDailyShortcut(escapeEvent, ctx)).toBeNull();
+    }
+  });
+});
+
+describe("G23 Item D: railPrefs + unified RailMorePopover", () => {
+  it("supports show/hide, reorder up/down, reset via UiStore, and bot pin/unpin", () => {
+    const store = new UiStore({}, "goat2-test-rail-prefs");
+    expect(resolveGoat2RailDestinations(store.get().railPrefs).map((d) => d.id)).toEqual([
+      "activity",
+      "decisions",
+      "usage",
+      "pullRequests",
+      "memory",
+      "scheduled",
+      "fleet",
+    ]);
+    expect(isGoat2RailCustomized(store.get().railPrefs)).toBe(false);
+
+    // Hide Inbox ("decisions") & Usage ("usage")
+    store.set((s) => setRailItemShown(s, "decisions", false));
+    store.set((s) => setRailItemShown(s, "usage", false));
+    expect(isGoat2RailCustomized(store.get().railPrefs)).toBe(true);
+    const afterHide = resolveGoat2RailDestinations(store.get().railPrefs);
+    expect(afterHide.find((d) => d.id === "decisions")?.shown).toBe(false);
+    expect(afterHide.find((d) => d.id === "usage")?.shown).toBe(false);
+    expect(afterHide.find((d) => d.id === "fleet")?.shown).toBe(true);
+
+    // Move Fleet up two slots
+    store.set((s) => moveRailItem(s, "fleet", -1));
+    store.set((s) => moveRailItem(s, "fleet", -1));
+    expect(resolveGoat2RailDestinations(store.get().railPrefs).map((d) => d.id)).toEqual([
+      "activity",
+      "decisions",
+      "usage",
+      "pullRequests",
+      "fleet",
+      "memory",
+      "scheduled",
+    ]);
+
+    // Persisted reload keeps exact railPrefs
+    const reloaded = new UiStore({}, "goat2-test-rail-prefs");
+    expect(resolveGoat2RailDestinations(reloaded.get().railPrefs).map((d) => [d.id, d.shown])).toEqual([
+      ["activity", true],
+      ["decisions", false],
+      ["usage", false],
+      ["pullRequests", true],
+      ["fleet", true],
+      ["memory", true],
+      ["scheduled", true],
+    ]);
+
+    // Reset restores defaults
+    store.set(() => resetRailPrefs());
+    expect(isGoat2RailCustomized(store.get().railPrefs)).toBe(false);
+    expect(resolveGoat2RailDestinations(store.get().railPrefs).every((d) => d.shown)).toBe(true);
+
+    // Bot pin/unpin helpers
+    store.set((s) => addToRail(s, "reviewer"));
+    expect(store.get().railBots).toEqual(["reviewer"]);
+    store.set((s) => removeFromRail(s, "reviewer"));
+    expect(store.get().railBots).toEqual([]);
+  });
+
+  it("portals RailMorePopover to document.body, cleanly toggles closed via trigger click, restores focus on Escape, and wires all 3 sections", () => {
+    const onPinBot = vi.fn();
+    const onUnpinBot = vi.fn();
+    const onToggleDestination = vi.fn();
+    const onMoveDestination = vi.fn();
+    const onResetDestinations = vi.fn();
+    const onOpenInbox = vi.fn();
+
+    function PopoverHarness() {
+      const [open, setOpen] = useState(true);
+      const anchorRef = useRef<HTMLDivElement>(null);
+      return createElement(
+        "div",
+        { ref: anchorRef },
+        createElement(
+          "button",
+          {
+            type: "button",
+            "data-test-trigger": "",
+            onClick: () => setOpen((v) => !v),
+          },
+          "More",
+        ),
+        open
+          ? createElement(RailMorePopover, {
+              bots: [
+                { botId: "main", name: "GOAT", line: "Main assistant", role: "main", face: createElement("span") },
+                { botId: "reviewer", name: "Reviewer", line: "PR reviews", role: "worker", face: createElement("span") },
+                { botId: "ops", name: "Ops", line: "Deployments", role: "worker", face: createElement("span") },
+              ],
+              railBots: ["reviewer"],
+              onPinBot,
+              onUnpinBot,
+              destinations: [
+                { id: "activity", label: "Activity", shown: true, live: false, icon: createElement("span"), onOpen: () => {} },
+                { id: "decisions", label: "Inbox", shown: false, live: true, badgeCount: 3, icon: createElement("span"), onOpen: onOpenInbox },
+                { id: "usage", label: "Usage", shown: false, live: false, icon: createElement("span"), onOpen: () => {} },
+                { id: "fleet", label: "Fleet", shown: true, live: true, icon: createElement("span"), onOpen: () => {} },
+              ],
+              onToggleDestination,
+              onMoveDestination,
+              onResetDestinations,
+              isCustomized: true,
+              anchorRef,
+              onClose: () => setOpen(false),
+            })
+          : null,
+      );
+    }
+
+    const host = render(createElement(PopoverHarness));
+
+    // Portaled directly under document.body (outside host), position fixed, zIndex 60!
+    const popover = document.body.querySelector<HTMLDivElement>("[data-rail-more-popover]");
+    expect(popover).not.toBeNull();
+    expect(popover?.parentElement).toBe(document.body);
+    expect(host.contains(popover)).toBe(false);
+    expect(popover?.style.position).toBe("fixed");
+    expect(popover?.style.zIndex).toBe("60");
+
+    // Clicking the trigger button (pointerdown + click) cleanly toggles closed instead of close-then-reopen!
+    const trigger = host.querySelector<HTMLButtonElement>("[data-test-trigger]")!;
+    act(() => {
+      trigger.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+      trigger.click();
+    });
+    expect(document.body.querySelector("[data-rail-more-popover]")).toBeNull();
+
+    // Re-open via trigger click
+    act(() => trigger.click());
+    expect(document.body.querySelector("[data-rail-more-popover]")).not.toBeNull();
+
+    // Planned hidden destination does NOT highlight on pointerenter
+    const usageJump = document.body.querySelector<HTMLButtonElement>('[data-rail-hidden-jump="usage"]')!;
+    const bgBefore = usageJump.style.backgroundColor;
+    act(() => {
+      usageJump.dispatchEvent(new MouseEvent("pointerenter", { bubbles: true }));
+    });
+    expect(usageJump.style.backgroundColor).toBe(bgBefore);
+
+    // Section 2: Main bot is locked; Reviewer unpins; Ops pins.
+    const mainBtn = document.body.querySelector<HTMLButtonElement>('[data-rail-option="main"]');
+    expect(mainBtn?.disabled).toBe(true);
+    expect(mainBtn?.textContent).toContain("Always on rail");
+    expect(document.body.querySelector("[data-rail-bot-locked]")).not.toBeNull();
+
+    act(() => document.body.querySelector<HTMLButtonElement>('[data-rail-option="reviewer"]')!.click());
+    expect(onUnpinBot).toHaveBeenCalledWith("reviewer");
+
+    act(() => document.body.querySelector<HTMLButtonElement>('[data-rail-option="ops"]')!.click());
+    expect(onPinBot).toHaveBeenCalledWith("ops");
+
+    // Section 3: Toggle switch, Up/Down reorder, Reset to defaults.
+    const inboxSwitch = document.body.querySelector<HTMLButtonElement>('[data-rail-toggle="decisions"]');
+    expect(inboxSwitch?.getAttribute("aria-checked")).toBe("false");
+    act(() => inboxSwitch!.click());
+    expect(onToggleDestination).toHaveBeenCalledWith("decisions", true);
+
+    act(() => document.body.querySelector<HTMLButtonElement>('[data-rail-move-up="fleet"]')!.click());
+    expect(onMoveDestination).toHaveBeenCalledWith("fleet", -1);
+
+    expect(document.body.querySelector<HTMLButtonElement>('[data-rail-move-up="activity"]')?.disabled).toBe(true);
+
+    act(() => document.body.querySelector<HTMLButtonElement>("[data-rail-reset]")!.click());
+    expect(onResetDestinations).toHaveBeenCalledTimes(1);
+
+    // Escape closes popover and restores focus to trigger!
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(document.body.querySelector("[data-rail-more-popover]")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    // Re-open and test Section 1 Hidden destination quick-jump closes without un-hiding.
+    act(() => trigger.click());
+    const hiddenJump = document.body.querySelector<HTMLButtonElement>('[data-rail-hidden-jump="decisions"]')!;
+    expect(hiddenJump.textContent).toContain("Inbox");
+    expect(hiddenJump.textContent).toContain("3");
+    act(() => hiddenJump.click());
+    expect(onOpenInbox).toHaveBeenCalledTimes(1);
+    expect(document.body.querySelector("[data-rail-more-popover]")).toBeNull();
+  });
+});
+
+describe("G23 Items A & C + R1 guards: ThreadFrame, FleetSidebar, SideChat gutters, and ExpandedImageDialog portal", () => {
+  it("renders ThreadFrame data-rail-col as flex-column anchored to bottom and supports overlay scrim", () => {
+    const onDismissOverlay = vi.fn();
+    const host = render(
+      createElement(ThreadFrame, {
+        rail: createElement("div", { "data-test-rail": "" }),
+        main: createElement("div"),
+        header: createElement("div"),
+        lights: null,
+        sidebar: createElement("div", { "data-test-sidebar": "" }),
+        toggle: createElement("div"),
+        bottom: {},
+        panel: {},
+        stamp: null,
+        sidebarWidth: 256,
+        sidebarOverlay: true,
+        onDismissOverlay,
+      }),
+    );
+
+    const railCol = host.querySelector<HTMLDivElement>("[data-rail-col]");
+    expect(railCol).not.toBeNull();
+    expect(railCol?.style.display).toBe("flex");
+    expect(railCol?.style.flexDirection).toBe("column");
+    expect(railCol?.style.bottom).toBe("0px");
+    expect(railCol?.style.top).toBe("40px");
+
+    const workspaceRow = host.querySelector<HTMLDivElement>("[data-workspace-row]");
+    expect(workspaceRow?.style.left).toBe("44px");
+
+    const scrim = host.querySelector<HTMLDivElement>("[data-sidebar-scrim]");
+    expect(scrim).not.toBeNull();
+    act(() => scrim!.click());
+    expect(onDismissOverlay).toHaveBeenCalledTimes(1);
+
+    const overlayCol = host.querySelector<HTMLDivElement>('[data-sidebar-col][data-sidebar-overlay="true"]');
+    expect(overlayCol).not.toBeNull();
+  });
+
+  it("wires fluid gutters on ancestor containers, portals ExpandedImageDialog, and lets FleetSidebar fill resizable width", () => {
+    const srcRoot = path.resolve(import.meta.dirname, "..");
+
+    const timelineSrc = fs.readFileSync(path.join(srcRoot, "v1/seam/goat2/timeline/V1ThreadTimeline.tsx"), "utf8");
+    expect(timelineSrc).toContain('data-goat2-timeline-root=""');
+    expect(timelineSrc).toContain("min-w-0");
+
+    const entryCss = fs.readFileSync(path.join(srcRoot, "v1/seam/v1-entry.css"), "utf8");
+    expect(entryCss).toContain("[data-v1] [data-goat2-timeline-root]");
+    expect(entryCss).toContain("container-type: inline-size;");
+    expect(entryCss).toContain("padding-inline: clamp(16px, 4.5cqi, 48px);");
+    // Composer sets its own fluid paddingInline directly without !important or self container-type.
+    expect(entryCss).not.toMatch(/\[data-v1\]\[data-goat2-composer\]/);
+
+    const composerSrc = fs.readFileSync(path.join(srcRoot, "v1/seam/goat2/composer/V1ThreadComposer.tsx"), "utf8");
+    expect(composerSrc).toContain('className="flex min-w-0 flex-nowrap items-center justify-between gap-0 overflow-visible ps-1.25 pe-3 pb-2 [--composer-control-text-scale:0.8] sm:ps-2.5 sm:pe-4"');
+    expect(composerSrc).toContain('className="ms-1 flex shrink-0 flex-nowrap items-center justify-end gap-2"');
+    expect(composerSrc).toContain("clamp(12px, 3.5cqi, 24px)");
+
+    const sideChatSrc = fs.readFileSync(path.join(srcRoot, "v1/seam/goat2/sideChat/V1SideChatSurface.tsx"), "utf8");
+    expect(sideChatSrc).toContain('containerType: "inline-size"');
+
+    const threadModeSrc = fs.readFileSync(path.join(srcRoot, "threads/ThreadMode.tsx"), "utf8");
+    expect(threadModeSrc).toContain('data-thread-main=""');
+    expect(threadModeSrc).toContain('containerType: "inline-size"');
+
+    const expandedImgSrc = fs.readFileSync(path.join(srcRoot, "v1/seam/components/chat/ExpandedImageDialog.tsx"), "utf8");
+    expect(expandedImgSrc).toContain("createPortal(dialog, v1PortalRoot())");
+
+    const fleetScreenSrc = fs.readFileSync(path.join(srcRoot, "v1/seam/goat2/fleet/FleetScreen.tsx"), "utf8");
+    expect(fleetScreenSrc).toContain('<nav aria-label="Machines"');
+    expect(fleetScreenSrc).toContain('width: "100%"');
+    expect(fleetScreenSrc).not.toMatch(/<nav aria-label="Machines"[^>]*width:\s*256/);
+
+    // DECISIONS 2143e084920: no left-rail Search icon, sole RailAccountMenu pinned to rail bottom on every screen.
+    const appSrc = fs.readFileSync(path.join(srcRoot, "App.tsx"), "utf8");
+    expect(appSrc).not.toContain("P.RailSearch");
+    expect(appSrc).toContain("flexGrow: 0");
+    expect(appSrc).toContain("flexShrink: 1");
+    // R3 P2: V1CommandPalette.onToggleRightPanel routes via toggleBotRightPanel & narrow overlay closes on mode switch / Cmd+W.
+    expect(appSrc).toContain('if (ui.mode !== "bots") closeRightPanelOverlay();');
+    expect(appSrc).toContain("else if (cur.rightPanelOverlayOpen) closeRightPanelOverlay();");
+    expect(appSrc).toMatch(/onToggleRightPanel=\{[\s\S]*?toggleBotRightPanel\(\)/);
+
+    const appCss = fs.readFileSync(path.join(srcRoot, "app.css"), "utf8");
+    expect(appCss).toContain('[data-frame] > div > div:has(> [data-card=""]) > div:first-child');
+    expect(appCss).toContain('[data-thread-frame] [data-rail-col]');
+  });
+});

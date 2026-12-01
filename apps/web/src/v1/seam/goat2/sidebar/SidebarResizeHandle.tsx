@@ -1,0 +1,134 @@
+// GOAT 2 seam (G23 Item B / Issue #1): vertical resize handle for the second sidebar (Threads, Bots, Settings).
+// Powered by verbatim-lifted v1 hooks/useResizeDrag.ts: mutates `--goat2-sidebar-width` at 60fps via rAF with zero
+// React re-render thrash during pointer drag, committing final clamped width to React state & localStorage on pointer-up.
+import { useCallback, type KeyboardEvent } from "react";
+import { useResizeDrag } from "../../../hooks/useResizeDrag.ts";
+
+const KEYBOARD_STEP_PX = 16;
+
+export interface SidebarResizeHandleProps {
+  readonly width: number;
+  readonly minWidth: number;
+  readonly maxWidth: number;
+  readonly onCommitWidth: (width: number) => void;
+  readonly onReset: () => void;
+  /** Optional element receiving `--goat2-sidebar-width` during drag; defaults to closest `[data-shell-root]` / `[data-frame]`. */
+  readonly cssVarTarget?: HTMLElement | null;
+}
+
+function resolveCssVarTarget(handle: HTMLElement, explicit?: HTMLElement | null): HTMLElement {
+  if (explicit) return explicit;
+  return (
+    handle.closest<HTMLElement>("[data-thread-frame]") ??
+    handle.closest<HTMLElement>("[data-shell-root]") ??
+    handle.closest<HTMLElement>("[data-frame]") ??
+    document.documentElement
+  );
+}
+
+export function SidebarResizeHandle({
+  width,
+  minWidth,
+  maxWidth,
+  onCommitWidth,
+  onReset,
+  cssVarTarget,
+}: SidebarResizeHandleProps) {
+  const drag = useResizeDrag<HTMLDivElement>((event) => {
+    const handleEl = event.currentTarget;
+    const target = resolveCssVarTarget(handleEl, cssVarTarget);
+    const startWidth = Math.round(width);
+    handleEl.setAttribute("data-dragging", "true");
+    return {
+      width: startWidth,
+      edge: "right",
+      bounds: { min: minWidth, max: maxWidth },
+      resize(nextWidth) {
+        const rounded = Math.round(nextWidth);
+        target.style.setProperty("--goat2-sidebar-width", `${rounded}px`);
+        handleEl.setAttribute("aria-valuenow", String(rounded));
+        return rounded;
+      },
+      cleanup(committed) {
+        handleEl.removeAttribute("data-dragging");
+        if (!committed) {
+          target.style.setProperty("--goat2-sidebar-width", `${startWidth}px`);
+          handleEl.setAttribute("aria-valuenow", String(startWidth));
+        }
+      },
+      finish(finalWidth, moved) {
+        if (moved) {
+          const rounded = Math.round(finalWidth);
+          target.style.setProperty("--goat2-sidebar-width", `${rounded}px`);
+          onCommitWidth(rounded);
+        }
+      },
+    };
+  });
+
+  const handleKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLDivElement>) => {
+      if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        onCommitWidth(Math.max(minWidth, Math.round(width) - KEYBOARD_STEP_PX));
+      } else if (event.key === "ArrowRight") {
+        event.preventDefault();
+        onCommitWidth(Math.min(maxWidth, Math.round(width) + KEYBOARD_STEP_PX));
+      } else if (event.key === "Home") {
+        event.preventDefault();
+        onReset();
+      }
+    },
+    [maxWidth, minWidth, onCommitWidth, onReset, width],
+  );
+
+  return (
+    <div
+      ref={drag.ref}
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize sidebar"
+      aria-valuenow={Math.round(width)}
+      aria-valuemin={Math.round(minWidth)}
+      aria-valuemax={Math.round(maxWidth)}
+      tabIndex={0}
+      data-sidebar-resize-handle=""
+      title="Drag to resize sidebar · Double-click to reset"
+      onPointerDown={drag.onPointerDown}
+      onPointerMove={drag.onPointerMove}
+      onPointerUp={drag.onPointerUp}
+      onPointerCancel={drag.onPointerCancel}
+      onLostPointerCapture={drag.onLostPointerCapture}
+      onDoubleClick={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        onReset();
+      }}
+      onKeyDown={handleKeyDown}
+      style={{
+        bottom: 0,
+        boxSizing: "border-box",
+        cursor: "col-resize",
+        position: "absolute",
+        right: -4,
+        top: 0,
+        touchAction: "none",
+        width: 8,
+        zIndex: 25,
+      }}
+    >
+      <span
+        aria-hidden="true"
+        data-sidebar-resize-hairline=""
+        style={{
+          bottom: 0,
+          left: 3.5,
+          pointerEvents: "none",
+          position: "absolute",
+          top: 0,
+          width: 1,
+        }}
+      />
+    </div>
+  );
+}

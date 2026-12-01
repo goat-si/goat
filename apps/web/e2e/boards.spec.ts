@@ -123,7 +123,7 @@ test("each bot keeps its own composer text", async ({ page }) => {
 
 test("1KL4-1 rail search adds a bot", async ({ page }) => {
   await open(page, "1KL4-1");
-  await page.getByLabel("Add a bot to the rail").first().click();
+  await page.getByLabel("More & customize rail").first().click();
   await page.getByLabel("Search bots").fill("rev");
   await sideBySide(page, "1KL4-1");
   await page.locator("[data-rail-option=reviewer]").click();
@@ -666,6 +666,41 @@ test("narrow window: the sidebar keeps v1's width rule against the viewport; no 
   expect(await page.locator("[data-topbar]").evaluate((e) => e.getBoundingClientRect().left)).toBe(44 + expected(900));
   await page.setViewportSize({ width: 1600, height: 900 });
   await expect.poll(colWidth).toBe(expected(1600));
+});
+
+test("narrow bot home (700px): keeps Submit answer inside the viewport and overlays the right panel on demand", async ({ page }) => {
+  await open(page, "2R-1");
+  await page.setViewportSize({ width: 700, height: 640 });
+  const submit = page.getByRole("button", { name: "Submit answer" });
+  await expect(submit).toBeVisible();
+  const box = (await submit.boundingBox())!;
+  expect(box.x + box.width).toBeLessThanOrEqual(700);
+  // GOAT 1's exact ms-1 (4px) gap separates the model chip from Submit answer.
+  const chipBox = (await page.locator("[data-goat2-composer]").getByRole("button", { name: / model: / }).boundingBox())!;
+  expect(box.x - (chipBox.x + chipBox.width)).toBeGreaterThanOrEqual(3.5);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(700);
+  // Right panel auto-collapsed inline; toggling opens it as an overlay sheet without clipping the viewport.
+  await expect(page.locator('[data-right-panel-overlay="true"]')).toHaveCount(0);
+  await page.getByLabel("Toggle right panel").click();
+  await expect(page.locator('[data-right-panel-overlay="true"]')).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator('[data-right-panel-overlay="true"]')).toHaveCount(0);
+  // Inbox topbar keeps toggle, back, forward spaced cleanly and bell visible at both 700px and 1440px.
+  await page.locator("[data-rail-inbox]").getByRole("button").click();
+  await expect(page.locator("[data-goat2-inbox]")).toBeVisible();
+  for (const size of [{ width: 700, height: 640 }, { width: 1440, height: 900 }]) {
+    await page.setViewportSize(size);
+    const topLeft = page.locator("[data-topleft]");
+    const toggleBox = (await topLeft.getByRole("button", { name: "Toggle main sidebar (⌘B)" }).boundingBox())!;
+    const backBox = (await topLeft.getByRole("button", { name: "Back" }).boundingBox())!;
+    const forwardBox = (await topLeft.getByRole("button", { name: "Forward" }).boundingBox())!;
+    const bellBox = (await topLeft.locator('[data-planned="notifications"]').boundingBox())!;
+    expect(toggleBox.width).toBeGreaterThanOrEqual(24);
+    expect(backBox.x).toBeGreaterThanOrEqual(toggleBox.x + toggleBox.width);
+    expect(forwardBox.x).toBeGreaterThanOrEqual(backBox.x + backBox.width);
+    expect(bellBox.x).toBeGreaterThan(forwardBox.x + forwardBox.width);
+    expect(bellBox.x + bellBox.width).toBeLessThanOrEqual(size.width);
+  }
 });
 
 test("a reload keeps its own history entry's place (the saved ui state may be another tab's)", async ({ page }) => {

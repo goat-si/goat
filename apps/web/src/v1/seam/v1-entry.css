@@ -88,3 +88,13 @@
 [data-v1] [data-testid="timeline-minimap"][data-persistent-gutter="true"]:focus-within {
   opacity: 1;
 }
+/* G23 Item C: container-query fluid horizontal padding for started threads, BotChat, and SideChat timelines
+   (v1/index.css only pads .messages-timeline-scroll inside [data-chat-canvas], which those surfaces do not mount).
+   Note: V1ThreadComposer sets its own fluid paddingInline directly on variant="thread" and variant="bot". */
+[data-v1] [data-goat2-timeline-root] {
+  container-type: inline-size;
+}
+
+[data-v1] [data-goat2-timeline-root] .messages-timeline-scroll {
+  padding-inline: clamp(16px, 4.5cqi, 48px);
+}

@@ -62,7 +62,7 @@ export function V1ThreadComposer(props: {
           backgroundColor: "var(--background)",
           boxSizing: "border-box",
           paddingBottom: 18,
-          paddingInline: 24,
+          paddingInline: "var(--goat2-bot-gutter, clamp(12px, 3.5cqi, 24px))",
           paddingTop: 10,
           width: "100%",
           ["--chat-content-max-width" as string]: "40.75rem",

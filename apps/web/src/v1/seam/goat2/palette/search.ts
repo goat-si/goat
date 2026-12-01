@@ -65,6 +65,8 @@ export interface MergedThreadHit {
 
 export interface RemoteThreadSearchState {
   readonly matches: ReadonlyArray<PaletteThreadSearchMatch>;
+  /** The trimmed query that produced `matches` (or failed); null until settled. */
+  readonly settledQuery: string | null;
   readonly loading: boolean;
   readonly failed: boolean;
   readonly statusMessage: string | null;
@@ -73,11 +75,22 @@ export interface RemoteThreadSearchState {
 
 const EMPTY_REMOTE_STATE: RemoteThreadSearchState = {
   matches: [],
+  settledQuery: null,
   loading: false,
   failed: false,
   statusMessage: null,
   indexProgress: null,
 };
+
+function isRelatedSearchQuery(previous: string | null, next: string): boolean {
+  const prevFold = previous?.trim().toLowerCase() ?? "";
+  const nextFold = next.trim().toLowerCase();
+  return (
+    prevFold.length > 0 &&
+    nextFold.length > 0 &&
+    (nextFold.startsWith(prevFold) || prevFold.startsWith(nextFold))
+  );
+}
 
 const STATUS_LABELS: Readonly<Record<string, string>> = {
   running: "Running",
@@ -424,9 +437,9 @@ export function usePaletteRemoteThreadSearch(input: {
   } = input;
   const [state, setState] = useState<RemoteThreadSearchState>(EMPTY_REMOTE_STATE);
   const requestSeqRef = useRef(0);
+  const trimmed = query.trim();
 
   useEffect(() => {
-    const trimmed = query.trim();
     if (!active || !trimmed || !searcher) {
       requestSeqRef.current++;
       setState(EMPTY_REMOTE_STATE);
@@ -437,6 +450,7 @@ export function usePaletteRemoteThreadSearch(input: {
       requestSeqRef.current++;
       setState({
         matches: [],
+        settledQuery: trimmed,
         loading: false,
         failed: false,
         statusMessage: "Offline — showing local matches.",
@@ -447,12 +461,17 @@ export function usePaletteRemoteThreadSearch(input: {
 
     const seq = ++requestSeqRef.current;
     const controller = new AbortController();
-    setState((prev) => ({
-      ...prev,
-      loading: true,
-      failed: false,
-      statusMessage: null,
-    }));
+    setState((prev) => {
+      const related = !prev.failed && isRelatedSearchQuery(prev.settledQuery, trimmed);
+      return {
+        matches: related ? prev.matches : [],
+        settledQuery: related ? prev.settledQuery : null,
+        loading: true,
+        failed: false,
+        statusMessage: null,
+        indexProgress: null,
+      };
+    });
 
     const timer = setTimeout(() => {
       void searcher({ query: trimmed, limit: 20 }, controller.signal)
@@ -464,6 +483,7 @@ export function usePaletteRemoteThreadSearch(input: {
               : null;
           setState({
             matches: result.matches,
+            settledQuery: trimmed,
             loading: false,
             failed: false,
             statusMessage: indexProgress
@@ -476,6 +496,7 @@ export function usePaletteRemoteThreadSearch(input: {
           if (requestSeqRef.current !== seq || controller.signal.aborted) return;
           setState({
             matches: [],
+            settledQuery: trimmed,
             loading: false,
             failed: true,
             statusMessage: "Couldn't search thread messages — showing local matches.",
@@ -488,7 +509,33 @@ export function usePaletteRemoteThreadSearch(input: {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [active, connected, debounceMs, query, searcher]);
+  }, [active, connected, debounceMs, trimmed, searcher]);
 
-  return state;
+  // Synchronous render-1 projection so query transitions never flash stale results,
+  // stale errors, or a premature empty state before the debounce effect commits.
+  if (!active || !trimmed || !searcher) {
+    return EMPTY_REMOTE_STATE;
+  }
+  if (!connected) {
+    return {
+      matches: [],
+      settledQuery: trimmed,
+      loading: false,
+      failed: false,
+      statusMessage: "Offline — showing local matches.",
+      indexProgress: null,
+    };
+  }
+  if (state.settledQuery === trimmed && !state.loading) {
+    return state;
+  }
+  const related = !state.failed && isRelatedSearchQuery(state.settledQuery, trimmed);
+  return {
+    matches: related ? state.matches : [],
+    settledQuery: related ? state.settledQuery : null,
+    loading: true,
+    failed: false,
+    statusMessage: null,
+    indexProgress: null,
+  };
 }

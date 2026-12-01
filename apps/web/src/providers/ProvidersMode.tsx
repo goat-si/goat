@@ -15,7 +15,7 @@ import { DotMark, FAINT, INK, Logo, MUTED, Plus, text } from "./ui.tsx";
 
 type SetUi = (patch: Partial<UiState> | ((s: UiState) => Partial<UiState>)) => void;
 
-export function ProvidersMode({ ui, setUi, top, rail, nav }: { ui: UiState; setUi: SetUi; top: ReactNode; rail: ReactNode; nav: ReactNode }) {
+export function ProvidersMode({ ui, setUi, top, rail, nav, sidebar }: { ui: UiState; setUi: SetUi; top: ReactNode; rail: ReactNode; nav: ReactNode; sidebar?: ReactNode }) {
   const entries = useProviderEntries();
   const now = useHostContext().now().getTime();
   const keptOff = ui.providersKeptOff ?? [];
@@ -54,7 +54,7 @@ export function ProvidersMode({ ui, setUi, top, rail, nav }: { ui: UiState; setU
       selected={view === "add" ? null : selected?.instanceId ?? null} catalogOpen={view === "add"} onSelect={select} onAdd={openCatalog} />
   );
   return (
-    <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? nav : null}
+    <P.Frame top={top} rail={rail} sidebar={sidebar !== undefined ? sidebar : ui.sidebarOpen ? nav : null}
       main={
         <div data-settings-page="providers" style={{ display: "flex", flex: "1 1 0%", minWidth: 0, minHeight: 0 }}>
           {list}

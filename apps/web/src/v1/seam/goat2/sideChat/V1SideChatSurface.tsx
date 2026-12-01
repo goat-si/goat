@@ -91,7 +91,7 @@ export function V1SideChatSurface({
   );
 
   return (
-    <div style={{ display: "flex", flex: 1, flexDirection: "column", height: "100%", minHeight: 0, minWidth: 0 }} data-side-chat-surface={threadId}>
+    <div style={{ containerType: "inline-size", display: "flex", flex: 1, flexDirection: "column", height: "100%", minHeight: 0, minWidth: 0 }} data-side-chat-surface={threadId}>
       {ready ? renderThread(threadId, empty) : empty}
     </div>
   );

@@ -3112,6 +3112,14 @@ Verbatim lift of GOAT 1 `@916b5ccc1b2` diagnostic display/formatting primitives 
 | `apps/desktop/src/updates/updateInstallRecord.ts`, `UpdateStoragePort.ts`, `FakeUpdateStorage.ts` | `apps/desktop/src/updates/updateInstallRecord.ts:1-49`, `updateTransfer.ts:55-145`, `updatesTestHarness.ts` @ `916b5ccc1b2` | Adapted install record and injected pending-update/file storage boundary; fake is for tests. |
 | `apps/desktop/src/updates/semver.ts` | `packages/shared/src/semver.ts:1-147` @ `916b5ccc1b2` | Adapted semver parsing and ordering excerpt. |
 | `apps/desktop/src/updates/updateInstallation.ts`, `updateInstallation.test.ts` | same paths @ `916b5ccc1b2` | Adapted installation classification, messages, and node:test cases; environment inspection remains for wiring. |
+## G23 Shell & Left Rail Polish (2026-12-01)
+
+| GOAT 2 path | v1 source (`@916b5ccc1b2`) | How |
+|---|---|---|
+| `apps/web/src/v1/components/sidebar/destinationRail.logic.ts` | `apps/web/src/components/sidebar/destinationRail.logic.ts` | verbatim (`scripts/v1-lift.d/rail.txt`) |
+| `apps/web/src/v1/seam/goat2/sidebar/railPrefs.ts` | `apps/web/src/components/sidebar/destinationRail.logic.ts` | adapts GOAT 2's 7 left-rail middle destinations (`activity`, `decisions`, `usage`, `pullRequests`, `memory`, `scheduled`, `fleet`) onto lifted `resolveRailItems` / `setRailItemShown` / `orderRailItems` / `DEFAULT_RAIL_PREFERENCES` |
+| `apps/web/src/v1/seam/goat2/sidebar/SidebarResizeHandle.tsx` | `apps/web/src/v1/hooks/useResizeDrag.ts` | vertical right-edge resize handle driving `--goat2-sidebar-width` at 60fps via lifted `useResizeDrag`, with double-click reset and keyboard `ArrowLeft`/`ArrowRight`/`Home` support |
+| `apps/web/src/v1/seam/goat2/sidebar/RailMorePopover.tsx` | — | unified `•••` popover combining hidden-destination quick-jump, bot pin/unpin (main bot locked), and rail destination show/hide/reorder/reset using semantic dark/light tokens |
 
 ## R-L2 S5: headless installers (@916b5ccc1b2)
 

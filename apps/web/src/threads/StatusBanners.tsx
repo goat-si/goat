@@ -155,7 +155,7 @@ export function deriveStatusBanners(input: {
 export function StatusBanners(props: {
   readonly items: ReadonlyArray<StatusBannerItem>;
   readonly maxWidth?: number;
-  readonly paddingInline?: number;
+  readonly paddingInline?: number | string;
 }) {
   if (props.items.length === 0) return null;
   return (

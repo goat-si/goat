@@ -278,8 +278,9 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
         <ComposerHandleContext.Provider value={composerHandleRef}>
         <div
           ref={rootRef}
+          data-goat2-timeline-root=""
           data-bot-calm-timeline={variant === "bot" ? "" : undefined}
-          className={variant === "bot" ? "goat-bot-prose relative flex min-h-0 flex-1 flex-col" : "relative flex min-h-0 flex-1 flex-col"}
+          className={variant === "bot" ? "goat-bot-prose relative flex min-h-0 min-w-0 flex-1 flex-col" : "relative flex min-h-0 min-w-0 flex-1 flex-col"}
         >
           <ThreadFind enabled={enableFind} threadKey={threadKey} items={projected.visibleTurnItems} cwd={cwd} hasOlder={history?.hasOlder ?? false} loading={history?.loading ?? false} pageError={history?.error ?? null} onLoadOlder={history?.onLoadOlder ?? noop} connected={client?.getSnapshot().connection === "open"}>
           <MessagesTimeline

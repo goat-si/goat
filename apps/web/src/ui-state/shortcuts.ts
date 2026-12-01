@@ -192,6 +192,8 @@ const MODAL_OR_POPOVER_SELECTOR = [
   '[data-slot="menu-popup"]',
   '[data-slot="dialog-popup"]',
   '[data-slot="alert-dialog-popup"]',
+  '[data-sidebar-overlay="true"]',
+  '[data-right-panel-overlay="true"]',
   "[data-rail-search]",
   "[data-thread-details-panel]",
 ].join(",");

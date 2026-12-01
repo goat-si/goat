@@ -1,6 +1,13 @@
 // Local UI state (structure/20_data.md ui-state.json: visits, read marks, pin order). Kept in
 // localStorage until the host serves ui-state.json; never thread history.
 import { useCallback, useSyncExternalStore } from "react";
+import {
+  moveGoat2RailDestination,
+  resetGoat2RailPrefs,
+  setGoat2RailDestinationShown,
+  type Goat2RailDestinationId,
+  type Goat2RailPrefs,
+} from "../v1/seam/goat2/sidebar/railPrefs.ts";
 
 export interface UiState {
   mode: "bots" | "threads" | "settings" | "inbox" | "fleet";
@@ -18,6 +25,8 @@ export interface UiState {
   pinned: string[];
   /** Bots added to the rail from "…" (the main bot is always there). */
   railBots: string[];
+  /** Left rail destination order & visibility preferences (G23 Item D / destinationRail.logic.ts). */
+  railPrefs?: { order: string[]; shown: string[]; hidden: string[] };
   /** No longer written (read state is readPositions); pruned to {} after a full card sync. */
   readMarks: Record<string, string>;
   /** Where this client last read each thread: its card's appliedSeq and latestAnswerExcerpt (threads/readState.ts). */
@@ -76,6 +85,15 @@ export function pin(s: UiState, botId: string, index?: number): Partial<UiState>
 export const unpin = (s: UiState, botId: string): Partial<UiState> => ({ pinned: s.pinned.filter((id) => id !== botId) });
 export const addToRail = (s: UiState, botId: string): Partial<UiState> => (s.railBots.includes(botId) ? {} : { railBots: [...s.railBots, botId] });
 export const removeFromRail = (s: UiState, botId: string): Partial<UiState> => ({ railBots: s.railBots.filter((id) => id !== botId) });
+export const setRailItemShown = (s: UiState, id: Goat2RailDestinationId, shown: boolean): Partial<UiState> => ({
+  railPrefs: setGoat2RailDestinationShown(s.railPrefs as Goat2RailPrefs | undefined, id, shown),
+});
+export const moveRailItem = (s: UiState, id: Goat2RailDestinationId, delta: -1 | 1): Partial<UiState> => ({
+  railPrefs: moveGoat2RailDestination(s.railPrefs as Goat2RailPrefs | undefined, id, delta),
+});
+export const resetRailPrefs = (): Partial<UiState> => ({
+  railPrefs: resetGoat2RailPrefs(),
+});
 
 export function useUi(store: UiStore): [UiState, UiStore["set"]] {
   const state = useSyncExternalStore(store.subscribe, store.get);

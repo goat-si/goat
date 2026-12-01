@@ -9,7 +9,7 @@ for (const id of scenes) {
   test(`baseline ${id}`, async ({ page }) => {
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.goto(`/?fake=${id}`);
-    if (id === "1KL4-1") { await page.getByLabel("Add a bot to the rail").first().click(); await page.getByLabel("Search bots").fill("rev"); }
+    if (id === "1KL4-1") { await page.getByLabel("More & customize rail").first().click(); await page.getByLabel("Search bots").fill("rev"); }
     await expect(page.locator("[data-frame], [data-new-bot]").first()).toBeVisible();
     await page.evaluate(() => document.fonts.ready);
     await page.mouse.move(0, 899);

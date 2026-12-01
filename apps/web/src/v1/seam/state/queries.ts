@@ -2,7 +2,12 @@
 // this type (copied verbatim) and, since P3-R 2b, useTurnItemDetail for v1's expanded inspector, read through GOAT 2's get_turn_item.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { type EnvironmentId, type IsoDateTime, MessageId, type OrchestrationV2GetTurnItemResult, type ProjectEntry, ProjectId, ThreadId, type TurnItemId } from "@goat/contracts";
-import type { EnvironmentThreadSearchMatch, ThreadSearchScope } from "@goat/client-runtime/state/thread-search";
+import {
+  visibleThreadSearch,
+  type EnvironmentThreadSearchMatch,
+  type SettledThreadSearch,
+  type ThreadSearchScope,
+} from "@goat/client-runtime/state/thread-search";
 import { useEnvironmentQuery } from "../../state/query";
 import { turnItemDetailFamily, turnItemDetailKey } from "../goat2/timeline/hostItems";
 import type { AsyncResult, Atom } from "effect/reactivity";
@@ -140,15 +145,16 @@ export function useThreadSearch(
   const port = usePalettePort();
   const trimmed = query.trim();
   const hasLocalEnv = environmentIds.includes(GOAT2_ENVIRONMENT_ID);
+  const connected = port?.connected ?? false;
   const active = hasLocalEnv && trimmed.length >= 2 && port?.searcher !== null && port?.searcher !== undefined;
   const remote = usePaletteRemoteThreadSearch({
     query: trimmed,
     active,
-    connected: port?.connected ?? false,
+    connected,
     searcher: port?.searcher ?? null,
   });
 
-  const matches = useMemo<ReadonlyArray<EnvironmentThreadSearchMatch>>(() => {
+  const convertedMatches = useMemo<ReadonlyArray<EnvironmentThreadSearchMatch>>(() => {
     if (!active || remote.matches.length === 0) return NO_THREAD_SEARCH_MATCHES;
     const out: EnvironmentThreadSearchMatch[] = [];
     for (const match of remote.matches) {
@@ -168,10 +174,32 @@ export function useThreadSearch(
     return out;
   }, [active, remote.matches]);
 
+  // Mirror GOAT 1 state/queries.ts:137-151: synchronous pending when the trimmed query
+  // has not settled yet, and visibleThreadSearch clears stale results across unrelated queries.
+  const settledForCurrent = active && connected && remote.settledQuery === trimmed && !remote.loading;
+  const isPending = active && connected && (remote.loading || remote.settledQuery !== trimmed);
+  const failed = settledForCurrent && remote.failed;
+  const ready: SettledThreadSearch | null =
+    settledForCurrent && !remote.failed ? { query: trimmed, matches: convertedMatches } : null;
+
+  const [previous, setPrevious] = useState<SettledThreadSearch | null>(null);
+  if (!active && previous !== null) {
+    setPrevious(null);
+  } else if (
+    ready !== null &&
+    (previous?.query !== ready.query || previous?.matches !== ready.matches)
+  ) {
+    setPrevious(ready);
+  }
+
+  const visible = active
+    ? visibleThreadSearch(trimmed, ready, previous)
+    : { query: "", matches: NO_THREAD_SEARCH_MATCHES };
+
   return {
-    matches,
-    query: active ? trimmed : "",
-    isPending: active && remote.loading,
-    failed: active && remote.failed,
+    matches: visible.matches,
+    query: visible.query,
+    isPending,
+    failed,
   };
 }

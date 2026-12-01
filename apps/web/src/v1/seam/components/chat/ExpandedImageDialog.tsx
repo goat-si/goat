@@ -3,9 +3,11 @@
 // (Escape / ArrowLeft / ArrowRight), zoom toggle, retry on load failure, and strict URL scheme sanitization.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { ChevronLeftIcon, ChevronRightIcon, XIcon } from "../../../components/solar";
 import { Button } from "../../../components/ui/button";
 import { useAssetUrlRefresh, useAssetUrlState } from "../../assets/assetUrls.ts";
+import { v1PortalRoot } from "../../base-ui/portalRoot.ts";
 import { sanitizeMediaUrl } from "../../goat2/timeline/assetUrl.ts";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview.tsx";
 
@@ -128,7 +130,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
 
   if (!preview || !item) return null;
 
-  return (
+  const dialog = (
     <div
       role="dialog"
       aria-modal="true"
@@ -246,4 +248,6 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
       </div>
     </div>
   );
+
+  return typeof document !== "undefined" ? createPortal(dialog, v1PortalRoot()) : dialog;
 });

@@ -171,13 +171,80 @@ export declare const ThreadSidebarHeader: ComponentType<{
   readonly onNewThread: () => void;
   readonly onOpenThread: (threadId: string) => void;
 }>;
-/** The thread sidebar's width by v1's threadSidebarWidth.ts rule (default 256, never narrower than the open title-bar
- * row). Render `probe` (invisible) inside a V1Boundary. */
+/** Persisted, clamped second-sidebar width shared across Threads, Bots, and Settings (G23 Item B). Render `probe` inside a V1Boundary in Thread mode. */
 export declare function useThreadSidebarWidth(input: {
   readonly insetLeft: number;
   readonly railWidth: number;
   readonly bellCount: number;
-}): { readonly width: number; readonly collapsedInset: number; readonly probe: ReactNode };
+  readonly minWidth?: number;
+}): {
+  readonly width: number;
+  readonly minWidth: number;
+  readonly maxWidth: number;
+  readonly setWidth: (next: number) => void;
+  readonly resetWidth: () => void;
+  readonly collapsedInset: number;
+  readonly probe: ReactNode;
+};
+
+/** Vertical resize handle powered by lifted v1 useResizeDrag (G23 Item B). */
+export declare const SidebarResizeHandle: ComponentType<{
+  readonly width: number;
+  readonly minWidth: number;
+  readonly maxWidth: number;
+  readonly onCommitWidth: (width: number) => void;
+  readonly onReset: () => void;
+  readonly cssVarTarget?: HTMLElement | null;
+}>;
+
+/** Left-rail destination IDs and preference adapters delegating to lifted v1 destinationRail.logic.ts (G23 Item D). */
+export declare const GOAT2_RAIL_DESTINATIONS: readonly ["activity", "decisions", "usage", "pullRequests", "memory", "scheduled", "fleet"];
+export type Goat2RailDestinationId = (typeof GOAT2_RAIL_DESTINATIONS)[number];
+export interface Goat2RailPrefs {
+  readonly order: string[];
+  readonly shown: string[];
+  readonly hidden: string[];
+}
+export interface ResolvedGoat2RailDestination {
+  readonly id: Goat2RailDestinationId;
+  readonly shown: boolean;
+}
+export declare function resolveGoat2RailDestinations(prefs?: Goat2RailPrefs): ResolvedGoat2RailDestination[];
+export declare function setGoat2RailDestinationShown(prefs: Goat2RailPrefs | undefined, id: Goat2RailDestinationId, shown: boolean): Goat2RailPrefs;
+export declare function moveGoat2RailDestination(prefs: Goat2RailPrefs | undefined, id: Goat2RailDestinationId, delta: -1 | 1): Goat2RailPrefs;
+export declare function isGoat2RailCustomized(prefs?: Goat2RailPrefs): boolean;
+export declare function resetGoat2RailPrefs(): Goat2RailPrefs;
+
+/** Unified left-rail `•••` popover: hidden destination quick-jump, bots pin/unpin, and rail customization (G23 Item D). */
+export interface RailMoreBotEntry {
+  readonly botId: string;
+  readonly name: string;
+  readonly line: string;
+  readonly role: string;
+  readonly face: ReactNode;
+}
+export interface RailMoreDestinationEntry {
+  readonly id: Goat2RailDestinationId;
+  readonly label: string;
+  readonly shown: boolean;
+  readonly live: boolean;
+  readonly badgeCount?: number;
+  readonly icon: ReactNode;
+  readonly onOpen: () => void;
+}
+export declare const RailMorePopover: ComponentType<{
+  readonly bots: ReadonlyArray<RailMoreBotEntry>;
+  readonly railBots: ReadonlyArray<string>;
+  readonly onPinBot: (botId: string) => void;
+  readonly onUnpinBot: (botId: string) => void;
+  readonly destinations: ReadonlyArray<RailMoreDestinationEntry>;
+  readonly onToggleDestination: (id: Goat2RailDestinationId, shown: boolean) => void;
+  readonly onMoveDestination: (id: Goat2RailDestinationId, delta: -1 | 1) => void;
+  readonly onResetDestinations: () => void;
+  readonly isCustomized: boolean;
+  readonly anchorRef?: { readonly current: HTMLElement | null } | undefined;
+  readonly onClose: () => void;
+}>;
 
 /** v1 method names the lifted provider screens call; GOAT 2's adapter (apps/web/src/providers/hostProviderPort.ts)
  * answers each with a provider frame (docs/part2/provider-wire.md) or refuses it. */

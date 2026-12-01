@@ -13,7 +13,7 @@
 // - logo: v1 SidebarChrome.tsx:221-236 SidebarBrandMark (verbatim) inside v1 SidebarBrand's link classes
 //   (SidebarChrome.tsx:146-168, "collapsed" placement); it opens the GOAT bot home.
 // Listed in docs/PROVENANCE.md.
-import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentProps, type HTMLAttributes, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentProps, type HTMLAttributes, type ReactNode } from "react";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip.tsx";
 import { Button } from "../../components/ui/button.tsx";
 import { BellIcon, PanelLeftCloseIcon, PanelLeftIcon } from "../../components/solar/index.tsx";
@@ -25,6 +25,7 @@ import {
   resolveInitialThreadSidebarWidth,
   resolveThreadSidebarMaximumWidth,
   resolveThreadSidebarMinimumWidth,
+  THREAD_SIDEBAR_WIDTH_STORAGE_KEY,
 } from "../../components/threadSidebarWidth.ts";
 
 function SidebarTrigger({ isOpen, onToggle, className, onClick, ...props }: ComponentProps<typeof Button> & { isOpen: boolean; onToggle: () => void }) {
@@ -153,11 +154,67 @@ function ThreadSidebarBell(props: { readonly count: number; readonly bell: HTMLA
   );
 }
 
+const DEFAULT_SIDEBAR_WIDTH = resolveInitialThreadSidebarWidth(null);
+const SIDEBAR_MIN_FLOOR_PX = 180;
+const SIDEBAR_MAX_CEILING_PX = 480;
+
+const sidebarWidthListeners = new Set<() => void>();
+let memoryFallbackSidebarWidth: number | null = null;
+let storageWriteFailed = false;
+
+function emitSidebarWidthChange(): void {
+  for (const listener of sidebarWidthListeners) listener();
+}
+
+function subscribeStoredSidebarWidth(listener: () => void): () => void {
+  sidebarWidthListeners.add(listener);
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key === THREAD_SIDEBAR_WIDTH_STORAGE_KEY) listener();
+  };
+  if (typeof window !== "undefined") window.addEventListener("storage", onStorage);
+  return () => {
+    sidebarWidthListeners.delete(listener);
+    if (typeof window !== "undefined") window.removeEventListener("storage", onStorage);
+  };
+}
+
+function readStoredSidebarWidth(): number | null {
+  if (typeof window === "undefined") return memoryFallbackSidebarWidth;
+  try {
+    const raw = window.localStorage.getItem(THREAD_SIDEBAR_WIDTH_STORAGE_KEY);
+    if (raw !== null && raw.trim() !== "") {
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed)) {
+        storageWriteFailed = false;
+        return parsed;
+      }
+    }
+    return storageWriteFailed ? memoryFallbackSidebarWidth : null;
+  } catch {
+    return memoryFallbackSidebarWidth;
+  }
+}
+
+function writeStoredSidebarWidth(width: number): void {
+  const rounded = Math.round(width);
+  memoryFallbackSidebarWidth = rounded;
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(THREAD_SIDEBAR_WIDTH_STORAGE_KEY, String(rounded));
+      storageWriteFailed = false;
+    } catch {
+      // Private mode / quota errors keep the in-memory fallback so dragging doesn't snap back.
+      storageWriteFailed = true;
+    }
+  }
+  emitSidebarWidthChange();
+}
+
 /**
- * The thread sidebar's width by v1's rule (threadSidebarWidth.ts): the default width, raised to the open title-bar
- * row's measured width (the inset before the row, the row, v1's pr-3), capped so the main pane keeps v1's minimum.
- * collapsedInset: where the main header starts while the sidebar is collapsed (the inset, the collapsed row, pr-3; v1's
- * --workspace-collapsed-brand-inline-size). `probe` must be rendered (invisible, fixed at 0,0, like v1's SidebarBrandWidthProbe).
+ * Persisted, clamped second-sidebar width shared across Threads, Bots, and Settings (G23 Item B / Issue #1):
+ * reads/writes `chat_thread_sidebar_width` via lifted `threadSidebarWidth.ts`, keeping v1's 640px main-content
+ * reserve (`resolveThreadSidebarMaximumWidth`, capped at 480px) and never narrower than `minWidth` floor or the
+ * measured title-bar row.
  */
 export function useThreadSidebarWidth(input: {
   /** Space before the row inside the sidebar column (the traffic-light inset). */
@@ -165,12 +222,23 @@ export function useThreadSidebarWidth(input: {
   /** The rail's width; the sidebar and main pane share the viewport minus the rail (v1 AppSidebarLayout.tsx:464). */
   readonly railWidth: number;
   readonly bellCount: number;
-}): { readonly width: number; readonly collapsedInset: number; readonly probe: ReactNode } {
+  /** Optional minimum width floor (defaults to 180px; shared Bot/Settings chrome passes 208px to match TopLeft). */
+  readonly minWidth?: number;
+}): {
+  readonly width: number;
+  readonly minWidth: number;
+  readonly maxWidth: number;
+  readonly setWidth: (next: number) => void;
+  readonly resetWidth: () => void;
+  readonly collapsedInset: number;
+  readonly probe: ReactNode;
+} {
   const ref = useRef<HTMLDivElement>(null);
   const collapsedRef = useRef<HTMLDivElement>(null);
   const [rowWidth, setRowWidth] = useState(0);
   const [collapsedRowWidth, setCollapsedRowWidth] = useState(0);
-  const viewportWidth = useSyncExternalStore(subscribeToViewportWidth, readViewportWidth);
+  const viewportWidth = useSyncExternalStore(subscribeToViewportWidth, readViewportWidth, () => 1440);
+  const storedWidth = useSyncExternalStore(subscribeStoredSidebarWidth, readStoredSidebarWidth, () => null);
   useLayoutEffect(() => {
     const pairs = [
       [ref.current, setRowWidth],
@@ -179,6 +247,7 @@ export function useThreadSidebarWidth(input: {
     const observers = pairs.flatMap(([el, set]) => {
       if (!el) return [];
       set(el.getBoundingClientRect().width);
+      if (typeof ResizeObserver === "undefined") return [];
       const observer = new ResizeObserver(([entry]) => {
         if (entry) set(entry.borderBoxSize[0]?.inlineSize ?? el.offsetWidth);
       });
@@ -187,9 +256,26 @@ export function useThreadSidebarWidth(input: {
     });
     return () => observers.forEach((observer) => observer.disconnect());
   }, []);
-  const minimum = resolveThreadSidebarMinimumWidth(rowWidth === 0 ? 0 : input.insetLeft + rowWidth);
-  const maximum = resolveThreadSidebarMaximumWidth(viewportWidth - input.railWidth, minimum);
-  const width = clampThreadSidebarWidth(resolveInitialThreadSidebarWidth(null), minimum, maximum);
+  const minFloor = input.minWidth ?? SIDEBAR_MIN_FLOOR_PX;
+  const minWidth = Math.max(
+    minFloor,
+    resolveThreadSidebarMinimumWidth(rowWidth === 0 ? 0 : input.insetLeft + rowWidth),
+  );
+  const maxWidth = Math.min(
+    SIDEBAR_MAX_CEILING_PX,
+    resolveThreadSidebarMaximumWidth(viewportWidth - input.railWidth, minWidth),
+  );
+  const width = clampThreadSidebarWidth(resolveInitialThreadSidebarWidth(storedWidth), minWidth, maxWidth);
+  const setWidth = useCallback(
+    (next: number) => {
+      if (!Number.isFinite(next)) return;
+      writeStoredSidebarWidth(clampThreadSidebarWidth(next, minWidth, maxWidth));
+    },
+    [minWidth, maxWidth],
+  );
+  const resetWidth = useCallback(() => {
+    writeStoredSidebarWidth(DEFAULT_SIDEBAR_WIDTH);
+  }, []);
   const probeClass = "pointer-events-none invisible fixed top-0 left-0 flex w-max items-center pr-3";
   const probe = (
     <>
@@ -213,5 +299,13 @@ export function useThreadSidebarWidth(input: {
     </div>
     </>
   );
-  return { width, collapsedInset: input.insetLeft + collapsedRowWidth + 12, probe };
+  return {
+    width,
+    minWidth,
+    maxWidth,
+    setWidth,
+    resetWidth,
+    collapsedInset: input.insetLeft + collapsedRowWidth + 12,
+    probe,
+  };
 }

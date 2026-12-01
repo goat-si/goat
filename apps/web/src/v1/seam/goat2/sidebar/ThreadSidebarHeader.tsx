@@ -9,9 +9,9 @@
 // GOAT 2 differences: projects come from the host's subscribe_projects (lane P5-P). While the host refuses it, the
 // filter shows v1's header icon button disabled, its reason on hover; with the feed served but empty,
 // v1 hides it. New thread stays enabled without projects (GOAT 2 threads may start without one; v1 disables it at
-// Sidebar.tsx:2782). Thread search matches titles only until message search exists (P5-S). Project settings opens
-// `/settings/projects` through the GOAT 2 v1 navigator with the chosen project pre-selected. The scope lives for the
-// app session (v1 persists it).
+// Sidebar.tsx:2782). Thread search matches titles and live host messages via useThreadSearch (v1 Sidebar.tsx:1095-1140,
+// SidebarSearchResultRow). Project settings opens `/settings/projects` through the GOAT 2 v1 navigator with the chosen
+// project pre-selected. The scope lives for the app session (v1 persists it).
 import { useRef, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { Project as WireProject } from "@goat2/contracts-rs";
 import { FolderIcon } from "../../../components/solar";
@@ -77,26 +77,29 @@ export function ThreadSidebarHeader(props: {
   const active = activeResultIndex(search);
   const unavailable = props.projectsUnavailable ?? null;
   const clear = () => set({ query: "", highlight: null });
-  // v1 handleThreadSearchKeyDown (Sidebar.tsx:1234-1258).
+  // v1 handleThreadSearchKeyDown (Sidebar.tsx:1234-1258). Reads the live module store so rapid
+  // ArrowDown+Enter keystrokes in the same frame always target the latest highlight/results.
   const onKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-    if (event.key === "Escape" && isSearching) {
+    const current = state;
+    if (event.key === "Escape" && current.query.trim().length > 0) {
       event.preventDefault();
       event.stopPropagation();
       clear();
       return;
     }
-    const count = search.results.length;
+    const count = current.results.length;
     if (count === 0) return;
+    const currentActive = activeResultIndex(current);
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const step = event.key === "ArrowDown" ? 1 : -1;
-      set({ highlight: search.results[(active + step + count) % count] ?? null });
+      set({ highlight: current.results[(currentActive + step + count) % count] ?? null });
       return;
     }
     if (event.key === "Enter") {
       event.preventDefault();
-      const threadId = search.results[active];
+      const threadId = current.results[currentActive];
       if (threadId) { clear(); props.onOpenThread(threadId); }
     }
   };

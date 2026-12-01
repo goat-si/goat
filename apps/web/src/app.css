@@ -196,7 +196,62 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
 [data-hidden="true"] { visibility: hidden; }
 /* Thread frame columns follow the window height (the board draws them at 900px). */
 [data-thread-frame] [data-sidebar-col] { height: 100% !important; }
-[data-thread-frame] [data-rail-col] { height: calc(100% - 40px) !important; }
+[data-thread-frame] [data-rail-col] {
+  display: flex;
+  flex-direction: column;
+  height: calc(100% - 40px) !important;
+}
+[data-thread-frame] [data-rail-col] > div {
+  flex: 1 1 0%;
+  min-height: 0;
+  height: 100%;
+}
+/* DECISIONS 2143e084920: rail spans full height below topbar on EVERY P.Frame screen (Home/Bots, Inbox, Fleet, Settings)
+   so P.Rail's flex-grow spacer always pins the account icon dead-bottom. */
+[data-frame] > div > div:has(> [data-card=""]) > div:first-child {
+  align-self: stretch;
+  height: 100%;
+  min-height: 0;
+}
+/* G23 Item A: hide scrollbar chrome on short-window rail nav container. */
+[data-rail-nav-scroll=""]::-webkit-scrollbar { display: none; }
+
+/* G23 Item B & C: resizable second sidebar (Threads, Bots & Settings) + narrow overlay drawer positioning. */
+[data-frame] [data-card=""] { position: relative; }
+[data-resizable-sidebar=""] {
+  position: relative;
+  display: flex;
+  flex-shrink: 0;
+  height: 100%;
+  width: var(--goat2-sidebar-width, 256px);
+  overflow: visible;
+}
+[data-resizable-sidebar=""] > [data-sidebar=""],
+[data-resizable-sidebar=""] > [data-settings-nav=""],
+[data-resizable-sidebar=""] > [data-fleet-sidebar=""] {
+  width: 100% !important;
+  height: 100%;
+  min-width: 0;
+}
+[data-shell-sidebar-open="true"] [data-frame] [data-topleft=""] {
+  width: calc(44px + var(--goat2-sidebar-width, 256px)) !important;
+}
+[data-thread-frame][data-sidebar-open="true"] [data-thread-titlebar=""] {
+  width: calc(var(--goat2-sidebar-width, 256px) - 59px) !important;
+}
+[data-sidebar-resize-handle=""] > [data-sidebar-resize-hairline=""] {
+  background-color: transparent;
+  transition: background-color 120ms ease;
+}
+[data-sidebar-resize-handle=""]:hover > [data-sidebar-resize-hairline=""],
+[data-sidebar-resize-handle=""]:focus-visible > [data-sidebar-resize-hairline=""],
+[data-sidebar-resize-handle=""][data-dragging="true"] > [data-sidebar-resize-hairline=""] {
+  background-color: var(--goat2-border-strong);
+}
+[data-sidebar-resize-handle=""]:focus-visible {
+  outline: none;
+}
+
 /* P3-W: the window controls sit beside the thread header in the title bar row (ThreadFrame data-header-slot), so the
    header needs none of the 96px the board reserved for them on its right. */
 [data-thread-frame] [data-header-slot] > div { padding-right: 0 !important; }

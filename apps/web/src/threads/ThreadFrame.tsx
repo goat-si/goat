@@ -13,7 +13,7 @@ import type { El } from "../paper/parts.tsx";
 // P3-W: the chat column and v1's right panel share one row (data-workspace-row, v1 ChatView's workspace layout): the
 // header, the main pane and the window's top-right controls live in the chat column, so an open inline panel takes the
 // row's right end from the title bar down and its own tab row (tabs, "+", full view, collapse) sits in the title bar.
-export function ThreadFrame({ rail, main, header, lights, sidebar, toggle, bottom, panel, stamp, sidebarWidth, headerInset, notes, sideChat, threadPanel, rightPanel, panelInline, chatAway, rowRef }: { rail: ReactNode; main: ReactNode; header: ReactNode; lights: ReactNode; sidebar: ReactNode; toggle: ReactNode; bottom: El; panel: El; stamp: ReactNode; sidebarWidth: number; headerInset?: number | undefined;
+export function ThreadFrame({ rail, main, header, lights, sidebar, toggle, bottom, panel, stamp, sidebarWidth, headerInset, notes, sideChat, threadPanel, rightPanel, panelInline, chatAway, rowRef, sidebarResizeHandle, sidebarOverlay, onDismissOverlay }: { rail: ReactNode; main: ReactNode; header: ReactNode; lights: ReactNode; sidebar: ReactNode; toggle: ReactNode; bottom: El; panel: El; stamp: ReactNode; sidebarWidth: number; headerInset?: number | undefined;
   /** P3-T wp5b: the side chat toggle, before the details toggle in the PRD's fixed order (part3/sidebar.md: notes, side chat, menu,
    * terminal, panel); v1 ChatHeader.tsx:506-522. */
   sideChat?: ReactNode;
@@ -28,12 +28,20 @@ export function ThreadFrame({ rail, main, header, lights, sidebar, toggle, botto
   /** Full view (v1 ChatView.tsx:3358-3365): the chat column shrinks to 0 and goes inert. */
   chatAway?: boolean;
   /** The row the chat column and the panel share (v1 workspaceLayoutElement, caps the panel width). */
-  rowRef?: (row: HTMLDivElement | null) => void }) {
-  const mainLeft = `${44 + sidebarWidth}px`;
+  rowRef?: (row: HTMLDivElement | null) => void;
+  /** G23 Item B: right-edge resize handle rendered inside the inline sidebar column. */
+  sidebarResizeHandle?: ReactNode;
+  /** G23 Item C: narrow-window (< 768px) overlay drawer mode with scrim. */
+  sidebarOverlay?: boolean | undefined;
+  /** Dismisses the narrow-window overlay drawer on backdrop click. */
+  onDismissOverlay?: (() => void) | undefined }) {
+  const inlineOpen = sidebarWidth > 0 && !sidebarOverlay;
+  const mainLeft = inlineOpen ? `calc(44px + var(--goat2-sidebar-width, ${sidebarWidth}px))` : '44px';
+  const sidebarColWidth = sidebarOverlay || inlineOpen ? `var(--goat2-sidebar-width, ${sidebarWidth}px)` : '0px';
   return (
-    <div data-frame="" data-thread-frame="" style={{ backgroundColor: 'var(--goat2-bg, #FFFFFF)', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', fontSize: '12px', fontSynthesis: 'none', lineHeight: '16px', MozOsxFontSmoothing: 'grayscale', overflow: 'clip', overflowWrap: 'anywhere', WebkitFontSmoothing: 'antialiased' }}>
+    <div data-frame="" data-thread-frame="" data-sidebar-open={inlineOpen ? 'true' : 'false'} style={{ ['--goat2-sidebar-width' as string]: `${sidebarWidth}px`, backgroundColor: 'var(--goat2-bg, #FFFFFF)', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', fontSize: '12px', fontSynthesis: 'none', lineHeight: '16px', MozOsxFontSmoothing: 'grayscale', overflow: 'clip', overflowWrap: 'anywhere', WebkitFontSmoothing: 'antialiased' }}>
       <div style={{ backgroundColor: 'var(--goat2-bg, #FFFFFF)', boxSizing: 'border-box', flexShrink: 0, height: '900px', minHeight: '0px', overflow: 'clip', position: 'relative', width: '1440px' }}>
-        <div data-rail-col="" style={{ boxSizing: 'border-box', height: '860px', left: '0px', position: 'absolute', top: '40px', width: '44px' }}>
+        <div data-rail-col="" style={{ bottom: '0px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', left: '0px', position: 'absolute', top: '40px', width: '44px' }}>
           {rail}
         </div>
         <div data-workspace-row="" ref={rowRef} style={{ bottom: '0px', boxSizing: 'border-box', display: 'flex', left: mainLeft, position: 'absolute', right: '0px', top: '0px' }}>
@@ -69,12 +77,18 @@ export function ThreadFrame({ rail, main, header, lights, sidebar, toggle, botto
           {rightPanel}
         </div>
         {lights}
-        <div data-sidebar-col="" style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', height: '900px', left: '44px', position: 'absolute', top: '0px', width: `${sidebarWidth}px` }}>
-          <div data-workspace-bg="" style={{ backgroundColor: 'var(--goat2-sidebar, #F7F7F7)', borderBottomLeftRadius: '14px', borderTopLeftRadius: '14px', bottom: '0px', boxSizing: 'border-box', left: '0px', position: 'absolute', right: '0px', top: '39px' }} />
+        {sidebarOverlay ? (
+          <div data-sidebar-scrim="" aria-hidden="true" onClick={onDismissOverlay} style={{ backgroundColor: 'var(--goat2-backdrop, #F2F2F3)', bottom: '0px', left: '44px', opacity: 0.65, position: 'absolute', right: '0px', top: '39px', zIndex: 35 }} />
+        ) : null}
+        <div data-sidebar-col="" data-sidebar-overlay={sidebarOverlay ? 'true' : undefined} style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', height: '900px', left: '44px', position: 'absolute', top: '0px', width: sidebarColWidth, ...(sidebarOverlay ? { backgroundColor: 'var(--goat2-bg, #FFFFFF)', boxShadow: 'var(--goat2-shadow-dialog)', maxWidth: 'calc(100% - 44px)', zIndex: 40 } : {}) }}>
+          {(inlineOpen || sidebarOverlay) ? (
+            <div data-workspace-bg="" style={{ backgroundColor: 'var(--goat2-sidebar, #F7F7F7)', borderBottomLeftRadius: '14px', borderTopLeftRadius: '14px', bottom: '0px', boxSizing: 'border-box', left: '0px', position: 'absolute', right: '0px', top: '39px' }} />
+          ) : null}
           {sidebar}
+          {inlineOpen ? sidebarResizeHandle : null}
         </div>
         <div data-overlay="" style={{ borderBottomLeftRadius: '14px', borderLeftColor: 'var(--goat2-card-border, #E2E2E2)', borderLeftStyle: 'solid', borderLeftWidth: '0.5px', borderTopColor: 'var(--goat2-card-border, #E2E2E2)', borderTopLeftRadius: '14px', borderTopStyle: 'solid', borderTopWidth: '0.5px', bottom: '0px', boxSizing: 'border-box', left: '44px', position: 'absolute', right: '0px', top: '39px' }} />
-        <div data-thread-titlebar-controls="" style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', height: '28px', left: '91px', position: 'absolute', top: '6px' }}>
+        <div data-thread-titlebar-controls="" style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', height: '28px', left: '91px', position: 'absolute', top: '6px', zIndex: 45 }}>
           {toggle}
         </div>
       </div>
