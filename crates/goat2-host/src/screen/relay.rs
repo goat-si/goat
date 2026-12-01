@@ -16,9 +16,9 @@
 use async_trait::async_trait;
 use goat2_contracts::ThreadId;
 use goat2_contracts::screen_relay::{
-    SCREEN_RELAY_VERSION, ScreenRelayEpoch, ScreenRelayRequestId, ScreenRelayThreadKey,
-    ScreenTabEventKind, ScreenTabOutcome, ScreenTabRef, ScreenTabRefusalReason, ScreenTabRequest,
-    ScreenTabReset,
+    PermissionGuideOutcome, PermissionGuidePermission, PermissionGuideTarget, SCREEN_RELAY_VERSION,
+    ScreenRelayEpoch, ScreenRelayRequestId, ScreenRelayThreadKey, ScreenTabEventKind,
+    ScreenTabOutcome, ScreenTabRef, ScreenTabRefusalReason, ScreenTabRequest, ScreenTabReset,
 };
 use goat2_contracts::subscribe::HostFrame;
 use std::collections::{HashMap, VecDeque};
@@ -46,6 +46,51 @@ pub enum TabSend {
     /// Written, but no answer came in time (deadline, the attachment was replaced or closed):
     /// possibly landed, never replayed.
     NoAnswer,
+}
+
+/// The desktop's capability to show the macOS permission guide (C5-44).
+pub const PERMISSION_GUIDE_CAPABILITY: &str = "permission_guide";
+
+/// Longest a ClosePermissionGuide frame may take to write before the connection is dropped (it
+/// carries no deadline of its own).
+const CLOSE_WRITE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Guide ids an attachment may still have open (closed ones are forgotten), oldest first.
+const GUIDES_KEPT: usize = 64;
+
+/// How a permission guide request ended (C5-44, same rules as [TabSend]).
+#[derive(Debug)]
+pub enum GuideSend {
+    /// No desktop is attached, or the attached one did not list "permission_guide": nothing was
+    /// sent.
+    Unavailable,
+    /// Queued but never written (deadline, replacement): nothing was sent.
+    NotSent,
+    /// The desktop answered. Refused proves nothing was shown.
+    Answered {
+        id: String,
+        outcome: PermissionGuideOutcome,
+    },
+    /// Written, but no answer in time: the guide may be showing, so it is closed later like a
+    /// shown one; never resent.
+    NoAnswer { id: String },
+}
+
+impl GuideSend {
+    /// The guide's id when one may be open (shown, an unknown outcome kind, or no answer), for
+    /// a later [TabRelay::close_permission_guide]; None when nothing was shown.
+    pub fn open_id(&self) -> Option<&str> {
+        match self {
+            Self::Answered {
+                outcome:
+                    PermissionGuideOutcome::Refused { .. } | PermissionGuideOutcome::AlreadyGranted {},
+                ..
+            }
+            | Self::Unavailable
+            | Self::NotSent => None,
+            Self::Answered { id, .. } | Self::NoAnswer { id } => Some(id),
+        }
+    }
 }
 
 /// What screen cells use to reach a thread's desktop tabs.
@@ -97,7 +142,9 @@ pub type RelaySink = Arc<dyn Fn(HostFrame, WriteGate) -> bool + Send + Sync>;
 pub struct WriteGate {
     state: Weak<Mutex<State>>,
     seq: u64,
-    id: String,
+    /// The pending request this frame carries; None for a ClosePermissionGuide, which has no
+    /// answer and no deadline of its own.
+    id: Option<String>,
 }
 
 impl std::fmt::Debug for WriteGate {
@@ -111,13 +158,18 @@ impl WriteGate {
         let state = self.state.upgrade()?;
         let mut guard = state.lock().unwrap();
         let state = &mut *guard;
+        let Some(id) = self.id else {
+            // A close goes only to the attachment it was queued for.
+            state.current.as_ref().filter(|a| a.seq == self.seq)?;
+            return Some(Instant::now() + CLOSE_WRITE);
+        };
         let (deadline, tab) = {
             let pending = state
                 .current
                 .as_ref()
                 .filter(|a| a.seq == self.seq)?
                 .pending
-                .get(&self.id)?;
+                .get(&id)?;
             (pending.deadline, pending.tab.clone())
         };
         let now = Instant::now();
@@ -128,7 +180,7 @@ impl WriteGate {
         // A tab that went stale or closed while this request waited in the queue is refused
         // here, before anything is written.
         if let Some(reason) = tab.as_ref().and_then(|t| tab_refusal(&state.tabs, t)) {
-            if let Some(pending) = current.pending.remove(&self.id) {
+            if let Some(pending) = current.pending.remove(&id) {
                 let _ = pending
                     .answer
                     .send(Answer::Outcome(ScreenTabOutcome::Refused {
@@ -138,8 +190,13 @@ impl WriteGate {
             }
             return None;
         }
-        let pending = current.pending.get_mut(&self.id)?;
+        let pending = current.pending.get_mut(&id)?;
         if let HostFrame::ScreenTabRequest {
+            budget_ms,
+            deadline_at_ms,
+            ..
+        }
+        | HostFrame::ShowPermissionGuide {
             budget_ms,
             deadline_at_ms,
             ..
@@ -161,10 +218,19 @@ impl WriteGate {
 
 enum Answer {
     Outcome(ScreenTabOutcome),
+    Guide(PermissionGuideOutcome),
     NotSent,
 }
 
+/// Which answer frame a pending request takes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Tab,
+    Guide,
+}
+
 struct Pending {
+    kind: Kind,
     answer: oneshot::Sender<Answer>,
     deadline: Instant,
     written: bool,
@@ -181,6 +247,10 @@ struct Attachment {
     next_request: u64,
     sink: RelaySink,
     pending: HashMap<String, Pending>,
+    /// The attach listed "permission_guide".
+    guide: bool,
+    /// Guides this attachment may still show (shown or unanswered), each closed at most once.
+    open_guides: VecDeque<String>,
 }
 
 impl Drop for Attachment {
@@ -271,6 +341,8 @@ pub struct TabRelay {
     /// The switch ([relay_switch]): on by default on macOS (GOAT 2 Dev, owner 2026-12-01),
     /// GOAT2_SCREEN_RELAY=0 turns it off, =1 turns it on elsewhere.
     enabled: std::sync::atomic::AtomicBool,
+    /// This host can serve the macOS permission guide (C5-44): macOS builds.
+    guide_platform: std::sync::atomic::AtomicBool,
     /// Wakes the host_status feed when a desktop attaches or goes (screenRelayReady).
     on_change: OnceLock<Box<dyn Fn() + Send + Sync>>,
     environment: OnceLock<String>,
@@ -308,6 +380,14 @@ fn request_tab(request: &ScreenTabRequest) -> Option<&ScreenTabRef> {
         | ScreenTabRequest::Logs { tab_ref, .. } => Some(tab_ref),
         _ => None,
     }
+}
+
+/// How [TabRelay::queue_and_wait] ended.
+enum Queued {
+    Answer(Answer),
+    NotSent,
+    NoAnswer,
+    Unavailable,
 }
 
 /// Removes a request still pending when its waiter goes away (a stopped cell drops the wait);
@@ -364,6 +444,7 @@ impl TabRelay {
                 format!("{:016x}", rand::rng().next_u64())
             },
             enabled: std::sync::atomic::AtomicBool::new(true),
+            guide_platform: std::sync::atomic::AtomicBool::new(cfg!(target_os = "macos")),
             on_change: OnceLock::new(),
             environment: OnceLock::new(),
             state: Arc::default(),
@@ -387,6 +468,26 @@ impl TabRelay {
     pub(crate) fn serve_for_tests(&self) {
         self.enabled
             .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.guide_platform
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// host_status.computerUsePermissionGuide (lane G and P3-U, 2026-12-01): true only while
+    /// this host serves the relay on a guide platform (macOS) AND the attached desktop listed
+    /// "permission_guide", like screenRelayReady. The desktop lists it from its own platform
+    /// and packaging, without waiting for this flag. Attach and detach wake host_status.
+    pub fn serves_permission_guide(&self) -> bool {
+        self.serves()
+            && self
+                .guide_platform
+                .load(std::sync::atomic::Ordering::SeqCst)
+            && self
+                .state
+                .lock()
+                .unwrap()
+                .current
+                .as_ref()
+                .is_some_and(|a| a.guide)
     }
 
     /// The credential, for host.json only.
@@ -426,6 +527,12 @@ impl TabRelay {
     /// an older attachment is replaced (see [Attachment]'s drop). Returns this attachment's
     /// number, which the connection passes back with replies, events and its detach.
     pub fn attach(&self, epoch: ScreenRelayEpoch, sink: RelaySink) -> u64 {
+        self.attach_with(epoch, sink, false)
+    }
+
+    /// [Self::attach], recording whether the desktop listed "permission_guide" (C5-44); a guide
+    /// is only ever sent to an attachment that did.
+    pub fn attach_with(&self, epoch: ScreenRelayEpoch, sink: RelaySink, guide: bool) -> u64 {
         let mut state = self.state.lock().unwrap();
         state.attach_count += 1;
         let seq = state.attach_count;
@@ -437,6 +544,8 @@ impl TabRelay {
             next_request: 0,
             sink,
             pending: HashMap::new(),
+            guide,
+            open_guides: VecDeque::new(),
         }));
         drop(state);
         self.changed();
@@ -467,7 +576,7 @@ impl TabRelay {
             return false;
         };
         match current.pending.get(id.as_str()) {
-            Some(p) if p.written && Instant::now() < p.deadline => {}
+            Some(p) if p.kind == Kind::Tab && p.written && Instant::now() < p.deadline => {}
             _ => return false,
         }
         let Some(pending) = current.pending.remove(id.as_str()) else {
@@ -490,6 +599,214 @@ impl TabRelay {
             outcome
         };
         pending.answer.send(Answer::Outcome(outcome)).is_ok()
+    }
+
+    /// A permission guide answer from the connection with attachment seq; the same rules as
+    /// [Self::reply] (another connection, an id never written, settled, past its deadline, or
+    /// a tab request's id: dropped).
+    pub fn guide_reply(
+        &self,
+        seq: u64,
+        id: &ScreenRelayRequestId,
+        outcome: PermissionGuideOutcome,
+    ) -> bool {
+        let mut state = self.state.lock().unwrap();
+        let Some(current) = state.current.as_mut().filter(|a| a.seq == seq) else {
+            return false;
+        };
+        match current.pending.get(id.as_str()) {
+            Some(p) if p.kind == Kind::Guide && p.written && Instant::now() < p.deadline => {}
+            _ => return false,
+        }
+        let Some(pending) = current.pending.remove(id.as_str()) else {
+            return false;
+        };
+        pending.answer.send(Answer::Guide(outcome)).is_ok()
+    }
+
+    /// Ask the attached desktop to show the macOS permission guide (C5-44). Only an attachment
+    /// that listed "permission_guide" gets the frame; it carries budgetMs and deadlineAtMs and
+    /// follows the tab requests' send rules ([WriteGate]). A guide that may be open (see
+    /// [GuideSend::open_id]) is remembered so [Self::close_permission_guide] can close it.
+    pub async fn show_permission_guide(
+        &self,
+        permission: PermissionGuidePermission,
+        target: PermissionGuideTarget,
+        deadline: Instant,
+    ) -> GuideSend {
+        // Only a host that serves the guide (macOS, relay on; v1 cua.ts:48 gated on macOS too).
+        if !self.serves()
+            || !self
+                .guide_platform
+                .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return GuideSend::Unavailable;
+        }
+        let mut minted = None;
+        let queued = self
+            .queue_and_wait(
+                deadline,
+                None,
+                None,
+                Kind::Guide,
+                |_, current| current.is_some_and(|c| !c.guide).then_some(()),
+                |id, seq| {
+                    minted = Some((id.as_str().to_owned(), seq));
+                    HostFrame::ShowPermissionGuide {
+                        id,
+                        budget_ms: 0,
+                        deadline_at_ms: 0,
+                        permission,
+                        target,
+                    }
+                },
+            )
+            .await;
+        let seq = minted.as_ref().map(|(_, seq)| *seq);
+        let sent = match (queued, minted.map(|(id, _)| id)) {
+            (Err(()), _) | (Ok(Queued::Unavailable), _) | (_, None) => GuideSend::Unavailable,
+            (Ok(Queued::NotSent | Queued::Answer(Answer::NotSent)), _) => GuideSend::NotSent,
+            (Ok(Queued::Answer(Answer::Guide(outcome))), Some(id)) => {
+                GuideSend::Answered { id, outcome }
+            }
+            // A tab answer never settles a guide (guide_reply checks the kind).
+            (Ok(Queued::NoAnswer | Queued::Answer(Answer::Outcome(_))), Some(id)) => {
+                GuideSend::NoAnswer { id }
+            }
+        };
+        if let (Some(id), Some(seq)) = (sent.open_id(), seq) {
+            let mut state = self.state.lock().unwrap();
+            if let Some(current) = state.current.as_mut().filter(|a| a.seq == seq) {
+                current.open_guides.push_back(id.to_owned());
+                // Past the bound the oldest is closed, never just forgotten.
+                while current.open_guides.len() > GUIDES_KEPT {
+                    if let Some(oldest) = current.open_guides.pop_front() {
+                        self.queue_close(current, &oldest);
+                    }
+                }
+            }
+        }
+        sent
+    }
+
+    /// Close a guide [Self::show_permission_guide] may have opened (ClosePermissionGuide; no
+    /// answer). Sent only to the attachment that showed it and only once; a guide whose
+    /// attachment is gone, or an id it never showed, sends nothing.
+    pub fn close_permission_guide(&self, id: &str) {
+        let mut state = self.state.lock().unwrap();
+        let Some(current) = state.current.as_mut() else {
+            return;
+        };
+        let Some(at) = current.open_guides.iter().position(|open| open == id) else {
+            return;
+        };
+        current.open_guides.remove(at);
+        self.queue_close(current, id);
+    }
+
+    /// Queues one ClosePermissionGuide for the attachment (called under the state lock).
+    fn queue_close(&self, current: &Attachment, id: &str) {
+        let Some(id) = ScreenRelayRequestId::new(id.to_owned()) else {
+            return;
+        };
+        let gate = WriteGate {
+            state: Arc::downgrade(&self.state),
+            seq: current.seq,
+            id: None,
+        };
+        // A close that cannot be queued is moot: that connection is ending, and the desktop
+        // closes its guides with it.
+        let _ = (current.sink)(HostFrame::ClosePermissionGuide { id }, gate);
+    }
+
+    /// Queue one request frame for the attached desktop and wait for its answer until
+    /// deadline. refuse runs under the lock that admits the send and may refuse it before
+    /// anything is queued (Err). make builds the frame from the minted id; the gate stamps its
+    /// budget when the writer admits it.
+    #[allow(clippy::too_many_arguments)]
+    async fn queue_and_wait<E>(
+        &self,
+        deadline: Instant,
+        tab: Option<ScreenTabRef>,
+        receipt_for: Option<String>,
+        kind: Kind,
+        refuse: impl FnOnce(&State, Option<&Attachment>) -> Option<E>,
+        make: impl FnOnce(ScreenRelayRequestId, u64) -> HostFrame,
+    ) -> Result<Queued, E> {
+        let (mut answer, guard) = {
+            let mut state = self.state.lock().unwrap();
+            if let Some(refused) = refuse(&state, state.current.as_ref()) {
+                return Err(refused);
+            }
+            if Instant::now() >= deadline {
+                return Ok(Queued::NotSent);
+            }
+            let Some(current) = state.current.as_mut() else {
+                return Ok(Queued::Unavailable);
+            };
+            if current.next_request >= SEQ_MAX {
+                return Ok(Queued::Unavailable);
+            }
+            current.next_request += 1;
+            let Some(id) = ScreenRelayRequestId::new(format!(
+                "{}.host{}-{}:{}",
+                current.epoch.as_str(),
+                self.start,
+                current.seq,
+                current.next_request
+            )) else {
+                return Ok(Queued::Unavailable);
+            };
+            let (tx, rx) = oneshot::channel();
+            current.pending.insert(
+                id.as_str().to_owned(),
+                Pending {
+                    kind,
+                    answer: tx,
+                    deadline,
+                    written: false,
+                    tab,
+                    receipt_for: receipt_for.unwrap_or_else(|| id.as_str().to_owned()),
+                },
+            );
+            let gate = WriteGate {
+                state: Arc::downgrade(&self.state),
+                seq: current.seq,
+                id: Some(id.as_str().to_owned()),
+            };
+            let key = id.as_str().to_owned();
+            if !(current.sink)(make(id, current.seq), gate) {
+                // The connection is gone before the frame was queued: nothing was sent.
+                current.pending.remove(&key);
+                // Settled under the lock, like a replacement.
+                drop(state.current.take());
+                drop(state);
+                self.changed();
+                return Ok(Queued::Unavailable);
+            }
+            let guard = PendingGuard {
+                state: &self.state,
+                seq: current.seq,
+                id: key,
+            };
+            (rx, guard)
+        };
+        let settled: Result<Answer, ()> = match tokio::time::timeout_at(deadline, &mut answer).await
+        {
+            Ok(answered) => answered.map_err(|_| ()),
+            // Deadline: take the request off the attachment. If it was already gone, whoever
+            // removed it (a replacement, the gate, a reply) settled it under the same lock.
+            Err(_) => match guard.take() {
+                Some(false) => return Ok(Queued::NotSent),
+                Some(true) => return Ok(Queued::NoAnswer),
+                None => answer.try_recv().map_err(|_| ()),
+            },
+        };
+        Ok(match settled {
+            Ok(answer) => Queued::Answer(answer),
+            // Replaced or closed after it was written.
+            Err(()) => Queued::NoAnswer,
+        })
     }
 
     /// A tab event from the connection with attachment seq. An event whose tab is not the
@@ -561,88 +878,32 @@ impl TabPort for TabRelay {
             ScreenTabRequest::Receipt { request_id } => Some(request_id.as_str().to_owned()),
             _ => None,
         };
-        let (mut answer, guard) = {
-            let mut state = self.state.lock().unwrap();
-            // Checked under the lock that admits the send: an event that lands meanwhile is
-            // seen either here or not at all before this request is queued.
-            if let Some(reason) = tab.as_ref().and_then(|t| state.refusal(t)) {
-                return refused(reason);
-            }
-            if Instant::now() >= deadline {
-                return TabSend::NotSent;
-            }
-            let Some(current) = state.current.as_mut() else {
-                return TabSend::Unavailable;
-            };
-            if current.next_request >= SEQ_MAX {
-                return TabSend::Unavailable;
-            }
-            current.next_request += 1;
-            let Some(id) = ScreenRelayRequestId::new(format!(
-                "{}.host{}-{}:{}",
-                current.epoch.as_str(),
-                self.start,
-                current.seq,
-                current.next_request
-            )) else {
-                return TabSend::Unavailable;
-            };
-            let (tx, rx) = oneshot::channel();
-            current.pending.insert(
-                id.as_str().to_owned(),
-                Pending {
-                    answer: tx,
-                    deadline,
-                    written: false,
-                    tab: tab.clone(),
-                    receipt_for: receipt_for.unwrap_or_else(|| id.as_str().to_owned()),
+        let queued = self
+            .queue_and_wait(
+                deadline,
+                tab.clone(),
+                receipt_for,
+                Kind::Tab,
+                // Checked under the lock that admits the send: an event that lands meanwhile is
+                // seen either here or not at all before this request is queued.
+                |state, _| tab.as_ref().and_then(|t| state.refusal(t)).map(refused),
+                |id, _| HostFrame::ScreenTabRequest {
+                    id,
+                    thread_key,
+                    // Stamped by the gate when the writer admits the frame.
+                    budget_ms: 0,
+                    deadline_at_ms: 0,
+                    request,
                 },
-            );
-            let gate = WriteGate {
-                state: Arc::downgrade(&self.state),
-                seq: current.seq,
-                id: id.as_str().to_owned(),
-            };
-            let frame = HostFrame::ScreenTabRequest {
-                id: id.clone(),
-                thread_key,
-                // Stamped by the gate when the writer admits the frame.
-                budget_ms: 0,
-                deadline_at_ms: 0,
-                request,
-            };
-            if !(current.sink)(frame, gate) {
-                // The connection is gone before the frame was queued: nothing was sent.
-                current.pending.remove(id.as_str());
-                // Settled under the lock, like a replacement.
-                drop(state.current.take());
-                drop(state);
-                self.changed();
-                return TabSend::Unavailable;
-            }
-            let guard = PendingGuard {
-                state: &self.state,
-                seq: current.seq,
-                id: id.as_str().to_owned(),
-            };
-            (rx, guard)
-        };
-        let settled: Result<Answer, ()> = match tokio::time::timeout_at(deadline, &mut answer).await
-        {
-            Ok(answered) => answered.map_err(|_| ()),
-            // Deadline: take the request off the attachment. If it was already gone, whoever
-            // removed it (a replacement, the gate, a reply) settled it under the same lock.
-            Err(_) => match guard.take() {
-                Some(false) => return TabSend::NotSent,
-                Some(true) => return TabSend::NoAnswer,
-                None => answer.try_recv().map_err(|_| ()),
-            },
-        };
-        match settled {
-            Ok(Answer::Outcome(outcome)) => TabSend::Answered(outcome),
-            Ok(Answer::NotSent) => TabSend::NotSent,
-            // Replaced or closed after it was written.
-            Err(()) => TabSend::NoAnswer,
+            )
+            .await;
+        match queued {
+            Err(refused) => refused,
+            Ok(Queued::Answer(Answer::Outcome(outcome))) => TabSend::Answered(outcome),
+            Ok(Queued::Answer(Answer::NotSent) | Queued::NotSent) => TabSend::NotSent,
+            Ok(Queued::Unavailable) => TabSend::Unavailable,
+            // A guide answer never settles a tab request (reply checks the kind).
+            Ok(Queued::NoAnswer | Queued::Answer(Answer::Guide(_))) => TabSend::NoAnswer,
         }
     }
 }
@@ -1056,6 +1317,196 @@ mod tests {
             }),
         );
         (seq, gates)
+    }
+
+    fn holding_guide(relay: &Arc<TabRelay>, guide: bool) -> (u64, Held) {
+        let gates: Held = Arc::default();
+        let held = gates.clone();
+        let seq = relay.attach_with(
+            ScreenRelayEpoch::new(EPOCH).unwrap(),
+            Arc::new(move |frame, gate| {
+                held.lock().unwrap().push((frame, gate));
+                true
+            }),
+            guide,
+        );
+        (seq, gates)
+    }
+
+    fn guide_target() -> PermissionGuideTarget {
+        PermissionGuideTarget {
+            bundle_path: goat2_contracts::screen_relay::PermissionGuideBundlePath::new(
+                "/Applications/GOAT 2 (Dev).app/Contents/Helpers/GOAT 2 Computer Use (Dev).app"
+                    .to_owned(),
+            )
+            .unwrap(),
+            name: goat2_contracts::screen_relay::PermissionGuideName::new(
+                "GOAT 2 Computer Use (Dev)".to_owned(),
+            )
+            .unwrap(),
+        }
+    }
+
+    fn show(relay: &Arc<TabRelay>, deadline: Instant) -> tokio::task::JoinHandle<GuideSend> {
+        let relay = relay.clone();
+        tokio::spawn(async move {
+            relay
+                .show_permission_guide(
+                    PermissionGuidePermission::Accessibility,
+                    guide_target(),
+                    deadline,
+                )
+                .await
+        })
+    }
+
+    /// Waits (bounded) until the relay has queued n frames.
+    async fn queued(gates: &Held, n: usize) {
+        for _ in 0..500 {
+            if gates.lock().unwrap().len() >= n {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the relay never queued {n} frames");
+    }
+
+    /// C5-44: a guide goes only to an attachment that listed "permission_guide"; without one
+    /// nothing is queued.
+    #[tokio::test]
+    async fn a_guide_is_sent_only_to_a_desktop_that_listed_the_capability() {
+        let relay = relay();
+        // Not a guide platform (review P2): nothing even for a capable desktop.
+        relay
+            .guide_platform
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let (capable, gates) = holding_guide(&relay, true);
+        assert!(matches!(
+            show(&relay, soon()).await.unwrap(),
+            GuideSend::Unavailable
+        ));
+        assert!(
+            gates.lock().unwrap().is_empty(),
+            "nothing queued off a guide platform"
+        );
+        relay.detach(capable);
+        relay.serve_for_tests();
+        assert!(matches!(
+            show(&relay, soon()).await.unwrap(),
+            GuideSend::Unavailable
+        ));
+        let (_, gates) = holding_guide(&relay, false);
+        assert!(matches!(
+            show(&relay, soon()).await.unwrap(),
+            GuideSend::Unavailable
+        ));
+        assert!(gates.lock().unwrap().is_empty(), "nothing queued");
+    }
+
+    /// A shown guide: the gate stamps its budget like a tab request, the answer settles it, and
+    /// it closes once, on the attachment that showed it.
+    #[tokio::test]
+    async fn a_shown_guide_is_stamped_answered_and_closed_once() {
+        let relay = relay();
+        relay.serve_for_tests();
+        let (seq, gates) = holding_guide(&relay, true);
+        let shown = show(&relay, soon());
+        queued(&gates, 1).await;
+        let (mut frame, gate) = gates.lock().unwrap().remove(0);
+        assert!(gate.admit(&mut frame).is_some());
+        let HostFrame::ShowPermissionGuide {
+            id,
+            budget_ms,
+            deadline_at_ms,
+            permission,
+            ..
+        } = frame
+        else {
+            panic!("{frame:?}")
+        };
+        assert!(
+            budget_ms >= 1 && deadline_at_ms > 0,
+            "the gate stamps the budget"
+        );
+        assert_eq!(permission, PermissionGuidePermission::Accessibility);
+        // A tab answer cannot settle a guide.
+        assert!(!relay.reply(seq, &id, ok()));
+        assert!(relay.guide_reply(seq, &id, PermissionGuideOutcome::Shown {}));
+        let sent = shown.await.unwrap();
+        assert_eq!(sent.open_id(), Some(id.as_str()));
+        relay.close_permission_guide(id.as_str());
+        relay.close_permission_guide(id.as_str());
+        let closes: Vec<_> = gates.lock().unwrap().drain(..).collect();
+        assert_eq!(closes.len(), 1, "closed once");
+        let (mut frame, gate) = closes.into_iter().next().unwrap();
+        assert!(gate.admit(&mut frame).is_some());
+        assert!(matches!(frame, HostFrame::ClosePermissionGuide { id: closed } if closed == id));
+    }
+
+    /// Refused proves nothing was shown: nothing to close. Written but unanswered may be open:
+    /// it is closed like a shown one. A close after the attachment was replaced sends nothing.
+    #[tokio::test]
+    async fn refused_guides_are_not_closed_and_unanswered_ones_are() {
+        let relay = relay();
+        relay.serve_for_tests();
+        let (seq, gates) = holding_guide(&relay, true);
+        let refused = show(&relay, soon());
+        queued(&gates, 1).await;
+        let (mut frame, gate) = gates.lock().unwrap().remove(0);
+        gate.admit(&mut frame).unwrap();
+        let HostFrame::ShowPermissionGuide { id, .. } = frame else {
+            unreachable!()
+        };
+        relay.guide_reply(
+            seq,
+            &id,
+            PermissionGuideOutcome::Refused {
+                reason: goat2_contracts::screen_relay::PermissionGuideRefusalReason::NotAuthorized,
+                nothing_sent: goat2_contracts::screen_relay::NothingSent,
+            },
+        );
+        assert_eq!(refused.await.unwrap().open_id(), None);
+        relay.close_permission_guide(id.as_str());
+        assert!(gates.lock().unwrap().is_empty(), "nothing to close");
+
+        let unanswered = show(&relay, Instant::now() + Duration::from_secs(2));
+        queued(&gates, 1).await;
+        let (mut frame, gate) = gates.lock().unwrap().remove(0);
+        gate.admit(&mut frame).unwrap();
+        let HostFrame::ShowPermissionGuide { id, .. } = frame else {
+            unreachable!()
+        };
+        let sent = unanswered.await.unwrap();
+        assert!(matches!(&sent, GuideSend::NoAnswer { .. }), "{sent:?}");
+        assert_eq!(sent.open_id(), Some(id.as_str()));
+        // A late answer is dropped.
+        assert!(!relay.guide_reply(seq, &id, PermissionGuideOutcome::Shown {}));
+
+        let (_, replacement) = holding_guide(&relay, true);
+        relay.close_permission_guide(id.as_str());
+        assert!(
+            replacement.lock().unwrap().is_empty(),
+            "never closed on another attachment"
+        );
+    }
+
+    /// host_status.computerUsePermissionGuide: only while the relay serves and the attached
+    /// desktop listed "permission_guide".
+    #[test]
+    fn the_guide_is_advertised_only_with_a_capable_desktop_attached() {
+        let relay = Arc::new(TabRelay::with_credential(new_credential()));
+        relay.serve_for_tests();
+        assert!(!relay.serves_permission_guide(), "no desktop");
+        let (plain, _) = holding_guide(&relay, false);
+        assert!(
+            !relay.serves_permission_guide(),
+            "a desktop without the capability"
+        );
+        relay.detach(plain);
+        let (capable, _) = holding_guide(&relay, true);
+        assert!(relay.serves_permission_guide());
+        relay.detach(capable);
+        assert!(!relay.serves_permission_guide(), "detached");
     }
 
     /// Review P1 (9741043c): a request still queued when its deadline passes is never written

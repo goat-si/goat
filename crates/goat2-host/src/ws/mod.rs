@@ -736,6 +736,12 @@ async fn connection(socket: WebSocket, app: App) {
                                     _ => error(&tx,None,None,"not_authorized","this connection is not the attached screen relay"),
                                 }
                             }
+                            ClientFrame::PermissionGuideReply { id, outcome } => {
+                                match (app.host.screen_relay(), relay_seq) {
+                                    (Some(relay), Some(seq)) => { relay.guide_reply(seq, &id, outcome); }
+                                    _ => error(&tx,None,None,"not_authorized","this connection is not the attached screen relay"),
+                                }
+                            }
                             ClientFrame::ScreenTabEvent { thread_key, tab_ref, kind, reset, .. } => {
                                 match (app.host.screen_relay(), relay_seq) {
                                     (Some(relay), Some(seq)) => { relay.event(seq, &thread_key, &tab_ref, &kind, reset.as_ref()); }
@@ -986,8 +992,11 @@ fn relay_attach(app: &App, tx: &Tx, value: &Value, relay_seq: &mut Option<u64>) 
         refuse(code, refusal.reason(), message);
         return;
     }
-    let Ok(ClientFrame::DesktopScreenAttach { epoch, .. }) =
-        serde_json::from_value::<ClientFrame>(value.clone())
+    let Ok(ClientFrame::DesktopScreenAttach {
+        epoch,
+        capabilities,
+        ..
+    }) = serde_json::from_value::<ClientFrame>(value.clone())
     else {
         error(
             tx,
@@ -1030,7 +1039,13 @@ fn relay_attach(app: &App, tx: &Tx, value: &Value, relay_seq: &mut Option<u64>) 
     // The answer is queued before the attachment is published, so the desktop always reads it
     // before any request (review r1 P2 on df50d014).
     send(tx, HostFrame::command_ok(req_id, Default::default()));
-    *relay_seq = Some(relay.attach(epoch, sink));
+    // C5-44: a guide is only ever sent to an attachment that listed "permission_guide".
+    let guide = capabilities.is_some_and(|c| {
+        c.as_slice()
+            .iter()
+            .any(|cap| cap == crate::screen::relay::PERMISSION_GUIDE_CAPABILITY)
+    });
+    *relay_seq = Some(relay.attach_with(epoch, sink, guide));
 }
 
 /// subscribe_settings: the whole settings at once and after every change (structure/71 I-2).
@@ -1649,7 +1664,11 @@ async fn host_status(
                     ),
                     // C5-38: where the host answers computer_use_permissions (crate::cua::status).
                     computer_use_permissions: host.serves_computer_use_permissions(),
-                    computer_use_permission_guide: false,
+                    // C5-44: macOS, relay served and a desktop that listed "permission_guide"
+                    // attached (attach and detach wake this feed).
+                    computer_use_permission_guide: host
+                        .screen_relay()
+                        .is_some_and(|relay| relay.serves_permission_guide()),
                     // P3-S: the desktop attaches only when this host serves the relay (the switch).
                     screen_relay: host.screen_relay().is_some_and(|relay| relay.serves()),
                     screen_relay_ready: value.screen_relay_ready,
