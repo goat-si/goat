@@ -1010,22 +1010,22 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings }: { bot: B
   const send = async (options?: { readonly alternateModifier?: boolean }) => {
     if (fenced) return;
     if (editing && bot.threadId) {
-      const text = editingDraft.trim();
+      const text = (inputRef.current?.getValue() ?? editingDraft).trim();
       if (!text) return;
       const r = await runCommand({ type: "edit_queued", threadId: bot.threadId, inputId: editing, text });
       if (r.ok) { setEditing(null); setEditingDraft(""); }
       return;
     }
-    // A question in the dock: Enter answers it (Next question / Submit).
-    if (dock.active === "question") { await dock.beforeSend(); return; }
-    if (uploads.pending || uploads.hasFailed) return;
     const snapshot = composer.snapshotForSend();
+    // A question in the dock: Enter answers it (Next question / Submit).
+    if (dock.active === "question") { await dock.beforeSend(snapshot.text); return; }
+    if (uploads.pending || uploads.hasFailed) return;
     const expanded = composer.buildSubmitPayload(snapshot.text).trim();
     const sentAttachments = uploads.attachments;
     // While a model change is pending the message stays in the composer (sending would race the change); an open
     // approval is declined only when the message really goes out.
     if ((!expanded && sentAttachments.length === 0) || modelChangePending(bot.threadId)) return;
-    if (!(await dock.beforeSend())) return;
+    if (!(await dock.beforeSend(expanded))) return;
     if (modelChangePending(bot.threadId)) return;
     client.sendMessage(
       bot.threadId ? { threadId: bot.threadId, botId: bot.botId } : { botId: bot.botId },

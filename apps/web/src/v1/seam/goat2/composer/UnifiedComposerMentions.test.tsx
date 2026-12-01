@@ -11,7 +11,6 @@ import type { ComposerSkillEntry } from "../../../../composer/composerCatalogTyp
 import {
   ComposerPromptEditor,
   ENTER_PICK_SUBMIT_GUARD_MS,
-  IME_COMPOSITION_GRACE_MS,
   type ComposerEditorHandle,
 } from "./ComposerPromptEditor.tsx";
 import { ComposerTriggerMenu } from "./ComposerTriggerMenu.tsx";
@@ -376,28 +375,38 @@ describe("GOAT 2 Unified $ / @ Composer Screen Integration (G37 + D-2026-12-01-Q
     });
     expect(submitted).toEqual(["($cxc-loop \n"]);
 
-    // P1-1 regression: 150ms IME compositionend grace swallows Enter & Tab completely
-    // (defaultPrevented=true, NO submit, and NO newline split in draft text!).
+    // Active IME composition (isComposing / keyCode 229) blocks Enter without submitting or splitting paragraphs.
     const draftBeforeImeEnter = latestValue;
+    const activeImeEnter = new KeyboardEvent("keydown", {
+      key: "Enter",
+      isComposing: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      textbox.dispatchEvent(activeImeEnter);
+    });
+    expect(submitted.length).toBe(1);
+    expect(latestValue).toBe(draftBeforeImeEnter);
+
+    const activeIme229 = new KeyboardEvent("keydown", {
+      key: "Enter",
+      keyCode: 229,
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      textbox.dispatchEvent(activeIme229);
+    });
+    expect(submitted.length).toBe(1);
+    expect(latestValue).toBe(draftBeforeImeEnter);
+
+    // Post-compositionend non-composing Enter (e.g. macOS Korean Hangul IME) MUST submit on the very first Enter
+    // even within 50ms of compositionend (no 150ms swallow!).
     act(() => {
       textbox.dispatchEvent(new Event("compositionend", { bubbles: true }));
     });
     vi.advanceTimersByTime(50);
-    const imeEnter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
-    act(() => {
-      textbox.dispatchEvent(imeEnter);
-    });
-    expect(imeEnter.defaultPrevented).toBe(true);
-    expect(submitted.length).toBe(1);
-    expect(latestValue).toBe(draftBeforeImeEnter);
-
-    const imeTab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
-    act(() => {
-      textbox.dispatchEvent(imeTab);
-    });
-    expect(imeTab.defaultPrevented).toBe(true);
-
-    vi.advanceTimersByTime(IME_COMPOSITION_GRACE_MS);
     act(() => {
       textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     });

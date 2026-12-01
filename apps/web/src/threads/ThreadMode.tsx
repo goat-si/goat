@@ -835,17 +835,17 @@ export function ThreadColumn({ card, onStarted, onOpenComputerUseSettings, sideC
   };
   const submit = async (options?: { readonly alternateModifier?: boolean }) => {
     if (busy.current) return;
+    const snapshot = composer.snapshotForSend();
     // `/side …` in a main thread opens its side chat with the question instead of sending (v1 useComposerSend.ts:800-818;
     // over an open question it leaves the question pending, v1 sideChatFromComposer.ts:33-67). A side chat has none.
     if (!editing && card && !card.sideChatOf && composer.largePastes.length === 0 && uploads.items.length === 0) {
-      const command = onSideCommand ? sideChat.sideChatCommand(draft) : null;
-      if (command) { if (onSideCommand?.(command.prompt)) setDraft(""); return; }
+      const command = onSideCommand ? sideChat.sideChatCommand(snapshot.text) : null;
+      if (command) { if (onSideCommand?.(command.prompt)) composer.clearAfterSend(snapshot.text); return; }
     }
     // A question in the dock: Enter answers it (Next question / Submit). Editing a queued message never touches the dock.
-    if (!editing && dock.active === "question") { await dock.beforeSend(); return; }
+    if (!editing && dock.active === "question") { await dock.beforeSend(snapshot.text); return; }
     if (!editing && (uploads.pending || uploads.hasFailed)) return;
-    const snapshot = composer.snapshotForSend();
-    const expanded = editing !== null ? editingDraft.trim() : composer.buildSubmitPayload(snapshot.text).trim();
+    const expanded = editing !== null ? (inputRef.current?.getValue() ?? editingDraft).trim() : composer.buildSubmitPayload(snapshot.text).trim();
     const sentAttachments = editing !== null ? [] : uploads.attachments;
     if (!expanded && (editing !== null || (reviewComments.length === 0 && sentAttachments.length === 0))) return;
     if (!editing && card && modelChangePending(card.id)) return;

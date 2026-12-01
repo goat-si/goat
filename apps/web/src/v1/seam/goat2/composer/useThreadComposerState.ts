@@ -88,8 +88,18 @@ export function useThreadComposerState(input: {
   const draft = sideChatDraft ? sideChatDraft.draft : persisted.text;
   const largePastes = sideChatDraft ? sidePastes : persisted.largePastes;
 
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const pastesRef = useRef(largePastes);
+  pastesRef.current = largePastes;
+  const suspendedRef = useRef(suspended);
+  suspendedRef.current = suspended;
+  const timelineRef = useRef(timelinePrompts);
+  timelineRef.current = timelinePrompts;
+
   const setDraft = useCallback(
     (update: string | ((current: string) => string)) => {
+      draftRef.current = typeof update === "function" ? update(draftRef.current) : update;
       if (sideChatDraft) {
         sideChatDraft.setDraft(update);
       } else {
@@ -101,6 +111,7 @@ export function useThreadComposerState(input: {
 
   const setLargePastes = useCallback(
     (next: ReadonlyArray<LargePasteChip>) => {
+      pastesRef.current = next;
       if (sideChatDraft) {
         setSidePastes(next);
       } else {
@@ -112,6 +123,8 @@ export function useThreadComposerState(input: {
 
   const setDraftWithPastes = useCallback(
     (nextText: string, nextPastes: ReadonlyArray<LargePasteChip>) => {
+      draftRef.current = nextText;
+      pastesRef.current = nextPastes;
       if (sideChatDraft) {
         sideChatDraft.setDraft(nextText);
         setSidePastes(nextPastes);
@@ -121,13 +134,6 @@ export function useThreadComposerState(input: {
     },
     [sideChatDraft, persisted.setDraft],
   );
-
-  const draftRef = useRef(draft);
-  draftRef.current = draft;
-  const pastesRef = useRef(largePastes);
-  pastesRef.current = largePastes;
-  const timelineRef = useRef(timelinePrompts);
-  timelineRef.current = timelinePrompts;
 
   // Prompt history cursor (per mounted thread/bot; resets on scope switch).
   const historyCursorRef = useRef<PromptHistoryCursor | null>(null);
@@ -191,13 +197,16 @@ export function useThreadComposerState(input: {
     return expandComposerPayload(base, pastesRef.current);
   }, []);
 
-  const snapshotForSend = useCallback(
-    () => ({
-      text: draftRef.current,
+  const snapshotForSend = useCallback(() => {
+    const liveText =
+      !suspendedRef.current && editorRef.current
+        ? editorRef.current.getValue()
+        : draftRef.current;
+    return {
+      text: liveText,
       largePastes: pastesRef.current,
-    }),
-    [],
-  );
+    };
+  }, [editorRef]);
 
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -239,11 +248,25 @@ export function useThreadComposerState(input: {
     (sentText: string, sentPastes: ReadonlyArray<LargePasteChip> = []) => {
       historyCursorRef.current = null;
       const sentIds = new Set(sentPastes.map((p) => p.id));
+      const clearLiveEditorIfMatching = () => {
+        if (
+          mountedRef.current &&
+          !suspendedRef.current &&
+          editorRef.current &&
+          editorRef.current.getValue().trim() === sentText.trim()
+        ) {
+          editorRef.current.setValue("");
+        }
+      };
       if (sideChatDraft) {
         sideChatDraft.setDraft((current) => (current.trim() === sentText.trim() ? "" : current));
+        if (draftRef.current.trim() === sentText.trim()) {
+          draftRef.current = "";
+        }
         if (mountedRef.current) {
           setSidePastes((prev) => prev.filter((p) => !sentIds.has(p.id)));
         }
+        clearLiveEditorIfMatching();
         return;
       }
       // Clear persisted draft directly in store even if the component unmounted while send was in flight.
@@ -252,8 +275,12 @@ export function useThreadComposerState(input: {
       const remainingPastes = latest.largePastes.filter((p) => !sentIds.has(p.id));
       const nextText = latest.text.trim() === sentText.trim() ? "" : latest.text;
       setComposerDraft(draftKey, { text: nextText, largePastes: remainingPastes });
+      draftRef.current = nextText;
+      if (nextText === "") {
+        clearLiveEditorIfMatching();
+      }
     },
-    [sideChatDraft, draftKey],
+    [sideChatDraft, draftKey, editorRef],
   );
 
   const recordSent = useCallback(

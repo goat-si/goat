@@ -36,7 +36,6 @@ import { isPromptStashShortcut } from "./promptStashStore.ts";
 import { LargePasteStrip } from "./LargePasteStrip.tsx";
 
 export const ENTER_PICK_SUBMIT_GUARD_MS = 500;
-export const IME_COMPOSITION_GRACE_MS = 150;
 
 export interface ComposerTriggerEditorEvent {
   readonly type: "edit" | "caret" | "reset";
@@ -195,7 +194,6 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
     const lastSerializedRef = useRef(value);
     const syncingExternalRef = useRef(false);
     const lastMenuEnterPickAtRef = useRef(0);
-    const lastCompositionEndAtRef = useRef(0);
 
     const extensions = useMemo(
       () => buildExtensions(richText, enableInlineChips, extraExtensions),
@@ -272,26 +270,19 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
             "data-goat2-composer-editor": "true",
             "data-composer-rich-text": richText ? "true" : "false",
           },
-          handleDOMEvents: {
-            compositionend() {
-              lastCompositionEndAtRef.current = Date.now();
-              return false;
-            },
-          },
           handleKeyDown(view, event) {
             const cb = callbacksRef.current;
             const now = Date.now();
-            // Never intercept keys during IME composition (CJK / dead keys).
+            // Never intercept keys during active IME composition (CJK / dead keys).
+            // Match GOAT v1 (ComposerPromptEditorTiptap.tsx:1157-1160): stop propagation and return
+            // true on composing Enter so StarterKit's Enter keymap never splits paragraphs while
+            // confirming an IME candidate, without swallowing post-compositionend Enter.
             if (event.isComposing || event.keyCode === 229 || view.composing) {
+              if (event.key === "Enter") {
+                event.stopPropagation();
+                return true;
+              }
               return false;
-            }
-
-            // 150 ms IME grace after compositionend: swallow stray confirming Enter/Tab completely so it
-            // never splits paragraphs, moves focus, misfires a trigger pick, or submits the draft.
-            const inImeGrace = now - lastCompositionEndAtRef.current < IME_COMPOSITION_GRACE_MS;
-            if (inImeGrace && (event.key === "Enter" || event.key === "Tab")) {
-              event.preventDefault();
-              return true;
             }
 
             // W5-S2 trigger menu keyboard routing runs BEFORE Enter-to-send, ArrowUp/Down history, and Escape stop-turn.
@@ -363,6 +354,10 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
               });
               if (submission) {
                 event.preventDefault();
+                if (currentPrompt !== lastSerializedRef.current) {
+                  lastSerializedRef.current = currentPrompt;
+                  cb.onChange(currentPrompt);
+                }
                 cb.onSubmit(submission.alternateModifier ? { alternateModifier: true } : undefined);
                 return true;
               }

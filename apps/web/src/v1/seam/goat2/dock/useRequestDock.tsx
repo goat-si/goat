@@ -88,6 +88,8 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const suspended = input.suspended === true;
   const dock = dockRequests(input.openRequests, input.requestItems);
   const [drafts, setDrafts] = useState<Drafts>({});
+  const draftsRef = useRef<Drafts>(drafts);
+  draftsRef.current = drafts;
   const [indexes, setIndexes] = useState<Record<string, number>>({});
   const [responding, setResponding] = useState<ReadonlyArray<string>>([]);
   const [error, setError] = useState<string | null>(null);
@@ -144,10 +146,12 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     setDraft(text);
     if (suspended || !userInput || !activeQuestion) return;
     const key = userInput.requestId;
-    setDrafts((d) => {
+    const apply = (d: Drafts): Drafts => {
       const current = answersOf(d, key, userInput.questions);
       return { ...d, [key]: { ...current, [activeQuestion.id]: setPendingUserInputCustomAnswer(current[activeQuestion.id], text, activeQuestion) } };
-    });
+    };
+    draftsRef.current = apply(draftsRef.current);
+    setDrafts(apply);
   };
   const onRespondToApproval = async (requestId: RuntimeRequestId, decision: ProviderApprovalDecision) => {
     if (!KNOWN_APPROVAL_DECISIONS.has(decision)) return; // never send a decision this client does not know
@@ -158,23 +162,31 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     const question = userInput.questions.find((q) => q.id === questionId);
     if (!question) return;
     const key = userInput.requestId;
-    setDrafts((d) => {
+    const apply = (d: Drafts): Drafts => {
       const current = answersOf(d, key, userInput.questions);
       return { ...d, [key]: { ...current, [questionId]: togglePendingUserInputOptionSelection(question, current[questionId], optionValue) } };
-    });
+    };
+    draftsRef.current = apply(draftsRef.current);
+    setDrafts(apply);
     // v1: choosing an option replaces the typed answer.
     if (!suspended && questionId === activeQuestion?.id) setDraft("");
   };
   const onAdvance = () => {
     if (!userInput || !progress) return;
-    if (progress.isLastQuestion) {
-      const built = buildPendingUserInputAnswers(userInput.questions, answers);
+    const latestAnswers = answersOf(draftsRef.current, userInput.requestId, userInput.questions);
+    const latestProgress = derivePendingUserInputProgress(
+      userInput.questions,
+      latestAnswers,
+      indexes[userInput.requestId] ?? 0,
+    );
+    if (latestProgress.isLastQuestion) {
+      const built = buildPendingUserInputAnswers(userInput.questions, latestAnswers);
       const body = built ? resolveBody(userInput.requestId, built, dock) : null;
       if (body) void send({ requestId: userInput.requestId, ...body });
       return;
     }
-    if (!progress.canAdvance) return;
-    setIndexes((i) => ({ ...i, [userInput.requestId]: progress.questionIndex + 1 }));
+    if (!latestProgress.canAdvance) return;
+    setIndexes((i) => ({ ...i, [userInput.requestId]: latestProgress.questionIndex + 1 }));
   };
   const onPrevious = () => {
     if (!userInput || !progress) return;

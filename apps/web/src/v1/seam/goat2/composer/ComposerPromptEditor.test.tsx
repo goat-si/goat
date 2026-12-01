@@ -669,4 +669,143 @@ describe("ComposerPromptEditor + V1ThreadComposer (TipTap rich composer integrat
       { text: "follow up", alternate: true },
     ]);
   });
+
+  it("submits on the very first Enter after Korean compositionend and during rapid pre-render typing without breaking active IME composition", () => {
+    vi.useFakeTimers();
+    try {
+      const sentPayloads: string[] = [];
+      let handle: ComposerEditorHandle | null = null;
+      let setShortcut!: (next: "enter" | "mod-enter" | "mod-enter-multiline") => void;
+
+      function FirstEnterHarness() {
+        const [shortcut, updateShortcut] = useState<"enter" | "mod-enter" | "mod-enter-multiline">("enter");
+        setShortcut = updateShortcut;
+        const editorRef = useRef<ComposerEditorHandle | null>(null);
+        const state = useThreadComposerState({
+          threadId: "t-ime-enter",
+          editorRef,
+        });
+
+        const handleSubmit = () => {
+          const snapshot = state.snapshotForSend();
+          const payload = state.buildSubmitPayload(snapshot.text).trim();
+          if (!payload) return;
+          sentPayloads.push(payload);
+          state.recordSent(payload);
+          state.clearAfterSend(snapshot.text, snapshot.largePastes);
+        };
+
+        return createElement(ComposerPromptEditor, {
+          ref: (instance) => {
+            editorRef.current = instance;
+            handle = instance;
+          },
+          value: state.draft,
+          placeholder: "Ask anything",
+          sendShortcut: shortcut,
+          richTextEnabled: true,
+          largePastes: state.largePastes,
+          onChange: state.setDraft,
+          onSubmit: handleSubmit,
+        });
+      }
+
+      act(() => root.render(createElement(FirstEnterHarness)));
+      const textbox = host.querySelector<HTMLElement>('[role="textbox"][aria-label="Message"]')!;
+      expect(handle).not.toBeNull();
+
+      // 1. Active composition (isComposing: true, keyCode: 229, or ProseMirror view.composing via compositionstart)
+      // MUST NOT submit OR split the paragraph
+      act(() => handle!.setValue("테스트"));
+      act(() => {
+        textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true, cancelable: true }));
+        textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true, cancelable: true }));
+        textbox.dispatchEvent(new Event("compositionstart", { bubbles: true }));
+        textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, keyCode: 229, bubbles: true, cancelable: true }));
+      });
+      expect(sentPayloads).toEqual([]);
+      expect(handle!.getValue()).toBe("테스트");
+
+      // 2. Korean compositionend immediately followed (0ms) by non-composing Enter MUST submit on the FIRST Enter
+      act(() => {
+        textbox.dispatchEvent(new Event("compositionend", { bubbles: true }));
+        textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: false, keyCode: 13, bubbles: true, cancelable: true }));
+      });
+      expect(sentPayloads).toEqual(["테스트"]);
+      expect(handle!.getValue()).toBe("");
+
+      // 3. Korean compositionend followed 50ms later by non-composing Enter MUST submit on the FIRST Enter
+      act(() => handle!.setValue("안녕하세요"));
+      act(() => {
+        textbox.dispatchEvent(new Event("compositionend", { bubbles: true }));
+      });
+      vi.advanceTimersByTime(50);
+      act(() => {
+        textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: false, keyCode: 13, bubbles: true, cancelable: true }));
+      });
+      expect(sentPayloads).toEqual(["테스트", "안녕하세요"]);
+      expect(handle!.getValue()).toBe("");
+
+      // 4. Rapid typing -> Enter BEFORE React re-renders (same synchronous turn) MUST submit full latest text on the FIRST Enter
+      act(() => {
+        handle!.insertText("빠른입력");
+        textbox.dispatchEvent(new Event("compositionend", { bubbles: true }));
+        textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: false, keyCode: 13, bubbles: true, cancelable: true }));
+      });
+      expect(sentPayloads).toEqual(["테스트", "안녕하세요", "빠른입력"]);
+      expect(handle!.getValue()).toBe("");
+
+      // 5. Partial rendered draft + synchronous final syllable + Enter BEFORE React re-render submits complete text
+      act(() => handle!.setValue("안녕 "));
+      act(() => {
+        handle!.insertText("하세요");
+        textbox.dispatchEvent(new Event("compositionend", { bubbles: true }));
+        textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: false, keyCode: 13, bubbles: true, cancelable: true }));
+      });
+      expect(sentPayloads).toEqual(["테스트", "안녕하세요", "빠른입력", "안녕 하세요"]);
+      expect(handle!.getValue()).toBe("");
+
+      // 6. English typing + Enter submits on the FIRST Enter, and Shift+Enter / Alt+Enter insert newlines
+      act(() => {
+        handle!.insertText("hello world");
+        textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      });
+      expect(sentPayloads).toEqual(["테스트", "안녕하세요", "빠른입력", "안녕 하세요", "hello world"]);
+      expect(handle!.getValue()).toBe("");
+
+      act(() => handle!.setValue("line 1"));
+      act(() => {
+        textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true, cancelable: true }));
+      });
+      expect(sentPayloads).toHaveLength(5);
+      expect(handle!.getValue()).toBe("line 1\n");
+
+      act(() => {
+        textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", altKey: true, bubbles: true, cancelable: true }));
+      });
+      expect(sentPayloads).toHaveLength(5);
+
+      // 7. mod-enter-multiline: single-line Enter submits, multiline Enter inserts newline and Ctrl+Enter submits
+      act(() => {
+        setShortcut("mod-enter-multiline");
+        handle!.setValue("single line");
+      });
+      act(() => {
+        textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      });
+      expect(sentPayloads.at(-1)).toBe("single line");
+
+      act(() => handle!.setValue("first\nsecond"));
+      act(() => {
+        textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      });
+      expect(sentPayloads).toHaveLength(6);
+      act(() => {
+        textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true }));
+      });
+      expect(sentPayloads).toHaveLength(7);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
