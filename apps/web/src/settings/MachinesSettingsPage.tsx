@@ -68,12 +68,15 @@ function machineStateText(machine: FleetMachine, current: boolean, live: boolean
     }
     return webT("settings.machines.status.online");
   }
-  if (machine.status.state === "goat_off" || machine.status.state === "offline") {
+  if (machine.status.state === "goat_off") {
     return webT("settings.machines.status.switchedOff");
+  }
+  if (machine.status.state === "offline") {
+    return webT("settings.machines.status.offline");
   }
   if (machine.status.state === "update_needed") return webT("settings.machines.status.updateAvailable");
   if (machine.status.state === "blocked") return webT("settings.machines.status.needsAttention");
-  return webT("settings.machines.status.switchedOff");
+  return webT("settings.machines.status.offline");
 }
 
 function statusLine(machine: FleetMachine, current: boolean, live: boolean, webT: WebTranslate): string {

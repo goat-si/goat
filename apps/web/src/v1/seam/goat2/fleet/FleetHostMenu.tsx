@@ -91,13 +91,18 @@ export function FleetHostMenu(props: FleetHostMenuProps) {
     const onResize = () => {
       setCoords(computeMenuCoords(triggerRef.current));
     };
+    const onScroll = () => {
+      setOpen(false);
+    };
     document.addEventListener("pointerdown", onPointerDown, true);
     document.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("resize", onResize);
+    window.addEventListener("scroll", onScroll, true);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown, true);
       document.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("resize", onResize);
+      window.removeEventListener("scroll", onScroll, true);
     };
   }, [open]);
 

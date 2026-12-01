@@ -174,7 +174,6 @@
   "settings.machines.directRoute": "Direct",
   "settings.machines.phoneNotificationsTitle": "Phone notifications",
   "settings.machines.phoneNotificationsLine": "Send bot activity to your phone as notifications and Live Activities.",
-  "settings.machines.phoneNotificationsError": "Could not update phone notifications.",
   "settings.machines.details": "Details",
   "settings.machines.detailsSummary": "Node ID · version · route · last seen · copy diagnostics",
   "settings.machines.detailsNodeId": "Node ID",

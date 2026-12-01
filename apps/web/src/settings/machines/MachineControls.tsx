@@ -1,11 +1,7 @@
 // Machine setting controls and live diagnostics disclosure for Settings › Machines.
-import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
-import type { FleetMachine, GoatBotAlertsKnown } from "@goat2/contracts-rs";
-import { useClient } from "../../host/HostProvider.tsx";
-import type { HostSettings } from "../../host/wire.ts";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import type { FleetMachine } from "@goat2/contracts-rs";
 import { hostHttpBase } from "../../host/hostHttpBase.ts";
-import { notificationPrefs } from "../../notifications/prefs.ts";
-import { SECURITY_RED } from "../../fleet/machineActions.tsx";
 import { Planned, plannedProps } from "../../planned/Planned.tsx";
 import type { PlannedId } from "../../planned/registry.ts";
 import { useWebT } from "../../i18n/index.ts";
@@ -277,59 +273,8 @@ export function Chip({ children, faint = false }: { readonly children: string; r
   );
 }
 
-type EnabledBotAlerts = Exclude<GoatBotAlertsKnown, "off">;
-
-function asEnabledBotAlerts(value: string | undefined): EnabledBotAlerts | null {
-  if (value === "needs_you" || value === "needs_you_and_results") return value;
-  return null;
-}
-
 export function OnThisMachineSection() {
   const webT = useWebT();
-  const client = useClient();
-
-  const notifSnapshot = useSyncExternalStore(notificationPrefs.subscribe, notificationPrefs.get, notificationPrefs.get);
-  const [hostSettings, setHostSettings] = useState<HostSettings | null>(null);
-  const [notifSaving, setNotifSaving] = useState(false);
-  const [notifError, setNotifError] = useState<string | null>(null);
-
-  const lastEnabledAlertRef = useRef<EnabledBotAlerts>(
-    asEnabledBotAlerts(notifSnapshot.botAlerts) ?? "needs_you",
-  );
-
-  // oxlint-disable-next-line goat/react-effect-budget -- subscribe to live HostSettings feed for phone notification alerts toggle
-  useEffect(() => client.watchSettings(setHostSettings), [client]);
-
-  const effectiveAlerts = hostSettings?.goatBotAlerts ?? notifSnapshot.botAlerts;
-  const enabledCandidate = asEnabledBotAlerts(effectiveAlerts);
-  if (enabledCandidate !== null) {
-    lastEnabledAlertRef.current = enabledCandidate;
-  }
-  const phoneAlertsOn = effectiveAlerts !== "off";
-
-  const handleTogglePhoneNotifications = (next: boolean) => {
-    if (notifSaving) return;
-    const nextValue: GoatBotAlertsKnown = next ? lastEnabledAlertRef.current : "off";
-    setNotifSaving(true);
-    setNotifError(null);
-    void client
-      .updateSettings({ goatBotAlerts: nextValue })
-      .then((result) => {
-        setNotifSaving(false);
-        if (result.ok) {
-          setHostSettings((prev) => (prev ? { ...prev, goatBotAlerts: nextValue } : prev));
-          if (!notifSnapshot.botAlertsOnHost) {
-            void notificationPrefs.setBotAlerts(client, nextValue);
-          }
-          return;
-        }
-        setNotifError(result.error?.message ?? webT("settings.machines.phoneNotificationsError"));
-      })
-      .catch(() => {
-        setNotifSaving(false);
-        setNotifError(webT("settings.machines.phoneNotificationsError"));
-      });
-  };
 
   return (
     <section aria-label={webT("settings.machines.onThisMac")} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
@@ -367,24 +312,12 @@ export function OnThisMachineSection() {
         />
         <Row
           title={webT("settings.machines.phoneNotificationsTitle")}
-          line={notifError ?? webT("settings.machines.phoneNotificationsLine")}
+          line={webT("settings.machines.phoneNotificationsLine")}
           last
-          control={
-            <MachineSwitch
-              testId="phone-notifications"
-              label={webT("settings.machines.phoneNotificationsTitle")}
-              on={phoneAlertsOn}
-              disabled={notifSaving}
-              onChange={handleTogglePhoneNotifications}
-            />
-          }
+          planned="machines-phone-notifications"
+          control={<PlannedToggle id="machines-phone-notifications" on={false} />}
         />
       </div>
-      {notifError ? (
-        <div role="alert" style={mText(12, 16, SECURITY_RED)}>
-          {notifError}
-        </div>
-      ) : null}
     </section>
   );
 }
@@ -532,7 +465,16 @@ export function MachineDetailsDisclosure({
 
           <span style={mText(12, 18, FAINT)}>{webT("settings.machines.detailsLastSeen")}</span>
           <span style={{ ...mText(12, 18, INK), fontVariantNumeric: "tabular-nums" }}>
-            {machine.status.lastSeenAt ?? webT("settings.machines.detailsNow")}
+            {(() => {
+              const raw = machine.status.lastSeenAt;
+              if (raw) {
+                const parsed = Date.parse(raw);
+                return Number.isNaN(parsed)
+                  ? raw
+                  : new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(parsed);
+              }
+              return current && machine.status.state === "online" ? webT("settings.machines.detailsNow") : "—";
+            })()}
           </span>
 
           {endpoint !== null ? (

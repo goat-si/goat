@@ -11,7 +11,7 @@ import {
   type HostRelayMetadata,
 } from "../../fleet/fleetControlMeta.ts";
 import { useWebT, type WebTranslationKey, type WebTranslationVars } from "../../i18n/index.ts";
-import { ChevronRight, FAINT, INK, Laptop, MUTED, mText } from "./MachineControls.tsx";
+import { ChevronRight, FAINT, INK, Laptop, MUTED, NEEDS_YOU, mText } from "./MachineControls.tsx";
 
 type WebTranslate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
 
@@ -31,24 +31,27 @@ export function parseMachinesSubpage(
 function homeHealthState(
   home: HostHomeMetadata,
   live: boolean,
-): "healthy" | "attention" | "reconnecting" {
+): "healthy" | "attention" | "reconnecting" | "unknown" {
   if (!live) return "reconnecting";
+  if (home.healthy === null) return "unknown";
   return home.healthy ? "healthy" : "attention";
 }
 
 function healthLabel(
-  health: "healthy" | "attention" | "reconnecting",
+  health: "healthy" | "attention" | "reconnecting" | "unknown",
   webT: WebTranslate,
-): string {
+): string | null {
+  if (health === "unknown") return null;
   if (health === "attention") return webT("settings.machines.home.healthAttention");
   if (health === "reconnecting") return webT("settings.machines.home.healthReconnecting");
   return webT("settings.machines.home.healthHealthy");
 }
 
-function healthDotColor(health: "healthy" | "attention" | "reconnecting" | "unknown"): string {
-  if (health === "attention") return "var(--goat2-status-warn, #C27A0E)";
+/** Outside the Fleet panel: blue-only for attention, grey when away/unreported, none when healthy. */
+function healthDotColor(health: "healthy" | "attention" | "reconnecting" | "unknown"): string | null {
+  if (health === "attention") return NEEDS_YOU;
   if (health === "reconnecting" || health === "unknown") return "var(--goat2-disabled-icon, #BDBDBD)";
-  return "var(--goat2-status-ready, #1F9D55)";
+  return null;
 }
 
 export function formatHomeSummaryLine(
@@ -58,6 +61,13 @@ export function formatHomeSummaryLine(
 ): string {
   if (home === null) return webT("settings.machines.home.notReportedSummary");
   const healthText = healthLabel(homeHealthState(home, live), webT);
+  if (healthText === null) {
+    const voters =
+      home.voterCount === 1
+        ? webT("settings.machines.home.summaryOne", { name: home.name, health: "" })
+        : webT("settings.machines.home.summary", { name: home.name, count: home.voterCount, health: "" });
+    return voters.replace(/\s*·\s*$/, "");
+  }
   if (home.voterCount === 1) {
     return webT("settings.machines.home.summaryOne", {
       name: home.name,
@@ -100,6 +110,11 @@ export function FleetTopologySummaryCard({
   const relay = readHostRelayMetadata(snapshot);
   const homeDot = home === null ? healthDotColor("unknown") : healthDotColor(homeHealthState(home, live));
   const relayCapWarn = shouldShowRelayCap(relay);
+  const relayDot = relayCapWarn
+    ? NEEDS_YOU
+    : relay === null
+      ? "var(--goat2-disabled-icon, #BDBDBD)"
+      : null;
 
   return (
     <section
@@ -131,16 +146,18 @@ export function FleetTopologySummaryCard({
           width: "100%",
         }}
       >
-        <span
-          aria-hidden="true"
-          style={{
-            backgroundColor: homeDot,
-            borderRadius: 999,
-            flexShrink: 0,
-            height: 7,
-            width: 7,
-          }}
-        />
+        {homeDot === null ? null : (
+          <span
+            aria-hidden="true"
+            style={{
+              backgroundColor: homeDot,
+              borderRadius: 999,
+              flexShrink: 0,
+              height: 7,
+              width: 7,
+            }}
+          />
+        )}
         <span
           style={{
             ...mText(13, 18, home === null ? MUTED : INK, 500),
@@ -170,18 +187,18 @@ export function FleetTopologySummaryCard({
           width: "100%",
         }}
       >
-        <span
-          aria-hidden="true"
-          style={{
-            backgroundColor: relayCapWarn
-              ? "var(--goat2-status-warn, #C27A0E)"
-              : "var(--goat2-border-strong, #CCCCCC)",
-            borderRadius: 999,
-            flexShrink: 0,
-            height: 7,
-            width: 7,
-          }}
-        />
+        {relayDot === null ? null : (
+          <span
+            aria-hidden="true"
+            style={{
+              backgroundColor: relayDot,
+              borderRadius: 999,
+              flexShrink: 0,
+              height: 7,
+              width: 7,
+            }}
+          />
+        )}
         <span
           style={{
             ...mText(13, 18, relay === null ? MUTED : INK, 500),
@@ -281,31 +298,36 @@ export function MachinesHomeSubpage({
       <header style={{ display: "flex", flexDirection: "column", gap: 4 }}>
         <div style={{ alignItems: "center", display: "flex", gap: 10 }}>
           <h1 style={{ margin: 0, ...mText(20, 26, INK, 600) }}>{webT("settings.machines.home.title")}</h1>
-          {health !== null ? (
-            <span
-              style={{
-                alignItems: "center",
-                backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-                borderRadius: 999,
-                display: "inline-flex",
-                gap: 6,
-                paddingBlock: 2,
-                paddingInline: 9,
-                ...mText(11, 16, INK, 500),
-              }}
-            >
+          {health !== null && healthLabel(health, webT) !== null ? (() => {
+            const badgeDot = healthDotColor(health);
+            return (
               <span
-                aria-hidden="true"
                 style={{
-                  backgroundColor: healthDotColor(health),
+                  alignItems: "center",
+                  backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
                   borderRadius: 999,
-                  height: 6,
-                  width: 6,
+                  display: "inline-flex",
+                  gap: 6,
+                  paddingBlock: 2,
+                  paddingInline: 9,
+                  ...mText(11, 16, INK, 500),
                 }}
-              />
-              {healthLabel(health, webT)}
-            </span>
-          ) : null}
+              >
+                {badgeDot === null ? null : (
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      backgroundColor: badgeDot,
+                      borderRadius: 999,
+                      height: 6,
+                      width: 6,
+                    }}
+                  />
+                )}
+                {healthLabel(health, webT)}
+              </span>
+            );
+          })() : null}
         </div>
         <p style={{ margin: 0, ...mText(13, 18, MUTED) }}>{webT("settings.machines.home.subtitle")}</p>
       </header>
@@ -416,7 +438,9 @@ export function MachinesHomeSubpage({
                             ? entry.nodeId
                             : isOnline
                               ? webT("settings.machines.status.online")
-                              : webT("settings.machines.status.switchedOff")}
+                              : entry.machine.status.state === "goat_off"
+                                ? webT("settings.machines.status.switchedOff")
+                                : webT("settings.machines.status.offline")}
                         </div>
                       </div>
                       {entry.isHome ? (
@@ -529,7 +553,7 @@ export function MachinesRelaySubpage({
             >
               <div style={mText(12, 16, MUTED)}>{webT("settings.machines.relay.todayCardLabel")}</div>
               <div style={{ ...mText(20, 24, INK, 600), fontVariantNumeric: "tabular-nums" }}>
-                {formatRelaySummaryLine(relay, webT)}
+                {formatRelayBytes(relay.bytesToday)}
               </div>
             </div>
 

@@ -87,16 +87,14 @@ test("Settings › Machines (Paper M1): a Fleet row's Settings… opens this mac
   await expect(settings).toContainText("Waiting on you—");
   await expect(settings).toContainText("Memory free7 GBof 16 GB");
   await expect(settings).toContainText("Load31%per core");
-  // Host-gated controls stay honestly Planned; phone notifications and details are live.
-  for (const id of ["machines-run-agents", "machines-connect", "machines-pairing", "machines-add"]) {
+  // Host-gated controls stay honestly Planned; machine details disclosure is live.
+  for (const id of ["machines-run-agents", "machines-connect", "machines-phone-notifications", "machines-pairing", "machines-add"]) {
     await expect(page.locator(`[data-planned-tag="${id}"]`)).toBeVisible();
   }
-  await expect(page.locator('[data-planned-tag="machines-phone-notifications"]')).toHaveCount(0);
   await expect(page.locator('[data-planned-tag="machines-details"]')).toHaveCount(0);
   await expect(settings.getByRole("switch").first()).toHaveAttribute("aria-disabled", "true");
   await expect(settings.getByRole("switch")).toHaveCount(3);
-  const phoneNotifSwitch = settings.getByRole("switch").nth(2);
-  await expect(phoneNotifSwitch).not.toHaveAttribute("aria-disabled", "true");
+  await expect(settings.getByRole("switch").nth(2)).toHaveAttribute("aria-disabled", "true");
   await expect(settings.getByRole("button", { name: /Pair and revoke devices/ }).first()).toBeDisabled();
   await expect(settings.getByRole("button", { name: /Add a machine over SSH/ })).toBeDisabled();
   const detailsButton = settings.locator("[data-machine-details] button").first();

@@ -583,7 +583,7 @@ export const OTHER_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> =
   {
     id: "page-channels",
     title: "Channels",
-    description: "Connect Slack, Telegram, and Discord channels and configure bot message routing.",
+    description: "View Slack, Telegram, and Discord channel availability and host connector status.",
     section: "Agents",
     path: "/settings/channels",
     pageLabel: "Channels",
@@ -593,7 +593,7 @@ export const OTHER_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> =
   {
     id: "page-machines",
     title: "Machines",
-    description: "Pair phones and manage connected machines, Home quorum, and Relay transfer in your GOAT fleet.",
+    description: "Pair phones and inspect connected machines, Home status, and Relay transfer in your GOAT fleet.",
     section: "Machines",
     path: "/settings/machines",
     pageLabel: "Machines",
@@ -613,7 +613,7 @@ export const OTHER_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> =
   {
     id: "page-source-control",
     title: "Source Control",
-    description: "Inspect detected Git forges, worktree remote origin defaults, and pull request preferences.",
+    description: "Inspect detected Git services and configure host-level worktree remote origin defaults.",
     section: "Data",
     path: "/settings/source-control",
     pageLabel: "Source Control",

@@ -174,7 +174,6 @@
   "settings.machines.directRoute": "직접 연결",
   "settings.machines.phoneNotificationsTitle": "휴대폰 알림",
   "settings.machines.phoneNotificationsLine": "봇 활동을 휴대폰 알림과 실시간 현황으로 보내요.",
-  "settings.machines.phoneNotificationsError": "휴대폰 알림 설정을 바꾸지 못했어요.",
   "settings.machines.details": "세부 정보",
   "settings.machines.detailsSummary": "노드 ID · 버전 · 연결 경로 · 최근 접속 · 진단 정보 복사",
   "settings.machines.detailsNodeId": "노드 ID",

@@ -232,10 +232,10 @@ function mountMachines(
 describe("Settings › Machines", () => {
   it("keeps genuinely live controls un-planned and gates unimplemented host controls honestly as Planned", () => {
     const keys = Object.keys(PLANNED);
-    expect(keys).not.toContain("machines-phone-notifications");
     expect(keys).not.toContain("machines-details");
     expect(keys).toContain("machines-run-agents");
     expect(keys).toContain("machines-connect");
+    expect(keys).toContain("machines-phone-notifications");
     expect(keys).toContain("machines-pairing");
     expect(keys).toContain("machines-add");
 
@@ -244,9 +244,9 @@ describe("Settings › Machines", () => {
     });
     expect(container.querySelector('[data-planned="machines-run-agents"]')).not.toBeNull();
     expect(container.querySelector('[data-planned="machines-connect"]')).not.toBeNull();
+    expect(container.querySelector('[data-planned="machines-phone-notifications"]')).not.toBeNull();
     expect(container.querySelector('[data-planned="machines-add"]')).not.toBeNull();
     expect(container.querySelector('[data-planned-tag="machines-pairing"]')).not.toBeNull();
-    expect(container.querySelector('[data-machine-control="phone-notifications"]')).not.toBeNull();
     expect(container.querySelector('[data-machine-details]')).not.toBeNull();
 
     // Once host_status.phones arrives, DevicesSection flips cleanly to live pairing.
@@ -383,42 +383,25 @@ describe("Settings › Machines", () => {
     expect(capDetail?.textContent).toContain("10 GB");
   });
 
-  it("preserves needs_you_and_results across phone notification toggle round-trip and scopes local endpoint in Details", async () => {
-    const { transport, container, emitSettings } = mountMachines({
+  it("scopes local endpoint in Details, avoids claiming Now on offline peers without lastSeenAt, and omits healthy when host omits it", () => {
+    const { container } = mountMachines({
       machines: [
         makeMachine("local-0", "Studio Box"),
         makeMachine("remote-mesh", "Mesh Peer", { path: "direct", directRoute: "tailscale" }),
+        makeMachine("remote-offline", "Unreachable Box", { state: "offline", sample: null }),
       ],
+      home: {
+        nodeId: "local-0",
+        name: "Studio Box",
+        voterCount: 2,
+        voterNodeIds: ["local-0", "remote-mesh"],
+      },
     });
-    emitSettings(makeHostSettings({ goatBotAlerts: "needs_you_and_results" }));
 
-    const phoneSwitch = container.querySelector<HTMLButtonElement>('[data-machine-control="phone-notifications"]')!;
-    expect(phoneSwitch.getAttribute("aria-checked")).toBe("true");
-
-    // Toggle off -> sends "off".
-    transport.sent = [];
-    act(() => {
-      phoneSwitch.click();
-    });
-    const offFrame = transport.sent.find(
-      (f): f is Extract<ClientFrame, { type: "update_settings" }> => f.type === "update_settings",
-    );
-    expect(offFrame?.goatBotAlerts).toBe("off");
-    await act(async () => {
-      transport.emit({ type: "command_result", reqId: offFrame!.reqId, ok: true });
-      await Promise.resolve();
-    });
-    expect(phoneSwitch.getAttribute("aria-checked")).toBe("false");
-
-    // Toggle back on -> restores "needs_you_and_results" (does NOT clobber to "needs_you").
-    transport.sent = [];
-    act(() => {
-      phoneSwitch.click();
-    });
-    const onFrame = transport.sent.find(
-      (f): f is Extract<ClientFrame, { type: "update_settings" }> => f.type === "update_settings",
-    );
-    expect(onFrame?.goatBotAlerts).toBe("needs_you_and_results");
+    // Missing home.healthy never fabricates "healthy".
+    const homeRowText = container.querySelector('[data-machines-summary-row="home"]')?.textContent ?? "";
+    expect(homeRowText).toContain("Home: Studio Box · 2 voters");
+    expect(homeRowText).not.toContain("healthy");
 
     // Current machine Details shows local endpoint + MCP URL.
     const detailsBtn = container.querySelector<HTMLButtonElement>("[data-machine-details] button")!;
@@ -427,7 +410,7 @@ describe("Settings › Machines", () => {
     });
     expect(container.querySelector("[data-machine-details-panel]")?.textContent).toContain("/mcp");
 
-    // Switch to remote peer: Details hides local MCP URL and formats route as clean "Direct mesh".
+    // Switch to remote peer: Details hides local MCP URL, formats route as clean "Direct mesh", and does not show "Now".
     const peerBtn = [...(container.querySelector('nav[aria-label="Machines"]')?.querySelectorAll("button") ?? [])].find(
       (b) => b.textContent?.includes("Mesh Peer"),
     );
@@ -438,6 +421,14 @@ describe("Settings › Machines", () => {
     expect(remotePanel.textContent).not.toContain("/mcp");
     expect(remotePanel.textContent).toContain("Direct mesh");
     expect(remotePanel.textContent).not.toContain("tailscale");
+    expect(remotePanel.textContent).not.toContain("Now");
+
+    // Offline peer keeps distinct "Offline" copy (not collapsed into "Switched off").
+    const offlineBtn = [...(container.querySelector('nav[aria-label="Machines"]')?.querySelectorAll("button") ?? [])].find(
+      (b) => b.textContent?.includes("Unreachable Box"),
+    );
+    expect(offlineBtn?.textContent).toContain("Offline");
+    expect(offlineBtn?.textContent).not.toContain("Switched off");
   });
 
   it("formats singular/plural peer counts, shows quiet Connect only for unlinked online peers via coordinator, and reserves Switched off for offline peers", () => {

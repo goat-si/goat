@@ -7,7 +7,7 @@ export interface HostHomeMetadata {
   readonly name: string;
   readonly voterCount: number;
   readonly voterNodeIds?: ReadonlyArray<string> | undefined;
-  readonly healthy: boolean;
+  readonly healthy: boolean | null;
 }
 
 export interface HostRelayMetadata {
@@ -65,7 +65,7 @@ export function readHostHomeMetadata(snapshot: FleetSnapshot | null): HostHomeMe
   const voterCount = rawCount !== null ? Math.floor(rawCount) : voterNodeIds !== undefined ? voterNodeIds.length : null;
   if (voterCount === null) return null;
 
-  const healthy = typeof raw.healthy === "boolean" ? raw.healthy : true;
+  const healthy = typeof raw.healthy === "boolean" ? raw.healthy : null;
   return {
     nodeId,
     name,

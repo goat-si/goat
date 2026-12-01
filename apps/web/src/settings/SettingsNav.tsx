@@ -206,7 +206,7 @@ const EXTRA_NAV_SEARCH_ITEMS: ReadonlyArray<NavSearchItem> = [
   {
     id: "machines-home",
     title: "Home & fleet voters",
-    description: "Designate the Home machine and manage fleet quorum voters.",
+    description: "Inspect host-reported Home machine and fleet quorum status.",
     section: "Machines",
     path: "/settings/machines",
     pageLabel: "Machines",
@@ -216,7 +216,7 @@ const EXTRA_NAV_SEARCH_ITEMS: ReadonlyArray<NavSearchItem> = [
   {
     id: "machines-relay",
     title: "Relay transfer",
-    description: "Inspect metered relay traffic and per-machine transfer breakdown.",
+    description: "Inspect host-reported metered relay traffic and per-machine transfer breakdown.",
     section: "Machines",
     path: "/settings/machines",
     pageLabel: "Machines",
@@ -235,7 +235,7 @@ const EXTRA_NAV_SEARCH_ITEMS: ReadonlyArray<NavSearchItem> = [
   {
     id: "channels-messaging",
     title: "Slack, Telegram & Discord",
-    description: "Configure messaging channels and bot routing rules.",
+    description: "View messaging channel availability and connection status.",
     section: "Channels",
     path: SETTINGS_CHANNELS_PATH,
     pageLabel: "Channels",
