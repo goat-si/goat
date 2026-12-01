@@ -8,7 +8,6 @@ import { useAtomValue } from "@effect/atom-react";
 import * as DateTime from "effect/DateTime";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import {
-  resolveHandoffEndpoints,
   resolveModelSwitchChange,
   type HandoffEndpoints,
   type HandoffTimelineRun,
@@ -213,11 +212,15 @@ export function V2LifecycleRow(props: {
     );
   }
   if (item.type === "handoff") {
+    // G16 (owner wording): "Switched to <provider> · handed off N turns". The projection (goat2/timeline/projectThread.ts)
+    // carries the turn count as the item title; v1 drew "Context handoff" with the from -> to endpoints (HandoffRow below).
     return (
       <div data-v2-item-type={item.type}>
-        <EnvironmentHandoffRow
+        <ProviderSwitchRow
           environmentId={props.environmentId}
-          endpoints={resolveHandoffEndpoints(item, props.runs)}
+          toInstanceId={item.toProviderInstanceId}
+          detail={item.title}
+          pending={item.status === "running" || item.status === "pending"}
           failed={item.status === "failed"}
         />
       </div>
@@ -547,17 +550,29 @@ function SubagentTimelineLink(props: {
   );
 }
 
-function EnvironmentHandoffRow({
-  environmentId,
-  ...props
-}: {
+/** A provider switch's handoff row (G16): the provider the thread moved to, and how many turns went with it. */
+function ProviderSwitchRow(props: {
   readonly environmentId: EnvironmentId;
-  readonly endpoints: HandoffEndpoints;
+  readonly toInstanceId: ProviderInstanceId;
+  readonly detail: string | null;
+  readonly pending: boolean;
   readonly failed: boolean;
 }) {
   const providers =
-    useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_SERVER_PROVIDERS;
-  return <HandoffRow {...props} environmentId={environmentId} providers={providers} />;
+    useAtomValue(serverEnvironment.providersValueAtom(props.environmentId)) ?? EMPTY_SERVER_PROVIDERS;
+  const settings = useAtomValue(serverEnvironment.settingsValueAtom(props.environmentId));
+  const derived = deriveProviderInstanceEntries(providers);
+  const entries = settings ? applyProviderInstanceSettings(derived, settings, null) : derived;
+  const name = entries.find((entry) => entry.instanceId === props.toInstanceId)?.displayName ?? props.toInstanceId;
+  const verb = props.failed ? "Couldn’t switch to" : props.pending ? "Switching to" : "Switched to";
+  return (
+    <TimelineSystemDivider
+      label={`${verb} ${name}`}
+      icon={ArrowRightLeftIcon}
+      tone={props.failed ? "danger" : "neutral"}
+      detail={props.detail}
+    />
+  );
 }
 
 /** A same-harness model or effort change. Shows only what changed. */

@@ -288,6 +288,7 @@ describe("Wave 6-W5: V2LifecycleRow & lifecycle helpers", () => {
         item: {
           ...baseTurnItem("ho-1"),
           type: "handoff",
+          title: "handed off 2 turns",
           fromProviderInstanceIds: [ProviderInstanceId.make("codex")],
           toProviderInstanceId: ProviderInstanceId.make("claude"),
           toModel: "claude-sonnet-4",
@@ -299,9 +300,30 @@ describe("Wave 6-W5: V2LifecycleRow & lifecycle helpers", () => {
         onOpenThread,
       }),
     );
+    // G16 owner wording: "Switched to <provider> · handed off N turns" (no provider list here: the instance id stands in).
     expect(host.querySelector('[data-v2-item-type="handoff"]')).not.toBeNull();
-    expect(host.textContent).toContain("Context handoff");
-    expect(host.textContent).toContain("claude-sonnet-4");
+    expect(host.textContent).toContain("Switched to claude");
+    expect(host.textContent).toContain("handed off 2 turns");
+    for (const [status, label] of [["running", "Switching to claude"], ["failed", "Couldn’t switch to claude"]] as const) {
+      cleanup?.();
+      host = render(
+        createElement(V2LifecycleRow, {
+          item: {
+            ...baseTurnItem("ho-2", status),
+            type: "handoff",
+            fromProviderInstanceIds: [ProviderInstanceId.make("codex")],
+            toProviderInstanceId: ProviderInstanceId.make("claude"),
+          } as unknown as OrchestrationV2TurnItem,
+          environmentId: ENV_ID,
+          createdAt: NOW_ISO,
+          timestampFormat: "24-hour",
+          runs: [],
+          onOpenThread,
+        }),
+      );
+      expect(host.textContent).toContain(label);
+      expect(host.textContent).not.toContain("handed off");
+    }
 
     // 6. subagent (interactive when childThreadId is set)
     cleanup?.();

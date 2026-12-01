@@ -98,8 +98,26 @@ function fromTurnItem(item: TurnItemKnown, lineRunId: string | null = null): Enc
     && Date.parse(item.startedAt) >= Date.parse(item.completedAt ?? item.updatedAt)) {
     return { ...item, startedAt: null, nodeId: null } as unknown as Encoded;
   }
+  // A provider switch's context handoff (G16, E2's ProviderSwitchService): v1's handoff item
+  // (orchestrationV2.ts:1623-1641 @916b5ccc1b2) needs provider thread ids, which GOAT 2 does not keep (the switch clears
+  // the engine ref). No web code reads them (V2LifecycleRow draws instances and models), so the "from" list stays empty
+  // and the required "to" id is one fixed marker that can never pass for a real provider thread id. GOAT 2's
+  // handoffStatus becomes v1's item status (pending runs, failed fails); the covered runs travel as the item title
+  // ("handed off N turns", owner wording), since v1's decoder drops fields its schema does not list.
+  if (item.type === "handoff") {
+    const { handoffStatus, coveredRunOrdinals, ...rest } = item;
+    const turns = coveredRunOrdinals ? coveredRunOrdinals.to - coveredRunOrdinals.from + 1 : 0;
+    return {
+      ...rest, nodeId: null, fromProviderThreadIds: [], toProviderThreadId: HANDOFF_NO_PROVIDER_THREAD,
+      status: handoffStatus === "failed" ? "failed" : handoffStatus === "pending" ? "running" : rest.status,
+      title: turns > 0 ? `handed off ${turns} turn${turns === 1 ? "" : "s"}` : null,
+    } as unknown as Encoded;
+  }
   return { ...item, nodeId: null } as unknown as Encoded;
 }
+
+/** The provider thread id a projected handoff carries: GOAT 2 keeps none, and this marker is never a real one. */
+export const HANDOFF_NO_PROVIDER_THREAD = "goat2:provider-thread-not-kept";
 
 /** The item under its timeline id (itemKeys.ts): a later run's reused id, its message id and its parent's, qualified. */
 function keyed(enc: Encoded, owners: ItemIdOwners, runId: string | null, key: string): Encoded {

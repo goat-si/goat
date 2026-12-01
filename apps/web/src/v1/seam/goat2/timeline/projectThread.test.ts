@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 // Lane F seam tests (devlog 070 wp6): GOAT 2 log lines -> v1 projected items -> v1's own timeline logic.
 import { blankCard, line, item } from "../../../../host/fakeHost.ts";
 import type { LogLine } from "../../../../host/wire.ts";
-import { projectGoat2Thread } from "./projectThread.ts";
+import { HANDOFF_NO_PROVIDER_THREAD, projectGoat2Thread } from "./projectThread.ts";
 import { deriveTimelineEntriesFromVisibleTurnItems } from "../../../session-logic.ts";
 import { deriveMessagesTimelineRows } from "../../../components/chat/MessagesTimeline.logic.ts";
 
@@ -22,6 +22,30 @@ const project = (lines: LogLine[], streaming: Record<string, string> = {}) => pr
 const kinds = (p: ReturnType<typeof project>) => p.visibleTurnItems.map((r) => r.item.type + ":" + r.sourceItemId);
 
 describe("projectGoat2Thread", () => {
+  // G16: a provider switch's handoff item becomes v1's handoff item: provider thread ids GOAT 2 does not keep stay
+  // empty or the fixed marker, handoffStatus maps to v1's status, and the covered runs become the row's detail.
+  it("projects a provider switch's handoff item for v1's lifecycle row", () => {
+    const handoff = (id: string, extra: Record<string, unknown>) => line(3, at(3), { type: "item.completed", runId: "r2", engineLocator: null,
+      item: item("t", "r2", id, at(3), { type: "handoff", contextHandoffId: "ch-" + id, fromProviderInstanceIds: ["codex"], toProviderInstanceId: "claudeAgent",
+        toModel: "claude-opus-5-5", strategy: "full_thread_summary", summary: "Context so far", ...extra } as never) });
+    const run = [started(1, "r2", []), finished(9, "r2")];
+    const ready = project([run[0]!, handoff("h1", { handoffStatus: "ready", coveredRunOrdinals: { from: 1, to: 3 } }), run[1]!]);
+    expect(ready.undecodable).toEqual([]);
+    expect(ready.visibleTurnItems.map((r) => r.item)).toEqual([expect.objectContaining({
+      type: "handoff", status: "completed", title: "handed off 3 turns", fromProviderInstanceIds: ["codex"], toProviderInstanceId: "claudeAgent",
+      toModel: "claude-opus-5-5", fromProviderThreadIds: [], toProviderThreadId: HANDOFF_NO_PROVIDER_THREAD, summary: "Context so far" })]);
+    const rows = deriveMessagesTimelineRows({ timelineEntries: deriveTimelineEntriesFromVisibleTurnItems({ visibleTurnItems: ready.visibleTurnItems, optimisticMessages: [] }),
+      isWorking: false, turnDiffSummaries: [], supportsConversationRollback: false });
+    expect(rows.some((r) => r.kind === "event" && r.projectedItem.item.type === "handoff")).toBe(true);
+    const one = project([run[0]!, handoff("h2", { handoffStatus: "ready", coveredRunOrdinals: { from: 2, to: 2 } })]);
+    expect(one.visibleTurnItems[0]?.item).toMatchObject({ title: "handed off 1 turn" });
+    const pending = project([run[0]!, handoff("h3", { handoffStatus: "pending", strategy: "manual_context" })]);
+    expect(pending.undecodable).toEqual([]);
+    expect(pending.visibleTurnItems[0]?.item).toMatchObject({ status: "running", title: null });
+    const failed = project([run[0]!, handoff("h4", { handoffStatus: "failed" })]);
+    expect(failed.visibleTurnItems[0]?.item).toMatchObject({ status: "failed" });
+  });
+
   it("preserves attachment metadata for image, file, future type and missing blob", () => {
     const attachments = [
       { type: "image", id: "i", name: "a.png", mimeType: "image/png", sizeBytes: 10 },
