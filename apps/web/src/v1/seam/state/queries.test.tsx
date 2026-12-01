@@ -585,7 +585,7 @@ describe("useProjectPathSearch seam (queries.ts)", () => {
   ) {
     const workspaceSearchEntries = vi.fn(impl);
     return {
-      client: { workspaceSearchEntries } as unknown as HostClient,
+      client: { workspaceSearchEntries, setDocumentHidden: () => {} } as unknown as HostClient,
       workspaceSearchEntries,
     };
   }

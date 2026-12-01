@@ -96,6 +96,7 @@ function makeFakeHost(cards: Record<string, ThreadCard>) {
     getSnapshot: () => snapshot,
     subscribe: () => () => {},
     setDocumentHidden: () => {},
+    watchForgeCapability: () => () => {},
   } as unknown as HostClient;
 }
 
