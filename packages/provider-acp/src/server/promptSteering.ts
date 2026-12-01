@@ -88,6 +88,7 @@ const reopenTurnForSteer = Effect.fnUntraced(function* (context: ActiveAcpTurn) 
   context.promptSettled = false;
   context.promptSettledStatus = null;
   context.backgroundFinalizeGeneration += 1;
+  context.heldPromptIdleGeneration += 1;
   return { released, previousPromptSettled };
 });
 

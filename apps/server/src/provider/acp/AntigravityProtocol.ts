@@ -81,18 +81,31 @@ const decodeToolCallContent = Schema.decodeUnknownOption(
 // agy keeps its own `schedule` call in progress until the wake fires, then replies by itself.
 const ANTIGRAVITY_SCHEDULE_TITLES = new Set(["Run schedule", "Running schedule"]);
 
+function isAntigravityScheduleTool(toolCall: AcpToolCallState): boolean {
+  return toolCall.title !== undefined && ANTIGRAVITY_SCHEDULE_TITLES.has(toolCall.title);
+}
+
 /**
- * The agent goes on running a command or a scheduled wake after its prompt ends, and replies by
- * itself when it finishes. A daemon may never finish.
+ * Detached async work (daemons and native timers/crons) outlives the turn and wakes the thread
+ * via post-settle continuation instead of holding the current run open and blocking queued wakes.
+ */
+export function antigravityToolIsDetachedBackground(toolCall: AcpToolCallState): boolean {
+  if (isAntigravityScheduleTool(toolCall)) return true;
+  const input = toolCall.data.rawInput;
+  return toolCall.kind === "execute" && Predicate.isObject(input) && input.IsDaemon === true;
+}
+
+/**
+ * Non-daemon background commands keep the current run open until they report back. Daemons and
+ * native schedules finish the turn immediately so queued GOAT messages are never deadlocked.
  */
 export function antigravityToolOutlivesPrompt(toolCall: AcpToolCallState): boolean {
-  if (toolCall.title !== undefined && ANTIGRAVITY_SCHEDULE_TITLES.has(toolCall.title)) return true;
   return antigravityCommandOutlivesPrompt(toolCall);
 }
 
-/** A non-daemon command the agent awaits; unlike a schedule, it reports progress while it runs. */
+/** A non-daemon command the agent awaits; unlike a schedule or daemon, it reports progress while it runs. */
 export function antigravityCommandOutlivesPrompt(toolCall: AcpToolCallState): boolean {
-  if (toolCall.title !== undefined && ANTIGRAVITY_SCHEDULE_TITLES.has(toolCall.title)) return false;
+  if (isAntigravityScheduleTool(toolCall)) return false;
   const input = toolCall.data.rawInput;
   return toolCall.kind === "execute" && !(Predicate.isObject(input) && input.IsDaemon === true);
 }

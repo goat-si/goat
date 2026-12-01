@@ -13,10 +13,17 @@ import {
 import { makeRecordWakeReport } from "./recordWakeReport.ts";
 import { confirmPromptMemory, preparePromptMemory } from "./promptMemory.ts";
 import {
+  closeAcpAgentRequest,
+  makeAcpNotePromptProgress,
+  makeAcpOpenAgentRequests,
+  makeHeldPromptIdleReplyScheduler,
+  makePromptInactivityPaused,
   promptOutcomeFailure,
   readRetiredPromptOutcome,
+  trackIncomingAcpAgentRequest,
   watchAcpPromptInactivity,
   withExecutedProviderTurnModel,
+  type AcpOpenAgentRequests,
 } from "./retiredPromptOutcome.ts";
 import type { PromptOutcomeCheck } from "./retiredPromptOutcome.ts";
 import {
@@ -81,7 +88,6 @@ export {
 } from "./wakeEvidence.ts";
 import { offerWithBackpressure } from "@goat/provider-core/server/ProviderContinuationRequests";
 import { appendLoadedSnapshotMessage, emptySnapshotState } from "./AcpHistorySnapshot.ts";
-import { ACP_PROMPT_ACTIVITY_UPDATES } from "./capabilities.ts";
 import {
   acpSubagentStatusBlocksTurnSettlement,
   acpSubagentStatusIsTerminal,
@@ -458,6 +464,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         let followsAgentWorkState = false;
         let postSettleContinuationEnabled = false;
         let defersFinalizeForBackgroundWork = false;
+        let settlesHeldPromptOnIdleReply = false;
         let agentWork: Extract<
           EffectAcpSchema.SessionUpdate,
           { sessionUpdate: "state_update" }
@@ -511,6 +518,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           postSettleContinuationEnabled =
             continuationRequests !== undefined && readFlag(flavor.enablePostSettleContinuation);
           defersFinalizeForBackgroundWork = readFlag(flavor.deferFinalizeForBackgroundWork);
+          settlesHeldPromptOnIdleReply =
+            flavor.replyEndsWithUsageUpdate === true &&
+            readFlag(flavor.settleHeldPromptOnIdleReply);
           agentWork = null;
           rootForegroundWork = undefined;
           rootForegroundAwakened = false;
@@ -875,6 +885,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         });
         let scheduleDeferredFinalize: (context: ActiveAcpTurn) => Effect.Effect<void> = () =>
           Effect.void;
+        let scheduleHeldPromptIdleReply: (context: ActiveAcpTurn) => Effect.Effect<void> = () =>
+          Effect.void;
         let refreshModelSwitchCapability: Effect.Effect<void> = Effect.void;
         // openSession configures the session itself; a late setup that lands
         // first waits here and is adopted once that configuration is in place.
@@ -890,45 +902,21 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             : Duration.toMillis(flavor.promptInactivityTimeout);
         // Each runtime owns its unanswered agent requests, so a dead process's leftovers
         // and late callbacks never reach its replacement.
-        const makeAgentRequests = () => ({ ids: new Set<string>(), overflow: 0 });
+        const makeAgentRequests = makeAcpOpenAgentRequests;
         let openAgentRequests = makeAgentRequests();
-        const notePromptProgress =
-          /* Provider events include streaming deltas; avoid a span for each update. */
-          Effect.fnUntraced(function* (notification?: EffectAcpSchema.SessionNotification) {
-            if (
-              promptInactivityTimeoutMillis === undefined &&
-              flavor.postSettleCommandHold === undefined
-            )
-              return;
-            if (
-              notification !== undefined &&
-              !ACP_PROMPT_ACTIVITY_UPDATES.has(notification.update.sessionUpdate)
-            ) {
-              return;
-            }
-            const context = yield* Ref.get(activeTurn);
-            if (
-              context === null ||
-              (notification !== undefined &&
-                notification.sessionId !== context.nativeThreadId &&
-                !context.subagentsBySessionId.has(notification.sessionId))
-            ) {
-              return;
-            }
-            context.lastProgressAt = yield* Clock.currentTimeMillis;
-          });
-        const closeAgentRequest = (
-          requests: ReturnType<typeof makeAgentRequests>,
-          requestId: string,
-        ) =>
-          Effect.suspend(() => {
-            const tracked = requests.ids.delete(requestId);
-            const overflowed = !tracked && requests.overflow > 0;
-            if (overflowed) requests.overflow--;
-            return (tracked || overflowed) && requests === openAgentRequests
-              ? notePromptProgress()
-              : Effect.void;
-          });
+        const notePromptProgress = makeAcpNotePromptProgress({
+          enabled:
+            promptInactivityTimeoutMillis !== undefined ||
+            flavor.postSettleCommandHold !== undefined,
+          activeTurn,
+        });
+        const closeAgentRequest = (requests: AcpOpenAgentRequests, requestId: string) =>
+          closeAcpAgentRequest(
+            requests,
+            () => requests === openAgentRequests,
+            notePromptProgress,
+            requestId,
+          );
         const handleRuntimeTerminationAtGeneration = (runtimeGeneration: number) =>
           runRuntimeCallbackAtGeneration(
             runtimeGeneration,
@@ -1034,14 +1022,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 agentRequests.ids.clear();
                 agentRequests.overflow = 0;
               }).pipe(Effect.andThen(onTermination(error))),
-            ...(promptInactivityTimeoutMillis === undefined
+            ...(promptInactivityTimeoutMillis === undefined &&
+            flavor.settleHeldPromptOnIdleReply === undefined
               ? {}
               : {
                   onIncomingRequest: (requestId: string) =>
-                    Effect.sync(() => {
-                      if (agentRequests.ids.size < 1024) agentRequests.ids.add(requestId);
-                      else agentRequests.overflow++;
-                    }),
+                    trackIncomingAcpAgentRequest(agentRequests, activeTurn, requestId),
                 }),
             onUndecodableNotification: noteUndecodableNotification,
             onOutgoingResponseFailure: (requestId, error) =>
@@ -3667,8 +3653,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 context.replyOpen = false;
                 yield* idleReportedSubagents(context, flavor, emitSubagent);
                 yield* rearmDeferredFinalize(context);
+                yield* scheduleHeldPromptIdleReply(context);
               } else if (acpRootSessionUpdateIngestsOutput(notification)) {
                 context.replyOpen = true;
+                context.heldPromptIdleGeneration += 1;
               }
             }
           }
@@ -6655,24 +6643,22 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           sessionScope,
         });
 
-        const promptInactivityPaused = Effect.fn("AcpAdapterV2.promptInactivityPaused")(function* (
-          context: ActiveAcpTurn,
-        ) {
-          if (
-            openAgentRequests.ids.size > 0 ||
-            openAgentRequests.overflow > 0 ||
-            hasDeferredBackgroundWork(context)
-          )
-            return true;
-          if ((yield* Ref.get(pendingRuntimeRequests)).size > 0) return true;
-          for (const tool of context.tools.values()) {
-            const status = toolStatus(tool.status);
-            if (status === "pending" || status === "running" || status === "waiting") return true;
-          }
-          for (const subagent of context.subagents.values()) {
-            if (acpSubagentStatusBlocksTurnSettlement(subagent.task.status)) return true;
-          }
-          return false;
+        const promptInactivityPaused = makePromptInactivityPaused({
+          flavor,
+          getOpenAgentRequests: () => openAgentRequests,
+          pendingRuntimeRequests,
+          hasDeferredBackgroundWork,
+        });
+        scheduleHeldPromptIdleReply = makeHeldPromptIdleReplyScheduler({
+          driver,
+          flavor,
+          enabled: () => settlesHeldPromptOnIdleReply,
+          activeTurn,
+          isHeldPromptIdleBlocked: promptInactivityPaused,
+          runAtGeneration: runRuntimeCallbackAtGeneration,
+          currentGeneration: Ref.get(runtimeCallbackGeneration),
+          finalizeTurn,
+          sessionScope,
         });
 
         /**
@@ -6879,8 +6865,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           settle: AcpPromptSettle,
           options?: { readonly forceRestart?: boolean },
         ) {
-          if (promptInactivityTimeoutMillis === undefined) return;
           context.inactivityOutcomeCheck = settle.checkPromptOutcome;
+          if (promptInactivityTimeoutMillis === undefined) return;
           const watchdog = context.inactivityWatchdog;
           if (watchdog !== undefined && options?.forceRestart !== true) return;
           if (watchdog !== undefined) {
@@ -7298,6 +7284,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               outcomeResumed: false,
               promptUsage: undefined,
               backgroundFinalizeGeneration: 0,
+              heldPromptIdleGeneration: 0,
               replyOpen: false,
               lastProgressAt: 0,
               inactivityWatchdog: undefined,

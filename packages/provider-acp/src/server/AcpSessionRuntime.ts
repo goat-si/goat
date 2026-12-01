@@ -84,6 +84,7 @@ import {
 } from "./runtimeModel.ts";
 
 const MAX_SHOWN_TOOL_CALL_IDS = 256;
+const MAX_HELD_PROMPTS = 16;
 
 interface AcpToolCallTrackedState {
   readonly state: AcpToolCallState;
@@ -465,6 +466,9 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
   const sessionLoadSemaphore = yield* Semaphore.make(1);
   const promptDispatchSemaphore = yield* Semaphore.make(1);
   const activePromptRef = yield* Ref.make<Option.Option<AcpActivePrompt>>(Option.none());
+  const heldPromptFibers = new Set<
+    Fiber.Fiber<EffectAcpSchema.PromptResponse, EffectAcpErrors.AcpError>
+  >();
   const assistantUpdatesOpenRef = yield* Ref.make(true);
   const sessionLoadGateRef = yield* Ref.make<Option.Option<SessionLoadGate>>(Option.none());
   // When replay idle makes a loaded session usable first, the agent's real
@@ -2032,6 +2036,14 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
                 if (Exit.isSuccess(result) && result.value._tag === "Released") {
                   yield* Ref.set(activePromptRef, Option.none());
                   yield* Deferred.succeed(activePrompt.completed, undefined);
+                  heldPromptFibers.add(activePrompt.fiber);
+                  if (heldPromptFibers.size > MAX_HELD_PROMPTS) {
+                    const oldest = heldPromptFibers.values().next().value;
+                    if (oldest !== undefined) {
+                      heldPromptFibers.delete(oldest);
+                      yield* Fiber.interrupt(oldest).pipe(Effect.ignore);
+                    }
+                  }
                   return;
                 }
                 if (
@@ -2057,7 +2069,13 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           Effect.flatMap((outcome) =>
             outcome._tag === "Settled"
               ? Effect.succeed(outcome.response)
-              : joinPrompt(outcome.fiber),
+              : joinPrompt(outcome.fiber).pipe(
+                  Effect.ensuring(
+                    Effect.sync(() => {
+                      heldPromptFibers.delete(outcome.fiber);
+                    }),
+                  ),
+                ),
           ),
         ),
     cancel:
