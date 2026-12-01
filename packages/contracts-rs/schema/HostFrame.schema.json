@@ -14762,6 +14762,9 @@
             "codex",
             "claude",
             "gemini",
+            "antigravity",
+            "opencode",
+            "cursor",
             "grok",
             "other"
           ],
@@ -14839,6 +14842,16 @@
         "month30d": {
           "$ref": "#/$defs/UsageLedgerBucket"
         },
+        "quarter90d": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UsageLedgerBucket"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "today": {
           "$ref": "#/$defs/UsageLedgerBucket"
         },
@@ -14861,6 +14874,7 @@
         "today",
         "week7d",
         "month30d",
+        "quarter90d",
         "all"
       ],
       "type": "string"

@@ -12,12 +12,18 @@
 //! - `reasoning_tokens`: reasoning/thinking output tokens
 //! - `total_tokens`: `input_tokens + cache_read_tokens + cache_write_tokens + output_tokens + reasoning_tokens`
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-mod rfc3339 {
+use super::pricing_catalog::{
+    DEFAULT_LITELLM_PRICING_URL, DEFAULT_PRICING_CACHE_TTL, ModelPriceOverride,
+};
+
+pub(crate) mod rfc3339 {
     use super::*;
 
     pub fn serialize<S: Serializer>(dt: &DateTime<Utc>, serializer: S) -> Result<S::Ok, S::Error> {
@@ -34,7 +40,7 @@ mod rfc3339 {
     }
 }
 
-mod rfc3339_opt {
+pub(crate) mod rfc3339_opt {
     use super::*;
 
     pub fn serialize<S: Serializer>(
@@ -67,6 +73,10 @@ pub enum UsageProvider {
     Codex,
     Claude,
     Gemini,
+    Antigravity,
+    #[serde(rename = "opencode", alias = "openCode")]
+    OpenCode,
+    Cursor,
     Grok,
     Other,
 }
@@ -78,6 +88,9 @@ impl UsageProvider {
             Self::Codex => "codex",
             Self::Claude => "claude",
             Self::Gemini => "gemini",
+            Self::Antigravity => "antigravity",
+            Self::OpenCode => "opencode",
+            Self::Cursor => "cursor",
             Self::Grok => "grok",
             Self::Other => "other",
         }
@@ -250,6 +263,8 @@ pub enum UsageWindow {
     Week7d,
     /// Rolling last 30 days (`now - 30 days` onward).
     Month30d,
+    /// Rolling last 90 days (`now - 90 days` onward).
+    Quarter90d,
     /// All recorded events regardless of timestamp.
     All,
 }
@@ -341,6 +356,8 @@ pub struct UsageLedgerSnapshot {
     pub today: UsageBucketReport,
     pub week_7d: UsageBucketReport,
     pub month_30d: UsageBucketReport,
+    #[serde(rename = "quarter90d")]
+    pub quarter_90d: UsageBucketReport,
     pub all: UsageBucketReport,
 }
 
@@ -363,15 +380,42 @@ pub struct ScanStats {
 /// Configuration for [`crate::providers::usage_ledger::UsageLedger`].
 #[derive(Debug, Clone)]
 pub struct UsageLedgerConfig {
-    /// Root directory containing `.codex/sessions` and `.claude/projects`.
+    /// Root directory containing provider log directories (`.codex`, `.claude`, `.gemini`, etc.).
     pub home_dir: PathBuf,
+    /// Optional host data directory (used for per-instance provider profiles such as
+    /// `<data_dir>/providers/antigravity/**/conversations/*.db`).
+    pub data_dir: Option<PathBuf>,
     /// Optional explicit Codex sessions root (defaults to `<home_dir>/.codex/sessions`).
     pub codex_sessions_dir: Option<PathBuf>,
     /// Optional explicit Claude projects root (defaults to `<home_dir>/.claude/projects`).
     pub claude_projects_dir: Option<PathBuf>,
+    /// Optional explicit Gemini CLI root (defaults to `<home_dir>/.gemini`).
+    pub gemini_logs_dir: Option<PathBuf>,
+    /// Optional explicit Antigravity logs root (defaults to `<home_dir>/.antigravity`,
+    /// `<home_dir>/.gemini/antigravity`, `<home_dir>/.gemini/antigravity-cli`, and
+    /// `<data_dir>/providers/antigravity/**/conversations/*.db`).
+    pub antigravity_logs_dir: Option<PathBuf>,
+    /// Optional explicit OpenCode data directory (defaults to `<home_dir>/.local/share/opencode`).
+    pub opencode_data_dir: Option<PathBuf>,
+    /// Optional explicit Cursor logs root (defaults to `<home_dir>/.cursor`).
+    pub cursor_logs_dir: Option<PathBuf>,
+    /// Optional explicit Grok logs root (defaults to `<home_dir>/.grok`).
+    pub grok_logs_dir: Option<PathBuf>,
     /// Optional path to persist cursor & incremental ledger cache
     /// (typically `<data_dir>/usage-ledger-cursor.json`). When `None`, runs in-memory only.
     pub cursor_path: Option<PathBuf>,
+    /// Optional path to persist the cached LiteLLM pricing catalog
+    /// (typically `<data_dir>/usage-pricing-cache.json`).
+    pub pricing_cache_path: Option<PathBuf>,
+    /// Optional path to persist per-host model price overrides
+    /// (typically `<data_dir>/usage-pricing-overrides.json`).
+    pub pricing_overrides_path: Option<PathBuf>,
+    /// Upstream URL used when refreshing the LiteLLM pricing catalog.
+    pub pricing_url: String,
+    /// Freshness TTL for the on-disk LiteLLM pricing cache.
+    pub pricing_cache_ttl: Duration,
+    /// Static per-host model price overrides layered on top of disk overrides.
+    pub pricing_overrides: BTreeMap<String, ModelPriceOverride>,
     /// Maximum length of a single JSONL line buffered into memory (default: 4 MiB).
     pub max_line_bytes: usize,
     /// Maximum bytes read from a single file in one scan pass (default: 32 MiB).
@@ -385,16 +429,36 @@ impl UsageLedgerConfig {
     pub const DEFAULT_MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
     /// Default per-file read budget per scan pass (32 MiB).
     pub const DEFAULT_MAX_BYTES_PER_FILE_PER_SCAN: u64 = 32 * 1024 * 1024;
-    /// Default maximum recursion depth when discovering `.jsonl` logs.
+    /// Default maximum recursion depth when discovering logs.
     pub const DEFAULT_MAX_DIR_DEPTH: usize = 16;
 
     /// Build a standard configuration from `home_dir` and optional `data_dir`.
     pub fn new(home_dir: impl Into<PathBuf>, data_dir: Option<PathBuf>) -> Self {
+        let cursor_path = data_dir
+            .as_ref()
+            .map(|d| d.join("usage-ledger-cursor.json"));
+        let pricing_cache_path = data_dir
+            .as_ref()
+            .map(|d| d.join("usage-pricing-cache.json"));
+        let pricing_overrides_path = data_dir
+            .as_ref()
+            .map(|d| d.join("usage-pricing-overrides.json"));
         Self {
             home_dir: home_dir.into(),
+            data_dir,
             codex_sessions_dir: None,
             claude_projects_dir: None,
-            cursor_path: data_dir.map(|d| d.join("usage-ledger-cursor.json")),
+            gemini_logs_dir: None,
+            antigravity_logs_dir: None,
+            opencode_data_dir: None,
+            cursor_logs_dir: None,
+            grok_logs_dir: None,
+            cursor_path,
+            pricing_cache_path,
+            pricing_overrides_path,
+            pricing_url: DEFAULT_LITELLM_PRICING_URL.to_owned(),
+            pricing_cache_ttl: DEFAULT_PRICING_CACHE_TTL,
+            pricing_overrides: BTreeMap::new(),
             max_line_bytes: Self::DEFAULT_MAX_LINE_BYTES,
             max_bytes_per_file_per_scan: Self::DEFAULT_MAX_BYTES_PER_FILE_PER_SCAN,
             max_dir_depth: Self::DEFAULT_MAX_DIR_DEPTH,
@@ -413,5 +477,53 @@ impl UsageLedgerConfig {
         self.claude_projects_dir
             .clone()
             .unwrap_or_else(|| self.home_dir.join(".claude").join("projects"))
+    }
+
+    /// Effective directory scanned for Gemini CLI session logs.
+    pub fn effective_gemini_dir(&self) -> PathBuf {
+        self.gemini_logs_dir
+            .clone()
+            .unwrap_or_else(|| self.home_dir.join(".gemini"))
+    }
+
+    /// Primary effective directory scanned for Antigravity logs.
+    pub fn effective_antigravity_dir(&self) -> PathBuf {
+        self.antigravity_logs_dir
+            .clone()
+            .unwrap_or_else(|| self.home_dir.join(".antigravity"))
+    }
+
+    /// All effective directories scanned for Antigravity logs. When `antigravity_logs_dir`
+    /// is unset, scans both `<home_dir>/.antigravity` and `<home_dir>/.gemini/antigravity`.
+    pub fn effective_antigravity_dirs(&self) -> Vec<PathBuf> {
+        if let Some(dir) = &self.antigravity_logs_dir {
+            vec![dir.clone()]
+        } else {
+            vec![
+                self.home_dir.join(".antigravity"),
+                self.home_dir.join(".gemini").join("antigravity"),
+            ]
+        }
+    }
+
+    /// Effective data directory scanned for OpenCode usage logs and SQLite databases.
+    pub fn effective_opencode_dir(&self) -> PathBuf {
+        self.opencode_data_dir
+            .clone()
+            .unwrap_or_else(|| self.home_dir.join(".local").join("share").join("opencode"))
+    }
+
+    /// Effective directory scanned for Cursor usage logs.
+    pub fn effective_cursor_dir(&self) -> PathBuf {
+        self.cursor_logs_dir
+            .clone()
+            .unwrap_or_else(|| self.home_dir.join(".cursor"))
+    }
+
+    /// Effective directory scanned for Grok CLI usage logs.
+    pub fn effective_grok_dir(&self) -> PathBuf {
+        self.grok_logs_dir
+            .clone()
+            .unwrap_or_else(|| self.home_dir.join(".grok"))
     }
 }

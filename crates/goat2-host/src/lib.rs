@@ -29,6 +29,7 @@ pub mod control;
 pub mod core;
 pub mod cua;
 pub mod cursor;
+pub mod diagnostics;
 pub mod engine;
 pub mod files;
 pub mod forge;

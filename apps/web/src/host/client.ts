@@ -2030,6 +2030,7 @@ function extractUsageLedgerSnapshot(value: unknown): UsageLedgerSnapshot | null 
     !isUsageLedgerBucketLike(rec.today) ||
     !isUsageLedgerBucketLike(rec.week7d) ||
     !isUsageLedgerBucketLike(rec.month30d) ||
+    (rec.quarter90d !== undefined && !isUsageLedgerBucketLike(rec.quarter90d)) ||
     !isUsageLedgerBucketLike(rec.all)
   ) {
     return null;

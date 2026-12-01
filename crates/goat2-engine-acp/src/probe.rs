@@ -296,14 +296,14 @@ pub async fn probe_instance_with(
     Ok(probe_provider(&factory).await)
 }
 
-/// Safe envelope for `probe_instance_full` (leaves >= 6 s margin under host `PROBE_DEADLINE = 30s`).
-const PROBE_FULL_ENVELOPE: std::time::Duration = std::time::Duration::from_secs(24);
+/// Safe envelope for `probe_instance_full` (leaves >= 6 s margin under host `PROBE_DEADLINE = 42s`).
+pub const PROBE_FULL_ENVELOPE: std::time::Duration = std::time::Duration::from_secs(36);
 /// Minimum remaining budget to attempt an optional usage fetch.
 const MIN_USAGE_BUDGET: std::time::Duration = std::time::Duration::from_secs(1);
 /// Maximum optional usage budget per provider.
-/// The agy CLI's `/usage` takes 2-5 s (agy 1.5.20); its own limit is 15 s.
-const ANTIGRAVITY_MAX_USAGE_BUDGET: std::time::Duration = std::time::Duration::from_secs(16);
-const GROK_MAX_USAGE_BUDGET: std::time::Duration = std::time::Duration::from_secs(6);
+/// `agy -p /usage` can take 14-20 s under macOS load; its `--print-timeout` is 25 s.
+pub const ANTIGRAVITY_MAX_USAGE_BUDGET: std::time::Duration = std::time::Duration::from_secs(28);
+const GROK_MAX_USAGE_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// `EngineFactory::probe_instance_full`: [probe_instance_with] plus provider-specific usage
 /// probes for Antigravity and Grok within a bounded envelope well under host `PROBE_DEADLINE`.
@@ -319,7 +319,22 @@ pub async fn probe_instance_full(
     let config = factory.probe_config().clone();
     match factory.flavor().driver() {
         "antigravity" => {
-            let probe = antigravity::check_antigravity_provider_with(&factory, &config, options);
+            let probe = {
+                let factory_for_probe = factory.clone();
+                let config_for_probe = config.clone();
+                let options_for_probe = options.clone();
+                tokio::task::spawn_blocking(move || {
+                    antigravity::check_antigravity_provider_with(
+                        &factory_for_probe,
+                        &config_for_probe,
+                        &options_for_probe,
+                    )
+                })
+                .await
+                .unwrap_or_else(|_| {
+                    antigravity::check_antigravity_provider_with(&factory, &config, options)
+                })
+            };
             let remaining = PROBE_FULL_ENVELOPE.saturating_sub(started.elapsed());
             let usage = if remaining < MIN_USAGE_BUDGET {
                 goat2_engine_api::ProbeUsageUpdate::Unchanged

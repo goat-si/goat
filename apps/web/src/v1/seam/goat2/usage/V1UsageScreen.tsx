@@ -219,7 +219,7 @@ export function V1UsageScreen({
       />
 
       <main className="min-h-0 flex-1 overflow-y-auto">
-        <WorkspacePageContainer width="wide" className="gap-6">
+        <WorkspacePageContainer width="expanded" className="max-w-7xl gap-6">
           {refreshError ? (
             <div
               role="alert"

@@ -40,7 +40,8 @@ use crate::remote_links::{
     HelloCheck, HelloError, PeerHello, RemoteLinks, WsConn, read_hello, start_cards,
 };
 use crate::ws::peer::{
-    PEER_CARDS_PATH, PEER_HOST_STATUS_PATH, PEER_MEMORY_PATH, PeerHostStatus, PeerIo,
+    PEER_CARDS_PATH, PEER_HOST_STATUS_PATH, PEER_MEMORY_PATH, PEER_USAGE_PATH, PeerHostStatus,
+    PeerHostUsage, PeerIo,
 };
 
 /// A refused node is tried again this much later (it stays refused until its binding is forgotten).
@@ -1146,6 +1147,104 @@ impl PenLinks {
             .unwrap_or_else(|_| {
                 Err(PeerStatusError::Unreachable(
                     "remote host status request timed out".into(),
+                ))
+            })
+    }
+
+    /// Fetch live [PeerHostUsage] over Pen 2 for a specific authorized `(pen_node_id, device_id)`.
+    pub async fn fetch_host_usage_for_member(
+        self: &Arc<Self>,
+        pen_node_id: &str,
+        device_id: &str,
+    ) -> Result<PeerHostUsage, PeerStatusError> {
+        let target = {
+            let held = self.members.lock().unwrap_or_else(|p| p.into_inner());
+            let Some(m) = held.get(pen_node_id) else {
+                return Err(PeerStatusError::NotFound);
+            };
+            ServiceTarget {
+                node_id: m.info.node_id.clone(),
+                noise_pub: m.info.noise_pub.clone(),
+            }
+        };
+        if self.bindings.node_of(device_id).as_deref() != Some(pen_node_id) {
+            return Err(PeerStatusError::NotFound);
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+        let run = async {
+            let _slot = self.links.gate().admit(DialRank::Direct).await;
+            let mut socket = dial_path(&self.transport, &target, PEER_USAGE_PATH)
+                .await
+                .map_err(|e| PeerStatusError::Unreachable(e.to_string()))?;
+            let check = HelloCheck {
+                expect_device: Some(device_id.to_owned()),
+            };
+            let hello = match read_hello(&mut socket, &check).await {
+                Ok(hello) => hello,
+                Err(HelloError::Identity) => {
+                    tracing::warn!(node = %pen_node_id, "usage peer hello refused: device id mismatch");
+                    self.alerts.raise(
+                        pen_node_id,
+                        device_id,
+                        Refusal::NodeChanged {
+                            before: device_id.to_owned(),
+                        },
+                        None,
+                    );
+                    self.on_link_identity_refused(pen_node_id);
+                    return Err(PeerStatusError::IdentityMismatch);
+                }
+                Err(HelloError::Version) => {
+                    self.on_link_version_mismatch(pen_node_id);
+                    return Err(PeerStatusError::VersionMismatch);
+                }
+                Err(e) => return Err(PeerStatusError::Unreachable(e.to_string())),
+            };
+            if !hello.hello.capabilities.iter().any(|c| c == "usage") {
+                return Err(PeerStatusError::Unsupported(
+                    "remote host does not advertise usage capability".into(),
+                ));
+            }
+            let payload_text = loop {
+                match socket.next().await {
+                    Some(Ok(Message::Text(text))) => break text,
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                    Some(Ok(Message::Close(_))) | None => {
+                        return Err(PeerStatusError::Unsupported(
+                            "remote host closed before returning usage snapshot".into(),
+                        ));
+                    }
+                    Some(Ok(_)) => continue,
+                    Some(Err(e)) => {
+                        return Err(PeerStatusError::Unreachable(e.to_string()));
+                    }
+                }
+            };
+            let usage: PeerHostUsage = serde_json::from_str(&payload_text).map_err(|_| {
+                PeerStatusError::Unsupported(
+                    "remote host returned an unreadable usage payload".into(),
+                )
+            })?;
+            if usage.machine.node_id != device_id {
+                tracing::warn!(node = %pen_node_id, "usage payload machine id did not match bound device id");
+                self.alerts.raise(
+                    pen_node_id,
+                    device_id,
+                    Refusal::NodeChanged {
+                        before: device_id.to_owned(),
+                    },
+                    None,
+                );
+                self.on_link_identity_refused(pen_node_id);
+                return Err(PeerStatusError::IdentityMismatch);
+            }
+            Ok(usage)
+        };
+        tokio::time::timeout_at(deadline, run)
+            .await
+            .unwrap_or_else(|_| {
+                Err(PeerStatusError::Unreachable(
+                    "remote host usage request timed out".into(),
                 ))
             })
     }

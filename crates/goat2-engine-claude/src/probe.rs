@@ -31,12 +31,12 @@ use crate::util;
 
 pub(crate) const MANIFEST: &str = include_str!("../data/model-manifest.claudeAgent.json");
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
-/// Total envelope for `probe_instance_full` (leaving >= 6 s margin under host `PROBE_DEADLINE = 30s`).
-const PROBE_FULL_ENVELOPE: Duration = Duration::from_secs(24);
+/// Total envelope for `probe_instance_full` (leaving >= 6 s margin under host `PROBE_DEADLINE = 42s`).
+const PROBE_FULL_ENVELOPE: Duration = Duration::from_secs(30);
 /// Minimum remaining budget to attempt the optional stdio control probe (`initialize` + `get_usage`).
 const MIN_CONTROL_BUDGET: Duration = Duration::from_secs(1);
 /// Maximum budget for the combined stdio `initialize` (+ optional `get_usage`) exchange.
-const MAX_CONTROL_BUDGET: Duration = Duration::from_secs(10);
+const MAX_CONTROL_BUDGET: Duration = Duration::from_secs(15);
 /// Maximum single stdout line length and total stdout bytes read during `get_usage` probe.
 const MAX_PROBE_LINE_BYTES: usize = 1024 * 1024;
 const MAX_PROBE_TOTAL_BYTES: usize = 2 * 1024 * 1024;

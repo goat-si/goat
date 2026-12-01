@@ -564,10 +564,11 @@ fn parse_usage_window(raw: &str, json: bool) -> Result<UsageLedgerWindow, ParseE
         "today" => Ok(UsageLedgerWindow::Today),
         "7d" | "week7d" => Ok(UsageLedgerWindow::Week7d),
         "30d" | "month30d" => Ok(UsageLedgerWindow::Month30d),
+        "90d" | "quarter90d" => Ok(UsageLedgerWindow::Quarter90d),
         "all" => Ok(UsageLedgerWindow::All),
         _ => Err(ParseError::new(
             "invalid_arguments",
-            format!("invalid --window value '{raw}'; expected today, 7d, 30d, or all"),
+            format!("invalid --window value '{raw}'; expected today, 7d, 30d, 90d, or all"),
             json,
         )),
     }

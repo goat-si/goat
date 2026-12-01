@@ -4,4 +4,4 @@ import type { UsageLedgerBucket } from "./UsageLedgerBucket.ts";
 /**
  * Multi-window Usage Ledger snapshot produced by the host.
  */
-export type UsageLedgerSnapshot = { generatedAt: string, today: UsageLedgerBucket, week7d: UsageLedgerBucket, month30d: UsageLedgerBucket, all: UsageLedgerBucket, };
+export type UsageLedgerSnapshot = { generatedAt: string, today: UsageLedgerBucket, week7d: UsageLedgerBucket, month30d: UsageLedgerBucket, quarter90d?: UsageLedgerBucket, all: UsageLedgerBucket, };

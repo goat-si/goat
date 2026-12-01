@@ -5644,6 +5644,22 @@ impl WsHost for Host {
         Some(self.inner.usage_ledger.query(refresh).await)
     }
 
+    async fn diagnostics_snapshot(
+        &self,
+        opts: crate::diagnostics::HostDiagnosticsOptions,
+    ) -> Option<crate::diagnostics::HostDiagnosticsSnapshot> {
+        let diag = self.inner.diagnostics.as_ref()?;
+        let status = crate::api::WsHost::host_status(self);
+        let (pressure, disk, admission) = match status {
+            Some(s) => (Some(s.pressure), Some(s.disk), Some(s.admission)),
+            None => (None, None, None),
+        };
+        Some(
+            diag.collect_snapshot(opts, pressure, disk, admission, Some(&self.inner.stall))
+                .await,
+        )
+    }
+
     fn assets(&self) -> Option<Arc<crate::assets::AssetService>> {
         Some(self.inner.assets.clone())
     }

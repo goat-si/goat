@@ -38,6 +38,7 @@ pub const MESH_CAP_MEMORY_SYNC: &str = goat2_mesh::memory_sync::MESH_CAP_MEMORY_
 pub const MESH_CAPABILITIES: [&str; 5] = [
     "cards",
     "host_status",
+    "usage",
     MESH_CAP_REMOTE_DISPATCH,
     MESH_CAP_REMOTE_DISPATCH_LINEAGE,
     MESH_CAP_MEMORY_SYNC,
@@ -64,6 +65,18 @@ pub const PEER_CARDS_PATH: &str = "/mesh/cards";
 
 /// The peer router's live host status RPC path (Pen 2 authenticated members only; never on UI listener).
 pub const PEER_HOST_STATUS_PATH: &str = "/mesh/host_status";
+
+/// The peer router's usage ledger RPC path (Pen 2 authenticated members only; never on UI listener).
+pub const PEER_USAGE_PATH: &str = "/mesh/usage";
+
+/// Usage ledger payload returned by a peer on [PEER_USAGE_PATH] right after `mesh_hello`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerHostUsage {
+    pub machine: goat2_contracts::MachineRef,
+    pub collected_at: String,
+    pub snapshot: goat2_contracts::UsageLedgerSnapshot,
+}
 
 /// Active thread counts reported by a host over Pen 2 peer status RPC.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -204,6 +217,7 @@ pub struct Peer {
 pub enum PeerCapability {
     ReadCards,
     ReadHostStatus,
+    ReadUsage,
     RemoteDispatch,
     MemorySync,
 }
@@ -242,6 +256,7 @@ impl PeerAccess {
         match capability {
             PeerCapability::ReadCards
             | PeerCapability::ReadHostStatus
+            | PeerCapability::ReadUsage
             | PeerCapability::RemoteDispatch
             | PeerCapability::MemorySync => {
                 node_id != self.self_id && self.members.borrow().contains(node_id)
@@ -387,6 +402,7 @@ pub fn peer_router(host: Arc<dyn WsHost>, access: Arc<PeerAccess>, options: WsOp
             PEER_HOST_STATUS_PATH,
             axum::routing::get(upgrade_host_status),
         )
+        .route(PEER_USAGE_PATH, axum::routing::get(upgrade_usage))
         .route(PEER_RPC_PATH, axum::routing::get(upgrade_rpc))
         .route(PEER_MEMORY_PATH, axum::routing::get(upgrade_memory))
         .with_state(PeerApp {
@@ -525,6 +541,98 @@ async fn host_status_connection(
         _ = tokio::time::timeout_at(deadline, send_both) => {}
         () = wait_host_status_revoked(&app.access, &peer.node_id, &mut members) => {
             tracing::info!(node = %peer.node_id, "peer lost host_status access mid-send: closing stream");
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(1), socket.close()).await;
+        }
+    }
+}
+
+async fn upgrade_usage(
+    State(app): State<PeerApp>,
+    ConnectInfo(PeerAddr(peer)): ConnectInfo<PeerAddr>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if !app
+        .access
+        .peer_may(&peer.node_id, PeerCapability::ReadUsage)
+    {
+        return axum::http::StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(machine) = app.host.this_machine() else {
+        tracing::warn!(
+            node = %peer.node_id,
+            "peer usage refused: this host's machine id is not known yet"
+        );
+        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    ws.max_message_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
+        .max_frame_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
+        .on_upgrade(move |socket| usage_connection(socket, app, peer, machine))
+}
+
+async fn wait_usage_revoked(
+    access: &PeerAccess,
+    node_id: &str,
+    members: &mut watch::Receiver<BTreeSet<String>>,
+) {
+    loop {
+        if !access.peer_may(node_id, PeerCapability::ReadUsage) {
+            return;
+        }
+        if members.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+async fn usage_connection(
+    mut socket: WebSocket,
+    app: PeerApp,
+    peer: Arc<Peer>,
+    machine: goat2_contracts::MachineRef,
+) {
+    let mut members = app.access.members.subscribe();
+    let deadline = tokio::time::Instant::now()
+        + std::time::Duration::from_secs(goat2_contracts::limits::MESH_HELLO_WAIT_SECS);
+    let hello = HostFrame::MeshHello {
+        hello: this_hello(),
+        machine: machine.clone(),
+    };
+    let Ok(hello_text) = serde_json::to_string(&hello) else {
+        let _ = socket.close().await;
+        return;
+    };
+    let send_both = async {
+        socket.send(Message::Text(hello_text.into())).await?;
+        let Some(snapshot) = app.host.query_usage(false).await else {
+            let _ = socket.close().await;
+            return Ok::<(), axum::Error>(());
+        };
+        let payload = PeerHostUsage {
+            machine,
+            collected_at: crate::util::now_rfc3339(),
+            snapshot,
+        };
+        let Ok(payload_text) = serde_json::to_string(&payload) else {
+            let _ = socket.close().await;
+            return Ok(());
+        };
+        if payload_text.len() > goat2_contracts::limits::HOST_FRAME_MAX_BYTES {
+            tracing::warn!(
+                node = %peer.node_id,
+                bytes = payload_text.len(),
+                "peer usage payload exceeded host frame cap"
+            );
+            let _ = socket.close().await;
+            return Ok(());
+        }
+        socket.send(Message::Text(payload_text.into())).await?;
+        let _ = socket.close().await;
+        Ok::<(), axum::Error>(())
+    };
+    tokio::select! {
+        _ = tokio::time::timeout_at(deadline, send_both) => {}
+        () = wait_usage_revoked(&app.access, &peer.node_id, &mut members) => {
+            tracing::info!(node = %peer.node_id, "peer lost usage access mid-send: closing stream");
             let _ = tokio::time::timeout(std::time::Duration::from_secs(1), socket.close()).await;
         }
     }

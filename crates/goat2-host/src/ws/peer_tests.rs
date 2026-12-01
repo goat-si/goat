@@ -310,3 +310,45 @@ async fn peer_host_status_serves_members_only_and_is_absent_on_ui_listener() {
     assert_eq!(status2["machine"]["nodeId"], "this-host", "{status2}");
 }
 
+/// Pen fleet usage RPC: `/mesh/usage` serves mesh_hello + PeerHostUsage only to current members,
+/// refuses self and non-members, and is absent (404) on the UI listener.
+#[tokio::test]
+async fn peer_usage_serves_members_only_and_is_absent_on_ui_listener() {
+    let (_dir, host, url) = setup().await;
+    let http = url
+        .replace("ws://", "http://")
+        .replace("/ws", crate::ws::peer::PEER_USAGE_PATH);
+    let ui_status = reqwest::Client::new()
+        .get(http)
+        .bearer_auth("secret")
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(ui_status, 404);
+
+    let access = PeerAccess::new("self");
+    access.set_members(members(&["self", "p"]));
+    assert!(!access.peer_may("self", PeerCapability::ReadUsage));
+    assert!(!access.peer_may("stranger", PeerCapability::ReadUsage));
+    assert!(access.peer_may("p", PeerCapability::ReadUsage));
+    let streams = serve(&host, &access);
+    assert!(
+        dial(&streams, "self", crate::ws::peer::PEER_USAGE_PATH)
+            .await
+            .is_err()
+    );
+    assert!(
+        dial(&streams, "stranger", crate::ws::peer::PEER_USAGE_PATH)
+            .await
+            .is_err()
+    );
+    let mut ws = dial(&streams, "p", crate::ws::peer::PEER_USAGE_PATH)
+        .await
+        .unwrap();
+    let usage = next_frame(&mut ws).await.expect("PeerHostUsage frame");
+    assert_eq!(usage["machine"]["nodeId"], "this-host", "{usage}");
+    assert!(usage["snapshot"]["quarter90d"].is_object(), "{usage}");
+    assert_eq!(next_frame(&mut ws).await, None, "stream closes after usage");
+}
+

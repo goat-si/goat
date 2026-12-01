@@ -655,6 +655,7 @@ export class FakeHost implements Transport {
       today,
       week7d,
       month30d,
+      quarter90d: { ...month30d, window: "quarter90d" },
       all: { ...month30d, window: "all" },
     };
   }

@@ -458,6 +458,13 @@ fn parses_usage_command_and_formats_output() {
         }
     );
     assert_eq!(
+        parse_slice(&["usage", "--window=90d"]).unwrap().command,
+        CliCommand::Usage {
+            window: UsageLedgerWindow::Quarter90d,
+            refresh: false,
+        }
+    );
+    assert_eq!(
         parse_slice(&["usage", "--window", "all"]).unwrap().command,
         CliCommand::Usage {
             window: UsageLedgerWindow::All,

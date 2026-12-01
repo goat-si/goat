@@ -80,6 +80,7 @@ fn sample_snapshot() -> UsageLedgerSnapshot {
         },
         week_7d: empty_bucket(UsageLedgerWindow::Week7d),
         month_30d: empty_bucket(UsageLedgerWindow::Month30d),
+        quarter_90d: Some(empty_bucket(UsageLedgerWindow::Quarter90d)),
         all: empty_bucket(UsageLedgerWindow::All),
     }
 }

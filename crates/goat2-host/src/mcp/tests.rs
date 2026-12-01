@@ -852,6 +852,14 @@ impl McpHost for Fake {
         self.routes.lock().unwrap().push("host.status");
         SurfaceResult::ok(json!({}))
     }
+    async fn mcp_host_diagnostics(
+        &self,
+        _: &api::Caller,
+        _: api::HostDiagnosticsArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("host.diagnostics");
+        SurfaceResult::ok(json!({}))
+    }
     async fn authorize_queued_run_start(
         &self,
         caller: &api::Caller,
@@ -1664,6 +1672,9 @@ fn registry_examples_decode() {
                     serde_json::from_value::<api::QueuedRunStartArgs>(a).map(|_| ())
                 }
                 "host.status" => serde_json::from_value::<api::HostStatusArgs>(a).map(|_| ()),
+                "host.diagnostics" => {
+                    serde_json::from_value::<api::HostDiagnosticsArgs>(a).map(|_| ())
+                }
                 "environment.settings_read" => {
                     serde_json::from_value::<api::EnvironmentSettingsReadArgs>(a).map(|_| ())
                 }
@@ -1980,6 +1991,7 @@ fn registry_schema_fields_match_structs() {
             "thread.interrupt" => fields::<api::ThreadInterruptArgs>(e),
             "queued_run.start" => fields::<api::QueuedRunStartArgs>(e),
             "host.status" => fields::<api::HostStatusArgs>(e),
+            "host.diagnostics" => fields::<api::HostDiagnosticsArgs>(e),
             "environment.settings_read" => fields::<api::EnvironmentSettingsReadArgs>(e),
             "environment.settings_update" => fields::<api::EnvironmentSettingsUpdateArgs>(e),
             "environment.usage" => fields::<api::EnvironmentUsageArgs>(e),
@@ -2244,6 +2256,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "bot.notes_read"
                 | "bot.notes_change"
                 | "host.status"
+                | "host.diagnostics"
                 | "environment.settings_read"
                 | "environment.settings_update"
                 | "environment.usage"

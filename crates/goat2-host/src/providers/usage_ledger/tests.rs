@@ -961,3 +961,1208 @@ fn forked_and_subagent_codex_rollouts_suppress_copied_burst_and_keep_child_sessi
     assert_eq!(snap.all.totals.event_count, 3);
     assert_eq!(snap.all.totals.total_tokens, 1250 + 600 + 480);
 }
+
+#[test]
+fn quarter_90d_window_boundaries_and_wire_round_trip() {
+    let now = parse_utc("2026-12-01T12:00:00Z");
+    // Exactly 90 days before 2026-12-01T12:00:00Z is 2026-09-02T12:00:00Z.
+    let at_90d = parse_utc("2026-09-02T12:00:00Z");
+    let before_90d = parse_utc("2026-09-02T11:59:59Z");
+    let in_45d = parse_utc("2026-10-17T12:00:00Z");
+
+    assert!(window_contains(UsageWindow::Quarter90d, Some(at_90d), now));
+    assert!(!window_contains(
+        UsageWindow::Quarter90d,
+        Some(before_90d),
+        now
+    ));
+    assert!(!window_contains(UsageWindow::Month30d, Some(in_45d), now));
+    assert!(window_contains(UsageWindow::Quarter90d, Some(in_45d), now));
+
+    let tokens = TokenCounts {
+        input_tokens: 1_000,
+        cache_read_tokens: 500,
+        output_tokens: 200,
+        ..Default::default()
+    };
+    let events = vec![
+        UsageEvent {
+            provider: UsageProvider::Codex,
+            model: "gpt-5.4".to_owned(),
+            session_id: "s-45d".to_owned(),
+            dedup_key: None,
+            timestamp: Some(in_45d),
+            tokens,
+            reported_cost_usd: None,
+        },
+        UsageEvent {
+            provider: UsageProvider::Claude,
+            model: "claude-sonnet-4-6".to_owned(),
+            session_id: "s-at90d".to_owned(),
+            dedup_key: None,
+            timestamp: Some(at_90d),
+            tokens,
+            reported_cost_usd: None,
+        },
+        UsageEvent {
+            provider: UsageProvider::Gemini,
+            model: "gemini-2.5-pro".to_owned(),
+            session_id: "s-before90d".to_owned(),
+            dedup_key: None,
+            timestamp: Some(before_90d),
+            tokens,
+            reported_cost_usd: None,
+        },
+    ];
+
+    let snap = build_snapshot(&events, now);
+    assert_eq!(snap.today.totals.event_count, 0);
+    assert_eq!(snap.week_7d.totals.event_count, 0);
+    assert_eq!(snap.month_30d.totals.event_count, 0);
+    assert_eq!(snap.quarter_90d.totals.event_count, 2);
+    assert_eq!(snap.all.totals.event_count, 3);
+
+    // Wire conversion populates quarter90d and survives JSON round-trip cleanly.
+    let wire = to_wire_snapshot(&snap);
+    let q90 = wire.quarter_90d.as_ref().expect("wire quarter90d present");
+    assert_eq!(q90.window, goat2_contracts::UsageLedgerWindow::Quarter90d);
+    assert_eq!(q90.totals.event_count, 2);
+
+    let json = serde_json::to_string(&wire).expect("serialize wire snapshot");
+    assert!(json.contains("\"quarter90d\""));
+    let decoded: goat2_contracts::UsageLedgerSnapshot =
+        serde_json::from_str(&json).expect("deserialize wire snapshot");
+    assert_eq!(decoded, wire);
+}
+
+#[test]
+fn scans_gemini_antigravity_opencode_json_sqlite_and_cursor_logs() {
+    use rusqlite::Connection;
+
+    let tmp = TempDir::new().expect("tempdir");
+    let home = tmp.path().join("home");
+    let data = tmp.path().join("data");
+
+    // 1. Gemini CLI: chat JSON under tmp/<hash>/chats/*.json + JSONL under sessions/ + unrelated settings.json.
+    let gemini_chats = home
+        .join(".gemini")
+        .join("tmp")
+        .join("proj-a")
+        .join("chats");
+    let gemini_sessions = home.join(".gemini").join("sessions");
+    fs::create_dir_all(&gemini_chats).unwrap();
+    fs::create_dir_all(&gemini_sessions).unwrap();
+    fs::write(
+        home.join(".gemini").join("settings.json"),
+        r#"{"theme":"dark"}"#,
+    )
+    .unwrap();
+    fs::write(
+        gemini_chats.join("chat-001.json"),
+        r#"{
+            "sessionId": "gem-chat-1",
+            "messages": [
+                {"id": "u1", "type": "user", "content": "hi"},
+                {
+                    "id": "m1",
+                    "type": "gemini",
+                    "model": "gemini-2.5-pro",
+                    "timestamp": "2026-11-30T10:00:00Z",
+                    "tokens": {"input": 1000, "cached": 400, "output": 200, "thoughts": 80}
+                },
+                {
+                    "id": "m1",
+                    "type": "gemini",
+                    "model": "gemini-2.5-pro",
+                    "timestamp": "2026-11-30T10:00:05Z",
+                    "tokens": {"input": 1000, "cached": 400, "output": 250, "thoughts": 100}
+                }
+            ]
+        }"#,
+    )
+    .unwrap();
+    fs::write(
+        gemini_sessions.join("gem-run.jsonl"),
+        concat!(
+            r#"{"id":"m2","sessionId":"gem-jsonl-1","model":"gemini-2.5-flash","timestamp":"2026-11-30T10:10:00Z","usageMetadata":{"promptTokenCount":500,"cachedContentTokenCount":100,"candidatesTokenCount":120,"thoughtsTokenCount":30}}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+
+    // 2. Antigravity: both ~/.antigravity/*.jsonl AND ~/.gemini/antigravity/*.jsonl (must stay Antigravity, not Gemini!).
+    let ag_primary = home.join(".antigravity").join("logs");
+    let ag_secondary = home.join(".gemini").join("antigravity");
+    fs::create_dir_all(&ag_primary).unwrap();
+    fs::create_dir_all(&ag_secondary).unwrap();
+    fs::write(
+        ag_primary.join("run.jsonl"),
+        concat!(
+            r#"{"id":"ag-1","conversationId":"conv-1","model":"gemini-3-pro","timestamp":"2026-11-30T10:15:00Z","usage":{"inputTokens":300,"cacheReadTokens":100,"outputTokens":80,"reasoningTokens":20}}"#,
+            "\n",
+            r#"{"id":"ag-1","conversationId":"conv-1","model":"gemini-3-pro","timestamp":"2026-11-30T10:15:02Z","usage":{"inputTokens":300,"cacheReadTokens":100,"outputTokens":120,"reasoningTokens":40}}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        ag_secondary.join("extra.jsonl"),
+        concat!(
+            r#"{"id":"ag-2","sessionId":"conv-2","model":"claude-sonnet-4-6","timestamp":"2026-11-30T10:16:00Z","tokenUsage":{"input_tokens":200,"output_tokens":50},"reportedCostUsd":0.012}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+
+    // 3. OpenCode: real SQLite opencode.db + legacy JSON under storage/message/**/*.json (including overlapping dedup ID!).
+    let opencode_root = home.join(".local").join("share").join("opencode");
+    let opencode_legacy = opencode_root.join("storage").join("message").join("ses-1");
+    fs::create_dir_all(&opencode_legacy).unwrap();
+    let db_path = opencode_root.join("opencode.db");
+    {
+        let conn = Connection::open(&db_path).expect("create opencode.db");
+        conn.execute(
+            "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT)",
+            [],
+        )
+        .unwrap();
+        // Paid model with cost=0 -> reported_cost_usd ignored (None), estimated from pricing catalog!
+        conn.execute(
+            "INSERT INTO message (id, session_id, time_created, data) VALUES (?1, ?2, ?3, ?4)",
+            (
+                "oc-paid-1",
+                "oc-sess-1",
+                1_796_034_000_000i64,
+                r#"{"id":"oc-paid-1","role":"assistant","model":{"id":"gpt-5.4","providerID":"openai"},"tokens":{"input":1000,"output":200,"reasoning":50,"cache":{"read":500,"write":100}},"cost":0,"time":{"created":1796034000000}}"#,
+            ),
+        )
+        .unwrap();
+        // Free OpenCode gateway model ending in -free with cost=0 -> reported_cost_usd = Some(0.0)!
+        conn.execute(
+            "INSERT INTO message (id, session_id, time_created, data) VALUES (?1, ?2, ?3, ?4)",
+            (
+                "oc-free-1",
+                "oc-sess-1",
+                1_796_034_060_000i64,
+                r#"{"id":"oc-free-1","role":"assistant","modelID":"qwen-coder-free","providerID":"opencode","tokens":{"input":400,"output":100,"reasoning":0,"cache":{"read":0,"write":0}},"cost":0}"#,
+            ),
+        )
+        .unwrap();
+        // User role row -> must be ignored.
+        conn.execute(
+            "INSERT INTO message (id, session_id, time_created, data) VALUES (?1, ?2, ?3, ?4)",
+            (
+                "oc-user-1",
+                "oc-sess-1",
+                1_796_034_070_000i64,
+                r#"{"id":"oc-user-1","role":"user","modelID":"gpt-5.4","tokens":{"input":9999,"output":0}}"#,
+            ),
+        )
+        .unwrap();
+    }
+    // Legacy JSON: one duplicate of oc-paid-1 (must deduplicate!) and one distinct legacy message with explicit positive cost.
+    fs::write(
+        opencode_legacy.join("oc-paid-1.json"),
+        r#"{"id":"oc-paid-1","sessionID":"oc-sess-1","role":"assistant","modelID":"gpt-5.4","providerID":"openai","tokens":{"input":1000,"output":200,"reasoning":50,"cache":{"read":500,"write":100}},"cost":0,"time":{"created":1796034000000}}"#,
+    )
+    .unwrap();
+    fs::write(
+        opencode_legacy.join("oc-legacy-2.json"),
+        r#"{"id":"oc-legacy-2","sessionID":"oc-sess-2","role":"assistant","modelID":"claude-sonnet-4-6","providerID":"anthropic","tokens":{"input":500,"output":150,"reasoning":0,"cache":{"read":200,"write":50}},"cost":0.025,"time":{"created":"2026-11-30T10:20:00Z"}}"#,
+    )
+    .unwrap();
+
+    // 4. Cursor: usage/**/*.jsonl, sessions/**/*.jsonl, direct .jsonl (and ignored extensions/*.jsonl).
+    let cursor_root = home.join(".cursor");
+    fs::create_dir_all(cursor_root.join("usage")).unwrap();
+    fs::create_dir_all(cursor_root.join("sessions")).unwrap();
+    fs::create_dir_all(cursor_root.join("extensions").join("some-ext")).unwrap();
+    fs::write(
+        cursor_root.join("usage").join("events.jsonl"),
+        concat!(
+            r#"{"id":"cur-1","sessionId":"cur-s1","model":"claude-sonnet-4-6","timestamp":"2026-11-30T10:30:00Z","inputTokens":600,"cacheReadTokens":300,"cacheWriteTokens":100,"outputTokens":150,"reasoningTokens":25,"costUsd":0.015}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        cursor_root.join("sessions").join("s2.jsonl"),
+        concat!(
+            r#"{"requestId":"cur-2","session_id":"cur-s2","model":"gpt-5.4-mini","timestamp":"2026-11-30T10:31:00Z","input_tokens":400,"output_tokens":100}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        cursor_root
+            .join("extensions")
+            .join("some-ext")
+            .join("ignored.jsonl"),
+        r#"{"inputTokens":99999,"outputTokens":99999,"model":"gpt-5.4"}"#,
+    )
+    .unwrap();
+
+    let mut ledger = UsageLedger::open(UsageLedgerConfig::new(&home, Some(data)));
+    let stats = ledger.scan().expect("scan all providers");
+    assert_eq!(stats.files_discovered, 9); // 2 gemini + 2 ag + 1 oc db + 2 oc json + 2 cursor
+    assert_eq!(stats.files_scanned, 9);
+
+    // Second scan with no changes skips every file (including SQLite DB and JSON files!).
+    let stats2 = ledger.scan().expect("second scan");
+    assert_eq!(stats2.files_skipped_unchanged, 9);
+    assert_eq!(stats2.files_scanned, 0);
+    assert_eq!(stats2.bytes_read, 0);
+
+    let now = parse_utc("2026-11-30T12:00:00Z");
+    let snap = ledger.snapshot_at(now);
+
+    // Verify Gemini:
+    //   m1 (merged max): input=1000-400=600, cached=400, output=250, thoughts=100 (total=1350)
+    //   m2: input=500-100=400, cached=100, output=120, thoughts=30 (total=650)
+    let gem = snap
+        .all
+        .by_provider
+        .iter()
+        .find(|r| r.provider == UsageProvider::Gemini)
+        .expect("gemini row");
+    assert_eq!(gem.aggregate.event_count, 2);
+    assert_eq!(gem.aggregate.input_tokens, 1000);
+    assert_eq!(gem.aggregate.cache_read_tokens, 500);
+    assert_eq!(gem.aggregate.output_tokens, 370);
+    assert_eq!(gem.aggregate.reasoning_tokens, 130);
+    assert_eq!(gem.aggregate.total_tokens, 2000);
+
+    // Verify Antigravity: ag-1 (deduped max: 300/100/120/40) + ag-2 (200/0/50/0, reported=0.012)
+    let ag = snap
+        .all
+        .by_provider
+        .iter()
+        .find(|r| r.provider == UsageProvider::Antigravity)
+        .expect("antigravity row");
+    assert_eq!(ag.aggregate.event_count, 2);
+    assert_eq!(ag.aggregate.input_tokens, 500);
+    assert_eq!(ag.aggregate.cache_read_tokens, 100);
+    assert_eq!(ag.aggregate.output_tokens, 170);
+    assert_eq!(ag.aggregate.reasoning_tokens, 40);
+    assert_approx(ag.aggregate.reported_cost_usd.unwrap(), 0.012);
+
+    // Verify OpenCode: 3 unique logical events (oc-paid-1 deduped across DB + JSON, oc-free-1, oc-legacy-2)
+    let oc = snap
+        .all
+        .by_provider
+        .iter()
+        .find(|r| r.provider == UsageProvider::OpenCode)
+        .expect("opencode row");
+    assert_eq!(oc.aggregate.event_count, 3);
+    assert_eq!(oc.aggregate.input_tokens, 1000 + 400 + 500);
+    assert_eq!(oc.aggregate.cache_read_tokens, 500 + 200);
+    assert_eq!(oc.aggregate.cache_write_tokens, 100 + 50);
+    assert_eq!(oc.aggregate.output_tokens, 200 + 100 + 150);
+    assert_eq!(oc.aggregate.reasoning_tokens, 50);
+    // Reported cost: oc-free-1 (0.0) + oc-legacy-2 (0.025) = 0.025; oc-paid-1 (cost=0) ignored -> priced via catalog!
+    assert_approx(oc.aggregate.reported_cost_usd.unwrap(), 0.025);
+    assert_eq!(oc.aggregate.priced_event_count, 3);
+    assert_eq!(oc.aggregate.unpriced_event_count, 0);
+
+    // Verify Cursor: cur-1 + cur-2 (extensions/ignored.jsonl NOT included!)
+    let cur = snap
+        .all
+        .by_provider
+        .iter()
+        .find(|r| r.provider == UsageProvider::Cursor)
+        .expect("cursor row");
+    assert_eq!(cur.aggregate.event_count, 2);
+    assert_eq!(cur.aggregate.input_tokens, 1000);
+    assert_eq!(cur.aggregate.cache_read_tokens, 300);
+    assert_eq!(cur.aggregate.cache_write_tokens, 100);
+    assert_eq!(cur.aggregate.output_tokens, 250);
+    assert_eq!(cur.aggregate.reasoning_tokens, 25);
+    assert_approx(cur.aggregate.reported_cost_usd.unwrap(), 0.015);
+
+    // Verify wire snapshot maps all new providers accurately.
+    let wire = to_wire_snapshot(&snap);
+    let wire_providers: std::collections::HashSet<&str> = wire
+        .all
+        .by_provider
+        .iter()
+        .map(|r| r.provider.as_str())
+        .collect();
+    assert!(wire_providers.contains("gemini"));
+    assert!(wire_providers.contains("antigravity"));
+    assert!(wire_providers.contains("opencode"));
+    assert!(wire_providers.contains("cursor"));
+}
+
+#[test]
+fn new_provider_scanners_are_fail_safe_on_corrupt_files_and_escaping_symlinks() {
+    use rusqlite::Connection;
+
+    let tmp = TempDir::new().expect("tempdir");
+    let home = tmp.path().join("home");
+    let outside = tmp.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+
+    // Corrupt Gemini chat JSON + truncated JSONL.
+    let gem_chats = home.join(".gemini").join("tmp").join("x").join("chats");
+    fs::create_dir_all(&gem_chats).unwrap();
+    fs::write(gem_chats.join("corrupt.json"), "{not-valid-json").unwrap();
+    fs::write(
+        home.join(".gemini").join("truncated.jsonl"),
+        "{\"id\":\"partial\"",
+    )
+    .unwrap();
+
+    // OpenCode: non-SQLite garbage `.db`, valid SQLite DB without `message` table, and corrupt legacy JSON.
+    let oc_root = home.join(".local").join("share").join("opencode");
+    let oc_legacy = oc_root.join("storage").join("message");
+    fs::create_dir_all(&oc_legacy).unwrap();
+    fs::write(
+        oc_root.join("opencode-corrupt.db"),
+        b"not a sqlite database at all",
+    )
+    .unwrap();
+    {
+        let conn = Connection::open(oc_root.join("opencode-notable.db")).unwrap();
+        conn.execute("CREATE TABLE unrelated (id INTEGER)", [])
+            .unwrap();
+    }
+    fs::write(oc_legacy.join("broken.json"), "{{{").unwrap();
+
+    // Cursor: one valid line alongside one corrupt line.
+    let cursor_usage = home.join(".cursor").join("usage");
+    fs::create_dir_all(&cursor_usage).unwrap();
+    fs::write(
+        cursor_usage.join("mixed.jsonl"),
+        concat!(
+            "this is corrupt json\n",
+            r#"{"id":"ok-1","model":"gpt-5.4","timestamp":"2026-11-30T10:00:00Z","inputTokens":100,"outputTokens":50}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+
+    // Symlinks escaping provider roots must be ignored on Unix.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let secret_jsonl = outside.join("secret.jsonl");
+        fs::write(
+            &secret_jsonl,
+            r#"{"id":"escaped","model":"gpt-5.4","inputTokens":99999,"outputTokens":1}"#,
+        )
+        .unwrap();
+        let _ = symlink(&secret_jsonl, cursor_usage.join("escape.jsonl"));
+        let _ = symlink(&secret_jsonl, home.join(".gemini").join("escape.jsonl"));
+        let secret_json = outside.join("secret.json");
+        fs::write(
+            &secret_json,
+            r#"{"id":"escaped-oc","role":"assistant","modelID":"gpt-5.4","tokens":{"input":99999,"output":1}}"#,
+        )
+        .unwrap();
+        let _ = symlink(&secret_json, oc_legacy.join("escape.json"));
+    }
+
+    let mut ledger = UsageLedger::in_memory(UsageLedgerConfig::new(&home, None));
+    let stats = ledger.scan_without_save();
+    assert!(stats.malformed_lines_skipped >= 3);
+
+    // Valid Cursor event still scanned cleanly despite corrupt neighbors across all providers!
+    let snap = ledger.snapshot_at(parse_utc("2026-11-30T12:00:00Z"));
+    assert_eq!(snap.all.totals.event_count, 1);
+    assert_eq!(snap.all.totals.total_tokens, 150);
+    assert_eq!(snap.all.by_provider[0].provider, UsageProvider::Cursor);
+}
+
+#[tokio::test]
+async fn pricing_catalog_remote_refresh_cache_ttl_corrupt_fallback_and_service_overrides() {
+    use std::collections::BTreeMap;
+    use std::time::Duration;
+
+    struct StaticFetcher(Result<String, String>);
+    impl PricingFetcher for StaticFetcher {
+        fn fetch(&self, _url: &str) -> Result<String, String> {
+            self.0.clone()
+        }
+    }
+
+    let tmp = TempDir::new().expect("tempdir");
+    let home = tmp.path().join("home");
+    let data = tmp.path().join("data");
+    fs::create_dir_all(&data).unwrap();
+
+    // Seed a corrupt cache file -> must fall back cleanly to pinned offline defaults.
+    let cache_path = data.join("usage-pricing-cache.json");
+    fs::write(&cache_path, "corrupt-pricing-cache").unwrap();
+
+    // Seed a Cursor log referencing both a pinned model (gpt-5.4) and a newly-added LiteLLM model.
+    let cursor_usage = home.join(".cursor").join("usage");
+    fs::create_dir_all(&cursor_usage).unwrap();
+    let now_ts = Utc::now().to_rfc3339();
+    fs::write(
+        cursor_usage.join("pricing.jsonl"),
+        format!(
+            "{{\"id\":\"p1\",\"model\":\"gpt-5.4\",\"timestamp\":\"{now_ts}\",\"inputTokens\":1000000,\"outputTokens\":0}}\n\
+             {{\"id\":\"p2\",\"model\":\"future-litellm-model\",\"timestamp\":\"{now_ts}\",\"inputTokens\":1000000,\"outputTokens\":0}}\n"
+        ),
+    )
+    .unwrap();
+
+    let cfg = UsageLedgerConfig::new(&home, Some(data.clone()));
+    let service = UsageLedgerService::with_refresh_interval(cfg.clone(), Duration::from_secs(60));
+
+    // Corrupt cache ignored -> pinned defaults apply: gpt-5.4 = $2.50, future-litellm-model unpriced.
+    let initial_status = service.pricing_status();
+    assert!(initial_status.pinned_models > 40);
+    assert_eq!(initial_status.cached_models, 0);
+    assert!(initial_status.cache_stale);
+
+    let snap1 = service.query(true).await;
+    assert_approx(snap1.all.totals.effective_cost_usd, 2.50);
+    assert_eq!(snap1.all.totals.priced_event_count, 1);
+    assert_eq!(snap1.all.totals.unpriced_event_count, 1);
+
+    // Refresh remote LiteLLM catalog -> persists atomically to cache_path and updates snapshot!
+    let fetcher = StaticFetcher(Ok(r#"{
+        "gpt-5.4": { "input_cost_per_token": 0.000004, "output_cost_per_token": 0.000020 },
+        "future-litellm-model": { "input_cost_per_token": 0.0000015, "output_cost_per_token": 0.000006 }
+    }"#
+    .to_owned()));
+    let refreshed = service
+        .refresh_pricing_with("https://example.invalid/litellm.json", &fetcher)
+        .expect("remote refresh succeeds");
+    assert_eq!(refreshed, 2);
+
+    let loaded_cache = PricingCacheFile::load(&cache_path).expect("persisted cache loads");
+    assert!(loaded_cache.is_fresh(Utc::now(), Duration::from_secs(3600)));
+    assert!(!loaded_cache.is_fresh(
+        loaded_cache.fetched_at + chrono::Duration::hours(25),
+        Duration::from_secs(24 * 3600)
+    ));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&cache_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    let post_refresh_status = service.pricing_status();
+    assert_eq!(post_refresh_status.cached_models, 2);
+    assert!(!post_refresh_status.cache_stale);
+
+    // Snapshot immediately reflects refreshed prices: $4.00 + $1.50 = $5.50.
+    let snap2 = service.snapshot();
+    assert_approx(snap2.all.totals.effective_cost_usd, 5.50);
+    assert_eq!(snap2.all.totals.priced_event_count, 2);
+    assert_eq!(snap2.all.totals.unpriced_event_count, 0);
+
+    // Set per-host override for gpt-5.4 ($10.00/M) -> beats remote cache AND persists to disk!
+    let mut overrides = BTreeMap::new();
+    overrides.insert(
+        "gpt-5.4".to_owned(),
+        ModelPriceOverride {
+            input_per_million: 10.0,
+            output_per_million: 40.0,
+            cache_read_per_million: None,
+            cache_write_per_million: None,
+            cache_write_1h_per_million: None,
+            reasoning_per_million: None,
+        },
+    );
+    service
+        .set_pricing_overrides(overrides)
+        .expect("set host override");
+    let snap3 = service.snapshot();
+    // $10.00 (override) + $1.50 (remote cache) = $11.50.
+    assert_approx(snap3.all.totals.effective_cost_usd, 11.50);
+    assert_eq!(service.pricing_status().override_models, 1);
+
+    // Invalid override rejected without changing current snapshot.
+    let mut bad = BTreeMap::new();
+    bad.insert(
+        "gpt-5.4".to_owned(),
+        ModelPriceOverride {
+            input_per_million: -5.0,
+            output_per_million: 1.0,
+            cache_read_per_million: None,
+            cache_write_per_million: None,
+            cache_write_1h_per_million: None,
+            reasoning_per_million: None,
+        },
+    );
+    assert!(service.set_pricing_overrides(bad).is_err());
+    assert_approx(service.snapshot().all.totals.effective_cost_usd, 11.50);
+
+    // Reopening a fresh ledger from the same data dir preserves both cached LiteLLM catalog AND overrides.
+    let reopened = UsageLedger::open(cfg);
+    assert_eq!(reopened.pricing_status().cached_models, 2);
+    assert_eq!(reopened.pricing_status().override_models, 1);
+    assert_approx(
+        reopened
+            .pricing_catalog()
+            .lookup("gpt-5.4")
+            .unwrap()
+            .input_per_million,
+        10.0,
+    );
+
+    service.shutdown();
+}
+
+#[test]
+fn fleet_usage_rollup_recomputes_weighted_cache_hit_rate_handles_unreachable_and_caps_sessions() {
+    use goat2_contracts::{
+        MachineRef, UsageLedgerAggregate as WireAggregate, UsageLedgerBucket as WireBucket,
+        UsageLedgerDailyRow as WireDailyRow, UsageLedgerModelRow as WireModelRow,
+        UsageLedgerProvider as WireProvider, UsageLedgerProviderRow as WireProviderRow,
+        UsageLedgerSessionRow as WireSessionRow, UsageLedgerSnapshot as WireSnapshot,
+        UsageLedgerWindow as WireWindow,
+    };
+
+    fn make_agg(
+        events: u64,
+        input: u64,
+        cache_read: u64,
+        cache_write: u64,
+        output: u64,
+        cost: f64,
+        reported: Option<f64>,
+    ) -> WireAggregate {
+        let total_input = input + cache_read + cache_write;
+        WireAggregate {
+            event_count: events,
+            input_tokens: input,
+            cache_read_tokens: cache_read,
+            cache_write_tokens: cache_write,
+            output_tokens: output,
+            reasoning_tokens: 0,
+            total_tokens: total_input + output,
+            cache_hit_rate: if total_input == 0 {
+                0.0
+            } else {
+                cache_read as f64 / total_input as f64
+            },
+            estimated_cost_usd: cost,
+            reported_cost_usd: reported,
+            effective_cost_usd: reported.unwrap_or(cost),
+            priced_event_count: events,
+            unpriced_event_count: 0,
+        }
+    }
+
+    // Host A: 90% cache hit rate on small traffic (10 fresh + 90 cached = 100 input).
+    let agg_a = make_agg(1, 10, 90, 0, 50, 0.01, None);
+    // Host B: 10% cache hit rate on large traffic (9000 fresh + 1000 cached = 10000 input).
+    let agg_b = make_agg(2, 9_000, 1_000, 0, 500, 0.25, Some(0.30));
+
+    // Prove merge_wire_aggregates computes exact weighted ratio 1090 / 10100 (NOT naive mean 0.50!).
+    let merged_agg = merge_wire_aggregates(&[&agg_a, &agg_b]);
+    assert_eq!(merged_agg.event_count, 3);
+    assert_eq!(merged_agg.input_tokens, 9_010);
+    assert_eq!(merged_agg.cache_read_tokens, 1_090);
+    assert_eq!(merged_agg.total_tokens, 10_650);
+    assert_approx(merged_agg.cache_hit_rate, 1_090.0 / 10_100.0);
+    assert_approx(merged_agg.estimated_cost_usd, 0.26);
+    assert_approx(merged_agg.reported_cost_usd.unwrap(), 0.30);
+    assert_approx(merged_agg.effective_cost_usd, 0.31);
+
+    // Build 35 sessions on Host A and 30 sessions on Host B (5 overlapping => 60 unique > MAX_WIRE_SESSIONS=50).
+    let mut sessions_a = Vec::new();
+    for i in 0..35u64 {
+        sessions_a.push(WireSessionRow {
+            provider: WireProvider::Codex,
+            session_id: format!("sess-{i:03}"),
+            models: vec!["gpt-5.4".to_owned()],
+            first_seen: Some(format!("2026-11-30T08:{:02}:00Z", i % 60)),
+            last_seen: Some(format!("2026-11-30T09:{:02}:00Z", i % 60)),
+            aggregate: agg_a.clone(),
+        });
+    }
+    let mut sessions_b = Vec::new();
+    for i in 30..60u64 {
+        sessions_b.push(WireSessionRow {
+            provider: WireProvider::Codex,
+            session_id: format!("sess-{i:03}"),
+            models: vec!["gpt-5.4-mini".to_owned()],
+            first_seen: Some(format!("2026-11-30T07:{:02}:00Z", i % 60)),
+            last_seen: Some(format!("2026-11-30T10:{:02}:00Z", i % 60)),
+            aggregate: agg_b.clone(),
+        });
+    }
+
+    let bucket_a = WireBucket {
+        window: WireWindow::Quarter90d,
+        totals: agg_a.clone(),
+        by_provider: vec![WireProviderRow {
+            provider: WireProvider::Codex,
+            aggregate: agg_a.clone(),
+        }],
+        by_model: vec![WireModelRow {
+            provider: WireProvider::Codex,
+            model: "gpt-5.4".to_owned(),
+            aggregate: agg_a.clone(),
+        }],
+        by_day: vec![WireDailyRow {
+            day: "2026-11-30".to_owned(),
+            provider: WireProvider::Codex,
+            aggregate: agg_a.clone(),
+        }],
+        by_session: sessions_a,
+    };
+    let bucket_b = WireBucket {
+        window: WireWindow::Quarter90d,
+        totals: agg_b.clone(),
+        by_provider: vec![WireProviderRow {
+            provider: WireProvider::Codex,
+            aggregate: agg_b.clone(),
+        }],
+        by_model: vec![WireModelRow {
+            provider: WireProvider::Codex,
+            model: "gpt-5.4-mini".to_owned(),
+            aggregate: agg_b.clone(),
+        }],
+        by_day: vec![WireDailyRow {
+            day: "2026-11-30".to_owned(),
+            provider: WireProvider::Codex,
+            aggregate: agg_b.clone(),
+        }],
+        by_session: sessions_b,
+    };
+
+    let make_snap = |q90: WireBucket| -> WireSnapshot {
+        let mut s = empty_wire_snapshot();
+        s.quarter_90d = Some(q90.clone());
+        s.all = WireBucket {
+            window: WireWindow::All,
+            ..q90
+        };
+        s
+    };
+
+    let hosts = vec![
+        FleetHostUsageEntry {
+            host: Some("node-a".to_owned()),
+            machine: MachineRef {
+                node_id: "node-a".to_owned(),
+                name: "Node A".to_owned(),
+            },
+            reachability: FleetUsageReachability::Reachable,
+            error: None,
+            generated_at: Some("2026-11-30T12:00:00Z".to_owned()),
+            bucket: None,
+            snapshot: Some(make_snap(bucket_a)),
+        },
+        FleetHostUsageEntry {
+            host: Some("node-b".to_owned()),
+            machine: MachineRef {
+                node_id: "node-b".to_owned(),
+                name: "Node B".to_owned(),
+            },
+            reachability: FleetUsageReachability::Reachable,
+            error: None,
+            generated_at: Some("2026-11-30T12:00:00Z".to_owned()),
+            bucket: None,
+            snapshot: Some(make_snap(bucket_b)),
+        },
+        FleetHostUsageEntry {
+            host: Some("node-offline".to_owned()),
+            machine: MachineRef {
+                node_id: "node-offline".to_owned(),
+                name: "Node Offline".to_owned(),
+            },
+            reachability: FleetUsageReachability::Unreachable,
+            error: Some("connection refused".to_owned()),
+            generated_at: None,
+            bucket: None,
+            snapshot: None,
+        },
+        FleetHostUsageEntry {
+            host: Some("node-legacy".to_owned()),
+            machine: MachineRef {
+                node_id: "node-legacy".to_owned(),
+                name: "Node Legacy".to_owned(),
+            },
+            reachability: FleetUsageReachability::Unsupported,
+            error: Some("usage ledger RPC unavailable".to_owned()),
+            generated_at: None,
+            bucket: None,
+            snapshot: None,
+        },
+    ];
+
+    let rollup = build_fleet_rollup(
+        "2026-11-30T12:00:00Z".to_owned(),
+        Some(WireWindow::Quarter90d),
+        hosts,
+        1,
+    );
+
+    assert_eq!(rollup.reachable_hosts, 2);
+    assert_eq!(rollup.unreachable_hosts, 1);
+    assert_eq!(rollup.omitted_hosts, 1);
+    assert_eq!(rollup.hosts.len(), 4);
+    assert_eq!(rollup.hosts[2].error.as_deref(), Some("connection refused"));
+    assert_eq!(
+        rollup.hosts[3].reachability,
+        FleetUsageReachability::Unsupported
+    );
+
+    let combined = rollup
+        .combined_bucket
+        .as_ref()
+        .expect("combined quarter90d bucket");
+    assert_eq!(combined.window, WireWindow::Quarter90d);
+    assert_approx(combined.totals.cache_hit_rate, 1_090.0 / 10_100.0);
+    assert_eq!(combined.by_provider.len(), 1);
+    assert_eq!(combined.by_model.len(), 2);
+    // Higher effective cost model (gpt-5.4-mini $0.30) sorts before gpt-5.4 ($0.01).
+    assert_eq!(combined.by_model[0].model, "gpt-5.4-mini");
+    assert_eq!(combined.by_model[1].model, "gpt-5.4");
+    assert_eq!(combined.by_day.len(), 1);
+    assert_eq!(combined.by_session.len(), MAX_WIRE_SESSIONS);
+    // Most recent session (sess-059 at 10:59) sorts first!
+    assert_eq!(combined.by_session[0].session_id, "sess-059");
+    // Shared session sess-030 merged both models sorted & min first_seen / max last_seen!
+    let shared = combined
+        .by_session
+        .iter()
+        .find(|s| s.session_id == "sess-030")
+        .expect("shared sess-030 present");
+    assert_eq!(
+        shared.models,
+        vec!["gpt-5.4".to_owned(), "gpt-5.4-mini".to_owned()]
+    );
+    assert_eq!(shared.first_seen.as_deref(), Some("2026-11-30T07:30:00Z"));
+    assert_eq!(shared.last_seen.as_deref(), Some("2026-11-30T10:30:00Z"));
+    assert_eq!(shared.aggregate.event_count, 3);
+
+    // Combined snapshot also preserves quarter90d.
+    let combined_snap = rollup
+        .combined_snapshot
+        .as_ref()
+        .expect("combined snapshot");
+    assert_eq!(
+        combined_snap
+            .quarter_90d
+            .as_ref()
+            .unwrap()
+            .totals
+            .event_count,
+        3
+    );
+}
+
+#[test]
+fn antigravity_sqlite_wal_protobuf_reads_live_wal_dedups_and_avoids_thinking_double_count() {
+    use rusqlite::Connection;
+
+    fn encode_varint(mut v: u64, out: &mut Vec<u8>) {
+        loop {
+            let mut byte = (v & 0x7f) as u8;
+            v >>= 7;
+            if v != 0 {
+                byte |= 0x80;
+            }
+            out.push(byte);
+            if v == 0 {
+                break;
+            }
+        }
+    }
+
+    fn encode_varint_field(field_num: u32, val: u64, out: &mut Vec<u8>) {
+        encode_varint(u64::from(field_num) << 3, out);
+        encode_varint(val, out);
+    }
+
+    fn encode_bytes_field(field_num: u32, payload: &[u8], out: &mut Vec<u8>) {
+        encode_varint((u64::from(field_num) << 3) | 2, out);
+        encode_varint(payload.len() as u64, out);
+        out.extend_from_slice(payload);
+    }
+
+    fn encode_timestamp(secs: i64, nanos: u32) -> Vec<u8> {
+        let mut buf = Vec::new();
+        encode_varint_field(1, secs as u64, &mut buf);
+        if nanos > 0 {
+            encode_varint_field(2, u64::from(nanos), &mut buf);
+        }
+        buf
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn encode_step_metadata(
+        created_secs: i64,
+        completed_secs: Option<i64>,
+        model_enum: u64,
+        input_tokens: u64,
+        total_output_tokens: u64,
+        cache_write_tokens: u64,
+        cache_read_tokens: u64,
+        response_id: Option<&str>,
+        reasoning_tokens: u64,
+        response_output_tokens: u64,
+    ) -> Vec<u8> {
+        let mut usage = Vec::new();
+        encode_varint_field(1, model_enum, &mut usage);
+        encode_varint_field(2, input_tokens, &mut usage);
+        encode_varint_field(3, total_output_tokens, &mut usage);
+        encode_varint_field(4, cache_write_tokens, &mut usage);
+        encode_varint_field(5, cache_read_tokens, &mut usage);
+        if let Some(rid) = response_id {
+            encode_bytes_field(7, rid.as_bytes(), &mut usage);
+        }
+        encode_varint_field(9, reasoning_tokens, &mut usage);
+        encode_varint_field(10, response_output_tokens, &mut usage);
+
+        let mut meta = Vec::new();
+        encode_bytes_field(1, &encode_timestamp(created_secs, 0), &mut meta);
+        if let Some(comp) = completed_secs {
+            encode_bytes_field(8, &encode_timestamp(comp, 0), &mut meta);
+        }
+        encode_bytes_field(9, &usage, &mut meta);
+        meta
+    }
+
+    fn encode_gen_metadata(field_num: u32, model_display_name: &str) -> Vec<u8> {
+        let mut inner = Vec::new();
+        encode_bytes_field(field_num, model_display_name.as_bytes(), &mut inner);
+        let mut outer = Vec::new();
+        encode_bytes_field(1, &inner, &mut outer);
+        outer
+    }
+
+    let tmp = TempDir::new().expect("tempdir");
+    let home = tmp.path().join("home");
+    let data = tmp.path().join("data");
+
+    let primary_dir = home
+        .join(".gemini")
+        .join("antigravity")
+        .join("conversations");
+    let cli_dir = home
+        .join(".gemini")
+        .join("antigravity-cli")
+        .join("conversations");
+    let instance_dir = data
+        .join("providers")
+        .join("antigravity")
+        .join("profile-a")
+        .join("conversations");
+    fs::create_dir_all(&primary_dir).unwrap();
+    fs::create_dir_all(&cli_dir).unwrap();
+    fs::create_dir_all(&instance_dir).unwrap();
+
+    let now = parse_utc("2026-11-30T12:00:00Z");
+    let ten_days_ago = parse_utc("2026-11-20T10:00:00Z").timestamp();
+    let today_completed = parse_utc("2026-11-30T11:00:00Z").timestamp();
+
+    // 1. Primary WAL-mode DB kept open with wal_autocheckpoint=0 so rows live ONLY in `-wal`!
+    let live_db_path = primary_dir.join("conv-live.db");
+    let live_conn = Connection::open(&live_db_path).expect("open live WAL db");
+    live_conn
+        .execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA wal_autocheckpoint=0;
+             CREATE TABLE steps (id INTEGER PRIMARY KEY, metadata BLOB, gen_metadata BLOB);",
+        )
+        .unwrap();
+
+    // Row 1: field 3 = 1000 == field 9 (300 thinking) + field 10 (700 visible response).
+    // created_at is 10 days ago, completed_at is today -> MUST appear in Today bucket!
+    let meta_1 = encode_step_metadata(
+        ten_days_ago,
+        Some(today_completed),
+        42,
+        1_000,
+        1_000,
+        200,
+        500,
+        Some("resp-001"),
+        300,
+        700,
+    );
+    let gen_1 = encode_gen_metadata(21, "Gemini 4 Neon");
+    live_conn
+        .execute(
+            "INSERT INTO steps (metadata, gen_metadata) VALUES (?1, ?2)",
+            (&meta_1, &gen_1),
+        )
+        .unwrap();
+
+    // Row 2: zero tokens with no response_id -> MUST be skipped!
+    let meta_zero = encode_step_metadata(today_completed, None, 42, 0, 0, 0, 0, None, 0, 0);
+    live_conn
+        .execute(
+            "INSERT INTO steps (metadata, gen_metadata) VALUES (?1, NULL)",
+            (&meta_zero,),
+        )
+        .unwrap();
+
+    // Row 3: truncated/corrupt protobuf blob -> MUST fail safely without panicking!
+    let corrupt_blob: &[u8] = &[
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    ];
+    live_conn
+        .execute(
+            "INSERT INTO steps (metadata, gen_metadata) VALUES (?1, ?2)",
+            (corrupt_blob, corrupt_blob),
+        )
+        .unwrap();
+
+    // Verify `-wal` actually exists and is non-empty (live uncheckpointed WAL frames).
+    let wal_path = primary_dir.join("conv-live.db-wal");
+    assert!(wal_path.exists() && fs::metadata(&wal_path).unwrap().len() > 0);
+
+    // 2. Duplicate DB under `<data_dir>/providers/antigravity/profile-a/conversations/`
+    // containing the exact same `field 7` ("resp-001") -> MUST deduplicate to 1 event!
+    {
+        let dup_conn = Connection::open(instance_dir.join("conv-dup.db")).unwrap();
+        dup_conn
+            .execute_batch(
+                "CREATE TABLE steps (id INTEGER PRIMARY KEY, metadata BLOB, gen_metadata BLOB);",
+            )
+            .unwrap();
+        dup_conn
+            .execute(
+                "INSERT INTO steps (metadata, gen_metadata) VALUES (?1, ?2)",
+                (&meta_1, &gen_1),
+            )
+            .unwrap();
+    }
+
+    // 3. CLI DB under `<home>/.gemini/antigravity-cli/conversations/` using field 19 ("Orchestrator").
+    {
+        let cli_conn = Connection::open(cli_dir.join("conv-cli.db")).unwrap();
+        cli_conn
+            .execute_batch(
+                "CREATE TABLE steps (id INTEGER PRIMARY KEY, metadata BLOB, gen_metadata BLOB);",
+            )
+            .unwrap();
+        let meta_2 = encode_step_metadata(
+            today_completed,
+            Some(today_completed),
+            7,
+            500,
+            400,
+            0,
+            100,
+            Some("resp-002"),
+            150,
+            250,
+        );
+        let gen_2 = encode_gen_metadata(19, "Orchestrator");
+        cli_conn
+            .execute(
+                "INSERT INTO steps (metadata, gen_metadata) VALUES (?1, ?2)",
+                (&meta_2, &gen_2),
+            )
+            .unwrap();
+    }
+
+    let mut ledger = UsageLedger::open(UsageLedgerConfig::new(&home, Some(data)));
+    let stats = ledger.scan().expect("initial WAL scan");
+    assert_eq!(stats.files_discovered, 3);
+    assert_eq!(stats.files_scanned, 3);
+
+    // Must be classified strictly under Antigravity (never Gemini).
+    let snap = ledger.snapshot_at(now);
+    assert!(
+        snap.all
+            .by_provider
+            .iter()
+            .all(|r| r.provider == UsageProvider::Antigravity)
+    );
+    // Both resp-001 (deduped across 2 DBs!) and resp-002 fall into Today (completed_at preferred).
+    assert_eq!(snap.today.totals.event_count, 2);
+    assert_eq!(snap.all.totals.event_count, 2);
+
+    // Check resp-001 ("Gemini 4 Neon") token non-overlap and exact cost (ZERO thinking double-count!):
+    // input=1000, cache_read=500, cache_write=200, output=700, reasoning=300 => total=2700 (NOT 3000!).
+    let neon = snap
+        .today
+        .by_model
+        .iter()
+        .find(|m| m.model == "Gemini 4 Neon")
+        .expect("Gemini 4 Neon row");
+    assert_eq!(neon.aggregate.event_count, 1);
+    assert_eq!(neon.aggregate.input_tokens, 1_000);
+    assert_eq!(neon.aggregate.cache_read_tokens, 500);
+    assert_eq!(neon.aggregate.cache_write_tokens, 200);
+    assert_eq!(neon.aggregate.output_tokens, 700);
+    assert_eq!(neon.aggregate.reasoning_tokens, 300);
+    assert_eq!(
+        neon.aggregate.output_tokens + neon.aggregate.reasoning_tokens,
+        1_000
+    );
+    assert_eq!(neon.aggregate.total_tokens, 2_700);
+    // gemini-4-neon: in=$2.00, cr=$0.20, cw=$2.00, out=$12.00, reasoning=$12.00 per 1M:
+    // (1000*2 + 500*0.2 + 200*2 + 700*12 + 300*12) / 1e6 = 14500 / 1e6 = 0.0145 USD.
+    assert_approx(neon.aggregate.effective_cost_usd, 0.0145);
+
+    // Check resp-002 ("Orchestrator" -> gemini-pro-orchestrator: in=$2.00, cr=$0.20, out=$12.00):
+    let orch = snap
+        .today
+        .by_model
+        .iter()
+        .find(|m| m.model == "Orchestrator")
+        .expect("Orchestrator row");
+    assert_eq!(orch.aggregate.output_tokens, 250);
+    assert_eq!(orch.aggregate.reasoning_tokens, 150);
+    assert_eq!(orch.aggregate.total_tokens, 1_000);
+    // (500*2 + 100*0.2 + 250*12 + 150*12) / 1e6 = 5820 / 1e6 = 0.00582 USD.
+    assert_approx(orch.aggregate.effective_cost_usd, 0.00582);
+
+    // Second scan with no WAL changes skips all 3 DBs.
+    let stats_noop = ledger.scan().expect("noop WAL scan");
+    assert_eq!(stats_noop.files_skipped_unchanged, 3);
+    assert_eq!(stats_noop.files_scanned, 0);
+
+    // Commit a NEW row into the live `-wal` WITHOUT checkpointing the main `.db` file!
+    let meta_3 = encode_step_metadata(
+        today_completed,
+        Some(today_completed + 60),
+        42,
+        200,
+        100,
+        0,
+        0,
+        Some("resp-003"),
+        40,
+        60,
+    );
+    live_conn
+        .execute(
+            "INSERT INTO steps (metadata, gen_metadata) VALUES (?1, ?2)",
+            (&meta_3, &gen_1),
+        )
+        .unwrap();
+
+    // WAL stamp change MUST trigger rescan and pick up resp-003 immediately!
+    let stats_wal_update = ledger.scan().expect("live WAL update scan");
+    assert_eq!(stats_wal_update.files_scanned, 1);
+    assert_eq!(stats_wal_update.events_added, 1);
+
+    let snap2 = ledger.snapshot_at(now);
+    assert_eq!(snap2.today.totals.event_count, 3);
+    drop(live_conn);
+}
+
+#[test]
+fn scans_cursor_acp_store_db_grok_jsonl_and_display_name_pricing_aliases() {
+    use rusqlite::Connection;
+
+    // 1. Verify display-name normalization and aliases resolve cleanly in both pinned table and catalog.
+    let catalog = PricingCatalog::default_offline();
+    for (display, canonical) in [
+        ("Gemini 4 Neon", "gemini-4-neon"),
+        ("Gemini 4 Carbon", "gemini-4-carbon"),
+        ("Gemini 4 Hydrogen", "gemini-4-hydrogen"),
+        ("Orchestrator", "gemini-pro-orchestrator"),
+        (
+            "Gemini Pro Orchestrator Neon",
+            "gemini-pro-orchestrator-neon",
+        ),
+        (
+            "Gemini Pro Orchestrator Argon",
+            "gemini-pro-orchestrator-argon",
+        ),
+    ] {
+        assert_eq!(
+            lookup_pricing(display).map(|p| p.canonical_model),
+            Some(canonical),
+            "pinned lookup failed for display name `{display}`"
+        );
+        assert_eq!(
+            catalog.lookup(display).map(|p| p.canonical_model),
+            Some(canonical.to_owned()),
+            "catalog lookup failed for display name `{display}`"
+        );
+    }
+
+    // 2. Cursor acp-sessions/*/store.db + Grok ~/.grok/**/*.jsonl end-to-end scan.
+    let tmp = TempDir::new().expect("tempdir");
+    let home = tmp.path().join("home");
+
+    let cursor_acp_dir = home
+        .join(".cursor")
+        .join("acp-sessions")
+        .join("cursor-acp-42");
+    fs::create_dir_all(&cursor_acp_dir).unwrap();
+    {
+        let conn = Connection::open(cursor_acp_dir.join("store.db")).unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             CREATE TABLE blobs (id TEXT PRIMARY KEY, created_at TEXT, data TEXT);
+             CREATE TABLE turns (id TEXT PRIMARY KEY, model TEXT, timestamp TEXT, input_tokens INTEGER, cache_read_tokens INTEGER, output_tokens INTEGER, reasoning_tokens INTEGER, cost_usd REAL);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO blobs (id, created_at, data) VALUES (?1, ?2, ?3)",
+            (
+                "blob-1",
+                "2026-11-30T10:00:00Z",
+                r#"{"model":"claude-sonnet-4-6","usage":{"inputTokens":400,"cacheReadTokens":100,"outputTokens":80}}"#,
+            ),
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO turns (id, model, timestamp, input_tokens, cache_read_tokens, output_tokens, reasoning_tokens, cost_usd) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            (
+                "turn-1",
+                "gpt-5.4",
+                "2026-11-30T10:05:00Z",
+                300i64,
+                50i64,
+                90i64,
+                10i64,
+                0.005f64,
+            ),
+        )
+        .unwrap();
+    }
+
+    let grok_dir = home.join(".grok").join("sessions");
+    fs::create_dir_all(&grok_dir).unwrap();
+    fs::write(
+        grok_dir.join("grok-1.jsonl"),
+        concat!(
+            r#"{"id":"gk-1","sessionId":"grok-sess-1","model":"grok-4","timestamp":"2026-11-30T10:10:00Z","usage":{"prompt_tokens":1000,"prompt_tokens_details":{"cached_tokens":300},"completion_tokens":200,"completion_tokens_details":{"reasoning_tokens":50},"total_tokens":1200}}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+
+    let mut ledger = UsageLedger::in_memory(UsageLedgerConfig::new(&home, None));
+    let stats = ledger.scan_without_save();
+    assert_eq!(stats.files_discovered, 2);
+    assert_eq!(stats.files_scanned, 2);
+
+    let snap = ledger.snapshot_at(parse_utc("2026-11-30T12:00:00Z"));
+
+    let cur = snap
+        .today
+        .by_provider
+        .iter()
+        .find(|r| r.provider == UsageProvider::Cursor)
+        .expect("cursor row");
+    assert_eq!(cur.aggregate.event_count, 2);
+    assert_eq!(cur.aggregate.input_tokens, 700);
+    assert_eq!(cur.aggregate.cache_read_tokens, 150);
+    assert_eq!(cur.aggregate.output_tokens, 170);
+    assert_eq!(cur.aggregate.reasoning_tokens, 10);
+    assert_approx(cur.aggregate.reported_cost_usd.unwrap(), 0.005);
+
+    let grok = snap
+        .today
+        .by_provider
+        .iter()
+        .find(|r| r.provider == UsageProvider::Grok)
+        .expect("grok row");
+    assert_eq!(grok.aggregate.event_count, 1);
+    assert_eq!(grok.aggregate.input_tokens, 700);
+    assert_eq!(grok.aggregate.cache_read_tokens, 300);
+    assert_eq!(grok.aggregate.output_tokens, 150);
+    assert_eq!(grok.aggregate.reasoning_tokens, 50);
+    assert_eq!(grok.aggregate.total_tokens, 1_200);
+    assert_eq!(grok.aggregate.priced_event_count, 1);
+}

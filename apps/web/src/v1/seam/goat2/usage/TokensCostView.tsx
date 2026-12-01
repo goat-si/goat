@@ -61,11 +61,14 @@ const RANGE_OPTIONS: ReadonlyArray<{ readonly value: UsageLedgerRange; readonly 
   { value: "today", label: "Today" },
   { value: "7d", label: "7d" },
   { value: "30d", label: "30d" },
+  { value: "90d", label: "90d" },
   { value: "all", label: "All" },
 ];
 
 function isUsageLedgerRange(value: string | undefined): value is UsageLedgerRange {
-  return value === "today" || value === "7d" || value === "30d" || value === "all";
+  return (
+    value === "today" || value === "7d" || value === "30d" || value === "90d" || value === "all"
+  );
 }
 
 function isLedgerBreakdown(
@@ -415,7 +418,7 @@ export function TokensCostView({
         <>
           <section
             aria-label="Usage overview"
-            className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,18rem)_minmax(0,1fr)] lg:items-start"
+            className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,20rem)_minmax(0,1fr)] xl:grid-cols-[minmax(0,22rem)_minmax(0,1fr)] lg:items-start"
           >
             <div className="flex min-w-0 flex-col gap-4">
               <div className="flex flex-col gap-1">

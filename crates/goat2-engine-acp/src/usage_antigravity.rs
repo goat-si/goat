@@ -35,8 +35,8 @@ use crate::probe::ProbeConfig;
 
 /// The first agy release whose `-p /usage --output-format json` answer was verified.
 pub const MIN_USAGE_VERSION: (u64, u64, u64) = (1, 5, 20);
-/// The CLI's own time limit for the usage command.
-pub const PRINT_TIMEOUT: &str = "15s";
+/// The CLI's own time limit for the usage command (allows slow responses under host load).
+pub const PRINT_TIMEOUT: &str = "25s";
 /// The arguments of the usage command.
 pub fn usage_args() -> Vec<String> {
     [
@@ -51,7 +51,7 @@ pub fn usage_args() -> Vec<String> {
     .to_vec()
 }
 /// How long `agy --version` may take.
-const VERSION_TIMEOUT: Duration = Duration::from_secs(4);
+const VERSION_TIMEOUT: Duration = Duration::from_secs(6);
 /// Versions read per binary (resolved path, modified time, length): one `--version` per installed
 /// binary instead of one per probe (cc-02 review P3). At most [MAX_CACHED_VERSIONS].
 type BinaryKey = (std::path::PathBuf, std::time::SystemTime, u64);
@@ -598,5 +598,82 @@ mod tests {
         )
         .await;
         assert!(matches!(second, UsageRun::Windows(_)), "{second:?}");
+    }
+
+    #[test]
+    fn antigravity_usage_budget_and_print_timeout_accommodate_loaded_hosts() {
+        assert_eq!(PRINT_TIMEOUT, "25s");
+        let args = usage_args();
+        let timeout_idx = args
+            .iter()
+            .position(|a| a == "--print-timeout")
+            .expect("--print-timeout flag present");
+        assert_eq!(args.get(timeout_idx + 1).map(String::as_str), Some("25s"));
+        assert!(
+            crate::probe::ANTIGRAVITY_MAX_USAGE_BUDGET >= Duration::from_secs(28),
+            "usage budget must exceed PRINT_TIMEOUT"
+        );
+        assert!(
+            crate::probe::PROBE_FULL_ENVELOPE >= Duration::from_secs(36),
+            "probe envelope must leave room for status check plus full usage budget"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn slow_usage_cli_succeeds_within_extended_budget_and_fails_when_budget_too_small() {
+        let dir = tempfile::tempdir().unwrap();
+        let json_path = dir.path().join("usage.json");
+        let ready_path = dir.path().join("ready");
+        std::fs::write(&json_path, recorded().to_string()).unwrap();
+        // Script signals startup via ready_path, waits briefly, then prints valid usage JSON.
+        let agy = fake_agy(
+            dir.path(),
+            "1.5.21",
+            &format!(
+                "touch '{}'; sleep 0.35; cat '{}'",
+                ready_path.display(),
+                json_path.display()
+            ),
+        );
+        let env = env_for(dir.path());
+
+        // First call with generous budget succeeds (and caches --version).
+        let ok_run = run_usage_with(
+            &agy,
+            &env,
+            None,
+            Duration::from_secs(10),
+            Duration::from_secs(6),
+        )
+        .await;
+        let UsageRun::Windows(windows) = ok_run else {
+            panic!("expected Windows within generous budget, got {ok_run:?}");
+        };
+        assert_eq!(windows.len(), 4);
+        assert!(ready_path.exists());
+
+        // Now test a slower CLI that signals readiness then sleeps past a tight budget.
+        let slow_ready = dir.path().join("slow-ready");
+        let slow_agy = fake_agy(
+            dir.path(),
+            "1.5.21",
+            &format!(
+                "touch '{}'; sleep 10; cat '{}'",
+                slow_ready.display(),
+                json_path.display()
+            ),
+        );
+        // Warm the version cache first so the tight budget tests the usage invocation cleanly.
+        let _ = cli_version(&slow_agy, &env, None, Duration::from_secs(10)).await;
+        let tight = run_usage_with(
+            &slow_agy,
+            &env,
+            None,
+            Duration::from_millis(400),
+            Duration::from_secs(6),
+        )
+        .await;
+        assert_eq!(tight, UsageRun::Failed);
     }
 }

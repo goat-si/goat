@@ -32,7 +32,7 @@ use crate::probe::{ProbeConfig, effective_command};
 /// v1 `GROK_USAGE_URL` (`packages/provider-grok/src/server/usageLimits.ts:24`).
 pub const GROK_USAGE_URL: &str = "https://cli-chat-proxy.grok.com/v1/billing?format=credits";
 
-const DEFAULT_TIMEOUT: Duration = Duration::from_secs(6);
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 
 /// v1 `usageLimits.ts:95-110`: alternate-auth env vars that select another deployment/account.

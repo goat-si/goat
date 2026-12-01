@@ -1117,6 +1117,7 @@ async fn execute_usage(data_dir: &Path, window: UsageLedgerWindow, refresh: bool
         UsageLedgerWindow::Today => &snapshot.today,
         UsageLedgerWindow::Week7d => &snapshot.week_7d,
         UsageLedgerWindow::Month30d => &snapshot.month_30d,
+        UsageLedgerWindow::Quarter90d => snapshot.quarter_90d.as_ref().unwrap_or(&snapshot.all),
         UsageLedgerWindow::All => &snapshot.all,
     };
 

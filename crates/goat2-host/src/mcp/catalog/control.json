@@ -86,9 +86,9 @@
   {
     "path": "environment.usage",
     "name": "goat_environment_usage",
-    "summary": "Read local CLI token and cost usage from the host Usage Ledger.",
-    "description": "Read aggregated token and estimated/reported USD cost usage across local Codex and Claude CLI session logs (plus any directly recorded host usage events). Pass window ('today', 'week7d', 'month30d', or 'all') to inspect one bucket, or omit window for the full multi-window snapshot. Set refresh to true to force an incremental rescan before returning.",
-    "guide": "Read aggregated local token and USD cost usage from this machine's Usage Ledger. Omit window to receive all four windows (today, week7d, month30d, all) plus generatedAt, or pass window to receive that single bucket plus generatedAt. Pass refresh=true to force an incremental rescan before answering.",
+    "summary": "Read local or Pen fleet CLI token and cost usage from the host Usage Ledger.",
+    "description": "Read aggregated token and USD cost usage across local provider CLI logs or Pen 2 mesh hosts. Pass window ('today', 'week7d', 'month30d', 'quarter90d', 'all'), fleet=true for a multi-host rollup, or host for one remote machine.",
+    "guide": "Read aggregated token and USD cost usage from this machine's Usage Ledger or across the Pen 2 fleet. Omit window for all windows (today, week7d, month30d, quarter90d, all), or pass window for a single bucket. Pass fleet=true for a multi-host Pen rollup, or host naming one authorized remote machine. Cannot combine fleet=true with host.",
     "effect": "read",
     "requires": "either",
     "hostRoutable": false,
@@ -98,27 +98,37 @@
       "properties": {
         "window": {
           "type": "string",
-          "enum": ["today", "week7d", "month30d", "all"],
+          "enum": ["today", "week7d", "month30d", "quarter90d", "all"],
           "description": "Optional time window bucket to return. Omit for the full multi-window snapshot."
         },
         "refresh": {
           "type": "boolean",
           "description": "When true, run an incremental Usage Ledger rescan before returning."
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Optional authorized remote machine device id, Pen node id, or unique name (or 'local'). Cannot be combined with fleet=true."
+        },
+        "fleet": {
+          "type": "boolean",
+          "description": "When true, aggregate usage across this host and all bound Pen 2 mesh peers."
         }
       },
       "required": []
     },
     "examples": [
       {
-        "title": "Read today's usage summary",
+        "title": "Read 90-day fleet usage rollup",
         "args": {
-          "window": "today",
-          "refresh": false
+          "window": "quarter90d",
+          "fleet": true
         }
       }
     ],
     "annotations": {
-      "title": "Read host usage ledger",
+      "title": "Read host or fleet usage ledger",
       "idempotentHint": true,
       "openWorldHint": false
     }

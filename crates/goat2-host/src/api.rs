@@ -496,6 +496,14 @@ pub trait WsHost: Send + Sync + 'static {
         let _ = refresh;
         None
     }
+    /// One-shot host diagnostics snapshot (`GET /diagnostics`, `host.diagnostics`); None when unavailable.
+    async fn diagnostics_snapshot(
+        &self,
+        opts: crate::diagnostics::HostDiagnosticsOptions,
+    ) -> Option<crate::diagnostics::HostDiagnosticsSnapshot> {
+        let _ = opts;
+        None
+    }
     /// Resolves the bound device id for an authenticated Pen 2 `pen_node_id`, when known.
     fn peer_device_id(&self, _pen_node_id: &str) -> Option<String> {
         None
@@ -1316,6 +1324,24 @@ pub struct HostStatusArgs {
     pub placement: Option<HostStatusPlacementArgs>,
 }
 
+/// `host.diagnostics` (`goat_host_diagnostics`) arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HostDiagnosticsArgs {
+    #[serde(default)]
+    pub include_logs: Option<bool>,
+    #[serde(default)]
+    pub log_limit: Option<usize>,
+    #[serde(default)]
+    pub min_log_level: Option<crate::diagnostics::HostLogLevel>,
+    #[serde(default)]
+    pub log_category: Option<String>,
+    #[serde(default)]
+    pub rescan_strays: Option<bool>,
+    #[serde(default)]
+    pub rescan_storage: Option<bool>,
+}
+
 /// `thread.send_attachments` (v1 tools.ts:73-93). `threadId` absent or the caller's own thread;
 /// any other thread answers not_available (lane E: moving an upload between threads would take two
 /// thread locks).
@@ -1346,6 +1372,10 @@ pub struct EnvironmentUsageArgs {
     pub window: Option<goat2_contracts::UsageLedgerWindow>,
     #[serde(default)]
     pub refresh: Option<bool>,
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub fleet: Option<bool>,
 }
 
 /// `environment.settings_update` (`goat_environment_settings_update`) arguments.
@@ -1742,6 +1772,21 @@ pub trait McpHost: Send + Sync + 'static {
             ErrorCode::Unavailable,
             "not_supported",
             "host.status is not supported here",
+            false,
+        )
+    }
+    /// `host.diagnostics` (`goat_host_diagnostics`): read-only local host health, stalls, strays,
+    /// storage usage, and structured redacted `host.jsonl` tail.
+    async fn mcp_host_diagnostics(
+        &self,
+        caller: &Caller,
+        args: HostDiagnosticsArgs,
+    ) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "host.diagnostics is not supported here",
             false,
         )
     }

@@ -320,6 +320,9 @@ crate::open_enum! {
         Codex => "codex",
         Claude => "claude",
         Gemini => "gemini",
+        Antigravity => "antigravity",
+        OpenCode => "opencode",
+        Cursor => "cursor",
         Grok => "grok",
         Other => "other",
     }
@@ -332,6 +335,7 @@ pub enum UsageLedgerWindow {
     Today,
     Week7d,
     Month30d,
+    Quarter90d,
     All,
 }
 
@@ -461,5 +465,12 @@ pub struct UsageLedgerSnapshot {
     pub week_7d: UsageLedgerBucket,
     #[serde(rename = "month30d")]
     pub month_30d: UsageLedgerBucket,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "quarter90d"
+    )]
+    #[ts(optional)]
+    pub quarter_90d: Option<UsageLedgerBucket>,
     pub all: UsageLedgerBucket,
 }

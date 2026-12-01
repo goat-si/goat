@@ -1,9 +1,9 @@
 //! Time-window filtering and grouped usage aggregation for the Usage Ledger.
 //!
 //! Aggregates normalized [`UsageEvent`] deltas into [`UsageBucketReport`]s across
-//! four windows (`Today`, `Week7d`, `Month30d`, `All`), grouping totals overall as
-//! well as by provider, `(provider, model)`, and `(provider, session_id)` with
-//! deterministic ordering.
+//! five windows (`Today`, `Week7d`, `Month30d`, `Quarter90d`, `All`), grouping totals
+//! overall as well as by provider, `(provider, model)`, `(day, provider)`, and
+//! `(provider, session_id)` with deterministic ordering.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -11,6 +11,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use chrono::{DateTime, Duration, FixedOffset, TimeZone, Utc};
 
 use super::pricing::calculate_cost;
+use super::pricing_catalog::PricingCatalog;
+pub use super::pricing_catalog::calculate_cost_with_catalog;
 use super::types::{
     DailyUsageRow, ModelUsageRow, ProviderUsageRow, SessionUsageRow, UsageAggregate,
     UsageBucketReport, UsageEvent, UsageLedgerSnapshot, UsageProvider, UsageWindow,
@@ -66,6 +68,7 @@ pub fn window_contains_with_day_start(
         UsageWindow::Today => timestamp.is_some_and(|ts| ts >= today_start),
         UsageWindow::Week7d => timestamp.is_some_and(|ts| ts >= now - Duration::days(7)),
         UsageWindow::Month30d => timestamp.is_some_and(|ts| ts >= now - Duration::days(30)),
+        UsageWindow::Quarter90d => timestamp.is_some_and(|ts| ts >= now - Duration::days(90)),
     }
 }
 
@@ -113,8 +116,13 @@ struct EventCost {
     effective_usd: Option<f64>,
 }
 
-fn event_cost(event: &UsageEvent) -> EventCost {
-    let cost = calculate_cost(&event.model, &event.tokens, event.reported_cost_usd);
+fn event_cost(event: &UsageEvent, catalog: Option<&PricingCatalog>) -> EventCost {
+    let cost = match catalog {
+        Some(cat) => {
+            calculate_cost_with_catalog(cat, &event.model, &event.tokens, event.reported_cost_usd)
+        }
+        None => calculate_cost(&event.model, &event.tokens, event.reported_cost_usd),
+    };
     EventCost {
         estimated_usd: cost.estimated_usd,
         reported_usd: cost.reported_usd,
@@ -379,6 +387,26 @@ impl BucketAcc {
 }
 
 /// Aggregate all deduplicated events falling inside a single [`UsageWindow`] using the supplied
+/// timezone `tz` and [`PricingCatalog`].
+pub fn aggregate_window_with_tz_and_catalog<Tz: TimeZone>(
+    events: &[UsageEvent],
+    window: UsageWindow,
+    now: DateTime<Utc>,
+    tz: &Tz,
+    catalog: Option<&PricingCatalog>,
+) -> UsageBucketReport {
+    let today_start = start_of_day_in_tz(now, tz);
+    let mut bucket = BucketAcc::new(window);
+    for event in deduplicate_events(events.iter()) {
+        if window_contains_with_day_start(window, event.timestamp, now, today_start) {
+            let cost = event_cost(&event, catalog);
+            bucket.add(&event, cost, tz);
+        }
+    }
+    bucket.finalize()
+}
+
+/// Aggregate all deduplicated events falling inside a single [`UsageWindow`] using the supplied
 /// timezone `tz` for both [`UsageWindow::Today`] and `by_day` calendar dates.
 pub fn aggregate_window_with_tz<Tz: TimeZone>(
     events: &[UsageEvent],
@@ -386,12 +414,24 @@ pub fn aggregate_window_with_tz<Tz: TimeZone>(
     now: DateTime<Utc>,
     tz: &Tz,
 ) -> UsageBucketReport {
-    let today_start = start_of_day_in_tz(now, tz);
+    aggregate_window_with_tz_and_catalog(events, window, now, tz, None)
+}
+
+/// Aggregate all deduplicated events falling inside a single [`UsageWindow`] using a
+/// caller-supplied `today_start` boundary and [`PricingCatalog`].
+pub fn aggregate_window_with_day_start_and_catalog(
+    events: &[UsageEvent],
+    window: UsageWindow,
+    now: DateTime<Utc>,
+    today_start: DateTime<Utc>,
+    catalog: Option<&PricingCatalog>,
+) -> UsageBucketReport {
+    let offset = infer_offset_from_day_start(now, today_start);
     let mut bucket = BucketAcc::new(window);
     for event in deduplicate_events(events.iter()) {
         if window_contains_with_day_start(window, event.timestamp, now, today_start) {
-            let cost = event_cost(&event);
-            bucket.add(&event, cost, tz);
+            let cost = event_cost(&event, catalog);
+            bucket.add(&event, cost, &offset);
         }
     }
     bucket.finalize()
@@ -405,15 +445,18 @@ pub fn aggregate_window_with_day_start(
     now: DateTime<Utc>,
     today_start: DateTime<Utc>,
 ) -> UsageBucketReport {
-    let offset = infer_offset_from_day_start(now, today_start);
-    let mut bucket = BucketAcc::new(window);
-    for event in deduplicate_events(events.iter()) {
-        if window_contains_with_day_start(window, event.timestamp, now, today_start) {
-            let cost = event_cost(&event);
-            bucket.add(&event, cost, &offset);
-        }
-    }
-    bucket.finalize()
+    aggregate_window_with_day_start_and_catalog(events, window, now, today_start, None)
+}
+
+/// Aggregate all deduplicated events falling inside a single [`UsageWindow`] (UTC day)
+/// using `catalog`.
+pub fn aggregate_window_with_catalog(
+    events: &[UsageEvent],
+    window: UsageWindow,
+    now: DateTime<Utc>,
+    catalog: &PricingCatalog,
+) -> UsageBucketReport {
+    aggregate_window_with_tz_and_catalog(events, window, now, &Utc, Some(catalog))
 }
 
 /// Aggregate all deduplicated events falling inside a single [`UsageWindow`] (UTC day).
@@ -426,14 +469,25 @@ pub fn aggregate_window(
 }
 
 /// Build a full multi-window [`UsageLedgerSnapshot`] with cross-file deduplication using the
+/// supplied timezone `tz` and optional [`PricingCatalog`].
+pub fn build_snapshot_from_iter_with_tz_and_catalog<'a, Tz: TimeZone>(
+    events: impl Iterator<Item = &'a UsageEvent>,
+    now: DateTime<Utc>,
+    tz: &Tz,
+    catalog: Option<&PricingCatalog>,
+) -> UsageLedgerSnapshot {
+    let today_start = start_of_day_in_tz(now, tz);
+    build_snapshot_from_iter_inner(events, now, today_start, tz, catalog)
+}
+
+/// Build a full multi-window [`UsageLedgerSnapshot`] with cross-file deduplication using the
 /// supplied timezone `tz` for both [`UsageWindow::Today`] and `by_day` calendar dates.
 pub fn build_snapshot_from_iter_with_tz<'a, Tz: TimeZone>(
     events: impl Iterator<Item = &'a UsageEvent>,
     now: DateTime<Utc>,
     tz: &Tz,
 ) -> UsageLedgerSnapshot {
-    let today_start = start_of_day_in_tz(now, tz);
-    build_snapshot_from_iter_inner(events, now, today_start, tz)
+    build_snapshot_from_iter_with_tz_and_catalog(events, now, tz, None)
 }
 
 fn build_snapshot_from_iter_inner<'a, Tz: TimeZone>(
@@ -441,17 +495,20 @@ fn build_snapshot_from_iter_inner<'a, Tz: TimeZone>(
     now: DateTime<Utc>,
     today_start: DateTime<Utc>,
     tz: &Tz,
+    catalog: Option<&PricingCatalog>,
 ) -> UsageLedgerSnapshot {
     let week_cutoff = now - Duration::days(7);
     let month_cutoff = now - Duration::days(30);
+    let quarter_cutoff = now - Duration::days(90);
 
     let mut today = BucketAcc::new(UsageWindow::Today);
     let mut week_7d = BucketAcc::new(UsageWindow::Week7d);
     let mut month_30d = BucketAcc::new(UsageWindow::Month30d);
+    let mut quarter_90d = BucketAcc::new(UsageWindow::Quarter90d);
     let mut all = BucketAcc::new(UsageWindow::All);
 
     for event in deduplicate_events(events) {
-        let cost = event_cost(&event);
+        let cost = event_cost(&event, catalog);
         all.add(&event, cost, tz);
         if let Some(ts) = event.timestamp {
             if ts >= today_start {
@@ -463,6 +520,9 @@ fn build_snapshot_from_iter_inner<'a, Tz: TimeZone>(
             if ts >= month_cutoff {
                 month_30d.add(&event, cost, tz);
             }
+            if ts >= quarter_cutoff {
+                quarter_90d.add(&event, cost, tz);
+            }
         }
     }
 
@@ -471,8 +531,21 @@ fn build_snapshot_from_iter_inner<'a, Tz: TimeZone>(
         today: today.finalize(),
         week_7d: week_7d.finalize(),
         month_30d: month_30d.finalize(),
+        quarter_90d: quarter_90d.finalize(),
         all: all.finalize(),
     }
+}
+
+/// Build a full multi-window [`UsageLedgerSnapshot`] with cross-file deduplication,
+/// a caller-supplied `today_start` boundary, and optional [`PricingCatalog`].
+pub fn build_snapshot_from_iter_with_day_start_and_catalog<'a>(
+    events: impl Iterator<Item = &'a UsageEvent>,
+    now: DateTime<Utc>,
+    today_start: DateTime<Utc>,
+    catalog: Option<&PricingCatalog>,
+) -> UsageLedgerSnapshot {
+    let offset = infer_offset_from_day_start(now, today_start);
+    build_snapshot_from_iter_inner(events, now, today_start, &offset, catalog)
 }
 
 /// Build a full multi-window [`UsageLedgerSnapshot`] with cross-file deduplication and
@@ -482,8 +555,17 @@ pub fn build_snapshot_from_iter_with_day_start<'a>(
     now: DateTime<Utc>,
     today_start: DateTime<Utc>,
 ) -> UsageLedgerSnapshot {
-    let offset = infer_offset_from_day_start(now, today_start);
-    build_snapshot_from_iter_inner(events, now, today_start, &offset)
+    build_snapshot_from_iter_with_day_start_and_catalog(events, now, today_start, None)
+}
+
+/// Build a full multi-window [`UsageLedgerSnapshot`] in a single pass over `events` (UTC day)
+/// using `catalog`.
+pub fn build_snapshot_from_iter_with_catalog<'a>(
+    events: impl Iterator<Item = &'a UsageEvent>,
+    now: DateTime<Utc>,
+    catalog: &PricingCatalog,
+) -> UsageLedgerSnapshot {
+    build_snapshot_from_iter_with_tz_and_catalog(events, now, &Utc, Some(catalog))
 }
 
 /// Build a full multi-window [`UsageLedgerSnapshot`] in a single pass over `events` (UTC day).
@@ -544,6 +626,7 @@ mod tests {
         assert!(!window_contains(UsageWindow::Today, None, now));
         assert!(!window_contains(UsageWindow::Week7d, None, now));
         assert!(!window_contains(UsageWindow::Month30d, None, now));
+        assert!(!window_contains(UsageWindow::Quarter90d, None, now));
         assert!(window_contains(UsageWindow::All, None, now));
 
         // Exact UTC midnight boundary.
@@ -565,7 +648,14 @@ mod tests {
         let before_30d = Some(parse_utc("2026-10-31T15:29:59Z"));
         assert!(window_contains(UsageWindow::Month30d, at_30d, now));
         assert!(!window_contains(UsageWindow::Month30d, before_30d, now));
-        assert!(window_contains(UsageWindow::All, before_30d, now));
+        assert!(window_contains(UsageWindow::Quarter90d, before_30d, now));
+
+        // Exact 90-day rolling boundary (2026-11-30 minus 90 days = 2026-09-01).
+        let at_90d = Some(parse_utc("2026-09-01T15:30:00Z"));
+        let before_90d = Some(parse_utc("2026-09-01T15:29:59Z"));
+        assert!(window_contains(UsageWindow::Quarter90d, at_90d, now));
+        assert!(!window_contains(UsageWindow::Quarter90d, before_90d, now));
+        assert!(window_contains(UsageWindow::All, before_90d, now));
     }
 
     #[test]
@@ -836,11 +926,17 @@ mod tests {
             snap.month_30d,
             aggregate_window(&events, UsageWindow::Month30d, now)
         );
+        assert_eq!(
+            snap.quarter_90d,
+            aggregate_window(&events, UsageWindow::Quarter90d, now)
+        );
         assert_eq!(snap.all, aggregate_window(&events, UsageWindow::All, now));
 
         assert_eq!(snap.today.totals.event_count, 1);
         assert_eq!(snap.week_7d.totals.event_count, 2);
         assert_eq!(snap.month_30d.totals.event_count, 3);
+        // s-old is 2026-09-01T00:00:00Z which is 15h before 90-day cutoff (2026-09-01T15:00:00Z).
+        assert_eq!(snap.quarter_90d.totals.event_count, 3);
         assert_eq!(snap.all.totals.event_count, 5);
     }
 

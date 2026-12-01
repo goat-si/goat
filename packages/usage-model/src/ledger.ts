@@ -135,6 +135,8 @@ export function selectLedgerBucket(
       return snapshot.week7d;
     case "30d":
       return snapshot.month30d;
+    case "90d":
+      return snapshot.quarter90d ?? snapshot.all;
     case "all":
       return snapshot.all;
   }
@@ -833,6 +835,7 @@ export function availableUsageProvidersWithLedger(
   if (snapshot) {
     const buckets: readonly UsageLedgerBucket[] = [
       snapshot.all,
+      ...(snapshot.quarter90d ? [snapshot.quarter90d] : []),
       snapshot.month30d,
       snapshot.week7d,
       snapshot.today,

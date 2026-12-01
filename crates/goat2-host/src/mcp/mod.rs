@@ -911,6 +911,10 @@ async fn dispatch(
             host.mcp_host_status(caller, decode!(args, e, api::HostStatusArgs))
                 .await
         }
+        "host.diagnostics" => {
+            host.mcp_host_diagnostics(caller, decode!(args, e, api::HostDiagnosticsArgs))
+                .await
+        }
         "environment.settings_read" => {
             host.environment_settings_read(
                 caller,

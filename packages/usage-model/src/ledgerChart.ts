@@ -3,7 +3,7 @@ import type { UsageProviderKind } from "@goat/contracts";
 import type { DailyTotals } from "@goat/shared/usageMerge";
 import { PROVIDER_ORDER } from "./drivers.ts";
 
-export type UsageLedgerRange = "today" | "7d" | "30d" | "all";
+export type UsageLedgerRange = "today" | "7d" | "30d" | "90d" | "all";
 
 export interface LedgerChartSeries {
   readonly providers: readonly UsageProviderKind[];
@@ -161,6 +161,8 @@ export function buildLedgerDailyChartSeriesWithResolver(
     days = buildContiguousDaysEndingAt(todayDay, 7);
   } else if (range === "30d") {
     days = buildContiguousDaysEndingAt(todayDay, 30);
+  } else if (range === "90d") {
+    days = buildContiguousDaysEndingAt(todayDay, 90);
   } else {
     const observed = [...byDayMap.keys()].sort();
     const first = observed[0];

@@ -96,5 +96,64 @@
         }
       }
     ]
+  },
+  {
+    "requires": "either",
+    "hostRoutable": false,
+    "annotations": {
+      "title": "Read host health and diagnostics",
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "effect": "read",
+    "path": "host.diagnostics",
+    "name": "goat_host_diagnostics",
+    "summary": "Read local host diagnostics: pressure, stalls, strays, storage usage, and redacted host.jsonl tail.",
+    "description": "Read a bounded diagnostics snapshot for this host: pressure, disk, admission, 5-minute stalls, stray processes, data-dir storage usage, and recent redacted host.jsonl log entries.",
+    "guide": "Call with no arguments to inspect cached diagnostics plus recent host.jsonl entries. Pass rescanStrays:true or rescanStorage:true to trigger a fresh bounded background scan, or filter logs with includeLogs, logLimit, minLogLevel, and logCategory.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "includeLogs": {
+          "type": "boolean",
+          "description": "Include recent redacted host.jsonl entries (default true)."
+        },
+        "logLimit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 512,
+          "description": "Maximum number of recent host.jsonl entries to return (default 100)."
+        },
+        "minLogLevel": {
+          "type": "string",
+          "enum": ["debug", "info", "warn", "error"],
+          "description": "Minimum severity level for returned host.jsonl entries."
+        },
+        "logCategory": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional exact category filter for host.jsonl entries."
+        },
+        "rescanStrays": {
+          "type": "boolean",
+          "description": "When true, run a fresh stray-process scan before returning."
+        },
+        "rescanStorage": {
+          "type": "boolean",
+          "description": "When true, run a fresh data-directory storage usage scan before returning."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Read host diagnostics with fresh storage scan",
+        "args": {
+          "rescanStorage": true,
+          "logLimit": 25
+        }
+      }
+    ]
   }
 ]

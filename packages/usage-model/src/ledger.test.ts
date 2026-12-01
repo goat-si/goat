@@ -190,6 +190,7 @@ function sampleSnapshot(): UsageLedgerSnapshot {
     today,
     week7d,
     month30d: { ...week7d, window: "month30d" },
+    quarter90d: { ...week7d, window: "quarter90d" },
     all: { ...week7d, window: "all" },
   };
 }
@@ -200,12 +201,16 @@ describe("@goat2/usage-model ledger helpers", () => {
     expect(selectLedgerBucket(snap, "today").window).toBe("today");
     expect(selectLedgerBucket(snap, "7d").window).toBe("week7d");
     expect(selectLedgerBucket(snap, "30d").window).toBe("month30d");
+    expect(selectLedgerBucket(snap, "90d").window).toBe("quarter90d");
     expect(selectLedgerBucket(snap, "all").window).toBe("all");
   });
 
   it("maps ledger providers to UsageProviderKind and driver safely", () => {
     expect(ledgerProviderToUsageProviderKind("codex")).toBe("codex");
     expect(ledgerProviderToUsageProviderKind("claude")).toBe("claude");
+    expect(ledgerProviderToUsageProviderKind("antigravity")).toBe("antigravity");
+    expect(ledgerProviderToUsageProviderKind("cursor")).toBe("cursor");
+    expect(ledgerProviderToUsageProviderKind("opencode")).toBe("opencode");
     expect(ledgerProviderToUsageProviderKind("grok")).toBe("grok");
     expect(ledgerProviderToUsageProviderKind("gemini")).toBeNull();
     expect(ledgerProviderToUsageProviderKind("other")).toBeNull();
@@ -214,6 +219,9 @@ describe("@goat2/usage-model ledger helpers", () => {
 
     expect(ledgerProviderToDriver("codex")).toBe("codex");
     expect(ledgerProviderToDriver("claude")).toBe("claudeAgent");
+    expect(ledgerProviderToDriver("antigravity")).toBe("antigravity");
+    expect(ledgerProviderToDriver("cursor")).toBe("cursor");
+    expect(ledgerProviderToDriver("opencode")).toBe("opencode");
     expect(ledgerProviderToDriver("gemini")).toBe("gemini");
     expect(ledgerProviderToDriver("grok")).toBe("grok");
   });

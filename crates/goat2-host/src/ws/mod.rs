@@ -186,18 +186,68 @@ pub fn router(host: Arc<dyn WsHost>) -> Router {
 pub fn router_with(host: Arc<dyn WsHost>, options: WsOptions) -> Router {
     router_paused(host, options, None)
 }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DiagnosticsQuery {
+    #[serde(default)]
+    include_logs: Option<bool>,
+    #[serde(default)]
+    log_limit: Option<usize>,
+    #[serde(default)]
+    min_log_level: Option<crate::diagnostics::HostLogLevel>,
+    #[serde(default)]
+    log_category: Option<String>,
+    #[serde(default)]
+    rescan_strays: Option<bool>,
+    #[serde(default)]
+    rescan_storage: Option<bool>,
+}
+
 /// [router_with] with a test's [WriterPause].
 fn router_paused(
     host: Arc<dyn WsHost>,
     options: WsOptions,
     pause: Option<Arc<WriterPause>>,
 ) -> Router {
-    Router::new().route("/ws", get(upgrade)).with_state(App {
-        host,
-        options,
-        inbox_wires: Arc::default(),
-        pause,
-    })
+    Router::new()
+        .route("/ws", get(upgrade))
+        .route("/diagnostics", get(get_diagnostics))
+        .with_state(App {
+            host,
+            options,
+            inbox_wires: Arc::default(),
+            pause,
+        })
+}
+
+async fn get_diagnostics(
+    State(app): State<App>,
+    Query(query): Query<DiagnosticsQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let header = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "));
+    let expected = app.host.ui_token();
+    if !header.is_some_and(|s| util::token_eq(s, &expected)) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let opts = crate::diagnostics::HostDiagnosticsOptions {
+        include_logs: query.include_logs.unwrap_or(true),
+        log_limit: query
+            .log_limit
+            .unwrap_or(100)
+            .clamp(1, crate::diagnostics::DEFAULT_RING_CAPACITY),
+        min_log_level: query.min_log_level,
+        log_category: query.log_category,
+        rescan_strays: query.rescan_strays.unwrap_or(false),
+        rescan_storage: query.rescan_storage.unwrap_or(false),
+    };
+    match app.host.diagnostics_snapshot(opts).await {
+        Some(snapshot) => axum::Json(snapshot).into_response(),
+        None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
 }
 fn phone_app(host: Arc<dyn WsHost>, options: WsOptions, inbox_wires: Arc<InboxWires>) -> App {
     App {
@@ -3843,6 +3893,9 @@ mod tests {
         }
         fn this_machine(&self) -> Option<MachineRef> {
             serde_json::from_value(json!({"nodeId": "this-host", "name": "This host"})).ok()
+        }
+        async fn query_usage(&self, _: bool) -> Option<goat2_contracts::UsageLedgerSnapshot> {
+            Some(crate::providers::usage_ledger::empty_wire_snapshot())
         }
         fn cards_caught_up(&self) {
             self.caught_up
@@ -11025,6 +11078,7 @@ mod tests {
                 EnvironmentUsageArgs {
                     window: Some(goat2_contracts::UsageLedgerWindow::Today),
                     refresh: Some(false),
+                    ..Default::default()
                 },
             )
             .await;
@@ -11033,12 +11087,64 @@ mod tests {
         assert_eq!(single_val["value"]["window"], "today");
         assert_eq!(single_val["value"]["bucket"]["totals"]["totalTokens"], 600);
 
+        let q90 = host
+            .environment_usage(
+                &caller,
+                EnvironmentUsageArgs {
+                    window: Some(goat2_contracts::UsageLedgerWindow::Quarter90d),
+                    refresh: Some(false),
+                    ..Default::default()
+                },
+            )
+            .await;
+        let q90_val = serde_json::to_value(&q90).unwrap();
+        assert_eq!(q90_val["status"], "ok");
+        assert_eq!(q90_val["value"]["window"], "quarter90d");
+        assert_eq!(q90_val["value"]["bucket"]["totals"]["totalTokens"], 600);
+
+        let fleet_rollup = host
+            .environment_usage(
+                &caller,
+                EnvironmentUsageArgs {
+                    window: Some(goat2_contracts::UsageLedgerWindow::Quarter90d),
+                    refresh: Some(false),
+                    fleet: Some(true),
+                    host: None,
+                },
+            )
+            .await;
+        let fleet_val = serde_json::to_value(&fleet_rollup).unwrap();
+        assert_eq!(fleet_val["status"], "ok", "{fleet_val}");
+        assert_eq!(fleet_val["value"]["reachableHosts"], 1);
+        assert_eq!(fleet_val["value"]["unreachableHosts"], 0);
+        assert_eq!(
+            fleet_val["value"]["combinedBucket"]["totals"]["totalTokens"],
+            600
+        );
+
+        let bad_combo = host
+            .environment_usage(
+                &caller,
+                EnvironmentUsageArgs {
+                    window: None,
+                    refresh: None,
+                    fleet: Some(true),
+                    host: Some("local".to_owned()),
+                },
+            )
+            .await;
+        let bad_val = serde_json::to_value(&bad_combo).unwrap();
+        assert_eq!(bad_val["status"], "error");
+        assert_eq!(bad_val["error"]["code"], "invalid_request");
+        assert_eq!(bad_val["error"]["reason"], "invalid_arguments");
+
         let full = host
             .environment_usage(
                 &caller,
                 EnvironmentUsageArgs {
                     window: None,
                     refresh: Some(false),
+                    ..Default::default()
                 },
             )
             .await;
@@ -11047,6 +11153,53 @@ mod tests {
         assert_eq!(full_val["value"]["all"]["totals"]["totalTokens"], 600);
         assert!(full_val["value"]["week7d"].is_object());
         assert!(full_val["value"]["month30d"].is_object());
+        assert!(full_val["value"]["quarter90d"].is_object());
+
+        // 4. MCP host.diagnostics and authenticated GET /diagnostics wire read exposure.
+        let mcp_diag = host
+            .mcp_host_diagnostics(
+                &caller,
+                crate::api::HostDiagnosticsArgs {
+                    include_logs: Some(true),
+                    log_limit: Some(25),
+                    rescan_storage: Some(true),
+                    ..Default::default()
+                },
+            )
+            .await;
+        let mcp_diag_val = serde_json::to_value(&mcp_diag).unwrap();
+        assert_eq!(mcp_diag_val["status"], "ok", "{mcp_diag_val}");
+        assert!(mcp_diag_val["value"]["hostPid"].as_u64().unwrap_or(0) > 0);
+        assert!(mcp_diag_val["value"]["storage"].is_object());
+        assert!(
+            mcp_diag_val["value"]["recentLogs"]
+                .as_array()
+                .is_some_and(|logs| !logs.is_empty()),
+            "startup entry logged to host.jsonl: {mcp_diag_val}"
+        );
+
+        let diag_url = format!("http://{addr}/diagnostics?includeLogs=true&logLimit=10");
+        let unauth = reqwest::Client::new().get(&diag_url).send().await.unwrap();
+        assert_eq!(unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        let wrong_token = reqwest::Client::new()
+            .get(&diag_url)
+            .bearer_auth("wrong-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong_token.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        let authed = reqwest::Client::new()
+            .get(&diag_url)
+            .bearer_auth("secret")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(authed.status(), reqwest::StatusCode::OK);
+        let http_diag: Value = authed.json().await.unwrap();
+        assert_eq!(http_diag["hostPid"], mcp_diag_val["value"]["hostPid"]);
+        assert!(http_diag["hostLog"]["ringLen"].as_u64().unwrap_or(0) >= 1);
 
         write(&mut ws, json!({"type": "unsubscribe", "subId": "u1"})).await;
         drop(ws);

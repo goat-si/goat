@@ -676,6 +676,9 @@ pub(crate) struct Inner {
     pub usage_ledger: Arc<crate::providers::usage_ledger::UsageLedgerService>,
     /// Persistent scheduled tasks (interval, fixed_time, webhook) and background ticker.
     pub scheduled_tasks: Arc<crate::scheduled_tasks::ScheduledTaskService>,
+    /// Host health, structured `host.jsonl` diagnostics ring, stray process monitor, and storage
+    /// consent guard (CORE-P6-H1).
+    pub diagnostics: Option<crate::diagnostics::HostDiagnostics>,
     engine_groups_hook: Mutex<EngineGroupsNotifier>,
     /// Actor and background tasks, aborted on shutdown so the host (and the store lock) drops.
     tasks: Mutex<Vec<tokio::task::AbortHandle>>,
@@ -950,6 +953,22 @@ impl Host {
         let usage_ledger = Arc::new(crate::providers::usage_ledger::UsageLedgerService::new(
             usage_ledger_config,
         ));
+        let diagnostics = crate::diagnostics::HostDiagnostics::open(
+            opts.data_dir.clone(),
+            format!("local-gen-{}", opts.host_generation),
+        )
+        .ok();
+        if let Some(ref diag) = diagnostics {
+            diag.host_log().record(
+                crate::diagnostics::HostLogLevel::Info,
+                "host",
+                "host initialized",
+                Some(serde_json::json!({
+                    "generation": opts.host_generation,
+                    "pid": std::process::id(),
+                })),
+            );
+        }
         let assets = Arc::new(crate::assets::AssetService::new(
             opts.data_dir.join("threads"),
             store.clone(),
@@ -1081,6 +1100,7 @@ impl Host {
                 memory,
                 usage_ledger,
                 scheduled_tasks,
+                diagnostics,
                 engine_groups_hook: Mutex::new(EngineGroupsNotifier { hook: None, seq: 0 }),
                 tasks: Mutex::new(Vec::new()),
                 merge_tasks: Mutex::new(Vec::new()),
@@ -1384,6 +1404,10 @@ impl Host {
     /// Access this host's persistent scheduled task service.
     pub fn scheduled_tasks(&self) -> &Arc<crate::scheduled_tasks::ScheduledTaskService> {
         &self.inner.scheduled_tasks
+    }
+
+    pub fn diagnostics(&self) -> Option<&crate::diagnostics::HostDiagnostics> {
+        self.inner.diagnostics.as_ref()
     }
 
     fn spawn_memory_sync_trigger_loop(&self) {

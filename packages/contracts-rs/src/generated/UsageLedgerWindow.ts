@@ -3,4 +3,4 @@
 /**
  * Time aggregation bucket for the Usage Ledger.
  */
-export type UsageLedgerWindow = "today" | "week7d" | "month30d" | "all";
+export type UsageLedgerWindow = "today" | "week7d" | "month30d" | "quarter90d" | "all";

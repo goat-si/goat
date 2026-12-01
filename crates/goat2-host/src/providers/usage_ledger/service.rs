@@ -7,6 +7,7 @@
 //! - Refreshes periodically every 60s ONLY while at least one subscriber is active.
 //! - Caps `by_session` per bucket to [`MAX_WIRE_SESSIONS`] to keep WebSocket frames bounded.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -23,6 +24,9 @@ use goat2_contracts::{
 use tokio::sync::{Notify, watch};
 
 use super::UsageLedger;
+use super::pricing_catalog::{
+    ModelPriceOverride, PricingCatalog, PricingCatalogStatus, PricingFetcher,
+};
 use super::types::{
     DailyUsageRow, ModelUsageRow, ProviderUsageRow, SessionUsageRow, UsageAggregate,
     UsageBucketReport, UsageLedgerConfig, UsageLedgerSnapshot, UsageProvider, UsageWindow,
@@ -150,6 +154,49 @@ impl UsageLedgerService {
         }
     }
 
+    /// Validate, persist (when configured), and apply per-host model price overrides,
+    /// immediately rebuilding the cached snapshot when a scan has already run.
+    pub fn set_pricing_overrides(
+        &self,
+        overrides: BTreeMap<String, ModelPriceOverride>,
+    ) -> Result<(), String> {
+        let mut guard = self.inner.ledger.lock().unwrap_or_else(|e| e.into_inner());
+        let ledger = guard.get_or_insert_with(|| UsageLedger::open(self.inner.config.clone()));
+        ledger.set_pricing_overrides(overrides)?;
+        if self.has_scanned() {
+            let wire = to_wire_snapshot(&ledger.snapshot_local());
+            self.inner.tx.send_replace(wire);
+        }
+        Ok(())
+    }
+
+    /// Refresh the LiteLLM pricing catalog from `url` using `fetcher`, atomically persisting
+    /// the cache when configured and rebuilding the cached snapshot if already scanned.
+    pub fn refresh_pricing_with(
+        &self,
+        url: &str,
+        fetcher: &dyn PricingFetcher,
+    ) -> Result<usize, String> {
+        let mut guard = self.inner.ledger.lock().unwrap_or_else(|e| e.into_inner());
+        let ledger = guard.get_or_insert_with(|| UsageLedger::open(self.inner.config.clone()));
+        let count = ledger.refresh_pricing_with(url, fetcher)?;
+        if self.has_scanned() {
+            let wire = to_wire_snapshot(&ledger.snapshot_local());
+            self.inner.tx.send_replace(wire);
+        }
+        Ok(count)
+    }
+
+    /// Return diagnostic status for the active pricing catalog layers.
+    pub fn pricing_status(&self) -> PricingCatalogStatus {
+        let guard = self.inner.ledger.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ledger) = guard.as_ref() {
+            ledger.pricing_status()
+        } else {
+            PricingCatalog::load(&self.inner.config).status()
+        }
+    }
+
     async fn background_loop(self) {
         loop {
             if self.inner.tx.receiver_count() > 0 {
@@ -254,6 +301,7 @@ pub fn empty_wire_snapshot() -> WireSnapshot {
         today: empty_wire_bucket(WireWindow::Today),
         week_7d: empty_wire_bucket(WireWindow::Week7d),
         month_30d: empty_wire_bucket(WireWindow::Month30d),
+        quarter_90d: Some(empty_wire_bucket(WireWindow::Quarter90d)),
         all: empty_wire_bucket(WireWindow::All),
     }
 }
@@ -284,7 +332,11 @@ fn empty_wire_bucket(window: WireWindow) -> WireBucket {
 }
 
 fn snapshots_data_equal(a: &WireSnapshot, b: &WireSnapshot) -> bool {
-    a.today == b.today && a.week_7d == b.week_7d && a.month_30d == b.month_30d && a.all == b.all
+    a.today == b.today
+        && a.week_7d == b.week_7d
+        && a.month_30d == b.month_30d
+        && a.quarter_90d == b.quarter_90d
+        && a.all == b.all
 }
 
 fn clamp_u64(v: u64) -> u64 {
@@ -308,6 +360,9 @@ fn to_wire_provider(provider: UsageProvider) -> WireProvider {
         UsageProvider::Codex => WireProvider::Codex,
         UsageProvider::Claude => WireProvider::Claude,
         UsageProvider::Gemini => WireProvider::Gemini,
+        UsageProvider::Antigravity => WireProvider::Antigravity,
+        UsageProvider::OpenCode => WireProvider::OpenCode,
+        UsageProvider::Cursor => WireProvider::Cursor,
         UsageProvider::Grok => WireProvider::Grok,
         UsageProvider::Other => WireProvider::Other,
     }
@@ -318,6 +373,7 @@ fn to_wire_window(window: UsageWindow) -> WireWindow {
         UsageWindow::Today => WireWindow::Today,
         UsageWindow::Week7d => WireWindow::Week7d,
         UsageWindow::Month30d => WireWindow::Month30d,
+        UsageWindow::Quarter90d => WireWindow::Quarter90d,
         UsageWindow::All => WireWindow::All,
     }
 }
@@ -399,13 +455,19 @@ pub fn to_wire_snapshot(snapshot: &UsageLedgerSnapshot) -> WireSnapshot {
         today: to_wire_bucket(&snapshot.today),
         week_7d: to_wire_bucket(&snapshot.week_7d),
         month_30d: to_wire_bucket(&snapshot.month_30d),
+        quarter_90d: Some(to_wire_bucket(&snapshot.quarter_90d)),
         all: to_wire_bucket(&snapshot.all),
     }
 }
 
 /// Helper to build a local-timezone snapshot from an existing [`UsageLedger`].
 pub(crate) fn snapshot_in_local_tz(ledger: &UsageLedger) -> UsageLedgerSnapshot {
-    super::aggregate::build_snapshot_from_iter_with_tz(ledger.raw_events(), Utc::now(), &Local)
+    super::aggregate::build_snapshot_from_iter_with_tz_and_catalog(
+        ledger.raw_events(),
+        Utc::now(),
+        &Local,
+        Some(ledger.pricing_catalog()),
+    )
 }
 
 #[cfg(test)]

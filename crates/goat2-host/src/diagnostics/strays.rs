@@ -1,0 +1,1017 @@
+//! Stray host process detection and safe cleanup.
+//!
+//! Identifies orphaned server processes owned by the current user whose parent is PID 1 and whose
+//! home directory is either deleted or an aged temporary directory. Raw command lines are parsed
+//! in memory only and never serialized, returned in diagnostic payloads, or written to logs.
+
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use chrono::{DateTime, NaiveDate, NaiveTime, SecondsFormat, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::diagnostics::host_log::{HostLogLevel, HostLogWriter};
+use crate::util::now_rfc3339;
+
+/// A temporary-home server younger than this may still belong to a test run in progress.
+pub const STRAY_TEMPORARY_HOME_MIN_AGE_MS: u64 = 60 * 60 * 1000;
+
+const DEFAULT_TERM_GRACE: Duration = Duration::from_secs(3);
+const DEFAULT_TERM_POLL: Duration = Duration::from_millis(100);
+#[cfg(unix)]
+const MAX_PS_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
+#[cfg(unix)]
+const PS_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Classification for why an orphaned server process is considered stray.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StrayReason {
+    HomeDeleted,
+    TemporaryHome,
+}
+
+impl StrayReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::HomeDeleted => "home_deleted",
+            Self::TemporaryHome => "temporary_home",
+        }
+    }
+}
+
+/// Internal process-table row parsed from `ps`.
+///
+/// Intentionally does not implement `Serialize`, and its `Debug` representation masks `command`
+/// so raw process arguments can never leak into logs or wire payloads.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ProcessRow {
+    pub pid: u32,
+    pub ppid: u32,
+    pub uid: u32,
+    pub started_at_ms: i64,
+    pub command: String,
+}
+
+impl fmt::Debug for ProcessRow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProcessRow")
+            .field("pid", &self.pid)
+            .field("ppid", &self.ppid)
+            .field("uid", &self.uid)
+            .field("started_at_ms", &self.started_at_ms)
+            .field("command", &"<redacted>")
+            .finish()
+    }
+}
+
+/// Sanitized descriptor of one detected stray server process (never contains raw argv).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StrayProcess {
+    pub pid: u32,
+    pub ppid: u32,
+    pub uid: u32,
+    pub started_at: String,
+    pub started_at_ms: i64,
+    pub base_dir: String,
+    pub age_ms: u64,
+    pub reason: StrayReason,
+}
+
+/// Result of a stray process scan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StrayScanReport {
+    pub scanned_at: String,
+    pub supported: bool,
+    pub self_pid: u32,
+    pub strays: Vec<StrayProcess>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Per-process outcome of a stray cleanup attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StrayCleanupOutcome {
+    StoppedTerm,
+    StoppedKill,
+    AlreadyExited,
+    SkippedIdentityChanged,
+    SkippedProtected,
+    Failed,
+}
+
+impl StrayCleanupOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::StoppedTerm => "stopped_term",
+            Self::StoppedKill => "stopped_kill",
+            Self::AlreadyExited => "already_exited",
+            Self::SkippedIdentityChanged => "skipped_identity_changed",
+            Self::SkippedProtected => "skipped_protected",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// Per-process record in a [`StrayCleanupResult`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StrayCleanupEntry {
+    pub pid: u32,
+    pub base_dir: String,
+    pub reason: StrayReason,
+    pub outcome: StrayCleanupOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// Aggregate result of a stray cleanup run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StrayCleanupResult {
+    pub cleaned_at: String,
+    pub dry_run: bool,
+    pub attempted: usize,
+    pub stopped: usize,
+    pub skipped: usize,
+    pub failed: usize,
+    pub entries: Vec<StrayCleanupEntry>,
+}
+
+/// Parse lines from `LC_ALL=C TZ=UTC ps -axww -o pid=,ppid=,uid=,lstart=,command=`.
+pub fn parse_ps_rows(stdout: &str) -> Vec<ProcessRow> {
+    let mut rows = Vec::new();
+    for line in stdout.lines() {
+        if let Some(row) = parse_ps_line(line) {
+            rows.push(row);
+        }
+    }
+    rows
+}
+
+fn parse_ps_line(line: &str) -> Option<ProcessRow> {
+    let mut rest = line.trim_start();
+    if rest.is_empty() {
+        return None;
+    }
+
+    let (pid_tok, after) = split_ws_token(rest)?;
+    let pid: u32 = pid_tok.parse().ok()?;
+    rest = after.trim_start();
+
+    let (ppid_tok, after) = split_ws_token(rest)?;
+    let ppid: u32 = ppid_tok.parse().ok()?;
+    rest = after.trim_start();
+
+    let (uid_tok, after) = split_ws_token(rest)?;
+    let uid: u32 = uid_tok.parse().ok()?;
+    rest = after.trim_start();
+
+    // `lstart` in LC_ALL=C has 5 whitespace-separated fields:
+    //   Weekday Month Day HH:MM:SS Year
+    // Example: `Sun Oct 19 08:20:11 2026` or `Tue Oct  7 09:01:02 2026`
+    let (wday_tok, after) = split_ws_token(rest)?;
+    if !is_ascii_weekday(wday_tok) {
+        return None;
+    }
+    rest = after.trim_start();
+
+    let (mon_tok, after) = split_ws_token(rest)?;
+    let month = parse_month(mon_tok)?;
+    rest = after.trim_start();
+
+    let (day_tok, after) = split_ws_token(rest)?;
+    let day: u32 = day_tok.parse().ok()?;
+    rest = after.trim_start();
+
+    let (time_tok, after) = split_ws_token(rest)?;
+    let time = NaiveTime::parse_from_str(time_tok, "%H:%M:%S").ok()?;
+    rest = after.trim_start();
+
+    let (year_tok, after) = split_ws_token(rest)?;
+    if year_tok.len() != 4 {
+        return None;
+    }
+    let year: i32 = year_tok.parse().ok()?;
+
+    // Command follows at least one space after the year.
+    let command = after.trim_start();
+    if after.len() == command.len() {
+        return None;
+    }
+
+    let date = NaiveDate::from_ymd_opt(year, month, day)?;
+    let started_at_ms = date.and_time(time).and_utc().timestamp_millis();
+
+    Some(ProcessRow {
+        pid,
+        ppid,
+        uid,
+        started_at_ms,
+        command: command.to_owned(),
+    })
+}
+
+fn split_ws_token(input: &str) -> Option<(&str, &str)> {
+    let end = input
+        .find(|c: char| c.is_ascii_whitespace())
+        .unwrap_or(input.len());
+    if end == 0 {
+        return None;
+    }
+    Some((&input[..end], &input[end..]))
+}
+
+fn is_ascii_weekday(tok: &str) -> bool {
+    matches!(tok, "Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat" | "Sun")
+}
+
+fn parse_month(tok: &str) -> Option<u32> {
+    match tok {
+        "Jan" => Some(1),
+        "Feb" => Some(2),
+        "Mar" => Some(3),
+        "Apr" => Some(4),
+        "May" => Some(5),
+        "Jun" => Some(6),
+        "Jul" => Some(7),
+        "Aug" => Some(8),
+        "Sep" => Some(9),
+        "Oct" => Some(10),
+        "Nov" => Some(11),
+        "Dec" => Some(12),
+        _ => None,
+    }
+}
+
+/// Extract the data/base directory from a `goat` / `goat2-host` `serve` command line.
+///
+/// Paths may contain spaces, so the argument value extends until the next `--<letter>` option or
+/// end of line.
+pub fn serve_base_dir(command: &str) -> Option<String> {
+    if !contains_host_entrypoint(command) {
+        return None;
+    }
+    if !contains_serve_subcommand(command) {
+        return None;
+    }
+    extract_dir_flag(command, "--base-dir").or_else(|| extract_dir_flag(command, "--data-dir"))
+}
+
+fn contains_host_entrypoint(command: &str) -> bool {
+    let lower = command.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    for needle in ["goat2-host", "goat"] {
+        let mut search_from = 0;
+        while let Some(rel) = lower[search_from..].find(needle) {
+            let idx = search_from + rel;
+            let boundary_ok = idx == 0
+                || bytes[idx - 1].is_ascii_whitespace()
+                || bytes[idx - 1] == b'/'
+                || bytes[idx - 1] == b'\\';
+            if boundary_ok {
+                return true;
+            }
+            search_from = idx + 1;
+        }
+    }
+    false
+}
+
+fn contains_serve_subcommand(command: &str) -> bool {
+    command.split_whitespace().any(|tok| tok == "serve")
+}
+
+fn extract_dir_flag(command: &str, flag: &str) -> Option<String> {
+    let bytes = command.as_bytes();
+    let mut search_from = 0;
+    while let Some(rel) = command[search_from..].find(flag) {
+        let idx = search_from + rel;
+        let preceded_by_ws = idx > 0 && bytes[idx - 1].is_ascii_whitespace();
+        let after_idx = idx + flag.len();
+        if preceded_by_ws && after_idx < bytes.len() {
+            let next = bytes[after_idx];
+            let val_start = if next == b'=' {
+                Some(after_idx + 1)
+            } else if next.is_ascii_whitespace() {
+                let tail = &command[after_idx..];
+                let ws_len = tail.len() - tail.trim_start().len();
+                Some(after_idx + ws_len)
+            } else {
+                None
+            };
+            if let Some(start) = val_start {
+                let tail = &command[start..];
+                let end = find_next_long_option(tail).unwrap_or(tail.len());
+                let value = tail[..end].trim();
+                if !value.is_empty() {
+                    return Some(value.to_owned());
+                }
+            }
+        }
+        search_from = idx + 1;
+    }
+    None
+}
+
+fn find_next_long_option(tail: &str) -> Option<usize> {
+    let bytes = tail.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_whitespace() {
+            let ws_start = i;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i + 2 < bytes.len()
+                && bytes[i] == b'-'
+                && bytes[i + 1] == b'-'
+                && bytes[i + 2].is_ascii_lowercase()
+            {
+                return Some(ws_start);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+/// Determine whether a process row is an orphaned server owned by `self_uid` (not `self_pid`,
+/// reparented to PID 1, and serving a different data dir than `self_data_dir`).
+pub fn orphaned_server(
+    row: &ProcessRow,
+    self_pid: u32,
+    self_uid: u32,
+    self_data_dir: &Path,
+) -> Option<String> {
+    if row.pid == self_pid || row.uid != self_uid || row.ppid != 1 {
+        return None;
+    }
+    let base_dir = serve_base_dir(&row.command)?;
+    if paths_match(&base_dir, self_data_dir) {
+        return None;
+    }
+    Some(base_dir)
+}
+
+fn paths_match(candidate: &str, self_dir: &Path) -> bool {
+    let cand_norm = normalize_path_str(candidate);
+    let self_norm = normalize_path_str(&self_dir.to_string_lossy());
+    if cand_norm == self_norm {
+        return true;
+    }
+    if let (Ok(c_real), Ok(s_real)) = (fs::canonicalize(candidate), fs::canonicalize(self_dir))
+        && c_real == s_real
+    {
+        return true;
+    }
+    false
+}
+
+fn normalize_path_str(raw: &str) -> String {
+    let mut out = raw.to_owned();
+    while out.len() > 1 && out.ends_with('/') {
+        out.pop();
+    }
+    out
+}
+
+/// Classify whether an orphaned server is stray based on its home directory and age.
+pub fn stray_reason(home_exists: bool, home_is_temp: bool, age_ms: u64) -> Option<StrayReason> {
+    if !home_exists {
+        return Some(StrayReason::HomeDeleted);
+    }
+    if home_is_temp && age_ms >= STRAY_TEMPORARY_HOME_MIN_AGE_MS {
+        return Some(StrayReason::TemporaryHome);
+    }
+    None
+}
+
+/// Abstraction over OS process listing and signaling for unit testing.
+pub trait ProcessInspector: Send + Sync {
+    fn supported(&self) -> bool;
+    fn self_uid(&self) -> Option<u32>;
+    fn list_processes(&self) -> Result<Vec<ProcessRow>, String>;
+    fn send_term(&self, pid: u32) -> Result<(), String>;
+    fn send_kill(&self, pid: u32) -> Result<(), String>;
+    fn is_alive(&self, pid: u32) -> bool;
+}
+
+/// Default OS-backed process inspector (Unix `ps` + `libc::kill`; unsupported on Windows).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SystemProcessInspector;
+
+impl ProcessInspector for SystemProcessInspector {
+    fn supported(&self) -> bool {
+        cfg!(unix)
+    }
+
+    fn self_uid(&self) -> Option<u32> {
+        #[cfg(unix)]
+        {
+            // SAFETY: geteuid has no preconditions and always succeeds.
+            Some(unsafe { libc::geteuid() })
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    }
+
+    fn list_processes(&self) -> Result<Vec<ProcessRow>, String> {
+        #[cfg(unix)]
+        {
+            use std::io::Read;
+            use std::process::{Command, Stdio};
+
+            let mut child = Command::new("ps")
+                .args(["-axww", "-o", "pid=,ppid=,uid=,lstart=,command="])
+                .env("LC_ALL", "C")
+                .env("TZ", "UTC")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| format!("failed to spawn ps: {e}"))?;
+
+            let mut stdout_pipe = child
+                .stdout
+                .take()
+                .ok_or_else(|| "ps stdout pipe unavailable".to_owned())?;
+
+            let reader_handle = std::thread::spawn(move || -> Result<Vec<u8>, String> {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 8192];
+                loop {
+                    match stdout_pipe.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            let remaining = MAX_PS_OUTPUT_BYTES.saturating_sub(buf.len());
+                            if remaining > 0 {
+                                buf.extend_from_slice(&chunk[..n.min(remaining)]);
+                            }
+                        }
+                        Err(e) => return Err(format!("failed reading ps output: {e}")),
+                    }
+                }
+                Ok(buf)
+            });
+
+            let deadline = Instant::now() + PS_TIMEOUT;
+            let status = loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => break status,
+                    Ok(None) => {
+                        if Instant::now() >= deadline {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            let _ = reader_handle.join();
+                            return Err("ps timed out".to_owned());
+                        }
+                        std::thread::sleep(Duration::from_millis(15));
+                    }
+                    Err(e) => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        let _ = reader_handle.join();
+                        return Err(format!("failed waiting for ps: {e}"));
+                    }
+                }
+            };
+
+            let raw_bytes = reader_handle
+                .join()
+                .map_err(|_| "ps output reader panicked".to_owned())??;
+
+            if !status.success() {
+                return Err(format!("ps exited with status {status}"));
+            }
+
+            let stdout = String::from_utf8_lossy(&raw_bytes);
+            Ok(parse_ps_rows(&stdout))
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(Vec::new())
+        }
+    }
+
+    fn send_term(&self, pid: u32) -> Result<(), String> {
+        #[cfg(unix)]
+        {
+            send_unix_signal(pid, libc::SIGTERM, "SIGTERM")
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = pid;
+            Err("stray process signaling is unsupported on this platform".to_owned())
+        }
+    }
+
+    fn send_kill(&self, pid: u32) -> Result<(), String> {
+        #[cfg(unix)]
+        {
+            send_unix_signal(pid, libc::SIGKILL, "SIGKILL")
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = pid;
+            Err("stray process signaling is unsupported on this platform".to_owned())
+        }
+    }
+
+    fn is_alive(&self, pid: u32) -> bool {
+        #[cfg(unix)]
+        {
+            if pid == 0 || pid > i32::MAX as u32 {
+                return false;
+            }
+            // SAFETY: signal 0 only checks existence/permissions for positive pid.
+            let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+            if rc == 0 {
+                return true;
+            }
+            std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = pid;
+            false
+        }
+    }
+}
+
+#[cfg(unix)]
+fn send_unix_signal(pid: u32, sig: libc::c_int, sig_name: &str) -> Result<(), String> {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return Err(format!("refusing to send {sig_name} to invalid pid {pid}"));
+    }
+    // SAFETY: pid is strictly positive and fits in libc::pid_t.
+    let rc = unsafe { libc::kill(pid as libc::pid_t, sig) };
+    if rc == 0 {
+        return Ok(());
+    }
+    let err = std::io::Error::last_os_error();
+    Err(format!("could not send {sig_name} to pid {pid}: {err}"))
+}
+
+type ClockFn = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+struct Inner {
+    data_dir: PathBuf,
+    self_pid: u32,
+    inspector: Arc<dyn ProcessInspector>,
+    term_grace: Duration,
+    poll_interval: Duration,
+    now_ms: ClockFn,
+    temp_roots_override: Option<Vec<PathBuf>>,
+    op_lock: Mutex<()>,
+    latest: Mutex<Option<StrayScanReport>>,
+}
+
+/// Scans for and safely terminates orphaned stray host processes.
+#[derive(Clone)]
+pub struct StrayProcessMonitor {
+    inner: Arc<Inner>,
+}
+
+impl StrayProcessMonitor {
+    /// Create a monitor using the default OS process inspector.
+    pub fn new(data_dir: PathBuf) -> Self {
+        Self::with_inspector(
+            data_dir,
+            Arc::new(SystemProcessInspector),
+            std::process::id(),
+            DEFAULT_TERM_GRACE,
+            DEFAULT_TERM_POLL,
+        )
+    }
+
+    /// Create a monitor with a custom [`ProcessInspector`], self PID, and termination grace period.
+    pub fn with_inspector(
+        data_dir: PathBuf,
+        inspector: Arc<dyn ProcessInspector>,
+        self_pid: u32,
+        term_grace: Duration,
+        poll_interval: Duration,
+    ) -> Self {
+        Self::with_inspector_and_clock(
+            data_dir,
+            inspector,
+            self_pid,
+            term_grace,
+            poll_interval,
+            Arc::new(|| Utc::now().timestamp_millis()),
+            None,
+        )
+    }
+
+    /// Create a monitor with injectable inspector, clock, and optional temporary-root overrides.
+    pub fn with_inspector_and_clock(
+        data_dir: PathBuf,
+        inspector: Arc<dyn ProcessInspector>,
+        self_pid: u32,
+        term_grace: Duration,
+        poll_interval: Duration,
+        now_ms: ClockFn,
+        temp_roots_override: Option<Vec<PathBuf>>,
+    ) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                data_dir,
+                self_pid,
+                inspector,
+                term_grace,
+                poll_interval,
+                now_ms,
+                temp_roots_override,
+                op_lock: Mutex::new(()),
+                latest: Mutex::new(None),
+            }),
+        }
+    }
+
+    /// Return the most recent cached scan report, if any.
+    pub fn latest(&self) -> Option<StrayScanReport> {
+        self.inner
+            .latest
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Perform a fresh scan and update the cached report.
+    pub fn scan(&self) -> StrayScanReport {
+        let _guard = self.inner.op_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.scan_locked()
+    }
+
+    fn scan_locked(&self) -> StrayScanReport {
+        let scanned_at = now_rfc3339();
+        let self_pid = self.inner.self_pid;
+
+        if !self.inner.inspector.supported() {
+            let report = StrayScanReport {
+                scanned_at,
+                supported: false,
+                self_pid,
+                strays: Vec::new(),
+                error: None,
+            };
+            *self.inner.latest.lock().unwrap_or_else(|e| e.into_inner()) = Some(report.clone());
+            return report;
+        }
+
+        let Some(self_uid) = self.inner.inspector.self_uid() else {
+            let report = StrayScanReport {
+                scanned_at,
+                supported: false,
+                self_pid,
+                strays: Vec::new(),
+                error: Some("current user id is unavailable".to_owned()),
+            };
+            *self.inner.latest.lock().unwrap_or_else(|e| e.into_inner()) = Some(report.clone());
+            return report;
+        };
+
+        let rows = match self.inner.inspector.list_processes() {
+            Ok(rows) => rows,
+            Err(err) => {
+                let report = StrayScanReport {
+                    scanned_at,
+                    supported: true,
+                    self_pid,
+                    strays: Vec::new(),
+                    error: Some(err),
+                };
+                *self.inner.latest.lock().unwrap_or_else(|e| e.into_inner()) = Some(report.clone());
+                return report;
+            }
+        };
+
+        let temp_roots = self.temp_roots();
+        let now_ms = (self.inner.now_ms)();
+        let mut strays = Vec::new();
+
+        for row in &rows {
+            let Some(base_dir) =
+                orphaned_server(row, self_pid, self_uid, self.inner.data_dir.as_path())
+            else {
+                continue;
+            };
+            let base_path = Path::new(&base_dir);
+            let home_exists = base_path.exists();
+            let resolved_home = if home_exists {
+                fs::canonicalize(base_path).unwrap_or_else(|_| base_path.to_path_buf())
+            } else {
+                base_path.to_path_buf()
+            };
+            let home_is_temp = is_under_any_root(&resolved_home, &temp_roots);
+            let age_ms = now_ms.saturating_sub(row.started_at_ms).max(0) as u64;
+            let Some(reason) = stray_reason(home_exists, home_is_temp, age_ms) else {
+                continue;
+            };
+            strays.push(StrayProcess {
+                pid: row.pid,
+                ppid: row.ppid,
+                uid: row.uid,
+                started_at: format_epoch_ms(row.started_at_ms),
+                started_at_ms: row.started_at_ms,
+                base_dir,
+                age_ms,
+                reason,
+            });
+        }
+
+        strays.sort_by(|a, b| {
+            a.started_at_ms
+                .cmp(&b.started_at_ms)
+                .then(a.pid.cmp(&b.pid))
+        });
+
+        let report = StrayScanReport {
+            scanned_at,
+            supported: true,
+            self_pid,
+            strays,
+            error: None,
+        };
+        *self.inner.latest.lock().unwrap_or_else(|e| e.into_inner()) = Some(report.clone());
+        report
+    }
+
+    fn temp_roots(&self) -> Vec<PathBuf> {
+        let raw_roots: Vec<PathBuf> = if let Some(ref custom) = self.inner.temp_roots_override {
+            custom.clone()
+        } else {
+            let mut roots = vec![std::env::temp_dir()];
+            #[cfg(unix)]
+            {
+                roots.push(PathBuf::from("/tmp"));
+                roots.push(PathBuf::from("/private/tmp"));
+            }
+            roots
+        };
+
+        let mut canonical = Vec::new();
+        for root in raw_roots {
+            let resolved = fs::canonicalize(&root).unwrap_or(root);
+            if !canonical.contains(&resolved) {
+                canonical.push(resolved);
+            }
+        }
+        canonical
+    }
+
+    /// Clean up detected stray processes, or preview cleanup without signaling when `dry_run` is true.
+    pub fn cleanup(&self, dry_run: bool, host_log: Option<&HostLogWriter>) -> StrayCleanupResult {
+        let _guard = self.inner.op_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let report = self.scan_locked();
+        let cleaned_at = now_rfc3339();
+
+        if !report.supported || report.error.is_some() {
+            return StrayCleanupResult {
+                cleaned_at,
+                dry_run,
+                attempted: 0,
+                stopped: 0,
+                skipped: 0,
+                failed: 0,
+                entries: Vec::new(),
+            };
+        }
+
+        let Some(self_uid) = self.inner.inspector.self_uid() else {
+            return StrayCleanupResult {
+                cleaned_at,
+                dry_run,
+                attempted: 0,
+                stopped: 0,
+                skipped: 0,
+                failed: 0,
+                entries: Vec::new(),
+            };
+        };
+
+        let mut entries = Vec::with_capacity(report.strays.len());
+        let mut stopped = 0usize;
+        let mut skipped = 0usize;
+        let mut failed = 0usize;
+
+        for stray in &report.strays {
+            let entry = if dry_run {
+                StrayCleanupEntry {
+                    pid: stray.pid,
+                    base_dir: stray.base_dir.clone(),
+                    reason: stray.reason,
+                    outcome: StrayCleanupOutcome::SkippedProtected,
+                    message: Some("dry_run: would stop stray process".to_owned()),
+                }
+            } else {
+                self.stop_verified_stray(stray, self_uid)
+            };
+
+            match entry.outcome {
+                StrayCleanupOutcome::StoppedTerm | StrayCleanupOutcome::StoppedKill => stopped += 1,
+                StrayCleanupOutcome::AlreadyExited
+                | StrayCleanupOutcome::SkippedIdentityChanged
+                | StrayCleanupOutcome::SkippedProtected => skipped += 1,
+                StrayCleanupOutcome::Failed => failed += 1,
+            }
+
+            if let Some(log) = host_log {
+                let level = match entry.outcome {
+                    StrayCleanupOutcome::Failed => HostLogLevel::Warn,
+                    _ => HostLogLevel::Info,
+                };
+                log.record(
+                    level,
+                    "diagnostics.strays",
+                    format!(
+                        "stray process cleanup pid={} outcome={}",
+                        entry.pid,
+                        entry.outcome.as_str()
+                    ),
+                    Some(json!({
+                        "pid": entry.pid,
+                        "baseDir": entry.base_dir,
+                        "reason": entry.reason.as_str(),
+                        "outcome": entry.outcome.as_str(),
+                        "dryRun": dry_run,
+                    })),
+                );
+            }
+
+            entries.push(entry);
+        }
+
+        if !dry_run && !report.strays.is_empty() {
+            let _ = self.scan_locked();
+        }
+
+        StrayCleanupResult {
+            cleaned_at,
+            dry_run,
+            attempted: entries.len(),
+            stopped,
+            skipped,
+            failed,
+            entries,
+        }
+    }
+
+    fn verify_live_candidate(&self, stray: &StrayProcess, self_uid: u32) -> CandidateCheck {
+        let rows = match self.inner.inspector.list_processes() {
+            Ok(rows) => rows,
+            Err(err) => return CandidateCheck::Error(err),
+        };
+        let Some(row) = rows.iter().find(|r| r.pid == stray.pid) else {
+            return CandidateCheck::Exited;
+        };
+        if row.started_at_ms != stray.started_at_ms {
+            return CandidateCheck::IdentityChanged;
+        }
+        if row.pid == self.inner.self_pid || row.uid != self_uid || row.ppid != 1 {
+            return CandidateCheck::Protected;
+        }
+        let Some(base_dir) = orphaned_server(
+            row,
+            self.inner.self_pid,
+            self_uid,
+            self.inner.data_dir.as_path(),
+        ) else {
+            return CandidateCheck::Protected;
+        };
+        if normalize_path_str(&base_dir) != normalize_path_str(&stray.base_dir) {
+            return CandidateCheck::IdentityChanged;
+        }
+        CandidateCheck::Verified
+    }
+
+    fn stop_verified_stray(&self, stray: &StrayProcess, self_uid: u32) -> StrayCleanupEntry {
+        let make_entry =
+            |outcome: StrayCleanupOutcome, message: Option<String>| StrayCleanupEntry {
+                pid: stray.pid,
+                base_dir: stray.base_dir.clone(),
+                reason: stray.reason,
+                outcome,
+                message,
+            };
+
+        match self.verify_live_candidate(stray, self_uid) {
+            CandidateCheck::Verified => {}
+            CandidateCheck::Exited => {
+                return make_entry(StrayCleanupOutcome::AlreadyExited, None);
+            }
+            CandidateCheck::IdentityChanged => {
+                return make_entry(
+                    StrayCleanupOutcome::SkippedIdentityChanged,
+                    Some("process identity changed before SIGTERM".to_owned()),
+                );
+            }
+            CandidateCheck::Protected => {
+                return make_entry(
+                    StrayCleanupOutcome::SkippedProtected,
+                    Some("process no longer qualifies as an unprotected stray".to_owned()),
+                );
+            }
+            CandidateCheck::Error(err) => {
+                return make_entry(StrayCleanupOutcome::Failed, Some(err));
+            }
+        }
+
+        if let Err(err) = self.inner.inspector.send_term(stray.pid) {
+            if !self.inner.inspector.is_alive(stray.pid) {
+                return make_entry(StrayCleanupOutcome::AlreadyExited, None);
+            }
+            return make_entry(StrayCleanupOutcome::Failed, Some(err));
+        }
+
+        let deadline = Instant::now() + self.inner.term_grace;
+        let poll = self.inner.poll_interval.max(Duration::from_millis(5));
+        loop {
+            if !self.inner.inspector.is_alive(stray.pid) {
+                return make_entry(StrayCleanupOutcome::StoppedTerm, None);
+            }
+            match self.verify_live_candidate(stray, self_uid) {
+                CandidateCheck::Exited | CandidateCheck::IdentityChanged => {
+                    return make_entry(StrayCleanupOutcome::StoppedTerm, None);
+                }
+                CandidateCheck::Protected => {
+                    return make_entry(
+                        StrayCleanupOutcome::SkippedProtected,
+                        Some("process became protected during SIGTERM grace period".to_owned()),
+                    );
+                }
+                CandidateCheck::Error(_) | CandidateCheck::Verified => {}
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            std::thread::sleep(poll.min(deadline.saturating_duration_since(now)));
+        }
+
+        // Re-verify process identity right before SIGKILL so a reused PID is never killed.
+        match self.verify_live_candidate(stray, self_uid) {
+            CandidateCheck::Exited => {
+                return make_entry(StrayCleanupOutcome::StoppedTerm, None);
+            }
+            CandidateCheck::IdentityChanged => {
+                return make_entry(
+                    StrayCleanupOutcome::SkippedIdentityChanged,
+                    Some("pid was reused before SIGKILL".to_owned()),
+                );
+            }
+            CandidateCheck::Protected => {
+                return make_entry(
+                    StrayCleanupOutcome::SkippedProtected,
+                    Some("process is protected before SIGKILL".to_owned()),
+                );
+            }
+            CandidateCheck::Error(err) => {
+                return make_entry(StrayCleanupOutcome::Failed, Some(err));
+            }
+            CandidateCheck::Verified => {}
+        }
+
+        match self.inner.inspector.send_kill(stray.pid) {
+            Ok(()) => make_entry(StrayCleanupOutcome::StoppedKill, None),
+            Err(err) => {
+                if !self.inner.inspector.is_alive(stray.pid) {
+                    make_entry(StrayCleanupOutcome::StoppedTerm, None)
+                } else {
+                    make_entry(StrayCleanupOutcome::Failed, Some(err))
+                }
+            }
+        }
+    }
+}
+
+enum CandidateCheck {
+    Verified,
+    Exited,
+    IdentityChanged,
+    Protected,
+    Error(String),
+}
+
+fn is_under_any_root(candidate: &Path, roots: &[PathBuf]) -> bool {
+    roots
+        .iter()
+        .any(|root| candidate == root.as_path() || candidate.starts_with(root))
+}
+
+fn format_epoch_ms(ms: i64) -> String {
+    DateTime::<Utc>::from_timestamp_millis(ms)
+        .unwrap_or_else(Utc::now)
+        .to_rfc3339_opts(SecondsFormat::Millis, true)
+}
