@@ -1,8 +1,9 @@
 // GOAT 2 adaptation of v1 ThreadRelationshipsControl.tsx:108-274, 420-520, 624-708, 760-994
 // and ThreadRelationshipIcon.tsx:11-107. Renders Lineage · N running, parent/launchedBy links,
-// live running agents (clicking opens focused in right panel), Previous agents (with failed/needs-you
-// counts + chevron), and collapsible Launched ▾ threads with pagination.
-import { useState } from "react";
+// live running agents (clicking opens focused in right panel), split-action Previous agents
+// (left opens right panel, right count + chevron toggles inline list with pagination), and
+// collapsible Launched ▾ threads with pagination.
+import { useId, useState } from "react";
 import type { ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import { useRightPanelStore } from "../../../rightPanelStore";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
@@ -11,6 +12,7 @@ import { useOptionalHostClient } from "../../../../host/HostProvider";
 import { useProviderEntries } from "../../../../providers/context";
 import { useAgents } from "../../../../agents/useAgents";
 import { agentName as agentTitleName } from "../../../../agents/agentTitle";
+import { compareAgents } from "../../../../agents/select";
 import type { AgentEntry } from "../../../../agents/model";
 import { V1AgentProviderIcon } from "./V1AgentInlineRow";
 import { V1AgentTimeLabel } from "./V1AgentTimeLabel";
@@ -22,6 +24,8 @@ import {
   THREAD_DETAILS_PANEL_ICON_CLASS,
   THREAD_DETAILS_PANEL_LABEL_CLASS,
   THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
+  THREAD_DETAILS_PANEL_SPLIT_GROUP_CLASS,
+  THREAD_DETAILS_PANEL_SPLIT_SEPARATOR_CLASS,
 } from "../../../components/chat/threadDetailsPanelStyles";
 import {
   ArrowRightIcon,
@@ -230,16 +234,101 @@ function NeedsYouDot() {
   );
 }
 
+function agentLineageStatus(agent: AgentEntry): string {
+  if (agent.needsYou) return "waiting";
+  switch (agent.lifecycle) {
+    case "running":
+      return "running";
+    case "queued":
+      return "queued";
+    case "done":
+      return "completed";
+    case "failed":
+      return "failed";
+    case "interrupted":
+      return "interrupted";
+    default:
+      return "idle";
+  }
+}
+
+function cardToFallbackAgentEntry(child: ThreadCard, parentThreadId: string): AgentEntry {
+  const archived = child.archivedAt !== null;
+  const activeRunId = child.activeRunId ?? null;
+  const status = archived
+    ? child.latestRunOutcome ?? "unknown"
+    : activeRunId
+      ? "running"
+      : child.status === "needs_you"
+        ? "unknown"
+        : child.status === "idle"
+          ? child.latestRunOutcome ?? "unknown"
+          : child.status;
+  let lifecycle: AgentEntry["lifecycle"];
+  switch (status) {
+    case "queued":
+      lifecycle = "queued";
+      break;
+    case "pending":
+    case "running":
+    case "waiting":
+    case "needs_you":
+      lifecycle = "running";
+      break;
+    case "completed":
+      lifecycle = "done";
+      break;
+    case "failed":
+      lifecycle = "failed";
+      break;
+    case "cancelled":
+    case "interrupted":
+    case "interrupted_by_restart":
+    case "stopped_by_person":
+      lifecycle = "interrupted";
+      break;
+    default:
+      lifecycle = "unknown";
+      break;
+  }
+  const updatedMs = Date.parse(child.updatedAt);
+  return {
+    key: `thread:${child.id}`,
+    origin: "app_owned",
+    parentThreadId,
+    childThreadId: child.id,
+    itemId: null,
+    runId: activeRunId,
+    driver: child.engine.providerInstanceId || null,
+    subagentId: null,
+    title: child.title,
+    task: null,
+    providerInstanceId: child.engine.providerInstanceId,
+    model: child.engine.modelSelection.model,
+    effort: null,
+    lifecycle,
+    needsYou: !archived && (child.needsYou !== null || child.status === "needs_you"),
+    createdAt: null,
+    updatedAt: Number.isFinite(updatedMs) ? updatedMs : null,
+    summary: child.latestAnswerExcerpt || null,
+    canOpen: true,
+    canStop: !archived && !child.fenced && Boolean(activeRunId),
+    canOpenDetail: true,
+  };
+}
+
 function ActiveAgentRow({
   agent,
+  index,
   provider,
   onSelect,
 }: {
   readonly agent: AgentEntry;
+  readonly index: number;
   readonly provider: ServerProviderEntry | null;
   readonly onSelect: () => void;
 }) {
-  const name = agentTitleName(agent, 0);
+  const name = agentTitleName(agent, index);
   const driver = provider?.driver ?? agent.driver ?? agent.providerInstanceId ?? null;
   const dotStatus = agent.needsYou ? "waiting" : agent.lifecycle === "queued" ? "queued" : "running";
   return (
@@ -283,6 +372,69 @@ function ActiveAgentRow({
   );
 }
 
+function PreviousAgentRow({
+  agent,
+  index,
+  provider,
+  onSelect,
+}: {
+  readonly agent: AgentEntry;
+  readonly index: number;
+  readonly provider: ServerProviderEntry | null;
+  readonly onSelect: () => void;
+}) {
+  const name = agentTitleName(agent, index);
+  const driver = provider?.driver ?? agent.driver ?? agent.providerInstanceId ?? null;
+  const dotStatus = agentLineageStatus(agent);
+  return (
+    <li className="group relative flex h-8 items-center rounded-lg" data-lineage-previous-agent={agent.key}>
+      <ThreadDetailsControl
+        size="sm"
+        variant="ghost"
+        part="row"
+        aria-label={`Open previous agent: ${name}`}
+        onClick={onSelect}
+      >
+        <span className="relative inline-flex size-4 shrink-0 items-center justify-center">
+          <V1AgentProviderIcon provider={provider} driver={driver} />
+          <span
+            aria-hidden="true"
+            data-lineage-status-dot={dotStatus}
+            className={cn(
+              "absolute -right-1 -bottom-1 size-2 rounded-full border-2 border-card",
+              lineageStatusDotClass(dotStatus),
+            )}
+          />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-left text-sm font-medium leading-4 text-foreground/85">
+            {name}
+          </span>
+        </span>
+        <ArrowRightIcon
+          aria-hidden
+          className="size-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
+        />
+        {agent.needsYou ? (
+          <span className="inline-flex shrink-0 items-center gap-1 text-2xs text-info">
+            <NeedsYouDot />
+            <span>Needs you</span>
+          </span>
+        ) : (
+          <span
+            className={cn(
+              "shrink-0 text-2xs",
+              agent.lifecycle === "failed" ? "text-destructive" : "text-muted-foreground",
+            )}
+          >
+            {lineageStatusLabel(dotStatus)}
+          </span>
+        )}
+      </ThreadDetailsControl>
+    </li>
+  );
+}
+
 export function V1AgentsDetailsSection({
   threadId,
   card,
@@ -304,7 +456,17 @@ export function V1AgentsDetailsSection({
   const client = useOptionalHostClient();
   const providers = useProviderEntries();
   const projection = useAgents(client, threadId);
+  const previousListId = useId();
+  const [prevThreadId, setPrevThreadId] = useState(threadId);
   const [activeVisibleCount, setActiveVisibleCount] = useState(THREAD_LINEAGE_INITIAL_COUNT);
+  const [previousExpanded, setPreviousExpanded] = useState(false);
+  const [previousVisibleCount, setPreviousVisibleCount] = useState(THREAD_LINEAGE_INITIAL_COUNT);
+  if (threadId !== prevThreadId) {
+    setPrevThreadId(threadId);
+    setActiveVisibleCount(THREAD_LINEAGE_INITIAL_COUNT);
+    setPreviousExpanded(false);
+    setPreviousVisibleCount(THREAD_LINEAGE_INITIAL_COUNT);
+  }
 
   const launchedRows: LaunchedRow[] = Object.values(cards)
     .filter((candidate) => isLaunchedThreadOf(candidate, threadId))
@@ -318,42 +480,25 @@ export function V1AgentsDetailsSection({
 
   const launchedIds = new Set(launchedRows.map((row) => row.threadId));
 
-  const subagentEntries = projection.entries.filter(
-    (entry) => !(entry.childThreadId !== null && launchedIds.has(entry.childThreadId)),
-  );
-  const activeAgents = client
-    ? subagentEntries.filter((entry) => entry.lifecycle === "running" || entry.lifecycle === "queued")
-    : [];
-  const previousAgents = client
-    ? subagentEntries.filter((entry) => entry.lifecycle !== "running" && entry.lifecycle !== "queued")
-    : [];
+  const subagentEntries: readonly AgentEntry[] = client
+    ? projection.entries.filter(
+        (entry) => !(entry.childThreadId !== null && launchedIds.has(entry.childThreadId)),
+      )
+    : Object.values(cards)
+        .filter((child) => child.parent?.threadId === threadId && !launchedIds.has(child.id))
+        .map((child) => cardToFallbackAgentEntry(child, threadId));
 
-  const nonLaunchedChildren = Object.values(cards).filter(
-    (child) => child.parent?.threadId === threadId && !launchedIds.has(child.id),
-  );
-  const fallbackRunningCount = nonLaunchedChildren.filter(
-    (child) => Boolean(child.activeRunId) || child.status === "running",
-  ).length;
-  const fallbackTotalCount = Math.max(card.children.total - launchedIds.size, nonLaunchedChildren.length);
-  const fallbackFailedCount = nonLaunchedChildren.filter(
-    (child) => child.status === "failed" || child.latestRunOutcome === "failed",
-  ).length;
-  const fallbackNeedsYouCount = nonLaunchedChildren.filter(
-    (child) => child.needsYou !== null || child.status === "needs_you",
-  ).length;
+  const activeAgents = subagentEntries
+    .filter((entry) => entry.lifecycle === "running" || entry.lifecycle === "queued")
+    .sort(compareAgents);
+  const previousAgents = subagentEntries
+    .filter((entry) => entry.lifecycle !== "running" && entry.lifecycle !== "queued")
+    .sort(compareAgents);
 
-  const runningCount = client
-    ? activeAgents.filter((entry) => entry.lifecycle === "running").length
-    : fallbackRunningCount;
-  const previousCount = client
-    ? Math.max(previousAgents.length, projection.counts.total - launchedIds.size - activeAgents.length)
-    : Math.max(0, fallbackTotalCount - fallbackRunningCount);
-  const failedCount = client
-    ? previousAgents.filter((entry) => entry.lifecycle === "failed").length
-    : fallbackFailedCount;
-  const needsYouCount = client
-    ? subagentEntries.filter((entry) => entry.needsYou).length
-    : fallbackNeedsYouCount;
+  const runningCount = activeAgents.filter((entry) => entry.lifecycle === "running").length;
+  const previousCount = previousAgents.length;
+  const failedCount = previousAgents.filter((entry) => entry.lifecycle === "failed").length;
+  const needsYouCount = previousAgents.filter((entry) => entry.needsYou).length;
 
   const parentRef = card.parent;
   const parentCard = parentRef ? cards[parentRef.threadId] : undefined;
@@ -367,6 +512,8 @@ export function V1AgentsDetailsSection({
 
   const visibleActiveAgents = activeAgents.slice(0, activeVisibleCount);
   const hiddenActiveCount = activeAgents.length - visibleActiveAgents.length;
+  const visiblePreviousAgents = previousAgents.slice(0, previousVisibleCount);
+  const hiddenPreviousCount = previousAgents.length - visiblePreviousAgents.length;
 
   const openThreadAndClose = (targetThreadId: string) => {
     onOpenThread(targetThreadId);
@@ -450,10 +597,11 @@ export function V1AgentsDetailsSection({
             aria-label="Running agents"
             className="scrollbar-on-hover m-0 max-h-[13.5rem] list-none overflow-x-hidden overflow-y-auto p-0"
           >
-            {visibleActiveAgents.map((agent) => (
+            {visibleActiveAgents.map((agent, index) => (
               <ActiveAgentRow
                 key={agent.key}
                 agent={agent}
+                index={index}
                 provider={
                   providers?.find((candidate) => candidate.instanceId === agent.providerInstanceId) ??
                   null
@@ -469,28 +617,112 @@ export function V1AgentsDetailsSection({
         </div>
       ) : null}
 
-      <ThreadDetailsControl
-        size="sm"
-        variant="ghost"
-        part="row"
-        onClick={() => openAgentAndClose()}
-      >
-        <BotIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
-        <span className={cn(THREAD_DETAILS_PANEL_LABEL_CLASS, "min-w-0 flex-1 truncate")}>
-          Previous agents
-        </span>
-        {failedCount > 0 ? <SectionHeaderStatus>{failedCount} failed</SectionHeaderStatus> : null}
-        {needsYouCount > 0 ? (
-          <span className="inline-flex shrink-0 items-center gap-1 text-2xs tabular-nums text-info">
-            <NeedsYouDot />
-            <span>{needsYouCount} need you</span>
-          </span>
+      <div data-lineage-previous-group="">
+        <div
+          role="group"
+          aria-label="Previous agents"
+          className={cn(
+            THREAD_DETAILS_PANEL_SPLIT_GROUP_CLASS,
+            previousExpanded && "bg-black/[0.035] dark:bg-white/[0.08]",
+          )}
+        >
+          <ThreadDetailsControl
+            size="sm"
+            variant="ghost"
+            part="primary"
+            aria-label="Open Previous agents in right panel"
+            data-lineage-previous-open=""
+            onClick={() => openAgentAndClose()}
+          >
+            <BotIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+            <span className={cn(THREAD_DETAILS_PANEL_LABEL_CLASS, "min-w-0 flex-1 truncate")}>
+              Previous agents
+            </span>
+            {failedCount > 0 ? <SectionHeaderStatus>{failedCount} failed</SectionHeaderStatus> : null}
+            {needsYouCount > 0 ? (
+              <span className="inline-flex shrink-0 items-center gap-1 text-2xs tabular-nums text-info">
+                <NeedsYouDot />
+                <span>{needsYouCount} need you</span>
+              </span>
+            ) : null}
+          </ThreadDetailsControl>
+          <span
+            aria-hidden="true"
+            className={cn(
+              THREAD_DETAILS_PANEL_SPLIT_SEPARATOR_CLASS,
+              "group-focus-within/details-split:bg-border/65",
+              previousExpanded && "bg-border/65",
+            )}
+          />
+          <ThreadDetailsControl
+            size="sm"
+            variant="ghost"
+            part="secondary"
+            aria-expanded={previousExpanded}
+            aria-controls={previousExpanded ? previousListId : undefined}
+            aria-label={
+              previousExpanded ? "Collapse previous agents list" : "Expand previous agents list"
+            }
+            data-lineage-previous-toggle=""
+            className={cn(
+              "w-auto min-w-8 gap-1 px-2",
+              previousExpanded && "!bg-black/[0.035] dark:!bg-white/[0.08]",
+            )}
+            onClick={() => setPreviousExpanded((prev) => !prev)}
+          >
+            <span className="shrink-0 text-xs font-normal tabular-nums text-muted-foreground">
+              {previousCount}
+            </span>
+            <ChevronRightIcon
+              aria-hidden
+              className={cn(
+                THREAD_DETAILS_PANEL_CHEVRON_CLASS,
+                "transition-transform duration-150 motion-reduce:transition-none",
+                previousExpanded && "rotate-90",
+              )}
+            />
+          </ThreadDetailsControl>
+        </div>
+        {previousExpanded ? (
+          <div id={previousListId} data-lineage-previous-agents="" className="mt-0.5 pl-2">
+            {previousAgents.length > 0 ? (
+              <>
+                <ul
+                  aria-label="Previous agents list"
+                  className="scrollbar-on-hover m-0 max-h-[13.5rem] list-none overflow-x-hidden overflow-y-auto p-0"
+                >
+                  {visiblePreviousAgents.map((agent, index) => (
+                    <PreviousAgentRow
+                      key={agent.key}
+                      agent={agent}
+                      index={index}
+                      provider={
+                        providers?.find(
+                          (candidate) => candidate.instanceId === agent.providerInstanceId,
+                        ) ?? null
+                      }
+                      onSelect={() => openAgentAndClose(agent.key)}
+                    />
+                  ))}
+                </ul>
+                <ShowMoreRow
+                  hiddenCount={hiddenPreviousCount}
+                  onShowMore={() =>
+                    setPreviousVisibleCount((count) => count + THREAD_LINEAGE_PAGE_COUNT)
+                  }
+                />
+              </>
+            ) : (
+              <p
+                data-lineage-previous-empty=""
+                className="px-2.5 py-1.5 text-xs text-muted-foreground"
+              >
+                No previous agents yet.
+              </p>
+            )}
+          </div>
         ) : null}
-        <span className="shrink-0 text-xs font-normal tabular-nums text-muted-foreground">
-          {previousCount}
-        </span>
-        <ChevronRightIcon aria-hidden className={THREAD_DETAILS_PANEL_CHEVRON_CLASS} />
-      </ThreadDetailsControl>
+      </div>
 
       <LaunchedThreadGroup rows={launchedRows} onOpenThread={openThreadAndClose} />
     </ThreadDetailsSection>

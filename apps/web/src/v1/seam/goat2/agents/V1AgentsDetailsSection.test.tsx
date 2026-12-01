@@ -154,13 +154,23 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
     const runningBtn = container.querySelector<HTMLButtonElement>('[aria-label="Open running agent: Galileo"]');
     expect(runningBtn).not.toBeNull();
 
-    // Previous agents shows non-running count (2) and red failed count (1 failed).
-    const prevBtn = [...container.querySelectorAll("button")].find((btn) =>
-      btn.textContent?.includes("Previous agents"),
+    // Previous agents renders as a split-action row:
+    // - Left button opens the right panel and shows failed count.
+    // - Right toggle shows exact previousCount (2) and expands inline without closing popover.
+    const prevOpenBtn = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Open Previous agents in right panel"]',
     );
-    expect(prevBtn).toBeDefined();
-    expect(prevBtn?.textContent).toContain("1 failed");
-    expect(prevBtn?.textContent).toContain("2");
+    const prevToggleBtn = container.querySelector<HTMLButtonElement>(
+      '[data-lineage-previous-toggle=""]',
+    );
+    expect(prevOpenBtn).not.toBeNull();
+    expect(prevOpenBtn?.textContent).toContain("Previous agents");
+    expect(prevOpenBtn?.textContent).toContain("1 failed");
+    expect(prevToggleBtn).not.toBeNull();
+    expect(prevToggleBtn?.getAttribute("aria-expanded")).toBe("false");
+    expect(prevToggleBtn?.getAttribute("aria-label")).toBe("Expand previous agents list");
+    expect(prevToggleBtn?.textContent).toBe("2");
+    expect(container.querySelector('[data-lineage-previous-agents=""]')).toBeNull();
 
     // Clicking the active running agent focuses that exact agent in the right panel and closes the popover.
     act(() => {
@@ -178,11 +188,56 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
       "native:t-main:codex:sub-live",
     );
 
-    // Clicking Previous agents opens the Agents list (no selected key) and closes popover again.
+    // Clicking the right count + chevron button expands the inline previous agents list WITHOUT closing the popover.
     act(() => {
-      prevBtn?.click();
+      prevToggleBtn?.click();
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(prevToggleBtn?.getAttribute("aria-expanded")).toBe("true");
+    expect(prevToggleBtn?.getAttribute("aria-label")).toBe("Collapse previous agents list");
+    const expandedList = container.querySelector('[data-lineage-previous-agents=""]');
+    expect(expandedList).not.toBeNull();
+    const prevRows = expandedList?.querySelectorAll("li") ?? [];
+    expect(prevRows).toHaveLength(2);
+    // compareAgents orders failed before done.
+    expect(prevRows[0]?.textContent).toContain("Tycho");
+    expect(prevRows[0]?.textContent).toContain("Failed");
+    expect(prevRows[1]?.textContent).toContain("Kepler");
+    expect(prevRows[1]?.textContent).toContain("Done");
+
+    // Clicking an expanded previous agent focuses THAT exact agent in the right panel and closes the popover.
+    const keplerBtn = expandedList?.querySelector<HTMLButtonElement>(
+      '[aria-label="Open previous agent: Kepler"]',
+    );
+    expect(keplerBtn).not.toBeNull();
+    act(() => {
+      keplerBtn?.click();
     });
     expect(onClose).toHaveBeenCalledTimes(2);
+    const focusedPrevPanel = selectThreadRightPanelState(
+      useRightPanelStore.getState().byThreadKey,
+      rightPanelThreadRef("t-main"),
+    );
+    const focusedPrevSurface = focusedPrevPanel.surfaces.find((surface) => surface.kind === "agents");
+    expect(
+      focusedPrevSurface && focusedPrevSurface.kind === "agents"
+        ? focusedPrevSurface.selectedAgentKey
+        : null,
+    ).toBe("native:t-main:codex:sub-done");
+
+    // Clicking the right toggle again collapses the inline list WITHOUT closing the popover.
+    act(() => {
+      prevToggleBtn?.click();
+    });
+    expect(onClose).toHaveBeenCalledTimes(2);
+    expect(prevToggleBtn?.getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelector('[data-lineage-previous-agents=""]')).toBeNull();
+
+    // Clicking the left Previous agents button opens the Agents list (no selected key) and closes the popover.
+    act(() => {
+      prevOpenBtn?.click();
+    });
+    expect(onClose).toHaveBeenCalledTimes(3);
     const updatedPanel = selectThreadRightPanelState(
       useRightPanelStore.getState().byThreadKey,
       rightPanelThreadRef("t-main"),
@@ -193,6 +248,313 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
         ? updatedAgentsSurface.selectedAgentKey
         : "unexpected",
     ).toBeUndefined();
+  });
+
+  it("keeps previousCount, failed/needs-you badges, and paginated inline list 100% consistent across native + delegated children", async () => {
+    const parentCard = blankCard("t-mix", "user", "Mixed lineage thread", AT, {
+      model: "gpt-5",
+      cwd: "/repo",
+    });
+    const threads: Record<string, { card: ThreadCard; lines: ReturnType<typeof line>[] }> = {};
+    const parentLines = [
+      line(1, AT, {
+        type: "thread.created",
+        kind: parentCard.kind,
+        title: parentCard.title,
+        projectId: null,
+        botId: null,
+        parent: null,
+        engine: parentCard.engine,
+        followUpMode: parentCard.followUpMode,
+      }),
+      line(2, AT, { type: "run.started", runId: "run-1", inputIds: [], generation: 1, engineRef: null }),
+    ];
+
+    // 1 running native subagent (should stay in Running agents, not Previous agents).
+    parentLines.push(
+      line(3, AT, {
+        type: "item.completed",
+        runId: "run-1",
+        engineLocator: null,
+        item: {
+          ...item("t-mix", "run-1", "sa-active", AT, {
+            type: "subagent",
+            origin: "provider_native",
+            driver: "codex",
+            subagentId: "sub-active",
+            providerInstanceId: "codex",
+            childThreadId: null,
+            title: "Active scout",
+            prompt: "Scan",
+            result: null,
+            status: "running",
+          } as never),
+          status: "running",
+        } as never,
+      }),
+    );
+
+    // 5 finished native subagents (3 done, 1 failed, 1 interrupted).
+    const nativeSpecs = [
+      { id: "n1", title: "Native done 1", status: "completed" },
+      { id: "n2", title: "Native done 2", status: "completed" },
+      { id: "n3", title: "Native done 3", status: "completed" },
+      { id: "n4", title: "Native fail 4", status: "failed" },
+      { id: "n5", title: "Native stop 5", status: "cancelled" },
+    ];
+    for (const [idx, spec] of nativeSpecs.entries()) {
+      parentLines.push(
+        line(4 + idx, AT, {
+          type: "item.completed",
+          runId: "run-1",
+          engineLocator: null,
+          item: {
+            ...item("t-mix", "run-1", `sa-${spec.id}`, AT, {
+              type: "subagent",
+              origin: "provider_native",
+              driver: "codex",
+              subagentId: spec.id,
+              providerInstanceId: "codex",
+              childThreadId: null,
+              title: spec.title,
+              prompt: spec.title,
+              result: "Done",
+              status: spec.status,
+            } as never),
+            status: spec.status,
+          } as never,
+        }),
+      );
+    }
+
+    // 5 finished delegated app-owned children (botId set so they are subagents, not Launched threads):
+    // 3 completed, 1 failed, 1 idle waiting for user input (needs_you).
+    const childSpecs = [
+      { id: "c1", title: "Child done 1", status: "idle" as const, latestRunOutcome: "completed" as const },
+      { id: "c2", title: "Child done 2", status: "idle" as const, latestRunOutcome: "completed" as const },
+      { id: "c3", title: "Child done 3", status: "idle" as const, latestRunOutcome: "completed" as const },
+      { id: "c4", title: "Child fail 4", status: "failed" as const, latestRunOutcome: "failed" as const },
+      {
+        id: "c5",
+        title: "Child needs input 5",
+        status: "needs_you" as const,
+        latestRunOutcome: null,
+        needsYou: { kind: "approval" as const, summary: "Approve?" },
+      },
+    ];
+    for (const spec of childSpecs) {
+      const child = blankCard(spec.id, "worker", spec.title, AT, {
+        botId: "reviewer",
+        parent: { threadId: "t-mix", byItemId: `item-${spec.id}` },
+        model: "gpt-5",
+        cwd: "/repo",
+      });
+      threads[spec.id] = {
+        card: {
+          ...child,
+          epoch: "epoch-mix",
+          status: spec.status,
+          activeRunId: null,
+          latestRunOutcome: spec.latestRunOutcome,
+          needsYou: spec.needsYou ?? null,
+        } as ThreadCard,
+        lines: [],
+      };
+    }
+
+    // 1 launched thread (top-level card whose launchedBy names t-mix -> belongs in Launched, NOT Previous agents).
+    const launchedWorker = blankCard("t-launched-only", "worker", "Separate launched lane", AT, {
+      botId: null,
+      parent: null,
+      model: "gpt-5",
+      cwd: "/repo",
+    });
+    threads["t-launched-only"] = {
+      card: {
+        ...launchedWorker,
+        launchedBy: { threadId: "t-mix", kind: "launch", via: "thread_launch" },
+        epoch: "epoch-mix",
+        status: "idle",
+        activeRunId: null,
+        latestRunOutcome: "completed",
+      } as ThreadCard,
+      lines: [],
+    };
+
+    // Deliberately make card.children.total stale (higher than actual loaded non-launched children) to verify
+    // previousCount always matches the exact expanded list count (10 = 5 native + 5 delegated children).
+    threads["t-mix"] = {
+      card: {
+        ...parentCard,
+        epoch: "epoch-mix",
+        status: "running",
+        activeRunId: "run-1",
+        appliedSeq: parentLines.length,
+        children: { total: 99, running: 0 },
+      } as ThreadCard,
+      lines: parentLines,
+    };
+
+    const fake = new FakeHost(
+      { epoch: "epoch-mix", threads, bots: [], projects: [] },
+      { runStepMs: 60_000 },
+    );
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+    const unwatch = client.watchThread("t-mix");
+
+    const cards: Record<string, ThreadCard> = {};
+    for (const [id, entry] of Object.entries(threads)) cards[id] = entry.card;
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const onOpenThread = vi.fn();
+    const onClose = vi.fn();
+
+    act(() => {
+      root.render(
+        createElement(
+          HostProvider,
+          { value: { client, now: () => new Date(), desktop: false, build: null } },
+          createElement(V1AgentsDetailsSection, {
+            threadId: "t-mix",
+            card: threads["t-mix"].card,
+            cards,
+            onOpenThread,
+            onClose,
+          }),
+        ),
+      );
+    });
+    cleanup = () => {
+      unwatch();
+      act(() => root.unmount());
+      client.close();
+      container.remove();
+    };
+
+    await vi.waitFor(() => {
+      expect(container.querySelector('[data-lineage-previous-toggle=""]')?.textContent).toBe("10");
+    });
+
+    // Left button shows exact failed (2: Native fail 4 + Child fail 4) and need you (1: Child needs input 5) counts.
+    const openBtn = container.querySelector<HTMLButtonElement>('[data-lineage-previous-open=""]');
+    expect(openBtn?.textContent).toContain("2 failed");
+    expect(openBtn?.textContent).toContain("1 need you");
+
+    // Expand inline: initial 6 rows + "Show 4 more" (without closing popover).
+    const toggleBtn = container.querySelector<HTMLButtonElement>('[data-lineage-previous-toggle=""]');
+    act(() => {
+      toggleBtn?.click();
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    const listBox = container.querySelector('[data-lineage-previous-agents=""]');
+    expect(listBox?.querySelectorAll("li")).toHaveLength(6);
+
+    const showMoreBtn = [...(listBox?.querySelectorAll("button") ?? [])].find((btn) =>
+      btn.textContent?.includes("Show 4 more"),
+    );
+    expect(showMoreBtn).toBeDefined();
+    act(() => {
+      showMoreBtn?.click();
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(listBox?.querySelectorAll("li")).toHaveLength(10);
+    // Launched worker must not appear in Previous agents list.
+    expect(listBox?.textContent).not.toContain("Separate launched lane");
+
+    // Clicking a finished delegated child row opens thread:<id> in the right panel and closes the popover.
+    const childBtn = listBox?.querySelector<HTMLButtonElement>(
+      '[aria-label="Open previous agent: Child done 1"]',
+    );
+    expect(childBtn).not.toBeNull();
+    act(() => {
+      childBtn?.click();
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    const panelState = selectThreadRightPanelState(
+      useRightPanelStore.getState().byThreadKey,
+      rightPanelThreadRef("t-mix"),
+    );
+    const agentsSurface = panelState.surfaces.find((surface) => surface.kind === "agents");
+    expect(agentsSurface && agentsSurface.kind === "agents" ? agentsSurface.selectedAgentKey : null).toBe(
+      "thread:c1",
+    );
+  });
+
+  it("shows empty state when toggling 0 previous agents and supports fallback children without HostProvider", () => {
+    const parentCard = makeCard("t-fallback", { title: "Fallback parent" });
+    const finishedChild = makeCard("t-child-done", {
+      title: "Fallback child",
+      kind: "worker",
+      botId: "reviewer",
+      parent: { threadId: "t-fallback", byItemId: "item-1" },
+      latestRunOutcome: "completed",
+    });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const onOpenThread = vi.fn();
+    const onClose = vi.fn();
+
+    // First render with 0 previous agents.
+    act(() => {
+      root.render(
+        createElement(V1AgentsDetailsSection, {
+          threadId: "t-fallback",
+          card: parentCard,
+          cards: { "t-fallback": parentCard },
+          onOpenThread,
+          onClose,
+        }),
+      );
+    });
+    cleanup = () => {
+      act(() => root.unmount());
+      container.remove();
+    };
+
+    const toggleBtn = container.querySelector<HTMLButtonElement>('[data-lineage-previous-toggle=""]');
+    expect(toggleBtn?.textContent).toBe("0");
+    act(() => {
+      toggleBtn?.click();
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-lineage-previous-empty=""]')?.textContent).toContain(
+      "No previous agents yet.",
+    );
+
+    // Re-render with a finished delegated child card (still without HostProvider): count and list stay in sync.
+    act(() => {
+      root.render(
+        createElement(V1AgentsDetailsSection, {
+          threadId: "t-fallback",
+          card: parentCard,
+          cards: { "t-fallback": parentCard, "t-child-done": finishedChild },
+          onOpenThread,
+          onClose,
+        }),
+      );
+    });
+    expect(toggleBtn?.textContent).toBe("1");
+    expect(container.querySelectorAll('[data-lineage-previous-agents=""] li')).toHaveLength(1);
+    const childBtn = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Open previous agent: Fallback child"]',
+    );
+    expect(childBtn).not.toBeNull();
+    act(() => {
+      childBtn?.click();
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    const panelState = selectThreadRightPanelState(
+      useRightPanelStore.getState().byThreadKey,
+      rightPanelThreadRef("t-fallback"),
+    );
+    const agentsSurface = panelState.surfaces.find((surface) => surface.kind === "agents");
+    expect(agentsSurface && agentsSurface.kind === "agents" ? agentsSurface.selectedAgentKey : null).toBe(
+      "thread:t-child-done",
+    );
   });
 
   it("renders defensive launchedBy, parent link, and collapsible Launched dropdown with pagination and click-to-navigate", () => {
