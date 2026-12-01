@@ -902,8 +902,8 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
         "{saved}"
     );
 
-    // A real answer, twice with the same clientRequestId: refused both times, so nothing was
-    // cached under that id (a cached reply would come back deduped).
+    // A real answer to a missing request, twice with the same clientRequestId: refused both times
+    // with not_found and never cached under that id (a cached reply would come back deduped).
     for req in ["a1", "a2"] {
         ws.send(Message::text(
             json!({"type":"answer_secret_request","reqId":req,"clientRequestId":"ca","threadId":"t1",
@@ -917,7 +917,7 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
         })
         .await;
         assert_eq!(res["ok"], false, "{res}");
-        assert_eq!(res["error"]["reason"], "not_available", "{res}");
+        assert_eq!(res["error"]["reason"], "not_found", "{res}");
         assert!(
             res.get("value").is_none_or(|v| v.get("deduped").is_none()),
             "{res}"

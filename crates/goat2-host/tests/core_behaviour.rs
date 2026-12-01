@@ -62,9 +62,9 @@ struct T {
 struct TestSecretLedger(std::sync::Mutex<goat2_contracts::SecretRequest>);
 
 #[tokio::test]
-async fn unbound_p3v_answers_are_refused_before_publication() {
+async fn unknown_secret_answer_is_refused_without_echoing_value() {
     let t = setup(manual()).await;
-    let id = start_user_thread(&t, "p3v-unavailable", None).await;
+    let id = start_user_thread(&t, "p3v-missing", None).await;
     let error = t
         .host
         .command(ClientFrame::AnswerSecretRequest {
@@ -78,7 +78,8 @@ async fn unbound_p3v_answers_are_refused_before_publication() {
         })
         .await
         .unwrap_err();
-    assert_eq!(error.message, "secret answers are not available yet");
+    assert_eq!(error.reason, "not_found");
+    assert_eq!(error.message, "This secret request no longer exists.");
     assert!(!format!("{error:?}").contains("P3V_SECRET_CANARY"));
     assert!(
         !serde_json::to_string(&events(&t, &id))

@@ -27,6 +27,26 @@ pub(crate) async fn settle_and_resume(host: &Host, settled: &[ThreadId]) -> Stor
     // the ones the store just settled) need their actor woken (card status precedence:
     // structure/20_data.md, thread-store fold::refresh_status).
     let cards = store.cards();
+    // Blocker S6 (v1 SecretRequestTool.ts / openHandoffEnds.ts): secret requests belong to the
+    // asking run and never survive a host restart. Close any left open before new runs can start
+    // (filtering by `open_asks > 0` so idle threads are never folded at startup).
+    for card in cards.iter().filter(|c| c.open_asks > 0) {
+        let Some(fold) = store.fold(&card.id) else {
+            continue;
+        };
+        for request in fold
+            .open_requests
+            .into_iter()
+            .filter(|r| r.kind == goat2_contracts::RequestKind::Secret)
+        {
+            super::secret_ledger::close_secret_request_if_open(
+                host,
+                &card.id,
+                &request.request_id,
+                goat2_contracts::RequestOutcome::Cancel,
+            );
+        }
+    }
     // Every start re-checks every parent whose last run ended without completing (settled now or
     // by an earlier start whose recovery a crash cut short), until each lost result has a
     // durable wake input. Results that already have one are skipped.

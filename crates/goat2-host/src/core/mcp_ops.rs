@@ -44,6 +44,28 @@ fn mcp_command_key(caller: &Caller, path: &str, id: &str) -> String {
     )
 }
 
+/// Closes a newly-opened waiting secret card if the `handoff.create` future is dropped before it
+/// settles (v1 `SecretRequestTool.ts:194-199` `closeCard` on exit).
+struct CloseSecretOnDrop<'a> {
+    host: &'a Host,
+    thread_id: &'a ThreadId,
+    request_id: &'a RequestId,
+    armed: bool,
+}
+
+impl Drop for CloseSecretOnDrop<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            super::secret_ledger::close_secret_request_if_open(
+                self.host,
+                self.thread_id,
+                self.request_id,
+                RequestOutcome::Cancel,
+            );
+        }
+    }
+}
+
 fn command_surface(reply: crate::api::CommandReply) -> SurfaceResult {
     match reply {
         Ok(value) => SurfaceResult::ok(value),
@@ -241,6 +263,104 @@ impl Host {
                 LogEvent::InputAccepted(i) if i.client_request_id == key => Some(i.input_id),
                 _ => None,
             }))
+    }
+
+    fn is_caller_run_active(&self, caller: &Caller) -> bool {
+        self.runtime_of(&caller.thread_id)
+            .and_then(|rt| {
+                (!rt.stopping && rt.fenced.is_none())
+                    .then_some(rt.active_run)
+                    .flatten()
+            })
+            .as_ref()
+            == Some(&caller.run_id)
+    }
+
+    async fn resolved_secret_outcome(
+        &self,
+        thread_id: &ThreadId,
+        request_id: &RequestId,
+    ) -> Result<Option<RequestOutcome>, Box<SurfaceResult>> {
+        if self.inner.store.fold(thread_id).is_some_and(|f| {
+            f.open_requests
+                .iter()
+                .any(|r| r.request_id == *request_id && r.kind == RequestKind::Secret)
+        }) {
+            return Ok(None);
+        }
+        let lines = self.whole_log(thread_id).await?;
+        Ok(lines.iter().rev().find_map(|l| match &l.event {
+            LogEvent::RequestResolved(r) if r.request_id == *request_id => Some(r.outcome.clone()),
+            _ => None,
+        }))
+    }
+
+    async fn wait_for_secret_answer_confirm(
+        &self,
+        thread_id: &ThreadId,
+        request_id: &RequestId,
+        secret_rx: &mut tokio::sync::broadcast::Receiver<Option<ThreadId>>,
+    ) {
+        while self.has_in_flight_secret_answer(thread_id, request_id) {
+            match secret_rx.recv().await {
+                Ok(Some(_)) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Ok(None) | Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    }
+
+    async fn finish_secret_handoff(
+        &self,
+        thread_id: &ThreadId,
+        request_id: &RequestId,
+        delivery: Option<SecretDelivery>,
+        outcome: &RequestOutcome,
+    ) -> SurfaceResult {
+        match outcome {
+            RequestOutcome::Saved => {
+                let Some(secrets) = self.secret_requests() else {
+                    return err(
+                        ErrorCode::Internal,
+                        "orchestration_error",
+                        "The user saved the secret, but the secret store is not available.",
+                    );
+                };
+                if delivery == Some(SecretDelivery::File) {
+                    return match secrets.save_to_file(thread_id, request_id).await {
+                        Ok(path) => SurfaceResult::ok(json!({
+                            "status": "saved",
+                            "requestId": request_id,
+                            "file": path.to_string_lossy(),
+                        })),
+                        Err(e) => err(ErrorCode::Internal, "orchestration_error", e.to_string()),
+                    };
+                }
+                match secrets.saved_ref(thread_id, request_id) {
+                    Some(secret_ref) => SurfaceResult::ok(json!({
+                        "status": "saved",
+                        "requestId": request_id,
+                        "secretRef": secret_ref.as_str(),
+                    })),
+                    None => err(
+                        ErrorCode::Internal,
+                        "orchestration_error",
+                        "The user saved the secret, but it could not be read. Ask again with a new clientRequestId.",
+                    ),
+                }
+            }
+            RequestOutcome::Decline => SurfaceResult::ok(json!({
+                "status": "declined",
+                "note": "The user declined. Do not ask in chat or another way; explain what is blocked and continue without it.",
+            })),
+            RequestOutcome::Expired => SurfaceResult::ok(json!({
+                "status": "timed_out",
+                "note": "No answer in time. Do not ask in chat; ask again with a new clientRequestId only if the secret is still needed.",
+            })),
+            _ => SurfaceResult::ok(json!({
+                "status": "cancelled",
+                "note": "The card closed. Ask again with a new clientRequestId only if the secret is still needed.",
+            })),
+        }
     }
 
     /// The caller's own child, or a refusal.
@@ -3293,7 +3413,8 @@ impl McpHost for Host {
             );
         }
 
-        let _fenced = match self.fence(caller).await {
+        let mut secret_rx = self.subscribe_secret_events();
+        let fenced = match self.fence(caller).await {
             Ok(guard) => guard,
             Err(e) => return *e,
         };
@@ -3322,7 +3443,7 @@ impl McpHost for Host {
             label: args.label,
             reason: args.reason,
             placeholder: args.placeholder,
-            delivery,
+            delivery: delivery.clone(),
             site_origin: origin,
         };
         let handoff =
@@ -3342,6 +3463,8 @@ impl McpHost for Host {
                 }),
             };
 
+        let mut owns_card = false;
+        let mut opened_card: Option<RequestOpened> = None;
         if args.client_request_id.is_some() {
             if let Some(open) = self.inner.store.fold(&caller.thread_id).and_then(|f| {
                 f.open_requests
@@ -3355,82 +3478,234 @@ impl McpHost for Host {
                         "Key already used with different arguments",
                     );
                 }
-                return handoff(&open.request_id, open.summary, open.expires_at);
-            }
-            let lines = match self.whole_log(&caller.thread_id).await {
-                Ok(lines) => lines,
-                Err(e) => return *e,
-            };
-            let original = lines.iter().rev().find_map(|l| match &l.event {
-                LogEvent::RequestOpened(r) if r.request_id == request_id => Some(r),
-                _ => None,
-            });
-            if let Some(opened) = original
-                && opened.secret.as_ref() != Some(&expected_secret)
-            {
-                return err(
-                    ErrorCode::Conflict,
-                    "idempotency_mismatch",
-                    "Key already used with different arguments",
-                );
-            }
-            if let Some(resolved) = lines.iter().rev().find_map(|l| match &l.event {
-                LogEvent::RequestResolved(r) if r.request_id == request_id => Some(r),
-                _ => None,
-            }) {
-                if original.is_none() {
+                if super::secret_ledger::is_expired_at(&open, self.secret_now_ms()) {
+                    drop(fenced);
+                    super::secret_ledger::close_secret_request_if_open(
+                        self,
+                        &caller.thread_id,
+                        &request_id,
+                        RequestOutcome::Expired,
+                    );
+                    let outcome = match self
+                        .resolved_secret_outcome(&caller.thread_id, &request_id)
+                        .await
+                    {
+                        Ok(Some(RequestOutcome::Saved)) => {
+                            self.wait_for_secret_answer_confirm(
+                                &caller.thread_id,
+                                &request_id,
+                                &mut secret_rx,
+                            )
+                            .await;
+                            RequestOutcome::Saved
+                        }
+                        Ok(Some(outcome)) => outcome,
+                        Ok(None) => RequestOutcome::Expired,
+                        Err(e) => return *e,
+                    };
+                    return self
+                        .finish_secret_handoff(&caller.thread_id, &request_id, delivery, &outcome)
+                        .await;
+                }
+                if args.wait == Some(false) {
+                    return handoff(&open.request_id, open.summary, open.expires_at);
+                }
+                opened_card = Some(open);
+            } else {
+                let lines = match self.whole_log(&caller.thread_id).await {
+                    Ok(lines) => lines,
+                    Err(e) => return *e,
+                };
+                let original = lines.iter().rev().find_map(|l| match &l.event {
+                    LogEvent::RequestOpened(r) if r.request_id == request_id => Some(r),
+                    _ => None,
+                });
+                if let Some(opened) = original
+                    && opened.secret.as_ref() != Some(&expected_secret)
+                {
                     return err(
                         ErrorCode::Conflict,
                         "idempotency_mismatch",
                         "Key already used with different arguments",
                     );
                 }
-                return match resolved.outcome {
-                    RequestOutcome::Saved => SurfaceResult::ok(json!({
-                        "status": "saved",
-                        "requestId": request_id,
-                    })),
-                    RequestOutcome::Decline => SurfaceResult::ok(json!({
-                        "status": "declined",
-                        "note": "The user declined. Do not ask in chat or another way; explain what is blocked and continue without it.",
-                    })),
-                    RequestOutcome::Expired => SurfaceResult::ok(json!({
-                        "status": "timed_out",
-                        "note": "No answer in time. Do not ask in chat; ask again with a new clientRequestId only if the secret is still needed.",
-                    })),
-                    _ => SurfaceResult::ok(json!({
-                        "status": "cancelled",
-                        "note": "The card closed. Ask again with a new clientRequestId only if the secret is still needed.",
-                    })),
-                };
+                if let Some(resolved) = lines.iter().rev().find_map(|l| match &l.event {
+                    LogEvent::RequestResolved(r) if r.request_id == request_id => Some(r),
+                    _ => None,
+                }) {
+                    if original.is_none() {
+                        return err(
+                            ErrorCode::Conflict,
+                            "idempotency_mismatch",
+                            "Key already used with different arguments",
+                        );
+                    }
+                    drop(fenced);
+                    if resolved.outcome == RequestOutcome::Saved {
+                        self.wait_for_secret_answer_confirm(
+                            &caller.thread_id,
+                            &request_id,
+                            &mut secret_rx,
+                        )
+                        .await;
+                    }
+                    return self
+                        .finish_secret_handoff(
+                            &caller.thread_id,
+                            &request_id,
+                            delivery,
+                            &resolved.outcome,
+                        )
+                        .await;
+                }
             }
         }
 
-        let timeout_ms = args.timeout_ms.unwrap_or(REQUEST_SECRET_DEFAULT_TIMEOUT_MS);
-        let expires_at = (chrono::Utc::now() + chrono::Duration::milliseconds(timeout_ms as i64))
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let opened = RequestOpened {
-            opened_at: None,
-            request_id: request_id.clone(),
-            // Agent-initiated request: thread-level (`runId` null), like `request.ask`, so it
-            // does not mark `active_run_reached_engine` on a racing MCP call.
-            run_id: None,
-            item_id: None,
-            kind: RequestKind::Secret,
-            summary: summary.clone(),
-            context: Some(context),
-            options: None,
-            recommended: None,
-            item: None,
-            origin: Some(RequestOrigin::Agent),
-            expires_at: Some(expires_at.clone()),
-            secret: Some(expected_secret),
-            handoff: None,
+        let timeout_ms = args
+            .timeout_ms
+            .unwrap_or(REQUEST_SECRET_DEFAULT_TIMEOUT_MS)
+            .min(goat2_contracts::REQUEST_SECRET_MAX_TIMEOUT_MS);
+        let opened = match opened_card {
+            Some(existing) => existing,
+            None => {
+                let expires_at = chrono::DateTime::from_timestamp_millis(
+                    self.secret_now_ms() + timeout_ms as i64,
+                )
+                .unwrap_or_else(chrono::Utc::now)
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                let opened = RequestOpened {
+                    opened_at: None,
+                    request_id: request_id.clone(),
+                    // Agent-initiated request: thread-level (`runId` null), like `request.ask`, so
+                    // it does not mark `active_run_reached_engine` on a racing MCP call.
+                    run_id: None,
+                    item_id: None,
+                    kind: RequestKind::Secret,
+                    summary: summary.clone(),
+                    context: Some(context),
+                    options: None,
+                    recommended: None,
+                    item: None,
+                    origin: Some(RequestOrigin::Agent),
+                    expires_at: Some(expires_at),
+                    secret: Some(expected_secret),
+                    handoff: None,
+                };
+                if let Err(e) = self.append(
+                    &caller.thread_id,
+                    vec![LogEvent::RequestOpened(opened.clone())],
+                ) {
+                    return internal(e);
+                }
+                owns_card = true;
+                opened
+            }
         };
-        if let Err(e) = self.append(&caller.thread_id, vec![LogEvent::RequestOpened(opened)]) {
-            return internal(e);
+        drop(fenced);
+
+        if args.wait == Some(false) {
+            return handoff(&opened.request_id, opened.summary, opened.expires_at);
         }
-        handoff(&request_id, summary, Some(expires_at))
+
+        // Wait event-driven for the person's answer, withdrawal, expiry, or run end (v1
+        // `SecretRequestTool.ts:194-230`), with zero polling or sleeps.
+        let _parked = self.park_caller(caller);
+        let mut close_on_drop = CloseSecretOnDrop {
+            host: self,
+            thread_id: &caller.thread_id,
+            request_id: &request_id,
+            armed: owns_card,
+        };
+        let wait_ms =
+            match super::secret_ledger::remaining_until_expiry_ms(&opened, self.secret_now_ms()) {
+                Some(remaining) => timeout_ms.min(remaining),
+                None => timeout_ms,
+            };
+        let wait_result = tokio::time::timeout(std::time::Duration::from_millis(wait_ms), async {
+            loop {
+                if let Some(outcome) = self
+                    .resolved_secret_outcome(&caller.thread_id, &request_id)
+                    .await?
+                {
+                    if outcome == RequestOutcome::Saved
+                        && self.has_in_flight_secret_answer(&caller.thread_id, &request_id)
+                    {
+                        // Wait for `SecretRequests::answer` to clear `unconfirmed` and drop its
+                        // in-flight guard before handing out `saved_ref` / `save_to_file`.
+                    } else {
+                        return Ok::<RequestOutcome, Box<SurfaceResult>>(outcome);
+                    }
+                } else if self.is_shutting_down() || !self.is_caller_run_active(caller) {
+                    super::secret_ledger::close_secret_request_if_open(
+                        self,
+                        &caller.thread_id,
+                        &request_id,
+                        RequestOutcome::Cancel,
+                    );
+                    return Ok(RequestOutcome::Cancel);
+                } else if super::secret_ledger::is_expired_at(&opened, self.secret_now_ms()) {
+                    super::secret_ledger::close_secret_request_if_open(
+                        self,
+                        &caller.thread_id,
+                        &request_id,
+                        RequestOutcome::Expired,
+                    );
+                    return Ok(RequestOutcome::Expired);
+                }
+                match secret_rx.recv().await {
+                    Ok(Some(tid)) if tid == caller.thread_id => {}
+                    Ok(Some(_)) => {}
+                    Ok(None) | Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        super::secret_ledger::close_secret_request_if_open(
+                            self,
+                            &caller.thread_id,
+                            &request_id,
+                            RequestOutcome::Cancel,
+                        );
+                        return Ok(RequestOutcome::Cancel);
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                }
+            }
+        })
+        .await;
+
+        let outcome = match wait_result {
+            Ok(Ok(outcome)) => outcome,
+            Ok(Err(e)) => {
+                close_on_drop.armed = false;
+                return *e;
+            }
+            Err(_elapsed) => {
+                if owns_card || super::secret_ledger::is_expired_at(&opened, self.secret_now_ms()) {
+                    super::secret_ledger::close_secret_request_if_open(
+                        self,
+                        &caller.thread_id,
+                        &request_id,
+                        RequestOutcome::Expired,
+                    );
+                }
+                match self
+                    .resolved_secret_outcome(&caller.thread_id, &request_id)
+                    .await
+                {
+                    Ok(Some(RequestOutcome::Saved)) => {
+                        self.wait_for_secret_answer_confirm(
+                            &caller.thread_id,
+                            &request_id,
+                            &mut secret_rx,
+                        )
+                        .await;
+                        RequestOutcome::Saved
+                    }
+                    Ok(Some(outcome)) => outcome,
+                    _ => RequestOutcome::Expired,
+                }
+            }
+        };
+        close_on_drop.armed = false;
+        self.finish_secret_handoff(&caller.thread_id, &request_id, delivery, &outcome)
+            .await
     }
 
     /// `handoff.withdraw` / `goat_handoff_withdraw` (v1 `Handoffs.withdraw`,

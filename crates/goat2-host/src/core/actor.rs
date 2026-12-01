@@ -3004,7 +3004,7 @@ impl Actor {
                             .resolve_for_driver_kind(
                                 &driver,
                                 &host.inner.settings.get(),
-                                host.inner.secret_reader.as_deref(),
+                                Some(host.inner.secret_reader.as_ref()),
                                 &host.inner.approval_values,
                             )
                             .await;
@@ -4375,23 +4375,6 @@ impl Actor {
                 }));
             }
         }
-        // Lane P3-U: the computer use app approvals the host opened for this run (cua::desk)
-        // close with it; they are no engine request, and a closed one grants nothing.
-        if let Some(fold) = self.host.inner.store.fold(&self.id) {
-            for request in &fold.open_requests {
-                if request.run_id.as_ref() == Some(&run.run_id)
-                    && crate::cua::desk::is_desk_request(&request.request_id)
-                {
-                    events.push(LogEvent::RequestResolved(RequestResolved {
-                        request_id: request.request_id.clone(),
-                        outcome: RequestOutcome::Cancel,
-                        option_id: None,
-                        text: Some("the run ended".to_owned()),
-                        answers: None,
-                    }));
-                }
-            }
-        }
         // Preserve open in-turn sign-in requests when the run failed while the session is still
         // alive (e.g. Codex/Claude/ACP emit AuthRequired right before TurnFinished(Failed)), so
         // the person actually sees and can answer the sign-in request. Successful completion,
@@ -4471,6 +4454,26 @@ impl Actor {
             cut.into_iter()
                 .map(|c| LogEvent::ItemCompleted(Box::new(c))),
         );
+        // Lane P3-U (cua::desk) and Blocker S6 (RequestKind::Secret): read `fold.open_requests`
+        // AFTER all sign-in `.await`s, under `fenced` and right before `self.append(events)`, so
+        // no concurrent `HostSecretLedger::record` can interleave and have its `Saved` overwritten.
+        if let Some(fold) = self.host.inner.store.fold(&self.id) {
+            for request in &fold.open_requests {
+                let close_desk = request.run_id.as_ref() == Some(&run.run_id)
+                    && crate::cua::desk::is_desk_request(&request.request_id);
+                let close_secret = request.kind == RequestKind::Secret
+                    && (request.run_id.is_none() || request.run_id.as_ref() == Some(&run.run_id));
+                if close_desk || close_secret {
+                    events.push(LogEvent::RequestResolved(RequestResolved {
+                        request_id: request.request_id.clone(),
+                        outcome: RequestOutcome::Cancel,
+                        option_id: None,
+                        text: Some("the run ended".to_owned()),
+                        answers: None,
+                    }));
+                }
+            }
+        }
         events.push(LogEvent::RunFinished(RunFinished {
             stopped_by,
             run_id: run.run_id.clone(),

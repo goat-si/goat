@@ -13,6 +13,7 @@ pub mod inbox_feed;
 pub mod instructions;
 pub mod mcp_ops;
 pub mod sched;
+pub(crate) mod secret_ledger;
 pub mod settle;
 pub(crate) mod side_chat;
 mod stop_agents;
@@ -116,9 +117,13 @@ pub struct HostOptions {
     pub restart_stale_deadline: Duration,
     /// Receipt guard timers for a person's messages to a bot (v1 20 s / 55 s).
     pub bot_guards: crate::bot::guards::GuardOptions,
-    /// Password-manager reference reader used to resolve external MCP server `SecretReference`
-    /// entries at session start; `None` skips reference-backed external MCP servers cleanly.
+    /// Optional override for the password-manager reference reader used by external MCP server
+    /// `SecretReference` entries and `AnswerSecretRequest` reference answers; `None` wires
+    /// [crate::secrets::OnePasswordReader::from_data_dir] at host open.
     pub secret_reader: Option<Arc<dyn crate::secrets::ReferenceReader>>,
+    /// Clock used by the host's [crate::secrets::SecretRequests] service and secret-request expiry
+    /// checks; `None` uses the system clock. Tests inject one to advance time without waiting.
+    pub secret_clock: Option<crate::secrets::Clock>,
     /// Optional platform computer-use engine for screen cells.
     pub app_engine: Option<Arc<dyn crate::screen::app_port::AppEngine>>,
     /// The clock attachment uploads read (URL expiry, the 24 h sweep); None is the system clock.
@@ -162,6 +167,14 @@ impl std::fmt::Debug for HostOptions {
             .field("restart_stale_deadline", &self.restart_stale_deadline)
             .field("bot_guards", &self.bot_guards)
             .field("secret_reader", &reader)
+            .field(
+                "secret_clock",
+                &if self.secret_clock.is_some() {
+                    "<set>"
+                } else {
+                    "<none>"
+                },
+            )
             .finish()
     }
 }
@@ -205,6 +218,7 @@ impl HostOptions {
             restart_stale_deadline: Duration::from_secs(5),
             bot_guards: crate::bot::guards::GuardOptions::default(),
             secret_reader: None,
+            secret_clock: None,
             app_engine: None,
             upload_clock: None,
         }
@@ -556,8 +570,21 @@ pub(crate) struct Inner {
     pub skills: crate::skills::GlobalSkills,
     /// External MCP server secret store (`<dataDir>/secrets`, W4-3), or why opening it failed.
     pub mcp_servers: Result<Arc<crate::mcp_servers::McpServerStore>, String>,
-    /// Optional password-manager reference reader for external MCP server `SecretReference` slots.
-    pub secret_reader: Option<Arc<dyn crate::secrets::ReferenceReader>>,
+    /// Password-manager reference reader for external MCP server `SecretReference` slots and
+    /// `AnswerSecretRequest` reference answers (`OnePasswordReader` by default, or test override).
+    pub secret_reader: Arc<dyn crate::secrets::ReferenceReader>,
+    /// Clock used by [Self::secret_requests] and secret request expiry checks.
+    pub secret_clock: crate::secrets::Clock,
+    /// Host-owned secure-input service (`<dataDir>/secrets`, Blocker S6 / structure/71 I-3),
+    /// initialized right after `Inner` is wrapped in `Arc` so its ledger holds only `Weak<Inner>`.
+    pub secret_requests: OnceLock<Result<Arc<crate::secrets::SecretRequests>, String>>,
+    /// Broadcast wakeup for waiting `handoff.create` callers (`Some(thread_id)` on resolution or
+    /// run end; `None` on host shutdown).
+    pub secret_events: broadcast::Sender<Option<ThreadId>>,
+    /// In-flight `AnswerSecretRequest` counts by `(thread_id, request_id)` so a waiting
+    /// `handoff.create` never reads `saved_ref` before `SecretRequests::answer` clears
+    /// `unconfirmed`.
+    secret_answers_in_flight: Mutex<HashMap<(ThreadId, RequestId), usize>>,
     /// ACP registry agents: catalog, URL sign-ins waiting for consent, per-agent factories.
     pub acp_registry: OnceLock<crate::engine::acp::RegistrySource>,
     /// The thread search index (`search.sqlite`, lane P5-S); set once at start.
@@ -617,6 +644,32 @@ struct EngineGroupsNotifier {
 #[derive(Clone)]
 pub struct Host {
     pub(crate) inner: Arc<Inner>,
+}
+
+/// Tracks an in-flight `AnswerSecretRequest` execution and wakes waiting `handoff.create` callers
+/// once the answer has finished confirming (or failed/dropped).
+pub(crate) struct SecretAnswerGuard {
+    host: Host,
+    key: (ThreadId, RequestId),
+}
+
+impl Drop for SecretAnswerGuard {
+    fn drop(&mut self) {
+        let mut in_flight = self
+            .host
+            .inner
+            .secret_answers_in_flight
+            .lock()
+            .expect("secret answers in flight");
+        if let Some(count) = in_flight.get_mut(&self.key) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                in_flight.remove(&self.key);
+            }
+        }
+        drop(in_flight);
+        self.host.notify_secret_request(&self.key.0);
+    }
 }
 
 /// The providers' secrets file as the ACP registry's sign-in values store.
@@ -714,7 +767,17 @@ impl Host {
         });
         let settings = crate::settings::SettingsStore::open(&opts.data_dir);
         let skills = crate::skills::GlobalSkills::for_data_dir(&opts.data_dir);
-        let secret_reader = opts.secret_reader.clone();
+        let secret_reader: Arc<dyn crate::secrets::ReferenceReader> =
+            opts.secret_reader.clone().unwrap_or_else(|| {
+                Arc::new(crate::secrets::OnePasswordReader::from_data_dir(
+                    &opts.data_dir,
+                ))
+            });
+        let secret_clock = opts
+            .secret_clock
+            .clone()
+            .unwrap_or_else(crate::secrets::system_clock);
+        let (secret_events, _) = broadcast::channel(256);
         let app_engine = opts.app_engine.clone();
         let screen_relay = Arc::new(crate::screen::relay::TabRelay::new());
         let mcp_servers = crate::mcp_servers::McpServerStore::open(&opts.data_dir)
@@ -842,6 +905,10 @@ impl Host {
                 skills,
                 mcp_servers,
                 secret_reader,
+                secret_clock,
+                secret_requests: OnceLock::new(),
+                secret_events,
+                secret_answers_in_flight: Mutex::new(HashMap::new()),
                 acp_registry: OnceLock::new(),
                 search: OnceLock::new(),
                 engine_groups_hook: Mutex::new(EngineGroupsNotifier { hook: None, seq: 0 }),
@@ -961,6 +1028,90 @@ impl Host {
         &self.inner.opts
     }
 
+    /// Host-owned secure-input service (`<dataDir>/secrets`), initialized on `Host::start` or
+    /// first access (keeping `Arc::get_mut(&mut host.inner)` valid right after `Host::open`).
+    pub fn secret_requests(&self) -> Option<&Arc<crate::secrets::SecretRequests>> {
+        self.inner
+            .secret_requests
+            .get_or_init(|| {
+                let secrets_dir = self.inner.opts.data_dir.join("secrets");
+                let ledger = Arc::new(secret_ledger::HostSecretLedger::new(
+                    Arc::downgrade(&self.inner),
+                    self.inner.secret_clock.clone(),
+                ));
+                crate::secrets::FileSecretStore::open(secrets_dir)
+                    .and_then(|store| {
+                        crate::secrets::SecretRequests::new(
+                            Arc::new(store),
+                            ledger,
+                            Some(self.inner.secret_reader.clone()),
+                            self.inner.secret_clock.clone(),
+                        )
+                    })
+                    .map(Arc::new)
+                    .map_err(|e| {
+                        tracing::warn!(kind = e.kind(), "secret requests store is not available");
+                        e.to_string()
+                    })
+            })
+            .as_ref()
+            .ok()
+    }
+
+    /// Password-manager reference reader wired into this host.
+    pub fn secret_reader(&self) -> &Arc<dyn crate::secrets::ReferenceReader> {
+        &self.inner.secret_reader
+    }
+
+    /// Scope that secret refs minted for `thread_id` are bound to (v1 `thread.projectId`).
+    pub fn secret_scope(&self, thread_id: &ThreadId) -> Option<String> {
+        secret_ledger::secret_scope(self, thread_id).ok()
+    }
+
+    pub(crate) fn secret_now_ms(&self) -> i64 {
+        (self.inner.secret_clock)()
+    }
+
+    pub(crate) fn notify_secret_request(&self, thread_id: &ThreadId) {
+        let _ = self.inner.secret_events.send(Some(thread_id.clone()));
+    }
+
+    pub(crate) fn subscribe_secret_events(&self) -> broadcast::Receiver<Option<ThreadId>> {
+        self.inner.secret_events.subscribe()
+    }
+
+    pub(crate) fn begin_secret_answer(
+        &self,
+        thread_id: &ThreadId,
+        request_id: &RequestId,
+    ) -> SecretAnswerGuard {
+        let key = (thread_id.clone(), request_id.clone());
+        *self
+            .inner
+            .secret_answers_in_flight
+            .lock()
+            .expect("secret answers in flight")
+            .entry(key.clone())
+            .or_insert(0) += 1;
+        SecretAnswerGuard {
+            host: self.clone(),
+            key,
+        }
+    }
+
+    pub(crate) fn has_in_flight_secret_answer(
+        &self,
+        thread_id: &ThreadId,
+        request_id: &RequestId,
+    ) -> bool {
+        self.inner
+            .secret_answers_in_flight
+            .lock()
+            .expect("secret answers in flight")
+            .get(&(thread_id.clone(), request_id.clone()))
+            .is_some_and(|count| *count > 0)
+    }
+
     /// How many times the inbox feed computed the inbox (tests count recomputes with it).
     #[doc(hidden)]
     pub fn inbox_recomputes(&self) -> u64 {
@@ -1001,6 +1152,8 @@ impl Host {
         self.spawn_pressure_monitor();
         self.spawn_fleet_work();
         self.spawn_upload_sweep();
+        let _ = self.secret_requests();
+        self.spawn_secret_sweep();
         let host = self.clone();
         let cleanup = tokio::spawn(async move {
             crate::worktree::wiring::cleanup_orphan_forks(&host).await;
@@ -1110,6 +1263,7 @@ impl Host {
             self.inner
                 .shutting_down
                 .store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = self.inner.secret_events.send(None);
             sessions.drain().collect()
         };
         #[cfg(test)]
@@ -1784,6 +1938,16 @@ impl Host {
         {
             self.inner.inbox_feed.poke();
         }
+        // Wake waiting `handoff.create` callers on run end or non-`Saved` request resolution.
+        // (`Saved` notifies right after `SecretRequests::answer` confirms `unconfirmed = None`.)
+        let wake_secret = appended.lines.iter().any(|line| match &line.event {
+            LogEvent::RunFinished(_) => true,
+            LogEvent::RequestResolved(r) => r.outcome != goat2_contracts::RequestOutcome::Saved,
+            _ => false,
+        });
+        if wake_secret {
+            self.notify_secret_request(id);
+        }
     }
 
     /// Keep a bounded snapshot for late subscribers and broadcast without copying the item.
@@ -2401,6 +2565,26 @@ impl Host {
                         parts = swept.parts,
                         "pending attachment uploads removed"
                     );
+                }
+            }
+        });
+        self.track(&task);
+    }
+
+    /// Hourly sweep of expired one-use secret refs and shell secret files (v1
+    /// `SecretRequests.ts:644-648`). Startup already runs one sweep inside `SecretRequests::new`.
+    fn spawn_secret_sweep(&self) {
+        const INTERVAL: Duration = Duration::from_secs(60 * 60);
+        let host = self.clone();
+        let task = tokio::spawn(async move {
+            let mut tick =
+                tokio::time::interval_at(tokio::time::Instant::now() + INTERVAL, INTERVAL);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                if let Some(secrets) = host.secret_requests() {
+                    let secrets = secrets.clone();
+                    let _ = tokio::task::spawn_blocking(move || secrets.sweep()).await;
                 }
             }
         });

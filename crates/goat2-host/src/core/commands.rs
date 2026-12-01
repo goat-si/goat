@@ -787,6 +787,11 @@ fn args_of(frame: &Command) -> Value {
 /// input) and a set_provider_instance with environment values carry secrets: only a keyed
 /// digest is kept, enough to tell a retry from a different request.
 fn dedupe_args(frame: &Command) -> Value {
+    // Defense-in-depth (structure/71 I-3): secret answers bypass the dedupe cache altogether and
+    // must never even be serialized into a temporary JSON value here.
+    if matches!(frame, Command::AnswerSecretRequest { .. }) {
+        return Value::Null;
+    }
     let args = args_of(frame);
     let secret = match frame {
         Command::ProviderAuthRespond { .. } => true,
@@ -871,13 +876,24 @@ async fn handle_merge_back_inner(
 ) -> CommandReply {
     // refresh_providers answers within REFRESH_ANSWER_WITHIN of its arrival.
     let arrived = tokio::time::Instant::now();
-    // A secret answer is refused before anything keeps it (dedupe cache, logs): lanes E and P2-E
-    // implement delivery (structure/71 I-3). The reply never quotes the answer.
-    if matches!(frame, Command::AnswerSecretRequest { .. }) {
-        return Err(command_error(
-            Reason::NotAvailable,
-            "secret answers are not available yet",
-        ));
+    // A secret answer bypasses DedupeCache, in_flight, and command_lock completely (structure/71
+    // I-3): values are never serialized into dedupe args, logged, written to goat.jsonl, or echoed
+    // in replies. Per-request serialization happens inside SecretRequests::answer.
+    if let Command::AnswerSecretRequest {
+        client_request_id,
+        thread_id,
+        request_id,
+        answer,
+        ..
+    } = frame
+    {
+        if client_request_id.is_empty() {
+            return Err(command_error(
+                Reason::InvalidRequest,
+                "clientRequestId is empty",
+            ));
+        }
+        return answer_secret_request(host, thread_id, request_id, answer).await;
     }
     let Some(key) = frame.client_request_id().map(str::to_owned) else {
         return Err(command_error(Reason::InvalidRequest, "not a command frame"));
@@ -1257,6 +1273,49 @@ async fn handle_merge_back_inner(
     let reply = remember(host, key.clone(), args, executed, pathless_cache, read_only);
     finish.answer(reply.clone());
     reply
+}
+
+/// Delivers a person's answer to a pending `RequestKind::Secret` through the host-owned
+/// `SecretRequests` service (Blocker S6, structure/71 I-3). Never caches in `DedupeCache`, never
+/// logs the answer value, and never quotes the value in `CommandValue` or `CommandError`.
+async fn answer_secret_request(
+    host: &Host,
+    thread_id: ThreadId,
+    request_id: goat2_contracts::RequestId,
+    answer: goat2_contracts::SecretRequestAnswer,
+) -> CommandReply {
+    if host.is_shutting_down() {
+        return Err(command_error(Reason::NotAvailable, "host is shutting down"));
+    }
+    if host
+        .inner
+        .runtime
+        .lock()
+        .expect("runtime")
+        .get(&thread_id)
+        .is_some_and(|rt| rt.fenced.is_some())
+    {
+        return Err(command_error(
+            Reason::RestartRequired,
+            "the thread log failed to write; restart the host before answering",
+        ));
+    }
+    let Some(secrets) = host.secret_requests().cloned() else {
+        return Err(command_error(
+            Reason::NotAvailable,
+            "secret store is not available on this host",
+        ));
+    };
+    let _in_flight = host.begin_secret_answer(&thread_id, &request_id);
+    secrets
+        .answer(goat2_contracts::SecretRequestAnswerInput {
+            thread_id,
+            request_id,
+            answer,
+        })
+        .await
+        .map(|()| CommandValue::default())
+        .map_err(super::secret_ledger::secret_request_command_error)
 }
 
 /// A file save's reply without its path, for the dedupe cache.

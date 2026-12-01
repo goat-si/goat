@@ -10,6 +10,7 @@
 //! runs `op` again.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -247,10 +248,97 @@ impl std::fmt::Debug for OnePasswordReader {
     }
 }
 
+/// Maximum size of `<data_dir>/secret-providers.json` read when configuring 1Password accounts.
+const MAX_PROVIDERS_FILE_BYTES: u64 = 64 * 1024;
+const PROVIDERS_FILE: &str = "secret-providers.json";
+
+#[derive(serde::Deserialize)]
+struct SecretProviderEntry {
+    kind: String,
+    #[serde(default)]
+    config: Option<OnePasswordEntryConfig>,
+}
+
+#[derive(serde::Deserialize)]
+struct OnePasswordEntryConfig {
+    account: String,
+}
+
+fn is_provider_slug(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphanumeric())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Loads configured 1Password provider accounts from `<data_dir>/secret-providers.json` (matching
+/// v1 `ServerSettings.secretProviders` shape: `{ "<slug>": { "kind": "one_password", "config": {
+/// "account": "..." } } }`). Missing files return an empty map silently; malformed or unreadable
+/// files log a value-free warning and return an empty map.
+pub(crate) fn load_accounts_from_data_dir(data_dir: &Path) -> HashMap<String, String> {
+    let path = data_dir.join(PROVIDERS_FILE);
+    let metadata = match std::fs::metadata(&path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return HashMap::new(),
+        Err(_) => {
+            tracing::warn!(
+                "could not stat secret-providers.json; 1Password references unavailable"
+            );
+            return HashMap::new();
+        }
+    };
+    if !metadata.is_file() || metadata.len() > MAX_PROVIDERS_FILE_BYTES {
+        tracing::warn!(
+            "secret-providers.json is not a valid file; 1Password references unavailable"
+        );
+        return HashMap::new();
+    }
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(_) => {
+            tracing::warn!(
+                "could not read secret-providers.json; 1Password references unavailable"
+            );
+            return HashMap::new();
+        }
+    };
+    let parsed: HashMap<String, SecretProviderEntry> = match serde_json::from_slice(&bytes) {
+        Ok(map) => map,
+        Err(_) => {
+            tracing::warn!(
+                "could not parse secret-providers.json; 1Password references unavailable"
+            );
+            return HashMap::new();
+        }
+    };
+    let mut accounts = HashMap::new();
+    for (slug, entry) in parsed {
+        if entry.kind == "one_password"
+            && is_provider_slug(&slug)
+            && let Some(cfg) = entry.config
+            && is_account(&cfg.account)
+        {
+            accounts.insert(slug, cfg.account);
+        }
+    }
+    accounts
+}
+
 impl OnePasswordReader {
     /// `accounts`: provider name -> 1Password account.
     pub fn new(accounts: HashMap<String, String>) -> Self {
         Self::with_run(accounts, "op", Arc::new(BoundedRun::default()))
+    }
+
+    /// Loads configured 1Password accounts from `<data_dir>/secret-providers.json` (empty map when
+    /// none are configured, so unknown providers fail closed without starting `op`).
+    pub fn from_data_dir(data_dir: &Path) -> Self {
+        Self::new(load_accounts_from_data_dir(data_dir))
     }
 
     /// [Self::new] with another program and runner (tests).
@@ -818,5 +906,31 @@ mod tests {
             assert!(read.await.unwrap_err().is_cancelled());
             assert_gone(pids).await;
         }
+    }
+
+    #[test]
+    fn loads_valid_one_password_accounts_from_data_dir_and_skips_invalid_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(load_accounts_from_data_dir(dir.path()).is_empty());
+
+        std::fs::write(
+            dir.path().join(PROVIDERS_FILE),
+            serde_json::json!({
+                "1password": { "kind": "one_password", "config": { "account": "team.1password.com" } },
+                "bad-account": { "kind": "one_password", "config": { "account": "--help" } },
+                "other-kind": { "kind": "bitwarden", "config": { "account": "bw.example" } },
+                "bad slug!": { "kind": "one_password", "config": { "account": "acct" } }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let accounts = load_accounts_from_data_dir(dir.path());
+        assert_eq!(
+            accounts,
+            HashMap::from([("1password".to_owned(), "team.1password.com".to_owned())])
+        );
+
+        std::fs::write(dir.path().join(PROVIDERS_FILE), "not json").unwrap();
+        assert!(load_accounts_from_data_dir(dir.path()).is_empty());
     }
 }
