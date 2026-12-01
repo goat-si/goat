@@ -6,29 +6,63 @@ import { it } from "node:test";
 import { createGuideController, isTrustedGuideTarget, ownGuideBundle } from "./guideController.ts";
 import { systemSettingsUrl } from "./systemSettings.ts";
 
-it("opens the matching settings pane before each host guide", async () => {
+for (const permission of ["accessibility", "screen-recording"] as const) it(`creates the ${permission} guide before opening settings`, async () => {
   const events: string[] = [];
   const c = createGuideController({ helper: { close() {}, async show() { events.push("show"); return true; } }, platform: "darwin", packaged: true,
     executable: "/Applications/GOAT.app/Contents/MacOS/GOAT", preload: "", icons: [], granted: () => false,
     resolveTarget: (path: string) => path, targetAvailable: () => true,
     openSettings: async (permission: "accessibility" | "screen-recording") => { events.push(systemSettingsUrl(permission)!); } });
-  for (const permission of ["accessibility", "screen-recording"] as const) {
-    events.length = 0;
     assert.deepEqual(await c.showPermissionGuide(permission, permission, "host", { target: { bundlePath: "/Helper.app", name: "Helper" } }), { shown: true });
-    assert.deepEqual(events, [systemSettingsUrl(permission), "show"]);
-  }
+    assert.deepEqual(events, ["show", systemSettingsUrl(permission)]);
+});
+
+it("returns shown when deadline passes while opening settings", async () => {
+  let expired = false, opens = 0;
+  const c = createGuideController({ helper: { close() {}, async show() { return true; } }, platform: "darwin", packaged: true,
+    executable: "/Applications/GOAT.app/Contents/MacOS/GOAT", preload: "", icons: [], granted: () => false,
+    resolveTarget: (path: string) => path, targetAvailable: () => true,
+    openSettings: async () => { opens++; expired = true; } });
+  assert.deepEqual(await c.showPermissionGuide("id", "accessibility", "host", { target: { bundlePath: "/Helper.app", name: "Helper" }, expired: () => expired }), { shown: true });
+  assert.equal(opens, 1);
+});
+
+it("returns shown when deadline passes immediately after guide creation", async () => {
+  let expired = false, opens = 0;
+  const c = createGuideController({ helper: { close() {}, async show() { expired = true; return true; } }, platform: "darwin", packaged: true,
+    executable: "/Applications/GOAT.app/Contents/MacOS/GOAT", preload: "", icons: [], granted: () => false,
+    resolveTarget: (path: string) => path, targetAvailable: () => true, openSettings: async () => { opens++; } });
+  assert.deepEqual(await c.showPermissionGuide("id", "accessibility", "host", { target: { bundlePath: "/Helper.app", name: "Helper" }, expired: () => expired }), { shown: true });
+  assert.equal(opens, 1);
+});
+
+it("returns shown and logs when opening settings fails after guide creation", async () => {
+  const events: string[] = [];
+  const c = createGuideController({ helper: { close() {}, async show() { events.push("show"); return true; } }, platform: "darwin", packaged: true,
+    executable: "/Applications/GOAT.app/Contents/MacOS/GOAT", preload: "", icons: [], granted: () => false,
+    resolveTarget: (path: string) => path, targetAvailable: () => true, openSettings: async () => { events.push("open"); throw new Error("open failed"); } });
+  assert.deepEqual(await c.showPermissionGuide("id", "accessibility", "host", { target: { bundlePath: "/Helper.app", name: "Helper" } }), { shown: true });
+  assert.deepEqual(events, ["show", "open"]);
+});
+
+it("does not open settings when guide creation fails", async () => {
+  let opens = 0;
+  const c = createGuideController({ helper: { close() {}, async show() { return false; } }, platform: "darwin", packaged: true,
+    executable: "/Applications/GOAT.app/Contents/MacOS/GOAT", preload: "", icons: [], granted: () => false,
+    resolveTarget: (path: string) => path, targetAvailable: () => true, openSettings: async () => { opens++; } });
+  assert.deepEqual(await c.showPermissionGuide("id", "accessibility", "host", { target: { bundlePath: "/Helper.app", name: "Helper" } }), { refused: true, reason: "unavailable" });
+  assert.equal(opens, 0);
 });
 
 it("does not open settings for unauthorized, unavailable, or expired targets", async () => {
-  let opens = 0;
-  const base = { helper: { close() {}, async show() { return true; } }, platform: "darwin", packaged: true,
+  let opens = 0, shows = 0;
+  const base = { helper: { close() {}, async show() { shows++; return true; } }, platform: "darwin", packaged: true,
     executable: "/Applications/GOAT.app/Contents/MacOS/GOAT", preload: "", icons: [], granted: () => false,
     openSettings: async () => { opens++; }, targetAvailable: () => true };
   const target = { bundlePath: "/Helper.app", name: "Helper" };
   assert.deepEqual(await createGuideController({ ...base, resolveTarget: () => null }).showPermissionGuide("a", "accessibility", "host", { target }), { refused: true, reason: "not_authorized" });
   assert.deepEqual(await createGuideController({ ...base, resolveTarget: p => p, targetAvailable: () => false }).showPermissionGuide("b", "accessibility", "host", { target }), { refused: true, reason: "unavailable" });
   assert.deepEqual(await createGuideController({ ...base, resolveTarget: p => p }).showPermissionGuide("c", "accessibility", "host", { target, expired: () => true }), { refused: true, reason: "expired" });
-  assert.equal(opens, 0);
+  assert.equal(opens, 0); assert.equal(shows, 0);
 });
 
 it("authorizes only an existing helper within the app, or the app for local requests", () => {

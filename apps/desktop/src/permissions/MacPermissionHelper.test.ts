@@ -6,7 +6,7 @@ import { MacPermissionHelper } from "./MacPermissionHelper.ts";
 import { createGuideController } from "./guideController.ts";
 import { IPC_CHANNELS } from "../ipcChannels.ts";
 import type { SettingsWindow } from "./MacSettingsWindow.ts";
-function fixture(onIcon: () => void = () => {}) {
+function fixture(onIcon: () => void = () => {}, onLoad: () => void = () => {}) {
   const ipc = new EventEmitter(), windows: FakeWindow[] = [], drags: unknown[] = [], finder: string[] = [], messages: unknown[][] = [];
   let tick = () => {}, settings: (state: SettingsWindow) => void = () => {}, unavailable = () => {}, stopped = 0;
   const icon = { isEmpty: () => false, resize: () => icon, toDataURL: () => "data:image/png;base64,abc" };
@@ -15,7 +15,7 @@ function fixture(onIcon: () => void = () => {}) {
     webContents = Object.assign(new EventEmitter(), { mainFrame: {}, startDrag: (v: unknown) => drags.push(v), send: (...v: unknown[]) => messages.push(v), setWindowOpenHandler: () => {} });
     constructor(_options: unknown) { super(); windows.push(this); }
     isDestroyed() { return this.destroyed; } destroy() { if (!this.destroyed) { this.destroyed = true; this.emit("closed"); } } close() { this.destroy(); }
-    async loadURL(url: string) { this.url = url; } hide() { this.visible = false; } showInactive() { this.visible = true; }
+    async loadURL(url: string) { this.url = url; onLoad(); } hide() { this.visible = false; } showInactive() { this.visible = true; }
     isVisible() { return this.visible; } isFocused() { return false; } getBounds() { return this.bounds; } setBounds(v: typeof this.bounds) { this.bounds = v; }
   }
   const electron = { app: { getPath: () => "/Applications/GOAT.app/Contents/MacOS/GOAT" }, BrowserWindow: FakeWindow, ipcMain: ipc,
@@ -42,6 +42,7 @@ it("switches to unanswered after two failures and back after recovery", async ()
 });
 it("follows Settings, hides when unavailable, and closes with Settings", async () => {
   const f = fixture(); await open(f); const w = f.windows[0]!;
+  f.settings(null); assert.equal(w.visible, false); assert.equal(w.destroyed, false);
   f.settings({ x: 300, y: 100, width: 740, height: 600, frontmost: true }); assert.deepEqual(w.bounds, { x: 498, y: 708, width: 560, height: 140 }); assert.equal(w.visible, true);
   f.unavailable(); assert.equal(w.visible, false); f.settings({ x: 300, y: 100, width: 740, height: 600, frontmost: false }); assert.equal(w.visible, false);
   f.settings(null); assert.equal(w.destroyed, true);
@@ -68,4 +69,14 @@ it("refuses expired without creating a window when icon lookup crosses the deadl
   const result = await controller.showPermissionGuide("id", "accessibility", "host", { target, expired: () => now >= 100 });
   assert.deepEqual(result, { refused: true, reason: "expired" });
   assert.equal(f.windows.length, 0);
+});
+
+it("opens settings and returns shown if the deadline passes while the created window loads", async () => {
+  let expired = false, opens = 0;
+  const f = fixture(() => {}, () => { expired = true; });
+  const controller = createGuideController({ helper: f.helper, platform: "darwin", packaged: true,
+    executable: "/Applications/GOAT.app/Contents/MacOS/GOAT", preload: "/preload", icons: ["/icon"],
+    granted: () => false, resolveTarget: (path) => path, targetAvailable: () => true, openSettings: async () => { opens++; } });
+  assert.deepEqual(await controller.showPermissionGuide("id", "accessibility", "host", { target, expired: () => expired }), { shown: true });
+  assert.equal(opens, 1); assert.equal(f.windows[0]?.visible, false); f.helper.close();
 });

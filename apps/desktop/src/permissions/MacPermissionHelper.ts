@@ -254,7 +254,6 @@ export class MacPermissionHelper {
       await window.loadURL(
         `data:text/html;charset=utf-8,${encodeURIComponent(helperHtml(permission, icon.toDataURL(), target?.name ?? "GOAT"))}`,
       );
-      if (expired?.()) { if (!window.isDestroyed()) window.destroy(); return false; }
       if (!window.isDestroyed()) {
         loaded = true;
         if (unanswered) say("unanswered");

@@ -56,19 +56,19 @@ export function createGuideController(deps: { helper: Helper; platform: string; 
     }
     let shown: boolean;
     try {
-      if (source === "host") {
-        if (opts.expired?.()) return { refused: true, reason: "expired" };
-        await deps.openSettings?.(permission);
-        if (opts.expired?.()) return { refused: true, reason: "expired" };
-        if (current?.generation !== mine) return { refused: true, reason: "unavailable" };
-      }
       shown = await deps.helper.show(permission, deps.preload, opts.owner ?? null, deps.icons, granted, opts.target && { ...opts.target, bundlePath: resolved }, opts.expired);
     } catch (error) {
       console.error("Failed to show permission guide:", error);
       return { refused: true, reason: "unavailable" };
     }
     if (!shown && opts.expired?.()) return { refused: true, reason: "expired" };
-    if (!shown || current?.generation !== mine) return { refused: true, reason: "unavailable" };
+    if (!shown) return { refused: true, reason: "unavailable" };
+    if (source === "host") {
+      // The hidden helper waits for Settings (v1 MacPermissionHelper.ts:216-218).
+      // Once created, opening Settings is the final action: never report a refusal after it.
+      try { await deps.openSettings?.(permission); }
+      catch (error) { console.error("Failed to open permission settings:", error); }
+    } else if (current?.generation !== mine) return { refused: true, reason: "unavailable" };
     return { shown: true };
   }
   return { showPermissionGuide, closePermissionGuide };
