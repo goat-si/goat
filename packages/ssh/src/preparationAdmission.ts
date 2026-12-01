@@ -26,23 +26,27 @@ export const SshPreparationWaitObserver = Context.Reference<
   ((waitMs: number, stats: SshPreparationStats) => void) | undefined
 >("@goat/ssh/SshPreparationWaitObserver", { defaultValue: () => undefined });
 
+export type SshPreparationLane = "upload" | "host-download" | "session";
+
+export interface SshPreparationAdmissionOptions {
+  readonly hostDownloadConcurrency?: number;
+  readonly sessionConcurrency?: number;
+}
+
 const maxQueued = 1024;
 type Lease = { readonly owner: object; active: boolean };
-const CurrentLease = Context.Reference<Lease | undefined>("@goat/ssh/PreparationLease", {
-  defaultValue: () => undefined,
+const CurrentLeases = Context.Reference<ReadonlyArray<Lease>>("@goat/ssh/PreparationLease", {
+  defaultValue: () => [],
 });
 type Waiter = { readonly ready: Deferred.Deferred<void>; granted: boolean };
 
-export function makeSshPreparationAdmission(concurrency = 4) {
-  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 16) {
-    throw new RangeError("SSH preparation concurrency must be an integer from 1 to 16");
-  }
+function makeLane(lane: SshPreparationLane, concurrency: number) {
   const owner = {};
   const foreground: Waiter[] = [];
   const background: Waiter[] = [];
   let inFlight = 0;
   let foregroundGrants = 0;
-  const stats = () => ({
+  const stats = (): SshPreparationStats => ({
     inFlight,
     queuedForeground: foreground.length,
     queuedBackground: background.length,
@@ -76,8 +80,8 @@ export function makeSshPreparationAdmission(concurrency = 4) {
     hostKey: string,
     effect: Effect.Effect<A, E, R>,
   ) {
-    const current = yield* CurrentLease;
-    if (current?.owner === owner && current.active) return yield* effect;
+    const leases = yield* CurrentLeases;
+    if (leases.some((lease) => lease.owner === owner && lease.active)) return yield* effect;
     const priority = yield* SshPreparationPriority;
     const observer = yield* SshPreparationWaitObserver;
     return yield* Effect.uninterruptibleMask((restore) =>
@@ -111,6 +115,7 @@ export function makeSshPreparationAdmission(concurrency = 4) {
           if (waitMs > 0)
             yield* Effect.logInfo("SSH preparation admission waited", {
               hostKey,
+              lane,
               priority,
               waitMs,
               ...waitStats,
@@ -121,7 +126,10 @@ export function makeSshPreparationAdmission(concurrency = 4) {
           restore(
             Effect.sync(() => {
               if (lease.waited) observer?.(lease.waited.waitMs, lease.waited.stats);
-            }).pipe(Effect.andThen(effect), Effect.provideService(CurrentLease, lease)),
+            }).pipe(
+              Effect.andThen(effect),
+              Effect.provideService(CurrentLeases, [...leases, lease]),
+            ),
           ),
         (lease) =>
           Effect.sync(() => {
@@ -133,12 +141,53 @@ export function makeSshPreparationAdmission(concurrency = 4) {
   return { admit, stats };
 }
 
-const configuredConcurrency = () => {
-  const value = process.env.GOAT_SSH_PREPARATION_CONCURRENCY;
-  if (value === undefined || !/^(?:[1-9]|1[0-6])$/.test(value)) return 4;
-  return Number(value);
+export function makeSshPreparationAdmission(
+  concurrency = 4,
+  options?: SshPreparationAdmissionOptions,
+) {
+  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 16) {
+    throw new RangeError("SSH preparation concurrency must be an integer from 1 to 16");
+  }
+  const hostDownloadConcurrency = options?.hostDownloadConcurrency ?? 20;
+  if (
+    !Number.isInteger(hostDownloadConcurrency) ||
+    hostDownloadConcurrency < 1 ||
+    hostDownloadConcurrency > 64
+  ) {
+    throw new RangeError("SSH host-download concurrency must be an integer from 1 to 64");
+  }
+  const sessionConcurrency = options?.sessionConcurrency ?? 32;
+  if (!Number.isInteger(sessionConcurrency) || sessionConcurrency < 1 || sessionConcurrency > 64) {
+    throw new RangeError("SSH session concurrency must be an integer from 1 to 64");
+  }
+  const lanes = {
+    upload: makeLane("upload", concurrency),
+    "host-download": makeLane("host-download", hostDownloadConcurrency),
+    session: makeLane("session", sessionConcurrency),
+  } as const;
+  const admit = <A, E, R>(
+    hostKey: string,
+    effect: Effect.Effect<A, E, R>,
+    lane: SshPreparationLane = "upload",
+  ) => lanes[lane].admit(hostKey, effect);
+  const stats = (lane: SshPreparationLane = "upload"): SshPreparationStats => lanes[lane].stats();
+  return { admit, stats };
+}
+
+const configuredInt = (envName: string, min: number, max: number, fallback: number) => {
+  const value = process.env[envName];
+  if (value === undefined || !/^\d+$/u.test(value)) return fallback;
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed >= min && parsed <= max ? parsed : fallback;
 };
-const defaultAdmission = makeSshPreparationAdmission(configuredConcurrency());
+
+const defaultAdmission = makeSshPreparationAdmission(
+  configuredInt("GOAT_SSH_PREPARATION_CONCURRENCY", 1, 16, 4),
+  {
+    hostDownloadConcurrency: configuredInt("GOAT_SSH_HOST_DOWNLOAD_CONCURRENCY", 1, 64, 20),
+    sessionConcurrency: configuredInt("GOAT_SSH_SESSION_CONCURRENCY", 1, 64, 32),
+  },
+);
 export const SshPreparationAdmission = Context.Reference("@goat/ssh/SshPreparationAdmission", {
   defaultValue: () => defaultAdmission,
 });

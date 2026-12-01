@@ -36,11 +36,13 @@ import {
   collectUpdateEverythingResult,
   countUpdateTab,
   runWhenIdle,
+  shouldStageServerBeforeUpdate,
   type SkippedMachine,
   type SshRuntimeUpdateTarget,
   type UpdateDialogRow,
   type UpdateRunMachine,
 } from "./updateEverything.logic";
+import { isEnvironmentPreStaged } from "./updatePreStaging";
 import {
   clearSavedUpdateEverythingResult,
   saveUpdateEverythingResult,
@@ -361,24 +363,25 @@ export function useUpdateEverything(
       const staged = new Map(
         chosenServers.map((server) => {
           const key = server.environmentId;
-          const stage =
-            server.selfUpdate === "boot-service" &&
-            (providerIds.size > 0 || (runningThreads.get(key) ?? 0) > 0) &&
-            machines.find((machine) => machine.environmentId === key)?.serverConfig?.environment
-              .capabilities.serverUpdateStaging === true
-              ? serverEnvironment.stageServerUpdate
-                  .run(appAtomRegistry, {
-                    environmentId: key,
-                    input: { targetVersion: server.targetVersion, stageOnly: true },
-                  })
-                  .then(
-                    (result) =>
-                      result._tag === "Failure"
-                        ? stagingFailed(squashAtomCommandFailure(result))
-                        : undefined,
-                    stagingFailed,
-                  )
-              : undefined;
+          const serverUpdateStaging = machines.find((machine) => machine.environmentId === key)
+            ?.serverConfig?.environment.capabilities.serverUpdateStaging;
+          const stage = shouldStageServerBeforeUpdate({
+            serverUpdateStaging,
+            alreadyPreStaged: isEnvironmentPreStaged(key, server.targetVersion),
+          })
+            ? serverEnvironment.stageServerUpdate
+                .run(appAtomRegistry, {
+                  environmentId: key,
+                  input: { targetVersion: server.targetVersion, stageOnly: true },
+                })
+                .then(
+                  (result) =>
+                    result._tag === "Failure"
+                      ? stagingFailed(squashAtomCommandFailure(result))
+                      : undefined,
+                  stagingFailed,
+                )
+            : undefined;
           return [key, stage] as const;
         }),
       );

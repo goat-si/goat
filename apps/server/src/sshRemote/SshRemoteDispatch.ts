@@ -33,6 +33,7 @@ import * as SshAuth from "@goat/ssh/auth";
 import { targetConnectionKey } from "@goat/ssh/command";
 import { SshPreparationAdmission } from "@goat/ssh/preparationAdmission";
 import { discoverSshHostAliases } from "./sshHostAliases.ts";
+import { makeServerCanonicalHostKeyResolver } from "./canonicalHostKey.ts";
 import { SshPasswordPromptError } from "@goat/ssh/errors";
 import * as SshTunnel from "@goat/ssh/tunnel";
 import { aliasOnlyTarget, closeStrictly, guardedSshManager } from "./penManagedSsh.ts";
@@ -2037,11 +2038,10 @@ const layerManager = Layer.unwrap(
     const config = yield* ServerConfig.ServerConfig;
     const runner = yield* resolveSshCliRunner(config.baseDir, config.staticDir);
     return SshTunnel.SshEnvironmentManager.layer({
-      // Share only the GOAT runner under the tunnel's ~/.goat/ssh-launch. Do not
-      // import/reuse an upstream ~/.t3 runner or server home. Local
-      // archiveDirectory still belongs to this local config.baseDir.
+      // Share only the GOAT runner under ~/.goat/ssh-launch; archiveDirectory stays under baseDir.
       resolveCliRunner: Effect.succeed(runner),
       leaveRemoteServerRunning: true,
+      resolveCanonicalHostKey: yield* makeServerCanonicalHostKeyResolver(),
     });
   }),
 );

@@ -791,20 +791,32 @@ export function makeRemoteSessions({
       args[4]?.appServerPort !== undefined
         ? issueRemoteMcpClientSession(...args)
         : Effect.flatMap(SshPreparationAdmission, (admission) =>
-            admission.admit(targetConnectionKey(args[0]), issueRemoteMcpClientSession(...args)),
+            admission.admit(
+              targetConnectionKey(args[0]),
+              issueRemoteMcpClientSession(...args),
+              "session",
+            ),
           ),
     issueRemoteClientSession: (...args: Parameters<typeof issueRemoteClientSession>) =>
       args[4]?.appServerPort !== undefined
         ? issueRemoteClientSession(...args)
         : Effect.flatMap(SshPreparationAdmission, (admission) =>
-            admission.admit(targetConnectionKey(args[0]), issueRemoteClientSession(...args)),
+            admission.admit(
+              targetConnectionKey(args[0]),
+              issueRemoteClientSession(...args),
+              "session",
+            ),
           ),
     buildRemotePairingScript,
     issueRemotePairingToken: (...args: Parameters<typeof issueRemotePairingToken>) =>
       args[3]?.appServerPort !== undefined
         ? issueRemotePairingToken(...args)
         : Effect.flatMap(SshPreparationAdmission, (admission) =>
-            admission.admit(targetConnectionKey(args[0]), issueRemotePairingToken(...args)),
+            admission.admit(
+              targetConnectionKey(args[0]),
+              issueRemotePairingToken(...args),
+              "session",
+            ),
           ),
   };
 }

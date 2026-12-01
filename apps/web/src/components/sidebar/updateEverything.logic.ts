@@ -344,6 +344,13 @@ export function updateButtonLabel(count: number): string {
   return count === 0 ? "Update" : `Update ${count}`;
 }
 
+export function shouldStageServerBeforeUpdate(input: {
+  readonly serverUpdateStaging: boolean | undefined;
+  readonly alreadyPreStaged: boolean;
+}): boolean {
+  return input.serverUpdateStaging === true && !input.alreadyPreStaged;
+}
+
 /**
  * Starts `attempt` only once `idle` says the machine has no running turns, and again after a
  * busy refusal (the server can see work the client cannot, such as a scheduled task). Either wait

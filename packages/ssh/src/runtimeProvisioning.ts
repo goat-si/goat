@@ -32,8 +32,9 @@ import {
   type RemoteGoatRunnerOptions,
   type SshRuntimeProgressCallback,
 } from "./remoteRuntime.ts";
-import { REMOTE_RUNTIME_STATE_KEY, runSshCommand } from "./command.ts";
+import { REMOTE_RUNTIME_STATE_KEY, runSshCommand, targetConnectionKey } from "./command.ts";
 import { SshLaunchError } from "./errors.ts";
+import { SshPreparationAdmission } from "./preparationAdmission.ts";
 import { buildRemoteRuntimeProbeScript, decodeRemoteRuntimeProbe } from "./runtimeProbe.ts";
 import { NATIVE_WINDOWS, nativeWindowsAfter, prepareWindowsRuntime } from "./runtimeWindows.ts";
 import {
@@ -449,189 +450,204 @@ export function makeRuntimeProvisioning(
             yield* Effect.annotateCurrentSpan("goat.runtime.source", "host-download");
             return { ...exact, requireInstalled: true, uploaded: true };
           }
-          const bundledArchive =
-            bundleDirectory === ""
-              ? null
-              : yield* source(
-                  "bundle",
-                  readLocalRuntimeArchive(bundleDirectory, version, platformKey, true),
-                ).pipe(
-                  Effect.mapError((cause) =>
-                    archiveSupplyError(cause, "Reinstall this app, then reconnect."),
-                  ),
-                );
-          const localArchive =
-            bundledArchive !== null || directory === ""
-              ? null
-              : yield* source(
-                  "cache",
-                  readLocalRuntimeArchive(directory, version, platformKey),
-                ).pipe(
-                  Effect.mapError((cause) =>
-                    archiveSupplyError(
-                      cause,
-                      `Remove ${cliArchiveFileName(version, platformKey)} from ${directory}, then reconnect.`,
-                    ),
-                  ),
-                );
-          if (bundledArchive === null && localArchive === null && mirror !== "") {
-            sourcesTried.push("mirror");
-            yield* Effect.annotateCurrentSpan("goat.runtime.source", "download");
-            return exact;
-          }
-          if (bundledArchive === null && localArchive === null) {
-            const path = yield* Path.Path;
-            if (
-              directory === "" ||
-              (bundleDirectory !== "" && path.resolve(directory) === path.resolve(bundleDirectory))
-            ) {
-              return yield* new SshLaunchError({
-                reason: "archive-unavailable",
-                message: `Cannot acquire ${cliArchiveFileName(version, platformKey)} for ${target.alias}: no writable user archive cache distinct from the bundle (${directory || "<not configured>"}). Configure archiveDirectory for ${CLI_RELEASE_REPOSITORY} release v${version} or rebuild the packaged archives.`,
-                stdout: "",
-                action: "Reinstall this app, then reconnect.",
-              });
-            }
-          }
-          const archive =
-            bundledArchive ??
-            localArchive ??
-            (yield* source(
-              "https",
-              downloadRuntimeArchiveWithHttps(directory, version, platformKey),
-            ).pipe(
-              Effect.catchTags({
-                RuntimeArchiveNotPublished: () =>
-                  source(
-                    "gh",
-                    downloadRuntimeArchiveWithGh(
-                      directory,
-                      version,
-                      platformKey,
-                      runner?.ghCommand,
-                    ),
+          // Hub-side archive download and upload are always bounded on the upload lane,
+          // including when a host-download attempt falls back here.
+          return yield* Effect.flatMap(SshPreparationAdmission, (admission) =>
+            admission.admit(
+              targetConnectionKey(target),
+              Effect.gen(function* () {
+                const bundledArchive =
+                  bundleDirectory === ""
+                    ? null
+                    : yield* source(
+                        "bundle",
+                        readLocalRuntimeArchive(bundleDirectory, version, platformKey, true),
+                      ).pipe(
+                        Effect.mapError((cause) =>
+                          archiveSupplyError(cause, "Reinstall this app, then reconnect."),
+                        ),
+                      );
+                const localArchive =
+                  bundledArchive !== null || directory === ""
+                    ? null
+                    : yield* source(
+                        "cache",
+                        readLocalRuntimeArchive(directory, version, platformKey),
+                      ).pipe(
+                        Effect.mapError((cause) =>
+                          archiveSupplyError(
+                            cause,
+                            `Remove ${cliArchiveFileName(version, platformKey)} from ${directory}, then reconnect.`,
+                          ),
+                        ),
+                      );
+                if (bundledArchive === null && localArchive === null && mirror !== "") {
+                  sourcesTried.push("mirror");
+                  yield* Effect.annotateCurrentSpan("goat.runtime.source", "download");
+                  return exact;
+                }
+                if (bundledArchive === null && localArchive === null) {
+                  const path = yield* Path.Path;
+                  if (
+                    directory === "" ||
+                    (bundleDirectory !== "" &&
+                      path.resolve(directory) === path.resolve(bundleDirectory))
+                  ) {
+                    return yield* new SshLaunchError({
+                      reason: "archive-unavailable",
+                      message: `Cannot acquire ${cliArchiveFileName(version, platformKey)} for ${target.alias}: no writable user archive cache distinct from the bundle (${directory || "<not configured>"}). Configure archiveDirectory for ${CLI_RELEASE_REPOSITORY} release v${version} or rebuild the packaged archives.`,
+                      stdout: "",
+                      action: "Reinstall this app, then reconnect.",
+                    });
+                  }
+                }
+                const archive =
+                  bundledArchive ??
+                  localArchive ??
+                  (yield* source(
+                    "https",
+                    downloadRuntimeArchiveWithHttps(directory, version, platformKey),
                   ).pipe(
-                    Effect.mapError(
-                      (cause) =>
-                        new SshLaunchError({
-                          reason: "archive-unavailable",
-                          message: `Public HTTPS release is not published and local gh acquisition failed: ${cause.message}`,
-                          stdout: "",
-                          // A published build whose archive is gone was pruned: a newer app has one.
-                          action: isPublishableCliReleaseVersion(version)
-                            ? missAction("client-too-old", "", directory)
-                            : missAction(
-                                "none",
-                                cliArchiveFileName(version, platformKey),
-                                directory,
-                              ),
-                          cause,
-                        }),
+                    Effect.catchTags({
+                      RuntimeArchiveNotPublished: () =>
+                        source(
+                          "gh",
+                          downloadRuntimeArchiveWithGh(
+                            directory,
+                            version,
+                            platformKey,
+                            runner?.ghCommand,
+                          ),
+                        ).pipe(
+                          Effect.mapError(
+                            (cause) =>
+                              new SshLaunchError({
+                                reason: "archive-unavailable",
+                                message: `Public HTTPS release is not published and local gh acquisition failed: ${cause.message}`,
+                                stdout: "",
+                                // A published build whose archive is gone was pruned: a newer app has one.
+                                action: isPublishableCliReleaseVersion(version)
+                                  ? missAction("client-too-old", "", directory)
+                                  : missAction(
+                                      "none",
+                                      cliArchiveFileName(version, platformKey),
+                                      directory,
+                                    ),
+                                cause,
+                              }),
+                          ),
+                        ),
+                      RuntimeArchiveNetworkError: () =>
+                        source(
+                          "gh",
+                          downloadRuntimeArchiveWithGh(
+                            directory,
+                            version,
+                            platformKey,
+                            runner?.ghCommand,
+                          ),
+                        ).pipe(
+                          Effect.mapError(
+                            (cause) =>
+                              new SshLaunchError({
+                                reason: "archive-unavailable",
+                                message: `Public HTTPS release download failed and local gh acquisition failed: ${cause.message}`,
+                                stdout: "",
+                                action: missAction("unreachable", "", directory),
+                                cause,
+                              }),
+                          ),
+                        ),
+                    }),
+                    Effect.mapError(archiveSupplyError),
+                  ));
+                yield* Effect.annotateCurrentSpan(
+                  "goat.runtime.acquisition",
+                  bundledArchive !== null
+                    ? "bundle"
+                    : localArchive !== null
+                      ? "cache"
+                      : "https-or-gh",
+                );
+                yield* Effect.annotateCurrentSpan({
+                  "goat.runtime.source": "upload",
+                  "goat.runtime.upload.bytes": archive.bytes.byteLength,
+                  "goat.runtime.upload.sha256": archive.sha256,
+                  "goat.runtime.upload.installComplete": false,
+                });
+                const fonts =
+                  bundledArchive === null
+                    ? undefined
+                    : yield* readBundledOfficeFonts(
+                        bundleDirectory,
+                        archive.fileName,
+                        runner?.bundledFontAssetDirectory,
+                      );
+                const script = yield* Effect.try({
+                  try: () =>
+                    buildRemoteUploadScript(
+                      {
+                        ...runner,
+                        archiveVersion: version,
+                        archiveSource:
+                          bundledArchive !== null
+                            ? "bundle"
+                            : localArchive !== null
+                              ? "cache"
+                              : sourcesTried.at(-1) === "gh"
+                                ? "gh"
+                                : "https",
+                      },
+                      archive.sha256,
+                      fonts && { archiveBytes: archive.bytes.byteLength, sha256: fonts.sha256 },
                     ),
-                  ),
-                RuntimeArchiveNetworkError: () =>
-                  source(
-                    "gh",
-                    downloadRuntimeArchiveWithGh(
-                      directory,
-                      version,
-                      platformKey,
-                      runner?.ghCommand,
-                    ),
-                  ).pipe(
-                    Effect.mapError(
-                      (cause) =>
-                        new SshLaunchError({
-                          reason: "archive-unavailable",
-                          message: `Public HTTPS release download failed and local gh acquisition failed: ${cause.message}`,
-                          stdout: "",
-                          action: missAction("unreachable", "", directory),
-                          cause,
-                        }),
-                    ),
-                  ),
+                  catch: runtimePreparationError,
+                });
+                const { archiveOffset, archiveLength, ...uploadCommand } = remoteUploadCommand(
+                  script,
+                  archive.bytes,
+                  probe.platform,
+                  fonts?.bytes,
+                );
+                notifyRuntimePhase(target, "uploading", onPhase, {
+                  sentBytes: 0,
+                  totalBytes: archiveLength,
+                });
+                yield* runSshCommand(target, {
+                  ...authOptions,
+                  ...uploadCommand,
+                  onStdinProgress: (sentBytes) => {
+                    if (sentBytes <= archiveOffset) return;
+                    notifyRuntimePhase(target, "uploading", onPhase, {
+                      sentBytes: Math.min(sentBytes - archiveOffset, archiveLength),
+                      totalBytes: archiveLength,
+                    });
+                  },
+                  timeoutStage: "runtime-install",
+                  timeoutMs: REMOTE_ARCHIVE_LAUNCH_TIMEOUT_MS,
+                }).pipe(
+                  // A remote reader that exits early (full disk, failed checksum) fails only
+                  // this upload, with the remote's own reason. A connection failure or timeout
+                  // stays an SshCommandError that names the host.
+                  Effect.catchTags({
+                    SshCommandError: (error) =>
+                      error.exitCode === null || error.exitCode === 255
+                        ? Effect.fail(error)
+                        : Effect.fail(
+                            new SshLaunchError({
+                              message: `Uploading the runtime archive failed (exit ${error.exitCode}): ${error.message}`,
+                              stdout: error.stdout ?? "",
+                              cause: error,
+                            }),
+                          ),
+                  }),
+                );
+                yield* Effect.annotateCurrentSpan("goat.runtime.upload.installComplete", true);
+                return { ...exact, requireInstalled: true, uploaded: true };
               }),
-              Effect.mapError(archiveSupplyError),
-            ));
-          yield* Effect.annotateCurrentSpan(
-            "goat.runtime.acquisition",
-            bundledArchive !== null ? "bundle" : localArchive !== null ? "cache" : "https-or-gh",
+              "upload",
+            ),
           );
-          yield* Effect.annotateCurrentSpan({
-            "goat.runtime.source": "upload",
-            "goat.runtime.upload.bytes": archive.bytes.byteLength,
-            "goat.runtime.upload.sha256": archive.sha256,
-            "goat.runtime.upload.installComplete": false,
-          });
-          const fonts =
-            bundledArchive === null
-              ? undefined
-              : yield* readBundledOfficeFonts(
-                  bundleDirectory,
-                  archive.fileName,
-                  runner?.bundledFontAssetDirectory,
-                );
-          const script = yield* Effect.try({
-            try: () =>
-              buildRemoteUploadScript(
-                {
-                  ...runner,
-                  archiveVersion: version,
-                  archiveSource:
-                    bundledArchive !== null
-                      ? "bundle"
-                      : localArchive !== null
-                        ? "cache"
-                        : sourcesTried.at(-1) === "gh"
-                          ? "gh"
-                          : "https",
-                },
-                archive.sha256,
-                fonts && { archiveBytes: archive.bytes.byteLength, sha256: fonts.sha256 },
-              ),
-            catch: runtimePreparationError,
-          });
-          const { archiveOffset, archiveLength, ...uploadCommand } = remoteUploadCommand(
-            script,
-            archive.bytes,
-            probe.platform,
-            fonts?.bytes,
-          );
-          notifyRuntimePhase(target, "uploading", onPhase, {
-            sentBytes: 0,
-            totalBytes: archiveLength,
-          });
-          yield* runSshCommand(target, {
-            ...authOptions,
-            ...uploadCommand,
-            onStdinProgress: (sentBytes) => {
-              if (sentBytes <= archiveOffset) return;
-              notifyRuntimePhase(target, "uploading", onPhase, {
-                sentBytes: Math.min(sentBytes - archiveOffset, archiveLength),
-                totalBytes: archiveLength,
-              });
-            },
-            timeoutStage: "runtime-install",
-            timeoutMs: REMOTE_ARCHIVE_LAUNCH_TIMEOUT_MS,
-          }).pipe(
-            // A remote reader that exits early (full disk, failed checksum) fails only
-            // this upload, with the remote's own reason. A connection failure or timeout
-            // stays an SshCommandError that names the host.
-            Effect.catchTags({
-              SshCommandError: (error) =>
-                error.exitCode === null || error.exitCode === 255
-                  ? Effect.fail(error)
-                  : Effect.fail(
-                      new SshLaunchError({
-                        message: `Uploading the runtime archive failed (exit ${error.exitCode}): ${error.message}`,
-                        stdout: error.stdout ?? "",
-                        cause: error,
-                      }),
-                    ),
-            }),
-          );
-          yield* Effect.annotateCurrentSpan("goat.runtime.upload.installComplete", true);
-          return { ...exact, requireInstalled: true, uploaded: true };
         }).pipe(
           // Error.message is non-enumerable; adding acquisition context must preserve it explicitly.
           Effect.mapError((error) =>

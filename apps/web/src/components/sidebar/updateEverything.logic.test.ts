@@ -9,6 +9,7 @@ import {
   describeOpenCodexUpdate,
   runWhenIdle,
   selectedRows,
+  shouldStageServerBeforeUpdate,
   updateButtonLabel,
   type UpdateEverythingMachine,
 } from "./updateEverything.logic";
@@ -397,5 +398,22 @@ describe("runWhenIdle", () => {
     });
     expect(result).toBeNull();
     expect(attempted).toBe(false);
+  });
+});
+
+describe("shouldStageServerBeforeUpdate", () => {
+  it("stages any server advertising serverUpdateStaging unless already pre-staged", () => {
+    expect(
+      shouldStageServerBeforeUpdate({ serverUpdateStaging: true, alreadyPreStaged: false }),
+    ).toBe(true);
+    expect(
+      shouldStageServerBeforeUpdate({ serverUpdateStaging: true, alreadyPreStaged: true }),
+    ).toBe(false);
+    expect(
+      shouldStageServerBeforeUpdate({ serverUpdateStaging: false, alreadyPreStaged: false }),
+    ).toBe(false);
+    expect(
+      shouldStageServerBeforeUpdate({ serverUpdateStaging: undefined, alreadyPreStaged: false }),
+    ).toBe(false);
   });
 });

@@ -166,6 +166,13 @@ import {
 } from "./forcedReplacementScripts.ts";
 import { preparationIntent } from "./preparationIntent.ts";
 import {
+  makeCanonicalPreparations,
+  preparationAdmissionLane,
+  resolveCanonicalHostKey,
+  type CanonicalHostKeyResolver,
+} from "./canonicalPreparation.ts";
+import { healthyServingEntry, makeAppServerSessionFallback } from "./sessionFallback.ts";
+import {
   SshPreparationAdmission,
   SshPreparationPriority,
   SshPreparationWaitObserver,
@@ -230,6 +237,7 @@ export interface SshEnvironmentManagerOptions {
    * client that started it, so it must never stop that server.
    */
   readonly leaveRemoteServerRunning?: boolean;
+  readonly resolveCanonicalHostKey?: CanonicalHostKeyResolver;
 }
 
 interface ReconnectSelection {
@@ -2004,6 +2012,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
   const flights = yield* makeEnsureFlights<PreparedEnsure, SshEnvironmentEffectError>({
     scope: managerScope,
   });
+  const canonicalPreparations = makeCanonicalPreparations(() => closed);
   const firstConnectionDecisions = new Set<string>();
   const generations = new Map<string, number>();
   const resolvedTargets = new Map<string, DesktopSshEnvironmentTarget>();
@@ -3248,6 +3257,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
                           }),
                     };
                   }),
+                  preparationAdmissionLane(retryRunner),
                 ).pipe(
                   Effect.provideService(SshPreparationPriority, "background"),
                   withReconnectCost,
@@ -3491,7 +3501,11 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
       return yield* supersededPreparation();
     if (requestOptions?.installation !== "existing-only") yield* startRetry;
     const baseResolved = yield* Effect.flatMap(SshPreparationAdmission, (admission) =>
-      admission.admit(knownKey, resolveSshTarget(target.alias || target.hostname, target)),
+      admission.admit(
+        knownKey,
+        resolveSshTarget(target.alias || target.hostname, target),
+        "host-download",
+      ),
     ).pipe(
       Effect.tapError((error) =>
         Effect.suspend(() =>
@@ -3574,6 +3588,14 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
       reuseWhileRefreshPending: requestOptions?.reuseWhileRefreshPending === true,
     };
     const onHostAnswered = yield* SshHostAnswered;
+    const canonicalHostKey = existingOnly(preparationOptions)
+      ? undefined
+      : yield* resolveCanonicalHostKey(resolvedTarget, options.resolveCanonicalHostKey);
+    const requestedVersionKey =
+      runner?.archiveVersion?.trim() ?? runner?.nodeScriptPath?.trim() ?? "";
+    const canonicalPrepKey =
+      canonicalHostKey === undefined ? undefined : `${canonicalHostKey}\0${requestedVersionKey}`;
+    const admissionLane = preparationAdmissionLane(runner, preparationOptions);
     const context = (yield* Effect.context<SshEnvironmentEffectContext>()).pipe(
       Context.omit(Scope.Scope, SshHostAnswered, SshReconnectCost),
     );
@@ -3608,105 +3630,114 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
           );
         }).pipe(Effect.provide(context)),
       prepare: (report) =>
-        withAdmittedTargetLock(
-          key,
-          Effect.gen(function* () {
-            if (closed || (generations.get(key) ?? 0) !== admittedGeneration)
-              return yield* supersededPreparation();
-            forgotten.delete(key);
-            const reusingPending =
-              preparationOptions.reuseWhileRefreshPending === true &&
-              preparationOptions.refreshRuntime !== true &&
-              pendingReplacements.has(key) &&
-              tunnels.has(key);
-            const onPhase: SshRuntimeProgressCallback = ({ phase, upload }) =>
-              report.onPhase(phase, upload);
-            // A caller reusing a forward that still answers must not flip a ready host to
-            // "preparing"; agents call this before every remote tool. A forward that turns out
-            // stale publishes its reconnect from createTunnel.
-            if (!reusingPending && !tunnels.has(key))
-              publishPhase(
-                key,
-                resolvedTarget,
-                runner?.archiveVersion?.trim() ?? "",
-                "connecting",
-                onPhase,
-              );
-            if (preparationOptions.refreshRuntime === true) acquisitionFailures.delete(key);
-            const decisionKey = `${key}:${runner?.archiveVersion ?? runner?.nodeScriptPath ?? ""}`;
-            const connectionRunner =
-              runner === undefined && preparationOptions.installation === undefined
-                ? undefined
-                : {
-                    ...runner,
-                    ...(preparationOptions.installation === undefined
-                      ? {}
-                      : { installation: preparationOptions.installation }),
-                    refreshOwnedRuntimeOnFirstConnection:
-                      preparationOptions.installation !== "existing-only" &&
-                      runner?.keepExistingRunner !== true &&
-                      (preparationOptions.refreshRuntime === true ||
-                        (!firstConnectionDecisions.has(decisionKey) &&
-                          !pendingReplacements.has(key))) &&
-                      runner?.refreshOwnedRuntimeOnFirstConnection === true,
-                    confirmReplacement: preparationOptions.confirmReplacement === true,
-                    forceReplace: preparationOptions.forceReplace,
-                    ...(preparationOptions.refreshRuntime === true ? { manualRefresh: true } : {}),
-                  };
-            const entry = yield* ensureTunnelEntry(
+        canonicalPreparations
+          .run(
+            canonicalPrepKey,
+            () => (generations.get(key) ?? 0) === admittedGeneration,
+            withAdmittedTargetLock(
               key,
-              resolvedTarget,
-              connectionRunner,
-              false,
-              preparationOptions.keyOnly === true,
-              preparationOptions.reuseWhileRefreshPending === true &&
-                preparationOptions.refreshRuntime !== true,
-              onPhase,
-              requestOptions?.refreshRuntime !== true &&
-                requestOptions?.confirmReplacement !== true,
-              reconnectSelection,
-            );
-            if (closed || (generations.get(key) ?? 0) !== admittedGeneration)
-              return yield* supersededPreparation();
-            if (
-              !("type" in entry) &&
-              connectionRunner?.refreshOwnedRuntimeOnFirstConnection === true &&
-              !pendingReplacements.has(key)
-            )
-              firstConnectionDecisions.add(decisionKey);
-            yield* publishResult(key, resolvedTarget, entry, runner);
-            const pin = yield* readManagedPin(resolvedTarget);
-            if (closed || (generations.get(key) ?? 0) !== admittedGeneration)
-              return yield* supersededPreparation();
-            return {
+              Effect.gen(function* () {
+                if (closed || (generations.get(key) ?? 0) !== admittedGeneration)
+                  return yield* supersededPreparation();
+                forgotten.delete(key);
+                const reusingPending =
+                  preparationOptions.reuseWhileRefreshPending === true &&
+                  preparationOptions.refreshRuntime !== true &&
+                  pendingReplacements.has(key) &&
+                  tunnels.has(key);
+                const onPhase: SshRuntimeProgressCallback = ({ phase, upload }) =>
+                  report.onPhase(phase, upload);
+                // A caller reusing a forward that still answers must not flip a ready host to
+                // "preparing"; agents call this before every remote tool. A forward that turns out
+                // stale publishes its reconnect from createTunnel.
+                if (!reusingPending && !tunnels.has(key))
+                  publishPhase(
+                    key,
+                    resolvedTarget,
+                    runner?.archiveVersion?.trim() ?? "",
+                    "connecting",
+                    onPhase,
+                  );
+                if (preparationOptions.refreshRuntime === true) acquisitionFailures.delete(key);
+                const decisionKey = `${key}:${runner?.archiveVersion ?? runner?.nodeScriptPath ?? ""}`;
+                const connectionRunner =
+                  runner === undefined && preparationOptions.installation === undefined
+                    ? undefined
+                    : {
+                        ...runner,
+                        ...(preparationOptions.installation === undefined
+                          ? {}
+                          : { installation: preparationOptions.installation }),
+                        refreshOwnedRuntimeOnFirstConnection:
+                          preparationOptions.installation !== "existing-only" &&
+                          runner?.keepExistingRunner !== true &&
+                          (preparationOptions.refreshRuntime === true ||
+                            (!firstConnectionDecisions.has(decisionKey) &&
+                              !pendingReplacements.has(key))) &&
+                          runner?.refreshOwnedRuntimeOnFirstConnection === true,
+                        confirmReplacement: preparationOptions.confirmReplacement === true,
+                        forceReplace: preparationOptions.forceReplace,
+                        ...(preparationOptions.refreshRuntime === true
+                          ? { manualRefresh: true }
+                          : {}),
+                      };
+                const entry = yield* ensureTunnelEntry(
+                  key,
+                  resolvedTarget,
+                  connectionRunner,
+                  false,
+                  preparationOptions.keyOnly === true,
+                  preparationOptions.reuseWhileRefreshPending === true &&
+                    preparationOptions.refreshRuntime !== true,
+                  onPhase,
+                  requestOptions?.refreshRuntime !== true &&
+                    requestOptions?.confirmReplacement !== true,
+                  reconnectSelection,
+                );
+                if (closed || (generations.get(key) ?? 0) !== admittedGeneration)
+                  return yield* supersededPreparation();
+                if (
+                  !("type" in entry) &&
+                  connectionRunner?.refreshOwnedRuntimeOnFirstConnection === true &&
+                  !pendingReplacements.has(key)
+                )
+                  firstConnectionDecisions.add(decisionKey);
+                yield* publishResult(key, resolvedTarget, entry, runner);
+                const pin = yield* readManagedPin(resolvedTarget);
+                if (closed || (generations.get(key) ?? 0) !== admittedGeneration)
+                  return yield* supersededPreparation();
+                return {
+                  key,
+                  operationId: report.operationId,
+                  generation: admittedGeneration,
+                  runner,
+                  result: entry,
+                  ...("type" in entry
+                    ? {}
+                    : {
+                        attachment: rememberAttachment(
+                          entry,
+                          admittedGeneration,
+                          report.operationId,
+                          pin,
+                        ),
+                      }),
+                };
+              }),
+              admissionLane,
+            ),
+          )
+          .pipe(
+            withReconnectCost,
+            Effect.provideService(SshHostAnswered, report.onHostAnswered),
+            Effect.provideService(SshReconnectCost, null),
+            Effect.provide(context),
+            Effect.annotateLogs({
               key,
-              operationId: report.operationId,
               generation: admittedGeneration,
-              runner,
-              result: entry,
-              ...("type" in entry
-                ? {}
-                : {
-                    attachment: rememberAttachment(
-                      entry,
-                      admittedGeneration,
-                      report.operationId,
-                      pin,
-                    ),
-                  }),
-            };
-          }),
-        ).pipe(
-          withReconnectCost,
-          Effect.provideService(SshHostAnswered, report.onHostAnswered),
-          Effect.provideService(SshReconnectCost, null),
-          Effect.provide(context),
-          Effect.annotateLogs({
-            key,
-            generation: admittedGeneration,
-            operationId: report.operationId,
-          }),
-        ),
+              operationId: report.operationId,
+            }),
+          ),
     });
     return yield* finishEnsureEnvironment(lease.value, ticket, requestOptions);
   });
@@ -4221,65 +4252,18 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
       }),
     );
   });
-  /**
-   * Issues a credential against the target's current attachment. When that is the GOAT app server
-   * and it refuses, the target moves to the managed server on the same local port, so the caller's
-   * forward stays valid, and the credential is issued once more there. Hub work never depends on
-   * an app server that can be reached but cannot sign anyone in.
-   */
-  const withAppServerFallback = <A, E, R>(
-    key: string,
-    resolvedTarget: DesktopSshEnvironmentTarget,
-    runner: RemoteGoatRunnerOptions | undefined,
-    options: {
-      /** Ready-only callers never change which server serves the host. */
-      readonly reconnect: boolean;
-      readonly preserveApp?: boolean;
-      readonly keyOnly: boolean;
-    },
-    issue: (selection: PreparedRemoteRuntime | undefined) => Effect.Effect<A, E, R>,
-  ) => {
-    const entry = tunnels.get(key);
-    if (entry?.remoteServerKind !== "app") return issue(entry?.selectedRuntime);
-    const generation = generations.get(key) ?? 0;
-    const current = () =>
-      !closed && !forgotten.has(key) && (generations.get(key) ?? 0) === generation;
-    return issue(entry.selectedRuntime).pipe(
-      Effect.catchIf(
-        (error): error is E & SshPairingError =>
-          error instanceof SshPairingError && error.reason !== "pen-member-unsupported",
-        (error) =>
-          Effect.gen(function* () {
-            yield* Effect.logWarning("ssh.appServer.credential.fallback", {
-              ...sshTargetLogFields(resolvedTarget),
-              cause: error.message,
-              reconnect: options.reconnect,
-            });
-            if (options.preserveApp) return yield* error;
-            appServerRefusals.set(key, (yield* Clock.currentTimeMillis) + APP_SERVER_REFUSAL_MS);
-            entry.attachmentInvalidated = true;
-            // A disconnect or forget that arrived meanwhile wins; nothing is started for it.
-            if (!options.reconnect || !current() || tunnels.get(key) !== entry) return yield* error;
-            yield* Effect.gen(function* () {
-              tunnels.delete(key);
-              yield* closeTunnelEntry(entry);
-            }).pipe(Effect.uninterruptible);
-            const next = yield* createTunnelEntry({
-              key,
-              resolvedTarget,
-              keyOnly: options.keyOnly,
-              ...(runner === undefined ? {} : { runner }),
-              previousLocalPort: entry.localPort,
-              expectedGeneration: generation,
-            });
-            if (!current()) return yield* error;
-            yield* publishResult(key, resolvedTarget, next, runner);
-            if ("type" in next) return yield* error;
-            return yield* issue(next.selectedRuntime);
-          }),
-      ),
-    );
-  };
+  const withAppServerFallback = makeAppServerSessionFallback({
+    tunnels,
+    generations,
+    forgotten,
+    appServerRefusals,
+    refusalWindowMs: APP_SERVER_REFUSAL_MS,
+    isClosed: () => closed,
+    withTargetLock,
+    closeTunnelEntry,
+    createTunnelEntry,
+    publishResult,
+  });
 
   const issueMcpClientSession = Effect.fn("ssh/tunnel.issueMcpClientSession")(function* (
     target: DesktopSshEnvironmentTarget,
@@ -4303,8 +4287,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
         stdout: "",
       });
     }
-    // Session preparation waits for a launch in flight and reuses its selection.
-    const issue = Effect.gen(function* () {
+    const issueWith = Effect.fnUntraced(function* (lockOnFallback: boolean) {
       if (sessionOptions.requireReady === true) yield* requireReadyEntry(target, key);
       return yield* withAppServerFallback(
         key,
@@ -4315,6 +4298,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
             sessionOptions.requireReady !== true && sessionOptions.installation !== "existing-only",
           preserveApp: existingOnly(sessionOptions),
           keyOnly: managedAliases.has(resolvedTarget.alias) || sessionOptions.requireReady === true,
+          lockOnFallback,
         },
         (selection) =>
           runWithSshAuth({
@@ -4333,10 +4317,15 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
           }),
       );
     });
+    const lockFreeFastPath =
+      sessionOptions.requireReady !== true &&
+      (existingOnly(sessionOptions) || healthyServingEntry(tunnels, key) !== undefined);
     return yield* (
       sessionOptions.requireReady === true
-        ? withIdleTargetLock(key, target, issue)
-        : withTargetLock(key, issue)
+        ? withIdleTargetLock(key, target, issueWith(false))
+        : lockFreeFastPath
+          ? issueWith(true)
+          : withTargetLock(key, issueWith(false))
     ).pipe(
       Effect.mapError((error) => {
         const pending = pendingReplacements.get(key)?.pending;
@@ -4346,7 +4335,6 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
           error.reason !== "memory-scopes-unsupported"
         )
           return error;
-        // The refresh already waits for this runtime to go idle; say so instead of asking for a stop.
         return (
           memoryScopesUnsupportedError(
             error.stdout,
@@ -4371,8 +4359,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
         stdout: "",
       });
     }
-    return yield* withTargetLock(
-      key,
+    const issueWith = (lockOnFallback: boolean) =>
       Effect.suspend(() =>
         withAppServerFallback(
           key,
@@ -4382,6 +4369,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
             reconnect: sessionOptions.installation !== "existing-only",
             preserveApp: existingOnly(sessionOptions),
             keyOnly: managedAliases.has(resolvedTarget.alias),
+            lockOnFallback,
           },
           (selection) =>
             runWithSshAuth({
@@ -4398,8 +4386,11 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
                 ),
             }),
         ),
-      ),
-    );
+      );
+    if (existingOnly(sessionOptions) || healthyServingEntry(tunnels, key) !== undefined) {
+      return yield* issueWith(true);
+    }
+    return yield* withTargetLock(key, issueWith(false));
   });
 
   const attachedServerKind = Effect.fn("ssh/tunnel.attachedServerKind")(function* (

@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 
 import { targetConnectionKey } from "./command.ts";
 import { SshLaunchError } from "./errors.ts";
-import { SshPreparationAdmission } from "./preparationAdmission.ts";
+import { SshPreparationAdmission, type SshPreparationLane } from "./preparationAdmission.ts";
 import { goatCallText } from "@goat/contracts/agentSurface/callText";
 
 export interface RequestTicket {
@@ -58,12 +58,24 @@ export function makeTargetAdmission(
       () => targetLocks.withLock(key, effect),
       () => releaseLockUser(key),
     );
-  // Session issuance takes this lock before admission, so preparations must use the same order.
-  const withAdmittedTargetLock = <A, E, R>(key: string, effect: Effect.Effect<A, E, R>) =>
-    withTargetLock(
-      key,
-      Effect.flatMap(SshPreparationAdmission, (admission) => admission.admit(key, effect)),
-    );
+  // Lock order: host-download < targetLock < session < upload.
+  // "host-download" admits before targetLock so queued hosts stay unlocked; "upload" takes
+  // targetLock first so it never inverts with host-download fallback or pairing issuance.
+  const withAdmittedTargetLock = <A, E, R>(
+    key: string,
+    effect: Effect.Effect<A, E, R>,
+    lane: SshPreparationLane = "upload",
+  ) =>
+    lane === "host-download"
+      ? Effect.flatMap(SshPreparationAdmission, (admission) =>
+          admission.admit(key, withTargetLock(key, effect), lane),
+        )
+      : withTargetLock(
+          key,
+          Effect.flatMap(SshPreparationAdmission, (admission) =>
+            admission.admit(key, effect, lane),
+          ),
+        );
   const notReady = (target: DesktopSshEnvironmentTarget, key = targetConnectionKey(target)) =>
     new SshLaunchError({
       message:
