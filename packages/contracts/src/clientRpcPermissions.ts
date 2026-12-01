@@ -268,14 +268,10 @@ export function clientRpcRequiredScopes(
   method: string,
   input: unknown,
 ): readonly AuthEnvironmentScope[] {
-  if (
-    method === WS_METHODS.serverCheckSecretSource &&
-    typeof input === "object" &&
-    input !== null &&
-    "source" in input &&
-    isSecretReference(input.source)
-  )
+  // Checking a secret source resolves a caller-named reference and applies it to providers.
+  if (method === WS_METHODS.serverCheckSecretSource) {
     return [AuthSettingsWriteScope, AuthProvidersManageScope];
+  }
   if (
     method === WS_METHODS.secretsAnswerRequest &&
     typeof input === "object" &&

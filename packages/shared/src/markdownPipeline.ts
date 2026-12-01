@@ -34,7 +34,12 @@ import {
   CODEX_ARTIFACT_TEMPLATE_HAST_PROPERTIES,
   remarkCodexDirectives,
 } from "./codexMarkdownDirectives.ts";
-import { absoluteFilePathMatches, isWindowsDrivePathHref } from "./markdownLinks.ts";
+import {
+  absoluteFilePathMatches,
+  isWindowsDrivePathHref,
+  SCRIPT_PUNCTUATION,
+  scriptPunctuationAfterAscii,
+} from "./markdownLinks.ts";
 import { isWindowsAbsolutePath } from "./path.ts";
 
 export { remarkEnableOrderedListNumbers } from "./markdownOrderedListNumbers.ts";
@@ -500,9 +505,6 @@ function remarkKeepAutolinkSuffixes(): Transformer<Root> {
   };
 }
 
-// CJK punctuation and symbols, plus Arabic comma, semicolon, question mark, and full stop.
-const SCRIPT_PUNCTUATION = /(?=[　-〿＀-￯،؛؟۔])[\p{P}\p{S}]/u;
-
 /**
  * GFM runs a bare URL on until whitespace, so Chinese, Japanese, and Arabic punctuation joins it, along with
  * the rest of the sentence and any `**` that should have closed around it. A URL that is ASCII up to
@@ -512,8 +514,7 @@ function scriptPunctuationIndex(link: Link): number {
   const label = link.children.length === 1 ? link.children[0] : undefined;
   if (label?.type !== "text" || !/^https?:\/\//i.test(link.url)) return -1;
   if (link.url !== label.value && link.url !== `http://${label.value}`) return -1;
-  const index = label.value.search(/[^!-~]/u);
-  return index > 0 && SCRIPT_PUNCTUATION.test(label.value.charAt(index)) ? index : -1;
+  return scriptPunctuationAfterAscii(label.value);
 }
 
 /** GFM's text pass links bare URLs without positions; its tokenizer's links span their URL. */
