@@ -68,6 +68,8 @@ const ASSET_PATH = /^api\/assets\/[^/]+\/[^/]+$/u;
 /** Signed upload URL a node minted for attachments.createUploadUrl; the token is the capability. */
 const UPLOAD_PATH = /^api\/attachments\/upload\/[^/]+$/u;
 const SHELL_PATH = "api/orchestration/shell";
+const PEN_ENROLL_PATH = "api/pen/clients/enroll";
+const PEN_ENROLL_MAX_BYTES = 4_096;
 
 /** Request headers that describe the call itself; credentials and hop headers are never copied. */
 const FORWARDED_REQUEST_HEADERS = [
@@ -376,6 +378,82 @@ const proxyRead = Effect.fn("HubProxyHttp.proxyRead")(function* (
   return yield* attempt(false);
 });
 
+const proxyPenEnroll = Effect.fn("HubProxyHttp.proxyPenEnroll")(function* (
+  request: HttpServerRequest.HttpServerRequest,
+  nodeId: string,
+  path: string,
+  scopes: ReadonlyArray<AuthEnvironmentScope>,
+) {
+  const declared = Number(request.headers["content-length"]);
+  if (Number.isSafeInteger(declared) && declared > PEN_ENROLL_MAX_BYTES)
+    return HttpServerResponse.empty({ status: 413 });
+  const body = yield* request.stream.pipe(
+    Stream.runFoldEffect(
+      () => new Uint8Array(0),
+      (bytes, chunk) =>
+        bytes.length + chunk.byteLength > PEN_ENROLL_MAX_BYTES
+          ? Effect.fail("too-large" as const)
+          : Effect.succeed(Buffer.concat([bytes, chunk])),
+    ),
+    Effect.option,
+  );
+  if (Option.isNone(body)) return HttpServerResponse.empty({ status: 413 });
+  const sessions = yield* HubProxySessions;
+  const attempt = (
+    retried: boolean,
+  ): Effect.Effect<HttpServerResponse.HttpServerResponse, HubProxyError, HttpClient.HttpClient> =>
+    Effect.gen(function* () {
+      const fast = !retried
+        ? yield* sessions.peekForScopes(nodeId, scopes)
+        : Option.none<HubProxyUpstream>();
+      const usedFastPath = Option.isSome(fast);
+      const upstream = Option.isSome(fast) ? fast.value : yield* sessions.open(nodeId, scopes);
+      const fetched = yield* Effect.result(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const response = yield* send(
+              HttpClientRequest.post(new URL(path, upstream.httpBaseUrl).toString()).pipe(
+                HttpClientRequest.setHeaders({
+                  authorization: `Bearer ${upstream.token}`,
+                  accept: "application/json",
+                }),
+                HttpClientRequest.bodyUint8Array(body.value, "application/json"),
+              ),
+            );
+            const text = yield* response.text;
+            return { status: response.status, headers: response.headers, text };
+          }),
+        ),
+      );
+      if (fetched._tag === "Failure") {
+        if (usedFastPath && !retried) {
+          yield* sessions.invalidate(nodeId, upstream.token, false);
+          return yield* attempt(true);
+        }
+        return yield* new HubProxyError({
+          reason: "unavailable",
+          message: "The node did not answer.",
+        });
+      }
+      const response = fetched.success;
+      if (response.status === 401) {
+        yield* sessions.invalidate(nodeId, upstream.token);
+        if (!retried) return yield* attempt(true);
+      }
+      const contentType = response.headers["content-type"] ?? "application/json";
+      const headers: Record<string, string> = {
+        "cache-control": "no-store",
+        ...proxiedDocumentPolicy(contentType),
+      };
+      return HttpServerResponse.text(response.text, {
+        status: response.status,
+        contentType,
+        headers,
+      });
+    });
+  return yield* attempt(false);
+});
+
 export const openUpstreamSocket = (upstream: HubProxyUpstream, search: string) =>
   Effect.suspend(() => {
     let status: number | undefined;
@@ -576,6 +654,12 @@ const handler = Effect.gen(function* () {
         Effect.catch((error) => failEnvironmentInternal("websocket_ticket_issuance_failed", error)),
       );
     return HttpServerResponse.jsonUnsafe(yield* encodeWebSocketTicket(ticket).pipe(Effect.orDie));
+  }
+  if (path === PEN_ENROLL_PATH && request.method === "POST") {
+    if (!reads) return yield* failEnvironmentScopeRequired(AuthOrchestrationReadScope);
+    return yield* proxyPenEnroll(request, target.nodeId, path, scopes).pipe(
+      Effect.catchTags({ HubProxyError: (error) => Effect.succeed(errorResponse(error)) }),
+    );
   }
   if (request.method !== "GET" && request.method !== "HEAD")
     return HttpServerResponse.text("Not Found", { status: 404 });

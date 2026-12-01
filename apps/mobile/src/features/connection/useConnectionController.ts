@@ -1,6 +1,7 @@
 import { useRetryEnvironment } from "./useRetryEnvironment";
 import { useAtomValue } from "@effect/atom-react";
 import {
+  type ConnectionRegistration,
   RelayConnectionRegistration,
   RelayConnectionTarget,
 } from "@goat/client-runtime/connection";
@@ -90,6 +91,10 @@ export function useConnectionController() {
       ),
     [registerEnvironment],
   );
+  const registerConnection = useCallback(
+    (registration: ConnectionRegistration) => registerEnvironment(registration),
+    [registerEnvironment],
+  );
   const removeEnvironment = useCallback(
     (environmentId: EnvironmentId) => removeEnvironmentMutation(environmentId),
     [removeEnvironmentMutation],
@@ -124,6 +129,7 @@ export function useConnectionController() {
     },
     connectPairingUrl,
     connectRelayEnvironment,
+    registerConnection,
     removeEnvironment,
     retryEnvironment,
     setEnvironmentEnabled,

@@ -272,7 +272,10 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
       Effect.map(Effect.service(Socket.Socket), joinSocketFrameParts),
     ).pipe(
       Layer.provide(
-        Socket.layerWebSocket(socketUrl.toString(), { openTimeout: SOCKET_OPEN_TIMEOUT }),
+        Socket.layerWebSocket(socketUrl.toString(), {
+          openTimeout: SOCKET_OPEN_TIMEOUT,
+          ...(connection.socketHeaders === undefined ? {} : { headers: connection.socketHeaders }),
+        }),
       ),
       Layer.provide(Layer.succeed(Socket.WebSocketConstructor, countingWebSocketConstructor)),
     );
@@ -526,6 +529,7 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
     const via = connection.target._tag === "RelayConnectionTarget" ? "relay" : "direct";
     const layerSocket = Socket.layerWebSocket(connection.socketUrl, {
       openTimeout: SOCKET_OPEN_TIMEOUT,
+      ...(connection.socketHeaders === undefined ? {} : { headers: connection.socketHeaders }),
     }).pipe(Layer.provide(Layer.succeed(Socket.WebSocketConstructor, webSocketConstructor)));
     const layerProtocol = Layer.effect(
       RpcClient.Protocol,

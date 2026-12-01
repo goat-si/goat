@@ -13,7 +13,10 @@ import * as Redacted from "effect/Redacted";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 
+import { fromBase64Url } from "@goat/pen-protocol/client/bytes";
 import type { ConnectionCatalogEntry, ConnectionRoute } from "./catalog.ts";
+import * as ConnectionCredentialStore from "./credentialStore.ts";
+import { PenTransportRegistry, penOriginForNode } from "./penTransport.ts";
 import type {
   ConnectionAttemptError,
   ConnectionAttemptIdentity,
@@ -79,10 +82,9 @@ export type RouteCheck = "answered" | "silent" | "unchecked";
 export type RoutePreflight = "ready" | "refused" | "unprepared" | "silent" | "unchecked";
 
 const ROUTE_CHECK_TIMEOUT_MS = 2_500;
-// Preferred direct routes share one head start, so a relay connection does not
-// wait the full probe timeout for a LAN the device has already left. A route
-// that misses it connects over relay, then upgrades with a second reconnect.
-const ROUTE_CHECK_HEAD_START_MS = 500;
+// Preferred direct routes share a short 300 ms head start (matching Pen's direct-first race),
+// so Pen / HubProxy fallback connects promptly once the device leaves the LAN.
+const ROUTE_CHECK_HEAD_START_MS = 300;
 
 export class ConnectionDriver extends Context.Service<
   ConnectionDriver,
@@ -262,6 +264,10 @@ export const make = Effect.gen(function* () {
   const sessions = yield* RpcSession.RpcSessionFactory;
   const httpClient = yield* HttpClient.HttpClient;
   const remote = yield* Effect.serviceOption(RemoteAuthorization.RemoteEnvironmentAuthorization);
+  const penTransport = yield* Effect.serviceOption(PenTransportRegistry);
+  const credentials = yield* Effect.serviceOption(
+    ConnectionCredentialStore.ConnectionCredentialStore,
+  );
   const primaryAuth = yield* ClientCapabilities.PrimaryEnvironmentAuth;
 
   // The descriptor is public, so this sends no credential to whatever
@@ -292,6 +298,36 @@ export const make = Effect.gen(function* () {
 
   const checkRoute = (entry: ConnectionCatalogEntry, route: ConnectionRoute) => {
     if (!isConnectionRouteEnabled(route)) return Effect.succeed<RouteCheck>("silent");
+    if (route.target._tag === "PenConnectionTarget") {
+      if (Option.isNone(penTransport)) return Effect.succeed<RouteCheck>("silent");
+      const profile = Option.getOrNull(route.profile);
+      if (profile?._tag !== "PenConnectionProfile") return Effect.succeed<RouteCheck>("silent");
+      const penTarget = route.target;
+      return Effect.gen(function* () {
+        if (Option.isSome(credentials)) {
+          const saved = yield* credentials.value
+            .get(penTarget.connectionId)
+            .pipe(Effect.orElseSucceed(() => Option.none()));
+          if (Option.isSome(saved) && saved.value._tag === "PenConnectionCredential") {
+            const secretKey = fromBase64Url(saved.value.clientSecretKey);
+            if (secretKey !== null && secretKey.length === 32) {
+              yield* penTransport.value.registerPeer({
+                nodeId: profile.nodeId,
+                serverNoisePub: profile.serverNoisePub,
+                relays: profile.relays,
+                clientSecretKey: secretKey,
+              });
+            }
+          }
+        }
+        const { httpBaseUrl } = penOriginForNode(profile.nodeId);
+        return yield* checkDescriptor(httpBaseUrl, entry.target.environmentId, true);
+      }).pipe(
+        Effect.withSpan("ConnectionDriver.checkRoute", {
+          attributes: { "connection.target.kind": route.target._tag },
+        }),
+      );
+    }
     const httpBaseUrl = routeHttpBaseUrl(route);
     if (httpBaseUrl === null) return Effect.succeed<RouteCheck>("unchecked");
     return checkDescriptor(httpBaseUrl, entry.target.environmentId, routeKeepsItsHost(route)).pipe(
@@ -365,8 +401,11 @@ export const make = Effect.gen(function* () {
           );
           const openProbeSocket = Effect.gen(function* () {
             let fresh = prepared;
-            if (route.target._tag === "HubProxyConnectionTarget") {
-              // The hub serves the node descriptor only to an authenticated caller; prepare checks it.
+            if (
+              route.target._tag === "HubProxyConnectionTarget" ||
+              route.target._tag === "PenConnectionTarget"
+            ) {
+              // Hub proxy and Pen routes verify identity and issue fresh socket auth in prepare.
               fresh = yield* resolver.prepare(routeEntry(entry, route));
               if (
                 fresh.environmentId !== prepared.environmentId ||

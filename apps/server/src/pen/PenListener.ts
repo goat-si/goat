@@ -13,10 +13,26 @@ import * as FiberSet from "effect/FiberSet";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 
-import { attachPenConnection } from "../auth/connectionContext.ts";
+import {
+  attachPenConnection,
+  type PenClientConnection,
+  type PenConnection,
+  type PenPairingConnection,
+} from "../auth/connectionContext.ts";
 import { guardHttpResponseWriteErrors } from "../httpResponseErrorGuard.ts";
-import { PenHandshakeFailed, type PenPin, proveDelivery } from "./penHandshake.ts";
-import { admitPenRequest } from "./penRoutes.ts";
+import {
+  PenHandshakeFailed,
+  type PenPin,
+  type PhoneDeliveryProof,
+  proveDelivery,
+  provePhoneDelivery,
+} from "./penHandshake.ts";
+import {
+  admitPenClientRequest,
+  admitPenPairingRequest,
+  admitPenRequest,
+  type PenRequestShape,
+} from "./penRoutes.ts";
 
 /** The program's limits of pen-protocol CONTRACT "Local delivery". */
 export const PEN_LISTENER_LIMITS = {
@@ -27,9 +43,13 @@ export const PEN_LISTENER_LIMITS = {
   idle: Duration.seconds(120),
 } as const;
 
+export type PenListenerMode = "member" | "phone";
+
 export interface PenListenerOptions {
   readonly pin: PenPin;
   readonly generation: number;
+  /** Which Pen delivery identity forms this listener admits (default "member"). */
+  readonly mode?: PenListenerMode;
   /** Receives every admitted request and upgrade, as if it had parsed them itself. */
   readonly mainServer: NodeHttp.Server;
   /** The platform gate, rerun on every accept; false refuses the socket and calls onUnsafe. */
@@ -52,6 +72,12 @@ interface Activity {
   readonly changed: Queue.Queue<void>;
 }
 
+type SocketRouteKind = "member" | "client" | "pairing";
+
+type ProvenDelivery =
+  | { readonly kind: "member"; readonly peer: Effect.Success<ReturnType<typeof proveDelivery>> }
+  | { readonly kind: "phone"; readonly proof: PhoneDeliveryProof };
+
 const refuseUpgrade = (socket: NodeStream.Duplex, status: 401 | 404) =>
   socket.end(
     `HTTP/1.1 ${status} ${status === 401 ? "Unauthorized" : "Not Found"}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`,
@@ -60,14 +86,29 @@ const refuseUpgrade = (socket: NodeStream.Duplex, status: 401 | 404) =>
 const isUpgrade = (request: NodeHttp.IncomingMessage) =>
   (request.headers.upgrade ?? "").toLowerCase() === "websocket";
 
+const admitForKind = (kind: SocketRouteKind | undefined, shape: PenRequestShape) => {
+  switch (kind) {
+    case "member":
+      return admitPenRequest(shape);
+    case "client":
+      return admitPenClientRequest(shape);
+    case "pairing":
+      return admitPenPairingRequest(shape);
+    case undefined:
+      return { kind: "refuse", status: 404 } as const;
+  }
+};
+
 /**
  * A loopback listener that completes Pen's local proof before any byte reaches the HTTP stack,
  * then parses the connection in a private, never-listening server whose raw gate admits only the
  * Pen route table and hands what it admits to the main server. Lives as long as its scope.
  */
 export const make = Effect.fn("PenListener.make")(function* (options: PenListenerOptions) {
+  const mode: PenListenerMode = options.mode ?? "member";
   const runFork = yield* FiberSet.makeRuntime<never>();
   const activity = new WeakMap<object, Activity>();
+  const socketKind = new WeakMap<object, SocketRouteKind>();
   const perMember = new Map<string, number>();
   const sockets = new Set<NodeNet.Socket>();
   let handshaking = 0;
@@ -87,7 +128,7 @@ export const make = Effect.fn("PenListener.make")(function* (options: PenListene
   parser.keepAliveTimeout = 0;
   parser.on("clientError", (_error, socket) => socket.destroy());
   parser.on("request", (request, response) => {
-    const admission = admitPenRequest({
+    const admission = admitForKind(socketKind.get(request.socket), {
       method: request.method ?? "",
       url: request.url ?? "",
       upgrade: false,
@@ -110,7 +151,7 @@ export const make = Effect.fn("PenListener.make")(function* (options: PenListene
     options.mainServer.emit("request", request, response);
   });
   parser.on("upgrade", (request, socket, head) => {
-    const admission = admitPenRequest({
+    const admission = admitForKind(socketKind.get(request.socket), {
       method: request.method ?? "",
       url: request.url ?? "",
       upgrade: isUpgrade(request),
@@ -153,32 +194,68 @@ export const make = Effect.fn("PenListener.make")(function* (options: PenListene
 
   const serve = Effect.fn("PenListener.serve")(function* (
     socket: NodeNet.Socket,
-    peer: Effect.Success<ReturnType<typeof proveDelivery>>,
+    delivery: ProvenDelivery,
   ) {
-    const { nodeId } = peer.peer;
-    const member = perMember.get(nodeId) ?? 0;
+    const bucketKey =
+      delivery.kind === "member"
+        ? delivery.peer.peer.nodeId
+        : delivery.proof.kind === "client"
+          ? `client:${delivery.proof.client.clientId}`
+          : `pairing:${delivery.proof.pairing.invite}`;
+    const member = perMember.get(bucketKey) ?? 0;
     if (member >= PEN_LISTENER_LIMITS.perMember || total >= PEN_LISTENER_LIMITS.total)
       return socket.destroy();
-    perMember.set(nodeId, member + 1);
+    perMember.set(bucketKey, member + 1);
     total += 1;
     const closed = yield* Deferred.make<void>();
     let open = true;
     socket.once("close", () => {
       open = false;
       total -= 1;
-      const left = (perMember.get(nodeId) ?? 1) - 1;
-      if (left === 0) perMember.delete(nodeId);
-      else perMember.set(nodeId, left);
+      const left = (perMember.get(bucketKey) ?? 1) - 1;
+      if (left === 0) perMember.delete(bucketKey);
+      else perMember.set(bucketKey, left);
       Deferred.doneUnsafe(closed, Effect.void);
     });
-    const attached = attachPenConnection(socket, {
-      kind: "pen",
-      peer: peer.peer,
-      connectionId: NodeCrypto.randomUUID(),
-      generation: options.generation,
-      alive: () => open && !socket.destroyed,
-    });
+    const connectionId = NodeCrypto.randomUUID();
+    const alive = () => open && !socket.destroyed;
+    let connection: PenConnection | PenClientConnection | PenPairingConnection;
+    let routeKind: SocketRouteKind;
+    let rest: Buffer;
+    if (delivery.kind === "member") {
+      connection = {
+        kind: "pen",
+        peer: delivery.peer.peer,
+        connectionId,
+        generation: options.generation,
+        alive,
+      };
+      routeKind = "member";
+      rest = delivery.peer.rest;
+    } else if (delivery.proof.kind === "client") {
+      connection = {
+        kind: "pen-client",
+        client: delivery.proof.client,
+        connectionId,
+        generation: options.generation,
+        alive,
+      };
+      routeKind = "client";
+      rest = delivery.proof.rest;
+    } else {
+      connection = {
+        kind: "pen-pairing",
+        pairing: delivery.proof.pairing,
+        connectionId,
+        generation: options.generation,
+        alive,
+      };
+      routeKind = "pairing";
+      rest = delivery.proof.rest;
+    }
+    const attached = attachPenConnection(socket, connection);
     if (!attached) return socket.destroy();
+    socketKind.set(socket, routeKind);
     const state: Activity = {
       open: 0,
       upgraded: false,
@@ -186,7 +263,7 @@ export const make = Effect.fn("PenListener.make")(function* (options: PenListene
       changed: yield* Queue.sliding<void>(1),
     };
     activity.set(socket, state);
-    if (peer.rest.length > 0) socket.unshift(peer.rest);
+    if (rest.length > 0) socket.unshift(rest);
     parser.emit("connection", socket);
     socket.resume();
     yield* Effect.raceFirst(idleWatch(socket, state), Deferred.await(closed));
@@ -198,9 +275,17 @@ export const make = Effect.fn("PenListener.make")(function* (options: PenListene
       if (!(yield* options.admitAccept)) {
         socket.destroy();
         yield* options.onUnsafe;
-        return Option.none();
+        return Option.none<ProvenDelivery>();
       }
-      return yield* proveDelivery(socket, options.pin, options.nonce).pipe(
+      const proofEffect: Effect.Effect<ProvenDelivery, PenHandshakeFailed> =
+        mode === "phone"
+          ? provePhoneDelivery(socket, options.pin, options.nonce).pipe(
+              Effect.map((proof) => ({ kind: "phone" as const, proof })),
+            )
+          : proveDelivery(socket, options.pin, options.nonce).pipe(
+              Effect.map((peer) => ({ kind: "member" as const, peer })),
+            );
+      return yield* proofEffect.pipe(
         Effect.timeoutOrElse({
           duration: PEN_LISTENER_LIMITS.handshakeDeadline,
           orElse: () => Effect.fail(new PenHandshakeFailed()),

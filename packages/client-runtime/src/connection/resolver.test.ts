@@ -397,7 +397,10 @@ describe("ConnectionResolver", () => {
           Effect.provide(layerBroker),
         );
         const saved = Option.getOrThrow(yield* credentials.get(target.connectionId));
-        expect(saved.sshPairingGrant).toEqual(change === "add" ? grant : undefined);
+        expect(saved._tag).toBe("BearerConnectionCredential");
+        if (saved._tag === "BearerConnectionCredential") {
+          expect(saved.sshPairingGrant).toEqual(change === "add" ? grant : undefined);
+        }
       }),
   );
 
@@ -419,7 +422,7 @@ describe("ConnectionResolver", () => {
         token: "new-fixture-token",
         sshPairingGrant: grant,
       });
-      let document = {
+      let document: typeof EMPTY_CONNECTION_CATALOG_DOCUMENT = {
         ...EMPTY_CONNECTION_CATALOG_DOCUMENT,
         targets: [target],
         credentials: [
@@ -449,7 +452,10 @@ describe("ConnectionResolver", () => {
         },
         prepareSsh: () =>
           Effect.sync(() => {
-            document.credentials = [{ connectionId: target.connectionId, credential: newer }];
+            document = {
+              ...document,
+              credentials: [{ connectionId: target.connectionId, credential: newer }],
+            };
             return {
               bootstrap: {
                 target: SSH_TARGET,

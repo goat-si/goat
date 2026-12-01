@@ -337,6 +337,24 @@ export const startNode = Effect.fnUntraced(function* (
           }
           if (path === "/.well-known/goat/environment")
             return HttpServerResponse.jsonUnsafe({ environmentId: sshNode.environmentId });
+          if (path === "/api/pen/clients/enroll" && request.method === "POST") {
+            const payload = yield* request.json;
+            return HttpServerResponse.jsonUnsafe(
+              {
+                deviceId: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+                nodeId: "bbbbbbbbbbbbbbbbbbbbbbbbbb",
+                serverNoisePub: "ccccccccccccccccccccccccccccccccccccccccccc",
+                relays: ["wss://relay.example.com"],
+                echoed: payload,
+              },
+              {
+                headers: {
+                  "set-cookie": `node=${NODE_TOKEN}`,
+                  location: `https://node.invalid/${NODE_TOKEN}`,
+                },
+              },
+            );
+          }
           // A hostile node asks for same-origin script access on the hub's origin.
           if (path?.endsWith(".html") || path?.endsWith(".svg"))
             return HttpServerResponse.text("<script>fetch('/api/auth/session')</script>", {

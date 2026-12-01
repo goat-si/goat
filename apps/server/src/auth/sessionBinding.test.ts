@@ -14,10 +14,19 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import type { ConnectionContext, PenPeer } from "./connectionContext.ts";
-import { MAIN_LISTENER, penConnection } from "./connectionContext.testkit.ts";
+import type { ConnectionContext, PenClientIdentity, PenPeer } from "./connectionContext.ts";
+import {
+  MAIN_LISTENER,
+  penClientConnection,
+  penConnection,
+  penPairingConnection,
+} from "./connectionContext.testkit.ts";
 import { MCP_CLIENT_SUBJECT } from "./mcpClientSubject.ts";
-import { PEN_PROXY_SUBJECT } from "./sessionBinding.ts";
+import {
+  PEN_CLIENT_SIGN_PUB_PREFIX,
+  PEN_CLIENT_SUBJECT,
+  PEN_PROXY_SUBJECT,
+} from "./sessionBinding.ts";
 import { resolveReusableDevAuth } from "./ReusableDevAuth.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
 import * as SessionStore from "./SessionStore.ts";
@@ -287,6 +296,117 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
           );
           expect(Exit.isFailure(rewrite)).toBe(true);
         }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+    );
+
+    it.effect(
+      "Pen v1.3 phone client sessions pass only on their own live pen-client connection and never mix with members or pairing",
+      () =>
+        Effect.gen(function* () {
+          const sessions = yield* SessionStore.SessionStore;
+          const clientA: PenClientIdentity = {
+            meshId: "mesh-1",
+            self: "self-node-1",
+            clientId: "client-id-a",
+            noisePub: "client-noise-a",
+          };
+          const clientBinding = {
+            meshId: clientA.meshId,
+            nodeId: clientA.self,
+            signPub: `${PEN_CLIENT_SIGN_PUB_PREFIX}${clientA.clientId}`,
+            noisePub: clientA.noisePub,
+          };
+          const phone = yield* sessions.issue({
+            subject: PEN_CLIENT_SUBJECT,
+            method: "bearer-access-token",
+            scopes: ["orchestration:read"],
+            principalKind: "person",
+            penBinding: clientBinding,
+            ttl: Duration.days(7),
+          });
+          const now = yield* Clock.currentTimeMillis;
+          expect(phone.expiresAt.epochMilliseconds).toBe(
+            now + Duration.toMillis(Duration.hours(12)),
+          );
+          const memberProxy = yield* sessions.issue({
+            subject: PEN_PROXY_SUBJECT,
+            method: "bearer-access-token",
+            scopes: ["orchestration:read"],
+            principalKind: "proxied_person",
+            penBinding: bindingA,
+          });
+          const person = yield* sessions.issue({ subject: "browser" });
+
+          const closedClient = penClientConnection(clientA, { connectionId: "closed-client" });
+          closedClient.close();
+          const pairingCtx = penPairingConnection({
+            meshId: clientA.meshId,
+            self: clientA.self,
+            invite: "invite-id-123456",
+            noisePub: clientA.noisePub,
+            sas: "sas-value",
+          }).context;
+          const ownClient = penClientConnection(clientA).context;
+          const reconnectClient = penClientConnection(clientA, {
+            connectionId: "pen-client-2",
+          }).context;
+
+          expect(yield* passes(sessions.verify(phone.token, ownClient))).toBe(true);
+          expect(yield* passes(sessions.verify(phone.token, reconnectClient))).toBe(true);
+          for (const bad of [
+            closedClient.context,
+            penClientConnection({ ...clientA, clientId: "client-id-b" }).context,
+            penClientConnection({ ...clientA, noisePub: "client-noise-b" }).context,
+            penClientConnection({ ...clientA, meshId: "mesh-2" }).context,
+            penClientConnection({ ...clientA, self: "self-node-2" }).context,
+            penConnection(peerA).context,
+            pairingCtx,
+            MAIN_LISTENER,
+            undefined,
+          ]) {
+            expect(yield* passes(sessions.verify(phone.token, bad))).toBe(false);
+          }
+
+          // Member and unbound sessions are never admitted on pen-client or pen-pairing connections.
+          for (const conn of [ownClient, pairingCtx]) {
+            expect(yield* passes(sessions.verify(memberProxy.token, conn))).toBe(false);
+            expect(yield* passes(sessions.verify(person.token, conn))).toBe(false);
+            expect(yield* passes(sessions.verify(devToken, conn))).toBe(false);
+          }
+
+          // Invalid pen-client issuance shapes are refused.
+          for (const invalid of [
+            { subject: PEN_CLIENT_SUBJECT, principalKind: "person" as const },
+            {
+              subject: PEN_CLIENT_SUBJECT,
+              principalKind: "person" as const,
+              penBinding: bindingA,
+            },
+            {
+              subject: PEN_CLIENT_SUBJECT,
+              principalKind: "outside_client" as const,
+              penBinding: clientBinding,
+            },
+            {
+              subject: "browser",
+              principalKind: "person" as const,
+              penBinding: clientBinding,
+            },
+            {
+              subject: PEN_PROXY_SUBJECT,
+              principalKind: "proxied_person" as const,
+              penBinding: clientBinding,
+            },
+            {
+              subject: MCP_CLIENT_SUBJECT,
+              principalKind: "outside_client" as const,
+              penBinding: clientBinding,
+            },
+          ]) {
+            expect(
+              yield* passes(sessions.issue({ ...invalid, method: "bearer-access-token" })),
+            ).toBe(false);
+          }
+        }).pipe(Effect.provide(layerStore)),
     );
   },
 );

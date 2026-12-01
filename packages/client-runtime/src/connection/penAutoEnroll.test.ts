@@ -1,0 +1,318 @@
+import { EnvironmentId, type ServerConfig, type ServerPenClientEndpoint } from "@goat/contracts";
+import { describe, expect, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
+
+import * as ClientCapabilities from "../platform/capabilities.ts";
+import { layerRemoteHttpClient } from "../rpc/http.ts";
+import {
+  BearerConnectionProfile,
+  PenConnectionCredential,
+  PenConnectionProfile,
+  type ConnectionCatalogEntry,
+  type ConnectionCredential,
+  type ConnectionRegistration,
+} from "./catalog.ts";
+import { ConnectionCredentialStore } from "./credentialStore.ts";
+import {
+  BearerConnectionTarget,
+  PenConnectionTarget,
+  penClientConnectionId,
+  type PreparedConnection,
+} from "./model.ts";
+import {
+  enrollEnvironmentOverPen,
+  penAutoEnrollAttemptKey,
+  penEndpointMatchesEntry,
+  watchPenAutoEnroll,
+} from "./penAutoEnroll.ts";
+import { EnvironmentRegistry } from "./registry.ts";
+import { makeHarness } from "./registry.testkit.ts";
+
+const ENVIRONMENT_ID = EnvironmentId.make("env-auto-1");
+const NODE_ID = "bcdefghijklmnopqrstuvwxyza";
+const ENDPOINT: ServerPenClientEndpoint = {
+  nodeId: NODE_ID,
+  serverNoisePub: "E".repeat(43),
+  relays: ["wss://pen-relay.pos090001.workers.dev"],
+};
+
+const BEARER_ENTRY: ConnectionCatalogEntry = {
+  target: new BearerConnectionTarget({
+    environmentId: ENVIRONMENT_ID,
+    label: "Work Mac",
+    connectionId: "lan-1",
+  }),
+  profile: Option.some(
+    new BearerConnectionProfile({
+      connectionId: "lan-1",
+      environmentId: ENVIRONMENT_ID,
+      label: "Work Mac",
+      httpBaseUrl: "http://192.168.1.50:3773/",
+      wsBaseUrl: "ws://192.168.1.50:3773/",
+    }),
+  ),
+  enabled: true,
+};
+
+const PREPARED_DIRECT: PreparedConnection = {
+  environmentId: ENVIRONMENT_ID,
+  label: "Work Mac",
+  httpBaseUrl: "http://192.168.1.50:3773/",
+  socketUrl: "ws://192.168.1.50:3773/ws",
+  httpAuthorization: { _tag: "Bearer", token: "active-session-token" },
+  target: BEARER_ENTRY.target,
+};
+
+const deterministicRandom = (seed: number) => (length: number) => {
+  const bytes = new Uint8Array(length);
+  for (let i = 0; i < length; i += 1) bytes[i] = (seed + i * 29) & 0xff;
+  return bytes;
+};
+
+describe("Pen auto-enrollment", () => {
+  it.effect(
+    "enrolls a fresh X25519 key over the active session and registers PenConnectionTarget",
+    () =>
+      Effect.gen(function* () {
+        const enrolledRequests: Array<{
+          readonly url: string;
+          readonly auth: string | null;
+          readonly body: Record<string, unknown>;
+        }> = [];
+        const registered = yield* Ref.make<Array<ConnectionRegistration>>([]);
+        const credentials = new Map<string, ConnectionCredential>();
+
+        const layer = Layer.mergeAll(
+          layerRemoteHttpClient((async (input: RequestInfo | URL, init?: RequestInit) => {
+            const headers = new Headers(init?.headers);
+            const rawBody =
+              typeof init?.body === "string"
+                ? init.body
+                : init?.body instanceof Uint8Array
+                  ? new TextDecoder().decode(init.body)
+                  : "{}";
+            enrolledRequests.push({
+              url: String(input),
+              auth: headers.get("authorization"),
+              body: JSON.parse(rawBody) as Record<string, unknown>,
+            });
+            return new Response(JSON.stringify({ deviceId: "pen-dev-42" }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            });
+          }) as typeof fetch),
+          Layer.succeed(ClientCapabilities.ClientPresentation, {
+            metadata: {
+              surface: "mobile",
+              label: "Jun's iPhone",
+            },
+          }),
+          Layer.succeed(ConnectionCredentialStore, {
+            get: (id) => Effect.sync(() => Option.fromUndefinedOr(credentials.get(id))),
+            put: (id, cred) =>
+              Effect.sync(() => {
+                credentials.set(id, cred);
+              }),
+            remove: (id) =>
+              Effect.sync(() => {
+                credentials.delete(id);
+              }),
+          }),
+          Layer.succeed(EnvironmentRegistry, {
+            register: (registration: ConnectionRegistration) =>
+              Ref.update(registered, (list) => [...list, registration]).pipe(Effect.as(true)),
+          } as unknown as EnvironmentRegistry["Service"]),
+        );
+
+        const didEnroll = yield* enrollEnvironmentOverPen({
+          environmentId: ENVIRONMENT_ID,
+          entry: BEARER_ENTRY,
+          prepared: PREPARED_DIRECT,
+          endpoint: ENDPOINT,
+          random: deterministicRandom(11),
+        }).pipe(Effect.provide(layer));
+
+        expect(didEnroll).toBe(true);
+        expect(enrolledRequests).toHaveLength(1);
+        const firstRequest = enrolledRequests[0];
+        expect(firstRequest?.url).toBe("http://192.168.1.50:3773/api/pen/clients/enroll");
+        expect(firstRequest?.auth).toBe("Bearer active-session-token");
+        expect(firstRequest?.body["label"]).toBe("Jun's iPhone");
+        const enrolledNoisePub = firstRequest?.body["noisePub"];
+        expect(typeof enrolledNoisePub).toBe("string");
+        expect(typeof enrolledNoisePub === "string" ? enrolledNoisePub.length : 0).toBe(43);
+
+        const saved = yield* Ref.get(registered);
+        expect(saved).toHaveLength(1);
+        const reg = saved[0]!;
+        expect(reg._tag).toBe("PenConnectionRegistration");
+        if (reg._tag === "PenConnectionRegistration") {
+          expect(reg.target.connectionId).toBe(penClientConnectionId(NODE_ID));
+          expect(reg.profile.nodeId).toBe(NODE_ID);
+          expect(reg.profile.serverNoisePub).toBe(ENDPOINT.serverNoisePub);
+          expect(reg.profile.relays).toEqual(ENDPOINT.relays);
+          expect(reg.profile.deviceId).toBe("pen-dev-42");
+          expect(reg.credential.clientPublicKey).toBe(enrolledRequests[0]?.body["noisePub"]);
+          expect(reg.credential.clientSecretKey.length).toBe(43);
+          expect(reg.credential.deviceId).toBe("pen-dev-42");
+        }
+      }),
+  );
+
+  it.effect(
+    "skips enrollment when entry already has a matching Pen route and reuses existing key when relays change",
+    () =>
+      Effect.gen(function* () {
+        const connectionId = penClientConnectionId(NODE_ID);
+        const existingCredential = new PenConnectionCredential({
+          clientSecretKey: "S".repeat(43),
+          clientPublicKey: "P".repeat(43),
+          deviceId: "pen-dev-old",
+        });
+        const existingEntry: ConnectionCatalogEntry = {
+          ...BEARER_ENTRY,
+          alternateRoutes: [
+            {
+              target: new PenConnectionTarget({
+                environmentId: ENVIRONMENT_ID,
+                label: "Work Mac",
+                connectionId,
+              }),
+              profile: Option.some(
+                new PenConnectionProfile({
+                  connectionId,
+                  environmentId: ENVIRONMENT_ID,
+                  label: "Work Mac",
+                  nodeId: NODE_ID,
+                  serverNoisePub: ENDPOINT.serverNoisePub,
+                  relays: [...ENDPOINT.relays],
+                  deviceId: "pen-dev-old",
+                }),
+              ),
+            },
+          ],
+        };
+
+        expect(penEndpointMatchesEntry(existingEntry, ENDPOINT)).toBe(true);
+        const updatedEndpoint: ServerPenClientEndpoint = {
+          ...ENDPOINT,
+          relays: ["wss://158-180-76-7.sslip.io"],
+        };
+        expect(penEndpointMatchesEntry(existingEntry, updatedEndpoint)).toBe(false);
+        expect(penAutoEnrollAttemptKey(ENVIRONMENT_ID, ENDPOINT)).not.toBe(
+          penAutoEnrollAttemptKey(ENVIRONMENT_ID, updatedEndpoint),
+        );
+
+        let postedNoisePub: unknown;
+        const registered = yield* Ref.make<Array<ConnectionRegistration>>([]);
+        const layer = Layer.mergeAll(
+          layerRemoteHttpClient((async (_input: RequestInfo | URL, init?: RequestInit) => {
+            const rawBody =
+              typeof init?.body === "string"
+                ? init.body
+                : init?.body instanceof Uint8Array
+                  ? new TextDecoder().decode(init.body)
+                  : "{}";
+            postedNoisePub = (JSON.parse(rawBody) as Record<string, unknown>)["noisePub"];
+            return new Response(JSON.stringify({ deviceId: "pen-dev-new" }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            });
+          }) as typeof fetch),
+          Layer.succeed(ClientCapabilities.ClientPresentation, { metadata: { surface: "mobile" } }),
+          Layer.succeed(ConnectionCredentialStore, {
+            get: () => Effect.succeedSome(existingCredential),
+            put: () => Effect.void,
+            remove: () => Effect.void,
+          }),
+          Layer.succeed(EnvironmentRegistry, {
+            register: (registration: ConnectionRegistration) =>
+              Ref.update(registered, (list) => [...list, registration]).pipe(Effect.as(true)),
+          } as unknown as EnvironmentRegistry["Service"]),
+        );
+
+        // Matching endpoint is a no-op.
+        expect(
+          yield* enrollEnvironmentOverPen({
+            environmentId: ENVIRONMENT_ID,
+            entry: existingEntry,
+            prepared: PREPARED_DIRECT,
+            endpoint: ENDPOINT,
+          }).pipe(Effect.provide(layer)),
+        ).toBe(false);
+
+        // Changed relays re-enroll with the existing client keypair.
+        expect(
+          yield* enrollEnvironmentOverPen({
+            environmentId: ENVIRONMENT_ID,
+            entry: existingEntry,
+            prepared: PREPARED_DIRECT,
+            endpoint: updatedEndpoint,
+          }).pipe(Effect.provide(layer)),
+        ).toBe(true);
+        expect(postedNoisePub).toBe(existingCredential.clientPublicKey);
+      }),
+  );
+
+  it.effect("watchPenAutoEnroll deduplicates failed attempts so a 404 host is never spammed", () =>
+    Effect.gen(function* () {
+      let enrollCalls = 0;
+      const firstEnrollAttempted = yield* Deferred.make<void>();
+      const configWithPen = {
+        environment: {
+          environmentId: ENVIRONMENT_ID,
+          label: "Work Mac",
+          platform: { os: "darwin", arch: "arm64" },
+          capabilities: {},
+        },
+        penClientEndpoint: ENDPOINT,
+      } as unknown as ServerConfig;
+
+      const harness = yield* makeHarness(
+        [BEARER_ENTRY.target],
+        [Option.getOrThrow(BEARER_ENTRY.profile)],
+        [],
+        {
+          directEndpoints: [],
+          configEvents: Stream.make(
+            { version: 1 as const, type: "snapshot" as const, config: configWithPen },
+            { version: 1 as const, type: "snapshot" as const, config: { ...configWithPen } },
+          ),
+        },
+      );
+
+      const httpLayer = layerRemoteHttpClient((async () => {
+        enrollCalls += 1;
+        Deferred.doneUnsafe(firstEnrollAttempted, Exit.void);
+        return new Response("Not Found", { status: 404 });
+      }) as typeof fetch);
+
+      const envLayer = Layer.mergeAll(
+        harness.layer,
+        httpLayer,
+        Layer.succeed(ConnectionCredentialStore, {
+          get: () => Effect.succeedNone,
+          put: () => Effect.void,
+          remove: () => Effect.void,
+        }),
+        Layer.succeed(ClientCapabilities.ClientPresentation, { metadata: { surface: "mobile" } }),
+      );
+
+      yield* Effect.gen(function* () {
+        const registry = yield* EnvironmentRegistry;
+        yield* registry.start;
+        const watcher = yield* watchPenAutoEnroll.pipe(Effect.forkScoped);
+        yield* Deferred.await(firstEnrollAttempted);
+        yield* Fiber.interrupt(watcher);
+        expect(enrollCalls).toBe(1);
+      }).pipe(Effect.provide(envLayer));
+    }),
+  );
+});

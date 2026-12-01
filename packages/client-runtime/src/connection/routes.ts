@@ -22,6 +22,7 @@ export type ConnectionRouteKind =
   | "tailnet"
   | "vpn"
   | "public"
+  | "pen"
   | "ssh"
   | "hub-proxy";
 
@@ -46,6 +47,7 @@ export function connectionRouteId(target: ConnectionTarget): string {
     case "BearerConnectionTarget":
     case "SshConnectionTarget":
     case "HubProxyConnectionTarget":
+    case "PenConnectionTarget":
       return target.connectionId;
   }
 }
@@ -125,6 +127,8 @@ export function connectionRouteKind(route: ConnectionRoute): ConnectionRouteKind
       return "ssh";
     case "HubProxyConnectionTarget":
       return "hub-proxy";
+    case "PenConnectionTarget":
+      return "pen";
     case "PrimaryConnectionTarget":
     case "BearerConnectionTarget": {
       const hostname = routeHostname(route);
@@ -144,9 +148,10 @@ const ROUTE_KIND_RANK: Record<ConnectionRouteKind, number> = {
   tailnet: 2,
   vpn: 2,
   public: 3,
-  ssh: 4,
-  "hub-proxy": 5,
-  relay: 6,
+  pen: 4,
+  ssh: 5,
+  "hub-proxy": 6,
+  relay: 7,
 };
 
 export function insertRoute(
@@ -192,6 +197,8 @@ function routeAddressKey(route: ConnectionRoute): string | null {
       return `bearer:${profile.httpBaseUrl.replace(/\/+$/, "")}`;
     case "SshConnectionProfile":
       return `ssh:${sshTargetKey(profile.target)}`;
+    case "PenConnectionProfile":
+      return `pen:${profile.nodeId}`;
     default:
       return null;
   }
@@ -211,6 +218,8 @@ export function connectionRouteLabel(route: ConnectionRoute): string {
       return "Tailscale";
     case "vpn":
       return "VPN";
+    case "pen":
+      return "Pen";
     case "ssh": {
       if (route.target._tag === "SshConnectionTarget" && penRouteOwner(route.target.connectionId)) {
         return "Pen";

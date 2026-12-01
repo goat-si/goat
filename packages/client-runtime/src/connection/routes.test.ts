@@ -11,11 +11,20 @@ import * as Option from "effect/Option";
 
 import {
   BearerConnectionProfile,
+  HubProxyConnectionProfile,
+  PenConnectionProfile,
   type ConnectionCatalogEntry,
   type ConnectionRoute,
 } from "./catalog.ts";
 import { pullRequestRoutingConnectionKey } from "./pullRequestRoutingPermissions.ts";
-import { BearerConnectionTarget, RelayConnectionTarget, SshConnectionTarget } from "./model.ts";
+import {
+  BearerConnectionTarget,
+  HubProxyConnectionTarget,
+  PenConnectionTarget,
+  RelayConnectionTarget,
+  SshConnectionTarget,
+  penClientConnectionId,
+} from "./model.ts";
 import {
   connectionRouteId,
   connectionRouteKind,
@@ -117,6 +126,71 @@ describe("connection routes", () => {
     expect(insertRoute([LAN, RELAY], TAILNET)).toEqual([LAN, TAILNET, RELAY]);
     expect(insertRoute([TAILNET], LAN)).toEqual([LAN, TAILNET]);
     expect(insertRoute([LAN, TAILNET], RELAY)).toEqual([LAN, TAILNET, RELAY]);
+  });
+
+  it("ranks Pen routes behind direct/public routes and ahead of SSH, hub-proxy, and relay", () => {
+    const nodeId = "a".repeat(26);
+    const penRoute: ConnectionRoute = {
+      target: new PenConnectionTarget({
+        environmentId: ENVIRONMENT_ID,
+        label: "Desk",
+        connectionId: penClientConnectionId(nodeId),
+      }),
+      profile: Option.some(
+        new PenConnectionProfile({
+          connectionId: penClientConnectionId(nodeId),
+          environmentId: ENVIRONMENT_ID,
+          label: "Desk",
+          nodeId,
+          serverNoisePub: "A".repeat(43),
+          relays: ["wss://pen-relay.pos090001.workers.dev"],
+          deviceId: "dev-1",
+        }),
+      ),
+    };
+    const sshRoute: ConnectionRoute = {
+      target: new SshConnectionTarget({
+        environmentId: ENVIRONMENT_ID,
+        label: "Desk",
+        connectionId: "ssh:desk",
+      }),
+      profile: Option.none(),
+    };
+    const hubProxyRoute: ConnectionRoute = {
+      target: new HubProxyConnectionTarget({
+        environmentId: ENVIRONMENT_ID,
+        label: "Desk",
+        connectionId: "hub:hub-1:node-1",
+      }),
+      profile: Option.some(
+        new HubProxyConnectionProfile({
+          connectionId: "hub:hub-1:node-1",
+          environmentId: ENVIRONMENT_ID,
+          label: "Desk",
+          hubEnvironmentId: EnvironmentId.make("hub-1"),
+          hubConnectionId: "lan",
+          nodeId: "node-1",
+        }),
+      ),
+    };
+
+    expect(connectionRouteKind(penRoute)).toBe("pen");
+    expect(connectionRouteId(penRoute.target)).toBe(`pen:${nodeId}`);
+    expect(connectionRouteLabel(penRoute)).toBe("Pen");
+
+    let ordered: ReadonlyArray<ConnectionRoute> = [];
+    for (const candidate of [RELAY, hubProxyRoute, sshRoute, penRoute, PUBLIC, TAILNET, LAN]) {
+      ordered = insertRoute(ordered, candidate);
+    }
+    expect(ordered.map(connectionRouteKind)).toEqual([
+      "lan",
+      "tailnet",
+      "public",
+      "pen",
+      "ssh",
+      "hub-proxy",
+      "relay",
+    ]);
   });
 
   it("keeps a user's order when a saved route is replaced", () => {

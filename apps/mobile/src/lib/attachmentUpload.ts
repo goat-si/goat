@@ -1,3 +1,4 @@
+import { isPenUrl, penNodeIdFromUrl } from "@goat/client-runtime/connection/pen-transport";
 import { resolveAssetUrl } from "@goat/client-runtime/state/assets";
 import {
   clampFileAttachmentUploadBytes,
@@ -249,6 +250,38 @@ async function uploadFileBytes(
       await file.write(inlineDataUrl.slice(inlineDataUrl.indexOf(",") + 1), {
         encoding: "base64",
       });
+    }
+    if (isPenUrl(url)) {
+      const { getMobilePenTransport } = await import("../connection/pen-transport");
+      const penTransport = getMobilePenTransport();
+      if (penTransport === null) {
+        throw new Error("Pen transport is unavailable on this device.");
+      }
+      const prepared = Option.getOrNull(
+        appAtomRegistry.get(environmentSession.preparedConnectionValueAtom(environmentId)),
+      );
+      const nodeId = penNodeIdFromUrl(url);
+      const bearerToken =
+        prepared?.httpAuthorization?._tag === "Bearer"
+          ? prepared.httpAuthorization.token
+          : nodeId === null
+            ? undefined
+            : penTransport.getPeerBearerToken(nodeId);
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const response = await penTransport.fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": composerAttachmentWireMimeType(attachment),
+          ...(bearerToken === undefined ? {} : { Authorization: `Bearer ${bearerToken}` }),
+        },
+        body: bytes,
+        signal,
+      });
+      if (response.status < 200 || response.status >= 300) {
+        throw new Error(`Upload failed for '${attachment.name}' (${response.status}).`);
+      }
+      onProgress?.(1);
+      return;
     }
     const result = await file.upload(url, {
       httpMethod: "POST",

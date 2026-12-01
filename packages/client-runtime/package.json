@@ -779,6 +779,18 @@
       "types": "./src/connection/resolver.ts",
       "default": "./src/connection/resolver.ts"
     },
+    "./connection/pen-transport": {
+      "types": "./src/connection/penTransport.ts",
+      "default": "./src/connection/penTransport.ts"
+    },
+    "./connection/pen-pairing": {
+      "types": "./src/connection/penPairing.ts",
+      "default": "./src/connection/penPairing.ts"
+    },
+    "./connection/pen-auto-enroll": {
+      "types": "./src/connection/penAutoEnroll.ts",
+      "default": "./src/connection/penAutoEnroll.ts"
+    },
     "./rpc/session": {
       "types": "./src/rpc/session.ts",
       "default": "./src/rpc/session.ts"
@@ -806,6 +818,7 @@
   },
   "dependencies": {
     "@goat/contracts": "workspace:*",
+    "@goat/pen-protocol": "workspace:*",
     "@goat/shared": "workspace:*",
     "@goat/source-control-core": "workspace:*",
     "@goat/source-control-definitions": "workspace:*",
@@ -820,7 +833,6 @@
   },
   "devDependencies": {
     "@effect/vitest": "catalog:",
-    "@goat/pen-protocol": "workspace:*",
     "@types/mdast": "catalog:",
     "@types/three": "0.180.0",
     "vite-plus": "catalog:"

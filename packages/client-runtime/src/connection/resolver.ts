@@ -14,11 +14,15 @@ import type {
 } from "@goat/contracts";
 import { withRelayClientTracing } from "@goat/shared/relayTracing";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import type * as HttpClientResponse from "effect/http/HttpClientResponse";
+import { fromBase64Url } from "@goat/pen-protocol/client/bytes";
 
 import {
   appendClientConnectionParams,
@@ -47,12 +51,18 @@ import {
 import type {
   BearerConnectionTarget,
   ConnectionTarget,
+  PenConnectionTarget,
   PreparedConnection,
   PrimaryConnectionTarget,
   RelayConnectionTarget,
   SshConnectionTarget,
 } from "./model.ts";
-import { ConnectionBlockedError, type ConnectionAttemptError } from "./model.ts";
+import {
+  ConnectionBlockedError,
+  ConnectionTransientError,
+  type ConnectionAttemptError,
+} from "./model.ts";
+import { PenTransportRegistry, penOriginForNode } from "./penTransport.ts";
 import * as ConnectionProfileStore from "./profileStore.ts";
 import {
   appendOrchestrationProtocol,
@@ -91,6 +101,11 @@ export class ConnectionResolver extends Context.Service<
 >()("@goat/client-runtime/connection/resolver/ConnectionResolver") {}
 
 const decodeHubDescriptor = Schema.decodeUnknownEffect(Schema.toCodecJson(DescriptorSchema));
+const PenClientSessionResponse = Schema.Struct({
+  token: Schema.String,
+});
+const decodePenClientSession = Schema.decodeUnknownEffect(PenClientSessionResponse);
+const PEN_SESSION_TIMEOUT = Duration.seconds(15);
 
 const isBearerProfile = Schema.is(BearerConnectionProfile);
 const isSshProfile = Schema.is(SshConnectionProfile);
@@ -304,7 +319,11 @@ const makeSshBroker = Effect.fn("clientRuntime.connection.broker.makeSsh")(funct
         ? {}
         : { sshPairingGrant: prepared.sshPairingGrant }),
     });
-    if (saved === undefined || !sameBearerCredential(preparedCredential, saved)) {
+    if (
+      saved === undefined ||
+      !isBearerCredential(saved) ||
+      !sameBearerCredential(preparedCredential, saved)
+    ) {
       yield* credentials.put(target.connectionId, preparedCredential, savedToken ?? null);
     }
     const preparedProfile = new SshConnectionProfile({
@@ -345,7 +364,169 @@ export const make = Effect.gen(function* () {
   const ssh = yield* makeSshBroker();
   const httpClient = yield* HttpClient.HttpClient;
   const hubAuth = yield* Effect.serviceOption(HubProxyAuthSource);
+  const penTransport = yield* Effect.serviceOption(PenTransportRegistry);
+  const profiles = yield* ConnectionProfileStore.ConnectionProfileStore;
+  const credentials = yield* ConnectionCredentialStore.ConnectionCredentialStore;
   const presentation = yield* ClientCapabilities.ClientPresentation;
+  const pen = Effect.fn("ConnectionResolver.pen")(function* (
+    entry: ConnectionCatalogEntry & { readonly target: PenConnectionTarget },
+  ) {
+    const target = entry.target;
+    if (Option.isNone(penTransport)) {
+      return yield* new ConnectionBlockedError({
+        reason: "unsupported",
+        detail: "Pen transport is unavailable on this client.",
+      });
+    }
+    const storedProfile = Option.isSome(entry.profile)
+      ? entry.profile
+      : yield* profiles.get(target.connectionId);
+    const profile = yield* Effect.fromOption(storedProfile, () =>
+      profileMissingError(target.connectionId),
+    );
+    if (profile._tag !== "PenConnectionProfile" || profile.connectionId !== target.connectionId) {
+      return yield* new ConnectionBlockedError({
+        reason: "configuration",
+        detail: `Connection profile ${target.connectionId} is not a Pen connection.`,
+      });
+    }
+    if (profile.environmentId !== target.environmentId) {
+      return yield* environmentMismatchError({
+        expected: target.environmentId,
+        actual: profile.environmentId,
+      });
+    }
+    const credentialOption = yield* credentials.get(target.connectionId);
+    if (
+      Option.isNone(credentialOption) ||
+      credentialOption.value._tag !== "PenConnectionCredential"
+    ) {
+      return yield* credentialMissingError(target.connectionId);
+    }
+    const clientSecretKey = fromBase64Url(credentialOption.value.clientSecretKey);
+    if (clientSecretKey === null || clientSecretKey.length !== 32) {
+      return yield* new ConnectionBlockedError({
+        reason: "configuration",
+        detail: `Stored Pen key for ${target.connectionId} is invalid.`,
+      });
+    }
+    yield* penTransport.value.registerPeer({
+      nodeId: profile.nodeId,
+      serverNoisePub: profile.serverNoisePub,
+      relays: profile.relays,
+      clientSecretKey,
+    });
+    const { httpBaseUrl, wsBaseUrl } = penOriginForNode(profile.nodeId);
+    const sessionUrl = `${httpBaseUrl}/api/pen/client/session`;
+    const handleSessionResponse = Effect.fn("ConnectionResolver.pen.sessionResponse")(function* (
+      response: HttpClientResponse.HttpClientResponse,
+    ) {
+      if (response.status === 401 || response.status === 403) {
+        return yield* new ConnectionBlockedError({
+          reason: "authentication",
+          detail: `${target.label} refused this device's Pen key.`,
+          hop: "server",
+          via: "direct",
+          httpStatus: response.status,
+        });
+      }
+      if (response.status === 400 || response.status === 404) {
+        return yield* new ConnectionBlockedError({
+          reason: "configuration",
+          detail: `${target.label} rejected the Pen client session request (${response.status}).`,
+          hop: "server",
+          via: "direct",
+          httpStatus: response.status,
+        });
+      }
+      if (response.status < 200 || response.status >= 300) {
+        return yield* new ConnectionTransientError({
+          reason: "remote-unavailable",
+          detail: `${target.label} returned HTTP ${response.status} issuing a Pen session.`,
+          hop: "server",
+          via: "direct",
+          httpStatus: response.status,
+        });
+      }
+      return yield* response.json.pipe(
+        Effect.flatMap(decodePenClientSession),
+        Effect.mapError(
+          (cause) =>
+            new ConnectionTransientError({
+              reason: "remote-unavailable",
+              detail: `${target.label} returned an invalid Pen session payload (${String(cause)}).`,
+              hop: "server",
+              via: "direct",
+            }),
+        ),
+      );
+    });
+    const issueSession = httpClient
+      .execute(
+        HttpClientRequest.post(sessionUrl).pipe(
+          HttpClientRequest.setHeader("content-type", "application/json"),
+          HttpClientRequest.bodyText("{}", "application/json"),
+        ),
+      )
+      .pipe(
+        Effect.timeoutOption(PEN_SESSION_TIMEOUT),
+        Effect.mapError(
+          (cause) =>
+            new ConnectionTransientError({
+              reason: "network",
+              detail: `Could not reach ${target.label} over Pen (${String(cause)}).`,
+              hop: "server",
+              via: "direct",
+            }),
+        ),
+        Effect.flatMap(
+          Option.match({
+            onNone: () =>
+              Effect.fail(
+                new ConnectionTransientError({
+                  reason: "timeout",
+                  detail: `Timed out requesting a Pen session from ${target.label}.`,
+                  hop: "server",
+                  via: "direct",
+                }),
+              ),
+            onSome: handleSessionResponse,
+          }),
+        ),
+      );
+    const [issued, descriptor] = yield* Effect.all(
+      [
+        issueSession,
+        fetchRemoteEnvironmentDescriptor({ httpBaseUrl }).pipe(
+          Effect.mapError(mapRemoteEnvironmentError),
+          Effect.provideService(HttpClient.HttpClient, httpClient),
+        ),
+      ],
+      { concurrency: 2 },
+    );
+    if (descriptor.environmentId !== target.environmentId) {
+      return yield* environmentMismatchError({
+        expected: target.environmentId,
+        actual: descriptor.environmentId,
+      });
+    }
+    penTransport.value.setPeerBearerToken(profile.nodeId, issued.token);
+    const socketUrl = new URL(`${wsBaseUrl}/ws`);
+    appendClientConnectionParams(socketUrl, presentation.metadata, "direct");
+    return {
+      descriptor,
+      prepared: {
+        environmentId: target.environmentId,
+        label: target.label,
+        httpBaseUrl,
+        socketUrl: socketUrl.toString(),
+        httpAuthorization: { _tag: "Bearer", token: issued.token },
+        socketHeaders: { Authorization: `Bearer ${issued.token}` },
+        target,
+        descriptor,
+      } satisfies PreparedConnection,
+    };
+  });
   const hubProxy = Effect.fn("ConnectionResolver.hubProxy")(function* (
     entry: ConnectionCatalogEntry,
   ) {
@@ -420,6 +601,10 @@ export const make = Effect.gen(function* () {
     });
     if (target._tag === "HubProxyConnectionTarget")
       return yield* hubProxy(entry).pipe(Effect.provideService(HttpClient.HttpClient, httpClient));
+    if (target._tag === "PenConnectionTarget")
+      return yield* pen({ ...entry, target }).pipe(
+        Effect.provideService(HttpClient.HttpClient, httpClient),
+      );
     const { prepared, verifiedEndpoint } = yield* (() => {
       switch (target._tag) {
         case "PrimaryConnectionTarget":

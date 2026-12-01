@@ -1,3 +1,4 @@
+import { isPenUrl, penNodeIdFromUrl } from "@goat/client-runtime/connection/pen-transport";
 import { resolveFilesystemReadAccess } from "@goat/client-runtime/state/filesystem";
 import { useEnvironmentPresentation } from "../state/presentation";
 import { useEnvironmentQuery } from "../state/query";
@@ -13,6 +14,75 @@ import * as Option from "effect/Option";
 import { assetEnvironment } from "../state/assets";
 import { environmentSession, usePreparedConnection } from "../state/session";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
+
+const PEN_IMAGE_CACHE_DIRECTORY = "goat-pen-images";
+const MAX_PEN_IMAGE_BYTES = 32 * 1024 * 1024;
+const inFlightPenImages = new Map<string, Promise<string>>();
+
+function penImageCacheFileName(url: string): string {
+  // FNV-1a 64-bit hex digest keeps filenames short, safe, and deterministic across renders.
+  let hash = 0xcbf29ce484222325n;
+  const prime = 0x100000001b3n;
+  for (let i = 0; i < url.length; i += 1) {
+    hash ^= BigInt(url.charCodeAt(i));
+    hash = (hash * prime) & 0xffffffffffffffffn;
+  }
+  return `pen-img-${hash.toString(16).padStart(16, "0")}`;
+}
+
+async function fetchPenImageToCacheFile(
+  url: string,
+  bearerToken: string | undefined,
+): Promise<string> {
+  const existing = inFlightPenImages.get(url);
+  if (existing !== undefined) return existing;
+
+  const task = (async () => {
+    const { getMobilePenTransport } = await import("../connection/pen-transport");
+    const penTransport = getMobilePenTransport();
+    if (penTransport === null) {
+      throw new Error("Pen transport is unavailable on this device.");
+    }
+    const { Directory, File, Paths } = await import("expo-file-system");
+    const cacheDir = new Directory(Paths.cache, PEN_IMAGE_CACHE_DIRECTORY);
+    cacheDir.create({ idempotent: true, intermediates: true });
+    const file = new File(cacheDir, penImageCacheFileName(url));
+    if (file.exists && file.size > 0) {
+      return file.uri;
+    }
+    const nodeId = penNodeIdFromUrl(url);
+    const token =
+      bearerToken ?? (nodeId === null ? undefined : penTransport.getPeerBearerToken(nodeId));
+    file.create({ overwrite: true });
+    const handle = file.open();
+    try {
+      const head = await penTransport.fetchToSink(
+        url,
+        token === undefined ? undefined : { headers: { Authorization: `Bearer ${token}` } },
+        {
+          cap: MAX_PEN_IMAGE_BYTES,
+          write: (chunk) => handle.writeBytes(chunk),
+        },
+      );
+      if (head.status < 200 || head.status >= 300) {
+        throw new Error(`Could not fetch Markdown image over Pen (${head.status}).`);
+      }
+      return file.uri;
+    } catch (error) {
+      try {
+        if (file.exists) file.delete();
+      } catch {}
+      throw error;
+    } finally {
+      handle.close();
+    }
+  })().finally(() => {
+    inFlightPenImages.delete(url);
+  });
+
+  inFlightPenImages.set(url, task);
+  return task;
+}
 
 export function useMarkdownImageSource(props: {
   readonly environmentId: EnvironmentId;
@@ -59,6 +129,13 @@ export function useMarkdownImageSource(props: {
       if (result._tag !== "Success") throw new Error("Could not authorize Markdown image");
       const uri = resolveAssetUrl(httpBaseUrl, result.value.relativeUrl);
       if (uri === null) throw new Error("Markdown image URL is invalid");
+      if (isPenUrl(uri)) {
+        const bearerToken =
+          Option.isSome(connection) && connection.value.httpAuthorization?._tag === "Bearer"
+            ? connection.value.httpAuthorization.token
+            : undefined;
+        return { uri: await fetchPenImageToCacheFile(uri, bearerToken) };
+      }
       return { uri };
     },
     [

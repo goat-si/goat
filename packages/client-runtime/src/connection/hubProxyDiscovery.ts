@@ -282,7 +282,7 @@ export const watchConnectedHubProxyDiscovery = Effect.gen(function* () {
         continue;
       // Store and transient network failures go to the discovery retry rather than a verdict.
       const saved = Option.getOrUndefined(yield* credentials.get(credentialId));
-      if (saved === undefined || saved.token === current.token) continue;
+      if (saved?._tag !== "BearerConnectionCredential" || saved.token === current.token) continue;
       const state = yield* fetchEnvironmentSessionState({
         prepared: { ...prepared, httpAuthorization: { _tag: "Bearer", token: saved.token } },
         signer,
@@ -295,7 +295,12 @@ export const watchConnectedHubProxyDiscovery = Effect.gen(function* () {
         credentialId === activeCredentialId ||
         (yield* credentials.put(activeCredentialId, saved, current.token).pipe(
           Effect.andThen(credentials.get(activeCredentialId)),
-          Effect.map((stored) => Option.isSome(stored) && stored.value.token === saved.token),
+          Effect.map(
+            (stored) =>
+              Option.isSome(stored) &&
+              stored.value._tag === "BearerConnectionCredential" &&
+              stored.value.token === saved.token,
+          ),
         ));
       if (!written) return false;
       yield* Effect.logInfo("Using the saved hub credential that has hub access.", {

@@ -406,7 +406,10 @@ const makeConnectedDiscovery = Effect.fn(function* (options: {
                 ),
               )
             : Effect.sync(() => {
-                if (expected === undefined || (stored.get(id)?.token ?? null) === expected)
+                if (
+                  credential._tag === "BearerConnectionCredential" &&
+                  (expected === undefined || (stored.get(id)?.token ?? null) === expected)
+                )
                   stored.set(id, credential);
               }),
         remove: (id) =>
