@@ -1,0 +1,311 @@
+//! Integration tests for Pen 2 `/mesh/memory` multi-device memory sync:
+//! - Access gate: refuses `/mesh/memory` when `memory_sync_enabled = false` or unauthorized peer.
+//! - Bidirectional convergence over live WebSocket (`peer_router` + `serve_peers` + `run_client_sync_round`).
+//! - 3-device out-of-order LWW convergence + store-and-forward relay + deterministic `conflicts/` loser.
+//! - Unsynced paths (`threads/<id>.md`, `projects/local-*.md`) stay strictly local.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+use goat2_contracts::{ClientFrame, MachineRef};
+use goat2_host::api::WsHost;
+use goat2_host::core::{Host, HostOptions};
+use goat2_host::engine::fake::{FakeEngine, FakeScript};
+use goat2_host::memory::links::{PeerSyncOutcome, run_client_sync_round};
+use goat2_host::stall::StallRecorder;
+use goat2_host::store::LaneAStore;
+use goat2_host::ws::WsOptions;
+use goat2_host::ws::peer::{
+    PEER_MEMORY_PATH, Peer, PeerAccess, PeerIo, peer_io, peer_router, serve_peers,
+};
+use serde_json::json;
+use tokio::sync::mpsc;
+use tokio_tungstenite::WebSocketStream;
+
+async fn setup_sync_host(
+    name: &str,
+    sync_enabled: bool,
+) -> (
+    Arc<Host>,
+    Arc<PeerAccess>,
+    mpsc::Sender<(PeerIo, Peer)>,
+    MachineRef,
+    tempfile::TempDir,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let opts = HostOptions {
+        memory_sample: Duration::from_secs(3600),
+        ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+    };
+    let (store, _) = LaneAStore::open(&path).unwrap();
+    let stall = StallRecorder::open(&path).unwrap();
+    let fake = FakeEngine::new(FakeScript::default());
+    let host = Arc::new(Host::open(opts, Arc::new(store), Arc::new(fake), stall).unwrap());
+    host.start(&[]).await.unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let machine = loop {
+        if let Some(m) = host.this_machine() {
+            break m;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for host.this_machine()"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    if sync_enabled {
+        let enable: ClientFrame = serde_json::from_value(json!({
+            "type": "update_settings",
+            "reqId": format!("en-{name}"),
+            "clientRequestId": format!("en-{name}"),
+            "memorySyncEnabled": true
+        }))
+        .unwrap();
+        host.command(enable).await.unwrap();
+    }
+    let access = PeerAccess::new(format!("pen-self-{name}"));
+    let (tx, rx) = mpsc::channel::<(PeerIo, Peer)>(16);
+    let router = peer_router(host.clone(), access.clone(), WsOptions::default());
+    tokio::spawn(serve_peers(rx, router));
+    (host, access, tx, machine, dir)
+}
+
+async fn dial_memory_stream(
+    server_tx: &mpsc::Sender<(PeerIo, Peer)>,
+    caller_node_id: &str,
+    caller_name: &str,
+) -> Result<WebSocketStream<tokio::io::DuplexStream>, tokio_tungstenite::tungstenite::Error> {
+    let (client_io, server_io) = tokio::io::duplex(256 * 1024);
+    server_tx
+        .send((
+            peer_io(Vec::new(), server_io),
+            Peer {
+                node_id: caller_node_id.to_owned(),
+                name: caller_name.to_owned(),
+            },
+        ))
+        .await
+        .expect("deliver peer stream");
+    let (ws, _) =
+        tokio_tungstenite::client_async(format!("ws://goat2{PEER_MEMORY_PATH}"), client_io).await?;
+    Ok(ws)
+}
+
+#[tokio::test]
+async fn peer_memory_route_refuses_when_disabled_or_unauthorized() {
+    let (_host_off, access_off, tx_off, _mach_off, _d1) = setup_sync_host("off", false).await;
+    access_off.set_members(BTreeSet::from(["pen-peer-a".to_owned()]));
+    // Sync disabled -> HTTP 403 handshake failure.
+    assert!(
+        dial_memory_stream(&tx_off, "pen-peer-a", "Peer A")
+            .await
+            .is_err(),
+        "disabled memory_sync must reject /mesh/memory"
+    );
+
+    let (_host_on, access_on, tx_on, _mach_on, _d2) = setup_sync_host("on", true).await;
+    // Stranger not in PeerAccess -> HTTP 403 handshake failure.
+    assert!(
+        dial_memory_stream(&tx_on, "pen-stranger", "Stranger")
+            .await
+            .is_err(),
+        "unauthorized peer must be rejected on /mesh/memory"
+    );
+    let _ = access_on;
+}
+
+#[tokio::test]
+async fn three_hosts_converge_via_pen2_relay_and_keep_private_paths_local() {
+    let (host_a, access_a, _tx_a, _mach_a, _da) = setup_sync_host("a", true).await;
+    let (host_b, access_b, tx_b, mach_b, _db) = setup_sync_host("b", true).await;
+    let (host_c, access_c, tx_c, mach_c, _dc) = setup_sync_host("c", true).await;
+
+    access_b.set_members(BTreeSet::from(["pen-a".to_owned(), "pen-c".to_owned()]));
+    access_c.set_members(BTreeSet::from(["pen-a".to_owned(), "pen-b".to_owned()]));
+    let _ = access_a;
+
+    // Host A writes a synced page, a thread-private page, and a local-* project page.
+    host_a
+        .command(ClientFrame::MemoryWriteFile {
+            req_id: "a1".into(),
+            client_request_id: "a1".into(),
+            path: "concepts/shared.md".into(),
+            content: "# Shared\n\nWritten on A.\n".into(),
+            base_revision: None,
+            allow_shrink: None,
+        })
+        .await
+        .unwrap();
+    host_a
+        .command(ClientFrame::MemoryWriteFile {
+            req_id: "a2".into(),
+            client_request_id: "a2".into(),
+            path: "threads/private-thread-1.md".into(),
+            content: "Private thread note on A.\n".into(),
+            base_revision: None,
+            allow_shrink: None,
+        })
+        .await
+        .unwrap();
+    host_a
+        .command(ClientFrame::MemoryWriteFile {
+            req_id: "a3".into(),
+            client_request_id: "a3".into(),
+            path: "projects/local-scratch.md".into(),
+            content: "Local scratch project on A.\n".into(),
+            base_revision: None,
+            allow_shrink: None,
+        })
+        .await
+        .unwrap();
+    // Remember into a `local-*` project must NOT leak via synced episodic shards either!
+    host_a
+        .memory()
+        .remember(goat2_memory::RememberRequest {
+            scope: goat2_contracts::MemoryScope::Project,
+            text: "LOCAL_ONLY_PROJECT_SECRET_NEVER_SYNC".into(),
+            memory_id: None,
+            project_key: Some("local-private-repo".into()),
+            thread_id: None,
+            source_id: None,
+            actor: "test".into(),
+            provenance: None,
+        })
+        .await
+        .unwrap();
+    // Forgetting a thread-private file must NOT leak its path or sentence to peers!
+    host_a
+        .command(ClientFrame::MemoryForget {
+            req_id: "a4".into(),
+            client_request_id: "a4".into(),
+            memory_id: None,
+            sentence: None,
+            source_id: None,
+            path: Some("threads/private-thread-1.md".into()),
+        })
+        .await
+        .unwrap();
+
+    // Host C writes a concurrent conflicting version of `concepts/shared.md` and another page.
+    host_c
+        .command(ClientFrame::MemoryWriteFile {
+            req_id: "c1".into(),
+            client_request_id: "c1".into(),
+            path: "concepts/shared.md".into(),
+            content: "# Shared\n\nWritten concurrently on C.\n".into(),
+            base_revision: None,
+            allow_shrink: None,
+        })
+        .await
+        .unwrap();
+    host_c
+        .command(ClientFrame::MemoryWriteFile {
+            req_id: "c2".into(),
+            client_request_id: "c2".into(),
+            path: "people/jun.md".into(),
+            content: "# Jun\n\nOwner of GOAT 2.\n".into(),
+            base_revision: None,
+            allow_shrink: None,
+        })
+        .await
+        .unwrap();
+
+    // Sync rounds: A <-> B, then B <-> C (store-and-forward relay!), then A <-> B again.
+    let ws_ab1 = dial_memory_stream(&tx_b, "pen-a", "Host A").await.unwrap();
+    assert_eq!(
+        run_client_sync_round(ws_ab1, host_a.memory(), "pen-b", &mach_b.node_id, "Host B").await,
+        PeerSyncOutcome::Synced
+    );
+
+    let ws_bc1 = dial_memory_stream(&tx_c, "pen-b", "Host B").await.unwrap();
+    assert_eq!(
+        run_client_sync_round(ws_bc1, host_b.memory(), "pen-c", &mach_c.node_id, "Host C").await,
+        PeerSyncOutcome::Synced
+    );
+
+    let ws_ab2 = dial_memory_stream(&tx_b, "pen-a", "Host A").await.unwrap();
+    assert_eq!(
+        run_client_sync_round(ws_ab2, host_a.memory(), "pen-b", &mach_b.node_id, "Host B").await,
+        PeerSyncOutcome::Synced
+    );
+
+    // All three hosts must converge identically on `concepts/shared.md` AND `people/jun.md`!
+    let doc_a = host_a
+        .memory()
+        .read_file("concepts/shared.md".into(), false)
+        .await
+        .unwrap();
+    let doc_b = host_b
+        .memory()
+        .read_file("concepts/shared.md".into(), false)
+        .await
+        .unwrap();
+    let doc_c = host_c
+        .memory()
+        .read_file("concepts/shared.md".into(), false)
+        .await
+        .unwrap();
+    assert_eq!(doc_a.content, doc_b.content);
+    assert_eq!(doc_b.content, doc_c.content);
+    assert_eq!(doc_a.revision, doc_c.revision);
+    assert!(
+        !doc_a.conflicts.is_empty()
+            && doc_a.conflicts == doc_b.conflicts
+            && doc_b.conflicts == doc_c.conflicts,
+        "deterministic conflict loser must exist identically on A, B, C: a={:?} b={:?} c={:?}",
+        doc_a.conflicts,
+        doc_b.conflicts,
+        doc_c.conflicts
+    );
+
+    // Host A received `people/jun.md` relayed through Host B!
+    let jun_a = host_a
+        .memory()
+        .read_file("people/jun.md".into(), false)
+        .await
+        .unwrap();
+    assert!(jun_a.content.contains("Owner of GOAT 2"));
+
+    // Host B and Host C must NEVER have received Host A's thread-private or local-* project files.
+    assert!(
+        host_b
+            .memory()
+            .read_file("threads/private-thread-1.md".into(), false)
+            .await
+            .is_err()
+    );
+    assert!(
+        host_b
+            .memory()
+            .read_file("projects/local-scratch.md".into(), false)
+            .await
+            .is_err()
+    );
+    assert!(
+        host_c
+            .memory()
+            .read_file("threads/private-thread-1.md".into(), false)
+            .await
+            .is_err()
+    );
+    // Neither Host B nor Host C may have received the local-* project memory via episodic shards!
+    let search_b = host_b
+        .memory()
+        .search(goat2_memory::SearchRequest {
+            query: "LOCAL_ONLY_PROJECT_SECRET_NEVER_SYNC".into(),
+            scope: None,
+            project_key: None,
+            thread_id: None,
+            limit: Some(10),
+            time_budget_ms: None,
+            byte_budget: None,
+        })
+        .await
+        .unwrap();
+    assert!(
+        search_b.hits.is_empty(),
+        "local-* project remember must never leak to peer via episodic shard: {search_b:?}"
+    );
+}

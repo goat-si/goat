@@ -1,0 +1,49 @@
+{
+  "type": "memory_status",
+  "subId": "sub-memory-1",
+  "status": {
+    "enabled": true,
+    "syncEnabled": true,
+    "deviceId": "dev-mac-studio",
+    "fileCount": 12,
+    "conflictCount": 0,
+    "tombstoneCount": 1,
+    "indexState": "ready",
+    "budget": {
+      "filesBytes": 16384,
+      "filesTargetBytes": 33554432,
+      "filesHardBytes": 67108864,
+      "historyBytes": 4096,
+      "indexBytes": 65536,
+      "syncJournalBytes": 8192,
+      "syncJournalTargetBytes": 16777216,
+      "syncJournalHardBytes": 33554432,
+      "inboxOps": 0,
+      "inboxBytes": 0,
+      "overTarget": false,
+      "overHardCap": false
+    },
+    "sync": {
+      "enabled": true,
+      "protocolVersion": 1,
+      "localSeq": 42,
+      "journalOps": 42,
+      "journalBytes": 8192,
+      "inboxOps": 0,
+      "snapshotNeeded": false,
+      "peers": [
+        {
+          "deviceId": "dev-mbp",
+          "nodeId": "node-mbp",
+          "name": "MacBook Pro",
+          "state": "caught_up",
+          "lastSeenAt": "2026-12-01T12:10:00Z",
+          "lastSyncedAt": "2026-12-01T12:09:58Z",
+          "pendingOps": 0,
+          "snapshotNeeded": false
+        }
+      ]
+    },
+    "updatedAt": "2026-12-01T12:10:00Z"
+  }
+}

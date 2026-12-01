@@ -81,6 +81,16 @@
           "description": "Configured external MCP servers (W4-3). Carries metadata and redacted secret slots only;\nraw secret values live exclusively in `<dataDir>/secrets` via `FileSecretStore`.",
           "type": "object"
         },
+        "memoryEnabled": {
+          "default": true,
+          "description": "Whether the local memory layer is enabled on this host (default true).",
+          "type": "boolean"
+        },
+        "memorySyncEnabled": {
+          "default": false,
+          "description": "Whether multi-device memory sync over Pen is enabled on this host (default false).",
+          "type": "boolean"
+        },
         "newWorktreesStartFromOrigin": {
           "default": true,
           "description": "Default for new worktrees whose strategy leaves `startFromOrigin` out (v1\n`newWorktreesStartFromOrigin`, packages/contracts/src/settings.ts:1307-1309 @916b5ccc1b2):\ntrue creates them from the remote-tracking base ref. Default true, so a settings.json\nwritten before this field reads as true. An older build that rewrites the file drops it,\nand it then reads back as true. A per-project override is not in this contract yet.",

@@ -1,0 +1,383 @@
+{
+  "$defs": {
+    "MemoryForgetTarget": {
+      "description": "Target selector carried by a replicated forget tombstone operation.",
+      "properties": {
+        "memoryId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sentence": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tombstoneId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tombstoneId"
+      ],
+      "type": "object"
+    },
+    "MemoryHlc": {
+      "description": "Hybrid logical clock timestamp ordering memory operations across devices.",
+      "properties": {
+        "c": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ms": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "ms",
+        "c"
+      ],
+      "type": "object"
+    },
+    "MemoryOpKind": {
+      "description": "Kind of replicated memory journal operation.",
+      "enum": [
+        "put",
+        "append_episodic",
+        "delete",
+        "forget",
+        "conflict"
+      ],
+      "type": "string"
+    },
+    "MemorySnapshotFile": {
+      "description": "One file carried inside a full memory sync snapshot chunk.",
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "hlc": {
+          "$ref": "#/$defs/MemoryHlc"
+        },
+        "origin": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "hlc",
+        "origin",
+        "revision",
+        "content"
+      ],
+      "type": "object"
+    },
+    "MemorySyncOp": {
+      "description": "One replicated memory operation carried over Pen and stored in the sync journal.",
+      "properties": {
+        "baseHlc": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MemoryHlc"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Causal predecessor HLC on `path` observed before this local write, so sequential edits\nacross devices do not emit spurious conflict files."
+        },
+        "baseOrigin": {
+          "description": "Causal predecessor origin on `path` observed before this local write.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "body": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "contentSha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "forgetTarget": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MemoryForgetTarget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hlc": {
+          "$ref": "#/$defs/MemoryHlc"
+        },
+        "kind": {
+          "$ref": "#/$defs/MemoryOpKind"
+        },
+        "opId": {
+          "type": "string"
+        },
+        "origin": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "seq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "opId",
+        "origin",
+        "seq",
+        "hlc",
+        "path",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "MemoryVersionVector": {
+      "description": "Per-origin causal sequence watermark map.",
+      "properties": {
+        "entries": {
+          "additionalProperties": {
+            "format": "uint64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "default": {},
+          "type": "object"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Wire frame exchanged on the Pen 2 memory sync stream.",
+  "oneOf": [
+    {
+      "properties": {
+        "deviceId": {
+          "type": "string"
+        },
+        "floorVector": {
+          "$ref": "#/$defs/MemoryVersionVector"
+        },
+        "protocolVersion": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "snapshotNeeded": {
+          "type": "boolean"
+        },
+        "type": {
+          "const": "hello",
+          "type": "string"
+        },
+        "vector": {
+          "$ref": "#/$defs/MemoryVersionVector"
+        }
+      },
+      "required": [
+        "type",
+        "protocolVersion",
+        "deviceId",
+        "vector",
+        "floorVector",
+        "snapshotNeeded"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "batchId": {
+          "type": "string"
+        },
+        "hasMore": {
+          "type": "boolean"
+        },
+        "ops": {
+          "items": {
+            "$ref": "#/$defs/MemorySyncOp"
+          },
+          "type": "array"
+        },
+        "type": {
+          "const": "ops",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "batchId",
+        "ops",
+        "hasMore"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "batchId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "ack",
+          "type": "string"
+        },
+        "vector": {
+          "$ref": "#/$defs/MemoryVersionVector"
+        }
+      },
+      "required": [
+        "type",
+        "batchId",
+        "vector"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "sinceVector": {
+          "$ref": "#/$defs/MemoryVersionVector"
+        },
+        "type": {
+          "const": "snapshot_request",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "sinceVector"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "files": {
+          "items": {
+            "$ref": "#/$defs/MemorySnapshotFile"
+          },
+          "type": "array"
+        },
+        "forgottenLines": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "seq": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "snapshotId": {
+          "type": "string"
+        },
+        "totalChunks": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "snapshot_chunk",
+          "type": "string"
+        },
+        "vector": {
+          "$ref": "#/$defs/MemoryVersionVector"
+        }
+      },
+      "required": [
+        "type",
+        "snapshotId",
+        "seq",
+        "totalChunks",
+        "files",
+        "forgottenLines",
+        "vector"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "snapshotId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "snapshot_ack",
+          "type": "string"
+        },
+        "vector": {
+          "$ref": "#/$defs/MemoryVersionVector"
+        }
+      },
+      "required": [
+        "type",
+        "snapshotId",
+        "vector"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "type": {
+          "const": "sync_error",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "code",
+        "message"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "MemorySyncFrame"
+}

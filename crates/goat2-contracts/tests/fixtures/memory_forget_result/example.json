@@ -1,0 +1,13 @@
+{
+  "tombstoneId": "tomb-001",
+  "removedFiles": [
+    "episodic/2026-12-01.md"
+  ],
+  "updatedFiles": [
+    "l1/preferences.md"
+  ],
+  "scrubbedHistoryEntries": 3,
+  "purgedOps": 2,
+  "removedConflicts": 1,
+  "noop": false
+}

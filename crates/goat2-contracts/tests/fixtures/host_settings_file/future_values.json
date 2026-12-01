@@ -58,6 +58,8 @@
     "autoResumeLimitedThreads": false,
     "keepAwakeWhileAgentsWork": true,
     "computerUseEnabled": true,
+    "memoryEnabled": true,
+    "memorySyncEnabled": false,
     "storageCleanup": {
       "worktreeKeepWhen": "uncommitted-changes",
       "worktreeAfterDays": 7,

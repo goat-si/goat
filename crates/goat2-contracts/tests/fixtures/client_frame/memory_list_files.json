@@ -1,0 +1,7 @@
+{
+  "type": "memory_list_files",
+  "reqId": "req-mem-1",
+  "clientRequestId": "creq-mem-1",
+  "prefix": "projects/",
+  "includeConflicts": true
+}

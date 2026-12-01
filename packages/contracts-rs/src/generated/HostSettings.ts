@@ -109,4 +109,12 @@ keepAwakeWhileAgentsWork: boolean,
  * Optional in TypeScript (`computerUseEnabled?: boolean`) so additive consumers stay
  * source-compatible; the host always serializes it and older files decode it as true.
  */
-computerUseEnabled?: boolean, };
+computerUseEnabled?: boolean,
+/**
+ * Whether the local memory layer is enabled on this host (default true).
+ */
+memoryEnabled?: boolean,
+/**
+ * Whether multi-device memory sync over Pen is enabled on this host (default false).
+ */
+memorySyncEnabled?: boolean, };

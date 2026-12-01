@@ -1,0 +1,115 @@
+{
+  "$defs": {
+    "MemoryFileKind": {
+      "description": "Classification of a file inside the memory store.",
+      "enum": [
+        "l1",
+        "project",
+        "concept",
+        "agent",
+        "people",
+        "site",
+        "thread",
+        "episodic",
+        "conflict",
+        "tombstone"
+      ],
+      "type": "string"
+    },
+    "MemoryHistoryEntry": {
+      "description": "One historical revision of a memory file.",
+      "properties": {
+        "actor": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        },
+        "previousRevision": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revision": {
+          "type": "string"
+        },
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "revision",
+        "at",
+        "actor",
+        "content"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Full contents and metadata of a memory file.",
+  "properties": {
+    "bytes": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "conflicts": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "content": {
+      "type": "string"
+    },
+    "history": {
+      "items": {
+        "$ref": "#/$defs/MemoryHistoryEntry"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "kind": {
+      "$ref": "#/$defs/MemoryFileKind"
+    },
+    "path": {
+      "type": "string"
+    },
+    "revision": {
+      "type": "string"
+    },
+    "synced": {
+      "type": "boolean"
+    },
+    "updatedAt": {
+      "type": "string"
+    },
+    "virtualMerged": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "path",
+    "kind",
+    "content",
+    "revision",
+    "bytes",
+    "updatedAt",
+    "synced",
+    "virtualMerged"
+  ],
+  "title": "MemoryFileDocument",
+  "type": "object"
+}

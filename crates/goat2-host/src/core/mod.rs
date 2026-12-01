@@ -660,6 +660,8 @@ pub(crate) struct Inner {
     pub acp_registry: OnceLock<crate::engine::acp::RegistrySource>,
     /// The thread search index (`search.sqlite`, lane P5-S); set once at start.
     pub search: OnceLock<Arc<crate::search::SearchIndex>>,
+    /// Markdown-first memory store & Pen 2 memory sync service (Lane MS-H).
+    pub memory: Arc<crate::memory::MemoryService>,
     engine_groups_hook: Mutex<EngineGroupsNotifier>,
     /// Actor and background tasks, aborted on shutdown so the host (and the store lock) drops.
     tasks: Mutex<Vec<tokio::task::AbortHandle>>,
@@ -838,6 +840,17 @@ impl Host {
         });
         let project_scripts = Arc::new(crate::projects::ProjectScripts::open(&opts.data_dir));
         let settings = crate::settings::SettingsStore::open(&opts.data_dir);
+        let initial_settings = settings.get();
+        let memory_device_id =
+            goat2_fleet::identity::device_id(&opts.data_dir, || uuid::Uuid::new_v4().to_string())
+                .unwrap_or_else(|_| format!("host-{}", opts.host_generation));
+        let memory = crate::memory::MemoryService::open(
+            opts.data_dir.clone(),
+            memory_device_id,
+            initial_settings.memory_enabled,
+            initial_settings.memory_sync_enabled,
+        )
+        .map_err(|e| crate::store::StoreError::Io(std::io::Error::other(e.to_string())))?;
         let skills = crate::skills::GlobalSkills::for_data_dir(&opts.data_dir);
         let secret_reader: Arc<dyn crate::secrets::ReferenceReader> =
             opts.secret_reader.clone().unwrap_or_else(|| {
@@ -1003,6 +1016,7 @@ impl Host {
                 secret_answers_in_flight: Mutex::new(HashMap::new()),
                 acp_registry: OnceLock::new(),
                 search: OnceLock::new(),
+                memory,
                 engine_groups_hook: Mutex::new(EngineGroupsNotifier { hook: None, seq: 0 }),
                 tasks: Mutex::new(Vec::new()),
                 merge_tasks: Mutex::new(Vec::new()),
@@ -1275,6 +1289,8 @@ impl Host {
         let _ = self.secret_requests();
         self.spawn_secret_sweep();
         crate::worktree::cleanup_run::start_schedule(self);
+        self.inner.memory.start_background();
+        self.spawn_memory_sync_trigger_loop();
         let host = self.clone();
         let cleanup = tokio::spawn(async move {
             crate::worktree::wiring::cleanup_orphan_forks(&host).await;
@@ -1291,6 +1307,34 @@ impl Host {
     }
 
     /// Admits an engine start, or None once shutdown began (nothing new starts after that).
+    pub fn memory(&self) -> &Arc<crate::memory::MemoryService> {
+        &self.inner.memory
+    }
+
+    fn spawn_memory_sync_trigger_loop(&self) {
+        let memory = self.inner.memory.clone();
+        let pen_links = self.inner.pen_links.clone();
+        let mut rx = memory.subscribe_sync_triggers();
+        let task = tokio::spawn(async move {
+            loop {
+                let target = match rx.recv().await {
+                    Ok(crate::memory::service::SyncTrigger::SyncNow { device_id }) => device_id,
+                    Ok(crate::memory::service::SyncTrigger::LocalWrite) => None,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => None,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                };
+                if !memory.is_sync_enabled() {
+                    continue;
+                }
+                let links = pen_links.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                if let Some(links) = links {
+                    links.sync_memory_all(&memory, target.as_deref()).await;
+                }
+            }
+        });
+        self.track(&task);
+    }
+
     pub(crate) fn admit_start(&self) -> Option<u64> {
         let _sessions = self.inner.sessions.lock().expect("sessions");
         if self.is_shutting_down() {

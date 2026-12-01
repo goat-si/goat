@@ -1199,6 +1199,7 @@ dependencies = [
  "goat2-engine-codex",
  "goat2-engine-sdk",
  "goat2-fleet",
+ "goat2-memory",
  "goat2-mesh",
  "goat2-secret-redaction",
  "goat2-thread-store",
@@ -1229,6 +1230,25 @@ dependencies = [
  "url",
  "uuid",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "goat2-memory"
+version = "0.0.0"
+dependencies = [
+ "chrono",
+ "goat2-contracts",
+ "goat2-secret-redaction",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "unicode-general-category",
+ "unicode-normalization",
+ "uuid",
 ]
 
 [[package]]

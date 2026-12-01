@@ -1,0 +1,14 @@
+{
+  "filesBytes": 16384,
+  "filesTargetBytes": 33554432,
+  "filesHardBytes": 67108864,
+  "historyBytes": 4096,
+  "indexBytes": 65536,
+  "syncJournalBytes": 8192,
+  "syncJournalTargetBytes": 16777216,
+  "syncJournalHardBytes": 33554432,
+  "inboxOps": 0,
+  "inboxBytes": 0,
+  "overTarget": false,
+  "overHardCap": false
+}

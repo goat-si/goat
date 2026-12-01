@@ -896,6 +896,29 @@ async fn connection(socket: WebSocket, app: App) {
                                     None => error(&tx,Some(sub_id),None,"not_available","storage cleanup is not available on this host yet"),
                                 }
                             }
+                            ClientFrame::SubscribeMemory { sub_id } => {
+                                subs.remove(&sub_id);
+                                match app.host.watch_memory_status() {
+                                    Some(rx) => {
+                                        let tx = tx.tagged();
+                                        let live = tx.live.clone();
+                                        let id = sub_id.clone();
+                                        let handle = tokio::spawn(async move {
+                                            crate::memory::commands::serve_memory_subscription(
+                                                rx,
+                                                id,
+                                                move |frame| {
+                                                    send(&tx, frame);
+                                                    true
+                                                },
+                                            )
+                                            .await
+                                        });
+                                        subs.insert(sub_id, Sub::new(handle, None, live));
+                                    }
+                                    None => error(&tx, Some(sub_id), None, "not_available", "memory is not available on this host"),
+                                }
+                            }
                             // R-D phones: the feed exists once this host serves phones (slices 3-4)
                             ClientFrame::SubscribePhones { sub_id } => {
                                 subs.remove(&sub_id);

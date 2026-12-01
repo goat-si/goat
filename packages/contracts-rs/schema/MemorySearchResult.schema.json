@@ -1,0 +1,129 @@
+{
+  "$defs": {
+    "MemoryFileKind": {
+      "description": "Classification of a file inside the memory store.",
+      "enum": [
+        "l1",
+        "project",
+        "concept",
+        "agent",
+        "people",
+        "site",
+        "thread",
+        "episodic",
+        "conflict",
+        "tombstone"
+      ],
+      "type": "string"
+    },
+    "MemoryIncompleteReason": {
+      "description": "Reason a memory search stopped before scanning every file completely.",
+      "enum": [
+        "index_building",
+        "index_unavailable",
+        "time_budget",
+        "byte_budget",
+        "result_cap"
+      ],
+      "type": "string"
+    },
+    "MemoryMatchKind": {
+      "description": "How a memory search hit matched the query.",
+      "enum": [
+        "exact",
+        "fts"
+      ],
+      "type": "string"
+    },
+    "MemorySearchHit": {
+      "description": "One ranked match from a memory search.",
+      "properties": {
+        "endLine": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "excerpt": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/MemoryFileKind"
+        },
+        "line": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "matchKind": {
+          "$ref": "#/$defs/MemoryMatchKind"
+        },
+        "path": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "score": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "kind",
+        "line",
+        "endLine",
+        "excerpt",
+        "matchKind",
+        "score",
+        "revision",
+        "updatedAt"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Result of searching the memory store.",
+  "properties": {
+    "hits": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/MemorySearchHit"
+      },
+      "type": "array"
+    },
+    "incomplete": {
+      "type": "boolean"
+    },
+    "incompleteReasons": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/MemoryIncompleteReason"
+      },
+      "type": "array"
+    },
+    "query": {
+      "type": "string"
+    },
+    "scannedFiles": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "query",
+    "incomplete",
+    "scannedFiles"
+  ],
+  "title": "MemorySearchResult",
+  "type": "object"
+}

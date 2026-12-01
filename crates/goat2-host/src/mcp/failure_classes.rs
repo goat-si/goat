@@ -344,6 +344,16 @@ pub(crate) fn class_of(reason: &str) -> Option<FailureClass> {
         "resend_held" => before(FailedPrecondition),
         // A fenced thread refuses every write until the host restarts.
         "restart_required" => before(FailedPrecondition),
+        // Memory layer failures decided before any file/store mutation commits.
+        "memory_disabled" => before(FailedPrecondition),
+        "memory_conflict" => before(Conflict),
+        "memory_secret_refused" => before(InvalidRequest),
+        "memory_shrink_refused" => before(FailedPrecondition),
+        "memory_cap_exceeded" => before(FailedPrecondition),
+        "memory_path_invalid" => before(InvalidRequest),
+        "memory_not_found" => before(NotFound),
+        "memory_forgotten" => before(FailedPrecondition),
+        "memory_unavailable" => before(Unavailable),
         _ => return None,
     })
 }

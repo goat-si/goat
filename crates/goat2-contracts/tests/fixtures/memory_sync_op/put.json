@@ -1,0 +1,13 @@
+{
+  "opId": "dev-mac-studio:42",
+  "origin": "dev-mac-studio",
+  "seq": 42,
+  "hlc": {
+    "ms": 1796127000000,
+    "c": 1
+  },
+  "path": "projects/goat2.md",
+  "kind": "put",
+  "contentSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "body": "# GOAT 2\n"
+}

@@ -1,0 +1,20 @@
+{
+  "journalDeletedOps": 120,
+  "inboxPrunedOps": 4,
+  "historyTrimmedEntries": 9,
+  "reclaimedBytes": 262144,
+  "budget": {
+    "filesBytes": 16384,
+    "filesTargetBytes": 33554432,
+    "filesHardBytes": 67108864,
+    "historyBytes": 2048,
+    "indexBytes": 65536,
+    "syncJournalBytes": 4096,
+    "syncJournalTargetBytes": 16777216,
+    "syncJournalHardBytes": 33554432,
+    "inboxOps": 0,
+    "inboxBytes": 0,
+    "overTarget": false,
+    "overHardCap": false
+  }
+}

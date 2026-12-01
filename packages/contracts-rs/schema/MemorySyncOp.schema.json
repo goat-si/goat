@@ -1,0 +1,148 @@
+{
+  "$defs": {
+    "MemoryForgetTarget": {
+      "description": "Target selector carried by a replicated forget tombstone operation.",
+      "properties": {
+        "memoryId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sentence": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tombstoneId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tombstoneId"
+      ],
+      "type": "object"
+    },
+    "MemoryHlc": {
+      "description": "Hybrid logical clock timestamp ordering memory operations across devices.",
+      "properties": {
+        "c": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ms": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "ms",
+        "c"
+      ],
+      "type": "object"
+    },
+    "MemoryOpKind": {
+      "description": "Kind of replicated memory journal operation.",
+      "enum": [
+        "put",
+        "append_episodic",
+        "delete",
+        "forget",
+        "conflict"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "One replicated memory operation carried over Pen and stored in the sync journal.",
+  "properties": {
+    "baseHlc": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MemoryHlc"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Causal predecessor HLC on `path` observed before this local write, so sequential edits\nacross devices do not emit spurious conflict files."
+    },
+    "baseOrigin": {
+      "description": "Causal predecessor origin on `path` observed before this local write.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "body": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "contentSha256": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "forgetTarget": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MemoryForgetTarget"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "hlc": {
+      "$ref": "#/$defs/MemoryHlc"
+    },
+    "kind": {
+      "$ref": "#/$defs/MemoryOpKind"
+    },
+    "opId": {
+      "type": "string"
+    },
+    "origin": {
+      "type": "string"
+    },
+    "path": {
+      "type": "string"
+    },
+    "seq": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "opId",
+    "origin",
+    "seq",
+    "hlc",
+    "path",
+    "kind"
+  ],
+  "title": "MemorySyncOp",
+  "type": "object"
+}

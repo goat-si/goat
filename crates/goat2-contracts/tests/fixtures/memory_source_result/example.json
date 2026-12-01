@@ -1,0 +1,13 @@
+{
+  "path": "projects/goat2.md",
+  "revision": "rev-002",
+  "sources": [
+    {
+      "sourceId": "src-001",
+      "threadId": "thr-1",
+      "messageId": "msg-2",
+      "line": 3,
+      "excerpt": "Uses Rust host and React web UI."
+    }
+  ]
+}

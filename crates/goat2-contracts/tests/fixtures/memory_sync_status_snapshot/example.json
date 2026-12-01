@@ -1,0 +1,21 @@
+{
+  "enabled": true,
+  "protocolVersion": 1,
+  "localSeq": 42,
+  "journalOps": 42,
+  "journalBytes": 8192,
+  "inboxOps": 0,
+  "snapshotNeeded": false,
+  "peers": [
+    {
+      "deviceId": "dev-mbp",
+      "nodeId": "node-mbp",
+      "name": "MacBook Pro",
+      "state": "caught_up",
+      "lastSeenAt": "2026-12-01T12:10:00Z",
+      "lastSyncedAt": "2026-12-01T12:09:58Z",
+      "pendingOps": 0,
+      "snapshotNeeded": false
+    }
+  ]
+}

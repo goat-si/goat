@@ -1,0 +1,66 @@
+{
+  "$defs": {
+    "MemorySourceRef": {
+      "description": "Provenance pointer back to a source thread or message.",
+      "properties": {
+        "excerpt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "line": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "messageId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "sourceId"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Result of resolving provenance sources for a memory file.",
+  "properties": {
+    "path": {
+      "type": "string"
+    },
+    "revision": {
+      "type": "string"
+    },
+    "sources": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/MemorySourceRef"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "path",
+    "revision"
+  ],
+  "title": "MemorySourceResult",
+  "type": "object"
+}

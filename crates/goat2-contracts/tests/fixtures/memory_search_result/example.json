@@ -1,0 +1,19 @@
+{
+  "query": "Rust host",
+  "hits": [
+    {
+      "path": "projects/goat2.md",
+      "kind": "project",
+      "line": 3,
+      "endLine": 3,
+      "excerpt": "- Uses Rust host and React web UI.",
+      "matchKind": "fts",
+      "score": 420,
+      "revision": "rev-002",
+      "updatedAt": "2026-12-01T12:05:00Z"
+    }
+  ],
+  "incomplete": false,
+  "incompleteReasons": [],
+  "scannedFiles": 4
+}

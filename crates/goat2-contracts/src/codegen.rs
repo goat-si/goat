@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 136] = [
+pub const ROOTS: [&str; 150] = [
     "WorktreeInventory",
     "WorktreeInventoryRow",
     "WorktreeInventoryThread",
@@ -165,6 +165,20 @@ pub const ROOTS: [&str; 136] = [
     "DesktopAppsListing",
     "McpServerConfig",
     "McpServerInput",
+    "MemoryFileEntry",
+    "MemoryFileDocument",
+    "MemorySearchResult",
+    "MemoryEditResult",
+    "MemoryRememberResult",
+    "MemoryForgetResult",
+    "MemorySourceResult",
+    "MemoryBudgetSnapshot",
+    "MemoryStatusSnapshot",
+    "MemoryCompactResult",
+    "MemoryRebuildIndexResult",
+    "MemorySyncFrame",
+    "MemorySyncOp",
+    "MemorySyncStatusSnapshot",
 ];
 
 const HEADER: &str =
@@ -380,6 +394,21 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<McpServerConfig>(&cfg)?;
         export::<McpServerInput>(&cfg)?;
         export::<BuiltInSkillName>(&cfg)?;
+        export::<MemoryAccessCeiling>(&cfg)?;
+        export::<MemoryFileEntry>(&cfg)?;
+        export::<MemoryFileDocument>(&cfg)?;
+        export::<MemorySearchResult>(&cfg)?;
+        export::<MemoryEditResult>(&cfg)?;
+        export::<MemoryRememberResult>(&cfg)?;
+        export::<MemoryForgetResult>(&cfg)?;
+        export::<MemorySourceResult>(&cfg)?;
+        export::<MemoryBudgetSnapshot>(&cfg)?;
+        export::<MemoryStatusSnapshot>(&cfg)?;
+        export::<MemoryCompactResult>(&cfg)?;
+        export::<MemoryRebuildIndexResult>(&cfg)?;
+        export::<MemorySyncFrame>(&cfg)?;
+        export::<MemorySyncOp>(&cfg)?;
+        export::<MemorySyncStatusSnapshot>(&cfg)?;
         let mut types = Files::new();
         read_tree(&dir, &dir, &mut types)?;
         Ok::<_, String>(types)
@@ -475,6 +504,30 @@ pub fn render_limits() -> String {
         ATTACHMENT_FILE_MIME_TYPE_MAX_CHARS,
         ATTACHMENTS_PER_INPUT_MAX,
         ATTACHMENT_IMAGE_BYTES_PER_INPUT_MAX,
+        MEMORY_L1_FILE_MAX_BYTES,
+        MEMORY_PAGE_MAX_BYTES,
+        MEMORY_EPISODIC_SHARD_MAX_BYTES,
+        MEMORY_HISTORY_MAX_VERSIONS,
+        MEMORY_HISTORY_MAX_BYTES_PER_FILE,
+        MEMORY_FILES_TARGET_BYTES,
+        MEMORY_FILES_HARD_BYTES,
+        MEMORY_SHRINK_GATE_MIN_BYTES,
+        MEMORY_SHRINK_GATE_MAX_DROP_PERCENT,
+        MEMORY_INJECT_L1_MAX_LINES,
+        MEMORY_INJECT_L1_MAX_CHARS,
+        MEMORY_SYNC_JOURNAL_TARGET_BYTES,
+        MEMORY_SYNC_JOURNAL_HARD_BYTES,
+        MEMORY_SYNC_INBOX_MAX_OPS,
+        MEMORY_SYNC_INBOX_MAX_BYTES,
+        MEMORY_SYNC_INBOX_MAX_PER_ORIGIN,
+        MEMORY_SYNC_INBOX_TTL_SECS,
+        MEMORY_SYNC_PEER_LIVE_WINDOW_SECS,
+        MEMORY_SYNC_GC_BATCH_ROWS,
+        MEMORY_SYNC_VACUUM_PAGES,
+        MEMORY_SYNC_SNAPSHOT_MAX_BYTES,
+        MEMORY_SEARCH_DEFAULT_LIMIT,
+        MEMORY_SEARCH_MAX_LIMIT,
+        MEMORY_STATUS_DEBOUNCE_MS,
     );
     let tags = LogEvent::TYPE_TAGS
         .iter()
@@ -693,6 +746,20 @@ pub fn render_json_schemas() -> Files {
     schema_file::<DesktopAppsListing>(&mut files, "DesktopAppsListing");
     schema_file::<McpServerConfig>(&mut files, "McpServerConfig");
     schema_file::<McpServerInput>(&mut files, "McpServerInput");
+    schema_file::<MemoryFileEntry>(&mut files, "MemoryFileEntry");
+    schema_file::<MemoryFileDocument>(&mut files, "MemoryFileDocument");
+    schema_file::<MemorySearchResult>(&mut files, "MemorySearchResult");
+    schema_file::<MemoryEditResult>(&mut files, "MemoryEditResult");
+    schema_file::<MemoryRememberResult>(&mut files, "MemoryRememberResult");
+    schema_file::<MemoryForgetResult>(&mut files, "MemoryForgetResult");
+    schema_file::<MemorySourceResult>(&mut files, "MemorySourceResult");
+    schema_file::<MemoryBudgetSnapshot>(&mut files, "MemoryBudgetSnapshot");
+    schema_file::<MemoryStatusSnapshot>(&mut files, "MemoryStatusSnapshot");
+    schema_file::<MemoryCompactResult>(&mut files, "MemoryCompactResult");
+    schema_file::<MemoryRebuildIndexResult>(&mut files, "MemoryRebuildIndexResult");
+    schema_file::<MemorySyncFrame>(&mut files, "MemorySyncFrame");
+    schema_file::<MemorySyncOp>(&mut files, "MemorySyncOp");
+    schema_file::<MemorySyncStatusSnapshot>(&mut files, "MemorySyncStatusSnapshot");
     files
 }
 
@@ -875,6 +942,20 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "desktop_apps_listing",
         "mcp_server_config",
         "mcp_server_input",
+        "memory_file_entry",
+        "memory_file_document",
+        "memory_search_result",
+        "memory_edit_result",
+        "memory_remember_result",
+        "memory_forget_result",
+        "memory_source_result",
+        "memory_budget_snapshot",
+        "memory_status_snapshot",
+        "memory_compact_result",
+        "memory_rebuild_index_result",
+        "memory_sync_frame",
+        "memory_sync_op",
+        "memory_sync_status_snapshot",
     ] {
         read_tree(&base, &base.join(root), &mut files)?;
     }

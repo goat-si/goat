@@ -22,6 +22,7 @@ import type { InboxUnreadable } from "./InboxUnreadable.ts";
 import type { ItemId } from "./ItemId.ts";
 import type { LogLine } from "./LogLine.ts";
 import type { MachineRef } from "./MachineRef.ts";
+import type { MemoryStatusSnapshot } from "./MemoryStatusSnapshot.ts";
 import type { MeshHello } from "./MeshHello.ts";
 import type { NativeAgentSummary } from "./NativeAgentSummary.ts";
 import type { PermissionGuidePermission } from "./PermissionGuidePermission.ts";
@@ -53,7 +54,7 @@ import type { TurnItem } from "./TurnItem.ts";
  * would be is replaced by an `error` frame with code `payload_too_large` (a subscription) or a
  * `command_result` error (a command), never sent cut.
  */
-export type HostFrame = { "type": "storage_cleanup_report", subId: string, report?: StorageCleanupReport, } | { "type": "fleet", subId: string, snapshot: FleetSnapshot, } | { "type": "host_status", subId: string, pressure: HostPressure, disk: HostDiskPressure, admission: HostAdmission,
+export type HostFrame = { "type": "storage_cleanup_report", subId: string, report?: StorageCleanupReport, } | { "type": "fleet", subId: string, snapshot: FleetSnapshot, } | { "type": "memory_status", subId: string, status: MemoryStatusSnapshot, } | { "type": "host_status", subId: string, pressure: HostPressure, disk: HostDiskPressure, admission: HostAdmission,
 /**
  * Present when this host serves phones (R-D): R-E's pairing controls stay Planned without it. Absent-only.
  */

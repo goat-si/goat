@@ -257,6 +257,8 @@ pub(crate) async fn set_default(
         agent_tool_listing: None,
         enable_agent_theme_writes: None,
         disabled_built_in_skills: None,
+        memory_enabled: None,
+        memory_sync_enabled: None,
     };
     if let Err(error) = WsHost::command(host, update_frame).await {
         return crate::control::command_error_to_surface(host, error);

@@ -1393,6 +1393,93 @@
           ],
           "description": "`mcp_app_request` `tool_info`."
         },
+        "memoryCompact": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MemoryCompactResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of `memory_compact`."
+        },
+        "memoryEdit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MemoryEditResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of `memory_write_file`."
+        },
+        "memoryFile": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MemoryFileDocument"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of `memory_read_file`."
+        },
+        "memoryFiles": {
+          "description": "Result of `memory_list_files`.",
+          "items": {
+            "$ref": "#/$defs/MemoryFileEntry"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "memoryForget": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MemoryForgetResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of `memory_forget`."
+        },
+        "memoryRebuildIndex": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MemoryRebuildIndexResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of `memory_rebuild_index`."
+        },
+        "memorySearch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MemorySearchResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of `memory_search`."
+        },
+        "memoryStatus": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MemoryStatusSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of `memory_sync_now`."
+        },
         "notes": {
           "anyOf": [
             {
@@ -4402,6 +4489,16 @@
           "description": "Configured external MCP servers (W4-3). Carries metadata and redacted secret slots only;\nraw secret values live exclusively in `<dataDir>/secrets` via `FileSecretStore`.",
           "type": "object"
         },
+        "memoryEnabled": {
+          "default": true,
+          "description": "Whether the local memory layer is enabled on this host (default true).",
+          "type": "boolean"
+        },
+        "memorySyncEnabled": {
+          "default": false,
+          "description": "Whether multi-device memory sync over Pen is enabled on this host (default false).",
+          "type": "boolean"
+        },
         "newWorktreesStartFromOrigin": {
           "default": true,
           "description": "Default for new worktrees whose strategy leaves `startFromOrigin` out (v1\n`newWorktreesStartFromOrigin`, packages/contracts/src/settings.ts:1307-1309 @916b5ccc1b2):\ntrue creates them from the remote-tracking base ref. Default true, so a settings.json\nwritten before this field reads as true. An older build that rewrites the file drops it,\nand it then reads back as true. A per-project override is not in this contract yet.",
@@ -5574,6 +5671,92 @@
         }
       ]
     },
+    "MemoryBudgetSnapshot": {
+      "description": "Live storage budget accounting for memory files, history, index, and sync state.",
+      "properties": {
+        "filesBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "filesHardBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "filesTargetBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "historyBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "inboxBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "inboxOps": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "indexBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "overHardCap": {
+          "type": "boolean"
+        },
+        "overTarget": {
+          "type": "boolean"
+        },
+        "syncJournalBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "syncJournalHardBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "syncJournalTargetBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "filesBytes",
+        "filesTargetBytes",
+        "filesHardBytes",
+        "historyBytes",
+        "indexBytes",
+        "syncJournalBytes",
+        "syncJournalTargetBytes",
+        "syncJournalHardBytes",
+        "inboxOps",
+        "inboxBytes",
+        "overTarget",
+        "overHardCap"
+      ],
+      "type": "object"
+    },
     "MemoryCapabilities": {
       "description": "v1 `MemoryProviderCapabilities`.",
       "properties": {
@@ -5595,6 +5778,626 @@
         "mcp",
         "resolveMemoryConflict",
         "generateMemorySummary"
+      ],
+      "type": "object"
+    },
+    "MemoryCompactResult": {
+      "description": "Result of running memory and sync journal compaction.",
+      "properties": {
+        "budget": {
+          "$ref": "#/$defs/MemoryBudgetSnapshot"
+        },
+        "historyTrimmedEntries": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "inboxPrunedOps": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "journalDeletedOps": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reclaimedBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "journalDeletedOps",
+        "inboxPrunedOps",
+        "historyTrimmedEntries",
+        "reclaimedBytes",
+        "budget"
+      ],
+      "type": "object"
+    },
+    "MemoryEditResult": {
+      "description": "Result of creating or editing a memory file.",
+      "properties": {
+        "bytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "created": {
+          "type": "boolean"
+        },
+        "path": {
+          "type": "string"
+        },
+        "previousRevision": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revision": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "revision",
+        "bytes",
+        "created"
+      ],
+      "type": "object"
+    },
+    "MemoryFileDocument": {
+      "description": "Full contents and metadata of a memory file.",
+      "properties": {
+        "bytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "conflicts": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "content": {
+          "type": "string"
+        },
+        "history": {
+          "items": {
+            "$ref": "#/$defs/MemoryHistoryEntry"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/MemoryFileKind"
+        },
+        "path": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "synced": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string"
+        },
+        "virtualMerged": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "kind",
+        "content",
+        "revision",
+        "bytes",
+        "updatedAt",
+        "synced",
+        "virtualMerged"
+      ],
+      "type": "object"
+    },
+    "MemoryFileEntry": {
+      "description": "Summary row for a file in the memory store.",
+      "properties": {
+        "bytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hasConflict": {
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/$defs/MemoryFileKind"
+        },
+        "path": {
+          "type": "string"
+        },
+        "provenance": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revision": {
+          "type": "string"
+        },
+        "synced": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string"
+        },
+        "virtualMerged": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "kind",
+        "bytes",
+        "revision",
+        "updatedAt",
+        "synced",
+        "virtualMerged",
+        "hasConflict"
+      ],
+      "type": "object"
+    },
+    "MemoryFileKind": {
+      "description": "Classification of a file inside the memory store.",
+      "enum": [
+        "l1",
+        "project",
+        "concept",
+        "agent",
+        "people",
+        "site",
+        "thread",
+        "episodic",
+        "conflict",
+        "tombstone"
+      ],
+      "type": "string"
+    },
+    "MemoryForgetResult": {
+      "description": "Result of forgetting a memory target and emitting a tombstone.",
+      "properties": {
+        "noop": {
+          "type": "boolean"
+        },
+        "purgedOps": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "removedConflicts": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "removedFiles": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "scrubbedHistoryEntries": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tombstoneId": {
+          "type": "string"
+        },
+        "updatedFiles": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "tombstoneId",
+        "scrubbedHistoryEntries",
+        "purgedOps",
+        "removedConflicts",
+        "noop"
+      ],
+      "type": "object"
+    },
+    "MemoryHistoryEntry": {
+      "description": "One historical revision of a memory file.",
+      "properties": {
+        "actor": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        },
+        "previousRevision": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revision": {
+          "type": "string"
+        },
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "revision",
+        "at",
+        "actor",
+        "content"
+      ],
+      "type": "object"
+    },
+    "MemoryIncompleteReason": {
+      "description": "Reason a memory search stopped before scanning every file completely.",
+      "enum": [
+        "index_building",
+        "index_unavailable",
+        "time_budget",
+        "byte_budget",
+        "result_cap"
+      ],
+      "type": "string"
+    },
+    "MemoryIndexState": {
+      "description": "State of the derived full-text memory index.",
+      "enum": [
+        "ready",
+        "building",
+        "stale",
+        "error"
+      ],
+      "type": "string"
+    },
+    "MemoryMatchKind": {
+      "description": "How a memory search hit matched the query.",
+      "enum": [
+        "exact",
+        "fts"
+      ],
+      "type": "string"
+    },
+    "MemoryRebuildIndexResult": {
+      "description": "Result of rebuilding the derived memory FTS index.",
+      "properties": {
+        "durationMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "indexState": {
+          "$ref": "#/$defs/MemoryIndexState"
+        },
+        "indexedFiles": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "indexedFiles",
+        "durationMs",
+        "indexState"
+      ],
+      "type": "object"
+    },
+    "MemorySearchHit": {
+      "description": "One ranked match from a memory search.",
+      "properties": {
+        "endLine": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "excerpt": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/MemoryFileKind"
+        },
+        "line": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "matchKind": {
+          "$ref": "#/$defs/MemoryMatchKind"
+        },
+        "path": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "score": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "kind",
+        "line",
+        "endLine",
+        "excerpt",
+        "matchKind",
+        "score",
+        "revision",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "MemorySearchResult": {
+      "description": "Result of searching the memory store.",
+      "properties": {
+        "hits": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/MemorySearchHit"
+          },
+          "type": "array"
+        },
+        "incomplete": {
+          "type": "boolean"
+        },
+        "incompleteReasons": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/MemoryIncompleteReason"
+          },
+          "type": "array"
+        },
+        "query": {
+          "type": "string"
+        },
+        "scannedFiles": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "query",
+        "incomplete",
+        "scannedFiles"
+      ],
+      "type": "object"
+    },
+    "MemoryStatusSnapshot": {
+      "description": "Live status snapshot for the memory subsystem and its multi-device sync engine.",
+      "properties": {
+        "budget": {
+          "$ref": "#/$defs/MemoryBudgetSnapshot"
+        },
+        "conflictCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "deviceId": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "fileCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "indexError": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "indexState": {
+          "$ref": "#/$defs/MemoryIndexState"
+        },
+        "sync": {
+          "$ref": "#/$defs/MemorySyncStatusSnapshot"
+        },
+        "syncEnabled": {
+          "type": "boolean"
+        },
+        "tombstoneCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "enabled",
+        "syncEnabled",
+        "deviceId",
+        "fileCount",
+        "conflictCount",
+        "tombstoneCount",
+        "indexState",
+        "budget",
+        "sync",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "MemorySyncPeerState": {
+      "description": "Current synchronization state for one Pen peer.",
+      "enum": [
+        "idle",
+        "connecting",
+        "syncing",
+        "caught_up",
+        "snapshot_required",
+        "error",
+        "disabled"
+      ],
+      "type": "string"
+    },
+    "MemorySyncPeerStatus": {
+      "description": "Status summary for one known memory sync peer.",
+      "properties": {
+        "deviceId": {
+          "type": "string"
+        },
+        "lastError": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastSeenAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastSyncedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nodeId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pendingOps": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "snapshotNeeded": {
+          "type": "boolean"
+        },
+        "state": {
+          "$ref": "#/$defs/MemorySyncPeerState"
+        }
+      },
+      "required": [
+        "deviceId",
+        "state",
+        "pendingOps",
+        "snapshotNeeded"
+      ],
+      "type": "object"
+    },
+    "MemorySyncStatusSnapshot": {
+      "description": "Aggregate status of the local memory sync engine.",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "inboxOps": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "journalBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "journalOps": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "localSeq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "peers": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/MemorySyncPeerStatus"
+          },
+          "type": "array"
+        },
+        "protocolVersion": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "snapshotNeeded": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "enabled",
+        "protocolVersion",
+        "localSeq",
+        "journalOps",
+        "journalBytes",
+        "inboxOps",
+        "snapshotNeeded"
       ],
       "type": "object"
     },
@@ -14157,6 +14960,27 @@
         "type",
         "subId",
         "snapshot"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Live memory subsystem and Pen sync status snapshot, sent on subscribe and on change.",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/MemoryStatusSnapshot"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "memory_status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "status"
       ],
       "type": "object"
     },

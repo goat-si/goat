@@ -1,0 +1,20 @@
+{
+  "type": "command_result",
+  "reqId": "req-mem-1",
+  "ok": true,
+  "value": {
+    "memoryFiles": [
+      {
+        "path": "l1/profile.md",
+        "kind": "l1",
+        "bytes": 248,
+        "revision": "rev-001",
+        "updatedAt": "2026-12-01T12:00:00Z",
+        "synced": true,
+        "virtualMerged": false,
+        "hasConflict": false,
+        "provenance": "thread:thr-1"
+      }
+    ]
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "type": "ack",
+  "batchId": "batch-001",
+  "vector": {
+    "entries": {
+      "dev-mac-studio": 42,
+      "dev-mbp": 19
+    }
+  }
+}

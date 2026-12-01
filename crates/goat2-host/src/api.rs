@@ -469,6 +469,20 @@ pub trait WsHost: Send + Sync + 'static {
     fn watch_host_status(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         None
     }
+    /// The host's markdown-first memory service (Lane MS-H); None = memory not wired.
+    fn memory(&self) -> Option<Arc<crate::memory::MemoryService>> {
+        None
+    }
+    /// Live 500ms-debounced memory status snapshots for `subscribe_memory`.
+    fn watch_memory_status(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::MemoryStatusSnapshot>> {
+        None
+    }
+    /// Resolves the bound device id for an authenticated Pen 2 `pen_node_id`, when known.
+    fn peer_device_id(&self, _pen_node_id: &str) -> Option<String> {
+        None
+    }
     /// The live fleet snapshot (lane C's fleet frame; stage A: this device alone, lane R-E).
     /// None = not known yet (the feed waits); Err = the feed is off on this host, with the reason.
     /// Wakes with [WsHost::watch_host_status].
@@ -1755,4 +1769,146 @@ pub trait McpHost: Send + Sync + 'static {
             false,
         )
     }
+    async fn memory_search(&self, caller: &Caller, args: MemorySearchArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "memory_unavailable",
+            "memory.search is not supported here",
+            false,
+        )
+    }
+    async fn memory_read(&self, caller: &Caller, args: MemoryReadArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "memory_unavailable",
+            "memory.read is not supported here",
+            false,
+        )
+    }
+    async fn memory_edit(&self, caller: &Caller, args: MemoryEditArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "memory_unavailable",
+            "memory.edit is not supported here",
+            false,
+        )
+    }
+    async fn memory_remember(&self, caller: &Caller, args: MemoryRememberArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "memory_unavailable",
+            "memory.remember is not supported here",
+            false,
+        )
+    }
+    async fn memory_forget(&self, caller: &Caller, args: MemoryForgetArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "memory_unavailable",
+            "memory.forget is not supported here",
+            false,
+        )
+    }
+    async fn memory_source(&self, caller: &Caller, args: MemorySourceArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "memory_unavailable",
+            "memory.source is not supported here",
+            false,
+        )
+    }
+    async fn memory_status(&self, caller: &Caller, args: MemoryStatusArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "memory_unavailable",
+            "memory.status is not supported here",
+            false,
+        )
+    }
 }
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MemorySearchArgs {
+    pub query: String,
+    #[serde(default)]
+    pub scope: Option<goat2_contracts::MemoryScope>,
+    #[serde(default)]
+    pub project_key: Option<String>,
+    #[serde(default)]
+    pub thread_id: Option<String>,
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MemoryReadArgs {
+    pub path: String,
+    #[serde(default)]
+    pub include_history: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MemoryEditArgs {
+    pub path: String,
+    pub content: String,
+    #[serde(default)]
+    pub base_revision: Option<String>,
+    #[serde(default)]
+    pub allow_shrink: Option<bool>,
+    #[serde(default)]
+    pub source_id: Option<String>,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MemoryRememberArgs {
+    pub scope: goat2_contracts::MemoryScope,
+    pub text: String,
+    #[serde(default)]
+    pub memory_id: Option<String>,
+    #[serde(default)]
+    pub project_key: Option<String>,
+    #[serde(default)]
+    pub source_id: Option<String>,
+    #[serde(default)]
+    pub provenance: Option<String>,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MemoryForgetArgs {
+    #[serde(default)]
+    pub memory_id: Option<String>,
+    #[serde(default)]
+    pub sentence: Option<String>,
+    #[serde(default)]
+    pub source_id: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MemorySourceArgs {
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MemoryStatusArgs {}

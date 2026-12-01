@@ -39,7 +39,9 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::remote_links::{
     HelloCheck, HelloError, PeerHello, RemoteLinks, WsConn, read_hello, start_cards,
 };
-use crate::ws::peer::{PEER_CARDS_PATH, PEER_HOST_STATUS_PATH, PeerHostStatus, PeerIo};
+use crate::ws::peer::{
+    PEER_CARDS_PATH, PEER_HOST_STATUS_PATH, PEER_MEMORY_PATH, PeerHostStatus, PeerIo,
+};
 
 /// A refused node is tried again this much later (it stays refused until its binding is forgotten).
 const REFUSED_RETRY: Duration = Duration::from_secs(60);
@@ -1146,6 +1148,75 @@ impl PenLinks {
                     "remote host status request timed out".into(),
                 ))
             })
+    }
+
+    /// Runs one bidirectional Pen 2 `/mesh/memory` sync round with a specific bound peer.
+    pub async fn sync_memory_peer(
+        self: &Arc<Self>,
+        pen_node_id: &str,
+        device_id: &str,
+        peer_name: &str,
+        memory: &crate::memory::MemoryService,
+    ) -> crate::memory::links::PeerSyncOutcome {
+        if !memory.is_sync_enabled() {
+            return crate::memory::links::PeerSyncOutcome::Failed(
+                "memory sync is disabled".to_owned(),
+            );
+        }
+        let target = {
+            let held = self.members.lock().unwrap_or_else(|p| p.into_inner());
+            let Some(m) = held.get(pen_node_id) else {
+                return crate::memory::links::PeerSyncOutcome::Failed(
+                    "peer is not in the mesh".to_owned(),
+                );
+            };
+            ServiceTarget {
+                node_id: m.info.node_id.clone(),
+                noise_pub: m.info.noise_pub.clone(),
+            }
+        };
+        if self.bindings.node_of(device_id).as_deref() != Some(pen_node_id) {
+            return crate::memory::links::PeerSyncOutcome::Failed(
+                "peer device binding mismatch".to_owned(),
+            );
+        }
+        let _slot = self.links.gate().admit(DialRank::Direct).await;
+        let socket = match dial_path(&self.transport, &target, PEER_MEMORY_PATH).await {
+            Ok(s) => s,
+            Err(err) => {
+                return crate::memory::links::PeerSyncOutcome::Failed(err.to_string());
+            }
+        };
+        crate::memory::links::run_client_sync_round(
+            socket,
+            memory,
+            pen_node_id,
+            device_id,
+            peer_name,
+        )
+        .await
+    }
+
+    /// Syncs memory with every bound mesh member (or one specific `target_device_id`).
+    pub async fn sync_memory_all(
+        self: &Arc<Self>,
+        memory: &crate::memory::MemoryService,
+        target_device_id: Option<&str>,
+    ) {
+        if !memory.is_sync_enabled() {
+            return;
+        }
+        let peers = self.bound_members();
+        for (pen_node_id, device_id, name) in peers {
+            if let Some(target) = target_device_id
+                && target != device_id
+            {
+                continue;
+            }
+            let _ = self
+                .sync_memory_peer(&pen_node_id, &device_id, &name, memory)
+                .await;
+        }
     }
 
     /// Project all bound current mesh members into [FleetMachine] entries for `FleetSnapshot`.

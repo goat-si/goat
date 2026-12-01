@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Live storage budget accounting for memory files, history, index, and sync state.",
+  "properties": {
+    "filesBytes": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "filesHardBytes": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "filesTargetBytes": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "historyBytes": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "inboxBytes": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "inboxOps": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "indexBytes": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "overHardCap": {
+      "type": "boolean"
+    },
+    "overTarget": {
+      "type": "boolean"
+    },
+    "syncJournalBytes": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "syncJournalHardBytes": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "syncJournalTargetBytes": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "filesBytes",
+    "filesTargetBytes",
+    "filesHardBytes",
+    "historyBytes",
+    "indexBytes",
+    "syncJournalBytes",
+    "syncJournalTargetBytes",
+    "syncJournalHardBytes",
+    "inboxOps",
+    "inboxBytes",
+    "overTarget",
+    "overHardCap"
+  ],
+  "title": "MemoryBudgetSnapshot",
+  "type": "object"
+}

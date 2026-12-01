@@ -2180,6 +2180,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::SubscribeSettings { .. }
         | Command::SubscribeProjects { .. }
         | Command::SubscribeHostStatus { .. }
+        | Command::SubscribeMemory { .. }
         | Command::AnswerSecretRequest { .. }
         | Command::McpAppRequest { .. }
         | Command::SubscribeCards { .. }
@@ -2219,6 +2220,14 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::ScreenTabReply { .. }
         | Command::PermissionGuideReply { .. }
         | Command::ScreenTabEvent { .. } => 10,
+        Command::MemoryListFiles { .. }
+        | Command::MemoryReadFile { .. }
+        | Command::MemoryWriteFile { .. }
+        | Command::MemorySearch { .. }
+        | Command::MemoryForget { .. }
+        | Command::MemorySyncNow { .. }
+        | Command::MemoryCompact { .. }
+        | Command::MemoryRebuildIndex { .. } => 11,
     }
 }
 
@@ -2243,8 +2252,62 @@ fn execute_boxed<'a>(
         7 => Box::pin(execute_7(host, frame, arrived)),
         8 => Box::pin(execute_8(host, frame, arrived)),
         9 => Box::pin(execute_9(host, frame, arrived)),
+        11 => Box::pin(execute_11(host, frame)),
         _ => Box::pin(execute_10(host, frame, arrived)),
     }
+}
+
+async fn execute_11(host: &Host, frame: Command) -> Executed {
+    let mem = &host.inner.memory;
+    let res = match frame {
+        Command::MemoryListFiles {
+            prefix,
+            include_conflicts,
+            ..
+        } => crate::memory::commands::list_files(mem, prefix, include_conflicts).await,
+        Command::MemoryReadFile {
+            path,
+            include_history,
+            ..
+        } => crate::memory::commands::read_file(mem, path, include_history).await,
+        Command::MemoryWriteFile {
+            path,
+            content,
+            base_revision,
+            allow_shrink,
+            ..
+        } => {
+            crate::memory::commands::write_file(mem, path, content, base_revision, allow_shrink)
+                .await
+        }
+        Command::MemorySearch {
+            query,
+            scope,
+            project_key,
+            thread_id,
+            limit,
+            ..
+        } => {
+            crate::memory::commands::search(mem, query, scope, project_key, thread_id, limit).await
+        }
+        Command::MemoryForget {
+            memory_id,
+            sentence,
+            source_id,
+            path,
+            ..
+        } => crate::memory::commands::forget(mem, memory_id, sentence, source_id, path).await,
+        Command::MemorySyncNow { device_id, .. } => {
+            crate::memory::commands::sync_now(mem, device_id).await
+        }
+        Command::MemoryCompact { .. } => crate::memory::commands::compact(mem).await,
+        Command::MemoryRebuildIndex { .. } => crate::memory::commands::rebuild_index(mem).await,
+        _ => Err(command_error(
+            Reason::InvalidRequest,
+            "unexpected memory command",
+        )),
+    };
+    res.map_err(Into::into)
 }
 
 #[allow(unused_variables)]
@@ -3700,8 +3763,11 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             auto_resume_limited_threads,
             keep_awake_while_agents_work,
             computer_use_enabled,
+            memory_enabled,
+            memory_sync_enabled,
             ..
         } => {
+            let mut next_memory_flags = None;
             host.inner
                 .settings
                 .update(|s| {
@@ -3767,8 +3833,18 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     if let Some(on) = computer_use_enabled {
                         s.computer_use_enabled = on;
                     }
+                    if let Some(on) = memory_enabled {
+                        s.memory_enabled = on;
+                    }
+                    if let Some(on) = memory_sync_enabled {
+                        s.memory_sync_enabled = on;
+                    }
+                    next_memory_flags = Some((s.memory_enabled, s.memory_sync_enabled));
                 })
                 .map_err(|why| command_error(Reason::NotAllowed, why))?;
+            if let Some((mem_on, sync_on)) = next_memory_flags {
+                host.inner.memory.update_settings(mem_on, sync_on);
+            }
             Ok(CommandValue::default())
         }
         Command::UpsertMcpServer { name, server, .. } => {
@@ -4811,6 +4887,27 @@ impl WsHost for Host {
     }
     fn serves_forge(&self) -> bool {
         self.inner.forge.serves_forge()
+    }
+    fn memory(&self) -> Option<Arc<crate::memory::MemoryService>> {
+        Some(self.inner.memory.clone())
+    }
+    fn watch_memory_status(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::MemoryStatusSnapshot>> {
+        Some(self.inner.memory.watch_status())
+    }
+    fn peer_device_id(&self, pen_node_id: &str) -> Option<String> {
+        let links = self
+            .inner
+            .pen_links
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()?;
+        links
+            .bound_members()
+            .into_iter()
+            .find(|(nid, _, _)| nid == pen_node_id)
+            .map(|(_, dev, _)| dev)
     }
     fn files_internal_dir(&self) -> Option<std::path::PathBuf> {
         Some(self.inner.opts.data_dir.clone())

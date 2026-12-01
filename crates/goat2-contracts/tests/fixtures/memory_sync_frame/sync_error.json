@@ -1,0 +1,5 @@
+{
+  "type": "sync_error",
+  "code": "protocol_mismatch",
+  "message": "Unsupported memory sync protocol version"
+}

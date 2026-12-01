@@ -3418,6 +3418,69 @@ impl McpHost for Host {
         crate::mcp::remote_dispatch::origin_report(self, caller, args).await
     }
 
+    async fn memory_search(
+        &self,
+        caller: &Caller,
+        args: crate::api::MemorySearchArgs,
+    ) -> SurfaceResult {
+        crate::memory::mcp::handle_search(&self.inner.memory, caller, args).await
+    }
+
+    async fn memory_read(
+        &self,
+        caller: &Caller,
+        args: crate::api::MemoryReadArgs,
+    ) -> SurfaceResult {
+        crate::memory::mcp::handle_read(&self.inner.memory, caller, args).await
+    }
+
+    async fn memory_edit(
+        &self,
+        caller: &Caller,
+        args: crate::api::MemoryEditArgs,
+    ) -> SurfaceResult {
+        crate::memory::mcp::handle_edit(&self.inner.memory, caller, args).await
+    }
+
+    async fn memory_remember(
+        &self,
+        caller: &Caller,
+        args: crate::api::MemoryRememberArgs,
+    ) -> SurfaceResult {
+        let card = self.inner.store.card(&caller.thread_id);
+        let default_project = Some(crate::memory::mcp::derive_project_key(
+            card.as_ref()
+                .and_then(|c| c.project_id.as_ref().map(|p| p.as_str())),
+            card.as_ref().map(|c| c.engine.cwd.as_str()),
+            &caller.thread_id,
+        ));
+        crate::memory::mcp::handle_remember(&self.inner.memory, caller, args, default_project).await
+    }
+
+    async fn memory_forget(
+        &self,
+        caller: &Caller,
+        args: crate::api::MemoryForgetArgs,
+    ) -> SurfaceResult {
+        crate::memory::mcp::handle_forget(&self.inner.memory, caller, args).await
+    }
+
+    async fn memory_source(
+        &self,
+        caller: &Caller,
+        args: crate::api::MemorySourceArgs,
+    ) -> SurfaceResult {
+        crate::memory::mcp::handle_source(&self.inner.memory, caller, args).await
+    }
+
+    async fn memory_status(
+        &self,
+        caller: &Caller,
+        _args: crate::api::MemoryStatusArgs,
+    ) -> SurfaceResult {
+        crate::memory::mcp::handle_status(&self.inner.memory, caller).await
+    }
+
     async fn user_send(&self, caller: &Caller, args: UserSendArgs) -> SurfaceResult {
         let _fenced = match self.fence(caller).await {
             Ok(guard) => guard,

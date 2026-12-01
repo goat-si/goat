@@ -119,6 +119,14 @@ pub struct HostSettings {
     #[serde(default = "default_true")]
     #[ts(as = "Option<bool>", optional)]
     pub computer_use_enabled: bool,
+    /// Whether the local memory layer is enabled on this host (default true).
+    #[serde(default = "default_true")]
+    #[ts(as = "Option<bool>", optional)]
+    pub memory_enabled: bool,
+    /// Whether multi-device memory sync over Pen is enabled on this host (default false).
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub memory_sync_enabled: bool,
 }
 
 fn default_goat_bot_alerts() -> GoatBotAlerts {
@@ -185,6 +193,8 @@ impl Default for HostSettings {
             auto_resume_limited_threads: false,
             keep_awake_while_agents_work: true,
             computer_use_enabled: true,
+            memory_enabled: true,
+            memory_sync_enabled: false,
         }
     }
 }
@@ -244,6 +254,10 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         keep_awake_while_agents_work: bool,
         #[serde(default = "default_true")]
         computer_use_enabled: bool,
+        #[serde(default = "default_true")]
+        memory_enabled: bool,
+        #[serde(default)]
+        memory_sync_enabled: bool,
     }
     let f = FileSettings::deserialize(d)?;
     Ok(HostSettings {
@@ -263,6 +277,8 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         auto_resume_limited_threads: f.auto_resume_limited_threads,
         keep_awake_while_agents_work: f.keep_awake_while_agents_work,
         computer_use_enabled: f.computer_use_enabled,
+        memory_enabled: f.memory_enabled,
+        memory_sync_enabled: f.memory_sync_enabled,
     })
 }
 

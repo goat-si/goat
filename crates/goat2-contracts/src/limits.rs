@@ -269,3 +269,29 @@ pub const SUBAGENT_ACTIVITY_MAX_STEPS: usize = 200;
 pub const SUBAGENT_STEP_TEXT_MAX_UTF16: usize = 4096;
 /// Maximum serialized bytes of a subagent activity reply.
 pub const SUBAGENT_ACTIVITY_MAX_BYTES: usize = 256 * 1024;
+
+// Memory layer and Pen 2 multi-device memory sync bounds.
+pub const MEMORY_L1_FILE_MAX_BYTES: usize = 8 * 1024;
+pub const MEMORY_PAGE_MAX_BYTES: usize = 64 * 1024;
+pub const MEMORY_EPISODIC_SHARD_MAX_BYTES: usize = 256 * 1024;
+pub const MEMORY_HISTORY_MAX_VERSIONS: usize = 20;
+pub const MEMORY_HISTORY_MAX_BYTES_PER_FILE: usize = 512 * 1024;
+pub const MEMORY_FILES_TARGET_BYTES: u64 = 32 * 1024 * 1024;
+pub const MEMORY_FILES_HARD_BYTES: u64 = 64 * 1024 * 1024;
+pub const MEMORY_SHRINK_GATE_MIN_BYTES: usize = 4 * 1024;
+pub const MEMORY_SHRINK_GATE_MAX_DROP_PERCENT: usize = 50;
+pub const MEMORY_INJECT_L1_MAX_LINES: usize = 60;
+pub const MEMORY_INJECT_L1_MAX_CHARS: usize = 2_500;
+pub const MEMORY_SYNC_JOURNAL_TARGET_BYTES: u64 = 16 * 1024 * 1024;
+pub const MEMORY_SYNC_JOURNAL_HARD_BYTES: u64 = 32 * 1024 * 1024;
+pub const MEMORY_SYNC_INBOX_MAX_OPS: usize = 4_096;
+pub const MEMORY_SYNC_INBOX_MAX_BYTES: u64 = 8 * 1024 * 1024;
+pub const MEMORY_SYNC_INBOX_MAX_PER_ORIGIN: usize = 1_024;
+pub const MEMORY_SYNC_INBOX_TTL_SECS: u64 = 3_600;
+pub const MEMORY_SYNC_PEER_LIVE_WINDOW_SECS: u64 = 14 * 24 * 3_600;
+pub const MEMORY_SYNC_GC_BATCH_ROWS: usize = 512;
+pub const MEMORY_SYNC_VACUUM_PAGES: u32 = 512;
+pub const MEMORY_SYNC_SNAPSHOT_MAX_BYTES: u64 = 64 * 1024 * 1024;
+pub const MEMORY_SEARCH_DEFAULT_LIMIT: usize = 20;
+pub const MEMORY_SEARCH_MAX_LIMIT: usize = 100;
+pub const MEMORY_STATUS_DEBOUNCE_MS: u64 = 500;

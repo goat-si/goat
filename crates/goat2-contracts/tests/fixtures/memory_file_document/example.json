@@ -1,0 +1,28 @@
+{
+  "path": "projects/goat2.md",
+  "kind": "project",
+  "content": "# GOAT 2\n\n- Uses Rust host and React web UI.\n",
+  "revision": "rev-002",
+  "bytes": 45,
+  "updatedAt": "2026-12-01T12:05:00Z",
+  "synced": true,
+  "virtualMerged": false,
+  "history": [
+    {
+      "revision": "rev-001",
+      "at": "2026-12-01T11:55:00Z",
+      "actor": "user",
+      "source": "thread:thr-1#msg-1",
+      "content": "# GOAT 2\n"
+    },
+    {
+      "revision": "rev-002",
+      "previousRevision": "rev-001",
+      "at": "2026-12-01T12:05:00Z",
+      "actor": "agent:codex",
+      "source": "thread:thr-1#msg-2",
+      "content": "# GOAT 2\n\n- Uses Rust host and React web UI.\n"
+    }
+  ],
+  "conflicts": []
+}

@@ -1,0 +1,10 @@
+{
+  "type": "memory_search",
+  "reqId": "req-mem-4",
+  "clientRequestId": "creq-mem-4",
+  "query": "Rust host",
+  "scope": "project",
+  "projectKey": "goat2",
+  "threadId": "thr-1",
+  "limit": 20
+}

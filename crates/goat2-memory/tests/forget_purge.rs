@@ -1,0 +1,262 @@
+use goat2_contracts::{MemoryHlc, MemoryOpKind, MemoryScope, MemorySyncOp, MemoryVersionVector};
+use goat2_memory::{
+    EditRequest, ForgetRequest, MemoryError, MemoryStore, MemoryStoreConfig, RememberRequest,
+    SearchRequest,
+};
+use tempfile::TempDir;
+
+#[test]
+fn forget_purges_all_layers_and_prevents_resurrection() {
+    let dir = TempDir::new().unwrap();
+    let mut store = MemoryStore::open(dir.path(), "dev-a").unwrap();
+
+    let sensitive = "User lives at 42 Secret Maple Lane";
+
+    // 1. Store via remember (writes MEMORY.md + today's episodic shard + .history + .index + sync_ops)
+    let rem = store
+        .remember(RememberRequest {
+            scope: MemoryScope::User,
+            text: sensitive.to_owned(),
+            memory_id: Some("addr-1".to_owned()),
+            project_key: None,
+            thread_id: None,
+            source_id: Some("t-1:m-9".to_owned()),
+            actor: "agent".to_owned(),
+            provenance: None,
+        })
+        .unwrap();
+
+    // Also add a second unrelated fact to MEMORY.md so MEMORY.md survives partially scrubbed
+    store
+        .remember(RememberRequest {
+            scope: MemoryScope::User,
+            text: "User prefers dark mode".to_owned(),
+            memory_id: Some("pref-dark".to_owned()),
+            project_key: None,
+            thread_id: None,
+            source_id: None,
+            actor: "agent".to_owned(),
+            provenance: None,
+        })
+        .unwrap();
+
+    // 2. Also write into a scoped page and a conflict file
+    store
+        .write_file(EditRequest {
+            path: "people/jun.md".to_owned(),
+            content: format!("# Jun\n- {sensitive}\n"),
+            base_revision: None,
+            require_base_if_exists: false,
+            allow_shrink: false,
+            actor: "tester".to_owned(),
+            source: None,
+        })
+        .unwrap();
+    store
+        .write_file(EditRequest {
+            path: "conflicts/people__jun.md/1000-0-dev-b.md".to_owned(),
+            content: format!("# Conflict\n- {sensitive}\n"),
+            base_revision: None,
+            require_base_if_exists: false,
+            allow_shrink: false,
+            actor: "tester".to_owned(),
+            source: None,
+        })
+        .unwrap();
+
+    // 3. Also buffer an out-of-order inbox op carrying the sensitive text
+    let buffered_op = MemorySyncOp {
+        op_id: "dev-z:5".to_owned(),
+        origin: "dev-z".to_owned(),
+        seq: 5,
+        hlc: MemoryHlc { ms: 2000, c: 0 },
+        path: "concepts/temp.md".to_owned(),
+        kind: MemoryOpKind::Put,
+        content_sha256: None,
+        body: Some(format!("- {sensitive}\n")),
+        forget_target: None,
+        base_hlc: None,
+        base_origin: None,
+    };
+    let batch = store.apply_remote_ops(&[buffered_op], 2000).unwrap();
+    assert_eq!(batch.buffered_ops, 1);
+
+    // Execute forget by sentence
+    let fg = store
+        .forget(ForgetRequest {
+            memory_id: None,
+            sentence: Some(sensitive.to_owned()),
+            source_id: None,
+            path: None,
+            actor: "user".to_owned(),
+            caller_thread_id: None,
+        })
+        .unwrap();
+    assert!(!fg.noop);
+    assert!(fg.removed_conflicts >= 1);
+    assert!(fg.scrubbed_history_entries >= 1);
+    assert!(fg.purged_ops >= 1);
+    assert!(fg.updated_files.iter().any(|p| p == "MEMORY.md"));
+    assert!(fg.removed_files.iter().any(|p| p == "people/jun.md"));
+
+    // Verify MEMORY.md kept the unrelated fact and removed the forgotten one
+    let mem = store.read_file("MEMORY.md", true).unwrap();
+    assert!(mem.content.contains("User prefers dark mode"));
+    assert!(!mem.content.contains(sensitive));
+    for h in mem.history.unwrap() {
+        assert!(
+            !h.content.contains(sensitive),
+            "history entry still contained forgotten sentence"
+        );
+    }
+
+    // Verify search finds zero hits for forgotten sentence
+    let search = store
+        .search(SearchRequest {
+            query: "Secret Maple Lane".to_owned(),
+            scope: None,
+            project_key: None,
+            thread_id: None,
+            limit: None,
+            time_budget_ms: None,
+            byte_budget: None,
+        })
+        .unwrap();
+    assert!(search.hits.is_empty());
+
+    // Verify sync journal no longer contains any Put/AppendEpisodic op with the sensitive text,
+    // AND does contain a synced Forget op!
+    let (ops, _) = store
+        .ops_since(&MemoryVersionVector::default(), 1000, 10 * 1024 * 1024)
+        .unwrap();
+    assert!(ops.iter().any(|op| op.kind == MemoryOpKind::Forget));
+    for op in &ops {
+        if op.kind != MemoryOpKind::Forget {
+            assert!(
+                !op.body.as_deref().unwrap_or("").contains(sensitive),
+                "unACKed op still contained forgotten sentence"
+            );
+        }
+    }
+
+    // Anti-resurrection: re-remembering or writing the forgotten sentence is refused!
+    let res_err = store
+        .remember(RememberRequest {
+            scope: MemoryScope::User,
+            text: sensitive.to_owned(),
+            memory_id: Some(rem.memory_id),
+            project_key: None,
+            thread_id: None,
+            source_id: None,
+            actor: "agent".to_owned(),
+            provenance: None,
+        })
+        .unwrap_err();
+    assert!(matches!(res_err, MemoryError::Forgotten { .. }));
+}
+
+#[test]
+fn forget_is_allowed_even_when_over_hard_file_cap() {
+    let dir = TempDir::new().unwrap();
+    let cfg = MemoryStoreConfig {
+        files_target_bytes: 2_000,
+        files_hard_bytes: 4_000,
+        ..Default::default()
+    };
+
+    let mut store = MemoryStore::open_with_config(dir.path(), "dev-a", cfg).unwrap();
+    store
+        .write_file(EditRequest {
+            path: "concepts/fill.md".to_owned(),
+            content: "x".repeat(3_500),
+            base_revision: None,
+            require_base_if_exists: false,
+            allow_shrink: false,
+            actor: "tester".to_owned(),
+            source: None,
+        })
+        .unwrap();
+
+    // Growing write that crosses hard cap is refused
+    assert!(matches!(
+        store.write_file(EditRequest {
+            path: "concepts/extra.md".to_owned(),
+            content: "y".repeat(1_000),
+            base_revision: None,
+            require_base_if_exists: false,
+            allow_shrink: false,
+            actor: "tester".to_owned(),
+            source: None,
+        }),
+        Err(MemoryError::BudgetExceeded { .. })
+    ));
+
+    // Forget is ALWAYS allowed even when at/over hard cap
+    let fg = store
+        .forget(ForgetRequest {
+            memory_id: None,
+            sentence: None,
+            source_id: None,
+            path: Some("concepts/fill.md".to_owned()),
+            actor: "user".to_owned(),
+            caller_thread_id: None,
+        })
+        .unwrap();
+    assert!(fg.removed_files.iter().any(|p| p == "concepts/fill.md"));
+}
+
+#[test]
+fn path_only_forget_purges_old_content_without_bricking_path() {
+    let dir = TempDir::new().unwrap();
+    let mut store = MemoryStore::open(dir.path(), "dev-a").unwrap();
+    let old_text = "# Memory\n\n- Old forgotten secret line.\n";
+    store
+        .write_file(EditRequest {
+            path: "MEMORY.md".to_owned(),
+            content: old_text.to_owned(),
+            base_revision: None,
+            require_base_if_exists: false,
+            allow_shrink: true,
+            actor: "user".to_owned(),
+            source: None,
+        })
+        .unwrap();
+
+    let fg = store
+        .forget(ForgetRequest {
+            path: Some("MEMORY.md".to_owned()),
+            actor: "user".to_owned(),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(fg.removed_files.iter().any(|p| p == "MEMORY.md"));
+    assert!(store.read_file("MEMORY.md", false).is_err());
+
+    // Exact old forgotten content is still blocked from resurrecting.
+    assert!(matches!(
+        store.write_file(EditRequest {
+            path: "MEMORY.md".to_owned(),
+            content: old_text.to_owned(),
+            base_revision: None,
+            require_base_if_exists: false,
+            allow_shrink: true,
+            actor: "user".to_owned(),
+            source: None,
+        }),
+        Err(MemoryError::Forgotten { .. })
+    ));
+
+    // Unrelated fresh writes to MEMORY.md still succeed!
+    let fresh = store
+        .write_file(EditRequest {
+            path: "MEMORY.md".to_owned(),
+            content: "# Memory\n\n- Brand new valid preference.\n".to_owned(),
+            base_revision: None,
+            require_base_if_exists: false,
+            allow_shrink: true,
+            actor: "user".to_owned(),
+            source: None,
+        })
+        .unwrap();
+    assert_eq!(fresh.path, "MEMORY.md");
+}

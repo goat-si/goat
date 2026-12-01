@@ -380,6 +380,8 @@ pub(crate) fn build_update_frame(
         agent_tool_listing,
         enable_agent_theme_writes: None,
         disabled_built_in_skills,
+        memory_enabled: None,
+        memory_sync_enabled: None,
     })
 }
 

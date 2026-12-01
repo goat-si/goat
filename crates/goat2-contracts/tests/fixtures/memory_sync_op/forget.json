@@ -1,0 +1,18 @@
+{
+  "opId": "dev-mac-studio:43",
+  "origin": "dev-mac-studio",
+  "seq": 43,
+  "hlc": {
+    "ms": 1796127001000,
+    "c": 0
+  },
+  "path": "tombstones/tomb-001.json",
+  "kind": "forget",
+  "forgetTarget": {
+    "tombstoneId": "tomb-001",
+    "memoryId": "mem-001",
+    "sentence": "Secret preference",
+    "sourceId": "src-001",
+    "path": "l1/preferences.md"
+  }
+}

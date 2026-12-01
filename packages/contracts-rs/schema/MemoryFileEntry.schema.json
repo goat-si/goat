@@ -1,0 +1,69 @@
+{
+  "$defs": {
+    "MemoryFileKind": {
+      "description": "Classification of a file inside the memory store.",
+      "enum": [
+        "l1",
+        "project",
+        "concept",
+        "agent",
+        "people",
+        "site",
+        "thread",
+        "episodic",
+        "conflict",
+        "tombstone"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Summary row for a file in the memory store.",
+  "properties": {
+    "bytes": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "hasConflict": {
+      "type": "boolean"
+    },
+    "kind": {
+      "$ref": "#/$defs/MemoryFileKind"
+    },
+    "path": {
+      "type": "string"
+    },
+    "provenance": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "revision": {
+      "type": "string"
+    },
+    "synced": {
+      "type": "boolean"
+    },
+    "updatedAt": {
+      "type": "string"
+    },
+    "virtualMerged": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "path",
+    "kind",
+    "bytes",
+    "revision",
+    "updatedAt",
+    "synced",
+    "virtualMerged",
+    "hasConflict"
+  ],
+  "title": "MemoryFileEntry",
+  "type": "object"
+}

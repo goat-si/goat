@@ -1,0 +1,26 @@
+{
+  "type": "snapshot_chunk",
+  "snapshotId": "snap-001",
+  "seq": 0,
+  "totalChunks": 1,
+  "files": [
+    {
+      "path": "l1/profile.md",
+      "hlc": {
+        "ms": 1796127000000,
+        "c": 0
+      },
+      "origin": "dev-mac-studio",
+      "revision": "rev-001",
+      "content": "# Profile\n"
+    }
+  ],
+  "forgottenLines": [
+    "tomb-001"
+  ],
+  "vector": {
+    "entries": {
+      "dev-mac-studio": 42
+    }
+  }
+}

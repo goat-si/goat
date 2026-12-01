@@ -1,0 +1,438 @@
+[
+  {
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "path": "memory.search",
+    "name": "goat_memory_search",
+    "aliases": [
+      "memory.recall",
+      "goat_memory_recall",
+      "memory_recall",
+      "memory_search"
+    ],
+    "summary": "Search GOAT memory files with exact matching and FTS5 ranking.",
+    "description": "Search GOAT's markdown memory files using exact scan first and SQLite FTS5 BM25 ranking with Hangul particle-aware query rules. Results include path, line range, excerpt, match kind, and an incomplete flag whenever the index is building or a scan budget is hit.",
+    "guide": "Call memory.search (or alias memory.recall) with {query} before asking the user to repeat context. Check incomplete:true — partial coverage never proves absence. Filter by scope (user|project|thread), projectKey, or threadId as needed.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["user", "project", "thread"]
+        },
+        "projectKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "threadId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      },
+      "required": ["query"],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "query": { "type": "string" },
+        "hits": { "type": "array" },
+        "incomplete": { "type": "boolean" },
+        "incompleteReasons": { "type": "array" },
+        "scannedFiles": { "type": "integer" }
+      },
+      "required": ["query", "hits", "incomplete", "incompleteReasons", "scannedFiles"]
+    },
+    "examples": [
+      {
+        "title": "Search GOAT memory for a preference or decision",
+        "args": {
+          "query": "deployment checklist"
+        }
+      }
+    ]
+  },
+  {
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "path": "memory.read",
+    "name": "goat_memory_read",
+    "aliases": ["memory_read"],
+    "summary": "Read one GOAT memory markdown file and its current revision.",
+    "description": "Read a GOAT memory file by relative path (for example MEMORY.md, USER.md, projects/<repoKey>.md, or episodic/YYYY-MM-DD.md). Returns content, sha256 revision for optimistic concurrency edits, conflict paths, and optional change history.",
+    "guide": "Read a memory file before editing it with memory.edit so you have its current revision. Pass includeHistory:true to inspect previous revisions.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "includeHistory": {
+          "type": "boolean"
+        }
+      },
+      "required": ["path"],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "path": { "type": "string" },
+        "kind": { "type": "string" },
+        "content": { "type": "string" },
+        "revision": { "type": "string" },
+        "bytes": { "type": "integer" },
+        "updatedAt": { "type": "string" },
+        "synced": { "type": "boolean" },
+        "virtualMerged": { "type": "boolean" },
+        "conflicts": { "type": "array" }
+      },
+      "required": ["path", "kind", "content", "revision", "bytes", "updatedAt", "synced", "virtualMerged", "conflicts"]
+    },
+    "examples": [
+      {
+        "title": "Read the L1 memory summary file",
+        "args": {
+          "path": "MEMORY.md"
+        }
+      }
+    ]
+  },
+  {
+    "effect": "write",
+    "requires": "either",
+    "hostRoutable": false,
+    "annotations": {
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "path": "memory.edit",
+    "name": "goat_memory_edit",
+    "aliases": ["memory_edit"],
+    "summary": "Edit or create a GOAT memory file with optimistic concurrency checks.",
+    "description": "Write UTF-8 markdown to a GOAT memory path. Enforces sha256 baseRevision optimistic concurrency (returning memory_conflict with the current revision and content on mismatch), per-file size caps, secret refusal, shrink protection (>50% drop on >4 KiB files unless allowShrink is true), and storage budgets.",
+    "guide": "Read the file first with memory.read and pass its revision as baseRevision. On memory_conflict, merge with the returned currentContent and retry.",
+    "capability": "none",
+    "capabilityReason": "Memory writes are authorized server-side by LaunchMemoryCeiling and HostSettings::memory_enabled.",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "memory.read",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "content": {
+          "type": "string"
+        },
+        "baseRevision": {
+          "type": ["string", "null"]
+        },
+        "allowShrink": {
+          "type": "boolean"
+        },
+        "sourceId": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["path", "content", "clientRequestId"],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "path": { "type": "string" },
+        "revision": { "type": "string" },
+        "bytes": { "type": "integer" },
+        "created": { "type": "boolean" }
+      },
+      "required": ["path", "revision", "bytes", "created"]
+    },
+    "examples": [
+      {
+        "title": "Create or update a concept memory page",
+        "args": {
+          "path": "concepts/release-process.md",
+          "content": "# Release Process\n\nAlways run the Tier-2 Rust gate before pushing.\n",
+          "clientRequestId": "mem-edit-1"
+        }
+      }
+    ]
+  },
+  {
+    "effect": "write",
+    "requires": "either",
+    "hostRoutable": false,
+    "annotations": {
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "path": "memory.remember",
+    "name": "goat_memory_remember",
+    "aliases": ["memory_remember"],
+    "summary": "Save a lasting fact, preference, or decision to GOAT memory.",
+    "description": "Append or replace (when memoryId is supplied) a structured memory entry in user, project, or thread scope. Refuses secrets, respects tombstones in forgotten.jsonl, and appends synced user/project entries to today's per-device episodic shard.",
+    "guide": "Use scope:user for lasting cross-project preferences, scope:project (with projectKey) for repository facts, or scope:thread for thread-local notes that never sync across devices. Pass memoryId to update an existing memory in place.",
+    "capability": "none",
+    "capabilityReason": "Memory writes are authorized server-side by LaunchMemoryCeiling and HostSettings::memory_enabled.",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "memory.search",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "scope": {
+          "type": "string",
+          "enum": ["user", "project", "thread"]
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16384
+        },
+        "memoryId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "projectKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "sourceId": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "provenance": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["scope", "text", "clientRequestId"],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "memoryId": { "type": "string" },
+        "path": { "type": "string" },
+        "revision": { "type": "string" },
+        "scope": { "type": "string" },
+        "replaced": { "type": "boolean" }
+      },
+      "required": ["memoryId", "path", "revision", "scope", "replaced"]
+    },
+    "examples": [
+      {
+        "title": "Remember a lasting user preference",
+        "args": {
+          "scope": "user",
+          "text": "Prefer concise status summaries with exact command proofs.",
+          "clientRequestId": "mem-remember-1"
+        }
+      }
+    ]
+  },
+  {
+    "effect": "destructive",
+    "requires": "either",
+    "hostRoutable": false,
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "path": "memory.forget",
+    "name": "goat_memory_forget",
+    "aliases": ["memory_forget"],
+    "summary": "Permanently forget matching memory entries across files, history, index, and sync state.",
+    "description": "Purges matching memory content across L1 files, scoped pages, episodic shards, conflict files, revert history (.history), FTS5 search index, and unACKed sync journal/inbox ops, and appends a permanent synced tombstone to forgotten.jsonl. Always permitted even when storage exceeds the hard budget.",
+    "guide": "Supply at least one of memoryId, sentence, sourceId, or path. Forgotten entries are permanently tombstoned so peers remove them on sync and they do not resurrect.",
+    "capability": "none",
+    "capabilityReason": "Memory forgets are authorized server-side by LaunchMemoryCeiling and HostSettings::memory_enabled.",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "memory.search",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "memoryId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "sentence": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "sourceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["clientRequestId"],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "tombstoneId": { "type": "string" },
+        "removedFiles": { "type": "array" },
+        "updatedFiles": { "type": "array" },
+        "scrubbedHistoryEntries": { "type": "integer" },
+        "purgedOps": { "type": "integer" },
+        "removedConflicts": { "type": "integer" },
+        "noop": { "type": "boolean" }
+      },
+      "required": ["tombstoneId", "removedFiles", "updatedFiles", "scrubbedHistoryEntries", "purgedOps", "removedConflicts", "noop"]
+    },
+    "examples": [
+      {
+        "title": "Forget a memory by its memoryId",
+        "args": {
+          "memoryId": "mem-example-1",
+          "clientRequestId": "mem-forget-1"
+        }
+      }
+    ]
+  },
+  {
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "path": "memory.source",
+    "name": "goat_memory_source",
+    "aliases": ["memory_source"],
+    "summary": "Inspect recorded source references and provenance for a GOAT memory file.",
+    "description": "Returns source citations (sourceId, threadId, messageId, line, excerpt) extracted from a memory file's frontmatter and structured memory markers.",
+    "guide": "Pass the relative memory file path returned by memory.search or memory.read to inspect its provenance and source links.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "required": ["path"],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "path": { "type": "string" },
+        "revision": { "type": "string" },
+        "sources": { "type": "array" }
+      },
+      "required": ["path", "revision", "sources"]
+    },
+    "examples": [
+      {
+        "title": "Inspect source provenance for MEMORY.md",
+        "args": {
+          "path": "MEMORY.md"
+        }
+      }
+    ]
+  },
+  {
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "path": "memory.status",
+    "name": "goat_memory_status",
+    "aliases": [
+      "memory.sync_status",
+      "goat_memory_sync_status",
+      "memory_status",
+      "memory_sync_status"
+    ],
+    "summary": "Read GOAT memory storage budgets, FTS5 index health, and Pen 2 sync peer status.",
+    "description": "Returns enabled/syncEnabled flags, file/conflict/tombstone counts, FTS5 index state, storage budgets (files, history, index, sync journal, inbox), and per-peer Pen 2 memory sync status.",
+    "guide": "Call with {} to check whether memory and multi-device sync are enabled, healthy, and within budget.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "syncEnabled": { "type": "boolean" },
+        "deviceId": { "type": "string" },
+        "fileCount": { "type": "integer" },
+        "conflictCount": { "type": "integer" },
+        "tombstoneCount": { "type": "integer" },
+        "indexState": { "type": "string" },
+        "budget": { "type": "object" },
+        "sync": { "type": "object" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["enabled", "syncEnabled", "deviceId", "fileCount", "conflictCount", "tombstoneCount", "indexState", "budget", "sync", "updatedAt"]
+    },
+    "examples": [
+      {
+        "title": "Check memory storage and Pen 2 sync status",
+        "args": {}
+      }
+    ]
+  }
+]

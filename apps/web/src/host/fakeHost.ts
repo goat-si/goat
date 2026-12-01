@@ -674,6 +674,9 @@ export class FakeHost implements Transport {
       case "permission_guide_reply":
       case "screen_tab_event":
         return;
+      // Memory frames are answered by the memory scene above, before this switch.
+      case "subscribe_memory":
+        return;
       default:
         this.command(frame);
     }
@@ -1638,6 +1641,15 @@ export class FakeHost implements Transport {
         return this.unavailable("fake_host_unsupported", "unavailable", "The demo host does not serve mark_read.");
       case "list_bot_notes":
       case "write_bot_notes":
+      // Memory commands are answered by the memory scene in send(), before they reach here.
+      case "memory_list_files":
+      case "memory_read_file":
+      case "memory_write_file":
+      case "memory_search":
+      case "memory_forget":
+      case "memory_sync_now":
+      case "memory_compact":
+      case "memory_rebuild_index":
         // Not simulated: the demo host says so instead of pretending the command worked.
         return this.unavailable("fake_host_unsupported", "unavailable", `The demo host does not serve ${frame.type}.`);
     }

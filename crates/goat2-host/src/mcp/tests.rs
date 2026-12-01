@@ -548,6 +548,34 @@ impl McpHost for Fake {
         self.routes.lock().unwrap().push("origin.report");
         SurfaceResult::ok(json!({}))
     }
+    async fn memory_search(&self, _: &api::Caller, _: api::MemorySearchArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("memory.search");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn memory_read(&self, _: &api::Caller, _: api::MemoryReadArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("memory.read");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn memory_edit(&self, _: &api::Caller, _: api::MemoryEditArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("memory.edit");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn memory_remember(&self, _: &api::Caller, _: api::MemoryRememberArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("memory.remember");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn memory_forget(&self, _: &api::Caller, _: api::MemoryForgetArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("memory.forget");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn memory_source(&self, _: &api::Caller, _: api::MemorySourceArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("memory.source");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn memory_status(&self, _: &api::Caller, _: api::MemoryStatusArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("memory.status");
+        SurfaceResult::ok(json!({}))
+    }
     async fn thread_list(&self, _: &api::Caller, _: api::ThreadListArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("thread.list");
         SurfaceResult::ok(json!({}))
@@ -1415,6 +1443,15 @@ fn registry_examples_decode() {
                 "task.create" => serde_json::from_value::<api::TaskCreateArgs>(a).map(|_| ()),
                 "thread.status" => serde_json::from_value::<api::ThreadStatusArgs>(a).map(|_| ()),
                 "origin.report" => serde_json::from_value::<api::OriginReportArgs>(a).map(|_| ()),
+                "memory.search" => serde_json::from_value::<api::MemorySearchArgs>(a).map(|_| ()),
+                "memory.read" => serde_json::from_value::<api::MemoryReadArgs>(a).map(|_| ()),
+                "memory.edit" => serde_json::from_value::<api::MemoryEditArgs>(a).map(|_| ()),
+                "memory.remember" => {
+                    serde_json::from_value::<api::MemoryRememberArgs>(a).map(|_| ())
+                }
+                "memory.forget" => serde_json::from_value::<api::MemoryForgetArgs>(a).map(|_| ()),
+                "memory.source" => serde_json::from_value::<api::MemorySourceArgs>(a).map(|_| ()),
+                "memory.status" => serde_json::from_value::<api::MemoryStatusArgs>(a).map(|_| ()),
                 "thread.send" => serde_json::from_value::<api::ThreadSendArgs>(a).map(|_| ()),
                 "worktree.list" => serde_json::from_value::<api::WorktreeListArgs>(a).map(|_| ()),
                 "thread.send_attachments" => {
@@ -1742,6 +1779,13 @@ fn registry_schema_fields_match_structs() {
             }
             "bot.notes_read" => fields::<api::BotNotesReadArgs>(e),
             "bot.notes_change" => fields::<api::BotNotesChangeArgs>(e),
+            "memory.search" => fields::<api::MemorySearchArgs>(e),
+            "memory.read" => fields::<api::MemoryReadArgs>(e),
+            "memory.edit" => fields::<api::MemoryEditArgs>(e),
+            "memory.remember" => fields::<api::MemoryRememberArgs>(e),
+            "memory.forget" => fields::<api::MemoryForgetArgs>(e),
+            "memory.source" => fields::<api::MemorySourceArgs>(e),
+            "memory.status" => fields::<api::MemoryStatusArgs>(e),
             "operation.read" => fields::<operations::ReadArgs>(e),
             "operation.wait" => fields::<operations::WaitArgs>(e),
             "operation.cancel" => fields::<operations::CancelArgs>(e),
@@ -1881,7 +1925,14 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "machine.status"
                 | "machine.connect"
                 | "machine.trust"
-                | "machine.forget" => {
+                | "machine.forget"
+                | "memory.search"
+                | "memory.read"
+                | "memory.edit"
+                | "memory.remember"
+                | "memory.forget"
+                | "memory.source"
+                | "memory.status" => {
                     assert_eq!(result["status"], "ok", "{path}: {result}");
                     assert_eq!(result["value"], json!({}), "{path}: {result}");
                     assert_eq!(&recorded[before..], &[path]);

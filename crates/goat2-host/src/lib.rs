@@ -40,6 +40,7 @@ pub mod lifecycle;
 pub mod logging;
 pub mod mcp;
 pub mod mcp_servers;
+pub mod memory;
 pub mod pen_links;
 pub mod pen_service;
 pub mod phone_pairing;

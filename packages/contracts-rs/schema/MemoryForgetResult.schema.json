@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Result of forgetting a memory target and emitting a tombstone.",
+  "properties": {
+    "noop": {
+      "type": "boolean"
+    },
+    "purgedOps": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "removedConflicts": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "removedFiles": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "scrubbedHistoryEntries": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "tombstoneId": {
+      "type": "string"
+    },
+    "updatedFiles": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "tombstoneId",
+    "scrubbedHistoryEntries",
+    "purgedOps",
+    "removedConflicts",
+    "noop"
+  ],
+  "title": "MemoryForgetResult",
+  "type": "object"
+}

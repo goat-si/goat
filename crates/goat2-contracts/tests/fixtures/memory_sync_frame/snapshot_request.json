@@ -1,0 +1,8 @@
+{
+  "type": "snapshot_request",
+  "sinceVector": {
+    "entries": {
+      "dev-mac-studio": 5
+    }
+  }
+}

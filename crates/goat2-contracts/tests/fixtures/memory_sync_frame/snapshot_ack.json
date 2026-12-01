@@ -1,0 +1,9 @@
+{
+  "type": "snapshot_ack",
+  "snapshotId": "snap-001",
+  "vector": {
+    "entries": {
+      "dev-mac-studio": 42
+    }
+  }
+}

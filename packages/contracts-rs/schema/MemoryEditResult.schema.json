@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Result of creating or editing a memory file.",
+  "properties": {
+    "bytes": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "created": {
+      "type": "boolean"
+    },
+    "path": {
+      "type": "string"
+    },
+    "previousRevision": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "revision": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "path",
+    "revision",
+    "bytes",
+    "created"
+  ],
+  "title": "MemoryEditResult",
+  "type": "object"
+}

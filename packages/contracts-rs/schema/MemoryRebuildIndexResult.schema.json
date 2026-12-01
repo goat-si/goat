@@ -1,0 +1,40 @@
+{
+  "$defs": {
+    "MemoryIndexState": {
+      "description": "State of the derived full-text memory index.",
+      "enum": [
+        "ready",
+        "building",
+        "stale",
+        "error"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Result of rebuilding the derived memory FTS index.",
+  "properties": {
+    "durationMs": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "indexState": {
+      "$ref": "#/$defs/MemoryIndexState"
+    },
+    "indexedFiles": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "indexedFiles",
+    "durationMs",
+    "indexState"
+  ],
+  "title": "MemoryRebuildIndexResult",
+  "type": "object"
+}

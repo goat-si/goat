@@ -1,0 +1,132 @@
+{
+  "$defs": {
+    "MemorySyncPeerState": {
+      "description": "Current synchronization state for one Pen peer.",
+      "enum": [
+        "idle",
+        "connecting",
+        "syncing",
+        "caught_up",
+        "snapshot_required",
+        "error",
+        "disabled"
+      ],
+      "type": "string"
+    },
+    "MemorySyncPeerStatus": {
+      "description": "Status summary for one known memory sync peer.",
+      "properties": {
+        "deviceId": {
+          "type": "string"
+        },
+        "lastError": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastSeenAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastSyncedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nodeId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pendingOps": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "snapshotNeeded": {
+          "type": "boolean"
+        },
+        "state": {
+          "$ref": "#/$defs/MemorySyncPeerState"
+        }
+      },
+      "required": [
+        "deviceId",
+        "state",
+        "pendingOps",
+        "snapshotNeeded"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Aggregate status of the local memory sync engine.",
+  "properties": {
+    "enabled": {
+      "type": "boolean"
+    },
+    "inboxOps": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "journalBytes": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "journalOps": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "localSeq": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "peers": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/MemorySyncPeerStatus"
+      },
+      "type": "array"
+    },
+    "protocolVersion": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "snapshotNeeded": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "enabled",
+    "protocolVersion",
+    "localSeq",
+    "journalOps",
+    "journalBytes",
+    "inboxOps",
+    "snapshotNeeded"
+  ],
+  "title": "MemorySyncStatusSnapshot",
+  "type": "object"
+}

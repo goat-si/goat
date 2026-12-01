@@ -121,6 +121,42 @@ fn client_ids_are_nonempty_and_bounded_in_utf16() {
             vec!["reqId", "clientRequestId"],
         ),
         (
+            json!({"type":"subscribe_memory","subId":"s"}),
+            vec!["subId"],
+        ),
+        (
+            json!({"type":"memory_list_files","reqId":"r","clientRequestId":"c"}),
+            vec!["reqId", "clientRequestId"],
+        ),
+        (
+            json!({"type":"memory_read_file","reqId":"r","clientRequestId":"c","path":"user/prefs.md"}),
+            vec!["reqId", "clientRequestId"],
+        ),
+        (
+            json!({"type":"memory_write_file","reqId":"r","clientRequestId":"c","path":"user/prefs.md","content":"# Prefs\n"}),
+            vec!["reqId", "clientRequestId"],
+        ),
+        (
+            json!({"type":"memory_search","reqId":"r","clientRequestId":"c","query":"rust"}),
+            vec!["reqId", "clientRequestId"],
+        ),
+        (
+            json!({"type":"memory_forget","reqId":"r","clientRequestId":"c","memoryId":"mem-1"}),
+            vec!["reqId", "clientRequestId"],
+        ),
+        (
+            json!({"type":"memory_sync_now","reqId":"r","clientRequestId":"c"}),
+            vec!["reqId", "clientRequestId"],
+        ),
+        (
+            json!({"type":"memory_compact","reqId":"r","clientRequestId":"c"}),
+            vec!["reqId", "clientRequestId"],
+        ),
+        (
+            json!({"type":"memory_rebuild_index","reqId":"r","clientRequestId":"c"}),
+            vec!["reqId", "clientRequestId"],
+        ),
+        (
             json!({"type":"respond_worktree_cleanup_preview","reqId":"r","clientRequestId":"c","previewId":"p","response":"seen"}),
             vec!["reqId", "clientRequestId"],
         ),

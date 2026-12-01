@@ -1,0 +1,41 @@
+{
+  "$defs": {
+    "MemoryScope": {
+      "description": "Scope of a remembered fact or search query.",
+      "enum": [
+        "user",
+        "project",
+        "thread"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Result of remembering a structured fact into memory.",
+  "properties": {
+    "memoryId": {
+      "type": "string"
+    },
+    "path": {
+      "type": "string"
+    },
+    "replaced": {
+      "type": "boolean"
+    },
+    "revision": {
+      "type": "string"
+    },
+    "scope": {
+      "$ref": "#/$defs/MemoryScope"
+    }
+  },
+  "required": [
+    "memoryId",
+    "path",
+    "revision",
+    "scope",
+    "replaced"
+  ],
+  "title": "MemoryRememberResult",
+  "type": "object"
+}

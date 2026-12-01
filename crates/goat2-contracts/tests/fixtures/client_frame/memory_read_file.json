@@ -1,0 +1,7 @@
+{
+  "type": "memory_read_file",
+  "reqId": "req-mem-2",
+  "clientRequestId": "creq-mem-2",
+  "path": "projects/goat2.md",
+  "includeHistory": true
+}

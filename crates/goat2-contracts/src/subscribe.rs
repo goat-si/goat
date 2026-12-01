@@ -848,6 +848,24 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "bool")]
         computer_use_enabled: Option<bool>,
+        /// Sets [crate::HostSettings::memory_enabled]. Absent leaves it; null is invalid.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        memory_enabled: Option<bool>,
+        /// Sets [crate::HostSettings::memory_sync_enabled]. Absent leaves it; null is invalid.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        memory_sync_enabled: Option<bool>,
         /// Sets [crate::HostSettings::new_worktrees_start_from_origin]. Absent leaves it as it is;
         /// null is invalid.
         #[serde(
@@ -3041,6 +3059,130 @@ pub enum ClientFrame {
         #[schemars(with = "u64")]
         surface_generation: Option<u64>,
     },
+    /// Subscribe to live memory subsystem and Pen memory sync status snapshots.
+    SubscribeMemory {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        sub_id: String,
+    },
+    /// List memory files in the local memory store.
+    MemoryListFiles {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        prefix: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        include_conflicts: Option<bool>,
+    },
+    /// Read one memory file document, optionally with revision history.
+    MemoryReadFile {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        include_history: Option<bool>,
+    },
+    /// Write or update a memory file with optimistic concurrency and shrink protection.
+    MemoryWriteFile {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        path: String,
+        content: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        base_revision: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        allow_shrink: Option<bool>,
+    },
+    /// Search memory files with optional scope, project, thread, and result limit filters.
+    MemorySearch {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        query: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        scope: Option<crate::MemoryScope>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        project_key: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        thread_id: Option<crate::ThreadId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        limit: Option<u32>,
+    },
+    /// Forget matching memory entries and emit a replicated tombstone.
+    MemoryForget {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        memory_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        sentence: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        source_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        path: Option<String>,
+    },
+    /// Trigger an immediate Pen memory sync round with all peers or one target device.
+    MemorySyncNow {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        device_id: Option<String>,
+    },
+    /// Compact the memory history, sync journal, and inbox storage.
+    MemoryCompact {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+    },
+    /// Rebuild the derived memory FTS search index from disk.
+    MemoryRebuildIndex {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+    },
 }
 
 impl ClientFrame {
@@ -3342,6 +3484,30 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::DeleteProviderInstance {
+                client_request_id, ..
+            }
+            | Self::MemoryListFiles {
+                client_request_id, ..
+            }
+            | Self::MemoryReadFile {
+                client_request_id, ..
+            }
+            | Self::MemoryWriteFile {
+                client_request_id, ..
+            }
+            | Self::MemorySearch {
+                client_request_id, ..
+            }
+            | Self::MemoryForget {
+                client_request_id, ..
+            }
+            | Self::MemorySyncNow {
+                client_request_id, ..
+            }
+            | Self::MemoryCompact {
+                client_request_id, ..
+            }
+            | Self::MemoryRebuildIndex {
                 client_request_id, ..
             } => Some(client_request_id),
             _ => None,
@@ -3698,6 +3864,38 @@ pub struct CommandValue {
     #[ts(optional, as = "Option<Vec<crate::StopAgentResult>>")]
     #[schemars(with = "Vec<crate::StopAgentResult>", length(max = 256))]
     pub stop_agents: Option<Vec<crate::StopAgentResult>>,
+    /// Result of `memory_list_files`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub memory_files: Option<Vec<crate::MemoryFileEntry>>,
+    /// Result of `memory_read_file`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub memory_file: Option<crate::MemoryFileDocument>,
+    /// Result of `memory_write_file`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub memory_edit: Option<crate::MemoryEditResult>,
+    /// Result of `memory_search`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub memory_search: Option<crate::MemorySearchResult>,
+    /// Result of `memory_forget`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub memory_forget: Option<crate::MemoryForgetResult>,
+    /// Result of `memory_sync_now`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub memory_status: Option<crate::MemoryStatusSnapshot>,
+    /// Result of `memory_compact`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub memory_compact: Option<crate::MemoryCompactResult>,
+    /// Result of `memory_rebuild_index`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub memory_rebuild_index: Option<crate::MemoryRebuildIndexResult>,
 }
 
 /// Failure class, v1 `AgentSurfaceErrorCode` (`agentSurface/envelope.ts`). The domain cause goes in
@@ -3808,6 +4006,11 @@ pub enum HostFrame {
     Fleet {
         sub_id: String,
         snapshot: crate::FleetSnapshot,
+    },
+    /// Live memory subsystem and Pen sync status snapshot, sent on subscribe and on change.
+    MemoryStatus {
+        sub_id: String,
+        status: crate::MemoryStatusSnapshot,
     },
     /// Whole, live, non-persisted host status snapshot.
     HostStatus {

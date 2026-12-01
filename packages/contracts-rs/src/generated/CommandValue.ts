@@ -19,6 +19,14 @@ import type { McpAppCallToolResult } from "./McpAppCallToolResult.ts";
 import type { McpAppReadResourceResult } from "./McpAppReadResourceResult.ts";
 import type { McpAppToolInfo } from "./McpAppToolInfo.ts";
 import type { McpServerConfig } from "./McpServerConfig.ts";
+import type { MemoryCompactResult } from "./MemoryCompactResult.ts";
+import type { MemoryEditResult } from "./MemoryEditResult.ts";
+import type { MemoryFileDocument } from "./MemoryFileDocument.ts";
+import type { MemoryFileEntry } from "./MemoryFileEntry.ts";
+import type { MemoryForgetResult } from "./MemoryForgetResult.ts";
+import type { MemoryRebuildIndexResult } from "./MemoryRebuildIndexResult.ts";
+import type { MemorySearchResult } from "./MemorySearchResult.ts";
+import type { MemoryStatusSnapshot } from "./MemoryStatusSnapshot.ts";
 import type { PhoneInvite } from "./PhoneInvite.ts";
 import type { Project } from "./Project.ts";
 import type { ProjectCreateResult } from "./ProjectCreateResult.ts";
@@ -196,4 +204,36 @@ projectOpened?: ProjectOpened,
  * `stop_agents`: one result per target, in request order. Absent for every other command;
  * never null.
  */
-stopAgents?: Array<StopAgentResult>, };
+stopAgents?: Array<StopAgentResult>,
+/**
+ * Result of `memory_list_files`.
+ */
+memoryFiles?: Array<MemoryFileEntry>,
+/**
+ * Result of `memory_read_file`.
+ */
+memoryFile?: MemoryFileDocument,
+/**
+ * Result of `memory_write_file`.
+ */
+memoryEdit?: MemoryEditResult,
+/**
+ * Result of `memory_search`.
+ */
+memorySearch?: MemorySearchResult,
+/**
+ * Result of `memory_forget`.
+ */
+memoryForget?: MemoryForgetResult,
+/**
+ * Result of `memory_sync_now`.
+ */
+memoryStatus?: MemoryStatusSnapshot,
+/**
+ * Result of `memory_compact`.
+ */
+memoryCompact?: MemoryCompactResult,
+/**
+ * Result of `memory_rebuild_index`.
+ */
+memoryRebuildIndex?: MemoryRebuildIndexResult, };

@@ -32,7 +32,13 @@ pub const MESH_MIN_PROTOCOL: u32 = 1;
 
 /// What this host can serve a peer (an open set; a peer reads a missing flag as not supported).
 pub const MESH_CAP_REMOTE_DISPATCH: &str = "remote_dispatch/1";
-pub const MESH_CAPABILITIES: [&str; 3] = ["cards", "host_status", MESH_CAP_REMOTE_DISPATCH];
+pub const MESH_CAP_MEMORY_SYNC: &str = goat2_mesh::memory_sync::MESH_CAP_MEMORY_SYNC;
+pub const MESH_CAPABILITIES: [&str; 4] = [
+    "cards",
+    "host_status",
+    MESH_CAP_REMOTE_DISPATCH,
+    MESH_CAP_MEMORY_SYNC,
+];
 
 /// This host's mesh_hello.
 pub fn this_hello() -> goat2_contracts::MeshHello {
@@ -180,6 +186,9 @@ pub fn build_peer_host_status(
 /// The peer router's authenticated remote-dispatch RPC path (Pen 2 streams only).
 pub const PEER_RPC_PATH: &str = "/mesh/rpc";
 
+/// The peer router's authenticated Pen 2 multi-device memory sync path (never on UI listener).
+pub const PEER_MEMORY_PATH: &str = "/mesh/memory";
+
 /// A caller Pen proved: its node id and name (the host maps the node id to its device id, never replacing it).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Peer {
@@ -193,6 +202,7 @@ pub enum PeerCapability {
     ReadCards,
     ReadHostStatus,
     RemoteDispatch,
+    MemorySync,
 }
 
 /// The one place that decides what a peer may do: today any other member of this mesh (same owner's devices,
@@ -229,7 +239,8 @@ impl PeerAccess {
         match capability {
             PeerCapability::ReadCards
             | PeerCapability::ReadHostStatus
-            | PeerCapability::RemoteDispatch => {
+            | PeerCapability::RemoteDispatch
+            | PeerCapability::MemorySync => {
                 node_id != self.self_id && self.members.borrow().contains(node_id)
             }
         }
@@ -374,10 +385,49 @@ pub fn peer_router(host: Arc<dyn WsHost>, access: Arc<PeerAccess>, options: WsOp
             axum::routing::get(upgrade_host_status),
         )
         .route(PEER_RPC_PATH, axum::routing::get(upgrade_rpc))
+        .route(PEER_MEMORY_PATH, axum::routing::get(upgrade_memory))
         .with_state(PeerApp {
             host,
             access,
             options,
+        })
+}
+
+async fn upgrade_memory(
+    State(app): State<PeerApp>,
+    ConnectInfo(PeerAddr(peer)): ConnectInfo<PeerAddr>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if !app
+        .access
+        .peer_may(&peer.node_id, PeerCapability::MemorySync)
+    {
+        return axum::http::StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(memory) = app.host.memory() else {
+        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    if !memory.is_sync_enabled() {
+        return axum::http::StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(machine) = app.host.this_machine() else {
+        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let members = app.access.members.subscribe();
+    let access = app.access.clone();
+    let expected_device_id = app.host.peer_device_id(&peer.node_id);
+    ws.max_message_size(goat2_contracts::limits::HOST_FRAME_MAX_BYTES)
+        .max_frame_size(goat2_contracts::limits::HOST_FRAME_MAX_BYTES)
+        .on_upgrade(move |socket| {
+            crate::memory::peer::serve_peer_memory_connection(
+                socket,
+                memory,
+                access,
+                members,
+                peer,
+                machine,
+                expected_device_id,
+            )
         })
 }
 

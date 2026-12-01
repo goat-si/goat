@@ -608,6 +608,34 @@ async fn dispatch(
             host.origin_report(caller, decode!(args, e, api::OriginReportArgs))
                 .await
         }
+        "memory.search" => {
+            host.memory_search(caller, decode!(args, e, api::MemorySearchArgs))
+                .await
+        }
+        "memory.read" => {
+            host.memory_read(caller, decode!(args, e, api::MemoryReadArgs))
+                .await
+        }
+        "memory.edit" => {
+            host.memory_edit(caller, decode!(args, e, api::MemoryEditArgs))
+                .await
+        }
+        "memory.remember" => {
+            host.memory_remember(caller, decode!(args, e, api::MemoryRememberArgs))
+                .await
+        }
+        "memory.forget" => {
+            host.memory_forget(caller, decode!(args, e, api::MemoryForgetArgs))
+                .await
+        }
+        "memory.source" => {
+            host.memory_source(caller, decode!(args, e, api::MemorySourceArgs))
+                .await
+        }
+        "memory.status" => {
+            host.memory_status(caller, decode!(args, e, api::MemoryStatusArgs))
+                .await
+        }
         "thread.fork" => {
             host.thread_fork(caller, decode!(args, e, api::ThreadForkArgs))
                 .await

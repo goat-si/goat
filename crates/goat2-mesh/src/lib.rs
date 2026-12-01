@@ -7,5 +7,6 @@
 pub mod cards;
 pub mod connect;
 pub mod link;
+pub mod memory_sync;
 pub mod pen;
 pub mod remote;

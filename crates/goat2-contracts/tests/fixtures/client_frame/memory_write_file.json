@@ -1,0 +1,9 @@
+{
+  "type": "memory_write_file",
+  "reqId": "req-mem-3",
+  "clientRequestId": "creq-mem-3",
+  "path": "projects/goat2.md",
+  "content": "# GOAT 2\n",
+  "baseRevision": "rev-002",
+  "allowShrink": false
+}

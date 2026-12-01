@@ -3096,6 +3096,20 @@ impl Actor {
                     })
                     .await
                     .unwrap_or_default();
+                    let memory_block = match host.inner.store.card(&spec.thread_id) {
+                        Some(card) => {
+                            let memory_ceiling = host.inner.memory.thread_ceiling(&spec.thread_id);
+                            crate::memory::context::session_memory_block(
+                                &host.inner.memory,
+                                settings.memory_enabled,
+                                &card.kind,
+                                memory_ceiling,
+                            )
+                            .await
+                        }
+                        // Fail closed when the thread card is missing.
+                        None => None,
+                    };
                     let instr_ctx = super::instructions::SessionInstructionsContext {
                         has_goat_tools,
                         harness: super::instructions::harness_label(&driver),
@@ -3118,6 +3132,7 @@ impl Actor {
                             .built_in_skills
                             .iter()
                             .any(|s| s == "computer-use"),
+                        memory_block,
                     };
                     spec.instructions = Some(crate::engine::Instructions {
                         append_system_prompt: Some(

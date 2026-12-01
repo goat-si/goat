@@ -1,0 +1,9 @@
+{
+  "type": "memory_forget",
+  "reqId": "req-mem-5",
+  "clientRequestId": "creq-mem-5",
+  "memoryId": "mem-001",
+  "sentence": "Secret preference",
+  "sourceId": "src-001",
+  "path": "l1/preferences.md"
+}

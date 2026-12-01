@@ -1,0 +1,17 @@
+{
+  "type": "hello",
+  "protocolVersion": 1,
+  "deviceId": "dev-mac-studio",
+  "vector": {
+    "entries": {
+      "dev-mac-studio": 42,
+      "dev-mbp": 19
+    }
+  },
+  "floorVector": {
+    "entries": {
+      "dev-mac-studio": 10
+    }
+  },
+  "snapshotNeeded": false
+}
