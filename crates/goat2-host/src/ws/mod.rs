@@ -5175,6 +5175,9 @@ mod tests {
             .append(
                 &ThreadId::from("t"),
                 vec![LogEvent::InputAccepted(goat2_contracts::InputAccepted {
+                    created_by: None,
+                    sender_thread_id: None,
+                    creation_source: None,
                     input_id: goat2_contracts::InputId::new("in_large"),
                     from: goat2_contracts::InputSource::User,
                     kind: None,

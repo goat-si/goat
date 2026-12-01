@@ -1,0 +1,67 @@
+{
+  "at": "2026-11-28T10:00:00Z",
+  "card": {
+    "appliedSeq": 1,
+    "botId": null,
+    "cardSeq": 1,
+    "children": {
+      "running": 1,
+      "total": 1
+    },
+    "engine": {
+      "providerInstanceId": "codex",
+      "modelSelection": {
+        "instanceId": "codex",
+        "model": "example"
+      },
+      "runtimeMode": "auto",
+      "cwd": "example"
+    },
+    "engineRef": null,
+    "epoch": "example",
+    "followUpMode": "steer",
+    "id": "example",
+    "kind": "bot",
+    "needsYou": null,
+    "parent": null,
+    "projectId": null,
+    "status": "queued",
+    "title": "example",
+    "updatedAt": "2026-11-28T10:00:00Z",
+    "latestAnswerExcerpt": "example",
+    "archivedAt": null
+  },
+  "fold": {
+    "activeRunId": null,
+    "activeRunInputIds": [],
+    "activeRunReachedEngine": true,
+    "counters": {
+      "inputs": 1,
+      "items": 1,
+      "runs": 1
+    },
+    "heldInputs": [],
+    "lastRunOutcome": null,
+    "openRequests": [],
+    "queuedInputs": [
+      {
+        "inputId": "example",
+        "text": "example",
+        "mode": "steer",
+        "source": {
+          "kind": "user"
+        },
+        "createdBy": "agent",
+        "senderThreadId": "thread-1",
+        "creationSource": null
+      }
+    ],
+    "runningChildIds": [],
+    "startingInputIds": [
+      "example"
+    ]
+  },
+  "seq": 1,
+  "type": "checkpoint",
+  "v": 1
+}

@@ -1235,6 +1235,14 @@
           "description": "Idempotency key, kept so the host dedupes across restarts. Host-generated for child and\nsystem inputs.",
           "type": "string"
         },
+        "createdBy": {
+          "$ref": "#/$defs/Actor",
+          "description": "Lane E's host slice sets these from its authenticated caller (including the MCP session's\nthread), never from a UI client; today's host leaves them absent. `from` remains the input\nsource; these fields identify who inside it sent the input. Lane E adds the sender note\nonly to engine text, never logged text: when `createdBy` is `agent` and `senderThreadId` is\npresent, `[GOAT: the agent in GOAT thread \"<id>\" sent this message, not the user.]`; otherwise\nwhen `createdBy` is `agent` and `creationSource` is `mcp`,\n`[GOAT: this message came through GOAT's tools, not from the user typing in this chat.]`.\nA leading slash command or $skill receives no note (v1 LEADING_COMMAND)."
+        },
+        "creationSource": {
+          "$ref": "#/$defs/CreationSource",
+          "description": "Authenticated caller's source; `mcp` denotes an agent tool call."
+        },
         "from": {
           "$ref": "#/$defs/InputSource"
         },
@@ -1252,6 +1260,10 @@
           "description": "Keyed digest of canonical source, target and requested run arguments.",
           "pattern": "^[0-9a-f]{64}$",
           "type": "string"
+        },
+        "senderThreadId": {
+          "$ref": "#/$defs/ThreadId",
+          "description": "The sending agent's own authenticated thread, including a parent thread.send or user.send."
         },
         "source": {
           "$ref": "#/$defs/MergeBackSource",
@@ -2214,11 +2226,21 @@
           },
           "type": "array"
         },
+        "createdBy": {
+          "$ref": "#/$defs/Actor",
+          "description": "Lane A's store slice copies these from `input.accepted` and keeps them through checkpoints\nand compaction so a queued input delivered after a restart still gets its sender note.\nThe thread-store fold copies them when it queues the input; every later move (steer,\nresend hold, return to the queue) keeps the whole entry. Absent on inputs accepted without\nthem and in checkpoints written before C5-43b."
+        },
+        "creationSource": {
+          "$ref": "#/$defs/CreationSource"
+        },
         "inputId": {
           "$ref": "#/$defs/InputId"
         },
         "mode": {
           "$ref": "#/$defs/InputMode"
+        },
+        "senderThreadId": {
+          "$ref": "#/$defs/ThreadId"
         },
         "source": {
           "$ref": "#/$defs/InputSource"

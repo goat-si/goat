@@ -33,6 +33,9 @@ fn no_live(_: &ThreadId) -> Vec<LiveAnswer> {
 
 fn input(text: &str) -> QueuedInput {
     QueuedInput {
+        created_by: None,
+        sender_thread_id: None,
+        creation_source: None,
         input_id: InputId::new("input"),
         text: text.into(),
         source: InputSource::User,
@@ -101,6 +104,9 @@ async fn side_chat_note_applies_to_non_user_prompts() {
             &store,
             Some(&parent),
             &[QueuedInput {
+                created_by: None,
+                sender_thread_id: None,
+                creation_source: None,
                 source,
                 ..input("continued")
             }],

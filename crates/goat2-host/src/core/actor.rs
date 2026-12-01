@@ -1808,6 +1808,9 @@ impl Actor {
         let automatic = automatic || matches!(input.from, InputSource::Child { .. });
         let starts_run = self.admits_start(&input.from, &mode, self.held && !releases_hold);
         let accepted = InputAccepted {
+            created_by: None,
+            sender_thread_id: None,
+            creation_source: None,
             input_id: input_id.clone(),
             from: input.from.clone(),
             mode: mode.clone(),
@@ -1938,6 +1941,9 @@ impl Actor {
         crate::bot::input_accepted(&self.host, &card, &input_id, &input.from);
         self.host.runtime_update(&self.id, |rt| rt.busy = true);
         let queued = QueuedInput {
+            created_by: None,
+            sender_thread_id: None,
+            creation_source: None,
             input_id: input_id.clone(),
             text: input.text,
             mode: mode.clone(),
