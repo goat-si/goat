@@ -19,6 +19,7 @@ pub mod probe;
 pub mod process;
 pub mod protocol;
 pub mod runtime;
+pub mod skills;
 pub mod subagent_config;
 pub mod subagents;
 pub mod text_generation;

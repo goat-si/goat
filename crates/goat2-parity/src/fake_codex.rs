@@ -64,6 +64,7 @@ fn skippable(m: &str) -> bool {
             | "account/read"
             | "account/rateLimits/read"
             | "model/list"
+            | "skills/list"
             | "initialized"
     )
 }
@@ -414,7 +415,10 @@ impl Replay {
             let blocked = (0..pos)
                 .find(|i| !self.used[*i] && !skippable(method(&self.exchanges[*i].outbound)));
             if let Some(i) = blocked {
-                if matches!(m, "config/read" | "account/read" | "model/list") {
+                if matches!(
+                    m,
+                    "config/read" | "account/read" | "model/list" | "skills/list"
+                ) {
                     return self.synthesize(frame);
                 }
                 self.report.mismatches.push(format!(
@@ -462,7 +466,10 @@ impl Replay {
                     self.report.significant_consumed += 1;
                 }
             }
-        } else if matches!(m, "config/read" | "account/read" | "model/list") {
+        } else if matches!(
+            m,
+            "config/read" | "account/read" | "model/list" | "skills/list"
+        ) {
             return self.synthesize(frame);
         } else {
             self.report
@@ -545,6 +552,9 @@ impl Replay {
             .unwrap_or_else(|| match m {
                 "config/read" => json!({"config":{},"origins":{}}),
                 "model/list" => json!({"data":[],"nextCursor":null}),
+                // The GOAT 2 Codex probe lists skills (goat2-engine-codex skills.rs, v1
+                // CodexProvider.ts:539); recordings without it get no skills.
+                "skills/list" => json!({"data":[]}),
                 // The GOAT 2 Codex driver reads the account's limits once as a session opens
                 // (goat2-engine-codex usage.rs); v1 recordings predate it: an account without
                 // limits, so the driver sends nothing.

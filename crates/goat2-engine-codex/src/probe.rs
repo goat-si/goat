@@ -11,8 +11,10 @@
 //!   `codexModelDefaults.ts`, `CodexModelOptionDefaults.ts`, `CodexProviderAccount.ts`,
 //!   `packages/shared/src/model.ts:387-393`, `packages/contracts/src/model.ts:129-134`.
 //!
-//! Not carried: usage limits, skills, slash commands and the OpenCodex route (GOAT 2's probe
-//! result has no field for them) and custom models (host settings).
+//! - `codexSkillsList.ts` and `CodexProvider.ts:539,983-996`: skills/list for the probe's cwd and
+//!   Codex's slash commands (src/skills.rs).
+//!
+//! Not carried: usage limits and the OpenCodex route, and custom models (host settings).
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -308,6 +310,9 @@ struct Snapshot {
     models: Option<Vec<ServerProviderModel>>,
     /// `config/read` `config` (no cwd); None when unread.
     config: Option<Value>,
+    /// v1 `skills`: skills/list for the probe's cwd; None when it failed or did not arrive within
+    /// the discovery deadline (v1 then lists none).
+    skills: Option<Vec<goat2_contracts::ServerProviderSkill>>,
 }
 
 /// A JSON object decoded as `T`. serde lets a JSON array fill a struct by position (and an
@@ -528,6 +533,7 @@ async fn discover(
             effective_base_url,
             models: Some(Vec::new()),
             config: None,
+            skills: Some(Vec::new()),
         });
     }
     // v1 runs these together under the discovery deadline (CodexProvider.ts:535-600); the
@@ -556,13 +562,25 @@ async fn discover(
             deadline_models(conn, discovery_deadline, redact).await
         }
     };
-    let (config, models) = tokio::join!(config_read, model_list);
+    // v1 CodexProvider.ts:539: skills/list for the probe's cwd under the same deadline.
+    let skills_list = async {
+        timeout_at(
+            discovery_deadline,
+            conn.request_value("skills/list", &json!({ "cwds": [cwd] })),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .and_then(|answer| crate::skills::skills_from_list(&answer, &cwd.to_string_lossy()))
+    };
+    let (config, models, skills) = tokio::join!(config_read, model_list, skills_list);
     Ok(Snapshot {
         version,
         account,
         effective_base_url,
         models: models?,
         config,
+        skills,
     })
 }
 
@@ -820,8 +838,10 @@ fn from_snapshot(
         (Some(_), None) => (status, None),
     };
     ProviderProbeResult {
-        slash_commands: None,
-        skills: None,
+        // v1 buildStatus (CodexProvider.ts:983-996): the skills Codex listed (none when the list
+        // did not arrive) and Codex's slash commands.
+        slash_commands: Some(crate::skills::slash_commands()),
+        skills: Some(snapshot.skills.unwrap_or_default()),
         workspace_snapshots: None,
         installed: true,
         version: snapshot.version,

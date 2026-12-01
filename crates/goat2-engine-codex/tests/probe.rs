@@ -180,6 +180,18 @@ async fn an_api_key_login_lists_every_page_with_configured_defaults() {
     e.push(expect(
         json!({"id": 4, "method": "model/list", "params": {}}),
     ));
+    // v1 CodexProvider.ts:539: skills/list for the probe's cwd, written with the catalog request.
+    e.push(Entry::ExpectOutbound {
+        label: None,
+        frame: json!({"id": 44, "method": "skills/list", "params": {"cwds": ["<cwd>"]}}),
+        wildcards: vec!["/params/cwds".into()],
+    });
+    e.push(emit(json!({"id": 44, "result": {"data": [{"cwd": "/somewhere/else", "errors": [], "skills": [
+        {"name": "review", "path": "/skills/review/SKILL.md", "enabled": true, "description": "Review a diff",
+            "scope": "user", "interface": {"displayName": "Review", "shortDescription": "Reviews"}},
+        {"name": "  ", "path": "/skills/blank/SKILL.md", "enabled": true, "description": "", "scope": "user"},
+        {"name": "off", "path": "/skills/off/SKILL.md", "enabled": false, "description": "Off", "scope": "repo",
+            "shortDescription": "Legacy short"}]}]}})));
     e.push(emit(json!({"id": 4, "result": {"nextCursor": "page-2", "data": [
         model("gpt-6.1-terra", true, json!({"serviceTiers": [{"id": "priority", "name": "Fast", "description": "Faster"}],
             "availableAccessPrograms": {"cyber": ["daybreakBlue"]}}))]}})));
@@ -195,6 +207,26 @@ async fn an_api_key_login_lists_every_page_with_configured_defaults() {
     assert_eq!(p.auth.endpoint.as_deref(), Some("http://127.0.0.1:8080"));
     let slugs: Vec<_> = p.models.iter().map(|m| m.slug.as_str()).collect();
     assert_eq!(slugs, ["gpt-6.1-terra", "gpt-5.6-sol"]);
+    // v1 parseCodexSkillsListResponse: no entry for the probe's cwd, so every entry's skills; a
+    // blank name cannot be carried (the contract refuses it) and is left out.
+    let skills = p.skills.as_ref().expect("skills listed");
+    assert_eq!(skills.len(), 2, "{skills:?}");
+    assert_eq!(skills[0].name, "review");
+    assert_eq!(skills[0].display_name.as_deref(), Some("Review"));
+    assert_eq!(skills[0].short_description.as_deref(), Some("Reviews"));
+    assert_eq!(skills[0].scope.as_deref(), Some("user"));
+    assert!(skills[0].enabled);
+    assert_eq!(skills[1].name, "off");
+    assert!(!skills[1].enabled);
+    assert_eq!(skills[1].short_description.as_deref(), Some("Legacy short"));
+    let commands: Vec<_> = p
+        .slash_commands
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(|c| c.name.as_str())
+        .collect();
+    assert_eq!(commands, ["compact", "goal", "feedback"]);
     // v1 PREFERRED_DEFAULT_CODEX_MODELS: gpt-5.6-sol wins over Codex's own isDefault.
     assert_eq!(p.models[0].is_default, None);
     assert_eq!(p.models[1].is_default, Some(true));
@@ -247,6 +279,12 @@ async fn a_chatgpt_login_lists_again_after_codex_refreshes_its_catalog() {
     e.push(expect(
         json!({"id": 4, "method": "model/list", "params": {}}),
     ));
+    e.push(Entry::ExpectOutbound {
+        label: None,
+        frame: json!({"id": 44, "method": "skills/list", "params": {"cwds": ["<cwd>"]}}),
+        wildcards: vec!["/params/cwds".into()],
+    });
+    e.push(emit(json!({"id": 44, "result": {"data": []}})));
     e.push(emit(
         json!({"id": 4, "result": {"data": [model("gpt-6-luna", true, json!({}))]}}),
     ));
