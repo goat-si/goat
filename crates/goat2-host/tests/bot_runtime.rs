@@ -1079,6 +1079,11 @@ async fn fix_tests_acks_starts_a_briefed_worker_and_reports_the_result() {
             goat2_host::api::ReportResultArgs {
                 outcome: goat2_host::api::ReportOutcome::Succeeded,
                 summary: "3 tests fixed, all green".into(),
+                branch: None,
+                commits: None,
+                pull_requests: None,
+                tests: None,
+                run_id: None,
             },
         )
         .await;

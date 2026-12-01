@@ -1,0 +1,207 @@
+[
+  {
+    "path": "queue.list",
+    "name": "goat_queue_list",
+    "summary": "List queued inputs and queue hold state for a thread",
+    "description": "Read the ordered list of queued inputs and whether the queue is currently held for this thread or an owned child thread.",
+    "effect": "read",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": { "type": "string" }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "List queued inputs on the current thread",
+        "args": {}
+      }
+    ],
+    "guide": "Inspect queued inputs waiting to run on your own thread, a child thread, or a locally launched thread.",
+    "annotations": {
+      "title": "List queued thread inputs",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "queue.read",
+    "name": "goat_queue_read",
+    "summary": "Read one queued input by its id",
+    "description": "Read a single queued input entry on this thread or an owned child thread by queuedRunId.",
+    "effect": "read",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": { "type": "string" },
+        "queuedRunId": { "type": "string", "minLength": 1 }
+      },
+      "required": ["queuedRunId"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Read a queued input by id",
+        "args": {
+          "queuedRunId": "inp_1"
+        }
+      }
+    ],
+    "guide": "Inspect one queued input returned by queue.list using its queuedRunId.",
+    "annotations": {
+      "title": "Read a queued thread input",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "queue.edit",
+    "name": "goat_queue_edit",
+    "summary": "Edit the text of a queued input",
+    "description": "Replace the text of a queued input on this thread or an owned child thread before it is delivered.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Modifies pending queued text on the caller's own or child thread without external side effects.",
+    "requires": "thread",
+    "idempotency": "key",
+    "reconcile": "queue.list",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": { "type": "string" },
+        "queuedRunId": { "type": "string", "minLength": 1 },
+        "text": { "type": "string", "minLength": 1 },
+        "clientRequestId": { "type": "string" }
+      },
+      "required": ["queuedRunId", "text"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Edit a queued follow-up message",
+        "args": {
+          "queuedRunId": "inp_1",
+          "text": "Run the unit tests after applying the patch.",
+          "clientRequestId": "queue-edit-1"
+        }
+      }
+    ],
+    "guide": "Update the text of a queued input identified by queuedRunId. Reuse clientRequestId for idempotent retries and reconcile with queue.list.",
+    "annotations": {
+      "title": "Edit a queued thread input",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "queue.cancel",
+    "name": "goat_queue_cancel",
+    "summary": "Cancel a queued input on a thread",
+    "description": "Remove a pending queued input from this thread or an owned child thread before delivery.",
+    "effect": "destructive",
+    "capability": "none",
+    "capabilityReason": "Cancels a pending queued input on the caller's own or child thread.",
+    "requires": "thread",
+    "idempotencyReason": "Cancelling a queued input that is already absent or cancelled changes no further state.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": { "type": "string" },
+        "queuedRunId": { "type": "string", "minLength": 1 },
+        "clientRequestId": { "type": "string" }
+      },
+      "required": ["queuedRunId"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Cancel a queued input",
+        "args": {
+          "queuedRunId": "inp_1"
+        }
+      }
+    ],
+    "guide": "Remove a queued input before it starts running. Use queue.list to find queuedRunId values.",
+    "annotations": {
+      "title": "Cancel a queued thread input",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "queue.reorder",
+    "name": "goat_queue_reorder",
+    "summary": "Reorder queued inputs on a thread",
+    "description": "Set the delivery order of queued inputs on this thread or an owned child thread by supplying every queuedRunId in the desired order.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Reorders pending queued inputs on the caller's own or child thread.",
+    "requires": "thread",
+    "idempotency": "key",
+    "reconcile": "queue.list",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": { "type": "string" },
+        "queuedRunIds": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "clientRequestId": { "type": "string" }
+      },
+      "required": ["queuedRunIds"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Reorder two queued inputs",
+        "args": {
+          "queuedRunIds": ["inp_2", "inp_1"],
+          "clientRequestId": "queue-reorder-1"
+        }
+      }
+    ],
+    "guide": "Supply every currently queued input id in queuedRunIds in the new execution order. Reconcile with queue.list.",
+    "annotations": {
+      "title": "Reorder queued thread inputs",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "queue.resume",
+    "name": "goat_queue_resume",
+    "summary": "Resume a held thread input queue",
+    "description": "Release a post-stop queue hold on this thread or an owned child thread so queued inputs can resume running.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Releases a local queue hold on the caller's own or child thread.",
+    "requires": "thread",
+    "idempotencyReason": "Resuming a queue that is not held is a no-op.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": { "type": "string" },
+        "clientRequestId": { "type": "string" }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Resume a held queue on the current thread",
+        "args": {}
+      }
+    ],
+    "guide": "Release a queue hold on your thread or an owned child thread so pending queued runs start executing.",
+    "annotations": {
+      "title": "Resume a held thread queue",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  }
+]

@@ -27,6 +27,7 @@ use tokio::sync::{Mutex, watch};
 
 mod catalog;
 mod describe;
+pub(crate) mod extra_dispatch;
 pub(crate) mod host_status;
 mod outbound;
 pub mod remote_dispatch;
@@ -522,9 +523,23 @@ fn signature(e: &Value) -> String {
     let required = schema["required"].as_array();
     let mut s = format!("({}", e["path"].as_str().unwrap_or(""));
     if let Some(props) = schema["properties"].as_object() {
+        let total_key_bytes: usize = props.keys().map(String::len).sum();
+        let compact = total_key_bytes <= 1500;
+        let mut optional_shown = 0usize;
+        let mut optional_omitted = false;
         for k in props.keys() {
             let needed = required.is_some_and(|r| r.contains(&json!(k)));
-            s.push_str(&format!(" :{k}{}", if needed { "" } else { "?" }));
+            if needed || !compact || optional_shown < 3 {
+                s.push_str(&format!(" :{k}{}", if needed { "" } else { "?" }));
+                if !needed {
+                    optional_shown += 1;
+                }
+            } else {
+                optional_omitted = true;
+            }
+        }
+        if optional_omitted {
+            s.push_str(" ...");
         }
     }
     s.push(')');
@@ -942,12 +957,18 @@ async fn dispatch(
             host.machine_forget(caller, decode!(args, e, api::MachineForgetArgs))
                 .await
         }
-        _ => SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "unknown_path",
-            "Unknown path",
-            false,
-        ),
+        _ => {
+            if let Some(result) = extra_dispatch::dispatch(service, caller, path, args, e).await {
+                result
+            } else {
+                SurfaceResult::err(
+                    ErrorCode::InvalidRequest,
+                    "unknown_path",
+                    "Unknown path",
+                    false,
+                )
+            }
+        }
     }
 }
 impl Service {
@@ -1238,7 +1259,7 @@ impl Service {
             "scheduler.status" => {
                 serde_json::from_value::<schedule::SchedulerStatusArgs>(args.clone()).map(|_| ())
             }
-            _ => Ok(()),
+            _ => extra_dispatch::validate(path, &args).unwrap_or(Ok(())),
         };
         if let Err(err) = valid {
             let message = if path == "screen.run" {
@@ -2277,15 +2298,27 @@ const CORE_SIGNATURE_PATHS: &[&str] = &[
     "thread.send",
     "thread.status",
     "thread.list",
+    "thread.search",
     "thread.wait",
+    "thread.unwatch",
     "thread.launch",
     "thread.interrupt",
     "thread.report_result",
     "task.create",
+    "task.read",
+    "task.cancel",
     "origin.report",
+    "pull_request.link",
+    "pull_request.watch",
+    "pull_request.unwatch",
+    "pull_request.list",
+    "review_findings.record",
     "host.status",
     "provider.list",
+    "ssh.thread_launch",
     "schedule.create",
+    "computer_use.request",
+    "decision.request",
     "handoff.create",
 ];
 

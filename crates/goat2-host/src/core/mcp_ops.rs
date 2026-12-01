@@ -22,10 +22,11 @@ use super::actor::{InputAck, Msg, NewInput};
 use super::commands::{NewThread, ask, create_thread};
 use super::{ChildOutcome, Host};
 use crate::api::{
-    AskKind, Caller, ErrorCode, Handoff, HandoffObservation, HandoffWithdrawArgs, HtmlRenderArgs,
-    McpGrant, McpHost, NextCall, QueuedRunStartArgs, ReportResultArgs, RequestAskArgs,
-    SurfaceError, SurfaceResult, ThreadListArgs, ThreadReadArgs, ThreadSendArgs,
-    ThreadStartMcpInput, ThreadStopArgs, ThreadWaitArgs, UserSendArgs, WorkspaceListArgs,
+    AskKind, Caller, DecisionRequestArgs, ErrorCode, Handoff, HandoffObservation,
+    HandoffWithdrawArgs, HtmlRenderArgs, McpGrant, McpHost, NextCall, QueuedRunStartArgs,
+    ReportResultArgs, RequestAskArgs, SurfaceError, SurfaceResult, TaskCancelArgs, TaskReadArgs,
+    ThreadListArgs, ThreadReadArgs, ThreadSearchArgs, ThreadSendArgs, ThreadStartMcpInput,
+    ThreadStopArgs, ThreadUnwatchArgs, ThreadWaitArgs, UserSendArgs, WorkspaceListArgs,
     WorkspaceReadArgs, WorkspaceSearchArgs, WorkspaceWriteArgs,
 };
 use crate::util::new_id;
@@ -343,7 +344,7 @@ fn normalize_runtime_mode(mode: &goat2_contracts::RuntimeMode) -> goat2_contract
 impl Host {
     /// Writes commit only while the caller's run is still the thread's active run (the MCP
     /// layer checks the caller once at admission; this fences a call that outlived its run).
-    async fn fence(
+    pub(crate) async fn fence(
         &self,
         caller: &Caller,
     ) -> Result<tokio::sync::OwnedMutexGuard<()>, Box<SurfaceResult>> {
@@ -568,7 +569,7 @@ impl Host {
         is_child || is_local_launch || is_launched_by
     }
 
-    fn own_child_or_launch(
+    pub(crate) fn own_child_or_launch(
         &self,
         caller: &Caller,
         target: &ThreadId,
@@ -3600,6 +3601,7 @@ impl McpHost for Host {
             return SurfaceResult::ok(json!({
                 "threadId": child.id,
                 "inputId": input_id,
+                "messageId": input_id,
                 "deduplicated": true,
             }));
         }
@@ -3639,7 +3641,9 @@ impl McpHost for Host {
             Ok(InputAck { input_id, run_id }) => SurfaceResult::ok(json!({
                 "threadId": child.id,
                 "inputId": input_id,
+                "messageId": input_id,
                 "steeredInto": run_id,
+                "runId": run_id,
             })),
             Err(r) => err(ErrorCode::Conflict, "thread_not_sendable", r.message),
         }
@@ -3655,23 +3659,45 @@ impl McpHost for Host {
             return crate::mcp::remote_dispatch::thread_read_remote(self, caller, &peer_host, args)
                 .await;
         }
-        let card = match self.own_child_or_launch(caller, &args.thread_id) {
-            Ok(c) => c,
-            Err(e) => return *e,
+        let card = if args.thread_id == caller.thread_id {
+            match self.inner.store.card(&caller.thread_id) {
+                Some(c) => c,
+                None => {
+                    return err(
+                        ErrorCode::NotFound,
+                        "thread_not_found",
+                        format!("no thread {}", args.thread_id),
+                    );
+                }
+            }
+        } else {
+            match self.own_child_or_launch(caller, &args.thread_id) {
+                Ok(c) => c,
+                Err(e) => return *e,
+            }
         };
-        let limit = args.limit.unwrap_or(20).clamp(1, 100) as usize;
+        let limit = args.limit.or(args.tail).unwrap_or(20).clamp(1, 100) as usize;
         let before = args.before.unwrap_or(u64::MAX);
+        let after_position = args.after_position;
         let store = self.inner.store.clone();
         let id = card.id.clone();
         let page = tokio::task::spawn_blocking(move || store.read_page(&id, before, limit)).await;
         match page {
-            Ok(Ok((lines, store_has_more))) => {
+            Ok(Ok((mut lines, mut store_has_more))) => {
+                if let Some(after) = after_position {
+                    if lines.first().is_some_and(|l| l.seq <= after) {
+                        store_has_more = false;
+                    }
+                    lines.retain(|l| l.seq > after);
+                }
                 let (lines, trimmed_by_bytes) =
                     cap_thread_read_lines(lines, THREAD_READ_PAGE_MAX_BYTES);
                 let has_more = store_has_more || trimmed_by_bytes;
                 let next_before = lines.first().map(|l| l.seq);
+                let card_val = card_json(&self.with_fence(card));
                 SurfaceResult::ok(json!({
-                    "card": card_json(&self.with_fence(card)),
+                    "card": card_val,
+                    "thread": card_val,
                     "lines": lines,
                     "hasMore": has_more,
                     "nextBefore": if has_more { next_before } else { None },
@@ -3683,6 +3709,18 @@ impl McpHost for Host {
     }
 
     async fn thread_list(&self, caller: &Caller, args: ThreadListArgs) -> SurfaceResult {
+        let remote_host =
+            match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
+                Ok(h) => h,
+                Err(e) => return e,
+            };
+        if let Some(peer_host) = remote_host {
+            return err(
+                ErrorCode::Unavailable,
+                "not_supported",
+                format!("Remote thread.list on host '{peer_host}' is not available yet"),
+            );
+        }
         let include_finished = args.include_finished.unwrap_or(true);
         let limit = args
             .limit
@@ -3701,6 +3739,13 @@ impl McpHost for Host {
             },
             None => None,
         };
+        let workspace_scope = args.project_id.is_some()
+            || args.all_projects == Some(true)
+            || args.title_contains.is_some()
+            || args.statuses.is_some()
+            || args.settled.is_some()
+            || args.snoozed.is_some()
+            || args.include_subagents.is_some();
         let all_owned: Vec<_> = self
             .inner
             .store
@@ -3712,17 +3757,73 @@ impl McpHost for Host {
             .iter()
             .filter(|c| self.runtime_of(&c.id).is_some_and(|rt| rt.busy))
             .count();
-        let matching: Vec<_> = all_owned
-            .into_iter()
-            .filter(|c| include_finished || self.runtime_of(&c.id).is_some_and(|rt| rt.busy))
-            .collect();
+        let matching: Vec<_> = if workspace_scope {
+            let caller_project = if args.all_projects != Some(true) && args.project_id.is_none() {
+                self.inner
+                    .store
+                    .card(&caller.thread_id)
+                    .and_then(|c| c.project_id)
+            } else {
+                None
+            };
+            let target_project = if args.all_projects == Some(true) {
+                None
+            } else {
+                args.project_id.as_ref().or(caller_project.as_ref())
+            };
+            let title_needle = args.title_contains.as_deref().map(str::to_lowercase);
+            let status_filters: Option<Vec<String>> = args.statuses.as_ref().and_then(|list| {
+                let norm: Vec<String> = list
+                    .iter()
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                (!norm.is_empty()).then_some(norm)
+            });
+            let include_subagents = args.include_subagents == Some(true);
+            self.inner
+                .store
+                .cards()
+                .into_iter()
+                .filter(|c| target_project.is_none_or(|pid| c.project_id.as_ref() == Some(pid)))
+                .filter(|c| include_subagents || c.kind != ThreadKind::Worker)
+                .filter(|c| {
+                    title_needle
+                        .as_deref()
+                        .is_none_or(|needle| c.title.to_lowercase().contains(needle))
+                })
+                .filter(|c| {
+                    args.settled
+                        .is_none_or(|want| c.settled_at.is_some() == want)
+                })
+                .filter(|c| {
+                    args.snoozed
+                        .is_none_or(|want| c.snoozed_until.is_some() == want)
+                })
+                .filter(|c| {
+                    let busy = self.runtime_of(&c.id).is_some_and(|rt| rt.busy);
+                    if !include_finished && !busy {
+                        return false;
+                    }
+                    status_filters
+                        .as_deref()
+                        .is_none_or(|wanted| card_matches_statuses(c, busy, wanted))
+                })
+                .collect()
+        } else {
+            all_owned
+                .into_iter()
+                .filter(|c| include_finished || self.runtime_of(&c.id).is_some_and(|rt| rt.busy))
+                .collect()
+        };
         let (page, truncated, next_cursor) = paginate_thread_cards(matching, limit, after.as_ref());
-        let children: Vec<_> = page
+        let items: Vec<_> = page
             .into_iter()
             .map(|c| card_json(&self.with_fence(c)))
             .collect();
         SurfaceResult::ok(json!({
-            "children": children,
+            "children": items,
+            "threads": items,
             "running": running,
             "truncated": truncated,
             "nextCursor": next_cursor,
@@ -3730,6 +3831,18 @@ impl McpHost for Host {
     }
 
     async fn thread_wait(&self, caller: &Caller, args: ThreadWaitArgs) -> SurfaceResult {
+        let remote_host =
+            match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
+                Ok(h) => h,
+                Err(e) => return e,
+            };
+        if let Some(peer_host) = remote_host {
+            return err(
+                ErrorCode::Unavailable,
+                "not_supported",
+                format!("Remote thread.wait on host '{peer_host}' is not available yet"),
+            );
+        }
         let card = match self.own_child_or_launch(caller, &args.thread_id) {
             Ok(c) => c,
             Err(e) => return *e,
@@ -5792,6 +5905,499 @@ impl McpHost for Host {
     ) -> SurfaceResult {
         crate::control::machine::forget(self, caller, args).await
     }
+
+    async fn decision_request(&self, caller: &Caller, args: DecisionRequestArgs) -> SurfaceResult {
+        let title = args.title.trim();
+        if title.is_empty() {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "title must not be empty",
+            );
+        }
+        let context_raw = args.context.trim();
+        if context_raw.is_empty() {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "context must not be empty",
+            );
+        }
+        if args.options.is_empty() || args.options.len() > 20 {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "options must contain between 1 and 20 items",
+            );
+        }
+        let mut seen_ids = std::collections::HashSet::with_capacity(args.options.len());
+        for option in &args.options {
+            let opt_id = option.id.trim();
+            if opt_id.is_empty() {
+                return err(
+                    ErrorCode::InvalidRequest,
+                    "invalid_params",
+                    "every decision option must have a non-empty id",
+                );
+            }
+            if option.label.trim().is_empty() {
+                return err(
+                    ErrorCode::InvalidRequest,
+                    "invalid_params",
+                    "every decision option must have a non-empty label",
+                );
+            }
+            if !seen_ids.insert(opt_id.to_owned()) {
+                return err(
+                    ErrorCode::InvalidRequest,
+                    "invalid_params",
+                    format!("duplicate decision option id '{opt_id}'"),
+                );
+            }
+        }
+        if let Some(ref rec) = args.recommended
+            && !seen_ids.contains(rec.trim())
+        {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                format!("recommended option '{rec}' does not match any option id"),
+            );
+        }
+        let _fenced = match self.fence(caller).await {
+            Ok(guard) => guard,
+            Err(e) => return *e,
+        };
+        let expires_at = match args.expires_at.as_deref().map(crate::bot::asks::expiry) {
+            Some(Err(message)) => {
+                return err(ErrorCode::InvalidRequest, "invalid_params", message);
+            }
+            Some(Ok(at)) => Some(at),
+            None => None,
+        };
+        let summary = clamp_chars(title, NEEDS_YOU_SUMMARY_MAX_CHARS);
+        let full_context = match args
+            .required_profile
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+        {
+            Some(profile) => format!("{context_raw}\n\nRequired profile: {profile}"),
+            None => context_raw.to_owned(),
+        };
+        let expected_context = Some(clamp_chars(&full_context, REQUEST_CONTEXT_MAX_CHARS));
+        let handoff = |request_id: &RequestId, state: &str| SurfaceResult::NeedsHuman {
+            handoff: Handoff {
+                handoff_id: request_id.to_string(),
+                kind: "decision".to_owned(),
+                title: summary.clone(),
+                state: state.to_owned(),
+                expires_at: expires_at.clone(),
+                target_path: "decision.request".to_owned(),
+            },
+            next: None,
+        };
+        let request_id = match &args.client_request_id {
+            Some(key) => RequestId::new(format!(
+                "dec_{}",
+                crate::util::stable_id(&[caller.thread_id.as_str(), "decision.request", key])
+            )),
+            None => RequestId::new(new_id("req")),
+        };
+        let matches_existing = |existing: &RequestOpened| {
+            existing.summary == summary
+                && existing.context == expected_context
+                && existing.options.as_ref() == Some(&args.options)
+                && existing.recommended == args.recommended
+                && existing.expires_at == expires_at
+        };
+        if args.client_request_id.is_some() {
+            if let Some(existing) = self.inner.store.fold(&caller.thread_id).and_then(|f| {
+                f.open_requests
+                    .into_iter()
+                    .find(|r| r.request_id == request_id)
+            }) {
+                if matches_existing(&existing) {
+                    return handoff(&request_id, "open");
+                }
+                return err(
+                    ErrorCode::Conflict,
+                    "idempotency_mismatch",
+                    "clientRequestId was already used with different decision arguments",
+                );
+            }
+            let existing = match self.whole_log(&caller.thread_id).await {
+                Ok(lines) => lines.into_iter().find_map(|l| match l.event {
+                    LogEvent::RequestOpened(r) if r.request_id == request_id => Some(r),
+                    _ => None,
+                }),
+                Err(e) => return *e,
+            };
+            if let Some(existing) = existing {
+                if matches_existing(&existing) {
+                    return handoff(&request_id, "resolved");
+                }
+                return err(
+                    ErrorCode::Conflict,
+                    "idempotency_mismatch",
+                    "clientRequestId was already used with different decision arguments",
+                );
+            }
+        }
+        let opened = RequestOpened {
+            computer_use_app: None,
+            opened_at: None,
+            request_id: request_id.clone(),
+            run_id: None,
+            item_id: None,
+            kind: RequestKind::Decision,
+            summary: summary.clone(),
+            context: expected_context,
+            options: Some(args.options),
+            recommended: args.recommended,
+            item: None,
+            origin: Some(RequestOrigin::Agent),
+            expires_at: expires_at.clone(),
+            secret: None,
+            handoff: None,
+        };
+        if let Err(e) = self.append(
+            &caller.thread_id,
+            vec![LogEvent::RequestOpened(opened.clone())],
+        ) {
+            return internal(e);
+        }
+        if caller.kind == ThreadKind::Worker {
+            tokio::spawn(crate::bot::routing::opened(
+                self.clone(),
+                caller.thread_id.clone(),
+                opened,
+            ));
+        }
+        handoff(&request_id, "open")
+    }
+
+    async fn task_read(&self, caller: &Caller, args: TaskReadArgs) -> SurfaceResult {
+        let remote_host =
+            match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
+                Ok(h) => h,
+                Err(e) => return e,
+            };
+        if remote_host.is_some() {
+            let status_res = crate::mcp::remote_dispatch::thread_status(
+                self,
+                caller,
+                crate::api::ThreadStatusArgs {
+                    thread_id: args.task_id.clone(),
+                    host: args.host,
+                },
+            )
+            .await;
+            return match status_res {
+                SurfaceResult::Ok {
+                    mut value,
+                    meta,
+                    images,
+                } => {
+                    if let Some(obj) = value.as_object_mut() {
+                        obj.entry("taskId".to_owned())
+                            .or_insert_with(|| json!(args.task_id));
+                    }
+                    SurfaceResult::Ok {
+                        value,
+                        meta,
+                        images,
+                    }
+                }
+                other => other,
+            };
+        }
+        let card = if args.task_id == caller.thread_id {
+            match self.inner.store.card(&caller.thread_id) {
+                Some(c) => c,
+                None => {
+                    return err(
+                        ErrorCode::NotFound,
+                        "thread_not_found",
+                        format!("no thread {}", args.task_id),
+                    );
+                }
+            }
+        } else {
+            match self.own_child_or_launch(caller, &args.task_id) {
+                Ok(c) => c,
+                Err(e) => return *e,
+            }
+        };
+        let store = self.inner.store.clone();
+        let id = card.id.clone();
+        let lines =
+            match tokio::task::spawn_blocking(move || store.read_page(&id, u64::MAX, 20)).await {
+                Ok(Ok((lines, _))) => cap_thread_read_lines(lines, THREAD_READ_PAGE_MAX_BYTES).0,
+                Ok(Err(e)) => return internal(e),
+                Err(e) => return internal(e),
+            };
+        let rt = self.runtime_of(&card.id);
+        let busy = rt.as_ref().is_some_and(|r| r.busy);
+        let report_json = rt.and_then(|r| r.report).map(|(outcome, summary)| {
+            json!({
+                "outcome": outcome,
+                "summary": summary,
+            })
+        });
+        let status = if busy {
+            json!("running")
+        } else {
+            json!(card.status)
+        };
+        let fenced_card = self.with_fence(card);
+        SurfaceResult::ok(json!({
+            "taskId": fenced_card.id,
+            "threadId": fenced_card.id,
+            "status": status,
+            "running": busy,
+            "card": card_json(&fenced_card),
+            "lines": lines,
+            "result": report_json,
+        }))
+    }
+
+    async fn task_cancel(&self, caller: &Caller, args: TaskCancelArgs) -> SurfaceResult {
+        let card = match self.own_child_or_launch(caller, &args.task_id) {
+            Ok(c) => c,
+            Err(e) => return *e,
+        };
+        let _fenced = match self.fence(caller).await {
+            Ok(guard) => guard,
+            Err(e) => return *e,
+        };
+        match ask(self, &card.id, |tx| Msg::Stop {
+            hold: false,
+            reply: Some(tx),
+        })
+        .await
+        {
+            Ok(run) => SurfaceResult::ok(json!({
+                "taskId": card.id,
+                "threadId": card.id,
+                "cancelled": true,
+                "stoppedRunId": run,
+                "reason": args.reason,
+            })),
+            Err(r) => internal(r.message),
+        }
+    }
+
+    async fn thread_search(&self, caller: &Caller, args: ThreadSearchArgs) -> SurfaceResult {
+        let query = args.query.trim();
+        if query.is_empty() {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "query must not be empty",
+            );
+        }
+        if query.chars().count() > goat2_contracts::THREAD_SEARCH_QUERY_MAX_CHARS {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                format!(
+                    "query exceeds {} characters",
+                    goat2_contracts::THREAD_SEARCH_QUERY_MAX_CHARS
+                ),
+            );
+        }
+        let offset = match args.cursor.as_deref() {
+            Some(raw) => match raw.trim().parse::<usize>() {
+                Ok(n) => n,
+                Err(_) => {
+                    return err(
+                        ErrorCode::InvalidRequest,
+                        "invalid_params",
+                        "Invalid cursor",
+                    );
+                }
+            },
+            None => 0,
+        };
+        let limit = args
+            .limit
+            .unwrap_or(20)
+            .clamp(1, goat2_contracts::THREAD_SEARCH_LIMIT_MAX) as usize;
+        // Default to the caller's project unless allProjects: true is explicitly requested (v1 parity).
+        let effective_project_id = if args.all_projects == Some(true) {
+            None
+        } else {
+            args.project_id.clone().or_else(|| {
+                self.inner
+                    .store
+                    .card(&caller.thread_id)
+                    .and_then(|c| c.project_id)
+            })
+        };
+        if let Some(search_result) = self
+            .search_threads(crate::search::SearchRequest {
+                query: query.to_owned(),
+                project_ids: effective_project_id.clone().map(|p| vec![p]),
+                limit,
+                offset,
+                ..Default::default()
+            })
+            .await
+        {
+            return match search_result {
+                Ok(res) => {
+                    let hits: Vec<_> = res
+                        .matches
+                        .iter()
+                        .map(|m| {
+                            let mut hit = json!({
+                                "threadId": m.thread_id,
+                                "title": m.title,
+                                "status": m.status,
+                                "updatedAt": m.updated_at,
+                                "archived": m.archived,
+                                "source": m.source,
+                                "snippet": m.snippet,
+                            });
+                            if let Some(pid) = &m.project_id {
+                                hit["projectId"] = json!(pid);
+                            }
+                            if let Some(mid) = &m.message_id {
+                                hit["messageId"] = json!(mid);
+                            }
+                            if let Some(at) = &m.message_created_at {
+                                hit["messageCreatedAt"] = json!(at);
+                            }
+                            if let Some(rid) = &m.run_id {
+                                hit["runId"] = json!(rid);
+                            }
+                            hit
+                        })
+                        .collect();
+                    let threads: Vec<_> = res
+                        .matches
+                        .iter()
+                        .map(|m| match self.inner.store.card(&m.thread_id) {
+                            Some(card) => card_json(&self.with_fence(card)),
+                            None => json!({
+                                "threadId": m.thread_id,
+                                "title": m.title,
+                                "status": m.status,
+                                "updatedAt": m.updated_at,
+                            }),
+                        })
+                        .collect();
+                    let next_cursor = res.next_offset.map(|n| n.to_string());
+                    SurfaceResult::ok(json!({
+                        "hits": hits,
+                        "threads": threads,
+                        "total": res.total,
+                        "truncated": res.truncated || next_cursor.is_some(),
+                        "nextCursor": next_cursor,
+                    }))
+                }
+                Err(e) => internal(e),
+            };
+        }
+        let needle = query.to_lowercase();
+        let mut matches: Vec<_> = self
+            .inner
+            .store
+            .cards()
+            .into_iter()
+            .filter(|c| {
+                effective_project_id
+                    .as_ref()
+                    .is_none_or(|pid| c.project_id.as_ref() == Some(pid))
+            })
+            .filter(|c| c.title.to_lowercase().contains(&needle))
+            .collect();
+        matches.sort_by(|a, b| {
+            thread_card_order(&a.updated_at, a.id.as_str(), &b.updated_at, b.id.as_str())
+        });
+        let total = matches.len();
+        let page: Vec<_> = matches.into_iter().skip(offset).take(limit).collect();
+        let next_offset = offset.saturating_add(page.len());
+        let next_cursor = (next_offset < total).then(|| next_offset.to_string());
+        let hits: Vec<_> = page
+            .iter()
+            .map(|c| {
+                let mut hit = json!({
+                    "threadId": c.id,
+                    "title": c.title,
+                    "status": c.status,
+                    "updatedAt": c.updated_at,
+                    "archived": c.archived_at.is_some(),
+                    "source": "title",
+                    "snippet": c.title,
+                });
+                if let Some(pid) = &c.project_id {
+                    hit["projectId"] = json!(pid);
+                }
+                hit
+            })
+            .collect();
+        let threads: Vec<_> = page
+            .into_iter()
+            .map(|c| card_json(&self.with_fence(c)))
+            .collect();
+        SurfaceResult::ok(json!({
+            "hits": hits,
+            "threads": threads,
+            "total": total,
+            "truncated": next_cursor.is_some(),
+            "nextCursor": next_cursor,
+        }))
+    }
+
+    async fn thread_unwatch(&self, caller: &Caller, args: ThreadUnwatchArgs) -> SurfaceResult {
+        // Honest refusal: completion watch bindings live in `remote_dispatch.rs` (owned by another
+        // lane), so claiming `unwatched: true` without cancelling the watcher would mislead callers.
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "thread.unwatch is not supported yet because completion watch cancellation is not wired in remote_dispatch.",
+            false,
+        )
+    }
+
+    async fn dispatch_extra(
+        &self,
+        caller: &Caller,
+        path: &str,
+        args: serde_json::Value,
+    ) -> Option<SurfaceResult> {
+        crate::mcp::extra_dispatch::handle_host(self, caller, path, args).await
+    }
+}
+
+fn card_matches_statuses(card: &ThreadCard, busy: bool, wanted: &[String]) -> bool {
+    let card_status = serde_json::to_value(&card.status)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    let outcome = card.latest_run_outcome.as_ref().and_then(|o| {
+        serde_json::to_value(o)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+    });
+    wanted.iter().any(|filter| match filter.as_str() {
+        "running" | "busy" => busy || card_status == "running",
+        "idle" => !busy && card_status == "idle",
+        "needs_you" | "needsyou" => card.needs_you.is_some() || card_status == "needs_you",
+        "completed" => !busy && outcome.as_deref() == Some("completed"),
+        "failed" => card_status == "failed" || (!busy && outcome.as_deref() == Some("failed")),
+        "cancelled" | "interrupted" => {
+            !busy
+                && matches!(
+                    outcome.as_deref(),
+                    Some("interrupted" | "stopped_by_person")
+                )
+        }
+        other => card_status == other || outcome.as_deref() == Some(other),
+    })
 }
 
 /// Pages prepared at once across the host (html.render; lane E review of 8c583c014a).
@@ -7775,5 +8381,632 @@ mod paging_tests {
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].seq, 2);
         assert!(trimmed);
+    }
+}
+
+#[cfg(test)]
+mod mcp3b_contract_tests {
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    use goat2_contracts::{
+        DecisionOption, EngineConfig, ItemId, LogEvent, ModelSelection, NotifyKind, ParentRef,
+        ProjectId, RequestKind, RunId, RuntimeMode, ThreadId, ThreadKind, UserNotified,
+    };
+    use serde_json::json;
+
+    use crate::api::{
+        Caller, DecisionRequestArgs, ErrorCode, McpHost, ReportOutcome, SurfaceResult,
+        TaskCancelArgs, TaskReadArgs, ThreadLaunchArgs, ThreadListArgs, ThreadReadArgs,
+        ThreadSearchArgs, ThreadSendArgs, ThreadUnwatchArgs,
+    };
+    use crate::core::commands::{NewThread, create_thread};
+    use crate::core::{Host, HostOptions};
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::stall::StallRecorder;
+    use crate::store::{LaneAStore, ThreadStore};
+
+    fn make_host() -> (tempfile::TempDir, Host, ThreadId, Caller) {
+        let dir = tempfile::tempdir().unwrap();
+        let store: Arc<dyn ThreadStore> = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
+        let opts = HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "ui-token".into(),
+            dir.path().display().to_string(),
+        );
+        let fake = Arc::new(FakeEngine::new(FakeScript::default()));
+        let stall = StallRecorder::open(dir.path()).unwrap();
+        let host = Host::open(opts, store, fake, stall).unwrap();
+        let card = create_thread(
+            &host,
+            None,
+            NewThread {
+                project_id: Some(ProjectId::new("proj-alpha")),
+                kind: ThreadKind::User,
+                side_chat_of: None,
+                title: "Parent thread".into(),
+                bot_id: None,
+                parent: None,
+                launched_by: None,
+                engine: EngineConfig {
+                    provider_instance_id: "codex".into(),
+                    model_selection: ModelSelection {
+                        instance_id: "codex".into(),
+                        model: "gpt-5.3-codex".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::Auto,
+                    cwd: dir.path().display().to_string(),
+                },
+            },
+        )
+        .unwrap();
+        let run_id = RunId::new("run_parent_1");
+        host.runtime_update(&card.id, |rt| {
+            rt.kind = Some(ThreadKind::User);
+            rt.active_run = Some(run_id.clone());
+            rt.session_alive = true;
+            rt.process_generation = 1;
+        });
+        let caller = Caller {
+            process_generation: 1,
+            thread_id: card.id.clone(),
+            run_id,
+            kind: ThreadKind::User,
+        };
+        (dir, host, card.id, caller)
+    }
+
+    fn make_child(
+        host: &Host,
+        dir: &tempfile::TempDir,
+        parent_id: &ThreadId,
+        title: &str,
+        project_id: Option<ProjectId>,
+    ) -> ThreadId {
+        create_thread(
+            host,
+            None,
+            NewThread {
+                project_id,
+                kind: ThreadKind::Worker,
+                side_chat_of: None,
+                title: title.into(),
+                bot_id: None,
+                parent: Some(ParentRef {
+                    thread_id: parent_id.clone(),
+                    by_item_id: ItemId::new("item_child"),
+                }),
+                launched_by: None,
+                engine: EngineConfig {
+                    provider_instance_id: "codex".into(),
+                    model_selection: ModelSelection {
+                        instance_id: "codex".into(),
+                        model: "gpt-5.3-codex".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::Auto,
+                    cwd: dir.path().display().to_string(),
+                },
+            },
+        )
+        .unwrap()
+        .id
+    }
+
+    fn make_top_level(
+        host: &Host,
+        dir: &tempfile::TempDir,
+        title: &str,
+        project_id: Option<ProjectId>,
+    ) -> ThreadId {
+        create_thread(
+            host,
+            None,
+            NewThread {
+                project_id,
+                kind: ThreadKind::User,
+                side_chat_of: None,
+                title: title.into(),
+                bot_id: None,
+                parent: None,
+                launched_by: None,
+                engine: EngineConfig {
+                    provider_instance_id: "codex".into(),
+                    model_selection: ModelSelection {
+                        instance_id: "codex".into(),
+                        model: "gpt-5.3-codex".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::Auto,
+                    cwd: dir.path().display().to_string(),
+                },
+            },
+        )
+        .unwrap()
+        .id
+    }
+
+    #[tokio::test]
+    async fn thread_send_accepts_message_alias_and_returns_message_id_and_run_id() {
+        let (dir, host, parent_id, caller) = make_host();
+        let child_id = make_child(&host, &dir, &parent_id, "Worker A", None);
+
+        let args: ThreadSendArgs = serde_json::from_value(json!({
+            "threadId": child_id,
+            "message": "Run tests via GOAT 1 alias",
+            "clientRequestId": "send-alias-1"
+        }))
+        .expect("message alias should decode into ThreadSendArgs");
+        assert_eq!(args.text, "Run tests via GOAT 1 alias");
+        let serialized = serde_json::to_value(&args).unwrap();
+        assert!(serialized.get("text").is_some());
+        assert!(serialized.get("message").is_none());
+
+        let SurfaceResult::Ok { value, .. } = host.thread_send(&caller, args).await else {
+            panic!("thread_send failed");
+        };
+        assert_eq!(value["threadId"], child_id.as_str());
+        assert_eq!(value["messageId"], value["inputId"]);
+        assert_eq!(value["runId"], value["steeredInto"]);
+        assert!(value["inputId"].is_string());
+
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn thread_list_returns_both_threads_and_children_includes_launched_and_filters() {
+        let (dir, host, parent_id, caller) = make_host();
+        let child_id = make_child(&host, &dir, &parent_id, "Subagent Alpha", None);
+        let alpha_peer = make_top_level(
+            &host,
+            &dir,
+            "Checkout Bug Investigation",
+            Some(ProjectId::new("proj-alpha")),
+        );
+        let beta_peer = make_top_level(
+            &host,
+            &dir,
+            "Billing Cleanup",
+            Some(ProjectId::new("proj-beta")),
+        );
+
+        // Launch a local top-level thread via thread.launch so it shows up in default thread.list.
+        let launched_res = host
+            .thread_launch(
+                &caller,
+                ThreadLaunchArgs {
+                    title: "Launched Local Thread".into(),
+                    host: None,
+                    project_id: None,
+                    cwd: Some(dir.path().display().to_string()),
+                    scratch: None,
+                    generate_title: None,
+                    model_selection: None,
+                    runtime_mode: None,
+                    workspace_strategy: None,
+                    message: None,
+                    notify_on_completion: None,
+                    report_delivery: None,
+                    client_request_id: Some("launch-local-1".into()),
+                },
+            )
+            .await;
+        let SurfaceResult::Ok {
+            value: launched, ..
+        } = launched_res
+        else {
+            panic!("thread_launch failed: {launched_res:?}");
+        };
+        let launched_id = launched["threadId"].as_str().unwrap().to_owned();
+
+        // Default child-listing mode includes direct children AND locally launched threads, and returns both `children` and `threads`.
+        let SurfaceResult::Ok {
+            value: default_list,
+            ..
+        } = host.thread_list(&caller, ThreadListArgs::default()).await
+        else {
+            panic!("default thread_list failed");
+        };
+        assert_eq!(default_list["children"], default_list["threads"]);
+        let default_ids: BTreeSet<String> = default_list["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["threadId"].as_str().unwrap().to_owned())
+            .collect();
+        assert!(default_ids.contains(child_id.as_str()), "{default_ids:?}");
+        assert!(default_ids.contains(&launched_id), "{default_ids:?}");
+        assert!(!default_ids.contains(alpha_peer.as_str()));
+
+        // Project-scoped filter with projectId excludes workers by default.
+        let SurfaceResult::Ok {
+            value: beta_list, ..
+        } = host
+            .thread_list(
+                &caller,
+                serde_json::from_value(json!({ "projectId": "proj-beta" })).unwrap(),
+            )
+            .await
+        else {
+            panic!("projectId thread_list failed");
+        };
+        let beta_ids: Vec<&str> = beta_list["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["threadId"].as_str().unwrap())
+            .collect();
+        assert_eq!(beta_ids, vec![beta_peer.as_str()]);
+
+        // allProjects + titleContains matches across projects case-insensitively.
+        let SurfaceResult::Ok {
+            value: search_list, ..
+        } = host
+            .thread_list(
+                &caller,
+                serde_json::from_value(json!({
+                    "allProjects": true,
+                    "titleContains": "checkout"
+                }))
+                .unwrap(),
+            )
+            .await
+        else {
+            panic!("allProjects + titleContains thread_list failed");
+        };
+        let found_ids: Vec<&str> = search_list["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["threadId"].as_str().unwrap())
+            .collect();
+        assert_eq!(found_ids, vec![alpha_peer.as_str()]);
+
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn thread_read_supports_before_position_alias_tail_and_own_thread() {
+        let (_dir, host, parent_id, caller) = make_host();
+        for n in 1..=4 {
+            host.append(
+                &parent_id,
+                vec![LogEvent::UserNotified(UserNotified {
+                    run_id: Some(caller.run_id.clone()),
+                    kind: NotifyKind::Ack,
+                    text: format!("note-{n}"),
+                    source: None,
+                })],
+            )
+            .unwrap();
+        }
+
+        // Read own thread using `tail`.
+        let args: ThreadReadArgs = serde_json::from_value(json!({
+            "threadId": parent_id,
+            "tail": 2
+        }))
+        .unwrap();
+        let SurfaceResult::Ok { value: page1, .. } = host.thread_read(&caller, args).await else {
+            panic!("own thread_read failed");
+        };
+        assert_eq!(page1["card"]["threadId"], parent_id.as_str());
+        assert_eq!(page1["thread"], page1["card"]);
+        let lines1 = page1["lines"].as_array().unwrap();
+        assert_eq!(lines1.len(), 2);
+        let first_seq = lines1[0]["seq"].as_u64().unwrap();
+
+        // Read earlier page using GOAT 1 `beforePosition` alias.
+        let args2: ThreadReadArgs = serde_json::from_value(json!({
+            "threadId": parent_id,
+            "beforePosition": first_seq,
+            "limit": 2
+        }))
+        .unwrap();
+        assert_eq!(args2.before, Some(first_seq));
+        let SurfaceResult::Ok { value: page2, .. } = host.thread_read(&caller, args2).await else {
+            panic!("beforePosition thread_read failed");
+        };
+        let lines2 = page2["lines"].as_array().unwrap();
+        assert!(!lines2.is_empty());
+        assert!(
+            lines2
+                .iter()
+                .all(|l| l["seq"].as_u64().unwrap() < first_seq)
+        );
+
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn decision_request_creates_durable_decision_with_decision_request_target_path() {
+        let (_dir, host, parent_id, caller) = make_host();
+        let args = DecisionRequestArgs {
+            title: "Ship release candidate?".into(),
+            context: "All integration checks passed except one flaky timeout.".into(),
+            options: vec![
+                DecisionOption {
+                    id: "ship".into(),
+                    label: "Ship now".into(),
+                    consequence: "Cuts RC immediately.".into(),
+                },
+                DecisionOption {
+                    id: "hold".into(),
+                    label: "Hold".into(),
+                    consequence: String::new(),
+                },
+            ],
+            recommended: Some("ship".into()),
+            required_profile: Some("release-manager".into()),
+            expires_at: None,
+            client_request_id: Some("dec-rc-1".into()),
+        };
+
+        let SurfaceResult::NeedsHuman { handoff, .. } =
+            host.decision_request(&caller, args.clone()).await
+        else {
+            panic!("decision_request must return NeedsHuman");
+        };
+        assert_eq!(handoff.target_path, "decision.request");
+        assert_eq!(handoff.kind, "decision");
+        assert_eq!(handoff.state, "open");
+
+        let fold = host.inner.store.fold(&parent_id).unwrap();
+        let open = fold
+            .open_requests
+            .iter()
+            .find(|r| r.request_id.as_str() == handoff.handoff_id)
+            .expect("durable decision request must be open in fold");
+        assert_eq!(open.kind, RequestKind::Decision);
+        assert!(
+            open.context
+                .as_deref()
+                .unwrap_or("")
+                .contains("release-manager")
+        );
+
+        // Idempotent replay with same key + different payload must fail with idempotency_mismatch.
+        let mut mismatched = args.clone();
+        mismatched.title = "Different decision title".into();
+        let SurfaceResult::Error { error } = host.decision_request(&caller, mismatched).await
+        else {
+            panic!("reusing clientRequestId with different payload must conflict");
+        };
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert_eq!(error.reason, "idempotency_mismatch");
+
+        // Unknown recommended option id must be rejected.
+        let mut bad_rec = args.clone();
+        bad_rec.client_request_id = Some("dec-rc-bad-rec".into());
+        bad_rec.recommended = Some("does-not-exist".into());
+        let SurfaceResult::Error { error } = host.decision_request(&caller, bad_rec).await else {
+            panic!("invalid recommended option must fail");
+        };
+        assert_eq!(error.code, ErrorCode::InvalidRequest);
+
+        // Retry with same clientRequestId returns the same handoff idempotently.
+        let SurfaceResult::NeedsHuman {
+            handoff: retry_handoff,
+            ..
+        } = host.decision_request(&caller, args).await
+        else {
+            panic!("retry decision_request must return NeedsHuman");
+        };
+        assert_eq!(retry_handoff.handoff_id, handoff.handoff_id);
+
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn task_read_and_task_cancel_operate_on_child_task() {
+        let (dir, host, parent_id, caller) = make_host();
+        let child_id = make_child(&host, &dir, &parent_id, "Bounded Task", None);
+        host.runtime_update(&child_id, |rt| {
+            rt.report = Some((ReportOutcome::Succeeded, "All checks green".into()));
+        });
+
+        let SurfaceResult::Ok {
+            value: read_val, ..
+        } = host
+            .task_read(
+                &caller,
+                TaskReadArgs {
+                    task_id: child_id.clone(),
+                    host: None,
+                },
+            )
+            .await
+        else {
+            panic!("task_read failed");
+        };
+        assert_eq!(read_val["taskId"], child_id.as_str());
+        assert_eq!(read_val["threadId"], child_id.as_str());
+        assert_eq!(read_val["card"]["threadId"], child_id.as_str());
+        assert_eq!(read_val["result"]["outcome"], "succeeded");
+        assert_eq!(read_val["result"]["summary"], "All checks green");
+
+        let SurfaceResult::Ok {
+            value: cancel_val, ..
+        } = host
+            .task_cancel(
+                &caller,
+                TaskCancelArgs {
+                    task_id: child_id.clone(),
+                    reason: Some("No longer needed".into()),
+                    client_request_id: Some("cancel-1".into()),
+                },
+            )
+            .await
+        else {
+            panic!("task_cancel failed");
+        };
+        assert_eq!(cancel_val["taskId"], child_id.as_str());
+        assert_eq!(cancel_val["cancelled"], true);
+        assert_eq!(cancel_val["reason"], "No longer needed");
+
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn thread_search_returns_matching_threads_and_rejects_blank_query() {
+        let (dir, host, _parent_id, caller) = make_host();
+        let match_id = make_top_level(
+            &host,
+            &dir,
+            "Deploy Kubernetes cluster",
+            Some(ProjectId::new("proj-infra")),
+        );
+        let _other_id = make_top_level(
+            &host,
+            &dir,
+            "Refactor CSS layout",
+            Some(ProjectId::new("proj-web")),
+        );
+
+        let SurfaceResult::Error { error } = host
+            .thread_search(
+                &caller,
+                ThreadSearchArgs {
+                    query: "   ".into(),
+                    project_id: None,
+                    all_projects: None,
+                    limit: None,
+                    cursor: None,
+                },
+            )
+            .await
+        else {
+            panic!("blank query should fail");
+        };
+        assert_eq!(error.code, ErrorCode::InvalidRequest);
+
+        // Default search stays scoped to caller's project (parent has proj-alpha, not proj-infra).
+        let SurfaceResult::Ok {
+            value: scoped_default,
+            ..
+        } = host
+            .thread_search(
+                &caller,
+                ThreadSearchArgs {
+                    query: "kubernetes".into(),
+                    project_id: None,
+                    all_projects: None,
+                    limit: Some(10),
+                    cursor: None,
+                },
+            )
+            .await
+        else {
+            panic!("default scoped thread_search failed");
+        };
+        assert_eq!(scoped_default["total"], 0);
+
+        // Explicit allProjects: true searches across all projects.
+        let SurfaceResult::Ok {
+            value: all_proj_res,
+            ..
+        } = host
+            .thread_search(
+                &caller,
+                ThreadSearchArgs {
+                    query: "kubernetes".into(),
+                    project_id: None,
+                    all_projects: Some(true),
+                    limit: Some(10),
+                    cursor: None,
+                },
+            )
+            .await
+        else {
+            panic!("allProjects thread_search failed");
+        };
+        assert_eq!(all_proj_res["total"], 1);
+
+        let SurfaceResult::Ok { value, .. } = host
+            .thread_search(
+                &caller,
+                ThreadSearchArgs {
+                    query: "kubernetes".into(),
+                    project_id: Some(ProjectId::new("proj-infra")),
+                    all_projects: None,
+                    limit: Some(10),
+                    cursor: None,
+                },
+            )
+            .await
+        else {
+            panic!("thread_search failed");
+        };
+        assert_eq!(value["total"], 1);
+        assert_eq!(value["hits"][0]["threadId"], match_id.as_str());
+        assert_eq!(value["threads"][0]["threadId"], match_id.as_str());
+
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn thread_unwatch_returns_honest_not_supported() {
+        let (dir, host, parent_id, caller) = make_host();
+        let child_id = make_child(&host, &dir, &parent_id, "Watched Child", None);
+
+        for target in [&parent_id, &child_id] {
+            let SurfaceResult::Error { error } = host
+                .thread_unwatch(
+                    &caller,
+                    ThreadUnwatchArgs {
+                        thread_id: target.clone(),
+                        host: None,
+                    },
+                )
+                .await
+            else {
+                panic!("thread_unwatch must honestly return Unavailable/not_supported");
+            };
+            assert_eq!(error.code, ErrorCode::Unavailable);
+            assert_eq!(error.reason, "not_supported");
+        }
+
+        host.shutdown().await;
+    }
+
+    #[test]
+    fn core_extra_catalog_entries_parse_and_match_struct_schemas() {
+        let entries: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../mcp/catalog/core_extra.json"))
+                .expect("core_extra.json must be valid JSON array");
+        assert_eq!(entries.len(), 5);
+
+        fn check_fields<T: serde::de::DeserializeOwned + serde::Serialize>(e: &serde_json::Value) {
+            let decoded: T = serde_json::from_value(e["examples"][0]["args"].clone())
+                .unwrap_or_else(|err| panic!("{} example decode failed: {err}", e["path"]));
+            let serialized = serde_json::to_value(decoded).unwrap();
+            let actual: BTreeSet<_> = serialized.as_object().unwrap().keys().cloned().collect();
+            let expected: BTreeSet<_> = e["inputSchema"]["properties"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect();
+            assert_eq!(actual, expected, "{}", e["path"]);
+            let desc = e["description"].as_str().unwrap();
+            assert!(
+                desc.encode_utf16().count() <= 400,
+                "{}: description too long",
+                e["path"]
+            );
+        }
+
+        for e in &entries {
+            match e["path"].as_str().unwrap() {
+                "decision.request" => check_fields::<DecisionRequestArgs>(e),
+                "task.read" => check_fields::<TaskReadArgs>(e),
+                "task.cancel" => check_fields::<TaskCancelArgs>(e),
+                "thread.search" => check_fields::<ThreadSearchArgs>(e),
+                "thread.unwatch" => check_fields::<ThreadUnwatchArgs>(e),
+                other => panic!("unexpected path in core_extra.json: {other}"),
+            }
+        }
     }
 }

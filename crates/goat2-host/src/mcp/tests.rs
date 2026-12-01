@@ -932,6 +932,57 @@ impl McpHost for Fake {
         self.routes.lock().unwrap().push("thread.send_attachments");
         SurfaceResult::ok(json!({}))
     }
+    async fn decision_request(
+        &self,
+        _: &api::Caller,
+        _: api::DecisionRequestArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("decision.request");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn task_read(&self, _: &api::Caller, _: api::TaskReadArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("task.read");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn task_cancel(&self, _: &api::Caller, _: api::TaskCancelArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("task.cancel");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn thread_search(&self, _: &api::Caller, _: api::ThreadSearchArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("thread.search");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn thread_unwatch(&self, _: &api::Caller, _: api::ThreadUnwatchArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("thread.unwatch");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn dispatch_extra(&self, _: &api::Caller, path: &str, _: Value) -> Option<SurfaceResult> {
+        let leaked: &'static str = match path {
+            "pull_request.link" => "pull_request.link",
+            "pull_request.list" => "pull_request.list",
+            "pull_request.watch" => "pull_request.watch",
+            "pull_request.unwatch" => "pull_request.unwatch",
+            "pull_request.read" => "pull_request.read",
+            "pull_request.checks" => "pull_request.checks",
+            "pull_request.activity" => "pull_request.activity",
+            "review_findings.record" => "review_findings.record",
+            "review_findings.export" => "review_findings.export",
+            "computer_use.request" => "computer_use.request",
+            "computer_use.update" => "computer_use.update",
+            "queue.list" => "queue.list",
+            "queue.read" => "queue.read",
+            "queue.edit" => "queue.edit",
+            "queue.cancel" => "queue.cancel",
+            "queue.reorder" => "queue.reorder",
+            "queue.resume" => "queue.resume",
+            "ssh.thread_launch" => "ssh.thread_launch",
+            "ssh.host_list" => "ssh.host_list",
+            "ssh.host_status" => "ssh.host_status",
+            _ => return None,
+        };
+        self.routes.lock().unwrap().push(leaked);
+        Some(SurfaceResult::ok(json!({})))
+    }
 }
 
 #[tokio::test]
@@ -1689,6 +1740,75 @@ fn registry_examples_decode() {
                 "scheduler.status" => {
                     serde_json::from_value::<schedule::SchedulerStatusArgs>(a).map(|_| ())
                 }
+                "decision.request" => {
+                    serde_json::from_value::<api::DecisionRequestArgs>(a).map(|_| ())
+                }
+                "task.read" => serde_json::from_value::<api::TaskReadArgs>(a).map(|_| ()),
+                "task.cancel" => serde_json::from_value::<api::TaskCancelArgs>(a).map(|_| ()),
+                "thread.search" => serde_json::from_value::<api::ThreadSearchArgs>(a).map(|_| ()),
+                "thread.unwatch" => serde_json::from_value::<api::ThreadUnwatchArgs>(a).map(|_| ()),
+                "pull_request.link" => {
+                    serde_json::from_value::<extra_dispatch::PullRequestLinkArgs>(a).map(|_| ())
+                }
+                "pull_request.list" => {
+                    serde_json::from_value::<extra_dispatch::PullRequestListArgs>(a).map(|_| ())
+                }
+                "pull_request.watch" => {
+                    serde_json::from_value::<extra_dispatch::PullRequestWatchArgs>(a).map(|_| ())
+                }
+                "pull_request.unwatch" => {
+                    serde_json::from_value::<extra_dispatch::PullRequestUnwatchArgs>(a).map(|_| ())
+                }
+                "pull_request.read" => {
+                    serde_json::from_value::<extra_dispatch::PullRequestReadArgs>(a).map(|_| ())
+                }
+                "pull_request.checks" => {
+                    serde_json::from_value::<extra_dispatch::PullRequestChecksArgs>(a).map(|_| ())
+                }
+                "pull_request.activity" => {
+                    serde_json::from_value::<extra_dispatch::PullRequestActivityArgs>(a).map(|_| ())
+                }
+                "review_findings.record" => {
+                    serde_json::from_value::<goat2_contracts::ReviewFindingsRecordMcpInput>(a)
+                        .map(|_| ())
+                }
+                "review_findings.export" => {
+                    serde_json::from_value::<extra_dispatch::ReviewFindingsExportArgs>(a)
+                        .map(|_| ())
+                }
+                "computer_use.request" => {
+                    serde_json::from_value::<extra_dispatch::ComputerUseRequestArgs>(a).map(|_| ())
+                }
+                "computer_use.update" => {
+                    serde_json::from_value::<extra_dispatch::ComputerUseUpdateArgs>(a).map(|_| ())
+                }
+                "queue.list" => {
+                    serde_json::from_value::<extra_dispatch::QueueListArgs>(a).map(|_| ())
+                }
+                "queue.read" => {
+                    serde_json::from_value::<extra_dispatch::QueueReadArgs>(a).map(|_| ())
+                }
+                "queue.edit" => {
+                    serde_json::from_value::<extra_dispatch::QueueEditArgs>(a).map(|_| ())
+                }
+                "queue.cancel" => {
+                    serde_json::from_value::<extra_dispatch::QueueCancelArgs>(a).map(|_| ())
+                }
+                "queue.reorder" => {
+                    serde_json::from_value::<extra_dispatch::QueueReorderArgs>(a).map(|_| ())
+                }
+                "queue.resume" => {
+                    serde_json::from_value::<extra_dispatch::QueueResumeArgs>(a).map(|_| ())
+                }
+                "ssh.thread_launch" => {
+                    serde_json::from_value::<extra_dispatch::SshThreadLaunchArgs>(a).map(|_| ())
+                }
+                "ssh.host_list" => {
+                    serde_json::from_value::<extra_dispatch::SshHostListArgs>(a).map(|_| ())
+                }
+                "ssh.host_status" => {
+                    serde_json::from_value::<extra_dispatch::SshHostStatusArgs>(a).map(|_| ())
+                }
                 // These meta tools use JSON values directly instead of dedicated serde types.
                 "surface.describe" | "surface.call" => {
                     let validator = jsonschema::validator_for(&e["inputSchema"]).unwrap();
@@ -1971,6 +2091,31 @@ fn registry_schema_fields_match_structs() {
                 full["examples"][0]["args"] = json!({ "local": true });
                 fields::<schedule::SchedulerStatusArgs>(&full);
             }
+            "decision.request" => fields::<api::DecisionRequestArgs>(e),
+            "task.read" => fields::<api::TaskReadArgs>(e),
+            "task.cancel" => fields::<api::TaskCancelArgs>(e),
+            "thread.search" => fields::<api::ThreadSearchArgs>(e),
+            "thread.unwatch" => fields::<api::ThreadUnwatchArgs>(e),
+            "pull_request.link" => fields::<extra_dispatch::PullRequestLinkArgs>(e),
+            "pull_request.list" => fields::<extra_dispatch::PullRequestListArgs>(e),
+            "pull_request.watch" => fields::<extra_dispatch::PullRequestWatchArgs>(e),
+            "pull_request.unwatch" => fields::<extra_dispatch::PullRequestUnwatchArgs>(e),
+            "pull_request.read" => fields::<extra_dispatch::PullRequestReadArgs>(e),
+            "pull_request.checks" => fields::<extra_dispatch::PullRequestChecksArgs>(e),
+            "pull_request.activity" => fields::<extra_dispatch::PullRequestActivityArgs>(e),
+            "review_findings.record" => fields::<goat2_contracts::ReviewFindingsRecordMcpInput>(e),
+            "review_findings.export" => fields::<extra_dispatch::ReviewFindingsExportArgs>(e),
+            "computer_use.request" => fields::<extra_dispatch::ComputerUseRequestArgs>(e),
+            "computer_use.update" => fields::<extra_dispatch::ComputerUseUpdateArgs>(e),
+            "queue.list" => fields::<extra_dispatch::QueueListArgs>(e),
+            "queue.read" => fields::<extra_dispatch::QueueReadArgs>(e),
+            "queue.edit" => fields::<extra_dispatch::QueueEditArgs>(e),
+            "queue.cancel" => fields::<extra_dispatch::QueueCancelArgs>(e),
+            "queue.reorder" => fields::<extra_dispatch::QueueReorderArgs>(e),
+            "queue.resume" => fields::<extra_dispatch::QueueResumeArgs>(e),
+            "ssh.thread_launch" => fields::<extra_dispatch::SshThreadLaunchArgs>(e),
+            "ssh.host_list" => fields::<extra_dispatch::SshHostListArgs>(e),
+            "ssh.host_status" => fields::<extra_dispatch::SshHostStatusArgs>(e),
             // Generated from the contract struct itself; examples omit optional fields.
             "screen.run" => assert_eq!(
                 e["inputSchema"],
@@ -2122,7 +2267,32 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "schedule.delete"
                 | "schedule.run"
                 | "schedule.delivery_list"
-                | "scheduler.status" => {
+                | "scheduler.status"
+                | "decision.request"
+                | "task.read"
+                | "task.cancel"
+                | "thread.search"
+                | "thread.unwatch"
+                | "pull_request.link"
+                | "pull_request.list"
+                | "pull_request.watch"
+                | "pull_request.unwatch"
+                | "pull_request.read"
+                | "pull_request.checks"
+                | "pull_request.activity"
+                | "review_findings.record"
+                | "review_findings.export"
+                | "computer_use.request"
+                | "computer_use.update"
+                | "queue.list"
+                | "queue.read"
+                | "queue.edit"
+                | "queue.cancel"
+                | "queue.reorder"
+                | "queue.resume"
+                | "ssh.thread_launch"
+                | "ssh.host_list"
+                | "ssh.host_status" => {
                     assert_eq!(result["status"], "ok", "{path}: {result}");
                     assert_eq!(result["value"], json!({}), "{path}: {result}");
                     assert_eq!(&recorded[before..], &[path]);

@@ -286,11 +286,29 @@ fn validate(entries: &[Value]) -> Result<(), String> {
                 if mode.is_none() => {}
             // Optional-key writes from lanes outside P5-M; the required-key rule applies to the
             // Part 5 coding entries this lane adds.
-            "html.render" | "bot.notes_change"
+            "html.render"
+            | "bot.notes_change"
+            | "decision.request"
+            | "pull_request.link"
+            | "pull_request.watch"
+            | "review_findings.record"
+            | "computer_use.request"
+            | "computer_use.update"
+            | "queue.edit"
+            | "queue.reorder"
+            | "ssh.thread_launch"
                 if mode == Some("key") && e.get("keyRequired").is_none() => {}
             "handoff.create" | "origin.report"
                 if mode == Some("domain") && e.get("keyRequired").is_none() => {}
-            "handoff.withdraw" | "decision.answer" | "decision.escalate" if mode.is_none() => {}
+            "handoff.withdraw"
+            | "decision.answer"
+            | "decision.escalate"
+            | "task.cancel"
+            | "thread.unwatch"
+            | "pull_request.unwatch"
+            | "queue.cancel"
+            | "queue.resume"
+                if mode.is_none() => {}
             // v1 declares discard idempotent by state (entries/attachment.ts:42-43 @916b5ccc1b2):
             // a repeat finds the upload discarded and changes nothing.
             "attachment.discard" if mode.is_none() => {}

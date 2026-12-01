@@ -626,6 +626,11 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
                     host: Some("peer-b".into()),
                     before: None,
                     limit: Some(50),
+                    view: None,
+                    tail: None,
+                    after_position: None,
+                    run_limit: None,
+                    max_chars_per_item: None,
                 },
             )
             .await,
@@ -650,6 +655,11 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
                     host: Some("peer-b".into()),
                     before: None,
                     limit: None,
+                    view: None,
+                    tail: None,
+                    after_position: None,
+                    run_limit: None,
+                    max_chars_per_item: None,
                 },
             )
             .await,
@@ -697,6 +707,11 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
                     host: Some("peer-b".into()),
                     before: None,
                     limit: None,
+                    view: None,
+                    tail: None,
+                    after_position: None,
+                    run_limit: None,
+                    max_chars_per_item: None,
                 },
             )
             .await,
@@ -1052,6 +1067,11 @@ async fn offline_unknown_and_revoked_peer_return_clean_retryable_errors() {
                     host: Some("unknown-peer".into()),
                     before: None,
                     limit: None,
+                    view: None,
+                    tail: None,
+                    after_position: None,
+                    run_limit: None,
+                    max_chars_per_item: None,
                 },
             )
             .await,
@@ -2116,6 +2136,9 @@ async fn thread_wait_interrupt_stop_and_list_work_for_locally_launched_threads()
                 ThreadWaitArgs {
                     thread_id: launched_1.clone(),
                     timeout_ms: Some(1_000),
+                    host: None,
+                    run_id: None,
+                    until_delegated_work_settled: None,
                 },
             )
             .await,
@@ -2162,6 +2185,9 @@ async fn thread_wait_interrupt_stop_and_list_work_for_locally_launched_threads()
                 ThreadWaitArgs {
                     thread_id: wait_tid,
                     timeout_ms: Some(10_000),
+                    host: None,
+                    run_id: None,
+                    until_delegated_work_settled: None,
                 },
             )
             .await
@@ -2997,6 +3023,9 @@ async fn thread_wait_on_launched_thread_suppresses_duplicate_completion_wake() {
                 ThreadWaitArgs {
                     thread_id: wait_tid,
                     timeout_ms: Some(10_000),
+                    host: None,
+                    run_id: None,
+                    until_delegated_work_settled: None,
                 },
             )
             .await

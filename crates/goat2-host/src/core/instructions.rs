@@ -734,6 +734,7 @@ mod tests {
             "environment.settings_read",
             "environment.settings_update",
             "html.render",
+            "decision.request",
         ] {
             assert!(
                 real.contains(expected),
@@ -747,7 +748,6 @@ mod tests {
             "docs.search",
             "docs.read",
             "html.preview",
-            "decision.request",
         ] {
             assert!(
                 !real.contains(unlisted),
@@ -943,7 +943,8 @@ mod tests {
         assert!(!minimal.contains("isolation:\"worktree\""));
         assert!(!minimal.contains("docs.search"));
         assert!(!minimal.contains("html.preview"));
-        assert!(!minimal.contains("decision.request"));
+        // MCP-3b serves decision.request, so its lane rule is listed.
+        assert!(minimal.contains("decision.request"));
 
         // Minimal surface without task.create or thread.start never names either in the header.
         let bare = orchestration(|_| false);

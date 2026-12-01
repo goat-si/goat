@@ -1,0 +1,257 @@
+[
+  {
+    "path": "pull_request.link",
+    "name": "goat_pull_request_link",
+    "summary": "Link a pull request to a GOAT thread",
+    "description": "Attach a pull request URL to this thread or a child thread, or auto-detect the open PR for its current Git branch when url is omitted.",
+    "effect": "write",
+    "capability": "pr.open",
+    "requires": "thread",
+    "idempotency": "key",
+    "reconcile": "pull_request.list",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": { "type": "string" },
+        "url": { "type": "string" },
+        "clientRequestId": { "type": "string" }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Link a GitHub pull request to the current thread",
+        "args": {
+          "url": "https://github.com/acme/repo/pull/42",
+          "clientRequestId": "pr-link-42"
+        }
+      }
+    ],
+    "guide": "Link a pull request to your own thread, a child thread, or a locally launched thread. Pass url explicitly to attach any GitHub, GitLab, or Bitbucket PR/MR URL, or omit url to detect the open PR for the thread's branch. Reuse clientRequestId for idempotent retries.",
+    "annotations": {
+      "title": "Link a pull request to a thread",
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "path": "pull_request.list",
+    "name": "goat_pull_request_list",
+    "summary": "List pull requests linked to threads owned by this caller",
+    "description": "List pull requests linked to this thread and its children or launched threads, optionally filtered by threadId or state.",
+    "effect": "read",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": { "type": "string" },
+        "states": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["open", "closed", "merged"]
+          }
+        },
+        "cursor": { "type": "string" }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "List open linked pull requests",
+        "args": {
+          "states": ["open"]
+        }
+      }
+    ],
+    "guide": "Inspect pull requests linked to your thread and any child or locally launched threads. Pass threadId to scope to one thread or states to filter by open, closed, or merged.",
+    "annotations": {
+      "title": "List linked pull requests",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "pull_request.watch",
+    "name": "goat_pull_request_watch",
+    "summary": "Watch a linked or specified pull request for updates",
+    "description": "Persist a watch subscription for a thread's linked pull request or an explicit PR URL and warm its forge surface when available.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Subscribes this thread to pull request status updates without mutating remote repositories.",
+    "requires": "thread",
+    "idempotency": "key",
+    "reconcile": "pull_request.list",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": { "type": "string" },
+        "url": { "type": "string" },
+        "clientRequestId": { "type": "string" }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Watch a pull request on the current thread",
+        "args": {
+          "url": "https://github.com/acme/repo/pull/42",
+          "clientRequestId": "pr-watch-42"
+        }
+      }
+    ],
+    "guide": "Start watching a pull request on your thread or a child thread. Pass url explicitly or omit url to watch the PR already linked to the thread. Reconcile with pull_request.list.",
+    "annotations": {
+      "title": "Watch a pull request",
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "path": "pull_request.unwatch",
+    "name": "goat_pull_request_unwatch",
+    "summary": "Stop watching a pull request on a thread",
+    "description": "Remove a persisted pull request watch for this thread or a child thread. Idempotent when the pull request is not currently watched.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Removes local pull request watch state on this thread without mutating remote repositories.",
+    "requires": "thread",
+    "idempotencyReason": "Unwatching a pull request that is not currently watched is a no-op.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": { "type": "string" },
+        "url": { "type": "string" },
+        "clientRequestId": { "type": "string" }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Stop watching a pull request",
+        "args": {
+          "url": "https://github.com/acme/repo/pull/42"
+        }
+      }
+    ],
+    "guide": "Stop watching a specific pull request URL or all watched pull requests on the target thread. Safe to call repeatedly.",
+    "annotations": {
+      "title": "Unwatch a pull request",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "pull_request.read",
+    "name": "goat_pull_request_read",
+    "summary": "Read pull request summary and full forge detail",
+    "description": "Query the host forge backend for a pull request's summary, description body, head SHA, reviewers, checks, and merge capabilities.",
+    "effect": "read",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": { "type": "string" },
+        "url": { "type": "string" },
+        "number": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "repository": { "type": "string" }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Read pull request detail by URL",
+        "args": {
+          "url": "https://github.com/acme/repo/pull/42"
+        }
+      }
+    ],
+    "guide": "Read full pull request details from the configured forge backend. Identify the PR via url, repository + number, or omit both to read the PR linked to the target thread.",
+    "annotations": {
+      "title": "Read pull request detail",
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "path": "pull_request.checks",
+    "name": "goat_pull_request_checks",
+    "summary": "Read CI check statuses for a pull request",
+    "description": "Query the host forge backend for a pull request's aggregate checks state and individual CI check runs.",
+    "effect": "read",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": { "type": "string" },
+        "url": { "type": "string" },
+        "number": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "repository": { "type": "string" }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Read checks for a pull request by repository and number",
+        "args": {
+          "repository": "acme/repo",
+          "number": 42
+        }
+      }
+    ],
+    "guide": "Inspect CI checks for a pull request using url, repository + number, or the target thread's linked PR.",
+    "annotations": {
+      "title": "Read pull request checks",
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "path": "pull_request.activity",
+    "name": "goat_pull_request_activity",
+    "summary": "Read review decision and reviewer activity for a pull request",
+    "description": "Query the host forge backend for a pull request's review decision, state, timestamps, and reviewers.",
+    "effect": "read",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": { "type": "string" },
+        "url": { "type": "string" },
+        "number": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "repository": { "type": "string" }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Read review activity for a pull request",
+        "args": {
+          "url": "https://github.com/acme/repo/pull/42"
+        }
+      }
+    ],
+    "guide": "Inspect review status and reviewer activity for a pull request using url, repository + number, or the target thread's linked PR.",
+    "annotations": {
+      "title": "Read pull request activity",
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  }
+]

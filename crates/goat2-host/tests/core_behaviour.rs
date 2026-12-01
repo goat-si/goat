@@ -5937,6 +5937,11 @@ async fn a_fenced_child_reads_as_fenced_to_its_parent_and_stops_counting_as_runn
                 host: None,
                 before: None,
                 limit: None,
+                view: None,
+                tail: None,
+                after_position: None,
+                run_limit: None,
+                max_chars_per_item: None,
             },
         )
         .await
@@ -9921,6 +9926,11 @@ async fn fail_before_send_on_second_run_does_not_reuse_previous_runs_report_or_a
             goat2_host::api::ReportResultArgs {
                 outcome: goat2_host::api::ReportOutcome::Succeeded,
                 summary: "run 1 ok".into(),
+                branch: None,
+                commits: None,
+                pull_requests: None,
+                tests: None,
+                run_id: None,
             },
         )
         .await;

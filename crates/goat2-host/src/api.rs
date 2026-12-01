@@ -676,6 +676,7 @@ pub struct ThreadSendArgs {
     pub thread_id: ThreadId,
     #[serde(default)]
     pub host: Option<String>,
+    #[serde(alias = "message")]
     pub text: String,
     #[serde(default)]
     pub mode: Option<goat2_contracts::InputMode>,
@@ -691,10 +692,20 @@ pub struct ThreadReadArgs {
     #[serde(default)]
     pub host: Option<String>,
     /// Read items with seq below this; omit for the latest.
-    #[serde(default)]
+    #[serde(default, alias = "beforePosition")]
     pub before: Option<u64>,
     #[serde(default)]
     pub limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_position: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_chars_per_item: Option<u32>,
 }
 
 /// `thread.status`.
@@ -835,6 +846,22 @@ pub struct ThreadListArgs {
     pub limit: Option<u32>,
     #[serde(default)]
     pub cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<goat2_contracts::ProjectId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all_projects: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub statuses: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_contains: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snoozed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_subagents: Option<bool>,
 }
 
 /// `thread.wait`.
@@ -845,6 +872,12 @@ pub struct ThreadWaitArgs {
     /// At most 60 000.
     #[serde(default)]
     pub timeout_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<RunId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until_delegated_work_settled: Option<bool>,
 }
 
 /// [crate::core::Host::interrupt_thread]: interrupt one run of a thread (stop_agents; P5-M's
@@ -921,6 +954,77 @@ pub struct ThreadStopArgs {
 pub struct ReportResultArgs {
     pub outcome: ReportOutcome,
     pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commits: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_requests: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tests: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<RunId>,
+}
+
+/// `decision.request` / `goat_decision_request`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DecisionRequestArgs {
+    pub title: String,
+    pub context: String,
+    pub options: Vec<DecisionOption>,
+    #[serde(default)]
+    pub recommended: Option<String>,
+    #[serde(default)]
+    pub required_profile: Option<String>,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+/// `task.read` / `goat_task_read`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TaskReadArgs {
+    pub task_id: ThreadId,
+    #[serde(default)]
+    pub host: Option<String>,
+}
+
+/// `task.cancel` / `goat_task_cancel`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TaskCancelArgs {
+    pub task_id: ThreadId,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+/// `thread.search` / `goat_thread_search`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadSearchArgs {
+    pub query: String,
+    #[serde(default)]
+    pub project_id: Option<goat2_contracts::ProjectId>,
+    #[serde(default)]
+    pub all_projects: Option<bool>,
+    #[serde(default)]
+    pub limit: Option<u32>,
+    #[serde(default)]
+    pub cursor: Option<String>,
+}
+
+/// `thread.unwatch` / `goat_thread_unwatch`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadUnwatchArgs {
+    pub thread_id: ThreadId,
+    #[serde(default)]
+    pub host: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1970,6 +2074,66 @@ pub trait McpHost: Send + Sync + 'static {
             "scheduler.status is not supported here",
             false,
         )
+    }
+    /// `decision.request`: request a durable decision with options on this thread.
+    async fn decision_request(&self, caller: &Caller, args: DecisionRequestArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "decision.request is not supported here",
+            false,
+        )
+    }
+    /// `task.read`: inspect a delegated child task or launched thread's state and latest output.
+    async fn task_read(&self, caller: &Caller, args: TaskReadArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "task.read is not supported here",
+            false,
+        )
+    }
+    /// `task.cancel`: cancel a running delegated child task or launched thread.
+    async fn task_cancel(&self, caller: &Caller, args: TaskCancelArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "task.cancel is not supported here",
+            false,
+        )
+    }
+    /// `thread.search`: search thread titles and messages across this host.
+    async fn thread_search(&self, caller: &Caller, args: ThreadSearchArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "thread.search is not supported here",
+            false,
+        )
+    }
+    /// `thread.unwatch`: stop completion notifications on a thread.
+    async fn thread_unwatch(&self, caller: &Caller, args: ThreadUnwatchArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "thread.unwatch is not supported here",
+            false,
+        )
+    }
+    /// Dispatch extra dynamically registered MCP tool paths handled outside the core trait methods.
+    async fn dispatch_extra(
+        &self,
+        caller: &Caller,
+        path: &str,
+        args: serde_json::Value,
+    ) -> Option<SurfaceResult> {
+        let _ = (caller, path, args);
+        None
     }
 }
 

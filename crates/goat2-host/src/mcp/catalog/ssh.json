@@ -1,0 +1,99 @@
+[
+  {
+    "path": "ssh.thread_launch",
+    "name": "goat_ssh_thread_launch",
+    "summary": "Launch a thread on a remote host (SSH compatibility alias)",
+    "description": "Launch a top-level thread on a remote Pen 2 host with an explicit working directory and title. Bridges directly to thread.launch.",
+    "effect": "write",
+    "capability": "threads.remote",
+    "requires": "thread",
+    "idempotency": "key",
+    "reconcile": "thread.list",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "host": { "type": "string", "minLength": 1 },
+        "cwd": { "type": "string", "minLength": 1 },
+        "title": { "type": "string", "minLength": 1 },
+        "message": { "type": "string" },
+        "clientRequestId": { "type": "string" }
+      },
+      "required": ["host", "cwd", "title"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Launch a remote thread on a named host",
+        "args": {
+          "host": "peer-b",
+          "cwd": "/home/ubuntu/repo",
+          "title": "Run Linux checks",
+          "message": "Run cargo test -p goat2-host and report back via origin.report.",
+          "clientRequestId": "ssh-launch-1"
+        }
+      }
+    ],
+    "guide": "Compatibility wrapper over thread.launch for remote execution. Pass host (remote peer name, nodeId, or deviceId), cwd, and title. Reuse clientRequestId for idempotent retries and reconcile with thread.list.",
+    "annotations": {
+      "title": "Launch a thread on a remote host",
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "path": "ssh.host_list",
+    "name": "goat_ssh_host_list",
+    "summary": "List remote hosts available for thread launch",
+    "description": "List this machine and bound remote Pen 2 hosts available for remote execution, backed by machine.status.",
+    "effect": "read",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "List available remote hosts",
+        "args": {}
+      }
+    ],
+    "guide": "Inspect available remote hosts and this machine's identity before calling ssh.thread_launch or thread.launch.",
+    "annotations": {
+      "title": "List available remote hosts",
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "path": "ssh.host_status",
+    "name": "goat_ssh_host_status",
+    "summary": "Check status of one remote host",
+    "description": "Read connection and reachability status for a named remote host or device id, backed by machine.status.",
+    "effect": "read",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "host": { "type": "string", "minLength": 1 }
+      },
+      "required": ["host"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Check status of a remote host",
+        "args": {
+          "host": "peer-b"
+        }
+      }
+    ],
+    "guide": "Check whether a specific remote host (by device id or machine name) is reachable before launching work on it.",
+    "annotations": {
+      "title": "Check remote host status",
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  }
+]

@@ -1,0 +1,88 @@
+[
+  {
+    "path": "review_findings.record",
+    "name": "goat_review_findings_record",
+    "summary": "Record structured review decisions and outcomes for a task",
+    "description": "Persist structured review finding decisions and follow-up outcomes in a task's durable review ledger and return the materialized findings list.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Records durable review findings in the host review ledger without modifying external repositories or settings.",
+    "requires": "thread",
+    "idempotency": "key",
+    "reconcile": "review_findings.export",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "taskId": { "type": "string", "minLength": 1 },
+        "entries": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": { "type": "object" }
+        },
+        "clientRequestId": { "type": "string", "minLength": 1, "maxLength": 256 }
+      },
+      "required": ["taskId", "entries"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Record a review finding decision",
+        "args": {
+          "taskId": "task_review_1",
+          "entries": [
+            {
+              "kind": "decision",
+              "findingId": "finding-1",
+              "severity": "high",
+              "cites": "crates/goat2-host/src/mcp/mod.rs:42",
+              "summary": "Validate taskId before persisting review findings.",
+              "decision": "accepted",
+              "evidence": {
+                "kind": "location",
+                "ref": "crates/goat2-host/src/mcp/mod.rs:42"
+              }
+            }
+          ],
+          "clientRequestId": "review-record-1"
+        }
+      }
+    ],
+    "guide": "Record 1 to 100 decision or outcome entries for a review taskId. Decision entries require kind:'decision', findingId, severity, cites (string or null), summary, decision ('accepted'|'rebutted'), and evidence (object or null). Outcome entries require kind:'outcome', findingId, and link ({kind, ref}). Reuse clientRequestId for idempotent retries and reconcile with review_findings.export.",
+    "annotations": {
+      "title": "Record review findings",
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "review_findings.export",
+    "name": "goat_review_findings_export",
+    "summary": "Export the durable review ledger and materialized findings for a task",
+    "description": "Read the persisted review ledger entries and materialized findings for a given taskId.",
+    "effect": "read",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "taskId": { "type": "string", "minLength": 1 }
+      },
+      "required": ["taskId"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Export review findings for a task",
+        "args": {
+          "taskId": "task_review_1"
+        }
+      }
+    ],
+    "guide": "Export all recorded review ledger entries and current materialized findings for taskId. Also used to reconcile review_findings.record after an uncertain outcome.",
+    "annotations": {
+      "title": "Export review findings",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  }
+]

@@ -1,0 +1,90 @@
+[
+  {
+    "path": "computer_use.request",
+    "name": "goat_computer_use_request",
+    "summary": "Request human approval for computer use on desktop apps",
+    "description": "Check existing computer-use app approvals for this thread and request person-only dock approval when any requested app is not yet permitted.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Requests person-only approval in the thread dock; never grants desktop access without human consent.",
+    "requires": "thread",
+    "idempotency": "key",
+    "reconcile": "host.status",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "purpose": { "type": "string", "minLength": 1 },
+        "apps": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "clientRequestId": { "type": "string" }
+      },
+      "required": ["purpose"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Request approval to interact with a desktop app",
+        "args": {
+          "purpose": "Verify layout alignment in TextEdit",
+          "apps": ["com.apple.TextEdit"],
+          "clientRequestId": "cua-req-1"
+        }
+      }
+    ],
+    "guide": "Request approval before controlling desktop applications. Returns ok immediately when all requested apps are already approved for this thread and run; otherwise returns needs_human with an approval handoff for the person. Excluded apps (such as password managers, System Settings, or GOAT itself) are refused.",
+    "annotations": {
+      "title": "Request computer use approval",
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "computer_use.update",
+    "name": "goat_computer_use_update",
+    "summary": "Update or revoke computer-use app approvals on this thread",
+    "description": "Revoke computer-use approvals for specified apps on this thread and optionally request approval for additional apps.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Revokes or requests person-only computer-use app approvals on this thread.",
+    "requires": "thread",
+    "idempotency": "key",
+    "reconcile": "host.status",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "apps": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "revokeApps": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "clientRequestId": { "type": "string" }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Revoke computer-use approval for an app",
+        "args": {
+          "revokeApps": ["com.apple.TextEdit"],
+          "clientRequestId": "cua-update-1"
+        }
+      }
+    ],
+    "guide": "Pass revokeApps to drop Always allow / active-run permissions for listed apps on this thread, and optionally pass apps to request approval for additional apps.",
+    "annotations": {
+      "title": "Update computer use approvals",
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  }
+]

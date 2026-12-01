@@ -1,0 +1,210 @@
+[
+  {
+    "path": "decision.request",
+    "name": "goat_decision_request",
+    "summary": "Request a durable decision with options",
+    "description": "Ask the person or parent thread to choose among concrete options on this thread. Retry with the same clientRequestId to reuse the handoff. Silence never approves.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Asks the person or parent for a decision on this thread.",
+    "requires": "thread",
+    "idempotency": "key",
+    "reconcile": "decision.list",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "context": { "type": "string" },
+        "options": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string" },
+              "label": { "type": "string" },
+              "consequence": { "type": "string" }
+            },
+            "required": ["id", "label"],
+            "additionalProperties": false
+          }
+        },
+        "recommended": { "type": "string" },
+        "requiredProfile": { "type": "string" },
+        "expiresAt": { "type": "string" },
+        "clientRequestId": { "type": "string" }
+      },
+      "required": ["title", "context", "options"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Ask whether to merge with a known failing check",
+        "args": {
+          "title": "Merge with the flaky e2e check failing?",
+          "context": "The same e2e test fails on dev; this change passes its own tests.",
+          "options": [
+            {
+              "id": "merge",
+              "label": "Merge now",
+              "consequence": "Lands the fix while dev stays red on that test."
+            },
+            {
+              "id": "wait",
+              "label": "Wait for the e2e fix",
+              "consequence": "Holds the fix until the test is repaired."
+            }
+          ],
+          "recommended": "wait",
+          "clientRequestId": "merge-decision-1"
+        }
+      }
+    ],
+    "guide": "Open a durable decision request on this thread with 1 to 20 options and distinct non-empty option ids. Returns needs_human with a handoff id; end your turn and wait for the answer. Reuse clientRequestId for idempotent retries.",
+    "annotations": {
+      "title": "Request a decision",
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "task.read",
+    "name": "goat_task_read",
+    "summary": "Read a delegated task's state and recent output",
+    "description": "Inspect a delegated child task or launched thread's card, running state, recent log lines, and recorded result locally or on a remote Pen 2 host.",
+    "effect": "read",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "taskId": { "type": "string" },
+        "host": { "type": "string" }
+      },
+      "required": ["taskId"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Inspect a delegated child task",
+        "args": {
+          "taskId": "<taskId>"
+        }
+      }
+    ],
+    "guide": "Read current status, latest lines, and any recorded worker result for your own thread, a child task, or a thread you launched locally or on a remote Pen 2 peer.",
+    "annotations": {
+      "title": "Read a delegated task",
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "path": "task.cancel",
+    "name": "goat_task_cancel",
+    "summary": "Cancel a delegated child task",
+    "description": "Stop an active run on a child task or locally launched thread owned by this caller.",
+    "effect": "destructive",
+    "capability": "threads.launch",
+    "requires": "thread",
+    "idempotencyReason": "Cancelling an already-stopped task is a no-op.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "taskId": { "type": "string" },
+        "reason": { "type": "string" },
+        "clientRequestId": { "type": "string" }
+      },
+      "required": ["taskId"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Cancel a running child task",
+        "args": {
+          "taskId": "<taskId>",
+          "reason": "Superseded by a newer approach."
+        }
+      }
+    ],
+    "guide": "Stop the active run of a child task or thread launched by this caller. Calling task.cancel on an idle task succeeds without side effects.",
+    "annotations": {
+      "title": "Cancel a delegated task",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "thread.search",
+    "name": "goat_thread_search",
+    "summary": "Search GOAT threads by title or message content",
+    "description": "Search threads on this host by query text, optionally scoped to a projectId, with cursor pagination.",
+    "effect": "read",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": { "type": "string" },
+        "projectId": { "type": "string" },
+        "allProjects": { "type": "boolean" },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        },
+        "cursor": { "type": "string" }
+      },
+      "required": ["query"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Search threads matching a topic",
+        "args": {
+          "query": "checkout race",
+          "limit": 10
+        }
+      }
+    ],
+    "guide": "Search thread titles and indexed messages on this host. Pass projectId to narrow to one project and nextCursor from a truncated result for the next page.",
+    "annotations": {
+      "title": "Search GOAT threads",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "thread.unwatch",
+    "name": "goat_thread_unwatch",
+    "summary": "Stop completion notifications for a thread",
+    "description": "Unsubscribe this caller from completion notifications for a thread. Idempotent when the thread is not watched.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Stops completion notifications on this thread.",
+    "requires": "thread",
+    "idempotencyReason": "Unwatching a thread that is not watched is a no-op.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": { "type": "string" },
+        "host": { "type": "string" }
+      },
+      "required": ["threadId"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Stop watching a thread",
+        "args": {
+          "threadId": "<threadId>"
+        }
+      }
+    ],
+    "guide": "Stop receiving completion wakeups for a thread you own, started, or launched. Safe to call repeatedly.",
+    "annotations": {
+      "title": "Unwatch a GOAT thread",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  }
+]
