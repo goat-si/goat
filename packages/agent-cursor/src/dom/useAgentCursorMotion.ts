@@ -1,7 +1,6 @@
-// The DOM cursor's motion. Structure lifted from GOAT v1 apps/web/src/components/preview/
-// useAgentCursorMotion.ts:16-105 @ 916b5ccc1b2 (reduced-motion query, Web Animations on the committed
-// node, cancel on every update, thinking breathe 1200 ms x 4). The glide itself is the goat-cu motion
-// (PRD part3/cursor.md 2-1) instead of v1's cursorMotion.ts formula and spring.
+// DOM cursor motion controller: plans smooth compositor-driven glides from cursorSpec.json,
+// leans the arrow along the path, breathes while thinking (bounded iterations), and floats briefly
+// at rest before parking completely to zero paint.
 import { useEffect, useRef, useState } from "react";
 import type { AgentCursorPhase } from "@goat2/contracts-rs";
 import { planMove, type Pt, type Trajectory } from "../motion/index.ts";
@@ -10,7 +9,7 @@ import { cursorMotion, cursorSpec } from "../spec.ts";
 
 /** Keyframes per second of glide: the Web Animation interpolates between them on the compositor. */
 const KEYFRAMES_PER_SECOND = 60;
-/** Shorter moves jump straight there (v1 cursorMotion.ts:15), so a repeated point never replays a glide. */
+/** Shorter moves jump straight there so a repeated point never replays a glide. */
 const MIN_GLIDE_PX = 4;
 
 interface Flight {
@@ -59,10 +58,10 @@ const cancelAll = (node: Element) => {
 };
 
 /**
- * Glides the mark to its point, leans the arrow on the way, and breathes the halo while thinking.
- * A new point while gliding replans from where the mark is now (goat-cu plans each move from its
- * endpoints, as the native driver does). Under reduced motion the body fades in instead, on a
- * child so the phase opacity on the mark is never exceeded. Nothing animates at rest.
+ * Glides the mark to its point, leans the arrow on the way, breathes the halo while thinking,
+ * and applies a bounded idle float during resting that parks to zero paint after parkAfterMs.
+ * A new point while gliding replans from where the mark is now. Under reduced motion the body
+ * fades in instead, on a child so the phase opacity on the mark is never exceeded.
  */
 export function useAgentCursorMotion(
   point: Pt | null,
@@ -72,6 +71,7 @@ export function useAgentCursorMotion(
 ) {
   const element = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
+  const floatBody = useRef<HTMLDivElement>(null);
   const arrow = useRef<SVGSVGElement>(null);
   const halo = useRef<HTMLSpanElement>(null);
   const flight = useRef<Flight | null>(null);
@@ -149,5 +149,27 @@ export function useAgentCursorMotion(
     return () => animation?.cancel();
   }, [phase, seed, reducedMotion, drawable]);
 
-  return { element, body, arrow, halo };
+  useEffect(() => {
+    const node = floatBody.current;
+    if (node === null) return;
+    cancelAll(node);
+    if (phase !== "resting" || reducedMotion || !drawable) return;
+    const f = cursorSpec.float;
+    const iterations = f.parkAfterMs / f.periodMs;
+    if (!(iterations > 0) || !Number.isFinite(iterations)) return;
+    const animation = animate(
+      node,
+      [
+        { transform: "translate3d(0px, 0px, 0) rotate(0deg)" },
+        { transform: `translate3d(${f.swayPt}px, ${-f.bobPt}px, 0) rotate(${f.tiltDeg}deg)` },
+        { transform: "translate3d(0px, 0px, 0) rotate(0deg)" },
+        { transform: `translate3d(${-f.swayPt}px, ${f.bobPt}px, 0) rotate(${-f.tiltDeg}deg)` },
+        { transform: "translate3d(0px, 0px, 0) rotate(0deg)" },
+      ],
+      { duration: f.periodMs, iterations, easing: "ease-in-out" },
+    );
+    return () => animation?.cancel();
+  }, [phase, seed, reducedMotion, drawable]);
+
+  return { element, body, floatBody, arrow, halo };
 }

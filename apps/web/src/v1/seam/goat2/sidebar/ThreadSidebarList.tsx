@@ -49,6 +49,7 @@ import { useNavigate } from "../../npm/tanstack-react-router";
 import { delegatedChildMenuItems, openSidebarThreadMenu, stopDelegatedChildThread } from "./threadMenu.ts";
 import { openSubagent } from "./subagentIndex.ts";
 import { ThreadSidebarProjectsView } from "./ThreadSidebarProjectsView.tsx";
+import { SidebarThreadHoverPreview } from "../preview/SidebarThreadHoverPreview.tsx";
 import {
   buildSidebarVirtualItems, providerEntriesOf, SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, ShowMoreRow,
   SIDEBAR_VIRTUALIZE_THRESHOLD, ThreadSidebarVirtualList, ThreadSidebarVirtualSearchList,
@@ -649,10 +650,18 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       ? snoozeWakeLabel(thread.snoozedUntil, { now })
       : null;
     return (
-      <SortableThreadRow
+      <SidebarThreadHoverPreview
         key={key}
-        sortableId={key}
-        sortableDisabled={!reorderablePin}
+        threadId={card.id}
+        threadTitle={card.title}
+        card={card}
+        isActive={key === activeKey}
+        dragging={draggingPinKey !== null}
+        onOpenThread={props.onOpenThread}
+      >
+        <SortableThreadRow
+          sortableId={key}
+          sortableDisabled={!reorderablePin}
         contextDrag={false}
         thread={thread}
         section={isSnoozed ? "snoozed" : section}
@@ -718,10 +727,11 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         onActionSweepStart={noop}
         onUnsettle={handleUnsettle}
         onSnooze={handleSnooze}
-        onUnsnooze={handleUnsnooze}
-        onUnpin={handleUnpin}
-        onAcknowledgeWoke={noop}
-      />
+          onUnsnooze={handleUnsnooze}
+          onUnpin={handleUnpin}
+          onAcknowledgeWoke={noop}
+        />
+      </SidebarThreadHoverPreview>
     );
   };
 

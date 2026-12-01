@@ -9,7 +9,7 @@ import type { ConnectionState, Transport } from "./transport.ts";
 import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
 import type { ClientFrame, CommandBody, CommandResult, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, McpServerInput, TerminalCursor, TerminalFrame, ThreadCard, ThreadId, UsageLedgerSnapshot } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
-import type { AttachmentUploadRequest, AttachmentUploadUrl, CommandError, FleetSnapshot, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
+import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, CommandError, FleetSnapshot, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
 import { MachineInterestCoordinator, type ElevatedMachineInterest, type MachineInterestHoldOptions } from "./machineInterest.ts";
 import { PhonesFeedController, type PhonesFeed } from "./phones.ts";
 import { MemoryStatusFeedController, type MemoryStatusFeed } from "./memory.ts";
@@ -52,6 +52,13 @@ export type ListRefsAnswer = { readonly ok: true; readonly value: VcsListRefsRes
 /** search_threads's answer (P5-S): the host's ThreadSearchResults, or its command error. */
 export type SearchThreadsAnswer = { readonly ok: true; readonly value: ThreadSearchResults } | { readonly ok: false; readonly error: CommandError };
 export type AttachmentUploadUrlAnswer = { readonly ok: true; readonly value: AttachmentUploadUrl } | { readonly ok: false; readonly kind: "unavailable" | "failed"; readonly error?: CommandError };
+/** Live agent cursor update delivered from the host over a dedicated fast path. */
+export interface AgentCursorFrameEvent {
+  readonly threadId: ThreadId;
+  readonly snapshot: AgentCursorSnapshot;
+  readonly subId: string;
+  readonly machine?: MachineRef | undefined;
+}
 
 type VcsAnswer = FrameOf<HostFrame, "vcs_diff" | "vcs_patch" | "error">;
 
@@ -280,6 +287,9 @@ export class HostClient {
   /** Host settings feed (subscribe_settings): watchers, the live subscription, and its last answer or refusal. */
   private settingsWatchers = new Set<(settings: HostSettings | null) => void>();
   private settingsSubId: string | null = null;
+  /** High-frequency agent cursor frames dispatched outside HostSnapshot to stay within 60fps budgets. */
+  private agentCursorWatchers = new Set<(event: AgentCursorFrameEvent) => void>();
+  private lastAgentCursors = new Map<string, AgentCursorFrameEvent>();
   /** The host's settings, or null while unknown or refused (a host without the settings feed). */
   private lastSettings: HostSettings | null = null;
   /** Whether the connected host injects external MCP servers into engine sessions (W4-3 Slice 2). */
@@ -832,6 +842,17 @@ export class HostClient {
     }
     if (frame.type === "pull_request_changed") {
       this.pullRequestSubs.get(frame.subId)?.cb(frame.detail);
+      return;
+    }
+    if (frame.type === "agent_cursor") {
+      const event: AgentCursorFrameEvent = {
+        threadId: frame.threadId,
+        snapshot: frame.snapshot,
+        subId: frame.subId,
+        ...(frame.machine !== undefined ? { machine: frame.machine } : {}),
+      };
+      this.lastAgentCursors.set(`${frame.threadId}\u0000${frame.snapshot.identity.targetId}`, event);
+      for (const listener of this.agentCursorWatchers) listener(event);
       return;
     }
     if (frame.type === "command_result") {
@@ -1881,6 +1902,15 @@ export class HostClient {
     clientRequestId = newId(),
   ): Promise<CommandResult> {
     return this.command({ type: "forge_providers", ...input }, clientRequestId);
+  }
+
+  /** Subscribes to live agent_cursor frames without causing HostSnapshot re-renders. */
+  subscribeAgentCursor(listener: (event: AgentCursorFrameEvent) => void): () => void {
+    this.agentCursorWatchers.add(listener);
+    for (const event of this.lastAgentCursors.values()) listener(event);
+    return () => {
+      this.agentCursorWatchers.delete(listener);
+    };
   }
 
   close() {

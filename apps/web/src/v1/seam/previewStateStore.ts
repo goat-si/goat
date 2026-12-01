@@ -1,13 +1,6 @@
-// Seam (P3-W tab frame, P3-B slice 1): replaces v1 apps/web/src/previewStateStore.ts @916b5ccc1b2.
-// v1's store holds preview sessions the server reports over its RPC atom registry (ThreadPreviewState: sessions,
-// serverEpoch, desktopByTabId, ...). GOAT 2 has no preview server: until lane C's BrowserSurface/SpaceState contract and
-// the goat2-host tab list land (PRD browser.md:159-161), the per-thread Browser tab list is an INTERIM registry on this
-// device (plan Revision A1 P1-4 (c)), persisted in localStorage like v1's rightPanelStore surfaces: tabId, url, title,
-// favicon. The desktop's live tab state (v1 desktopByTabId, fed by bridge.onStateChange through the usePreviewBridge
-// seam) and v1's server-held viewport stay in memory for this app session only.
-// DesktopPreviewOverlay is copied verbatim from v1 previewStateStore.ts:16-29; applyPreviewDesktopState keeps v1's name
-// and equality rule (previewStateStore.ts:431-449) and also records the page into the tab entry.
-// docs/PROVENANCE.md bridge table.
+// Per-thread built-in browser tab registry and live desktop state store.
+// Persists tab metadata (tabId, url, title, favicon, profileId) in localStorage while keeping
+// live desktop overlays, viewport settings, and session runtimeTabId overrides in memory.
 import { scopedThreadKey } from "@goat/client-runtime/environment";
 import type {
   DesktopPreviewColorScheme,
@@ -41,9 +34,11 @@ export interface Goat2BrowserTab {
   readonly url: string | null;
   readonly title: string | null;
   readonly favicon: DesktopPreviewFavicon | null;
+  /** Chosen browser profile partition id for this tab; absent uses the default browser profile. */
+  readonly profileId?: string;
   /**
    * Session-only runtime tab id used by the desktop preview manager when it differs from the local panel's
-   * default `goat2-local` key (e.g. an agent tab request whose host threadKey carried a node_id environment).
+   * default key (e.g. an agent tab request whose host threadKey carried a node_id environment).
    * Never persisted to localStorage.
    */
   readonly runtimeTabId?: string;
@@ -51,9 +46,9 @@ export interface Goat2BrowserTab {
 
 export interface Goat2ThreadBrowserState {
   readonly tabs: Readonly<Record<string, Goat2BrowserTab>>;
-  /** v1 ThreadPreviewState.desktopByTabId: the desktop's live state per tab, this app session only. */
+  /** Desktop live state per tab for this app session only. */
   readonly desktopByTabId: Readonly<Record<string, DesktopPreviewOverlay>>;
-  /** v1 PreviewSessionSnapshot.viewport (server-held in v1), this app session only; absent means fill. */
+  /** Responsive viewport override per tab for this app session only; absent means fill. */
   readonly viewportByTabId: Readonly<Record<string, PreviewViewportSetting>>;
 }
 
@@ -70,7 +65,7 @@ export const useGoat2BrowserTabsStore = create<Goat2BrowserTabsState>()(
     name: GOAT2_BROWSER_TABS_STORAGE_KEY,
     version: 1,
     storage: createJSONStorage(() => localStorage),
-    // Only the tab list is kept on this device; live desktop state, viewports and session runtimeTabId belong to this app session.
+    // Persist tab list metadata only; live desktop state, viewports, and session runtimeTabId stay in memory.
     partialize: (state) => ({
       byThreadKey: Object.fromEntries(
         Object.entries(state.byThreadKey)
@@ -111,7 +106,8 @@ function isStoredTab(tabId: string, tab: unknown): tab is Goat2BrowserTab {
     entry.tabId === tabId &&
     (entry.url === null || typeof entry.url === "string") &&
     (entry.title === null || typeof entry.title === "string") &&
-    (entry.favicon === null || (typeof entry.favicon === "object" && entry.favicon !== undefined))
+    (entry.favicon === null || (typeof entry.favicon === "object" && entry.favicon !== undefined)) &&
+    (entry.profileId === undefined || typeof entry.profileId === "string")
   );
 }
 
@@ -135,26 +131,33 @@ export function useGoat2ThreadBrowser(ref: ScopedThreadRef): Goat2ThreadBrowserS
   return useGoat2BrowserTabsStore((state) => state.byThreadKey[key] ?? EMPTY_THREAD);
 }
 
-/** A new Browser tab, about to load url (the address bar's first submit on a "browser:new" surface). */
+/** Registers or updates a Browser tab, preserving optional session runtimeTabId and profileId. */
 export function openGoat2BrowserTab(
   ref: ScopedThreadRef,
   tabId: string,
   url: string | null,
   runtimeTabId?: string,
+  profileId?: string,
 ): void {
-  updateThread(scopedThreadKey(ref), (current) => ({
-    ...current,
-    tabs: {
-      ...current.tabs,
-      [tabId]: {
-        tabId,
-        url,
-        title: null,
-        favicon: null,
-        ...(runtimeTabId !== undefined ? { runtimeTabId } : {}),
+  updateThread(scopedThreadKey(ref), (current) => {
+    const existing = current.tabs[tabId];
+    const resolvedRuntimeTabId = runtimeTabId ?? existing?.runtimeTabId;
+    const resolvedProfileId = profileId ?? existing?.profileId;
+    return {
+      ...current,
+      tabs: {
+        ...current.tabs,
+        [tabId]: {
+          tabId,
+          url,
+          title: null,
+          favicon: null,
+          ...(resolvedProfileId !== undefined ? { profileId: resolvedProfileId } : {}),
+          ...(resolvedRuntimeTabId !== undefined ? { runtimeTabId: resolvedRuntimeTabId } : {}),
+        },
       },
-    },
-  }));
+    };
+  });
 }
 
 /** Resolves the desktop runtime tab id for a tab, honoring any session-specific override from an agent open. */
@@ -169,7 +172,7 @@ export function resolveGoat2RuntimeTabId(
   return resolvedTabId ? defaultFn(threadRef, resolvedTabId) : null;
 }
 
-/** Drops tabs whose right panel surface closed (the host calls this; v1's server closes the session instead). */
+/** Drops tabs whose right panel surface closed so the browser host releases their guests. */
 export function removeGoat2BrowserTabs(threadKey: string, tabIds: ReadonlyArray<string>): void {
   if (tabIds.length === 0) return;
   updateThread(threadKey, (current) => {
@@ -199,7 +202,7 @@ function isPreviewStateEqual(left: DesktopPreviewOverlay | null, right: DesktopP
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
-/** v1 applyPreviewDesktopState (previewStateStore.ts:431-449); the page it shows becomes the tab's url/title/favicon. */
+/** Applies live desktop navigation and controller state to a tab and keeps its metadata in sync. */
 export function applyPreviewDesktopState(
   ref: ScopedThreadRef,
   tabId: string,
@@ -215,6 +218,7 @@ export function applyPreviewDesktopState(
             url: page.url,
             title: page.title.trim().length > 0 ? page.title : tab.url === page.url ? tab.title : null,
             favicon: overlay?.favicon ?? (tab.url !== null && sameOrigin(tab.url, page.url) ? tab.favicon : null),
+            ...(tab.profileId !== undefined ? { profileId: tab.profileId } : {}),
             ...(tab.runtimeTabId !== undefined ? { runtimeTabId: tab.runtimeTabId } : {}),
           }
         : tab;
@@ -244,8 +248,8 @@ function sameOrigin(left: string, right: string): boolean {
 }
 
 /**
- * The v1 PreviewSessionSnapshot the lifted tab frame reads for a tab (RightPanelTabs: title, favicon, mute): the
- * desktop's navigation when the guest reports one (v1 previewNavigationStatus), else the page this device kept.
+ * Builds the PreviewSessionSnapshot consumed by right-panel tab chrome: uses live desktop
+ * navigation when available and falls back to the stored page metadata.
  */
 export function goat2PreviewSnapshot(
   threadId: string,

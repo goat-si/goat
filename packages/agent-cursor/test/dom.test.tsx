@@ -170,3 +170,25 @@ it("cancels a running reduced-motion fade when the cursor hides", () => {
   render({ snapshot: snap("hidden", 3), size });
   expect(fade?.cancelled).toBe(true);
 });
+
+it("runs a bounded 4000ms idle float that parks after 10s while resting, and disables it under reduced motion", () => {
+  render({ snapshot: snap("resting", 1), size });
+  const idleFloat = animations.find((a) => a.options.duration === 4000);
+  expect(idleFloat).toBeDefined();
+  expect(idleFloat?.options.iterations).toBe(2.5);
+  expect(Number.isFinite(idleFloat?.options.iterations)).toBe(true);
+
+  animations.length = 0;
+  render({ snapshot: snap("resting", 2), size, reducedMotion: true });
+  expect(animations.find((a) => a.options.duration === 4000)).toBeUndefined();
+});
+
+it("renders the subtle ambient halo during active phases and hides it while resting", () => {
+  render({ snapshot: snap("moving", 1), size });
+  const halo = host.querySelector<HTMLElement>("[data-agent-cursor-halo]");
+  expect(halo).not.toBeNull();
+  expect(halo?.style.opacity).toBe("0.11");
+  expect(halo?.style.width).toBe("28px");
+  render({ snapshot: snap("resting", 2), size });
+  expect(host.querySelector<HTMLElement>("[data-agent-cursor-halo]")?.style.opacity).toBe("0");
+});

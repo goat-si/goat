@@ -1,0 +1,225 @@
+// Unit tests for preview guest keyboard/IME input handling and menu-shortcut routing.
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
+import { createGuestInput, isImeComposingInput } from "./Input.ts";
+import {
+  HUMAN_INPUT_CHANNEL,
+  PAGE_UNHANDLED_SHORTCUT_CHANNEL,
+} from "./GuestProtocol.ts";
+import { createTabStore } from "./TabLife.ts";
+import {
+  calls,
+  makeListenedWebContents,
+  makeTestHostWebContents,
+  makeTestPort,
+} from "../test-fixtures/previewTestkit.ts";
+
+const makeKeyInput = (over: Partial<Electron.Input> & { readonly keyCode?: number } = {}): Electron.Input =>
+  ({
+    type: "keyDown",
+    key: "a",
+    code: "KeyA",
+    isAutoRepeat: false,
+    isComposing: false,
+    shift: false,
+    control: false,
+    alt: false,
+    meta: false,
+    location: 0,
+    modifiers: [],
+    ...over,
+  }) as Electron.Input;
+
+describe("isImeComposingInput", () => {
+  it("detects composing flags, Process, Dead, and keyCode 229", () => {
+    assert.equal(isImeComposingInput(makeKeyInput({ isComposing: true })), true);
+    assert.equal(isImeComposingInput(makeKeyInput({ key: "Process" })), true);
+    assert.equal(isImeComposingInput(makeKeyInput({ key: "Dead" })), true);
+    assert.equal(isImeComposingInput(makeKeyInput({ keyCode: 229 })), true);
+    assert.equal(isImeComposingInput(makeKeyInput({ key: "a", code: "KeyA" })), false);
+    assert.equal(isImeComposingInput(makeKeyInput({ key: "v", code: "KeyV", meta: true })), false);
+  });
+});
+
+describe("createGuestInput IME protection and shortcut caching", () => {
+  it("never calls setIgnoreMenuShortcuts or forwards shortcuts during IME composition", () => {
+    const kit = makeTestPort("darwin");
+    const store = createTabStore(kit.port);
+    const input = createGuestInput({ port: kit.port, store });
+    const host = makeTestHostWebContents();
+    const guest = makeListenedWebContents(42);
+    Object.assign(guest.webContents, { hostWebContents: host });
+    kit.setFromId(() => guest.webContents);
+
+    input.setForwardedShortcuts([
+      {
+        command: "view.reopenClosed",
+        shortcut: { key: "t", metaKey: false, ctrlKey: false, shiftKey: true, altKey: false, modKey: true },
+      },
+    ]);
+
+    const detach = input.attach("tab_ime", guest.webContents as unknown as Electron.WebContents);
+    // Attach sets ignoreMenuShortcuts=true once.
+    assert.deepEqual(calls(guest.webContents.setIgnoreMenuShortcuts), [[true]]);
+    guest.webContents.setIgnoreMenuShortcuts.mock.resetCalls();
+
+    const beforeInput = guest.listeners.get("before-input-event");
+    assert.ok(beforeInput, "before-input-event listener must be registered");
+
+    const composingEvents: Electron.Input[] = [
+      makeKeyInput({ key: "d", code: "KeyD", isComposing: true }),
+      makeKeyInput({ key: "Process", code: "KeyK", isComposing: false }),
+      makeKeyInput({ key: "s", code: "KeyS", isComposing: false, keyCode: 229 }),
+      makeKeyInput({ key: "Dead", code: "Backquote", isComposing: false }),
+      // Even with meta/shift modifiers matching editing, forwarded, or refresh chords:
+      makeKeyInput({ key: "v", code: "KeyV", meta: true, isComposing: true }),
+      makeKeyInput({ key: "T", code: "KeyT", meta: true, shift: true, isComposing: true }),
+      makeKeyInput({ key: "r", code: "KeyR", meta: true, isComposing: true }),
+      makeKeyInput({ key: "r", code: "KeyR", meta: true, keyCode: 229 }),
+      makeKeyInput({ key: "Process", code: "KeyR", meta: true }),
+    ];
+
+    for (const keyEvent of composingEvents) {
+      const preventDefault = mock.fn();
+      beforeInput({ preventDefault } as never, keyEvent as never);
+      assert.equal(preventDefault.mock.callCount(), 0);
+    }
+
+    assert.equal(guest.webContents.setIgnoreMenuShortcuts.mock.callCount(), 0);
+    assert.equal(host.send.mock.callCount(), 0);
+    assert.equal(guest.webContents.reload.mock.callCount(), 0);
+
+    // Direct syncMenuShortcuts (used by popup windows) also skips IME composition events.
+    for (const keyEvent of composingEvents) {
+      input.syncMenuShortcuts(guest.webContents as unknown as Electron.WebContents, keyEvent);
+    }
+    assert.equal(guest.webContents.setIgnoreMenuShortcuts.mock.callCount(), 0);
+
+    detach();
+  });
+
+  it("caches setIgnoreMenuShortcuts per WebContents to avoid redundant native calls", () => {
+    const kit = makeTestPort("darwin");
+    const store = createTabStore(kit.port);
+    const input = createGuestInput({ port: kit.port, store });
+    const guest = makeListenedWebContents(42);
+    kit.setFromId(() => guest.webContents);
+
+    const detach = input.attach("tab_cache", guest.webContents as unknown as Electron.WebContents);
+    assert.deepEqual(calls(guest.webContents.setIgnoreMenuShortcuts), [[true]]);
+    guest.webContents.setIgnoreMenuShortcuts.mock.resetCalls();
+
+    const beforeInput = guest.listeners.get("before-input-event");
+    assert.ok(beforeInput);
+
+    // Repeated ordinary typing keys do not invoke setIgnoreMenuShortcuts again.
+    for (const key of ["h", "e", "l", "l", "o"]) {
+      beforeInput({ preventDefault: mock.fn() } as never, makeKeyInput({ key, code: `Key${key.toUpperCase()}` }) as never);
+    }
+    assert.equal(guest.webContents.setIgnoreMenuShortcuts.mock.callCount(), 0);
+
+    // Editing shortcut toggles false once; consecutive editing shortcuts do not re-call.
+    beforeInput({ preventDefault: mock.fn() } as never, makeKeyInput({ key: "v", code: "KeyV", meta: true }) as never);
+    beforeInput({ preventDefault: mock.fn() } as never, makeKeyInput({ key: "c", code: "KeyC", meta: true }) as never);
+    assert.deepEqual(calls(guest.webContents.setIgnoreMenuShortcuts), [[false]]);
+
+    // Returning to a regular key toggles back to true once.
+    beforeInput({ preventDefault: mock.fn() } as never, makeKeyInput({ key: "a", code: "KeyA" }) as never);
+    beforeInput({ preventDefault: mock.fn() } as never, makeKeyInput({ key: "b", code: "KeyB" }) as never);
+    assert.deepEqual(calls(guest.webContents.setIgnoreMenuShortcuts), [[false], [true]]);
+
+    // Blurring after an editing shortcut restores ignoreMenuShortcuts=true once.
+    beforeInput({ preventDefault: mock.fn() } as never, makeKeyInput({ key: "v", code: "KeyV", meta: true }) as never);
+    guest.webContents.setIgnoreMenuShortcuts.mock.resetCalls();
+    const onBlur = guest.listeners.get("blur");
+    assert.ok(onBlur, "blur listener must be registered");
+    onBlur();
+    onBlur();
+    assert.deepEqual(calls(guest.webContents.setIgnoreMenuShortcuts), [[true]]);
+
+    detach();
+    // Re-attaching after detach resets the cache and initializes ignoreMenuShortcuts=true again.
+    guest.webContents.setIgnoreMenuShortcuts.mock.resetCalls();
+    const detachAgain = input.attach("tab_cache", guest.webContents as unknown as Electron.WebContents);
+    assert.deepEqual(calls(guest.webContents.setIgnoreMenuShortcuts), [[true]]);
+    detachAgain();
+  });
+
+  it("ignores IME composing payloads on unhandledShortcut and humanInput IPC channels", () => {
+    const kit = makeTestPort("darwin");
+    const store = createTabStore(kit.port);
+    store.set("tab_ipc", {
+      tabId: "tab_ipc",
+      webContentsId: 42,
+      navStatus: { kind: "Success", url: "https://example.com/", title: "Example" },
+      canGoBack: false,
+      canGoForward: false,
+      zoomFactor: 1,
+      pictureInPicture: false,
+      colorScheme: "system",
+      audioMuted: false,
+      audible: false,
+      controller: "none",
+      capturing: false,
+      updatedAt: store.nowIso(),
+    });
+    const input = createGuestInput({ port: kit.port, store });
+    const host = makeTestHostWebContents();
+    const guest = makeListenedWebContents(42);
+    Object.assign(guest.webContents, { hostWebContents: host });
+    kit.setFromId(() => guest.webContents);
+
+    input.setForwardedShortcuts([
+      {
+        command: "preview.zoomIn",
+        shortcut: { key: "=", metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, modKey: true },
+      },
+    ]);
+
+    const detach = input.attach("tab_ipc", guest.webContents as unknown as Electron.WebContents);
+
+    const unhandled = guest.ipcListeners.get(PAGE_UNHANDLED_SHORTCUT_CHANNEL);
+    assert.ok(unhandled);
+    const sender = { senderFrame: guest.webContents.mainFrame };
+    for (const badPayload of [
+      { key: "Process", code: "Equal", ctrlKey: false, metaKey: true, altKey: false, shiftKey: false },
+      { key: "Dead", code: "Equal", ctrlKey: false, metaKey: true, altKey: false, shiftKey: false },
+      { key: "=", code: "Equal", ctrlKey: false, metaKey: true, altKey: false, shiftKey: false, isComposing: true },
+      { key: "=", code: "Equal", ctrlKey: false, metaKey: true, altKey: false, shiftKey: false, keyCode: 229 },
+    ]) {
+      unhandled(sender as never, badPayload as never);
+    }
+    assert.equal(host.send.mock.callCount(), 0);
+
+    // Non-composing page-first shortcut still forwards cleanly.
+    unhandled(sender as never, {
+      key: "=",
+      code: "Equal",
+      ctrlKey: false,
+      metaKey: true,
+      altKey: false,
+      shiftKey: false,
+    } as never);
+    assert.deepEqual(calls(host.send), [["desktop:menu-action", "preview.zoomIn"]]);
+
+    // Composing payloads on HUMAN_INPUT_CHANNEL do not flip controller to "human".
+    const humanInput = guest.ipcListeners.get(HUMAN_INPUT_CHANNEL);
+    assert.ok(humanInput);
+    const controllers: string[] = [];
+    store.subscribe((_tabId, state) => controllers.push(state.controller));
+
+    humanInput({} as never, { kind: "key", key: "Process", code: "KeyD" } as never);
+    humanInput({} as never, { kind: "key", key: "Dead", code: "Backquote" } as never);
+    humanInput({} as never, { kind: "key", key: "a", code: "KeyA", isComposing: true } as never);
+    humanInput({} as never, { kind: "key", key: "a", code: "KeyA", keyCode: 229 } as never);
+    assert.deepEqual(controllers, []);
+
+    // CompositionEnd signal cleanly transitions ownership to "human" and times out to "none".
+    humanInput({} as never, { kind: "key", key: "CompositionEnd", code: "" } as never);
+    assert.deepEqual(controllers, ["human"]);
+    kit.clock.advance(750);
+    assert.deepEqual(controllers, ["human", "none"]);
+
+    detach();
+  });
+});

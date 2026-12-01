@@ -11,14 +11,35 @@ use goat2_contracts::screen_relay::{
     ScreenRelayFilePath, ScreenRelayKey, ScreenRelaySelector, ScreenRelayShortText,
     ScreenRelayTabId, ScreenRelayText, ScreenRelayUrl, ScreenTabCondition, ScreenTabElementRef,
     ScreenTabHistoryDirection, ScreenTabModifier, ScreenTabMouseButton, ScreenTabNavPhase,
-    ScreenTabOutcome, ScreenTabPoint, ScreenTabReceiptKind, ScreenTabRef, ScreenTabRequest,
-    ScreenTabTarget, ScreenTabTextSelection,
+    ScreenTabObserveLimits, ScreenTabOutcome, ScreenTabPoint, ScreenTabReceiptKind, ScreenTabRef,
+    ScreenTabRequest, ScreenTabTarget, ScreenTabTextSelection,
 };
 use serde_json::{Value, json};
 use std::sync::Mutex;
 use tokio::time::Instant;
 
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+
+/// Upper ceiling on `totalChars` forwarded to desktop `observe()` / `read_page()`, leaving room
+/// for JSON envelope overhead, element refs, JSON escaping, and multi-byte UTF-8 (CJK/emoji).
+const MAX_OBSERVE_TOTAL_CHARS: u32 = 24_000;
+
+/// Upper ceiling on `elements` forwarded to desktop `observe()`. Each element entry carries its
+/// host target and observation refs, so larger counts cannot fit in the default 64 KiB cell limit.
+const MAX_OBSERVE_ELEMENTS: u32 = 512;
+
+/// Minimum JSON bytes budgeted per element entry when deriving a forwarding cap from `return_bytes`.
+const BYTES_PER_OBSERVE_ELEMENT: usize = 160;
+
+/// Suffix appended when host-side observation truncation cuts text or trailing elements.
+const OBSERVATION_TRUNCATION_MARKER: &str = "…[truncated]";
+
+/// Cap on duplicated `elements[i].name` JSON bytes during host-side truncation (`indexedText`
+/// carries the remaining text up to the cell return budget).
+const TRUNCATED_ELEMENT_NAME_MAX_JSON_BYTES: usize = 256;
+
+/// Byte overhead of the `{"v":...}` result wrapper checked by the screen cell against `return_bytes`.
+const RESULT_WRAPPER_BYTES: usize = r#"{"v":}"#.len();
 
 /// A tab targetRef the host minted for an open or select, and the desktop tab it names.
 pub(super) struct StoredTab {
@@ -608,9 +629,301 @@ async fn send_and_unwrap(
     }
 }
 
-/// The cell's view of a desktop observation (P3-B's Observation): numbered elements, the
-/// indexed text and the host targetRef. Content stays as the desktop masked it.
-fn observation(value: &Value, target_ref: &Value, generation: u64, cut: bool) -> Value {
+fn safe_observe_total_chars(return_bytes: usize) -> u32 {
+    // Divide by 3 to budget for 3-byte UTF-8 (CJK), JSON escaping, and element ref overhead,
+    // capped at MAX_OBSERVE_TOTAL_CHARS so even large return budgets stay bounded.
+    let proportional = u32::try_from(return_bytes / 3).unwrap_or(u32::MAX);
+    proportional.clamp(1, MAX_OBSERVE_TOTAL_CHARS)
+}
+
+fn safe_observe_elements(return_bytes: usize) -> u32 {
+    let proportional = u32::try_from(return_bytes / BYTES_PER_OBSERVE_ELEMENT).unwrap_or(u32::MAX);
+    proportional.clamp(1, MAX_OBSERVE_ELEMENTS)
+}
+
+fn parse_observe_limits(args: &Value, return_bytes: usize) -> Result<ScreenTabObserveLimits, ()> {
+    let (req_elements, req_total_chars) = match args.get("limits") {
+        None | Some(Value::Null) => (
+            parse_u32_opt(args.get("elements"))?,
+            parse_u32_opt(args.get("totalChars"))?,
+        ),
+        Some(Value::Object(obj)) => (
+            parse_u32_opt(obj.get("elements"))?,
+            parse_u32_opt(obj.get("totalChars"))?,
+        ),
+        Some(_) => return Err(()),
+    };
+    let max_total_chars = safe_observe_total_chars(return_bytes);
+    let max_elements = safe_observe_elements(return_bytes);
+    Ok(ScreenTabObserveLimits {
+        elements: Some(req_elements.map_or(max_elements, |n| n.min(max_elements))),
+        total_chars: Some(req_total_chars.map_or(max_total_chars, |n| n.min(max_total_chars))),
+    })
+}
+
+fn json_byte_len(value: &Value) -> usize {
+    serde_json::to_vec(value).map_or(usize::MAX, |b| b.len())
+}
+
+/// Exact serialized byte length of a single character inside a JSON string as emitted by `serde_json`.
+fn json_char_bytes(ch: char) -> usize {
+    match ch {
+        '"' | '\\' | '\x08' | '\x0c' | '\n' | '\r' | '\t' => 2,
+        c if (c as u32) < 0x20 => 6,
+        c => c.len_utf8(),
+    }
+}
+
+/// Exact serialized byte length of `s` as a JSON string literal (including surrounding quotes).
+fn json_str_bytes(s: &str) -> usize {
+    2 + s.chars().map(json_char_bytes).sum::<usize>()
+}
+
+/// Truncates `s` on a valid UTF-8 char boundary so its JSON-encoded representation (including
+/// surrounding quotes) is at most `max_json_bytes`. Appends `marker` when room allows.
+/// Returns `None` if `s` already fits within `max_json_bytes`.
+fn truncate_str_to_json_bytes(s: &str, max_json_bytes: usize, marker: &str) -> Option<String> {
+    if json_str_bytes(s) <= max_json_bytes {
+        return None;
+    }
+    let content_budget = max_json_bytes.saturating_sub(2);
+    let marker_bytes: usize = marker.chars().map(json_char_bytes).sum();
+    let (prefix_budget, append_marker) = if content_budget >= marker_bytes {
+        (content_budget - marker_bytes, true)
+    } else {
+        (content_budget, false)
+    };
+    let mut used = 0usize;
+    let mut cut_at = 0usize;
+    for (idx, ch) in s.char_indices() {
+        let need = json_char_bytes(ch);
+        if used + need > prefix_budget {
+            break;
+        }
+        used += need;
+        cut_at = idx + ch.len_utf8();
+    }
+    let mut out = String::with_capacity(cut_at + if append_marker { marker.len() } else { 0 });
+    out.push_str(&s[..cut_at]);
+    if append_marker {
+        out.push_str(marker);
+    }
+    Some(out)
+}
+
+fn shrink_string_value(slot: &mut Value, max_json_bytes: usize) {
+    if let Some(s) = slot.as_str()
+        && let Some(short) =
+            truncate_str_to_json_bytes(s, max_json_bytes, OBSERVATION_TRUNCATION_MARKER)
+    {
+        *slot = Value::String(short);
+    }
+}
+
+fn shrink_envelope_strings(obs: &mut Value, max_bytes: usize) {
+    let env_size = json_byte_len(obs);
+    if env_size > max_bytes / 2 {
+        let dialog_cap = (max_bytes / 8).max(64);
+        let title_cap = (max_bytes / 8).max(64);
+        let url_cap = (max_bytes / 4).max(128);
+        if let Some(dialog) = obs.get_mut("dialog").and_then(Value::as_object_mut)
+            && let Some(msg) = dialog.get_mut("message")
+        {
+            shrink_string_value(msg, dialog_cap);
+        }
+        if let Some(title) = obs.get_mut("title") {
+            shrink_string_value(title, title_cap);
+        }
+        if let Some(url) = obs.get_mut("url") {
+            shrink_string_value(url, url_cap);
+        }
+    }
+    if json_byte_len(obs) <= max_bytes {
+        return;
+    }
+    for path in ["dialog_message", "title", "url"] {
+        let cur_total = json_byte_len(obs);
+        if cur_total <= max_bytes {
+            break;
+        }
+        let excess = cur_total - max_bytes;
+        let slot = match path {
+            "dialog_message" => obs
+                .get_mut("dialog")
+                .and_then(Value::as_object_mut)
+                .and_then(|d| d.get_mut("message")),
+            "title" => obs.get_mut("title"),
+            "url" => obs.get_mut("url"),
+            _ => None,
+        };
+        if let Some(slot) = slot
+            && let Some(s) = slot.as_str()
+        {
+            let target = json_str_bytes(s).saturating_sub(excess).max(2);
+            shrink_string_value(slot, target);
+        }
+    }
+}
+
+fn try_record_dropped_elements(obs: &mut Value, dropped: usize, max_bytes: usize) {
+    if dropped == 0 {
+        return;
+    }
+    let Some(omitted) = obs.get("omitted").cloned() else {
+        return;
+    };
+    let Some(mut entries) = omitted.as_array().cloned() else {
+        return;
+    };
+    let added = dropped as u64;
+    if let Some(cap_entry) = entries
+        .iter_mut()
+        .find(|e| e.get("kind").and_then(Value::as_str) == Some("cap"))
+    {
+        let prev = cap_entry.get("count").and_then(Value::as_u64).unwrap_or(0);
+        cap_entry["count"] = json!(prev.saturating_add(added));
+    } else {
+        entries.push(json!({"kind": "cap", "count": added}));
+    }
+    obs["omitted"] = Value::Array(entries);
+    if json_byte_len(obs) > max_bytes {
+        obs["omitted"] = omitted;
+    }
+}
+
+/// Shrinks an observation JSON payload in place so its serialized size fits strictly within
+/// `max_bytes`, slicing any trimmed strings on valid UTF-8 char boundaries and setting
+/// `truncated = true`. Returns `false` only if even the minimal envelope cannot fit.
+fn truncate_observation_to_fit(obs: &mut Value, lines: &[String], max_bytes: usize) -> bool {
+    if json_byte_len(obs) <= max_bytes {
+        return true;
+    }
+    obs["truncated"] = json!(true);
+
+    let mut elements = obs
+        .get_mut("elements")
+        .and_then(Value::as_array_mut)
+        .map(std::mem::take)
+        .unwrap_or_default();
+    obs["indexedText"] = Value::String(String::new());
+
+    shrink_envelope_strings(obs, max_bytes);
+    if json_byte_len(obs) > max_bytes {
+        return false;
+    }
+
+    // Compact duplicated `elements[i].name` strings first; `indexedText` still carries the text.
+    for entry in &mut elements {
+        if let Some(name) = entry.get("name").and_then(Value::as_str)
+            && let Some(short) = truncate_str_to_json_bytes(
+                name,
+                TRUNCATED_ELEMENT_NAME_MAX_JSON_BYTES,
+                OBSERVATION_TRUNCATION_MARKER,
+            )
+        {
+            entry["name"] = Value::String(short);
+        }
+    }
+
+    let count = elements.len().min(lines.len());
+    let dropped_tail = elements.len().saturating_sub(count);
+    elements.truncate(count);
+    let lines = &lines[..count];
+
+    obs["elements"] = Value::Array(elements.clone());
+    obs["indexedText"] = Value::String(lines.join("\n"));
+    if json_byte_len(obs) <= max_bytes {
+        try_record_dropped_elements(obs, dropped_tail, max_bytes);
+        return true;
+    }
+
+    // Binary search for the largest whole prefix `k` of (elements, lines) that fits within max_bytes.
+    let mut lo = 0usize;
+    let mut hi = count;
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        obs["elements"] = Value::Array(elements[..mid].to_vec());
+        obs["indexedText"] = Value::String(lines[..mid].join("\n"));
+        if json_byte_len(obs) <= max_bytes {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let k = lo;
+    let prev_text = lines[..k].join("\n");
+
+    // If the next element's text pushed us over (for example, a large article or CJK text block),
+    // try keeping that element and truncating `indexedText` on a UTF-8 char boundary.
+    if k < count {
+        obs["elements"] = Value::Array(elements[..=k].to_vec());
+        obs["indexedText"] = Value::String(String::new());
+        let base_with_next = json_byte_len(obs);
+        if base_with_next <= max_bytes {
+            let avail_text_bytes = (max_bytes - base_with_next) + 2;
+            let marker_bytes: usize = OBSERVATION_TRUNCATION_MARKER
+                .chars()
+                .map(json_char_bytes)
+                .sum();
+            let min_useful = if k == 0 {
+                2
+            } else {
+                json_str_bytes(&prev_text) + 2 + marker_bytes + 16
+            };
+            if avail_text_bytes >= min_useful {
+                let candidate = lines[..=k].join("\n");
+                let fitted = truncate_str_to_json_bytes(
+                    &candidate,
+                    avail_text_bytes,
+                    OBSERVATION_TRUNCATION_MARKER,
+                )
+                .unwrap_or(candidate);
+                obs["indexedText"] = Value::String(fitted);
+                if json_byte_len(obs) <= max_bytes {
+                    try_record_dropped_elements(obs, dropped_tail + (count - (k + 1)), max_bytes);
+                    return true;
+                }
+            }
+        }
+    }
+
+    // Otherwise keep the `k` whole elements and append a truncation marker when room permits.
+    obs["elements"] = Value::Array(elements[..k].to_vec());
+    obs["indexedText"] = Value::String(String::new());
+    let base_k = json_byte_len(obs);
+    if base_k > max_bytes {
+        return false;
+    }
+    let avail_text_bytes = (max_bytes - base_k) + 2;
+    let with_marker = if prev_text.is_empty() {
+        OBSERVATION_TRUNCATION_MARKER.to_owned()
+    } else {
+        format!("{prev_text}\n{OBSERVATION_TRUNCATION_MARKER}")
+    };
+    let final_text = if json_str_bytes(&with_marker) <= avail_text_bytes {
+        with_marker
+    } else if json_str_bytes(&prev_text) <= avail_text_bytes {
+        prev_text
+    } else {
+        truncate_str_to_json_bytes(&prev_text, avail_text_bytes, OBSERVATION_TRUNCATION_MARKER)
+            .unwrap_or(prev_text)
+    };
+    obs["indexedText"] = Value::String(final_text);
+    if json_byte_len(obs) > max_bytes {
+        return false;
+    }
+    try_record_dropped_elements(obs, dropped_tail + (count - k), max_bytes);
+    true
+}
+
+/// The cell's view of a desktop observation: numbered elements, the indexed text, and the host
+/// targetRef. Content stays as the desktop masked it.
+fn observation(
+    value: &Value,
+    target_ref: &Value,
+    generation: u64,
+    cut: bool,
+) -> (Value, Vec<String>) {
     let observation_id = crate::util::new_id("obs");
     let target_id = target_ref.get("id").cloned().unwrap_or(Value::Null);
     let mut lines = Vec::new();
@@ -680,7 +993,7 @@ fn observation(value: &Value, target_ref: &Value, generation: u64, cut: bool) ->
     if let Some(dialog) = value.get("dialog").filter(|d| d.is_object()) {
         shown["dialog"] = dialog.clone();
     }
-    shown
+    (shown, lines)
 }
 
 /// Mint a host-owned targetRef for a tab owned by this thread and record it in `bindings.tabs`.
@@ -875,10 +1188,21 @@ pub(super) async fn call(
                 TabMethod::Close => ScreenTabRequest::Close {
                     tab_ref: tab_ref.clone(),
                 },
-                TabMethod::Observe => ScreenTabRequest::Observe {
-                    tab_ref: tab_ref.clone(),
-                    limits: None,
-                },
+                TabMethod::Observe => {
+                    let Ok(limits) = parse_observe_limits(&args, ctx.return_bytes) else {
+                        return (
+                            invalid_arg(
+                                "observe limits must use non-negative integer elements and totalChars; nothing was sent.",
+                                "Omit limits or pass non-negative integer totalChars / elements.",
+                            ),
+                            false,
+                        );
+                    };
+                    ScreenTabRequest::Observe {
+                        tab_ref: tab_ref.clone(),
+                        limits: Some(limits),
+                    }
+                }
                 TabMethod::Logs => {
                     let since = match args.get("since") {
                         None => None,
@@ -1355,6 +1679,8 @@ pub(super) async fn call(
                             false,
                         );
                     };
+                    let cap = safe_observe_total_chars(ctx.return_bytes);
+                    let max_chars = Some(max_chars.map_or(cap, |n| n.min(cap)));
                     ScreenTabRequest::ReadPage {
                         tab_ref: tab_ref.clone(),
                         max_chars,
@@ -1552,7 +1878,7 @@ pub(super) async fn call(
                     false,
                 );
             }
-            let mut obs = observation(&ok.value, &minted, tab.generation, ok.truncated);
+            let (mut obs, lines) = observation(&ok.value, &minted, tab.generation, ok.truncated);
             if wants_observe_screenshot {
                 let shot_reply = match send_and_unwrap(
                     port,
@@ -1572,6 +1898,11 @@ pub(super) async fn call(
                     Err(err) => return (err, false),
                 }
             }
+            let _ = truncate_observation_to_fit(
+                &mut obs,
+                &lines,
+                ctx.return_bytes.saturating_sub(RESULT_WRAPPER_BYTES),
+            );
             obs
         }
         TabMethod::Screenshot => {
@@ -1625,8 +1956,11 @@ pub(super) async fn call(
         }
     };
 
-    // Host backstop: a reply over the cell's return limit is refused, never cut; an effect stays.
-    let size = serde_json::to_vec(&value).map_or(usize::MAX, |b| b.len());
+    // Host backstop: non-observe replies (or an observe envelope that cannot fit even after
+    // truncation) over the cell's return limit are refused; an effect stays possibly landed.
+    // Measure the exact `{"v": value}` result object checked by the cell protocol.
+    let result_payload = json!({"v": value});
+    let size = json_byte_len(&result_payload);
     if size > ctx.return_bytes {
         let body = if effecting {
             possibly_landed(
@@ -1645,7 +1979,7 @@ pub(super) async fn call(
     }
     // A dispatch receipt proves only that the desktop sent the input, never that the page
     // observably changed; omit `c` so the prelude honestly reports `verdict: "unverifiable"`.
-    (json!({"result": {"v": value}}), effecting)
+    (json!({"result": result_payload}), effecting)
 }
 
 #[cfg(test)]
@@ -2336,5 +2670,551 @@ mod tests {
             result.frame
         );
         assert_eq!(result.possibly_landed_call_ids, vec![1, 2]);
+    }
+
+    /// Helper that opens a tab directly through `super::call` and returns `(target_ref, bindings)`.
+    async fn open_tab_directly(
+        relay: &Arc<TabRelay>,
+        return_bytes: usize,
+    ) -> (Value, std::sync::Mutex<crate::screen::child::Bindings>) {
+        let mut b = crate::screen::child::Bindings::default();
+        b.turn = "turn-direct".into();
+        let bindings = std::sync::Mutex::new(b);
+        let images = std::sync::Mutex::new(Vec::new());
+        let ctx = super::TabCallCtx {
+            thread: "t",
+            run_id: "run",
+            turn_id: "turn-direct",
+            deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+            return_bytes,
+            image_bytes: 1_048_576,
+        };
+        let open_frame = json!({"method": "open_tab", "args": [{"url": "http://localhost:3000"}]});
+        let (opened, _) = super::call(
+            Some(relay.as_ref()),
+            &ctx,
+            super::TabMethod::Open,
+            &open_frame,
+            &bindings,
+            &images,
+        )
+        .await;
+        let target_ref = opened["result"]["v"]["targetRef"].clone();
+        assert!(target_ref.is_object(), "open failed: {opened}");
+        (target_ref, bindings)
+    }
+
+    fn large_page(elements: Value) -> Value {
+        json!({
+            "version": 1,
+            "ref": {"threadId": "env:t", "tabId": "tab-1", "generation": 1},
+            "surfaceGeneration": 2,
+            "url": "https://portal.example.test/news/article?id=42",
+            "title": "Large Portal Page",
+            "frames": [],
+            "elements": elements,
+            "truncated": false,
+            "omitted": {"total": 0, "byReason": {}},
+            "limits": {},
+            "delivery": {}
+        })
+    }
+
+    #[tokio::test]
+    async fn observe_request_caps_limits_from_return_bytes_and_respects_smaller_caller_limits() {
+        let relay = relay();
+        let desktop = FakeDesktop::attach(&relay, desktop);
+        let s = supervisor(&relay, None);
+
+        // 1. Default 64 KiB cell return limit forwards a safe totalChars cap <= 24_000 and < return_bytes.
+        let r_default = cell(
+            &s,
+            "turn-cap",
+            "c1",
+            "const t = await screen.openTab({url:'http://localhost:3000'}); \
+            await t.observe(); \
+            return true",
+        )
+        .await;
+        assert_eq!(r_default.frame["value"], json!(true), "{}", r_default.frame);
+
+        // 2. Lowered returnBytes scales the forwarded totalChars cap down proportionally.
+        let r_lower = cell_with_limits(
+            &s,
+            "turn-cap",
+            "c2",
+            "const t = await screen.openTab({url:'http://localhost:3000'}); \
+            await t.observe(); \
+            return true",
+            json!({"returnBytes": 12_000}),
+        )
+        .await;
+        assert_eq!(r_lower.frame["value"], json!(true), "{}", r_lower.frame);
+
+        // 3. Direct calls with explicit caller limits: smaller limits are preserved, larger ones clamped.
+        let (target_ref, bindings) = open_tab_directly(&relay, 65_536).await;
+        let images = std::sync::Mutex::new(Vec::new());
+        let ctx = super::TabCallCtx {
+            thread: "t",
+            run_id: "run",
+            turn_id: "turn-direct",
+            deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+            return_bytes: 65_536,
+            image_bytes: 1_048_576,
+        };
+        let small_frame = json!({
+            "method": "observe",
+            "targetRef": target_ref,
+            "args": [{"targetRef": target_ref, "limits": {"totalChars": 500, "elements": 12}}]
+        });
+        let (small_res, _) = super::call(
+            Some(relay.as_ref()),
+            &ctx,
+            super::TabMethod::Observe,
+            &small_frame,
+            &bindings,
+            &images,
+        )
+        .await;
+        assert!(small_res.get("result").is_some(), "{small_res}");
+
+        let huge_frame = json!({
+            "method": "observe",
+            "targetRef": target_ref,
+            "args": [{"targetRef": target_ref, "limits": {"totalChars": 100_000, "elements": 4_096}}]
+        });
+        let (huge_res, _) = super::call(
+            Some(relay.as_ref()),
+            &ctx,
+            super::TabMethod::Observe,
+            &huge_frame,
+            &bindings,
+            &images,
+        )
+        .await;
+        assert!(huge_res.get("result").is_some(), "{huge_res}");
+
+        let observed_limits: Vec<_> = desktop
+            .requests()
+            .into_iter()
+            .filter_map(|(_, _, req)| match req {
+                ScreenTabRequest::Observe { limits, .. } => Some(limits),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(observed_limits.len(), 4);
+
+        let default_lim = observed_limits[0]
+            .as_ref()
+            .expect("default observe must forward limits");
+        let default_chars = default_lim
+            .total_chars
+            .expect("default observe must cap totalChars");
+        assert!(
+            default_chars > 0 && default_chars <= 24_000 && (default_chars as usize) < 65_536,
+            "unexpected default totalChars: {default_chars}"
+        );
+
+        let lower_lim = observed_limits[1]
+            .as_ref()
+            .expect("lowered observe must forward limits");
+        let lower_chars = lower_lim
+            .total_chars
+            .expect("lowered observe must cap totalChars");
+        assert!(
+            lower_chars > 0 && lower_chars < default_chars && (lower_chars as usize) <= 12_000 / 3,
+            "unexpected lowered totalChars: {lower_chars} vs default {default_chars}"
+        );
+
+        let small_lim = observed_limits[2]
+            .as_ref()
+            .expect("smaller caller limits must be forwarded");
+        assert_eq!(small_lim.total_chars, Some(500));
+        assert_eq!(small_lim.elements, Some(12));
+
+        let huge_lim = observed_limits[3]
+            .as_ref()
+            .expect("oversized caller limits must be clamped");
+        assert_eq!(huge_lim.total_chars, Some(default_chars));
+        assert_eq!(huge_lim.elements, default_lim.elements);
+    }
+
+    #[tokio::test]
+    async fn observe_truncates_giant_ascii_page_to_fit_return_bytes() {
+        let relay = relay();
+        let giant_chunk =
+            "<div>Article \"quoted\" line \\ path\nwith ASCII body text 0123456789</div>"
+                .repeat(1_500);
+        assert!(giant_chunk.len() > 90_000);
+        let page_payload = large_page(json!([
+            {"frameId": "f", "backendNodeId": 1, "parentBackendNodeId": null, "role": "heading", "name": "Top Stories"},
+            {"frameId": "f", "backendNodeId": 2, "parentBackendNodeId": null, "role": "article", "name": "Main", "text": giant_chunk},
+            {"frameId": "f", "backendNodeId": 3, "parentBackendNodeId": null, "role": "button", "name": "Load More"},
+        ]));
+        let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+            ScreenTabRequest::Observe { .. } => Some(ok(Some(page_payload.clone()))),
+            other => desktop(other),
+        });
+
+        let return_bytes = 65_536usize;
+        let (target_ref, bindings) = open_tab_directly(&relay, return_bytes).await;
+        let images = std::sync::Mutex::new(Vec::new());
+        let ctx = super::TabCallCtx {
+            thread: "t",
+            run_id: "run",
+            turn_id: "turn-direct",
+            deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+            return_bytes,
+            image_bytes: 1_048_576,
+        };
+        let frame = json!({"method": "observe", "targetRef": target_ref, "args": [{"targetRef": target_ref}]});
+        let (reply, landed) = super::call(
+            Some(relay.as_ref()),
+            &ctx,
+            super::TabMethod::Observe,
+            &frame,
+            &bindings,
+            &images,
+        )
+        .await;
+        assert!(!landed);
+        let v = &reply["result"]["v"];
+        assert!(v.is_object(), "expected Ok observe reply, got: {reply}");
+        assert_eq!(v["truncated"], json!(true));
+        let serialized_len = serde_json::to_vec(v).unwrap().len();
+        assert!(
+            serialized_len <= return_bytes,
+            "serialized len {serialized_len} exceeded {return_bytes}"
+        );
+        let text = v["indexedText"].as_str().expect("indexedText string");
+        assert!(text.starts_with("[1] heading \"Top Stories\""));
+        assert!(text.ends_with("…[truncated]"));
+        assert!(v["elements"].as_array().is_some_and(|a| !a.is_empty()));
+
+        // Also verify end-to-end through a real cell invocation.
+        let s = supervisor(&relay, None);
+        let res = cell(
+            &s,
+            "turn-ascii",
+            "ascii",
+            "const t = await screen.openTab({url:'http://localhost:3000'}); \
+            const o = await t.observe(); \
+            return ({ truncated: o.truncated, hasPrefix: o.text.startsWith('[1] heading'), len: o.text.length })",
+        )
+        .await;
+        assert_eq!(
+            res.frame["value"]["truncated"],
+            json!(true),
+            "{}",
+            res.frame
+        );
+        assert_eq!(
+            res.frame["value"]["hasPrefix"],
+            json!(true),
+            "{}",
+            res.frame
+        );
+        assert!(res.frame["value"]["len"].as_u64().unwrap() > 1000);
+    }
+
+    #[tokio::test]
+    async fn observe_truncates_giant_cjk_and_emoji_page_on_utf8_boundaries() {
+        let relay = relay();
+        let cjk_chunk =
+            "안세영 경기 결과 분석 東京ニュース速報 中文门户网站内容 🏸🔥🎉🚀 ".repeat(1_400);
+        assert!(cjk_chunk.len() > 100_000);
+        let page_payload = large_page(json!([
+            {"frameId": "f", "backendNodeId": 1, "parentBackendNodeId": null, "role": "article", "name": "안세영 헤드라인 🏸", "text": cjk_chunk},
+        ]));
+        let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+            ScreenTabRequest::Observe { .. } => Some(ok(Some(page_payload.clone()))),
+            other => desktop(other),
+        });
+
+        // Exercise 64 KiB plus adjacent byte offsets so 3-byte CJK and 4-byte emoji boundaries are all tested.
+        for return_bytes in [65_536usize, 4_096, 4_097, 4_098, 4_099] {
+            let (target_ref, bindings) = open_tab_directly(&relay, return_bytes).await;
+            let images = std::sync::Mutex::new(Vec::new());
+            let ctx = super::TabCallCtx {
+                thread: "t",
+                run_id: "run",
+                turn_id: "turn-direct",
+                deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+                return_bytes,
+                image_bytes: 1_048_576,
+            };
+            let frame = json!({"method": "observe", "targetRef": target_ref, "args": [{"targetRef": target_ref}]});
+            let (reply, landed) = super::call(
+                Some(relay.as_ref()),
+                &ctx,
+                super::TabMethod::Observe,
+                &frame,
+                &bindings,
+                &images,
+            )
+            .await;
+            assert!(!landed);
+            let v = &reply["result"]["v"];
+            assert!(
+                v.is_object(),
+                "expected Ok observe reply for return_bytes={return_bytes}, got: {reply}"
+            );
+            assert_eq!(v["truncated"], json!(true));
+            let serialized = serde_json::to_vec(v).unwrap();
+            assert!(
+                serialized.len() <= return_bytes,
+                "serialized len {} exceeded {} for CJK/emoji page",
+                serialized.len(),
+                return_bytes
+            );
+            let text = v["indexedText"].as_str().expect("valid UTF-8 indexedText");
+            assert!(text.contains("안세영"));
+            assert!(text.contains("東京ニュース速報"));
+            assert!(text.contains("中文门户网站内容"));
+            assert!(text.contains("🏸🔥🎉🚀"));
+            assert!(text.ends_with("…[truncated]"));
+            assert!(serde_json::to_vec(&reply["result"]).unwrap().len() <= return_bytes);
+        }
+
+        // End-to-end cell execution through Supervisor confirms screen-cell accepts the truncated CJK reply.
+        let s = supervisor(&relay, None);
+        let res = cell(
+            &s,
+            "turn-cjk",
+            "cjk",
+            "const t = await screen.openTab({url:'http://localhost:3000'}); \
+            const o = await t.observe(); \
+            return ({ truncated: o.truncated, hasHangul: o.text.includes('안세영'), hasEmoji: o.text.includes('🏸🔥🎉🚀') })",
+        )
+        .await;
+        assert_eq!(
+            res.frame["value"],
+            json!({"truncated": true, "hasHangul": true, "hasEmoji": true}),
+            "{}",
+            res.frame
+        );
+    }
+
+    #[tokio::test]
+    async fn observe_truncates_large_elements_array_to_fit_return_bytes() {
+        let relay = relay();
+        let elements: Vec<Value> = (1..=1_200)
+            .map(|i| {
+                json!({
+                    "frameId": "frame-main",
+                    "backendNodeId": i,
+                    "parentBackendNodeId": null,
+                    "role": "link",
+                    "name": format!("Item {i}"),
+                    "text": format!("Short {i}"),
+                })
+            })
+            .collect();
+        let page_payload = large_page(Value::Array(elements));
+        let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+            ScreenTabRequest::Observe { .. } => Some(ok(Some(page_payload.clone()))),
+            other => desktop(other),
+        });
+
+        let return_bytes = 65_536usize;
+        let (target_ref, bindings) = open_tab_directly(&relay, return_bytes).await;
+        let images = std::sync::Mutex::new(Vec::new());
+        let ctx = super::TabCallCtx {
+            thread: "t",
+            run_id: "run",
+            turn_id: "turn-direct",
+            deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+            return_bytes,
+            image_bytes: 1_048_576,
+        };
+        let frame = json!({"method": "observe", "targetRef": target_ref, "args": [{"targetRef": target_ref}]});
+        let (reply, landed) = super::call(
+            Some(relay.as_ref()),
+            &ctx,
+            super::TabMethod::Observe,
+            &frame,
+            &bindings,
+            &images,
+        )
+        .await;
+        assert!(!landed);
+        let v = &reply["result"]["v"];
+        assert!(v.is_object(), "expected Ok observe reply, got: {reply}");
+        assert_eq!(v["truncated"], json!(true));
+        let serialized_len = serde_json::to_vec(v).unwrap().len();
+        assert!(
+            serialized_len <= return_bytes,
+            "serialized len {serialized_len} exceeded {return_bytes}"
+        );
+        let kept = v["elements"].as_array().expect("elements array");
+        assert!(
+            !kept.is_empty() && kept.len() < 1_200,
+            "expected trimmed elements, got {}",
+            kept.len()
+        );
+        for (idx, el) in kept.iter().enumerate() {
+            assert_eq!(el["index"], json!(idx + 1));
+        }
+        let text = v["indexedText"].as_str().expect("indexedText string");
+        assert!(text.contains("[1] link \"Item 1\""));
+        assert!(!text.contains("[1200] link"));
+        assert!(serde_json::to_vec(&reply["result"]).unwrap().len() <= return_bytes);
+
+        // End-to-end cell execution confirms kept elements resolve via o.ref(1) and trimmed ones do not.
+        let s = supervisor(&relay, None);
+        let res = cell(
+            &s,
+            "turn-elems",
+            "elems",
+            "const t = await screen.openTab({url:'http://localhost:3000'}); \
+            const o = await t.observe(); \
+            const first = o.ref(1); \
+            let missingCode = null; \
+            try { o.ref(1200); } catch (e) { missingCode = e.code; } \
+            return ({ truncated: o.truncated, hasFirst: Boolean(first), missingCode })",
+        )
+        .await;
+        assert_eq!(
+            res.frame["value"],
+            json!({"truncated": true, "hasFirst": true, "missingCode": "stale_reference"}),
+            "{}",
+            res.frame
+        );
+    }
+
+    #[tokio::test]
+    async fn non_observe_methods_and_tiny_observe_envelope_still_refuse_with_reply_too_large() {
+        let relay = relay();
+        let oversized_text = "x".repeat(80_000);
+        let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+            ScreenTabRequest::ReadPage { .. } => Some(ok(Some(json!({"text": oversized_text})))),
+            other => desktop(other),
+        });
+
+        // 1. Non-observe method (read_page) still refuses with reply_too_large when over return_bytes.
+        let s = supervisor(&relay, None);
+        let res = cell(
+            &s,
+            "turn-too-large",
+            "read-over",
+            "const t = await screen.openTab({url:'http://localhost:3000'}); \
+            try { await t.read(); return ['ok', false] } catch (e) { return [e.code, e.nothingSent] }",
+        )
+        .await;
+        assert_eq!(
+            res.frame["value"],
+            json!(["reply_too_large", true]),
+            "{}",
+            res.frame
+        );
+
+        // 2. Observe still refuses with reply_too_large if return_bytes cannot fit even the minimal envelope.
+        let (target_ref, bindings) = open_tab_directly(&relay, 65_536).await;
+        let images = std::sync::Mutex::new(Vec::new());
+        let tiny_ctx = super::TabCallCtx {
+            thread: "t",
+            run_id: "run",
+            turn_id: "turn-direct",
+            deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+            return_bytes: 64,
+            image_bytes: 1_048_576,
+        };
+        let frame = json!({"method": "observe", "targetRef": target_ref, "args": [{"targetRef": target_ref}]});
+        let (reply, landed) = super::call(
+            Some(relay.as_ref()),
+            &tiny_ctx,
+            super::TabMethod::Observe,
+            &frame,
+            &bindings,
+            &images,
+        )
+        .await;
+        assert!(!landed);
+        assert_eq!(reply["error"]["code"], json!("reply_too_large"), "{reply}");
+        assert_eq!(reply["error"]["effectStarted"], json!(false));
+    }
+
+    #[test]
+    fn json_str_bytes_matches_serde_json_for_escapes_control_chars_cjk_and_emoji() {
+        let mut all_controls = String::new();
+        for b in 0u8..0x20 {
+            all_controls.push(char::from(b));
+        }
+        let samples = [
+            "",
+            "plain ascii",
+            "\"quoted\" \\ backslash / slash",
+            all_controls.as_str(),
+            "안세영 🏸🔥🎉🚀 東京 中文 \u{2028}\u{2029}",
+            "mixed\n\"line\"\\tab\t\x00안😀",
+        ];
+        for sample in samples {
+            assert_eq!(
+                super::json_str_bytes(sample),
+                serde_json::to_vec(sample).unwrap().len(),
+                "mismatch for {sample:?}"
+            );
+        }
+        // Exhaustively verify truncation across every byte budget for CJK + emoji + escapes.
+        let tricky = "안\"세\\영\n🏸🔥\x01東京";
+        for budget in 2..=super::json_str_bytes(tricky) + 4 {
+            if let Some(cut) = super::truncate_str_to_json_bytes(
+                tricky,
+                budget,
+                super::OBSERVATION_TRUNCATION_MARKER,
+            ) {
+                let encoded = serde_json::to_vec(&cut).unwrap();
+                assert!(
+                    encoded.len() <= budget,
+                    "budget={budget}, encoded={} for {cut:?}",
+                    encoded.len()
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn observe_with_screenshot_on_giant_page_keeps_image_and_fits_return_bytes() {
+        let relay = relay();
+        let huge_cjk = "안세영 경기 분석 🏸 ".repeat(5_000);
+        let page_payload = large_page(json!([
+            {"frameId": "f", "backendNodeId": 1, "parentBackendNodeId": null, "role": "article", "name": "News", "text": huge_cjk},
+        ]));
+        let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+            ScreenTabRequest::Observe { .. } => Some(ok(Some(page_payload.clone()))),
+            other => desktop(other),
+        });
+
+        let return_bytes = 65_536usize;
+        let (target_ref, bindings) = open_tab_directly(&relay, return_bytes).await;
+        let images = std::sync::Mutex::new(Vec::new());
+        let ctx = super::TabCallCtx {
+            thread: "t",
+            run_id: "run",
+            turn_id: "turn-direct",
+            deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+            return_bytes,
+            image_bytes: 1_048_576,
+        };
+        let frame = json!({
+            "method": "observe",
+            "targetRef": target_ref,
+            "args": [{"targetRef": target_ref, "screenshot": true}]
+        });
+        let (reply, landed) = super::call(
+            Some(relay.as_ref()),
+            &ctx,
+            super::TabMethod::Observe,
+            &frame,
+            &bindings,
+            &images,
+        )
+        .await;
+        assert!(!landed);
+        let v = &reply["result"]["v"];
+        assert!(v.is_object(), "{reply}");
+        assert_eq!(v["truncated"], json!(true));
+        assert_eq!(v["image"]["mimeType"], json!("image/png"));
+        assert!(serde_json::to_vec(v).unwrap().len() <= return_bytes);
     }
 }

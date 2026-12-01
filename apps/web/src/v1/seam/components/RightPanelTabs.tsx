@@ -1,8 +1,6 @@
-// Seam (P3-W): v1 apps/web/src/components/RightPanelTabs.tsx @916b5ccc1b2, adapted for the side chat tabs of PRD
-// part3/side-chat.md (owner 2026-11-29): a side chat tab's title is its surface's "Side N" (P3-T's store), its tooltip
-// "Side N · <parent title>", its tab menu adds "Open as a full thread", the "+" menu adds "New side chat", and the tabs in
-// unreadSurfaceIds get the unread dot. Everything else verbatim; relative imports point at the lifted modules.
-// docs/PROVENANCE.md bridge table.
+// Right-panel tab strip and surface container for browser, terminal, diff, files, pull requests,
+// agents, and side-chat tabs (showing "Side N · <parent title>" tooltips, "Open as a full thread",
+// "New side chat", unread dots, and an optional bottom-left overlay slot for SpacesChip).
 import { useGT } from "gt-react";
 import {
   LAUNCHER_SHORTCUT_BLOCKING_LAYERS,
@@ -143,8 +141,10 @@ export interface RightPanelTabsProps {
   onOpenSideChatThread?: ((threadId: string) => void) | undefined;
   /** GOAT 2: the parent thread's title and status ("<title> · <status>"), for a side chat tab's tooltip "Side N · <parent>". */
   sideChatParentTitle?: string | null | undefined;
-  /** GOAT 2: tabs with an answer not seen yet (a hidden Side tab, PRD part3/side-chat.md section 3): a blue dot on the icon. */
+  /** Tabs with an unseen reply: renders an unread indicator dot on the tab icon. */
   unreadSurfaceIds?: ReadonlySet<string> | undefined;
+  /** Optional non-tab-bar overlay anchored inside the right-panel surface area (e.g. bottom-left Spaces chip). */
+  bottomOverlay?: ReactNode;
 }
 
 function shouldOpenDefaultBrowserProfileFromMenuClick(pointerType: string | undefined): boolean {
@@ -1045,7 +1045,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
         ) : null}
       </div>
       <div
-        className="flex min-h-0 flex-1 flex-col"
+        className="relative flex min-h-0 flex-1 flex-col"
         data-right-panel-surface-content
         {...(props.activeSurfaceId === null
           ? {}
@@ -1074,6 +1074,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
         ) : (
           props.children
         )}
+        {props.bottomOverlay}
       </div>
     </PreviewPanelShell>
   );

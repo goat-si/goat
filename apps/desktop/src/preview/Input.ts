@@ -1,14 +1,9 @@
-// Human input on a preview guest: GOAT v1 apps/desktop/src/preview/Manager.ts @ 916b5ccc1b2, adapted to plain
-// TypeScript (no Effect; lane P3-B plan D1/D2):
-// - pageFirstShortcuts + decodePageShortcut :150-165,
-// - human input -> controller "human" for 750 ms, then "none" (:1180-1268; owner decision "click = v1 0.75 s
-//   signal", PRD browser.md), without the recording-controller send (:1213-1218, recording is slice 2),
-// - mouse back/forward thumb buttons :1272-1298, editing/menu shortcuts :1300-1307, forwarded shortcuts and the
-//   refresh chord :1308-1354, page-unhandled shortcuts :1355-1369, setForwardedShortcuts :3342-3345.
-// - slice 2b: the guest's recording input listener :1250-1267 (wc.ipc RECORDING_INPUT_CHANNEL; Recording.ts checks
-//   and forwards it). v1's RECORDING_CONTROLLER sends (:1213-1218) are not lifted: they fed the in-page recording
-//   cursor, which GOAT 2 does not draw (plan 2b Revision A1).
-// v1's Effect fiber that slept until the human deadline is a timer here: same deadline arithmetic.
+// Human input, menu-shortcut routing, and forwarded keybindings for embedded browser preview guests:
+// - Keeps track of recent human input to set tab ownership to "human" for HUMAN_INPUT_IDLE_MS.
+// - Intercepts mouse back/forward thumb buttons so navigation stays inside the preview guest.
+// - Routes editing shortcuts, forwarded workspace shortcuts, and refresh chords without disrupting
+//   native CJK/IME composition or dead-key input.
+// - Forwards guest recording pointer events to Recording.ts when recording is active.
 import { matchesKeybindingShortcut } from "./keybindings.ts";
 import {
   HUMAN_INPUT_CHANNEL,
@@ -24,7 +19,7 @@ import { isPreviewRefreshShortcut } from "./previewRefresh.ts";
 import type { TabStore } from "./TabLife.ts";
 import { forwardPreviewCommand } from "./workspaceFocus.ts";
 
-/** How long a person's click or key keeps the tab "human" (v1 Manager.ts:1252). */
+/** How long a person's click or key keeps the tab controller marked "human". */
 export const HUMAN_INPUT_IDLE_MS = 750;
 
 const pageFirstShortcuts: ReadonlySet<string> = new Set([
@@ -43,25 +38,58 @@ interface PageShortcut {
   readonly shiftKey: boolean;
 }
 
-// v1 decodePageShortcut (Schema.decodeUnknownOption of the same struct).
+/**
+ * Returns true when an Electron keyboard input event belongs to an active IME
+ * composition or dead-key sequence. Skipping menu-shortcut toggles and chord
+ * interception during these events preserves native CJK syllable composition.
+ */
+export const isImeComposingInput = (input: Electron.Input): boolean =>
+  input.isComposing === true ||
+  input.key === "Process" ||
+  input.key === "Dead" ||
+  (input as { readonly keyCode?: number }).keyCode === 229;
+
+const isComposingHumanKeyPayload = (raw: unknown): boolean => {
+  if (typeof raw !== "object" || raw === null) return false;
+  const value = raw as Record<string, unknown>;
+  return (
+    value["kind"] === "key" &&
+    (value["isComposing"] === true ||
+      value["key"] === "Process" ||
+      value["key"] === "Dead" ||
+      value["keyCode"] === 229)
+  );
+};
+
 const decodePageShortcut = (input: unknown): PageShortcut | undefined => {
   if (typeof input !== "object" || input === null) return undefined;
   const value = input as Record<string, unknown>;
-  return typeof value["key"] === "string" &&
-    typeof value["code"] === "string" &&
-    typeof value["ctrlKey"] === "boolean" &&
-    typeof value["metaKey"] === "boolean" &&
-    typeof value["altKey"] === "boolean" &&
-    typeof value["shiftKey"] === "boolean"
-    ? {
-        key: value["key"],
-        code: value["code"],
-        ctrlKey: value["ctrlKey"],
-        metaKey: value["metaKey"],
-        altKey: value["altKey"],
-        shiftKey: value["shiftKey"],
-      }
-    : undefined;
+  if (
+    typeof value["key"] !== "string" ||
+    typeof value["code"] !== "string" ||
+    typeof value["ctrlKey"] !== "boolean" ||
+    typeof value["metaKey"] !== "boolean" ||
+    typeof value["altKey"] !== "boolean" ||
+    typeof value["shiftKey"] !== "boolean"
+  ) {
+    return undefined;
+  }
+  if (
+    value["isComposing"] === true ||
+    value["keyCode"] === 229 ||
+    value["key"] === "Process" ||
+    value["key"] === "Dead"
+  ) {
+    return undefined;
+  }
+  return {
+    key: value["key"],
+    code: value["code"],
+    ctrlKey: value["ctrlKey"],
+    metaKey: value["metaKey"],
+    altKey: value["altKey"],
+    shiftKey: value["shiftKey"],
+  };
 };
 
 export type GuestInput = ReturnType<typeof createGuestInput>;
@@ -69,19 +97,27 @@ export type GuestInput = ReturnType<typeof createGuestInput>;
 export const createGuestInput = (deps: {
   readonly port: PreviewPort;
   readonly store: TabStore;
-  /** Recording.ts handleGuestInput (bound late by Manager.ts). */
+  /** Optional recording input forwarder bound by Manager.ts. */
   readonly onRecordingInput?: (tabId: string, wc: Electron.WebContents, input: unknown) => void;
 }) => {
   const { port, store } = deps;
   const hostPlatform = port.platform;
   let forwardedShortcuts: ReadonlyArray<PreviewForwardedShortcut> = [];
+  // Cache the last applied menu-shortcut flag per WebContents so redundant native calls are avoided.
+  const ignoreMenuShortcutsByContents = new WeakMap<Electron.WebContents, boolean>();
 
   // Every guest of a focused window reports focus; GuestInput handles guests without a focused frame.
   const holdsKeyboardFocus = (contents: Electron.WebContents) =>
     contents.isFocused() && contents.focusedFrame !== null;
+  const applyIgnoreMenuShortcuts = (contents: Electron.WebContents, ignore: boolean): void => {
+    if (ignoreMenuShortcutsByContents.get(contents) === ignore) return;
+    ignoreMenuShortcutsByContents.set(contents, ignore);
+    contents.setIgnoreMenuShortcuts(ignore);
+  };
   const syncMenuShortcuts = (contents: Electron.WebContents, input: Electron.Input): void => {
-    if (input.type !== "keyDown") return;
-    contents.setIgnoreMenuShortcuts(
+    if (input.type !== "keyDown" || isImeComposingInput(input)) return;
+    applyIgnoreMenuShortcuts(
+      contents,
       !isPreviewEditingShortcut(input, hostPlatform) || !holdsKeyboardFocus(contents),
     );
   };
@@ -101,6 +137,7 @@ export const createGuestInput = (deps: {
     let humanInputTimer: unknown;
     let humanInputDeadline = 0;
     let listening = true;
+    applyIgnoreMenuShortcuts(wc, true);
     const publishHumanController = (controller: "human" | "none"): void => {
       const now = port.now();
       const current = store.get().get(tabId);
@@ -128,16 +165,18 @@ export const createGuestInput = (deps: {
         publishHumanController("none");
       }, delayMs);
     };
-    // v1 also handed a pointer signal's point (isPreviewInputSignal) to the recording cursor; recording is
-    // slice 2, so the signal's content is not read yet.
     const handleHumanInput = (): void => {
       if (!listening) return;
       humanInputDeadline = port.now() + HUMAN_INPUT_IDLE_MS;
       if (humanInputTimer === undefined) waitForIdle(HUMAN_INPUT_IDLE_MS);
       publishHumanController("human");
     };
-    const humanInput = (): void => {
+    const humanInput = (_event: unknown, raw?: unknown): void => {
+      if (isComposingHumanKeyPayload(raw)) return;
       handleHumanInput();
+    };
+    const onBlur = (): void => {
+      if (!wc.isDestroyed()) applyIgnoreMenuShortcuts(wc, true);
     };
     // Chromium navigates the outermost WebContents (the host app) on thumb buttons, even from guest iframes.
     const beforeMouse = (event: Electron.Event, mouse: Electron.MouseInputEvent): void => {
@@ -160,15 +199,15 @@ export const createGuestInput = (deps: {
           }
         });
       } catch {
-        // v1: Effect.ignore.
+        // Ignore transient navigation failures on closing guests.
       }
     };
     const beforeInput = (event: Electron.Event, input: Electron.Input): void => {
+      if (isImeComposingInput(input)) return;
       syncMenuShortcuts(wc, input);
       const host = wc.hostWebContents;
       const forwarded =
         input.type === "keyDown" &&
-        !input.isComposing &&
         host &&
         !host.isDestroyed() &&
         holdsKeyboardFocus(wc) &&
@@ -191,7 +230,7 @@ export const createGuestInput = (deps: {
         try {
           attempt({ operation: "shortcut.refresh", tabId, webContentsId: wc.id }, () => wc.reload());
         } catch {
-          // v1: Effect.ignore.
+          // Ignore transient reload errors on closing guests.
         }
         return;
       }
@@ -214,18 +253,21 @@ export const createGuestInput = (deps: {
     wc.ipc.on(RECORDING_INPUT_CHANNEL, recordingInput);
     wc.on("before-input-event", beforeInput);
     wc.on("before-mouse-event", beforeMouse);
+    wc.on("blur", onBlur);
     return () => {
-      // v1 closed the attachment scope: listeners off first, then the human controller ends.
+      // Remove listeners first, then clear the cached shortcut flag and human controller timer.
       if (humanInputTimer !== undefined) port.clearTimeout(humanInputTimer);
       humanInputTimer = undefined;
+      ignoreMenuShortcutsByContents.delete(wc);
       try {
         wc.ipc.off(PAGE_UNHANDLED_SHORTCUT_CHANNEL, unhandledShortcut);
         wc.off("before-input-event", beforeInput);
         wc.off("before-mouse-event", beforeMouse);
+        wc.off("blur", onBlur);
         wc.ipc.off(HUMAN_INPUT_CHANNEL, humanInput);
         wc.ipc.off(RECORDING_INPUT_CHANNEL, recordingInput);
       } catch {
-        // v1: attempt({ operation: "detachListeners" }).pipe(Effect.ignore).
+        // Ignore errors when detaching listeners from an already destroyed WebContents.
       }
       listening = false;
       humanInputDeadline = 0;

@@ -1,19 +1,9 @@
-// Seam (P3-B slices 1, 2a, 2b): replaces v1 apps/web/src/components/preview/previewBridge.ts @916b5ccc1b2 (28 lines).
-// v1 reads window.desktopBridge.preview (Electron preload) and wraps captureScreenshot / recording.startScreencast to
-// decode capture failures that contextBridge strips from rejected Errors. GOAT 2's shell never sets window.desktopBridge
-// (seam/goat2/globals.d.ts); its main-window preload exposes window.goat2Desktop.preview instead (apps/desktop/src/
-// preload.cts, trusted app page only) with v1 DesktopPreviewBridge's names and shapes for the subset below.
-// v1's logic, kept: null outside the desktop app, the native object spread otherwise, and v1 unwrapPreviewCaptureResult
-// (:7-12) around captureScreenshot and recording.startScreencast. GOAT 2 differences:
-// - a failure whose reason v1's PreviewCaptureFailure schema does not know (GOAT 2 "redaction-refused",
-//   apps/desktop/src/preview/previewContracts.ts) still fails: it throws an Error with the desktop's message instead
-//   of passing for an artifact;
-// - recording.onPrivate (GOAT 2 addition) is folded into recording.onInput as {tabId, input: {type: "private"}}, the
-//   path the lifted browserRecording.ts already hands to the recording compositor. A new onInput listener first gets
-//   every tab that is private now, so a compositor created after the desktop said "private" starts with it.
-// docs/PROVENANCE.md bridge table.
+// Desktop preview bridge adapter for GOAT 2's built-in browser.
+// Reads window.goat2Desktop.preview from the Electron preload, decodes capture failures stripped
+// across contextBridge, and folds private-content events into the recording input stream.
 import {
   type DesktopPreviewBridge,
+  type DesktopPreviewFindBridge,
   type DesktopPreviewWebviewConfig,
   PreviewCaptureFailure,
   type PreviewCaptureFailureEncoded,
@@ -30,13 +20,13 @@ declare module "../../../../env" {
   }
 }
 
-/** recording.onInput's event: v1 DesktopPreviewRecordingInputEvent with the GOAT 2 inputs (pointer-move, private). */
+/** Recording input event forwarded to the compositor, including pointer moves and private notices. */
 export interface Goat2RecordingInputEvent {
   readonly tabId: string;
   readonly input: RecordingCompositorInput;
 }
 
-/** GOAT 2's capture failure: v1's encoded PreviewCaptureFailure, whose reason may be one v1 does not know. */
+/** Encoded capture failure whose reason may include desktop-specific rejection codes. */
 interface Goat2CaptureFailureEncoded {
   readonly _tag: "PreviewCaptureFailure";
   readonly reason: string;
@@ -61,7 +51,7 @@ type ScreenshotArtifact = Exclude<
   PreviewCaptureFailureEncoded
 >;
 
-/** What GOAT 2's preload exposes (shared contract with apps/desktop, lane P3-B). */
+/** Optional in-page find methods and desktop preview APIs exposed by GOAT 2's preload. */
 export type Goat2PreviewBridge = Pick<
   DesktopPreviewBridge,
   | "setForwardedShortcuts"
@@ -84,28 +74,29 @@ export type Goat2PreviewBridge = Pick<
   | "onOpenLink"
   | "revealArtifact"
   | "copyArtifactToClipboard"
-> & {
-  /** v1 DesktopPreviewWebviewConfig without preloadUrl: the desktop forces the guest preload in will-attach-webview. */
-  readonly getPreviewConfig: (
-    ...args: Parameters<DesktopPreviewBridge["getPreviewConfig"]>
-  ) => Promise<Omit<DesktopPreviewWebviewConfig, "preloadUrl"> & { readonly preloadUrl?: string | null }>;
-  readonly captureScreenshot: (
-    tabId: string,
-  ) => Promise<ScreenshotArtifact | PreviewCaptureFailureEncoded | Goat2CaptureFailureEncoded>;
-  readonly recording: Goat2PreviewRecordingBridge;
-  /**
-   * GOAT 2 automation port (desktop main -> renderer): open or close a thread's agent Browser tab. threadKey is the
-   * scoped thread key; tabId the registry tab id. Optional: older desktop builds lack it.
-   */
-  readonly onAgentTab?: (listener: (request: Goat2AgentTabRequest) => void) => () => void;
-  /** Mint an isolated goat2-local-preview:// URL for a local file. Optional: older desktop builds lack it. */
-  readonly createLocalFilePreviewUrl?: (input: {
-    readonly filePath: string;
-    readonly workspaceRoot?: string | null | undefined;
-  }) => Promise<{ readonly url: string }>;
-  /** Non-modal per-origin permission dock bridge. Optional: older desktop builds lack it. */
-  readonly permissions?: Goat2PreviewPermissionsBridge;
-};
+> &
+  DesktopPreviewFindBridge & {
+    /** Desktop preview webview configuration; preloadUrl is enforced by main in will-attach-webview. */
+    readonly getPreviewConfig: (
+      ...args: Parameters<DesktopPreviewBridge["getPreviewConfig"]>
+    ) => Promise<Omit<DesktopPreviewWebviewConfig, "preloadUrl"> & { readonly preloadUrl?: string | null }>;
+    readonly captureScreenshot: (
+      tabId: string,
+    ) => Promise<ScreenshotArtifact | PreviewCaptureFailureEncoded | Goat2CaptureFailureEncoded>;
+    readonly recording: Goat2PreviewRecordingBridge;
+    /**
+     * Desktop automation port (main -> renderer): open or close a thread's agent browser tab.
+     * threadKey is the scoped thread key; tabId is the registry tab id.
+     */
+    readonly onAgentTab?: (listener: (request: Goat2AgentTabRequest) => void) => () => void;
+    /** Mint an isolated goat2-local-preview:// URL for a local file. */
+    readonly createLocalFilePreviewUrl?: (input: {
+      readonly filePath: string;
+      readonly workspaceRoot?: string | null | undefined;
+    }) => Promise<{ readonly url: string }>;
+    /** Non-modal per-origin permission dock bridge. */
+    readonly permissions?: Goat2PreviewPermissionsBridge;
+  };
 
 export type Goat2PreviewPermissionDecision = "allow-once" | "allow-origin" | "block";
 export type Goat2PreviewPermissionResponseDecision = Goat2PreviewPermissionDecision | "dismiss";
@@ -148,7 +139,7 @@ export type Goat2AgentTabRequest =
   | { readonly action: "open"; readonly threadKey: string; readonly tabId: string; readonly url: string }
   | { readonly action: "close"; readonly threadKey: string; readonly tabId: string };
 
-/** The bridge the lifted v1 files call: the preload's subset plus v1 members answered here (see each). */
+/** Unified preview bridge consumed by browser views and webview hosts. */
 export type PreviewBridge = Omit<Goat2PreviewBridge, "captureScreenshot" | "recording"> &
   Pick<DesktopPreviewBridge, "setShown" | "setCaptureDrawn"> & {
     readonly captureScreenshot: (tabId: string) => Promise<ScreenshotArtifact>;
@@ -167,7 +158,7 @@ export function readGoat2PreviewBridge(): Goat2PreviewBridge | null {
 
 const decodeCaptureFailure = Schema.decodeUnknownOption(PreviewCaptureFailure);
 
-/** GOAT 2 reasons v1's schema does not carry; message text from apps/desktop/src/preview/previewContracts.ts (per stage). */
+/** Human-readable messages for desktop-specific capture failure reasons by stage. */
 const goat2CaptureFailureMessage = (reason: string, stage: string): string | undefined =>
   reason === "redaction-refused"
     ? stage === "recording-start"
@@ -178,7 +169,7 @@ const goat2CaptureFailureMessage = (reason: string, stage: string): string | und
 const isCaptureFailureTagged = (value: unknown): value is Goat2CaptureFailureEncoded =>
   typeof value === "object" && value !== null && (value as { _tag?: unknown })._tag === "PreviewCaptureFailure";
 
-// v1 unwrapPreviewCaptureResult (:7-12), plus: a PreviewCaptureFailure-tagged object v1 cannot decode still fails.
+/** Unwraps capture results and rethrows encoded desktop failures as Errors. */
 export function unwrapPreviewCaptureResult<A>(
   result: A | PreviewCaptureFailureEncoded | Goat2CaptureFailureEncoded,
 ): A {
@@ -199,7 +190,7 @@ export function unwrapPreviewCaptureResult<A>(
 
 const nativePreviewBridge = readGoat2PreviewBridge();
 
-/** Tabs the desktop last reported private (recording.onPrivate), replayed to each new onInput listener. */
+/** Tabs last reported private by the desktop, replayed to each new onInput listener. */
 const privateTabIds = new Set<string>();
 nativePreviewBridge?.recording?.onPrivate((event) => {
   if (event.private) privateTabIds.add(event.tabId);
@@ -209,12 +200,8 @@ nativePreviewBridge?.recording?.onPrivate((event) => {
 export const previewBridge: PreviewBridge | null = nativePreviewBridge
   ? {
       ...nativePreviewBridge,
-      // v1 setShown "tells the tab's server whether its webview is on screen" (contracts ipc.ts:1276); v1's desktop
-      // forwards it only for server-driven tabs (TabVisibility.ts). GOAT 2 has no server-driven tabs until the
-      // browser-helper relay, so there is no one to tell; HostedBrowserWebview still calls it after register.
+      // Local desktop tabs track visibility through BrowserSurfaceSlot; keep setShown as a no-op stub.
       setShown: async () => undefined,
-      // setCaptureDrawn stays absent, as in v1 desktop builds without it: HostedBrowserWebview then registers without
-      // capture-draw reports (registerWebview's third argument false).
       captureScreenshot: async (tabId: string) =>
         unwrapPreviewCaptureResult<ScreenshotArtifact>(await nativePreviewBridge.captureScreenshot(tabId)),
       recording: {

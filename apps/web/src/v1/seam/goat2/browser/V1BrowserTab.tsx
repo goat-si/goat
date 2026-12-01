@@ -1,10 +1,10 @@
-// GOAT 2 Browser tab body (P3-B; plan D7-D9). The role of v1 apps/web/src/components/preview/PreviewView.tsx
-// @916b5ccc1b2: renders the lifted PreviewChromeRow (Back / Forward / Refresh-Stop + PreviewAddressBar + Capture +
-// PreviewMoreMenu + Ask), the lifted BrowserSurfaceSlot (where Goat2BrowserHost places the tab's <webview>),
-// ZoomIndicator, and PreviewUnreachable load-failure recovery surface.
+// GOAT 2 right-panel Browser tab body.
+// Renders navigation and address bar chrome (with trailing menu and Ask button), mounts the
+// browser surface slot with DOM overlays above the <webview> (live <AgentCursor /> and Cmd+F
+// find bar), and shows zoom and unreachable-page recovery states.
 import { FILL_PREVIEW_VIEWPORT, type ScopedThreadRef } from "@goat/contracts";
 import { resolveAddressBarInput, resolveSearchUrlTemplate } from "@goat/shared/preview";
-import { useEffect, useEffectEvent, useState } from "react";
+import { useEffect, useEffectEvent, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import { BrowserSurfaceSlot } from "../../../browser/BrowserSurfaceSlot";
 import { useBrowserDefaults } from "../../../browser/browserDefaults";
@@ -44,6 +44,8 @@ import {
   resolveGoat2RuntimeTabId,
   useGoat2ThreadBrowser,
 } from "../../previewStateStore";
+import { BrowserAgentCursorOverlay } from "./BrowserAgentCursorOverlay";
+import { BrowserFindBar } from "./BrowserFindBar";
 import { goat2RuntimeTabId } from "./Goat2BrowserHost";
 import { PreviewMoreMenu, type PreviewMoreMenuActions } from "./PreviewMoreMenu";
 import { PreviewUnreachable } from "./PreviewUnreachable";
@@ -71,6 +73,9 @@ function resolveDesktopMenuPreviewAction(action: string): PreviewAction | undefi
     case "preview.forward":
     case "forward":
       return "forward";
+    case "preview.find":
+    case "find":
+      return "find";
     case "focus-url":
     case "zoom-in":
     case "zoom-out":
@@ -85,16 +90,14 @@ interface V1BrowserTabProps {
   readonly threadRef: ScopedThreadRef;
   /** The surface's preview resource id; null for the "browser:new" placeholder. */
   readonly tabId: string | null;
-  /** The panel is open with this tab active (v1 PreviewViewProps.visible). */
+  /** True while the right panel is open with this tab active. */
   readonly visible: boolean;
-  /** The thread's right panel surfaces (address bar tab results). */
+  /** The thread's right panel surfaces (address bar tab suggestions). */
   readonly surfaces: ReadonlyArray<RightPanelSurface>;
   /** Ask about this page in the thread's composer; absent when there is no composer (Ask is hidden). */
   readonly onAsk?: ((page: Goat2BrowserAskPage) => void) | undefined;
 }
 
-// v1's app root provides appAtomRegistry to atom hooks; GOAT 2's does not, so the tab provides it (as V1ThreadTerminal
-// does) for useActiveBrowserRecordingTabIds, which reads the index browserRecording.ts publishes there.
 export function V1BrowserTab(props: V1BrowserTabProps) {
   return (
     <AppAtomRegistryProvider>
@@ -113,7 +116,6 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
   );
   const tab = tabId ? (browser.tabs[tabId] ?? null) : null;
   const runtimeTabId = resolveGoat2RuntimeTabId(threadRef, tab, goat2RuntimeTabId, tabId);
-  // v1 PreviewView.tsx:127, :162-167.
   const activeRecordingTabIds = useActiveBrowserRecordingTabIds();
   const recordingRuntimeTabId =
     tabId && runtimeTabId
@@ -125,7 +127,6 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
   const snapshot = tab
     ? goat2PreviewSnapshot(threadRef.threadId, tab, null, tabId ? browser.viewportByTabId[tabId] : undefined)
     : null;
-  // v1 PreviewView.tsx:192-211.
   const layoutZoomFactor = useBrowserLayoutZoomFactor(desktopOverlay?.zoomFactor ?? 1);
   const navStatus = previewNavigationStatus(snapshot, desktopOverlay?.navStatus);
   const url = navStatus._tag === "Idle" ? "" : navStatus.url;
@@ -134,25 +135,32 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
   const canGoForward = desktopOverlay?.canGoForward ?? snapshot?.canGoForward ?? false;
   const refreshDisabled = navStatus._tag === "Idle";
   const showEmptyState = navStatus._tag === "Idle";
-  const isUnreachable = navStatus._tag === "LoadFailed"; // v1 :199
+  const isUnreachable = navStatus._tag === "LoadFailed";
   const viewport = snapshot?.viewport ?? FILL_PREVIEW_VIEWPORT;
   const browserDefaults = useBrowserDefaults();
   const panelRect = useBrowserSurfaceStore((state) =>
     runtimeTabId ? (state.byTabId[runtimeTabId]?.rect ?? null) : null,
   );
-  // v1 focusUrlNonce: a new tab's address bar takes focus when it opens, and preview.focusUrl increments it.
   const [focusUrlNonce, setFocusUrlNonce] = useState<number | undefined>(() =>
-    tabId === null ? 1 : undefined,
+    tabId === null || tab?.url === null ? 1 : undefined,
   );
+  const [findOpen, setFindOpen] = useState(false);
+  const [findFocusNonce, setFindFocusNonce] = useState(0);
+
+  const openFindBar = () => {
+    if (!runtimeTabId || showEmptyState) return;
+    setFindOpen(true);
+    setFindFocusNonce((value) => value + 1);
+  };
 
   const navigateToResolvedUrl = async (resolvedUrl: string) => {
-    if (tab && runtimeTabId && previewBridge) {
+    if (tab && tab.url !== null && runtimeTabId && previewBridge) {
       await previewBridge.navigate(runtimeTabId, resolvedUrl);
       return;
     }
-    // No page yet: the tab starts at this URL once the host attaches its guest.
+    // No page loaded yet (either placeholder or newly created profile tab): preserve profileId and let the host mount.
     const nextTabId = tabId ?? randomUUID();
-    openGoat2BrowserTab(threadRef, nextTabId, resolvedUrl);
+    openGoat2BrowserTab(threadRef, nextTabId, resolvedUrl, tab?.runtimeTabId, tab?.profileId);
     if (tabId === null) useRightPanelStore.getState().openBrowser(threadRef, nextTabId);
   };
   const handleSubmitUrl = async (next: string) => {
@@ -248,6 +256,8 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
         handleResetZoom();
         return;
       case "find":
+        openFindBar();
+        return;
       case "toggle-panel":
         return;
     }
@@ -270,6 +280,15 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
       unsubscribeDesktopMenu?.();
     };
   }, [visible]);
+
+  const handleContainerKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!visible || !runtimeTabId || showEmptyState) return;
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "f") {
+      event.preventDefault();
+      event.stopPropagation();
+      openFindBar();
+    }
+  };
 
   const activateAddressTab = (targetTabId: string) => {
     const surface = props.surfaces.find((entry) => entry.kind === "preview" && entry.resourceId === targetTabId);
@@ -333,8 +352,15 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
     </>
   ) : null;
 
+  const surfaceVisible = visible && !isUnreachable;
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-background" data-preview-view data-goat2-browser-tab={tabId ?? "new"}>
+    <div
+      className="flex min-h-0 flex-1 flex-col bg-background"
+      data-preview-view
+      data-goat2-browser-tab={tabId ?? "new"}
+      onKeyDown={handleContainerKeyDown}
+    >
       <PreviewChromeRow
         addressKey={runtimeTabId ?? JSON.stringify([threadRef.environmentId, threadRef.threadId, "new"])}
         threadRef={threadRef}
@@ -366,9 +392,26 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
             <BrowserSurfaceSlot
               key={runtimeTabId}
               tabId={runtimeTabId}
-              visible={visible && !isUnreachable}
+              visible={surfaceVisible}
               className="absolute inset-0 h-full w-full"
-            />
+            >
+              {surfaceVisible ? (
+                <>
+                  <BrowserAgentCursorOverlay
+                    threadId={threadRef.threadId}
+                    tabId={tabId}
+                    runtimeTabId={runtimeTabId}
+                    controller={desktopOverlay?.controller ?? "none"}
+                  />
+                  <BrowserFindBar
+                    runtimeTabId={runtimeTabId}
+                    open={findOpen}
+                    focusNonce={findFocusNonce}
+                    onClose={() => setFindOpen(false)}
+                  />
+                </>
+              ) : null}
+            </BrowserSurfaceSlot>
           ) : (
             <div className="flex h-full items-center justify-center p-8 text-center">
               <p className="max-w-sm text-sm text-muted-foreground">

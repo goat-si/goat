@@ -1,34 +1,7 @@
-// GOAT 2 mount of v1's right panel tab frame (P3-W, docs/lanes/PART3.md; PRD part3/sidebar.md section 8).
-// The tab row, tabs, widths, "+" menu, "Open a surface" launcher, sheet and resize shell are the lifted v1 files
-// (RightPanelTabs.tsx, RightPanelTab.tsx, usePanelTabLayout.ts, RightPanelSheet.tsx, PreviewPanelShell.tsx) and the
-// tab list is v1's rightPanelStore (per-thread, persisted on this device). This file is GOAT 2 code doing what v1
-// ChatView.tsx:4116-4168 and chat/useRightPanelActions.ts do: wire the store's actions into the frame.
-// Changes from v1, each written down in docs/PROVENANCE.md:
-// - The top row holds only tabs, "+", full view and collapse (PRD part3/sidebar.md "맨 위 줄"): the inline panel passes
-//   v1's PanelLayoutControls with only the right panel toggle and the maximize control as layoutControls, where v1 ChatView
-//   overlays the window controls (ChatRightPanel.tsx drops layoutControls inline; WorkspaceTitlebarControls).
-// - A surface whose page has not landed yet shows a Planned shell naming what it will do (structure/60_planned.md);
-//   each lane (P3-T terminal, P3-F files, P3-D diff, P3-G pull requests) replaces its shell. The side chat
-//   tabs draw P3-T's V1SideChatSurface, passed in by the thread view (sideChat).
-// - Browser tabs (P3-B slice 1) draw seam goat2/browser/V1BrowserTab.tsx (v1 PreviewView's role); their titles and
-//   favicons come from GOAT 2's local Browser tab registry (seam previewStateStore.ts) as v1's previewSessions /
-//   desktopByTabId, and the tab's mute item reaches the desktop through v1's previewRuntimeTabId with no server epoch.
-//   The thread view passes onAsk (Ask hands the page to its composer); without it Ask is hidden.
-// - Availability follows v1's rules in GOAT 2 terms: a workspace folder stands in for v1's active project, the
-//   browser/device need nothing more. The two pull request surfaces are not offered until GOAT 2 threads carry pull
-//   requests (P3-G adds them back): v1's disabled reasons ("This thread's branch has no pull request yet") would state
-//   something GOAT 2 does not know (review finding on 34b31a17), so they use v1's offeredSurfaces filter instead.
-// - P3-T side chat tabs (PRD part3/side-chat.md): a "side-chat:<threadId>" surface draws sideChat(threadId), and
-//   closing one (its x, the tab menu's close others / to the right / all) goes through onCloseSideChats, which archives
-//   the side chat (asking first when it has a conversation) before its tab goes; other tabs close as in v1.
-//   P3-W's tab row (seam components/RightPanelTabs.tsx) shows a side chat tab as its "Side N" title with the tooltip
-//   "Side N · <parent title> · <parent status>", its tab menu's "Open as a full thread" calls onOpenSideChatThread, and the "+" menu's
-//   "New side chat" calls onNewSideChat (P3-T's newSideChat). A Side tab not on screen gets the blue unread dot when its
-//   side chat's answer changes (sideChatUnread.ts, PRD part3/side-chat.md section 3).
-// - P3-T: a terminal tab draws the thread's terminals (PersistentThreadTerminalPanel, v1 ChatRightPanel terminal
-//   surface); "+" -> Terminal opens a host terminal into a new tab (v1 usePanelTerminalActions addTerminalSurface).
-//   Closing terminal tabs closes their host terminals, a single terminal tab after v1's confirmation
-//   (terminal/terminalSurfaceClose.ts, v1 useRightPanelSurfaceClose.ts).
+// Right-panel mount for GOAT 2 threads.
+// Connects per-thread right-panel surfaces (Browser, Terminal, Files, Changes, Pull Requests,
+// Side Chat, Agents) to rightPanelStore, wires per-profile browser tab creation, and anchors
+// the bottom-left SpacesChip inside the panel surface area (keeping the top tab strip clean).
 import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
 import { formatFilePathForClipboard } from "@goat/client-runtime/media-actions";
 import { ThreadId, type ScopedThreadRef } from "@goat/contracts";
@@ -90,6 +63,7 @@ import { V1ChangesSurface } from "../changes/V1ChangesSurface";
 import { useForgePort } from "../forge/forgePort";
 import { V1PullRequestsSurface } from "../forge/V1PullRequestsSurface";
 import { V1PullRequestDetailSurface } from "../forge/V1PullRequestDetailSurface";
+import { SpacesChip } from "../preview/SpacesChip";
 
 /** The thread whose panel this is; the new-thread page keeps its own panel (v1 keeps one for its draft thread too). */
 export function rightPanelThreadRef(threadId: string | null): ScopedThreadRef {
@@ -541,6 +515,11 @@ function PresentRightPanel(
       focusTerminal(ref, terminalId);
     });
   };
+  const addBrowserInProfile = (profileId: string) => {
+    const nextTabId = randomUUID();
+    openGoat2BrowserTab(ref, nextTabId, null, undefined, profileId);
+    store().openBrowser(ref, nextTabId);
+  };
   const duplicateBrowser = (surface: RightPanelSurface) => {
     if (surface.kind !== "preview" || !surface.resourceId) return;
     const session = previewSessions[surface.resourceId];
@@ -550,7 +529,7 @@ function PresentRightPanel(
         ? session.navStatus.url
         : (sourceTab?.url ?? null);
     const nextTabId = randomUUID();
-    openGoat2BrowserTab(ref, nextTabId, url);
+    openGoat2BrowserTab(ref, nextTabId, url, undefined, sourceTab?.profileId);
     const sourceViewport = browser.viewportByTabId[surface.resourceId];
     if (sourceViewport) {
       setGoat2BrowserTabViewport(ref, nextTabId, sourceViewport);
@@ -634,7 +613,7 @@ function PresentRightPanel(
       onCopyFilePath={copyFilePath}
       onDuplicateBrowser={duplicateBrowser}
       onAddBrowser={() => store().openBrowser(ref, null)}
-      onAddBrowserInProfile={() => store().openBrowser(ref, null)}
+      onAddBrowserInProfile={addBrowserInProfile}
       onAddTerminal={addTerminal}
       onAddDiff={() => store().open(ref, "diff")}
       onAddFiles={() => store().open(ref, "files")}
@@ -665,6 +644,14 @@ function PresentRightPanel(
         forgeEnabled,
         hasLinkedPr: linkedPr !== null,
       })}
+      bottomOverlay={
+        <SpacesChip
+          currentThreadId={props.threadId}
+          activeSurfaceKind={activeSurface?.kind ?? null}
+          cards={props.sideChatParent?.cards}
+          onOpenThread={props.onOpenThread}
+        />
+      }
     >
       {content}
     </RightPanelTabs>
